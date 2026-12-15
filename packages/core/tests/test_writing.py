@@ -345,9 +345,8 @@ def test_the_totals_count_every_version_because_every_version_was_written(store)
     assert totals["spanish_share"] == 1.0
 
 
-def test_a_piece_from_the_older_shape_is_migrated_rather_than_lost(tmp_path):
-    """Writing used to be one row per piece holding a single version. Nothing is
-    thrown away: the row becomes the piece plus its first revision."""
+def test_legacy_pre_v3_database_is_backed_up_and_recreated_cleanly(tmp_path):
+    """Incompatible pre-v3 schemas are backed up into backups/ and recreated cleanly at v3."""
     path = tmp_path / "old.db"
     conn = sqlite3.connect(path)
     conn.executescript("""
@@ -367,41 +366,31 @@ def test_a_piece_from_the_older_shape_is_migrated_rather_than_lost(tmp_path):
 
     store = Store(path)
     try:
-        pieces = store.writings()
-        assert len(pieces) == 1
-        revision = pieces[0]["revisions"][0]
-        assert revision["text"] == "El arte se vuelve personal."
-        assert revision["verdict"]["score"] == 3.0
-        assert revision["feedback"]["summary"] == "bueno"
-        assert revision["checked"] is True, "it had been read"
-        assert pieces[0]["updated_at"][:10] == "2026-09-20"
-        # the columns that held the version are gone, so nothing reads them twice
+        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 4
         columns = {row[1] for row in store.conn.execute("PRAGMA table_info(writings)")}
         assert "text" not in columns
+        assert "language_pair" in columns
+        backups = list((tmp_path / "backups").glob("old-legacy-v0-*.db"))
+        assert len(backups) == 1
     finally:
         store.close()
 
 
-def test_migrating_twice_changes_nothing_the_second_time(tmp_path):
-    path = tmp_path / "old.db"
-    conn = sqlite3.connect(path)
-    conn.executescript("""
-        CREATE TABLE writings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, prompt TEXT NOT NULL DEFAULT '',
-            text TEXT NOT NULL, reading TEXT NOT NULL DEFAULT '',
-            verdict TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '',
-            words INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
-        INSERT INTO writings (prompt, text, created_at) VALUES ('p', 'uno.', '2026-09-20');
-    """)
-    conn.commit()
-    conn.close()
-
+def test_reopening_v3_database_is_fast_and_idempotent(tmp_path):
+    path = tmp_path / "v3.db"
     from app.store import Store
+
+    first = Store(path)
+    piece = first.start_writing(title="p", prompt="p")
+    first.add_revision(piece["id"], text="uno.", words=1)
+    first.close()
 
     for _ in range(3):
         store = Store(path)
-        assert store.writing(1)["revision_count"] == 1
+        assert store.writing(piece["id"])["revision_count"] == 1
+        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 4
         store.close()
+    assert not (tmp_path / "backups").exists()
 
 
 # --------------------------------------------------------------- the endpoints --

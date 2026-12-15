@@ -15,6 +15,10 @@ export const importChoice = {
   weave: store.get('importWeave', 'chunk'),
 };
 
+export function invalidateImportOptions() {
+  importOptions = null;
+}
+
 export async function loadImportOptions() {
   if (importOptions) return importOptions;
   importOptions = await api('/api/import/options');

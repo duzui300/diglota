@@ -7,7 +7,6 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from ... import writing
-from ...glossary import STOPWORDS
 from ...grading import is_provisional
 from ...recommend import topics_from_titles
 from ...runtime import App
@@ -19,22 +18,31 @@ router = APIRouter()
 
 
 def _writing_prompt(application: App) -> writing.Prompt:
+    pair = application.active_pair
+    pair_id = pair.id
     read_titles: list[str] = []
-    for slug, state in application.store.all_progress().items():
+    for slug, state in application.store.all_progress(language_pair=pair_id).items():
         entry = application.library.get(slug)
-        if entry is not None and state.get("completed_at"):
+        if entry is not None and state.get("completed_at") and entry.article.language_pair == pair_id:
             read_titles.append(entry.article.title)
     shaky = [
         row["term"]
-        for row in application.store.frequent_lookups(minimum=2, limit=6, skip=STOPWORDS)
+        for row in application.store.frequent_lookups(
+            minimum=2, limit=6, skip=pair.combined_stopwords, language_pair=pair_id
+        )
     ]
-    saved = [row["term"] for row in application.store.list_words(limit=6)]
-    quoted = [row["term"] for row in application.store.quotes(limit=6) if row.get("term")]
+    saved = [row["term"] for row in application.store.list_words(limit=6, language_pair=pair_id)]
+    quoted = [
+        row["term"]
+        for row in application.store.quotes(limit=6, language_pair=pair_id)
+        if row.get("term")
+    ]
     return writing.prompt_for(
         topics=topics_from_titles(read_titles) if read_titles else [],
         shaky=shaky,
         saved=saved,
         quotes=quoted,
+        pair=pair,
     )
 
 
@@ -50,9 +58,9 @@ def _piece(application: App, row: dict[str, Any] | None) -> dict[str, Any] | Non
     return row
 
 
-def _read_body(body: WritingBody, text: str) -> writing.Reading:
+def _read_body(application: App, body: WritingBody, text: str) -> writing.Reading:
     prompt = writing.Prompt(topic="", words=list(body.words), instruction=body.prompt)
-    return writing.read(text, prompt=prompt)
+    return writing.read(text, prompt=prompt, pair=application.active_pair)
 
 
 def _open_piece(application: App, body: DraftBody | LessonBody, text: str) -> dict[str, Any]:
@@ -61,7 +69,9 @@ def _open_piece(application: App, body: DraftBody | LessonBody, text: str) -> di
         if piece is None:
             raise HTTPException(404, f"no writing {body.writing_id}")
         return piece
-    return application.store.start_writing(title=writing.title_for(text), prompt=body.prompt)
+    return application.store.start_writing(
+        title=writing.title_for(text), prompt=body.prompt, language_pair=application.active_pair.id
+    )
 
 
 def _writing_feedback(
@@ -85,53 +95,64 @@ def _writing_feedback(
 @router.get("/api/writing")
 def list_writings() -> dict[str, Any]:
     application = get_app()
+    pair = application.active_pair
     return {
-        "writings": [_piece(application, row) for row in application.store.writings(limit=60)],
-        "totals": application.store.writing_totals(),
+        "writings": [
+            _piece(application, row)
+            for row in application.store.writings(limit=60, language_pair=pair.id)
+        ],
+        "totals": application.store.writing_totals(language_pair=pair.id),
         "prompt": _writing_prompt(application).to_dict(),
-        "modes": writing.mode_options(),
+        "modes": writing.mode_options(pair=pair),
     }
 
 
 @router.get("/api/writing/prompt")
 def writing_prompt() -> dict[str, Any]:
     application = get_app()
+    pair = application.active_pair
     return {
         "prompt": _writing_prompt(application).to_dict(),
-        "totals": application.store.writing_totals(),
-        "modes": writing.mode_options(),
+        "totals": application.store.writing_totals(language_pair=pair.id),
+        "modes": writing.mode_options(pair=pair),
     }
 
 
 @router.get("/api/writing/{writing_id}")
 def get_writing(writing_id: int) -> dict[str, Any]:
     application = get_app()
+    pair = application.active_pair
     piece = _piece(application, application.store.writing(writing_id))
     if piece is None:
         raise HTTPException(404, f"no writing {writing_id}")
     return {
         "writing": piece,
-        "totals": application.store.writing_totals(),
-        "modes": writing.mode_options(),
+        "totals": application.store.writing_totals(language_pair=pair.id),
+        "modes": writing.mode_options(pair=pair),
     }
 
 
 @router.post("/api/writing/measure")
 def measure_writing(body: WritingBody) -> dict[str, Any]:
-    reading = _read_body(body, body.text)
-    return {"reading": reading.to_dict(), "note": writing.usage_note(reading)}
+    application = get_app()
+    reading = _read_body(application, body, body.text)
+    return {
+        "reading": reading.to_dict(),
+        "note": writing.usage_note(reading, pair=application.active_pair),
+    }
 
 
 @router.post("/api/writing/check")
 def check_writing(body: DraftBody) -> dict[str, Any]:
     application = get_app()
+    pair = application.active_pair
     text = (body.text or "").strip()
     if not text:
         raise HTTPException(400, "nothing was written")
-    reading = _read_body(body, text)
+    reading = _read_body(application, body, text)
 
     verdict = application.grading.grade_writing(text=text, prompt=body.prompt, focus=body.words)
-    key = cache_key("writing", writing.fingerprint(text), str(len(body.words)))
+    key = cache_key("writing", writing.fingerprint(text), str(len(body.words)), pair=pair.id)
     feedback = _writing_feedback(
         application, key, text=text, prompt=body.prompt, reading=reading, verdict=verdict
     )
@@ -147,7 +168,7 @@ def check_writing(body: DraftBody) -> dict[str, Any]:
         "writing_id": piece["id"],
         "revision": revision,
         "reading": reading.to_dict(),
-        "note": writing.usage_note(reading),
+        "note": writing.usage_note(reading, pair=pair),
         "verdict": verdict.to_dict(),
         "provisional": is_provisional(verdict.to_dict()),
         "feedback": feedback,
@@ -161,7 +182,7 @@ def save_draft(body: DraftBody) -> dict[str, Any]:
     text = (body.text or "").strip()
     if not text:
         raise HTTPException(400, "nothing was written")
-    reading = _read_body(body, text)
+    reading = _read_body(application, body, text)
     piece = _open_piece(application, body, text)
     revision = application.store.add_revision(
         piece["id"], text=text, reading=reading.to_dict(), words=reading.words, checked=False
@@ -170,7 +191,7 @@ def save_draft(body: DraftBody) -> dict[str, Any]:
         "writing_id": piece["id"],
         "revision": revision,
         "writing": _piece(application, application.store.writing(piece["id"])),
-        "totals": application.store.writing_totals(),
+        "totals": application.store.writing_totals(language_pair=application.active_pair.id),
     }
 
 
@@ -184,7 +205,7 @@ def writing_lesson(body: LessonBody) -> dict[str, Any]:
     text = (body.text or "").strip()
     if not text:
         raise HTTPException(400, "nothing was written")
-    reading = _read_body(body, text)
+    reading = _read_body(application, body, text)
     piece = _open_piece(application, body, text)
     revision = application.store.add_revision(
         piece["id"], text=text, reading=reading.to_dict(), words=reading.words, checked=False
@@ -224,4 +245,4 @@ def delete_writing(writing_id: int) -> dict[str, Any]:
     application = get_app()
     if not application.store.delete_writing(writing_id):
         raise HTTPException(404, f"no writing {writing_id}")
-    return {"ok": True, "totals": application.store.writing_totals()}
+    return {"ok": True, "totals": application.store.writing_totals(language_pair=application.active_pair.id)}

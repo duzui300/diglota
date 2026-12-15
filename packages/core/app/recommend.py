@@ -35,7 +35,8 @@ from typing import Any, Iterable
 
 from .fetch import FetchError, extract_article, fetch_url, search_web
 from . import registers
-from .tutor import SYSTEM, Tutor
+from .languages import DEFAULT_PAIR, LanguagePair
+from .tutor import Tutor
 
 log = logging.getLogger("diglot.recommend")
 
@@ -77,13 +78,13 @@ class Candidate:
         }
 
 
-def probe_words(words: Iterable[dict[str, Any]]) -> dict[str, list[str]]:
-    """Map each saved Spanish term to the English words that would betray it.
-
-    ``el genoma`` / ``the genome`` yields ``{'el genoma': ['genome']}``. Only
-    content words of a decent length survive, because short ones ("rise", "art")
-    match half the internet and would make the score meaningless.
-    """
+def probe_words(
+    words: Iterable[dict[str, Any]], *, pair: LanguagePair | None = None,
+) -> dict[str, list[str]]:
+    """Map each saved target-language term to the base-language words that would betray it."""
+    resolved = pair or DEFAULT_PAIR
+    stop = resolved.base.folded_stopwords | _STOP
+    min_len = resolved.min_probe_length
     probes: dict[str, list[str]] = {}
     for word in words:
         gloss = (word.get("gloss") or "").strip().lower()
@@ -91,9 +92,8 @@ def probe_words(words: Iterable[dict[str, Any]]) -> dict[str, list[str]]:
             continue
         tokens = [
             token for token in re.findall(r"[a-z]{3,}", gloss)
-            if token not in _STOP and len(token) >= MIN_PROBE_LENGTH
+            if token not in stop and len(token) >= min_len
         ]
-        # Keep the two most distinctive words of the gloss.
         tokens.sort(key=len, reverse=True)
         if tokens:
             probes[word["term"]] = tokens[:2]
@@ -126,9 +126,12 @@ def _contains(haystack: str, token: str) -> bool:
 
 
 def suggest_topics(
-    tutor: Tutor, *, words: list[dict[str, Any]], read: list[str], limit: int = 4
+    tutor: Tutor, *, words: list[dict[str, Any]], read: list[str], limit: int = 4,
+    pair: LanguagePair | None = None,
 ) -> list[dict[str, str]]:
     """Ask for search topics that would recycle the learner's vocabulary."""
+    resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
+    base_name = resolved.base.name
     if words:
         deck = "\n".join(f"- {w['term']} ({w.get('gloss') or '?'})" for w in words[:50])
         basis = f"The learner has saved these words:\n{deck}"
@@ -139,17 +142,17 @@ def suggest_topics(
 
     prompt = f"""{basis}{history}
 
-Suggest {limit} search topics for finding *English* long-form articles that would naturally reuse this vocabulary, so that reading them is also revision.
+Suggest {limit} search topics for finding *{base_name}* long-form articles that would naturally reuse this vocabulary, so that reading them is also revision.
 
 Each topic should be a short search query (3-7 words) that would surface essays or encyclopedia articles, not news headlines. Vary them: at least one should stay close to what they already read, and at least one should push into an adjacent area where the same words still appear.
 
 Return JSON:
 {{
   "topics": [
-    {{"query": "the search query", "why": "one short English sentence: which of their words this would bring back"}}
+    {{"query": "the search query", "why": "one short {base_name} sentence: which of their words this would bring back"}}
   ]
 }}"""
-    data, _ = tutor.client.complete_json(prompt, system=SYSTEM, max_tokens=800)
+    data, _ = tutor.client.complete_json(prompt, system=resolved.system_prompt(), max_tokens=800)
     topics = data.get("topics") if isinstance(data, dict) else None
     if not isinstance(topics, list) or not topics:
         raise ValueError("the tutor did not return usable topics")
@@ -236,7 +239,8 @@ def join_topics(topics: list[str]) -> str:
 
 
 def broaden(
-    entries: Iterable[Any], progress: dict[str, dict[str, Any]], *, limit: int = 3
+    entries: Iterable[Any], progress: dict[str, dict[str, Any]], *, limit: int = 3,
+    pair: LanguagePair | None = None,
 ) -> list[dict[str, Any]]:
     """Registers the reader has not touched, and a way into each.
 
@@ -287,7 +291,7 @@ def broaden(
         if met_by_register.get(code, 0):
             continue
         unread = [e for e in have if not met(e.article.slug)]
-        blurb = registers.describe(code)
+        blurb = registers.describe(code, pair=pair)
         # The same subject, asked for as a different kind of writing. Without
         # this every gap suggests one identical search, and clicking three
         # suggestions would return the same three results.
@@ -313,10 +317,16 @@ def broaden(
 # --------------------------------------------------------------------------- #
 
 
-def score_candidate(candidate: Candidate, probes: dict[str, list[str]], proxy: str | None) -> Candidate:
+def score_candidate(
+    candidate: Candidate, probes: dict[str, list[str]], proxy: str | None,
+    *, pair: LanguagePair | None = None,
+) -> Candidate:
     """Fetch one candidate and measure the vocabulary overlap."""
+    resolved = pair or DEFAULT_PAIR
     try:
-        html_text, _ = fetch_url(candidate.url, proxy=proxy, timeout=25)
+        html_text, _ = fetch_url(
+            candidate.url, proxy=proxy, timeout=25, accept_language=resolved.accept_language
+        )
         extracted = extract_article(html_text)
     except FetchError as exc:
         candidate.error = str(exc)
@@ -348,6 +358,7 @@ def recommend(
     per_topic: int = 4,
     max_candidates: int = 10,
     progress: Any = None,
+    pair: LanguagePair | None = None,
 ) -> dict[str, Any]:
     """The whole pipeline. Returns topics, scored candidates and its basis."""
 
@@ -355,18 +366,17 @@ def recommend(
         def step(self, name: str, **_: Any) -> None: ...
         def check(self) -> None: ...
 
+    resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
     progress = progress or _Silent()
 
-    probes = probe_words(words)
+    probes = probe_words(words, pair=resolved)
     progress.step("Thinking of topics that would reuse your words", done=0, total=2)
-    topics = suggest_topics(tutor, words=words, read=read)
+    topics = suggest_topics(tutor, words=words, read=read, pair=resolved)
     progress.check()
 
-    # Gather candidates from every topic in parallel -- each search is an
-    # independent network round trip.
     def search(topic: dict[str, str]) -> list[Candidate]:
         try:
-            results = search_web(topic["query"], proxy=proxy, limit=per_topic)
+            results = search_web(topic["query"], proxy=proxy, limit=per_topic, pair=resolved)
         except FetchError:
             return []
         return [
@@ -389,7 +399,6 @@ def recommend(
             seen.add(candidate.url)
             candidates.append(candidate)
 
-    # Only score as many as we will show; scoring means fetching the page.
     candidates = candidates[:max_candidates]
     progress.check()
 
@@ -399,7 +408,10 @@ def recommend(
         checked = 0
         if candidates:
             with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
-                futures = {pool.submit(score_candidate, c, probes, proxy): c for c in candidates}
+                futures = {
+                    pool.submit(score_candidate, c, probes, proxy, pair=resolved): c
+                    for c in candidates
+                }
                 scored: list[Candidate] = []
                 for future in as_completed(futures):
                     try:
@@ -413,8 +425,6 @@ def recommend(
             candidates = [c for c in scored if c.error is None]
         candidates.sort(key=lambda c: (-c.score, c.words or 10**9))
     else:
-        # No deck yet: fall back to substance, so the first recommendation is
-        # still a real article rather than whatever ranked first.
         candidates.sort(key=lambda c: c.title)
 
     return {
@@ -425,8 +435,8 @@ def recommend(
             "probed": list(probes)[:40],
             "read": len(read),
             "note": (
-                "Scored by fetching each candidate and looking for the English words behind "
-                "your saved Spanish. No score means no deck yet."
+                f"Scored by fetching each candidate and looking for the {resolved.base.name} words behind "
+                f"your saved {resolved.target.name}. No score means no deck yet."
                 if probes else
                 "You have not saved any words yet, so there is nothing to match against. "
                 "These are simply substantial articles on the topics suggested."

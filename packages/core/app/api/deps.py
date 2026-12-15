@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
-from fastapi import HTTPException
+from contextvars import ContextVar
+
+from fastapi import HTTPException, Request
 
 from ..library import LibraryEntry
 from ..runtime import App
 
+_request_app: ContextVar[App | None] = ContextVar("_request_app", default=None)
 
-def get_app() -> App:
-    """Resolve the active :class:`App` through ``app.server.ctx``.
 
-    Delegating to ``app.server.ctx()`` preserves monkeypatch compatibility for
-    the existing unit-test suite without coupling routes to global state.
+def get_app(request: Request | None = None) -> App:
+    """Resolve the active :class:`App`.
+
+    Prefers an app bound to ``request.app.state.app`` (or the current HTTP
+    request contextvar), falling back to ``app.server.ctx()`` so direct route
+    calls and monkeypatched unit tests keep working unchanged.
     """
+    if request is not None:
+        bound = getattr(request.app.state, "app", None)
+        if bound is not None:
+            return bound
+    current = _request_app.get()
+    if current is not None:
+        return current
     from .. import server
 
     return server.ctx()

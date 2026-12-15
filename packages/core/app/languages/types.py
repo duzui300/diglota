@@ -219,6 +219,9 @@ class LanguageProfile:
             "proficiency_scale": self.proficiency_scale,
             "tts_locales": list(self.tts_locales),
             "tts_rate": self.tts_rate,
+            "accent_chars": "".join(
+                sorted(self.accent_chars, key=lambda ch: (not ch.islower(), not ch.isalpha(), ch))
+            ),
             "stopwords": sorted(self._folded_stopwords),
         }
 
@@ -437,6 +440,9 @@ class LanguagePair:
     default_feeds: tuple[tuple[str, str, str], ...] = ()
     min_probe_length: int = 5
     write_placeholder: str = ""
+    cefr_guidance: dict[str, dict[str, str]] = field(default_factory=dict, repr=False, compare=False)
+    weave_examples: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+    register_blurbs: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     _combined_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
 

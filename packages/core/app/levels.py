@@ -30,7 +30,9 @@ override.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from .languages import DEFAULT_PAIR, LanguagePair
 
 
 @dataclass(frozen=True)
@@ -267,11 +269,58 @@ def resolve_weave(code: "Weave | str | None") -> Weave:
     return hits[0] if len(hits) == 1 else BY_WEAVE[DEFAULT_WEAVE]
 
 
-def weave_options() -> list[dict[str, str]]:
+def _adapt_text(text: str, pair: LanguagePair) -> str:
+    return text.replace("Spanish", pair.target.name).replace("English", pair.base.name)
+
+
+def level_for(level: Level | str | None, *, pair: LanguagePair | None = None) -> Level:
+    """Return a level adapted to ``pair``'s CEFR guidance and target language name."""
+    base_level = level if isinstance(level, Level) else resolve_level(level)
+    resolved = pair or DEFAULT_PAIR
+    guidance = (resolved.cefr_guidance or {}).get(base_level.code)
+    if guidance:
+        return replace(
+            base_level,
+            grammar=guidance.get("grammar", _adapt_text(base_level.grammar, resolved)),
+            vocabulary=guidance.get("vocabulary", _adapt_text(base_level.vocabulary, resolved)),
+            gloss_rate=guidance.get("gloss_rate", _adapt_text(base_level.gloss_rate, resolved)),
+        )
+    if resolved.id == DEFAULT_PAIR.id:
+        return base_level
+    return replace(
+        base_level,
+        grammar=_adapt_text(base_level.grammar, resolved),
+        vocabulary=_adapt_text(base_level.vocabulary, resolved),
+        gloss_rate=_adapt_text(base_level.gloss_rate, resolved),
+    )
+
+
+def weave_for(weave: "Weave | str | None", *, pair: LanguagePair | None = None) -> Weave:
+    """Return a weave grain adapted to ``pair``'s target/base languages and worked example."""
+    base_weave = resolve_weave(weave)
+    resolved = pair or DEFAULT_PAIR
+    example = (resolved.weave_examples or {}).get(base_weave.code)
+    if resolved.id == DEFAULT_PAIR.id and not example:
+        return base_weave
+    return replace(
+        base_weave,
+        blurb=_adapt_text(base_weave.blurb, resolved),
+        instruction=_adapt_text(base_weave.instruction, resolved),
+        example=example or _adapt_text(base_weave.example, resolved),
+    )
+
+
+def amounts_for(*, pair: LanguagePair | None = None) -> tuple[tuple[str, float, str], ...]:
+    resolved = pair or DEFAULT_PAIR
+    if resolved.id == DEFAULT_PAIR.id:
+        return AMOUNTS
+    return tuple((label, ratio, _adapt_text(note, resolved)) for label, ratio, note in AMOUNTS)
+
+
+def weave_options(*, pair: LanguagePair | None = None) -> list[dict[str, str]]:
     return [
-        {"code": weave.code, "name": weave.name, "blurb": weave.blurb,
-         "example": weave.example}
-        for weave in WEAVES
+        {"code": w.code, "name": w.name, "blurb": w.blurb, "example": w.example}
+        for w in (weave_for(weave, pair=pair) for weave in WEAVES)
     ]
 
 
@@ -294,48 +343,43 @@ def tolerance_for(target: float, weave: "Weave | str | None" = None) -> float:
 
 
 def describe(level: Level, ratio: float, weave: "Weave | str | None" = None,
-             what: str = "article") -> str:
-    """One line the UI can show under the controls, in plain language.
-
-    ``what`` names the thing being woven, because the same controls serve an
-    imported article and a piece the reader wrote themselves -- and a dialog about
-    someone's own writing should not call it an article.
-    """
+             what: str = "article", *, pair: LanguagePair | None = None) -> str:
+    """One line the UI can show under the controls, in plain language."""
+    resolved_pair = pair or DEFAULT_PAIR
+    target_name = resolved_pair.target.name
+    base_name = resolved_pair.base.name
+    localized_level = level_for(level, pair=resolved_pair)
     percent = round(ratio * 100)
-    resolved = resolve_weave(weave)
+    resolved = weave_for(weave, pair=resolved_pair)
     if resolved.mixes_within_a_sentence:
         if ratio <= 0.26:
-            feel = "Easy going: the Spanish arrives in short, frequent bursts."
+            feel = f"Easy going: the {target_name} arrives in short, frequent bursts."
         elif ratio <= 0.44:
             feel = "A genuine weave: roughly every other sentence turns over."
         elif ratio <= 0.58:
-            feel = "Demanding: Spanish holds the argument and English fills the gaps."
+            feel = f"Demanding: {target_name} holds the argument and {base_name} fills the gaps."
         else:
-            feel = "Immersion: you will be reading Spanish, with English for the hard parts."
+            feel = f"Immersion: you will be reading {target_name}, with {base_name} for the hard parts."
     else:
-        # Sentence grain changes what the number means: the same share of words
-        # arrives in fewer, larger pieces, and a reader is either in a Spanish
-        # sentence or an English one.
         if ratio <= 0.26:
-            feel = "Easy going: a Spanish sentence every few lines, the rest untouched."
+            feel = f"Easy going: a {target_name} sentence every few lines, the rest untouched."
         elif ratio <= 0.44:
-            feel = "A genuine weave: you alternate between whole Spanish and English sentences."
+            feel = f"A genuine weave: you alternate between whole {target_name} and {base_name} sentences."
         elif ratio <= 0.58:
-            feel = "Demanding: most sentences are Spanish, and the English ones are the break."
+            feel = f"Demanding: most sentences are {target_name}, and the {base_name} ones are the break."
         else:
-            feel = "Immersion: nearly every sentence is Spanish."
+            feel = f"Immersion: nearly every sentence is {target_name}."
 
-    if level.code == "auto":
+    if localized_level.code == "auto":
         kind = f"The app will judge the level from the {what} itself."
     else:
-        # First clause only: the full grammar note is a paragraph, and this line
-        # is a caption.
-        kind = f"{level.name}: {level.grammar.split(';')[0].strip()}."
-    return f"{feel} About {percent}% Spanish. {kind}"
+        kind = f"{localized_level.name}: {localized_level.grammar.split(';')[0].strip()}."
+    return f"{feel} About {percent}% {target_name}. {kind}"
 
 
-def options() -> dict:
+def options(*, pair: LanguagePair | None = None) -> dict:
     """The whole taxonomy, for the import dialog to render."""
+    localized_levels = [level_for(level, pair=pair) for level in (*LEVELS, BY_CODE["auto"])]
     return {
         "levels": [
             {
@@ -346,10 +390,13 @@ def options() -> dict:
                 "gloss_rate": level.gloss_rate,
                 "suggested_ratio": level.suggested_ratio,
             }
-            for level in (*LEVELS, BY_CODE["auto"])
+            for level in localized_levels
         ],
-        "weaves": weave_options(),
-        "amounts": [{"label": label, "ratio": ratio, "note": note} for label, ratio, note in AMOUNTS],
+        "weaves": weave_options(pair=pair),
+        "amounts": [
+            {"label": label, "ratio": ratio, "note": note}
+            for label, ratio, note in amounts_for(pair=pair)
+        ],
         "min_ratio": MIN_RATIO,
         "max_ratio": MAX_RATIO,
         "default_level": DEFAULT_LEVEL,

@@ -1,5 +1,6 @@
 /**
- * Library view: shelves, reading-state filters, register filters, live search, and worth-saving panel.
+ * Library view: instant client-side shelves, reading-state & register filters, sort, live search,
+ * onboarding strip, empty-state CTAs, and worth-saving panel.
  */
 
 import { $, $$, escapeHtml, fold, hostOf, shortenText, toast } from '../lib/dom.js';
@@ -9,10 +10,11 @@ import {
   REGISTER_ORDER,
   refreshDuePill,
   setActiveTab,
+  statusInfo,
   store,
 } from '../lib/state.js';
-import { targetName } from '../lib/language.js';
-import { openSharedLesson } from '../modals/modals.js';
+import { baseName, targetName } from '../lib/language.js';
+import { openDiscover, openImport, openSettings, openSharedLesson } from '../modals/modals.js';
 
 const SHELF_FILTERS = [
   ['all', 'All'],
@@ -21,9 +23,30 @@ const SHELF_FILTERS = [
   ['finished', 'Finished'],
 ];
 
+const SORT_OPTIONS = [
+  ['recommended', 'Recommended'],
+  ['known', '% Known'],
+  ['shortest', 'Shortest'],
+  ['level', 'Level'],
+  ['recent', 'Recent'],
+];
+
+const LEVEL_RANK = { A1: 1, A2: 2, B1: 3, B2: 4, C1: 5, C2: 6 };
+
 let libraryFilter = store.get('libraryFilter', 'all');
 let registerFilter = store.get('registerFilter', 'all');
+let librarySort = store.get('librarySort', 'recommended');
 let libraryQuery = '';
+let cachedData = null;
+
+export function invalidateLibraryCache() {
+  cachedData = null;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('diglota:library-changed', invalidateLibraryCache);
+  window.addEventListener('diglota:pair-changed', invalidateLibraryCache);
+}
 
 function articleMatchesFilter(article, filter) {
   const progress = article.progress || {};
@@ -51,7 +74,53 @@ function articleMatchesQuery(article, query) {
   return haystack.includes(fold(query));
 }
 
-function libraryShelvesHtml(articles, query) {
+function knownRatioOf(article) {
+  return Number((((article.coverage || {}).text || {}).token_ratio) || 0);
+}
+
+function levelRankOf(article) {
+  const code = String(article.level || '').trim().toUpperCase().slice(0, 2);
+  return LEVEL_RANK[code] || 99;
+}
+
+function recencyKeyOf(article) {
+  const progress = article.progress || {};
+  return String(
+    progress.last_opened_at
+    || progress.last_opened
+    || progress.completed_at
+    || article.date
+    || '',
+  );
+}
+
+function sortArticles(articles, sortKey) {
+  if (sortKey === 'recommended') return articles;
+  const copy = [...articles];
+  if (sortKey === 'known') {
+    copy.sort((a, b) => knownRatioOf(b) - knownRatioOf(a) || (a.stats.words - b.stats.words));
+  } else if (sortKey === 'shortest') {
+    copy.sort((a, b) => (a.stats.words || 0) - (b.stats.words || 0));
+  } else if (sortKey === 'level') {
+    copy.sort((a, b) => levelRankOf(a) - levelRankOf(b)
+      || (a.stats.spanish_ratio - b.stats.spanish_ratio));
+  } else if (sortKey === 'recent') {
+    copy.sort((a, b) => {
+      const ra = recencyKeyOf(a);
+      const rb = recencyKeyOf(b);
+      if (ra !== rb) return rb.localeCompare(ra);
+      return Number(Boolean(b.imported)) - Number(Boolean(a.imported));
+    });
+  }
+  return copy;
+}
+
+function sortLabelFor(sortKey) {
+  const match = SORT_OPTIONS.find(([key]) => key === sortKey);
+  return match ? match[1] : 'Recommended';
+}
+
+function libraryShelvesHtml(articles, query, sortKey) {
   if (!articles.length) {
     if (query) {
       return `<div class="empty"><h3>Nothing matches “${escapeHtml(query)}”</h3>
@@ -60,10 +129,19 @@ function libraryShelvesHtml(articles, query) {
         <p style="margin-top:14px"><button class="btn ghost sm" id="library-search-clear">
           Clear the search</button></p></div>`;
     }
-    return `<div class="empty"><h3>Nothing ${libraryFilter === 'finished' ? 'finished' : 'unread'}</h3>
+    return `<div class="empty"><h3>Nothing ${libraryFilter === 'finished' ? 'finished' : 'matches these filters'}</h3>
       <p>${libraryFilter === 'finished'
         ? 'Articles you mark as finished will collect here.'
-        : 'Every article has been opened at least once. Try another filter.'}</p></div>`;
+        : 'Try switching back to All or clearing the register filter.'}</p></div>`;
+  }
+
+  if (sortKey !== 'recommended') {
+    const ordered = sortArticles(articles, sortKey);
+    return `<section class="shelf shelf-sorted">
+      <div class="shelf-head"><h2>Sorted by ${escapeHtml(sortLabelFor(sortKey))}</h2>
+        <span class="count">${ordered.length}</span></div>
+      <div class="grid">${ordered.map(articleCard).join('')}</div>
+    </section>`;
   }
 
   const shelves = new Map();
@@ -84,6 +162,44 @@ function nextLesson(articles) {
     const progress = article.progress || {};
     return progress.position > 0.02 && !progress.completed;
   }) || articles.find((article) => !(article.progress || {}).completed) || articles[0];
+}
+
+function onboardingStripHtml(candidate) {
+  if (store.get('onboardingDismissed', false)) return '';
+  const llmReady = Boolean(statusInfo?.llm?.ready);
+  const startHref = candidate ? `#/read/${encodeURIComponent(candidate.slug)}` : '#/library';
+  return `<section class="onboarding-strip" id="onboarding-strip" aria-label="Getting started">
+    <div class="onboarding-head">
+      <span class="onboarding-kicker">Getting started</span>
+      <div class="onboarding-actions">
+        ${llmReady ? '' : '<button type="button" class="btn ghost xs" id="onboarding-connect-ai">Connect an AI model</button>'}
+        <button type="button" class="btn ghost xs" id="onboarding-dismiss" aria-label="Dismiss getting started guide">Dismiss</button>
+      </div>
+    </div>
+    <ol class="onboarding-steps">
+      <li>
+        <span class="step-num">1</span>
+        <div>
+          <a href="${startHref}"><strong>Read a starter lesson</strong></a>
+          <span class="small muted">Begin with light ${escapeHtml(targetName())} woven into ${escapeHtml(baseName())}.</span>
+        </div>
+      </li>
+      <li>
+        <span class="step-num">2</span>
+        <div>
+          <strong>Click any word to save</strong>
+          <span class="small muted">Instant offline glosses build your personal deck as you read.</span>
+        </div>
+      </li>
+      <li>
+        <span class="step-num">3</span>
+        <div>
+          <a href="#/review"><strong>Review with FSRS</strong></a>
+          <span class="small muted">Short spaced-repetition sessions lock words in for your next article.</span>
+        </div>
+      </li>
+    </ol>
+  </section>`;
 }
 
 function featuredLessonHtml(article, allRead) {
@@ -149,29 +265,31 @@ function articleCard(article) {
   const band = coverage.band || 'immersion';
   const hasDeck = (text.types || 0) > 0 && known > 0;
   const langLabel = targetName();
-  return `<article class="card" data-slug="${escapeHtml(article.slug)}" tabindex="0" role="link">
-    <h3>${escapeHtml(article.title)}</h3>
-    ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
-    ${article.preview ? `<p class="preview">${escapeHtml(shortenText(article.preview, 90))}</p>` : ''}
-    <div class="meta">
-      <span class="chip">${ratio}% ${escapeHtml(langLabel)}</span>
-      <span class="chip">${article.stats.words} words</span>
-      ${article.level ? `<span class="chip" title="Estimated CEFR level of the ${escapeHtml(langLabel)}">${escapeHtml(article.level)}</span>` : ''}
-      ${article.register && article.register !== 'unspecified'
-        ? `<span class="chip register" title="${escapeHtml(article.register_blurb || '')}">
-             ${escapeHtml(REGISTER_LABELS[article.register] || article.register)}</span>` : ''}
-      ${hasDeck ? `<span class="chip accent" title="${escapeHtml(coverage.advice || '')}">
-        ${known}% of ${escapeHtml(langLabel)} known</span>` : ''}
-      ${article.imported ? '<span class="chip imported">imported</span>' : ''}
-      ${progress.completed ? '<span class="complete-tick">Read</span>' : ''}
-    </div>
-    ${hasDeck ? `<div class="bar thin band-${escapeHtml(band)}"
-        title="${known}% of the ${escapeHtml(langLabel)} words in this article are already in your deck">
-      <i style="width:${Math.min(known, 100)}%"></i></div>` : ''}
-    ${!progress.completed && progress.position > 0.02
-      ? `<div class="bar thin" title="Where you left off"><i style="width:${Math.round(progress.position * 100)}%"></i></div>` : ''}
+  return `<article class="card" data-slug="${escapeHtml(article.slug)}">
+    <a class="card-open" href="#/read/${encodeURIComponent(article.slug)}">
+      <h3>${escapeHtml(article.title)}</h3>
+      ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
+      ${article.preview ? `<p class="preview">${escapeHtml(shortenText(article.preview, 90))}</p>` : ''}
+      <div class="meta">
+        <span class="chip">${ratio}% ${escapeHtml(langLabel)}</span>
+        <span class="chip">${article.stats.words} words</span>
+        ${article.level ? `<span class="chip" title="Estimated CEFR level of the ${escapeHtml(langLabel)}">${escapeHtml(article.level)}</span>` : ''}
+        ${article.register && article.register !== 'unspecified'
+          ? `<span class="chip register" title="${escapeHtml(article.register_blurb || '')}">
+               ${escapeHtml(REGISTER_LABELS[article.register] || article.register)}</span>` : ''}
+        ${hasDeck ? `<span class="chip accent" title="${escapeHtml(coverage.advice || '')}">
+          ${known}% of ${escapeHtml(langLabel)} known</span>` : ''}
+        ${article.imported ? '<span class="chip imported">imported</span>' : ''}
+        ${progress.completed ? '<span class="complete-tick">Read</span>' : ''}
+      </div>
+      ${hasDeck ? `<div class="bar thin band-${escapeHtml(band)}"
+          title="${known}% of the ${escapeHtml(langLabel)} words in this article are already in your deck">
+        <i style="width:${Math.min(known, 100)}%"></i></div>` : ''}
+      ${!progress.completed && progress.position > 0.02
+        ? `<div class="bar thin" title="Where you left off"><i style="width:${Math.round(progress.position * 100)}%"></i></div>` : ''}
+    </a>
     ${article.imported ? `<div class="card-foot">
-      <button class="btn ghost xs danger-hover" data-remove-lesson="${escapeHtml(article.slug)}"
+      <button type="button" class="btn ghost xs danger-hover" data-remove-lesson="${escapeHtml(article.slug)}"
               title="Delete this lesson's file and its reading progress. Words you saved from it stay in your deck.">Remove</button>
     </div>` : ''}
   </article>`;
@@ -186,9 +304,30 @@ export async function viewLibrary() {
   view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
 
   const data = await api('/api/library');
+  cachedData = data;
+
   if (!data.articles.length) {
-    view.innerHTML = `<div class="empty"><h3>The shelves are empty</h3>
-      <p>Put diglot <code>.md</code> files in the corpus folder, or import one from the web.</p></div>`;
+    const langLabel = targetName();
+    view.innerHTML = `
+      ${data.words === 0 ? onboardingStripHtml(null) : ''}
+      <div class="empty empty-library">
+        <h3>Your ${escapeHtml(langLabel)} shelf is empty</h3>
+        <p>Import a web article, drop an <code>.epub</code>, <code>.txt</code>, or <code>.md</code> file,
+        or search curated long-form feeds to build your first lesson.</p>
+        <div class="row empty-ctas">
+          <button type="button" class="btn primary" id="empty-import">Import file or URL</button>
+          <button type="button" class="btn" id="empty-discover">Discover articles</button>
+          <button type="button" class="btn ghost" id="empty-settings">Settings</button>
+        </div>
+      </div>`;
+    $('#empty-import', view)?.addEventListener('click', () => openImport());
+    $('#empty-discover', view)?.addEventListener('click', openDiscover);
+    $('#empty-settings', view)?.addEventListener('click', openSettings);
+    $('#onboarding-connect-ai', view)?.addEventListener('click', openSettings);
+    $('#onboarding-dismiss', view)?.addEventListener('click', () => {
+      store.set('onboardingDismissed', true);
+      $('#onboarding-strip', view)?.remove();
+    });
     return;
   }
 
@@ -203,8 +342,10 @@ export async function viewLibrary() {
   }
   const presentRegisters = REGISTER_ORDER.filter((code) => registerCounts[code]);
   if (registerFilter !== 'all' && !registerCounts[registerFilter]) registerFilter = 'all';
+  if (!SORT_OPTIONS.some(([k]) => k === librarySort)) librarySort = 'recommended';
 
   const query = libraryQuery.trim();
+  const isFiltered = libraryFilter !== 'all' || registerFilter !== 'all' || Boolean(query);
   const shown = data.articles.filter((a) => articleMatchesFilter(a, libraryFilter)
     && articleMatchesRegister(a, registerFilter) && articleMatchesQuery(a, query));
 
@@ -213,17 +354,24 @@ export async function viewLibrary() {
   const candidate = nextLesson(data.articles);
   const allRead = data.articles.every((article) => (article.progress || {}).completed);
   const langLabel = targetName();
-  const parts = [`<div class="page-head">
+  const parts = [];
+
+  if (data.words === 0) {
+    const strip = onboardingStripHtml(candidate);
+    if (strip) parts.push(strip);
+  }
+
+  parts.push(`<div class="page-head">
       <h1>Your library</h1>
       <p class="library-summary">
         <span>${plural(data.articles.length, 'article', 'articles')}</span>
         <span>${readCount} finished</span>
         <span>${plural(data.words, 'word', 'words')} saved</span>
       </p>
-      <p class="library-note">Shelves run from mostly-English to ${escapeHtml(langLabel)}-dominant, so you can pick the next thing you can actually read.</p>
-    </div>`];
+      <p class="library-note">Shelves run from mostly-${escapeHtml(baseName())} to ${escapeHtml(langLabel)}-dominant, so you can pick the next thing you can actually read.</p>
+    </div>`);
 
-  parts.push(featuredLessonHtml(candidate, allRead));
+  parts.push(`<div id="library-feature-wrap" ${isFiltered ? 'hidden' : ''}>${featuredLessonHtml(candidate, allRead)}</div>`);
 
   parts.push(`<div class="library-toolbar">
     <div class="row filter-row" role="group" aria-label="Filter articles">
@@ -234,6 +382,9 @@ export async function viewLibrary() {
     </div>
     <div class="library-tools">
       <span class="small muted" id="library-match" aria-live="polite"></span>
+      <select id="library-sort" class="library-sort" aria-label="Sort lessons">
+        ${SORT_OPTIONS.map(([key, label]) => `<option value="${escapeHtml(key)}" ${key === librarySort ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
+      </select>
       <input type="search" id="library-search" class="library-search"
              placeholder="Search titles, authors, sources…" aria-label="Search the library"
              value="${escapeHtml(libraryQuery)}">
@@ -254,10 +405,10 @@ export async function viewLibrary() {
     </div>`);
   }
 
-  parts.push(`<div id="library-shelves">${libraryShelvesHtml(shown, query)}</div>`);
+  parts.push(`<div id="library-shelves">${libraryShelvesHtml(shown, query, librarySort)}</div>`);
 
-  if ((data.worth_saving || []).length && libraryFilter === 'all') {
-    parts.push(`<div class="panel worth">
+  if ((data.worth_saving || []).length) {
+    parts.push(`<div id="library-worth-wrap" ${libraryFilter === 'all' ? '' : 'hidden'}><div class="panel worth">
       <h3>Words you keep looking up</h3>
       <p class="panel-sub">You have looked these up more than once and not saved them yet.
         That usually means they have not stuck.</p>
@@ -268,37 +419,21 @@ export async function viewLibrary() {
             title="Looked up ${word.times} times">
           ${escapeHtml(word.term)} <span class="muted">${word.times}×</span></button>`).join('')}
       </div>
-    </div>`);
+    </div></div>`);
   }
 
   view.innerHTML = parts.join('');
 
+  $('#onboarding-connect-ai', view)?.addEventListener('click', openSettings);
+  $('#onboarding-dismiss', view)?.addEventListener('click', () => {
+    store.set('onboardingDismissed', true);
+    $('#onboarding-strip', view)?.remove();
+  });
+
   const openShare = $('#btn-open-share', view);
   if (openShare) openShare.addEventListener('click', openSharedLesson);
 
-  $$('[data-filter]', view).forEach((button) => button.addEventListener('click', () => {
-    libraryFilter = button.dataset.filter;
-    store.set('libraryFilter', libraryFilter);
-    viewLibrary();
-  }));
-  $$('[data-register]', view).forEach((button) => button.addEventListener('click', () => {
-    registerFilter = button.dataset.register;
-    store.set('registerFilter', registerFilter);
-    viewLibrary();
-  }));
-
   const wireCards = (scope) => {
-    $$('.card', scope).forEach((card) => {
-      card.addEventListener('click', () => {
-        location.hash = `#/read/${encodeURIComponent(card.dataset.slug)}`;
-      });
-      card.addEventListener('keydown', (event) => {
-        if (event.target !== card) return;
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        location.hash = `#/read/${encodeURIComponent(card.dataset.slug)}`;
-      });
-    });
     $$('[data-remove-lesson]', scope).forEach((button) => button.addEventListener('click', async (event) => {
       event.stopPropagation();
       if (button.dataset.armed !== '1') {
@@ -318,6 +453,10 @@ export async function viewLibrary() {
       try {
         const result = await api(`/api/article/${encodeURIComponent(button.dataset.removeLesson)}`,
           { method: 'DELETE' });
+        invalidateLibraryCache();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('diglota:library-changed'));
+        }
         toast(`Removed. Your ${result.words_kept} saved words stay in the deck.`);
         viewLibrary();
       } catch (err) {
@@ -331,26 +470,44 @@ export async function viewLibrary() {
   };
   wireCards(view);
 
-  const search = $('#library-search');
-  const match = $('#library-match');
-  const filtered = () => data.articles.filter((a) => articleMatchesFilter(a, libraryFilter)
-    && articleMatchesRegister(a, registerFilter) && articleMatchesQuery(a, libraryQuery.trim()));
+  const search = $('#library-search', view);
+  const sortEl = $('#library-sort', view);
+  const match = $('#library-match', view);
+  const featureWrap = $('#library-feature-wrap', view);
+  const worthWrap = $('#library-worth-wrap', view);
+
+  const filtered = () => {
+    const articles = (cachedData && cachedData.articles) || [];
+    const q = libraryQuery.trim();
+    return articles.filter((a) => articleMatchesFilter(a, libraryFilter)
+      && articleMatchesRegister(a, registerFilter) && articleMatchesQuery(a, q));
+  };
 
   const paintMatch = (rows) => {
     if (!match) return;
-    match.textContent = libraryQuery.trim()
-      ? `${rows.length} of ${data.articles.length} match${rows.length === 1 ? '' : 'es'}`
+    const total = ((cachedData && cachedData.articles) || []).length;
+    const active = libraryFilter !== 'all' || registerFilter !== 'all' || Boolean(libraryQuery.trim());
+    match.textContent = active
+      ? `${rows.length} of ${total} ${rows.length === 1 ? 'lesson' : 'lessons'}`
       : (counts.reading ? `${counts.reading} part-read` : '');
   };
 
   const refilter = () => {
-    const host = $('#library-shelves');
+    const host = $('#library-shelves', view);
     if (!host) return;
+    const q = libraryQuery.trim();
+    const active = libraryFilter !== 'all' || registerFilter !== 'all' || Boolean(q);
+    if (featureWrap) featureWrap.hidden = active;
+    if (worthWrap) worthWrap.hidden = libraryFilter !== 'all';
+
+    $$('[data-filter]', view).forEach((b) => b.classList.toggle('active', b.dataset.filter === libraryFilter));
+    $$('[data-register]', view).forEach((b) => b.classList.toggle('active', b.dataset.register === registerFilter));
+
     const rows = filtered();
-    host.innerHTML = libraryShelvesHtml(rows, libraryQuery.trim());
+    host.innerHTML = libraryShelvesHtml(rows, q, librarySort);
     paintMatch(rows);
     wireCards(host);
-    const clear = $('#library-search-clear');
+    const clear = $('#library-search-clear', host);
     if (clear) clear.addEventListener('click', () => setQuery(''));
   };
 
@@ -360,6 +517,24 @@ export async function viewLibrary() {
     refilter();
     if (search) search.focus();
   };
+
+  $$('[data-filter]', view).forEach((button) => button.addEventListener('click', () => {
+    libraryFilter = button.dataset.filter;
+    store.set('libraryFilter', libraryFilter);
+    refilter();
+  }));
+  $$('[data-register]', view).forEach((button) => button.addEventListener('click', () => {
+    registerFilter = button.dataset.register;
+    store.set('registerFilter', registerFilter);
+    refilter();
+  }));
+  if (sortEl) {
+    sortEl.addEventListener('change', () => {
+      librarySort = sortEl.value;
+      store.set('librarySort', librarySort);
+      refilter();
+    });
+  }
 
   paintMatch(shown);
   if (search) {

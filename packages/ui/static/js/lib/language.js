@@ -76,6 +76,7 @@ const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Scr
 const TRIM_PUNCT_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 
 let activePair = clonePair(DEFAULT_PAIR);
+let availablePairs = [clonePair(DEFAULT_PAIR)];
 
 function clonePair(pair) {
   return {
@@ -83,6 +84,10 @@ function clonePair(pair) {
     base: { ...pair.base, tts_locales: [...(pair.base.tts_locales || [])], stopwords: [...(pair.base.stopwords || [])] },
     target: { ...pair.target, tts_locales: [...(pair.target.tts_locales || [])], stopwords: [...(pair.target.stopwords || [])] },
   };
+}
+
+export function getAvailablePairs() {
+  return availablePairs.map(clonePair);
 }
 
 function mergeProfile(fallback, incoming) {
@@ -126,8 +131,35 @@ export function setLanguagePair(pair) {
  */
 export function hydrateLanguage(payload) {
   if (!payload || typeof payload !== 'object') return activePair;
-  const candidate = payload.active || payload.pair || payload.language_pair || payload.language
-    || (payload.base && payload.target ? payload : null);
+  const list = Array.isArray(payload.pairs)
+    ? payload.pairs
+    : (Array.isArray(payload.languages) ? payload.languages : null);
+  if (list && list.length) {
+    availablePairs = list.filter((p) => p && typeof p === 'object' && p.id && p.target && p.base);
+  }
+
+  let candidate = null;
+  if (typeof payload.active === 'string') {
+    candidate = availablePairs.find((p) => p.id === payload.active) || null;
+  } else if (payload.active && typeof payload.active === 'object') {
+    candidate = payload.active;
+  }
+  if (!candidate && payload.language && typeof payload.language === 'object') {
+    candidate = payload.language;
+  }
+  if (!candidate && typeof payload.active_pair === 'string') {
+    candidate = availablePairs.find((p) => p.id === payload.active_pair) || null;
+  }
+  if (!candidate && payload.pair && typeof payload.pair === 'object') {
+    candidate = payload.pair;
+  }
+  if (!candidate && payload.language_pair && typeof payload.language_pair === 'object') {
+    candidate = payload.language_pair;
+  }
+  if (!candidate && payload.base && payload.target) {
+    candidate = payload;
+  }
+
   if (candidate && (candidate.base || candidate.target)) {
     return setLanguagePair(candidate);
   }
@@ -144,11 +176,97 @@ export async function loadLanguagePair(fetcher, url = '/api/languages') {
   }
 }
 
+export function syncLanguageLabels() {
+  if (typeof document === 'undefined') return;
+  const tName = targetName();
+  const bName = baseName();
+  document.title = `Diglota: read ${tName} into ${bName}`;
+
+  const btnFade = document.getElementById('btn-mode-fade');
+  if (btnFade) {
+    btnFade.textContent = `Fade ${bName}`;
+    btnFade.title = `Fade ${bName} so ${tName} stands out (F)`;
+  }
+  const btnTarget = document.getElementById('btn-mode-target');
+  if (btnTarget) {
+    btnTarget.textContent = `${tName} only`;
+    btnTarget.title = `Hide ${bName} and read only ${tName} (E)`;
+  }
+  const playerTargetOnly = document.getElementById('player-target-only');
+  if (playerTargetOnly) {
+    playerTargetOnly.textContent = `${tName} only`;
+    playerTargetOnly.title = `Read only ${tName} phrases aloud`;
+  }
+
+  const switcher = document.getElementById('pair-switcher');
+  if (switcher) {
+    const pairs = availablePairs.length ? availablePairs : [activePair];
+    const desired = pairs.map((p) => `${p.id}:${p.target?.name || p.id}`).join('|');
+    if (switcher.dataset.pairs !== desired) {
+      switcher.innerHTML = pairs.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label || `${p.target?.name || p.id}`)}</option>`).join('');
+      switcher.dataset.pairs = desired;
+    }
+    switcher.value = activePair.id;
+  }
+}
+
 export const targetCode = () => activePair.target.code || 'es';
 export const baseCode = () => activePair.base.code || 'en';
 export const targetName = () => activePair.target.name || 'Spanish';
 export const baseName = () => activePair.base.name || 'English';
 export const writePlaceholder = () => activePair.write_placeholder || DEFAULT_PAIR.write_placeholder;
+
+export function accentChars() {
+  const raw = String((activePair && activePair.target && activePair.target.accent_chars) || '');
+  if (!raw) return [];
+  const chars = [...raw];
+  const lowerSet = new Set(chars.filter((c) => c === c.toLowerCase() && c !== c.toUpperCase()));
+  const seen = new Set();
+  const out = [];
+  for (const ch of chars) {
+    if (ch !== ch.toLowerCase() && lowerSet.has(ch.toLowerCase())) continue;
+    if (seen.has(ch)) continue;
+    seen.add(ch);
+    out.push(ch);
+  }
+  return out;
+}
+
+const ES_REFLEXIVE_RE = /(?:se|me|te|nos|os|lo|la|le|los|las|les)$/;
+const ES_ENDING_RE = /(?:ando|iendo|ado|ido|ar|er|ir|es|os|as|o|a|e|s)$/;
+const FR_ENDING_RE = /(?:aient|erait|irait|ions|iez|ons|ez|ent|ant|ais|ait|er|ir|re|es|s|e)$/;
+
+export function stemWord(word) {
+  let text = fold(String(word || '').trim().replace(TRIM_PUNCT_RE, ''));
+  if (!text) return '';
+  const code = targetCode();
+  if (code === 'es') {
+    if (text.length > 6) text = text.replace(ES_REFLEXIVE_RE, '');
+    text = text.replace(/ue/g, 'o').replace(/ie/g, 'e');
+    const trimmed = text.replace(ES_ENDING_RE, '');
+    return (trimmed.length >= 3 ? trimmed : text).slice(0, 6);
+  }
+  if (code === 'fr') {
+    if (text.includes("'") || text.includes('’')) {
+      text = text.split(/['’]/).pop() || text;
+    }
+    const trimmed = text.replace(FR_ENDING_RE, '');
+    return (trimmed.length >= 3 ? trimmed : text).slice(0, 6);
+  }
+  return text.slice(0, 6);
+}
+
+export function isTargetStopword(word) {
+  const folded = fold(word);
+  if (!folded) return true;
+  const stops = activePair.target.stopwords && activePair.target.stopwords.length
+    ? activePair.target.stopwords
+    : DEFAULT_SPANISH_STOPWORDS;
+  for (const stop of stops) {
+    if (fold(stop) === folded) return true;
+  }
+  return DEFAULT_BLANK_STOPWORDS.has(folded);
+}
 
 export function isTargetLang(lang) {
   return String(lang || '') === targetCode();
@@ -367,18 +485,33 @@ export function blankOut(sentence, term) {
   }
 
   const clean = (word) => word.replace(/[.,;:!?¡¿"“”]/g, '');
+  const trimmedTerm = clean(targetTerm).trim();
+  const exactTermPattern = trimmedTerm
+    ? new RegExp(
+        `(?<![\\p{L}\\p{N}\\p{M}])(${trimmedTerm.split(/\s+/).map(escapeRegExp).join('\\s+')})(?![\\p{L}\\p{N}\\p{M}])`,
+        'iu',
+      )
+    : null;
+  if (exactTermPattern && exactTermPattern.test(text)) {
+    const kind = trimmedTerm.includes(' ') ? 'phrase' : 'word';
+    return { sentence: text.replace(exactTermPattern, '_____'), kind };
+  }
+
   const words = targetTerm.split(/[\s/,(]+/).map(clean).filter(Boolean);
   const stopwords = activeBlankStopwords();
-  const content = words.filter((w) => w.length >= 3 && !stopwords.has(fold(w)));
+  const content = words.filter((w) => w.length >= 2 && !stopwords.has(fold(w)));
 
   if (content.length >= 2) {
     const first = content[0];
     const last = content[content.length - 1];
-    const firstHead = first.slice(0, Math.max(4, first.length - 2));
-    const lastHead = last.slice(0, Math.max(4, last.length - 2));
+    const firstPart = first.length >= 4
+      ? `${escapeRegExp(first.slice(0, Math.max(4, first.length - 2)))}[^\\s.,;:!?。！？]*`
+      : escapeRegExp(first);
+    const lastPart = last.length >= 4
+      ? `${escapeRegExp(last.slice(0, Math.max(4, last.length - 2)))}[^\\s.,;:!?。！？]*`
+      : `${escapeRegExp(last)}(?![\\p{L}\\p{N}\\p{M}])`;
     const pattern = new RegExp(
-      `(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(firstHead)}[^\\s.,;:!?。！？]*`
-      + `[^.!?。！？]{0,42}?${escapeRegExp(lastHead)}[^\\s.,;:!?。！？]*)`,
+      `(?<![\\p{L}\\p{N}\\p{M}])(${firstPart}[^.!?。！？]{0,42}?${lastPart})`,
       'iu',
     );
     if (pattern.test(text)) {
@@ -386,12 +519,22 @@ export function blankOut(sentence, term) {
     }
   }
 
-  for (const candidate of content.length ? content : words) {
+  const candidates = content.length
+    ? content
+    : [...words].sort((a, b) => b.length - a.length);
+  for (const candidate of candidates) {
+    const exactRe = new RegExp(
+      `(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(candidate)})(?![\\p{L}\\p{N}\\p{M}])`,
+      'iu',
+    );
+    if (exactRe.test(text)) {
+      return { sentence: text.replace(exactRe, '_____'), kind: 'word' };
+    }
     if (candidate.length < 4) continue;
     const head = candidate.slice(0, Math.max(4, candidate.length - 2));
-    const pattern = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(head)}[^\\s.,;:!?。！？]*)`, 'iu');
-    if (pattern.test(text)) {
-      return { sentence: text.replace(pattern, '_____'), kind: 'word' };
+    const stemRe = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(head)}[^\\s.,;:!?。！？]*)`, 'iu');
+    if (stemRe.test(text)) {
+      return { sentence: text.replace(stemRe, '_____'), kind: 'word' };
     }
   }
   return null;

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .diglot import parse_spans
+from .languages import DEFAULT_PAIR, LanguagePair
 from .vocab import fold, stem
 
 # Enough to be a piece of writing, short enough to finish in one sitting. The
@@ -79,15 +80,37 @@ class Reading:
         return round(self.spanish_words / total, 3) if total else 0.0
 
     @property
+    def target_words(self) -> int:
+        return self.spanish_words
+
+    @property
+    def base_words(self) -> int:
+        return self.english_words
+
+    @property
+    def target_share(self) -> float:
+        return self.spanish_share
+
+    @property
     def enough(self) -> bool:
         """Whether the piece reached the length the prompt asked for."""
         return self.words >= MIN_WORDS
 
     def to_dict(self) -> dict[str, Any]:
-        return {"words": self.words, "sentences": self.sentences, "distinct": self.distinct,
-                "spanish_words": self.spanish_words, "english_words": self.english_words,
-                "spanish_share": self.spanish_share, "used": self.used, "missed": self.missed,
-                "enough": self.enough}
+        return {
+            "words": self.words,
+            "sentences": self.sentences,
+            "distinct": self.distinct,
+            "spanish_words": self.spanish_words,
+            "english_words": self.english_words,
+            "spanish_share": self.spanish_share,
+            "target_words": self.spanish_words,
+            "base_words": self.english_words,
+            "target_share": self.spanish_share,
+            "used": self.used,
+            "missed": self.missed,
+            "enough": self.enough,
+        }
 
 
 # --------------------------------------------------------------------------- #
@@ -179,8 +202,25 @@ MAX_NOTES = 12
 NOTE_KINDS = ("good", "fix", "style")
 
 
-def mode_options() -> list[dict[str, str]]:
-    return [dict(mode) for mode in MODES]
+def _adapt_mode(mode: dict[str, str], pair: LanguagePair) -> dict[str, str]:
+    if pair.id == DEFAULT_PAIR.id:
+        return dict(mode)
+    target_name = pair.target.name
+    base_name = pair.base.name
+    return {
+        key: value.replace("Spanish", target_name).replace("English", base_name)
+        for key, value in mode.items()
+    }
+
+
+def mode_for(mode_id: str, *, pair: LanguagePair | None = None) -> dict[str, str]:
+    resolved = pair or DEFAULT_PAIR
+    return _adapt_mode(BY_MODE.get(mode_id) or MODES[0], resolved)
+
+
+def mode_options(*, pair: LanguagePair | None = None) -> list[dict[str, str]]:
+    resolved = pair or DEFAULT_PAIR
+    return [_adapt_mode(mode, resolved) for mode in MODES]
 
 
 def keep_notes(text: str, notes: Any) -> list[dict[str, str]]:
@@ -221,21 +261,10 @@ def prompt_for(
     shaky: list[str] | None = None,
     saved: list[str] | None = None,
     quotes: list[str] | None = None,
+    pair: LanguagePair | None = None,
 ) -> Prompt:
-    """Assemble something worth writing about out of what the reader already has.
-
-    The sources are combined in priority order rather than one falling back to
-    the next: words the reader keeps looking up come first, then words they saved
-    recently, then the words from a sentence they chose to keep. A prompt that
-    mixes two words they struggle with and one they know is easier to actually
-    write than three they cannot reach for, and easier is what gets a piece
-    finished.
-
-    ``topics`` is the same title-derived subject the discovery engine uses, so a
-    reader who has been reading about language models is asked to write about
-    language models rather than about something unrelated.
-    """
-    words = _pick_words([*(shaky or []), *(saved or []), *(quotes or [])])
+    """Assemble something worth writing about out of what the reader already has."""
+    words = _pick_words([*(shaky or []), *(saved or []), *(quotes or [])], pair=pair)
     topic = (topics or [""])[0].strip()
     source = ""
     if shaky:
@@ -260,20 +289,18 @@ def prompt_for(
     return Prompt(topic=topic, words=words, instruction=instruction, source=source)
 
 
-def _pick_words(candidates: list[str], *, limit: int = 3) -> list[str]:
-    """Distinct, non-overlapping words, in the order they were offered.
-
-    Overlapping is the thing to avoid: asking for both ``volverse`` and ``se
-    vuelve`` is asking for one word twice, and a reader who notices will trust
-    the prompt less.
-    """
+def _pick_words(
+    candidates: list[str], *, limit: int = 3, pair: LanguagePair | None = None,
+) -> list[str]:
+    """Distinct, non-overlapping words, in the order they were offered."""
+    resolved = pair or DEFAULT_PAIR
     out: list[str] = []
     stems: set[str] = set()
     for candidate in candidates:
         term = str(candidate or "").strip()
         if not term or len(term) < 3:
             continue
-        key = stem(term)
+        key = resolved.target.stem(term)
         if key in stems:
             continue
         stems.add(key)
@@ -288,58 +315,55 @@ def _pick_words(candidates: list[str], *, limit: int = 3) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
-def read(text: str, *, prompt: Prompt | None = None) -> Reading:
-    """Measure a piece of writing with no model and no guessing.
-
-    The language split uses the reader's own segmenter, so "how much of this is
-    actually Spanish" is answered the same way the app answers it for an article
-    -- and being told that half your paragraph is English is the most useful
-    thing a first free-writing attempt can learn.
-    """
+def read(
+    text: str, *, prompt: Prompt | None = None, pair: LanguagePair | None = None,
+) -> Reading:
+    """Measure a piece of writing with no model and no guessing."""
+    resolved = pair or DEFAULT_PAIR
     body = (text or "").strip()
     result = Reading()
     if not body:
         return result
 
-    spanish: list[str] = []
-    english: list[str] = []
-    for span in parse_spans(body.replace("\n", " ")):
-        bucket = spanish if span.lang == "es" else english
-        bucket.extend(_WORD.findall(span.text))
+    target_code = resolved.target.code
+    target_bucket: list[str] = []
+    base_bucket: list[str] = []
+    for span in parse_spans(body.replace("\n", " "), pair=resolved):
+        is_target = span.lang == target_code
+        profile = resolved.target if is_target else resolved.base
+        tokens = _WORD.findall(span.text) if profile.word_spaced else profile.tokenize(span.text)
+        (target_bucket if is_target else base_bucket).extend(tokens)
 
-    result.spanish_words = len(spanish)
-    result.english_words = len(english)
-    result.words = len(spanish) + len(english)
-    result.distinct = len({fold(word) for word in spanish + english})
+    result.spanish_words = len(target_bucket)
+    result.english_words = len(base_bucket)
+    result.words = len(target_bucket) + len(base_bucket)
+    result.distinct = len({resolved.target.fold(word) for word in target_bucket + base_bucket})
     result.sentences = len([s for s in _SENTENCE.split(body) if s.strip()])
 
     if prompt and prompt.words:
-        written = {stem(word) for word in spanish + english}
-        result.used = [term for term in prompt.words if stem(term) in written]
-        result.missed = [term for term in prompt.words if stem(term) not in written]
+        written = {resolved.target.stem(word) for word in target_bucket + base_bucket}
+        result.used = [term for term in prompt.words if resolved.target.stem(term) in written]
+        result.missed = [term for term in prompt.words if resolved.target.stem(term) not in written]
     return result
 
 
-def usage_note(reading: Reading) -> str:
-    """One sentence about the piece, chosen by what is most worth saying.
-
-    Ordered by what a learner should hear first. Being asked to write Spanish and
-    writing English is the failure worth naming; a short piece is worth a nudge;
-    using every prompted word is worth saying out loud, because it is the whole
-    point of the prompt.
-    """
+def usage_note(reading: Reading, *, pair: LanguagePair | None = None) -> str:
+    """One sentence about the piece, chosen by what is most worth saying."""
+    resolved = pair or DEFAULT_PAIR
+    target_name = resolved.target.name
+    base_name = resolved.base.name
     if reading.words == 0:
         return "Nothing written yet."
-    if reading.spanish_share < 0.5:
-        return (f"{round((1 - reading.spanish_share) * 100)}% of this is English. "
-                f"That is a normal first attempt. Try again and push the Spanish share up.")
+    if reading.target_share < 0.5:
+        return (f"{round((1 - reading.target_share) * 100)}% of this is {base_name}. "
+                f"That is a normal first attempt. Try again and push the {target_name} share up.")
     if not reading.enough:
         return (f"{reading.words} words. Worth going further: the interesting problems "
                 f"appear after the first easy sentences.")
     if reading.missed and not reading.used:
-        return f"None of the prompted words made it in. Try weaving one of them in."
+        return "None of the prompted words made it in. Try weaving one of them in."
     if reading.used and not reading.missed:
-        return f"Every prompted word, used. That is the exercise done."
+        return "Every prompted word, used. That is the exercise done."
     if reading.used:
         return f"Good: {', '.join(reading.used)} used. Missing: {', '.join(reading.missed)}."
-    return f"{reading.words} words, {round(reading.spanish_share * 100)}% Spanish."
+    return f"{reading.words} words, {round(reading.target_share * 100)}% {target_name}."

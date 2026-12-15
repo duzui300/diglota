@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 from typing import Any
 
@@ -10,10 +11,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
-from ...glossary import STOPWORDS
 from ...runtime import DECK_PAGE_LIMIT
+from ...tutor import cache_key
 from ..deps import get_app
-from ..schemas import ReviewBody, SaveWordBody
+from ..schemas import ClozeBody, ReviewBody, SaveWordBody, UndoReviewBody
 
 router = APIRouter()
 
@@ -41,14 +42,15 @@ def lookup(
     if not term:
         raise HTTPException(400, "term is required")
 
+    pair_id = application.active_pair.id
     data = application.resolve_word(term, sentence, slug, deep=deep, fresh=fresh)
     lemma = str(data.get("lemma") or term)
     application.store.log_lookup(
         term=term, lemma=lemma, gloss=data.get("gloss"),
-        article_slug=slug, context=sentence or None,
+        article_slug=slug, context=sentence or None, language_pair=pair_id,
     )
-    data["looked_up_before"] = application.store.lookup_count(lemma)
-    data["quotes"] = application.store.quotes_using(term)
+    data["looked_up_before"] = application.store.lookup_count(lemma, language_pair=pair_id)
+    data["quotes"] = application.store.quotes_using(term, language_pair=pair_id)
     return data
 
 
@@ -61,24 +63,33 @@ def glossary() -> dict[str, Any]:
 
 @router.get("/api/lookups")
 def lookups(minimum: int = 2) -> dict[str, Any]:
-    return {"words": get_app().store.frequent_lookups(minimum=minimum, skip=STOPWORDS)}
+    application = get_app()
+    pair = application.active_pair
+    return {
+        "words": application.store.frequent_lookups(
+            minimum=minimum, skip=pair.combined_stopwords, language_pair=pair.id
+        )
+    }
 
 
 @router.post("/api/word/save")
 def save_word(body: SaveWordBody) -> dict[str, Any]:
     application = get_app()
+    pair_id = application.active_pair.id
     word = application.store.add_word(
         term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
         note=body.note, article_slug=body.article_slug, context=body.context,
+        language_pair=pair_id,
     )
-    return {"word": word, "total": application.store.word_count()}
+    return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
 
 
 @router.get("/api/words")
 def words(search: str | None = None) -> dict[str, Any]:
     application = get_app()
-    rows = application.store.list_words(limit=DECK_PAGE_LIMIT)
-    titles = {entry.article.slug: entry.article.title for entry in application.library.all()}
+    pair_id = application.active_pair.id
+    rows = application.store.list_words(limit=DECK_PAGE_LIMIT, language_pair=pair_id)
+    titles = {entry.article.slug: entry.article.title for entry in application.library.all(pair_id=pair_id)}
     for row in rows:
         row["article_title"] = titles.get(row.get("article_slug") or "", "")
 
@@ -91,7 +102,7 @@ def words(search: str | None = None) -> dict[str, Any]:
         ]
     return {
         "words": rows,
-        "total": application.store.word_count(),
+        "total": application.store.word_count(language_pair=pair_id),
         "limit": DECK_PAGE_LIMIT,
         "matched": len(rows),
     }
@@ -107,12 +118,12 @@ def delete_word(word_id: int) -> dict[str, Any]:
 def export_csv() -> StreamingResponse:
     application = get_app()
     pair = application.active_pair
-    rows = application.store.export_rows()
+    rows = application.store.export_rows(language_pair=pair.id)
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow([
         pair.target.name, pair.base.name, "Part of speech",
-        "Context", "Article", "Interval (days)", "Ease",
+        "Context", "Article", "Interval (days)", "Stability", "Difficulty",
     ])
     for row in rows:
         writer.writerow([
@@ -122,7 +133,8 @@ def export_csv() -> StreamingResponse:
             _csv_safe(row["context"] or ""),
             _csv_safe(row["article_slug"] or ""),
             f"{row['interval_days'] or 0:.1f}",
-            f"{row['ease'] or 2.5:.2f}",
+            f"{row['stability'] or 0:.2f}",
+            f"{row['difficulty'] or 0:.2f}",
         ])
     buffer.seek(0)
     return StreamingResponse(
@@ -135,8 +147,9 @@ def export_csv() -> StreamingResponse:
 @router.get("/api/vocabulary-index")
 def vocabulary_index() -> dict[str, Any]:
     application = get_app()
-    index = application.library.vocabulary_index()
-    known = application.store.known_terms()
+    pair_id = application.active_pair.id
+    index = application.library.vocabulary_index(pair_id=pair_id)
+    known = application.store.known_terms(language_pair=pair_id)
     out: dict[str, list[dict[str, str]]] = {}
     for key, record in index.items():
         if key not in known:
@@ -151,14 +164,63 @@ def vocabulary_index() -> dict[str, Any]:
 @router.get("/api/review")
 def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
     application = get_app()
-    cards = application.store.due_cards(limit=limit, include_new=new)
+    pair_id = application.active_pair.id
+    cards = application.store.due_cards(limit=limit, include_new=new, language_pair=pair_id)
     for card in cards:
         if card.get("context"):
             continue
         entry = application.library.get(card.get("article_slug") or "")
         if entry is not None:
             card["context"] = entry.article.context_for(card["term"])
-    return {"cards": cards, "due": application.store.due_count()}
+    return {"cards": cards, "due": application.store.due_count(language_pair=pair_id)}
+
+
+@router.post("/api/review/undo")
+def undo_review(body: UndoReviewBody) -> dict[str, Any]:
+    application = get_app()
+    restored = application.store.undo_review(body.review_id)
+    if restored is None:
+        row = application.store.conn.execute(
+            "SELECT card_id FROM reviews WHERE id = ?",
+            (body.review_id,),
+        ).fetchone()
+        if row is not None:
+            latest = application.store.conn.execute(
+                "SELECT MAX(id) FROM reviews WHERE card_id = ?",
+                (int(row["card_id"]),),
+            ).fetchone()
+            if latest is not None and int(latest[0]) != body.review_id:
+                raise HTTPException(409, "only the latest review for a card can be undone")
+        raise HTTPException(404, f"no review {body.review_id}")
+    return {
+        "ok": True,
+        "card": restored,
+        "due": application.store.due_count(language_pair=application.active_pair.id),
+    }
+
+
+@router.post("/api/review/cloze")
+def review_cloze(body: ClozeBody) -> dict[str, Any]:
+    application = get_app()
+    word = body.word.strip()
+    sentence = body.sentence.strip()
+    if not word or not sentence:
+        return {"sentence": None, "cached": False}
+
+    pair_id = application.active_pair.id
+    digest = hashlib.sha1(sentence.encode("utf-8")).hexdigest()[:16]
+    key = cache_key("cloze", vocab.fold(word), digest, pair=pair_id)
+    cached = application.store.cache_get(key)
+    if isinstance(cached, dict) and "sentence" in cached:
+        return {"sentence": cached["sentence"], "cached": True}
+
+    tutor = application.lookup_tutor or application.tutor
+    if tutor is None:
+        return {"sentence": None, "cached": False}
+
+    blanked = tutor.cloze_candidates(word=word, sentence=sentence)
+    application.store.cache_put(key, {"sentence": blanked})
+    return {"sentence": blanked, "cached": False}
 
 
 @router.post("/api/review/{card_id}")

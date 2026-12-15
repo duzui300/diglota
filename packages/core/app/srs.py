@@ -1,150 +1,269 @@
-"""Spaced repetition scheduling.
+"""Pure-Python FSRS-4.5 spaced-repetition scheduler.
 
-A deliberately plain SM-2. The interesting decisions for a *reading* app are
-not in the interval arithmetic but in what gets scheduled and when a card is
-allowed to retire:
-
-*   A word met in an article is worth more than a word met in a word list, so
-    every card carries the sentence it came from and reviews show that sentence
-    rather than an isolated gloss.
-*   Four buttons (again / hard / good / easy) map onto SM-2's 0-5 quality
-    scale. "Easy" is not just "good but sooner" -- it also raises the ease
-    factor, which is what makes a genuinely known word stop appearing.
-*   A lapsed card comes back in ten minutes, not tomorrow. Forgetting something
-    you just proved you knew is a same-session problem.
-
-The functions here are pure: they take a state and a rating and return a new
-state plus a due time. That keeps the whole scheduler testable without a
-database or a clock.
+Zero external dependencies. All scheduling functions are pure with respect to
+time (accepting ``now``) so the scheduler is deterministic and trivially
+testable without a database or clock.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+import math
+import random
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Sequence
 
-# SM-2 quality scores behind the four buttons the UI offers.
-RATINGS: dict[str, int] = {
-    "again": 2,  # failed to recall
-    "hard": 3,  # recalled, with real difficulty
-    "good": 4,  # recalled
-    "easy": 5,  # instant
-}
+DEFAULT_WEIGHTS: tuple[float, ...] = (
+    0.4872, 1.4003, 3.7145, 13.8206,
+    5.1618, 1.2298, 0.8975, 0.031,
+    1.6474, 0.1367, 1.0461, 2.1072,
+    0.0793, 0.3246, 1.587, 0.2272,
+    2.8755,
+)
 
-MIN_EASE = 1.3
-START_EASE = 2.5
+DEFAULT_RETENTION = 0.9
+FACTOR = 19.0 / 81.0
+DECAY = -0.5
 
-# Where a failed card goes. Short enough to come back inside the same sitting.
-RELEARN_MINUTES = 10
-
-# Interval by rating, in days. The first two reviews take the rating directly;
-# after that the rating scales the growing interval. The numbers are chosen so
-# the four buttons are visibly different from the very first press.
-_FIRST_INTERVAL = {"hard": 0.5, "good": 1.0, "easy": 4.0}
-_SECOND_INTERVAL = {"hard": 2.0, "good": 6.0, "easy": 12.0}
-_GROWTH = {"hard": 0.6, "good": 1.0, "easy": 1.35}
-
-_MIN_INTERVAL_DAYS = 0.25
-
-# Never schedule further out than this, so a long absence cannot bury a word.
+MIN_STABILITY = 0.1
+MIN_DIFFICULTY = 1.0
+MAX_DIFFICULTY = 10.0
 MAX_INTERVAL_DAYS = 365.0
+RELEARN_MINUTES = 10
+LEECH_LAPSES = 4
+FUZZ_FRACTION = 0.05
+FUZZ_MIN_INTERVAL = 3.0
 
-# A brand-new word the learner has never reviewed.
+STATE_NEW = "new"
+STATE_LEARNING = "learning"
+STATE_REVIEW = "review"
+STATE_RELEARNING = "relearning"
+
 NEW = "new"
 LEARNING = "learning"
 YOUNG = "young"
 MATURE = "mature"
 
+RATING_AGAIN = 1
+RATING_HARD = 2
+RATING_GOOD = 3
+RATING_EASY = 4
+
+RATING_NAMES: dict[int, str] = {
+    RATING_AGAIN: "again",
+    RATING_HARD: "hard",
+    RATING_GOOD: "good",
+    RATING_EASY: "easy",
+}
+NAME_TO_RATING: dict[str, int] = {name: code for code, name in RATING_NAMES.items()}
+
 
 @dataclass(frozen=True)
 class CardState:
-    """Everything the scheduler needs to know about one card."""
+    """FSRS-4.5 memory state for one flashcard."""
 
-    ease: float = START_EASE
+    stability: float = 0.0
+    difficulty: float = 0.0
+    state: str = STATE_NEW
     interval_days: float = 0.0
     reps: int = 0
     lapses: int = 0
+    last_review: str | None = None
+    due_at: str | None = None
 
     @property
     def stage(self) -> str:
-        if self.reps == 0 and self.lapses == 0:
-            return NEW
-        if self.interval_days < 1:
-            return LEARNING
-        return MATURE if self.interval_days >= 21 else YOUNG
+        return stage(self)
 
 
-def review(state: CardState, rating: str, now: datetime | None = None) -> tuple[CardState, datetime]:
-    """Apply one review. Returns the new state and when the card is next due."""
-    if rating not in RATINGS:
-        raise ValueError(f"unknown rating {rating!r}; expected one of {sorted(RATINGS)}")
-    now = now or datetime.now(timezone.utc)
-    quality = RATINGS[rating]
+def normalize_rating(rating: int | str) -> int:
+    """Validate and normalize a rating (1..4 or again/hard/good/easy) to 1..4."""
+    if isinstance(rating, bool):
+        raise ValueError(f"invalid rating {rating!r}; expected 1..4 or {sorted(NAME_TO_RATING)}")
+    if isinstance(rating, int):
+        if rating in RATING_NAMES:
+            return rating
+        raise ValueError(f"invalid rating {rating!r}; expected 1..4")
+    if isinstance(rating, str):
+        key = rating.strip().lower()
+        if key in NAME_TO_RATING:
+            return NAME_TO_RATING[key]
+        if key.isdigit() and int(key) in RATING_NAMES:
+            return int(key)
+    raise ValueError(f"unknown rating {rating!r}; expected 1..4 or {sorted(NAME_TO_RATING)}")
 
-    if quality < 3:
-        # Forgotten. Keep the ease (a lapse is not evidence the word is hard to
-        # *learn*, only that it has not stuck yet) but reset the interval.
-        new_state = replace(
-            state,
-            reps=0,
-            lapses=state.lapses + 1,
-            interval_days=RELEARN_MINUTES / (60 * 24),
-        )
-        return new_state, now + timedelta(minutes=RELEARN_MINUTES)
 
-    reps = state.reps + 1
+def _ensure_utc(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.now(timezone.utc)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
-    # The first two intervals are set by the rating rather than derived from
-    # ease. SM-2's plain "1 day, then 6" makes the four buttons identical on a
-    # new card -- pressing Hard and pressing Good would show the same next-due
-    # date, which teaches the learner that the buttons do not mean anything.
-    if reps == 1:
-        interval = _FIRST_INTERVAL[rating]
-    elif reps == 2:
-        interval = _SECOND_INTERVAL[rating]
+
+def _parse_iso(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _clamp_difficulty(value: float) -> float:
+    return min(max(value, MIN_DIFFICULTY), MAX_DIFFICULTY)
+
+
+def forgetting_curve(elapsed_days: float, stability: float) -> float:
+    """FSRS-4.5 power-law forgetting curve R(t, S) = (1 + (19/81) * t / S)^(-0.5)."""
+    if stability <= 0.0:
+        return 0.0
+    t = max(0.0, elapsed_days)
+    return (1.0 + FACTOR * t / stability) ** DECAY
+
+
+def next_interval(stability: float, retention: float = DEFAULT_RETENTION) -> float:
+    """Return the interval in days at which retrievability reaches ``retention``."""
+    if not (0.0 < retention < 1.0):
+        raise ValueError(f"retention must be strictly between 0 and 1, got {retention!r}")
+    if stability <= 0.0:
+        return 0.0
+    raw = (stability / FACTOR) * (retention ** (1.0 / DECAY) - 1.0)
+    return min(max(raw, 0.0), MAX_INTERVAL_DAYS)
+
+
+def retrievability(card: CardState, now: datetime | None = None) -> float:
+    """Estimated probability of recalling ``card`` at ``now``."""
+    if card.state == STATE_NEW or card.stability <= 0.0:
+        return 0.0
+    now_dt = _ensure_utc(now)
+    if card.last_review:
+        elapsed = max(0.0, (now_dt - _parse_iso(card.last_review)).total_seconds() / 86400.0)
     else:
-        # After that the rating scales one growing interval instead of
-        # restarting it, so "hard" slows a card down without sending it back.
-        interval = state.interval_days * state.ease * _GROWTH[rating]
-
-    interval = min(max(interval, _MIN_INTERVAL_DAYS), MAX_INTERVAL_DAYS)
-
-    ease = state.ease + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02))
-    ease = max(MIN_EASE, ease)
-
-    new_state = CardState(ease=ease, interval_days=interval, reps=reps, lapses=state.lapses)
-    return new_state, now + timedelta(days=interval)
+        elapsed = max(0.0, card.interval_days)
+    return forgetting_curve(elapsed, card.stability)
 
 
-def preview(state: CardState, now: datetime | None = None) -> dict[str, str]:
-    """What each button would do, for labelling them in the UI.
+def _apply_fuzz(interval: float) -> float:
+    delta = interval * FUZZ_FRACTION
+    fuzzed = interval + random.uniform(-delta, delta)
+    return min(max(fuzzed, 1.0), MAX_INTERVAL_DAYS)
 
-    Showing "good -> 6d" on the button is a small thing that makes the schedule
-    legible instead of mysterious, which is most of why people trust or distrust
-    a spaced-repetition app.
-    """
-    now = now or datetime.now(timezone.utc)
-    out: dict[str, str] = {}
-    for rating in RATINGS:
-        _, due = review(state, rating, now)
-        out[rating] = humanise(due - now)
+
+def review(
+    card: CardState,
+    rating: int | str,
+    now: datetime | None = None,
+    *,
+    fuzz: bool = False,
+    retention: float = DEFAULT_RETENTION,
+    weights: Sequence[float] = DEFAULT_WEIGHTS,
+) -> CardState:
+    """Apply one FSRS-4.5 review and return the updated :class:`CardState`."""
+    g = normalize_rating(rating)
+    now_dt = _ensure_utc(now)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    is_new = card.state == STATE_NEW or card.stability <= 0.0
+
+    if is_new:
+        new_s = max(MIN_STABILITY, float(weights[g - 1]))
+        new_d = _clamp_difficulty(weights[4] - (g - 3) * weights[5])
+    else:
+        r = retrievability(card, now_dt)
+        d0_good = _clamp_difficulty(weights[4])
+        next_d = card.difficulty - weights[6] * (g - 3)
+        new_d = _clamp_difficulty(weights[7] * d0_good + (1.0 - weights[7]) * next_d)
+        if g == RATING_AGAIN:
+            s_forget = (
+                weights[11]
+                * (new_d ** -weights[12])
+                * (((card.stability + 1.0) ** weights[13]) - 1.0)
+                * math.exp(weights[14] * (1.0 - r))
+            )
+            new_s = max(MIN_STABILITY, min(s_forget, card.stability))
+        else:
+            hard_penalty = weights[15] if g == RATING_HARD else 1.0
+            easy_bonus = weights[16] if g == RATING_EASY else 1.0
+            s_inc = (
+                math.exp(weights[8])
+                * (11.0 - new_d)
+                * (card.stability ** -weights[9])
+                * (math.exp(weights[10] * (1.0 - r)) - 1.0)
+                * hard_penalty
+                * easy_bonus
+            )
+            new_s = max(MIN_STABILITY, card.stability * (1.0 + s_inc))
+
+    if g == RATING_AGAIN:
+        new_state = STATE_RELEARNING
+        interval = RELEARN_MINUTES / (60.0 * 24.0)
+        due_dt = now_dt + timedelta(minutes=RELEARN_MINUTES)
+        lapses = card.lapses + 1
+    else:
+        new_state = STATE_REVIEW
+        interval = max(1.0, next_interval(new_s, retention=retention))
+        if fuzz and interval >= FUZZ_MIN_INTERVAL:
+            interval = _apply_fuzz(interval)
+        due_dt = now_dt + timedelta(days=interval)
+        lapses = card.lapses
+
+    return CardState(
+        stability=new_s,
+        difficulty=new_d,
+        state=new_state,
+        interval_days=interval,
+        reps=card.reps + 1,
+        lapses=lapses,
+        last_review=now_iso,
+        due_at=due_dt.isoformat(timespec="seconds"),
+    )
+
+
+def preview(
+    card: CardState,
+    now: datetime | None = None,
+    *,
+    retention: float = DEFAULT_RETENTION,
+    weights: Sequence[float] = DEFAULT_WEIGHTS,
+) -> dict[int, str]:
+    """Human-readable next-interval labels for ratings 1..4 (unfuzzed for stability)."""
+    now_dt = _ensure_utc(now)
+    out: dict[int, str] = {}
+    for code in (RATING_AGAIN, RATING_HARD, RATING_GOOD, RATING_EASY):
+        updated = review(card, code, now_dt, fuzz=False, retention=retention, weights=weights)
+        due_dt = _parse_iso(updated.due_at) if updated.due_at else now_dt
+        out[code] = humanise(due_dt - now_dt)
     return out
 
 
+def stage(card: CardState) -> str:
+    """Coarse mastery bucket for badges, reader shading, and deck filters."""
+    if card.interval_days >= 21.0:
+        return MATURE
+    if card.reps >= 1 and card.interval_days >= 1.0:
+        return YOUNG
+    if card.reps >= 1 or card.state in (STATE_LEARNING, STATE_RELEARNING):
+        return LEARNING
+    return NEW
+
+
+def is_leech(card: CardState) -> bool:
+    """Flag cards that keep lapsing so the learner can add a note or re-read in context."""
+    return card.lapses >= LEECH_LAPSES
+
+
 def humanise(delta: timedelta) -> str:
-    seconds = max(delta.total_seconds(), 0)
+    seconds = max(delta.total_seconds(), 0.0)
     if seconds < 90:
         return f"{int(seconds // 60) or 1}m"
-    minutes = seconds / 60
+    minutes = seconds / 60.0
     if minutes < 90:
         return f"{round(minutes)}m"
-    hours = minutes / 60
-    if hours < 36:
+    hours = minutes / 60.0
+    if hours < 24:
         return f"{round(hours)}h"
-    days = hours / 24
+    days = hours / 24.0
     if days < 30:
         return f"{round(days)}d"
     months = days / 30.44
     if months < 18:
         return f"{round(months)}mo"
-    return f"{days / 365:.1f}y"
+    return f"{days / 365.0:.1f}y"

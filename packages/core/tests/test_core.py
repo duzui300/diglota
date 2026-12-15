@@ -26,69 +26,87 @@ NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
 
 
 def test_first_review_ratings_differ():
-    """The four buttons must not all show the same next-due date -- if they do,
-    the learner concludes the buttons are decorative."""
+    """The four buttons must not all show the same next-due date."""
     state = srs.CardState()
-    intervals = {r: srs.review(state, r, NOW)[1] for r in ("hard", "good", "easy")}
-    assert intervals["hard"] < intervals["good"] < intervals["easy"]
+    intervals = {r: srs.review(state, r, NOW).interval_days for r in (1, 2, 3, 4)}
+    assert intervals[1] < intervals[2] < intervals[3] < intervals[4]
 
 
 def test_good_then_good_grows():
-    state, due = srs.review(srs.CardState(), "good", NOW)
+    state = srs.review(srs.CardState(), 3, NOW)
     assert state.reps == 1
-    later, due2 = srs.review(state, "good", due)
+    due = datetime.fromisoformat(state.due_at)
+    later = srs.review(state, 3, due)
     assert later.reps == 2
     assert later.interval_days > state.interval_days
-    assert due2 > due
+    assert datetime.fromisoformat(later.due_at) > due
 
 
 def test_again_resets_and_returns_soon():
-    state, _ = srs.review(srs.CardState(), "good", NOW)
-    lapsed, due = srs.review(state, "again", NOW)
-    assert lapsed.reps == 0
+    state = srs.review(srs.CardState(), 3, NOW)
+    lapsed = srs.review(state, 1, NOW + timedelta(days=3))
     assert lapsed.lapses == 1
-    assert due - NOW <= timedelta(minutes=15)
-    assert lapsed.stage == srs.LEARNING
+    assert lapsed.state == srs.STATE_RELEARNING
+    due = datetime.fromisoformat(lapsed.due_at)
+    assert due - (NOW + timedelta(days=3)) <= timedelta(minutes=15)
+    assert srs.stage(lapsed) == srs.LEARNING
 
 
-def test_again_keeps_the_ease():
-    state, _ = srs.review(srs.CardState(), "easy", NOW)
-    lapsed, _ = srs.review(state, "again", NOW)
-    assert lapsed.ease == pytest.approx(state.ease)
+def test_again_drops_stability():
+    state = srs.review(srs.CardState(), 4, NOW)
+    lapsed = srs.review(state, 1, NOW + timedelta(days=10))
+    assert lapsed.stability < state.stability
 
 
-def test_ease_rises_with_easy_and_falls_with_hard():
-    base = srs.CardState(reps=3, interval_days=10)
-    easy, _ = srs.review(base, "easy", NOW)
-    hard, _ = srs.review(base, "hard", NOW)
-    assert easy.ease > base.ease > hard.ease
+def test_difficulty_falls_with_easy_and_rises_with_hard():
+    base = srs.review(srs.CardState(), 3, NOW)
+    later = NOW + timedelta(days=3)
+    easy = srs.review(base, 4, later)
+    hard = srs.review(base, 2, later)
+    assert easy.difficulty < base.difficulty < hard.difficulty
 
 
-def test_ease_has_a_floor():
-    state = srs.CardState(ease=srs.MIN_EASE, reps=3, interval_days=5)
-    for _ in range(20):
-        state, _ = srs.review(state, "hard", NOW)
-    assert state.ease >= srs.MIN_EASE
+def test_difficulty_stays_bounded():
+    state = srs.review(srs.CardState(), 2, NOW)
+    t = NOW
+    for _ in range(25):
+        t += timedelta(days=2)
+        state = srs.review(state, 1, t)
+    assert srs.MIN_DIFFICULTY <= state.difficulty <= srs.MAX_DIFFICULTY
 
 
 def test_interval_is_capped():
-    state = srs.CardState(ease=2.5, reps=20, interval_days=srs.MAX_INTERVAL_DAYS)
-    grown, _ = srs.review(state, "easy", NOW)
+    state = srs.CardState(
+        stability=srs.MAX_INTERVAL_DAYS,
+        difficulty=3.0,
+        state=srs.STATE_REVIEW,
+        interval_days=srs.MAX_INTERVAL_DAYS,
+        reps=20,
+        last_review=(NOW - timedelta(days=365)).isoformat(timespec="seconds"),
+    )
+    grown = srs.review(state, 4, NOW)
     assert grown.interval_days <= srs.MAX_INTERVAL_DAYS
 
 
-def test_hard_does_not_shorten_an_established_interval():
-    state = srs.CardState(reps=5, interval_days=60)
-    grown, _ = srs.review(state, "hard", NOW)
-    assert grown.interval_days > 0
+def test_hard_keeps_positive_interval():
+    state = srs.CardState(
+        stability=60.0,
+        difficulty=5.0,
+        state=srs.STATE_REVIEW,
+        interval_days=60.0,
+        reps=5,
+        last_review=(NOW - timedelta(days=60)).isoformat(timespec="seconds"),
+    )
+    grown = srs.review(state, 2, NOW)
+    assert grown.interval_days >= 1.0
 
 
 def test_stages_progress():
-    assert srs.CardState().stage == srs.NEW
-    learning = srs.CardState(reps=1, interval_days=0.5)
-    assert learning.stage == srs.LEARNING
-    assert srs.CardState(reps=2, interval_days=6).stage == srs.YOUNG
-    assert srs.CardState(reps=6, interval_days=40).stage == srs.MATURE
+    assert srs.stage(srs.CardState()) == srs.NEW
+    learning = srs.CardState(reps=1, interval_days=0.5, state=srs.STATE_LEARNING)
+    assert srs.stage(learning) == srs.LEARNING
+    assert srs.stage(srs.CardState(reps=2, interval_days=6.0, state=srs.STATE_REVIEW)) == srs.YOUNG
+    assert srs.stage(srs.CardState(reps=6, interval_days=40.0, state=srs.STATE_REVIEW)) == srs.MATURE
 
 
 def test_unknown_rating_is_rejected():
@@ -98,7 +116,7 @@ def test_unknown_rating_is_rejected():
 
 def test_preview_labels_every_button():
     preview = srs.preview(srs.CardState(), NOW)
-    assert set(preview) == set(srs.RATINGS)
+    assert set(preview) == {1, 2, 3, 4}
     assert all(isinstance(v, str) and v for v in preview.values())
 
 
@@ -150,7 +168,8 @@ def test_reviewing_schedules_the_card_forward(store):
     store.add_word(term="genoma", gloss="genome")
     card = store.due_cards()[0]
     result = store.review_card(card["card_id"], "good")
-    assert result["interval_days"] == pytest.approx(1.0)
+    assert 3.0 <= result["interval_days"] <= 4.5
+    assert result["review_id"] >= 1
     assert store.due_count() == 0
     stages = store.stats()["stages"]
     assert stages["young"] == 1

@@ -3,8 +3,8 @@
  */
 
 import { $, $$ } from './dom.js';
-import { api } from './api.js';
-import { hydrateLanguage, loadLanguagePair } from './language.js';
+import { api, invalidateGlossary } from './api.js';
+import { hydrateLanguage, loadLanguagePair, syncLanguageLabels } from './language.js';
 
 export const store = {
   get(key, fallback) {
@@ -20,12 +20,29 @@ export const store = {
   },
 };
 
+const VALID_READING_MODES = new Set(['bilingual', 'fade', 'target']);
+const VALID_GLOSS_MODES = new Set(['adaptive', 'all', 'off']);
+
+function initialReadingMode() {
+  const saved = store.get('readingMode', null);
+  if (VALID_READING_MODES.has(saved)) return saved;
+  if (store.get('esOnly', false)) return 'target';
+  if (store.get('dim', false)) return 'fade';
+  return 'bilingual';
+}
+
+function initialGlossMode() {
+  const saved = store.get('glossMode', null);
+  if (VALID_GLOSS_MODES.has(saved)) return saved;
+  if (store.get('gloss', true) === false) return 'off';
+  return 'adaptive';
+}
+
 export const prefs = {
   theme: store.get('theme', 'paper'),
   pageColor: store.get('pageColor', ''),
-  gloss: store.get('gloss', true),
-  dim: store.get('dim', false),
-  esOnly: store.get('esOnly', false),
+  readingMode: initialReadingMode(),
+  glossMode: initialGlossMode(),
   size: store.get('size', 19.5),
 };
 
@@ -81,19 +98,32 @@ export function applyPrefs() {
     delete document.documentElement.dataset.pageTone;
   }
   document.documentElement.style.setProperty('--reader-size', `${prefs.size}px`);
-  document.body.classList.toggle('hide-gloss', !prefs.gloss);
-  document.body.classList.toggle('dim-english', prefs.dim);
-  document.body.classList.toggle('es-only', prefs.esOnly);
+  const readingMode = VALID_READING_MODES.has(prefs.readingMode) ? prefs.readingMode : 'bilingual';
+  const glossMode = VALID_GLOSS_MODES.has(prefs.glossMode) ? prefs.glossMode : 'adaptive';
+  document.body.classList.toggle('dim-english', readingMode === 'fade');
+  document.body.classList.toggle('es-only', readingMode === 'target');
+  document.body.classList.toggle('gloss-adaptive', glossMode === 'adaptive');
+  document.body.classList.toggle('gloss-all', glossMode === 'all');
+  document.body.classList.toggle('hide-gloss', glossMode === 'off');
   $$('.theme-switch button').forEach((b) => b.classList.toggle('active',
     !prefs.pageColor && b.dataset.themeSet === prefs.theme));
-  const g = $('#opt-gloss');
-  const d = $('#opt-dim');
-  const e = $('#opt-es-only');
-  if (g && d && e) {
-    g.checked = prefs.gloss;
-    d.checked = prefs.dim;
-    e.checked = prefs.esOnly;
+  $$('#seg-reading-mode [data-reading-mode]').forEach((btn) => {
+    const active = btn.dataset.readingMode === readingMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  const glossSeg = $('#seg-gloss-mode');
+  const glossDisabled = readingMode === 'target';
+  if (glossSeg) {
+    glossSeg.classList.toggle('is-disabled', glossDisabled);
+    glossSeg.setAttribute('aria-disabled', String(glossDisabled));
   }
+  $$('#seg-gloss-mode [data-gloss-mode]').forEach((btn) => {
+    const active = btn.dataset.glossMode === glossMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+    btn.disabled = glossDisabled;
+  });
 }
 
 export function savePref(key, value) {
@@ -109,12 +139,15 @@ export function savePref(key, value) {
    immediately, so a toggle costs the reader nothing. Only fires on an actual
    change, which is a handful of events per session. */
 export function reportMode(key, value) {
-  const kinds = {
-    gloss: value ? 'gloss-on' : 'gloss-off',
-    esOnly: value ? 'spanish-only' : null,
-    dim: value ? 'focus' : null,
-  };
-  const kind = kinds[key];
+  let kind = null;
+  if (key === 'readingMode') {
+    if (value === 'target') kind = 'spanish-only';
+    else if (value === 'fade') kind = 'focus';
+  } else if (key === 'glossMode') {
+    if (value === 'off') kind = 'gloss-off';
+    else if (value === 'all') kind = 'gloss-on';
+    else if (value === 'adaptive') kind = 'gloss-adaptive';
+  }
   if (!kind || typeof navigator === 'undefined' || !navigator.sendBeacon) return;
   const slug = location.hash.startsWith('#/read/')
     ? decodeURIComponent(location.hash.replace('#/read/', '')) : null;
@@ -129,6 +162,10 @@ export let statusInfo = null;
 
 export function gradingNote() {
   if (!gradingInfo || gradingInfo.primary === 'jev') return '';
+  if (gradingInfo.primary === 'local') {
+    return `<div class="grading-note">No AI model is configured. Answers are checked locally
+      against the lesson’s own wording.</div>`;
+  }
   return `<div class="grading-note">No calibrated judge is configured. The tutor model
     grades these, so the scores are rougher than usual.</div>`;
 }
@@ -144,10 +181,20 @@ export async function refreshDuePill() {
     }
     gradingInfo = status.grading || null;
     hydrateLanguage(status);
-    if (status && status.capabilities && status.capabilities.languages) {
-      await loadLanguagePair(api, '/api/languages');
-    }
+    await loadLanguagePair(api, '/api/languages');
+    syncLanguageLabels();
   } catch { /* the pill is not worth an error toast */ }
+}
+
+export async function switchLanguagePair(pairId) {
+  await api('/api/settings', { method: 'POST', body: { active_pair: pairId } });
+  invalidateGlossary();
+  await loadLanguagePair(api, '/api/languages');
+  await refreshDuePill();
+  syncLanguageLabels();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('diglota:pair-changed', { detail: { pairId } }));
+  }
 }
 
 export function setActiveTab(name) {

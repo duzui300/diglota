@@ -29,6 +29,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import registers
+from .languages import DEFAULT_PAIR, LanguagePair
+
+
+def _for_pair(text: str, pair: LanguagePair | None) -> str:
+    resolved = pair or DEFAULT_PAIR
+    if resolved.id == DEFAULT_PAIR.id:
+        return text
+    return text.replace("Spanish", resolved.target.name)
 
 
 @dataclass(frozen=True)
@@ -119,14 +127,23 @@ class Context:
     store: Any
     library: Any
     days: int = WINDOW_DAYS
-    # slug -> cluster index, from the corpus graph. Empty when the graph has not
-    # been built, in which case the topic challenge is not offered at all --
-    # better to leave it out than to offer a goal that cannot be measured.
     cluster_of: dict[str, int] = field(default_factory=dict)
+    pair: LanguagePair = DEFAULT_PAIR
+
+
+def _call_store(fn: Any, pair_id: str, **kwargs: Any) -> Any:
+    try:
+        return fn(**kwargs, language_pair=pair_id)
+    except TypeError:
+        return fn(**kwargs)
 
 
 def _slugs_read(ctx: Context) -> list[str]:
-    return [row["slug"] for row in ctx.store.exposure_by_article(days=ctx.days, limit=200) if row["slug"]]
+    return [
+        row["slug"]
+        for row in _call_store(ctx.store.exposure_by_article, ctx.pair.id, days=ctx.days, limit=200)
+        if row["slug"]
+    ]
 
 
 def _register_of(ctx: Context, slug: str) -> str:
@@ -137,18 +154,24 @@ def _register_of(ctx: Context, slug: str) -> str:
 
 
 def _completed_since(ctx: Context, since: str) -> int:
-    return sum(1 for state in ctx.store.all_progress().values()
-               if (state.get("completed_at") or "") >= since)
+    return sum(
+        1 for state in _call_store(ctx.store.all_progress, ctx.pair.id).values()
+        if (state.get("completed_at") or "") >= since
+    )
 
 
 def measure(kind: str, ctx: Context, since: str) -> int:
     """How far along a challenge of this kind is. Never raises, never guesses."""
+    pair_id = ctx.pair.id
     if kind == "volume":
-        return int(ctx.store.exposure_totals(days=ctx.days)["tokens"])
+        return int(_call_store(ctx.store.exposure_totals, pair_id, days=ctx.days)["tokens"])
     if kind == "new_words":
-        return int(ctx.store.exposure_split(days=ctx.days)["new"])
+        return int(_call_store(ctx.store.exposure_split, pair_id, days=ctx.days)["new"])
     if kind == "days":
-        return sum(1 for day in ctx.store.exposure_series(days=ctx.days) if day["tokens"] > 0)
+        return sum(
+            1 for day in _call_store(ctx.store.exposure_series, pair_id, days=ctx.days)
+            if day["tokens"] > 0
+        )
     if kind == "finish":
         return _completed_since(ctx, since)
     if kind == "spread":
@@ -167,16 +190,19 @@ def available(ctx: Context) -> list[dict[str, Any]]:
         if kind.id == "topics" and not ctx.cluster_of:
             continue
         out.append({
-            "id": kind.id, "title": kind.title, "unit": kind.unit,
-            "label": kind.label or kind.unit, "targets": list(kind.targets),
-            "why": kind.why,
+            "id": kind.id,
+            "title": _for_pair(kind.title, ctx.pair),
+            "unit": kind.unit,
+            "label": _for_pair(kind.label or kind.unit, ctx.pair),
+            "targets": list(kind.targets),
+            "why": _for_pair(kind.why, ctx.pair),
         })
     return out
 
 
-def describe(kind_id: str, target: int) -> str:
+def describe(kind_id: str, target: int, *, pair: LanguagePair | None = None) -> str:
     kind = BY_ID.get(kind_id)
-    return kind.title.format(n=target) if kind else kind_id
+    return _for_pair(kind.title.format(n=target), pair) if kind else kind_id
 
 
 # --------------------------------------------------------------------------- #
@@ -193,7 +219,7 @@ def propose(ctx: Context, gaps: list[dict[str, Any]] | None = None) -> dict[str,
     misread, and the reasons are stated so the suggestion can be refused on the
     merits rather than taken on trust.
     """
-    progress = ctx.store.all_progress()
+    progress = _call_store(ctx.store.all_progress, ctx.pair.id)
     started = sum(1 for state in progress.values()
                   if not state.get("completed_at") and (state.get("position") or 0) > 0.02)
     finished = sum(1 for state in progress.values() if state.get("completed_at"))
@@ -215,7 +241,7 @@ def propose(ctx: Context, gaps: list[dict[str, Any]] | None = None) -> dict[str,
                      reason="Your reading happens in bursts. Three separate days rehearse "
                             "the same words more times than one long sitting does.")
 
-    if ctx.store.word_count() == 0:
+    if _call_store(ctx.store.word_count, ctx.pair.id) == 0:
         return _pick("new_words", ctx, 40,
                      reason="You have not saved any words yet, so this counts the ones the "
                             "reading introduces rather than the ones you keep.")
@@ -227,8 +253,14 @@ def propose(ctx: Context, gaps: list[dict[str, Any]] | None = None) -> dict[str,
 
 def _pick(kind_id: str, ctx: Context, target: int, *, reason: str) -> dict[str, Any]:
     kind = BY_ID[kind_id]
-    return {"kind": kind_id, "target": target, "title": kind.title.format(n=target),
-            "unit": kind.unit, "why": kind.why, "reason": reason}
+    return {
+        "kind": kind_id,
+        "target": target,
+        "title": _for_pair(kind.title.format(n=target), ctx.pair),
+        "unit": kind.unit,
+        "why": _for_pair(kind.why, ctx.pair),
+        "reason": reason,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -261,9 +293,9 @@ def report(row: dict[str, Any] | None, ctx: Context) -> dict[str, Any] | None:
     return {
         "id": row["id"],
         "kind": kind.id,
-        "title": kind.title.format(n=target),
+        "title": _for_pair(kind.title.format(n=target), ctx.pair),
         "unit": kind.unit,
-        "why": kind.why,
+        "why": _for_pair(kind.why, ctx.pair),
         "target": target,
         "done": done,
         "ratio": round(min(1.0, done / target), 3),

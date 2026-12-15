@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .glossary import STOPWORDS
+from .languages import DEFAULT_PAIR, LanguagePair
 
 
 def _rate(count: int, tokens: int) -> float:
@@ -42,34 +42,35 @@ def _rate(count: int, tokens: int) -> float:
     return round(count / tokens * 1000, 1)
 
 
-def headline(exposure: dict[str, Any], window: str) -> str:
-    """The one sentence worth putting at the top.
-
-    Written here rather than assembled in the browser so the claim and the
-    number it is based on cannot drift apart.
-    """
+def headline(exposure: dict[str, Any], window: str, *, pair: LanguagePair | None = None) -> str:
+    """The one sentence worth putting at the top."""
+    target_name = (pair or DEFAULT_PAIR).target.name
     tokens = exposure.get("tokens", 0)
     if not tokens:
         return f"Nothing read {window} yet. Open an article and the numbers start here."
     share = round(exposure.get("understood_ratio", 0.0) * 100)
     words = f"{tokens:,}"
     if exposure.get("articles", 0) == 1:
-        return f"You read {words} Spanish words {window}. {share}% were already in your vocabulary."
-    return (f"You read {words} Spanish words across {exposure['articles']} articles {window}. "
+        return f"You read {words} {target_name} words {window}. {share}% were already in your vocabulary."
+    return (f"You read {words} {target_name} words across {exposure['articles']} articles {window}. "
             f"{share}% were already in your vocabulary.")
 
 
-def reading_analytics(store: Any, library: Any, *, days: int = 7) -> dict[str, Any]:
+def reading_analytics(
+    store: Any, library: Any, *, days: int = 7, pair: LanguagePair | None = None,
+) -> dict[str, Any]:
     """Everything the Reading Analytics panel shows."""
+    resolved = pair or DEFAULT_PAIR
+    pair_id = resolved.id
     windows = {"7": "this week", "30": "this month", "1": "today"}
     window = windows.get(str(days), f"in the last {days} days")
 
-    exposure = store.exposure_totals(days=days)
-    split = store.exposure_split(days=days)
-    scaffolding = store.scaffolding_summary(days=days)
+    exposure = store.exposure_totals(days=days, language_pair=pair_id)
+    split = store.exposure_split(days=days, language_pair=pair_id)
+    scaffolding = store.scaffolding_summary(days=days, language_pair=pair_id)
 
     by_article: list[dict[str, Any]] = []
-    for row in store.exposure_by_article(days=days, limit=10):
+    for row in store.exposure_by_article(days=days, limit=10, language_pair=pair_id):
         entry = library.get(row["slug"])
         by_article.append({
             **row,
@@ -77,28 +78,30 @@ def reading_analytics(store: Any, library: Any, *, days: int = 7) -> dict[str, A
             "understood_ratio": round(row["known"] / row["tokens"], 3) if row["tokens"] else 0.0,
         })
 
-    # Built once: the index walks every article in the library.
-    index = library.vocabulary_index()
+    try:
+        index = library.vocabulary_index(pair_id=pair_id)
+    except TypeError:
+        index = library.vocabulary_index()
     top = [
         {**row, "gloss": (index.get(row["lemma"], {}) or {}).get("gloss")}
-        for row in store.top_encountered(days=days, limit=14, skip=STOPWORDS)
+        for row in store.top_encountered(
+            days=days, limit=14, skip=resolved.combined_stopwords, language_pair=pair_id
+        )
     ]
 
     tokens = exposure["tokens"]
     return {
         "window_days": days,
         "window_label": window,
-        "headline": headline(exposure, window),
+        "headline": headline(exposure, window, pair=resolved),
         "exposure": exposure,
         "split": split,
         "top_words": top,
         "by_article": by_article,
-        "series": store.exposure_series(days=30),
-        "new_words": store.new_words_series(days=60),
+        "series": store.exposure_series(days=30, language_pair=pair_id),
+        "new_words": store.new_words_series(days=60, language_pair=pair_id),
         "scaffolding": {
             **scaffolding,
-            # Rates, because 40 lookups is a lot in a week of 800 words and
-            # nothing in a week of 12,000.
             "lookups_per_1000": _rate(scaffolding["lookups"], tokens),
             "explains_per_1000": _rate(scaffolding["counts"].get("explain", 0), tokens),
             "translations_per_1000": _rate(scaffolding["counts"].get("translate", 0), tokens),
@@ -109,9 +112,12 @@ def reading_analytics(store: Any, library: Any, *, days: int = 7) -> dict[str, A
     }
 
 
-def corpus_analytics(graph: dict[str, Any], store: Any, library: Any) -> dict[str, Any]:
+def corpus_analytics(
+    graph: dict[str, Any], store: Any, library: Any, *, pair: LanguagePair | None = None,
+) -> dict[str, Any]:
     """The passage graph plus the reading history that belongs on it."""
-    progress = store.all_progress()
+    pair_id = (pair or DEFAULT_PAIR).id
+    progress = store.all_progress(language_pair=pair_id)
     read = {slug for slug, state in progress.items() if state.get("completed_at")}
     started = {slug for slug, state in progress.items() if state.get("position", 0) > 0.02}
 

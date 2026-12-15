@@ -19,11 +19,10 @@ def jobs() -> dict[str, Any]:
 
 
 @router.get("/api/jobs/stream")
-def jobs_stream(request: Request) -> StreamingResponse:
-    del request
-    application = get_app()
+async def jobs_stream(request: Request) -> StreamingResponse:
+    application = get_app(request)
     return StreamingResponse(
-        application.jobs.event_stream(),
+        application.jobs.async_event_stream(request=request),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

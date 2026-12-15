@@ -7,7 +7,7 @@
 <title>Diglota: read Spanish into English</title>
 <link rel="preload" href="/static/fonts/newsreader-normal-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/hanken-grotesk-normal-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=5">
+<link rel="stylesheet" href="/static/style.css?v=7">
 <link rel="icon" type="image/svg+xml" href="/static/brand/favicon.svg">
 </head>
 <body>
@@ -25,12 +25,19 @@
   <nav class="tabs" role="tablist">
     <a href="#/library" data-tab="library" role="tab">Library</a>
     <a href="#/review" data-tab="review" role="tab">Review <span class="pill" id="due-pill" hidden>0</span></a>
+    <a href="#/cards" data-tab="cards" role="tab">Words</a>
     <a href="#/quotes" data-tab="quotes" role="tab">Quotes</a>
     <a href="#/write" data-tab="write" role="tab">Write</a>
     <a href="#/stats" data-tab="stats" role="tab">Progress</a>
   </nav>
 
   <div class="topbar-actions">
+    <button type="button" class="btn ghost topbar-search" id="btn-palette" title="Quick switcher (Ctrl+K)" aria-label="Search lessons, words, quotes, and actions">
+      Search <kbd class="kbd" id="palette-kbd">Ctrl K</kbd>
+    </button>
+    <select id="pair-switcher" class="pair-switcher" aria-label="Language pair" title="Switch language pair">
+      <option value="en-es">Spanish</option>
+    </select>
     <button class="btn ghost" id="btn-activity" title="Background work: imports and searches">
       Activity <span class="pill" id="job-pill" hidden>0</span>
     </button>
@@ -56,15 +63,16 @@
       <div class="reader-progress-fill" id="reader-progress-fill"></div>
     </div>
     <div class="reader-controls">
-      <label class="toggle" title="Show the English translation after each Spanish phrase (G)">
-        <input type="checkbox" id="opt-gloss" checked><span>Glosses</span>
-      </label>
-      <label class="toggle" title="Fade the English so the Spanish stands out (F)">
-        <input type="checkbox" id="opt-dim"><span>Focus Spanish</span>
-      </label>
-      <label class="toggle" title="Hide the English entirely and read only the Spanish (E)">
-        <input type="checkbox" id="opt-es-only"><span>Spanish only</span>
-      </label>
+      <div class="reader-seg" id="seg-reading-mode" role="group" aria-label="Reading mode">
+        <button type="button" data-reading-mode="bilingual" title="Read both languages together">Diglot</button>
+        <button type="button" data-reading-mode="fade" id="btn-mode-fade" title="Fade English so Spanish stands out (F)">Fade English</button>
+        <button type="button" data-reading-mode="target" id="btn-mode-target" title="Hide English and read only Spanish (E)">Spanish only</button>
+      </div>
+      <div class="reader-seg" id="seg-gloss-mode" role="group" aria-label="Glosses">
+        <button type="button" data-gloss-mode="adaptive" title="Fade glosses for words you know well (G)">Adaptive</button>
+        <button type="button" data-gloss-mode="all" title="Show every inline gloss (G)">All</button>
+        <button type="button" data-gloss-mode="off" title="Hide inline glosses (G)">Off</button>
+      </div>
       <div class="stepper" role="group" aria-label="Text size">
         <button id="font-down" title="Smaller text">A−</button>
         <button id="font-up" title="Larger text">A+</button>
@@ -77,6 +85,19 @@
 </div>
 
 <main id="view" class="view"></main>
+
+<div id="read-player" class="read-player" hidden role="region" aria-label="Read aloud player">
+  <div class="read-player-inner">
+    <button type="button" class="btn ghost xs" id="player-prev" title="Previous sentence" aria-label="Previous sentence">‹ Prev</button>
+    <button type="button" class="btn primary xs" id="player-toggle" title="Play or pause (R)">Pause</button>
+    <button type="button" class="btn ghost xs" id="player-next" title="Next sentence" aria-label="Next sentence">Next ›</button>
+    <span class="read-player-pos" id="player-pos" aria-live="polite"></span>
+    <span class="spacer"></span>
+    <button type="button" class="btn ghost xs" id="player-rate" title="Playback speed">1.0×</button>
+    <button type="button" class="btn ghost xs" id="player-target-only" aria-pressed="false" title="Read only target-language phrases">Spanish only</button>
+    <button type="button" class="btn ghost xs" id="player-stop" title="Stop reading aloud (Esc)" aria-label="Stop reading aloud">Close</button>
+  </div>
+</div>
 
 <!-- Floating actions for text selected in the reader ---------------------- -->
 <div id="selection-bar" class="selection-bar" hidden>
@@ -101,12 +122,31 @@
 
 <!-- Modal ------------------------------------------------------------------ -->
 <div id="modal" class="modal" hidden>
-  <div class="modal-card" role="dialog" aria-modal="true">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
     <div class="modal-head">
       <h2 id="modal-title">Title</h2>
       <button class="btn ghost xs" id="modal-close" title="Close (Esc)" aria-label="Close (Esc)">Close</button>
     </div>
     <div class="modal-body" id="modal-body"></div>
+  </div>
+</div>
+
+<div id="palette" class="palette" hidden role="dialog" aria-modal="true" aria-label="Quick switcher">
+  <div class="palette-card">
+    <div class="palette-head">
+      <input type="search" id="palette-input" class="palette-input"
+             placeholder="Jump to a lesson, word, quote, or action…"
+             aria-label="Jump to a lesson, word, quote, or action"
+             aria-autocomplete="list" aria-controls="palette-results"
+             autocomplete="off" spellcheck="false">
+      <kbd class="kbd">Esc</kbd>
+    </div>
+    <div class="palette-results" id="palette-results" role="listbox" aria-label="Quick switcher results"></div>
+    <div class="palette-foot">
+      <span><kbd class="kbd">↑</kbd> <kbd class="kbd">↓</kbd> move</span>
+      <span><kbd class="kbd">Enter</kbd> open</span>
+      <span><kbd class="kbd">Esc</kbd> close</span>
+    </div>
   </div>
 </div>
 

@@ -24,7 +24,7 @@ Two deliberate choices:
 from __future__ import annotations
 
 import threading
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 
 from .diglot import Article, content_fingerprint
@@ -77,9 +77,9 @@ def lemmas_in(text: str, *, pair: LanguagePair | None = None) -> list[str]:
     return out
 
 
-_CACHE: dict[str, ArticleWindows] = {}
+_CACHE: OrderedDict[str, ArticleWindows] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
-_CACHE_LIMIT = 64
+_CACHE_LIMIT = 128
 
 
 def windows_for(article: Article, *, pair: LanguagePair | None = None) -> ArticleWindows:
@@ -89,8 +89,9 @@ def windows_for(article: Article, *, pair: LanguagePair | None = None) -> Articl
     key = f"{resolved.id}:{content_fingerprint(article)}"
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
-    if hit is not None:
-        return hit
+        if hit is not None:
+            _CACHE.move_to_end(key)
+            return hit
 
     counts: list[tuple[int, Counter[str], frozenset[str]]] = []
     total_words = 0
@@ -130,9 +131,10 @@ def windows_for(article: Article, *, pair: LanguagePair | None = None) -> Articl
         )
 
     with _CACHE_LOCK:
-        if len(_CACHE) >= _CACHE_LIMIT:
-            _CACHE.clear()
         _CACHE[key] = data
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > _CACHE_LIMIT:
+            _CACHE.popitem(last=False)
     return data
 
 

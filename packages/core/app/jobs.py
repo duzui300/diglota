@@ -26,13 +26,14 @@ pretending otherwise would leave half-written articles behind.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import queue
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any, AsyncIterator, Callable, Iterable
 
 # How many jobs run at once. Each import already fans out over its chunks, so
 # this multiplies: two jobs is eight concurrent model calls at the peak, which
@@ -147,6 +148,7 @@ class JobManager:
         self._queue: queue.Queue[str] = queue.Queue()
         self._work: dict[str, Callable[[JobContext], Any]] = {}
         self._subscribers: set[queue.Queue] = set()
+        self._async_subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str | None]]] = set()
         self._store = store
         self._stopping = False
         self._workers: list[threading.Thread] = []
@@ -216,19 +218,36 @@ class JobManager:
             self._jobs[job.id] = job
             self._order.insert(0, job.id)
             self._work[job.id] = work
-            self._trim()
+            evicted = self._trim_locked()
+        self._prune_store(evicted)
         self._persist(job)
         self.publish(job)
         self._queue.put(job.id)
         return job
 
-    def _trim(self) -> None:
+    def _trim_locked(self) -> list[str]:
         finished = [jid for jid in self._order
                     if jid in self._jobs and not self._jobs[jid].running]
-        for job_id in finished[HISTORY_LIMIT:]:
+        evicted = finished[HISTORY_LIMIT:]
+        for job_id in evicted:
             self._jobs.pop(job_id, None)
             self._work.pop(job_id, None)
             self._order.remove(job_id)
+        return evicted
+
+    def _prune_store(self, job_ids: list[str]) -> None:
+        if not job_ids or self._store is None:
+            return
+        for job_id in job_ids:
+            try:
+                self._store.delete_job(job_id)
+            except Exception:
+                pass
+
+    def _trim(self) -> None:
+        with self._lock:
+            evicted = self._trim_locked()
+        self._prune_store(evicted)
 
     # -- worker loop ------------------------------------------------------ #
 
@@ -356,11 +375,18 @@ class JobManager:
         self._stopping = True
         with self._lock:
             channels = list(self._subscribers)
+            async_channels = list(self._async_subscribers)
         for channel in channels:
             try:
                 channel.put_nowait(None)
             except queue.Full:
                 pass
+        for loop, channel in async_channels:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(_async_put, channel, None)
+                except RuntimeError:
+                    pass
 
     # -- subscribers ------------------------------------------------------ #
 
@@ -374,16 +400,35 @@ class JobManager:
         with self._lock:
             self._subscribers.discard(channel)
 
+    def subscribe_async(self, loop: asyncio.AbstractEventLoop) -> asyncio.Queue[str | None]:
+        channel: asyncio.Queue[str | None] = asyncio.Queue(maxsize=256)
+        with self._lock:
+            self._async_subscribers.add((loop, channel))
+        return channel
+
+    def unsubscribe_async(
+        self, loop: asyncio.AbstractEventLoop, channel: asyncio.Queue[str | None]
+    ) -> None:
+        with self._lock:
+            self._async_subscribers.discard((loop, channel))
+
     def publish(self, job: Job) -> None:
         """Tell every listener about a change. Never blocks a worker."""
         with self._lock:
             payload = json.dumps({"type": "job", "job": job.to_dict()}, ensure_ascii=False)
             channels = list(self._subscribers)
+            async_channels = list(self._async_subscribers)
         for channel in channels:
             try:
                 channel.put_nowait(payload)
             except queue.Full:
                 pass
+        for loop, channel in async_channels:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(_async_put, channel, payload)
+                except RuntimeError:
+                    pass
 
     def event_stream(self, heartbeat: float = 15.0) -> Iterable[str]:
         """Server-sent events: a snapshot on connect, then a line per change."""
@@ -403,6 +448,39 @@ class JobManager:
                 yield f"data: {msg}\n\n"
         finally:
             self.unsubscribe(channel)
+
+    async def async_event_stream(
+        self, heartbeat: float = 15.0, request: Any = None
+    ) -> AsyncIterator[str]:
+        """Non-blocking SSE stream on the asyncio event loop."""
+        loop = asyncio.get_running_loop()
+        channel = self.subscribe_async(loop)
+        try:
+            yield f"data: {json.dumps({'type': 'snapshot', 'jobs': self.snapshot()})}\n\n"
+            while not self._stopping:
+                if request is not None and await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(channel.get(), timeout=heartbeat)
+                except asyncio.TimeoutError:
+                    if self._stopping:
+                        break
+                    if request is not None and await request.is_disconnected():
+                        break
+                    yield ": keep-alive\n\n"
+                    continue
+                if msg is None:
+                    break
+                yield f"data: {msg}\n\n"
+        finally:
+            self.unsubscribe_async(loop, channel)
+
+
+def _async_put(channel: asyncio.Queue[str | None], item: str | None) -> None:
+    try:
+        channel.put_nowait(item)
+    except asyncio.QueueFull:
+        pass
 
 
 def _iso(stamp: float | None) -> str | None:

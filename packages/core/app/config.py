@@ -19,13 +19,16 @@ import json
 import logging
 import os
 import sys
+import threading
 import urllib.parse
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .languages import DEFAULT_PAIR_ID
 
 log = logging.getLogger("diglot")
+_SETTINGS_LOCK = threading.Lock()
 
 # The settings the panel owns, in the order it shows them. Anything not listed here
 # comes from the environment alone.
@@ -42,6 +45,7 @@ PANEL_KEYS = (
     "warm_glosses",
     "typesafe_api_key",
     "typesafe_model",
+    "active_pair",
 )
 
 LLM_ROLES = ("default", "lookup", "weave")
@@ -98,6 +102,41 @@ def validate_base_url(url: str) -> str:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("LLM base URL must start with http:// or https:// and include a host.")
     return cleaned
+
+
+def url_origin(url: str) -> tuple[str, str, int] | None:
+    """Normalized ``(scheme, host, port)`` origin for an HTTP(S) endpoint URL."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").strip().lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if scheme not in ("http", "https") or not host:
+        return None
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, effective_port)
+
+
+def url_host(url: str) -> str:
+    """Normalized host[:port] identity for an HTTP(S) endpoint URL."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return ""
+    port = parsed.port
+    default_port = 443 if parsed.scheme.lower() == "https" else 80
+    return f"{host}:{port}" if (port and port != default_port) else host
 
 
 def is_local_base_url(url: str) -> bool:
@@ -245,8 +284,19 @@ class Settings:
         """
         for key in PANEL_KEYS:
             setattr(self, key, self._env.get(key, ""))
-        for key, value in self.saved().items():
+        saved = self.saved()
+        for key, value in saved.items():
             setattr(self, key, value.rstrip("/") if key.endswith("_base_url") else value)
+        for url_key, api_key in (
+            ("llm_base_url", "llm_api_key"),
+            ("lookup_llm_base_url", "lookup_llm_api_key"),
+            ("weave_llm_base_url", "weave_llm_api_key"),
+        ):
+            if url_key in saved and api_key not in saved:
+                env_origin = url_origin(self._env.get(url_key, ""))
+                new_origin = url_origin(saved[url_key])
+                if env_origin and new_origin and env_origin != new_origin:
+                    setattr(self, api_key, "")
 
     def update_saved(self, changes: dict[str, str]) -> dict[str, str]:
         """Set or clear panel values, and write the file.
@@ -255,26 +305,33 @@ class Settings:
         than "use an empty one" -- the difference matters, because clearing is how
         someone undoes a typo.
         """
-        current = self.saved()
-        for key, value in changes.items():
-            if key not in PANEL_KEYS:
-                continue
-            text = str(value or "").strip()
-            if text:
-                current[key] = text
+        with _SETTINGS_LOCK:
+            current = self.saved()
+            for key, value in changes.items():
+                if key not in PANEL_KEYS:
+                    continue
+                text = str(value or "").strip()
+                if text:
+                    current[key] = text
+                else:
+                    current.pop(key, None)
+            self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+            if current:
+                payload = json.dumps(current, indent=2, sort_keys=True) + "\n"
+                tmp = self.settings_file.with_name(
+                    f"{self.settings_file.name}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+                )
+                try:
+                    tmp.write_text(payload, encoding="utf-8")
+                    os.replace(tmp, self.settings_file)
+                except BaseException:
+                    tmp.unlink(missing_ok=True)
+                    raise
             else:
-                current.pop(key, None)
-        self.settings_file.parent.mkdir(parents=True, exist_ok=True)
-        if current:
-            payload = json.dumps(current, indent=2, sort_keys=True) + "\n"
-            tmp = self.settings_file.with_suffix(".json.tmp")
-            tmp.write_text(payload, encoding="utf-8")
-            os.replace(tmp, self.settings_file)
-        else:
-            self.settings_file.unlink(missing_ok=True)
-        # Applied here as well as written: "save these settings" means use them, and
-        # a caller that had to remember a second step would eventually forget one.
-        self.apply_saved()
+                self.settings_file.unlink(missing_ok=True)
+            # Applied here as well as written: "save these settings" means use them, and
+            # a caller that had to remember a second step would eventually forget one.
+            self.apply_saved()
         log.info("settings written: %s", ", ".join(sorted(current)) or "(nothing)")
         return current
 

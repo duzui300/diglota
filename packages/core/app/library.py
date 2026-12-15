@@ -86,18 +86,23 @@ class LibraryEntry:
         data["register"] = register
         data["register_inferred"] = inferred
         data["register_label"] = registers.label(register)
-        data["register_blurb"] = registers.describe(register)
+        data["register_blurb"] = registers.describe(register, pair=pair)
         return data
 
 
 class Library:
     """Loads and holds every article, from both the corpus and the imports."""
 
-    def __init__(self, corpus_dir: Path, library_dir: Path) -> None:
+    def __init__(
+        self, corpus_dir: Path, library_dir: Path, *, pair_id: str = DEFAULT_PAIR.id
+    ) -> None:
         self.corpus_dir = corpus_dir
         self.library_dir = library_dir
+        self.pair_id = pair_id
         self._lock = threading.Lock()
         self._entries: dict[str, LibraryEntry] = {}
+        # Incremental parse cache keyed by path -> ((mtime_ns, size, pair_id), articles).
+        self._file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]] = {}
         self._loaded = False
         # Bumped whenever the shelves change, so derived indexes (the glossary)
         # can tell whether they are stale without diffing the whole library.
@@ -113,16 +118,58 @@ class Library:
     def refresh(self) -> None:
         with self._lock:
             entries: dict[str, LibraryEntry] = {}
-            for path in _markdown_files(self.corpus_dir):
-                for article in _safe_parse(path):
-                    entries.setdefault(article.slug, LibraryEntry(article, imported=False, path=path))
-            for path in _markdown_files(self.library_dir):
-                for article in _safe_parse(path):
-                    entries[article.slug] = LibraryEntry(article, imported=True, path=path)
+            seen_paths: set[Path] = set()
+            changed = not self._loaded
+
+            def load_dir(directory: Path, *, imported: bool) -> None:
+                nonlocal changed
+                for path in _markdown_files(directory):
+                    try:
+                        st = path.stat()
+                    except OSError:
+                        continue
+                    seen_paths.add(path)
+                    file_key = (st.st_mtime_ns, st.st_size, self.pair_id)
+                    cached = self._file_cache.get(path)
+                    if cached is not None and cached[0] == file_key:
+                        articles = cached[1]
+                    else:
+                        articles = list(_safe_parse(path))
+                        self._file_cache[path] = (file_key, articles)
+                        changed = True
+                    for article in articles:
+                        if not imported and article.slug in entries:
+                            continue
+                        prev = self._entries.get(article.slug)
+                        if (
+                            prev is not None
+                            and prev.article is article
+                            and prev.imported == imported
+                            and prev.path == path
+                        ):
+                            entries[article.slug] = prev
+                        else:
+                            entries[article.slug] = LibraryEntry(
+                                article, imported=imported, path=path
+                            )
+                            changed = True
+
+            load_dir(self.corpus_dir, imported=False)
+            load_dir(self.library_dir, imported=True)
+
+            stale_paths = [p for p in self._file_cache if p not in seen_paths]
+            for stale in stale_paths:
+                del self._file_cache[stale]
+                changed = True
+
+            if set(entries) != set(self._entries):
+                changed = True
+
             self._entries = entries
             self._loaded = True
-            self._coverage.clear()
-            self.revision += 1
+            if changed:
+                self._coverage.clear()
+                self.revision += 1
 
     def _ensure(self) -> None:
         if not self._loaded:
@@ -130,10 +177,12 @@ class Library:
 
     # -- access ----------------------------------------------------------- #
 
-    def all(self) -> list[LibraryEntry]:
+    def all(self, *, pair_id: str | None = None) -> list[LibraryEntry]:
         self._ensure()
         with self._lock:
             entries = list(self._entries.values())
+        if pair_id:
+            entries = [e for e in entries if e.article.language_pair == pair_id]
         return sorted(
             entries,
             key=lambda e: (e.article.stats().get("target_ratio", e.article.stats()["spanish_ratio"]), e.article.title),
@@ -165,31 +214,47 @@ class Library:
 
     # -- derived views ---------------------------------------------------- #
 
-    def coverage(self, article: Article, deck: list[dict[str, Any]]) -> dict[str, Any]:
+    def coverage(
+        self,
+        article: Article,
+        deck: list[dict[str, Any]],
+        *,
+        sig: int | None = None,
+        known_stems: set[str] | None = None,
+        known_norm: set[str] | None = None,
+    ) -> dict[str, Any]:
         """How much of an article the learner already has."""
-        sig = deck_signature(deck)
+        deck_sig = deck_signature(deck) if sig is None else sig
         with self._lock:
             rev = self.revision
-            key = (rev, sig, article.slug)
+            key = (rev, deck_sig, article.slug)
             hit = self._coverage.get(key)
         if hit is not None:
             return hit
-        result = self._measure_coverage(article, deck)
+        result = self._measure_coverage(
+            article, deck, known_stems=known_stems, known_norm=known_norm
+        )
         with self._lock:
             # Evict stale revisions/deck signatures so the cache stays bounded.
             if len(self._coverage) >= 512:
                 self._coverage = {
-                    k: v for k, v in self._coverage.items() if k[0] == self.revision and k[1] == sig
+                    k: v for k, v in self._coverage.items() if k[0] == self.revision and k[1] == deck_sig
                 }
-            self._coverage[(rev, sig, article.slug)] = result
+            self._coverage[(rev, deck_sig, article.slug)] = result
         return result
 
-    def _measure_coverage(self, article: Article, deck: list[dict[str, Any]]) -> dict[str, Any]:
+    def _measure_coverage(
+        self,
+        article: Article,
+        deck: list[dict[str, Any]],
+        *,
+        known_stems: set[str] | None = None,
+        known_norm: set[str] | None = None,
+    ) -> dict[str, Any]:
         pair = get_pair_or_default(getattr(article, "language_pair", None))
         pairs = article.focus_pairs()
-        known_norm = {_normalise_term(w.get("term") or "") for w in deck}
-        known_norm |= {_normalise_term(w.get("lemma") or "") for w in deck}
-        known_norm.discard("")
+        if known_norm is None:
+            known_norm = _normalise_deck(deck)
 
         if pairs:
             hit = [p for p in pairs if _normalise_term(p.es) in known_norm
@@ -198,7 +263,7 @@ class Library:
             hit = []
         missing = [p.es for p in pairs if p not in hit]
 
-        text = vocab.text_coverage(article, deck, pair=pair)
+        text = vocab.text_coverage(article, deck, pair=pair, known=known_stems)
         band, advice = vocab.verdict(text["token_ratio"], pair=pair)
         return {
             "total": len(pairs),
@@ -210,42 +275,89 @@ class Library:
             "advice": advice,
         }
 
-    def passages_per_file(self) -> dict[str, int]:
+    def coverage_ratios(
+        self, entries: Iterable[LibraryEntry], deck: list[dict[str, Any]], *, sig: int | None = None
+    ) -> dict[str, float]:
+        """Compute token coverage ratios for multiple entries, reusing stems once per pair."""
+        deck_sig = deck_signature(deck) if sig is None else sig
+        stems_by_pair: dict[str, set[str]] = {}
+        known_norm: set[str] | None = None
+        ratios: dict[str, float] = {}
+        with self._lock:
+            rev = self.revision
+        for entry in entries:
+            art = entry.article
+            with self._lock:
+                hit = self._coverage.get((rev, deck_sig, art.slug))
+            if hit is not None:
+                ratios[art.slug] = hit["text"]["token_ratio"]
+                continue
+            pair = get_pair_or_default(getattr(art, "language_pair", None))
+            if pair.id not in stems_by_pair:
+                stems_by_pair[pair.id] = vocab.known_stems(deck, pair=pair)
+            if known_norm is None:
+                known_norm = _normalise_deck(deck)
+            cov = self.coverage(
+                art, deck, sig=deck_sig, known_stems=stems_by_pair[pair.id], known_norm=known_norm
+            )
+            ratios[art.slug] = cov["text"]["token_ratio"]
+        return ratios
+
+    def passages_per_file(self, entries: Iterable[LibraryEntry] | None = None) -> dict[str, int]:
         """How many passages each file holds, keyed by path."""
         self._ensure()
         counts: dict[str, int] = {}
-        for entry in self.all():
+        for entry in (self.all() if entries is None else entries):
             if entry.path is None:
                 continue
             key = str(entry.path)
             counts[key] = counts.get(key, 0) + 1
         return counts
 
-    def catalogue(self, deck: list[dict[str, Any]], progress: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    def catalogue(
+        self, deck: list[dict[str, Any]], progress: dict[str, dict[str, Any]],
+        *, pair_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         self._ensure()
-        counts = self.passages_per_file()
+        entries = self.all(pair_id=pair_id)
+        counts = self.passages_per_file(entries)
+        sig = deck_signature(deck)
+        stems_by_pair: dict[str, set[str]] = {}
+        known_norm: set[str] | None = None
+        with self._lock:
+            rev = self.revision
         out: list[dict[str, Any]] = []
-        for entry in self.all():
+        for entry in entries:
             data = entry.to_dict()
-            data["coverage"] = self.coverage(entry.article, deck)
+            art = entry.article
+            with self._lock:
+                cov = self._coverage.get((rev, sig, art.slug))
+            if cov is None:
+                pair = get_pair_or_default(getattr(art, "language_pair", None))
+                if pair.id not in stems_by_pair:
+                    stems_by_pair[pair.id] = vocab.known_stems(deck, pair=pair)
+                if known_norm is None:
+                    known_norm = _normalise_deck(deck)
+                cov = self.coverage(
+                    art, deck, sig=sig, known_stems=stems_by_pair[pair.id], known_norm=known_norm
+                )
+            data["coverage"] = cov
             data["register_editable"] = counts.get(str(entry.path or ""), 1) == 1
-            state = progress.get(entry.article.slug) or {}
+            state = progress.get(art.slug) or {}
             data["progress"] = {
                 "position": state.get("position", 0.0),
                 "completed": bool(state.get("completed_at")),
+                "completed_at": state.get("completed_at"),
+                "last_opened_at": state.get("last_opened_at"),
                 "seconds_spent": state.get("seconds_spent", 0),
             }
             out.append(data)
         return out
 
-    def vocabulary_index(self) -> dict[str, dict[str, Any]]:
-        """Every focus phrase in the library, with where it comes from.
-
-        Used to show, for a word the learner saved, which *other* articles it
-        appears in -- the cheapest possible argument for reading the next one.
-        """
+    def vocabulary_index(self, *, pair_id: str | None = None) -> dict[str, dict[str, Any]]:
+        """Every focus phrase in the library (optionally filtered by ``pair_id``)."""
         index: dict[str, dict[str, Any]] = {}
-        for entry in self.all():
+        for entry in self.all(pair_id=pair_id):
             for pair in entry.article.focus_pairs():
                 key = pair.es.strip().lower()
                 record = index.setdefault(key, {"term": pair.es, "gloss": pair.en, "articles": []})
@@ -266,6 +378,13 @@ vocab_head = _head
 
 def _normalise_term(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _normalise_deck(deck: Iterable[dict[str, Any]]) -> set[str]:
+    known_norm = {_normalise_term(w.get("term") or "") for w in deck}
+    known_norm |= {_normalise_term(w.get("lemma") or "") for w in deck}
+    known_norm.discard("")
+    return known_norm
 
 
 def _markdown_files(directory: Path) -> list[Path]:

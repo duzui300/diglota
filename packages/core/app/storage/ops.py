@@ -19,24 +19,27 @@ class OpsRepo:
     def save_attempt(
         self, *, slug: str | None, question: str, answer: str | None,
         verdict: str | None, score: float | None, feedback: str | None,
+        language_pair: str = DEFAULT_PAIR_ID,
     ) -> None:
         stamp = now_iso()
         with self._db.write() as conn:
             conn.execute(
-                """INSERT INTO quiz_attempts (slug, question, answer, verdict, score, feedback, at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (slug, question, answer, verdict, score, feedback, stamp),
+                """INSERT INTO quiz_attempts
+                   (slug, question, answer, verdict, score, feedback, at, language_pair)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (slug, question, answer, verdict, score, feedback, stamp, language_pair),
             )
             conn.execute(
-                "INSERT INTO events (at, kind, slug, amount) VALUES (?, 'quiz', ?, 1)",
-                (stamp, slug),
+                "INSERT INTO events (at, kind, slug, amount, language_pair) VALUES (?, 'quiz', ?, 1, ?)",
+                (stamp, slug, language_pair),
             )
 
-    def attempts_for(self, slug: str) -> list[dict[str, Any]]:
+    def attempts_for(self, slug: str, *, language_pair: str = DEFAULT_PAIR_ID) -> list[dict[str, Any]]:
         return [
             dict(r)
             for r in self._db.conn.execute(
-                "SELECT * FROM quiz_attempts WHERE slug = ? ORDER BY at DESC LIMIT 50", (slug,)
+                "SELECT * FROM quiz_attempts WHERE language_pair = ? AND slug = ? ORDER BY at DESC LIMIT 50",
+                (language_pair, slug),
             )
         ]
 
@@ -90,10 +93,16 @@ class OpsRepo:
                 payload,
             )
 
-    def list_jobs(self, limit: int = 30) -> list[dict[str, Any]]:
-        rows = self._db.conn.execute(
-            "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
-        ).fetchall()
+    def list_jobs(self, limit: int = 30, *, language_pair: str | None = None) -> list[dict[str, Any]]:
+        if language_pair:
+            rows = self._db.conn.execute(
+                "SELECT * FROM jobs WHERE language_pair = ? ORDER BY created_at DESC LIMIT ?",
+                (language_pair, limit),
+            ).fetchall()
+        else:
+            rows = self._db.conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
         out: list[dict[str, Any]] = []
         for row in rows:
             data = dict(row)
@@ -121,7 +130,10 @@ class OpsRepo:
     ) -> dict[str, Any]:
         now = now_iso()
         with self._db.write() as conn:
-            conn.execute("UPDATE challenges SET ended_at = ? WHERE ended_at IS NULL", (now,))
+            conn.execute(
+                "UPDATE challenges SET ended_at = ? WHERE language_pair = ? AND ended_at IS NULL",
+                (now, language_pair),
+            )
             cursor = conn.execute(
                 "INSERT INTO challenges (kind, target, started_at, language_pair) VALUES (?, ?, ?, ?)",
                 (kind, max(1, int(target)), now, language_pair),
@@ -135,9 +147,10 @@ class OpsRepo:
             ).fetchone()
         return dict(row)
 
-    def active_challenge(self) -> dict[str, Any] | None:
+    def active_challenge(self, *, language_pair: str = DEFAULT_PAIR_ID) -> dict[str, Any] | None:
         row = self._db.conn.execute(
-            "SELECT * FROM challenges WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+            "SELECT * FROM challenges WHERE language_pair = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+            (language_pair,),
         ).fetchone()
         return dict(row) if row else None
 
@@ -157,8 +170,11 @@ class OpsRepo:
             )
             return cursor.rowcount > 0
 
-    def challenge_history(self, *, limit: int = 12) -> list[dict[str, Any]]:
+    def challenge_history(
+        self, *, limit: int = 12, language_pair: str = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
         rows = self._db.conn.execute(
-            "SELECT * FROM challenges ORDER BY id DESC LIMIT ?", (limit,)
+            "SELECT * FROM challenges WHERE language_pair = ? ORDER BY id DESC LIMIT ?",
+            (language_pair, limit),
         ).fetchall()
         return [dict(row) for row in rows]

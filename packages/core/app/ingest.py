@@ -30,9 +30,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import textwrap
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -48,9 +50,11 @@ from .levels import (
     Weave,
     clamp_ratio,
     describe,
+    level_for,
     resolve_level,
     resolve_weave,
     tolerance_for,
+    weave_for,
 )
 from . import registers
 from .llm import LLMError, LLMResult, _strip_thinking
@@ -189,15 +193,33 @@ class WovenChunk:
         )
 
 
+def _clean_deck_words(words: Sequence[str] | None, *, limit: int) -> list[str]:
+    if not words:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for word in words:
+        cleaned = str(word or "").strip()
+        key = cleaned.lower()
+        if not cleaned or key in seen:
+            continue
+        seen.add(key)
+        out.append(cleaned)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def weave_cache_key(
     chunk: str, focus: list[dict[str, str]], target: float, level: Level,
     weave: Weave | str | None = None, *, model: str = "", pair: LanguagePair | None = None,
+    mature_words: Sequence[str] = (), review_words: Sequence[str] = (),
 ) -> str:
     """Identify a woven passage by everything that determines its output.
 
-    Keying on passage, focus list, amount, level, grain, and model means a retry
-    or resumed import reuses good passages while switching to a stronger model
-    never resurrects an earlier weak weave.
+    Keying on passage, focus list, amount, level, grain, model, and deck signals
+    means a retry or resumed import reuses good passages while switching to a
+    stronger model or updated deck profile never resurrects an earlier weave.
     """
     digest = hashlib.sha256()
     digest.update(chunk.encode("utf-8"))
@@ -206,6 +228,13 @@ def weave_cache_key(
     digest.update(f"|{target:.3f}|{level.code}|{resolve_weave(weave).code}".encode("utf-8"))
     if model:
         digest.update(f"|{model}".encode("utf-8"))
+    mature = _clean_deck_words(mature_words, limit=30)
+    review = _clean_deck_words(review_words, limit=15)
+    if mature or review:
+        deck_sig = hashlib.sha1(
+            ("|".join(sorted(w.lower() for w in mature)) + "||" + "|".join(sorted(w.lower() for w in review))).encode("utf-8")
+        ).hexdigest()[:10]
+        digest.update(f"|deck:{deck_sig}".encode("utf-8"))
     return cache_key("weave", digest.hexdigest()[:24], pair=pair)
 
 
@@ -246,7 +275,7 @@ def choose_focus_vocabulary(
     resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
     target_name = resolved.target.name
     base_name = resolved.base.name
-    level = level or resolve_level(None)
+    level = level_for(level, pair=resolved)
     level_rules = (
         f"The learner is at roughly {level.code} ({level.name}). Choose words and "
         f"constructions at that level: {level.vocabulary}"
@@ -279,8 +308,8 @@ Choose exactly {count} {target_name} words or short phrases that:
   like it might say.
 
 {level_rules}
-Do not repeat what is essentially the same item twice: if you choose
-"relacionado con", do not also return "relacionada con" and "estar relacionado con".
+Do not repeat what is essentially the same item twice (for example, do not return
+both a masculine and feminine inflection, or both a bare phrase and its verb-wrapped form).
 {avoid_block}
 Return JSON:
 {{
@@ -317,86 +346,77 @@ Title: {title}
 def _weave_prompt(
     *, chunk: str, focus: list[dict[str, str]], target: float, level: Level,
     weave: Weave | str | None = None, feedback: str | None = None,
+    pair: LanguagePair | None = None,
+    mature_words: Sequence[str] = (), review_words: Sequence[str] = (),
 ) -> str:
-    """The weaving instruction.
-
-    Kept short and concrete on purpose. Long rule lists make a reasoning model
-    deliberate: an earlier version with nine rules and an instruction to "count
-    as you go" reliably spent its entire token budget thinking and emitted
-    nothing. Fewer rules, an explicit example of the transformation, and the
-    percentage stated as a rough feel rather than a quantity to be counted.
-
-    The level changes what the *Spanish may contain*; the amount changes how much
-    of it there is; the weave changes the *unit* it arrives in. All three are
-    stated plainly because a model given "about a third" and nothing else will
-    reach for whatever vocabulary it likes, and one given a percentage without a
-    grain will produce the mosaic -- English and Spanish inside one sentence,
-    which is the hardest thing on this list to read.
-    """
-    grain = resolve_weave(weave)
+    """Build the weaving instruction parameterized for ``pair``."""
+    resolved = pair or DEFAULT_PAIR
+    target_name = resolved.target.name
+    base_name = resolved.base.name
+    localized_level = level_for(level, pair=resolved)
+    grain = weave_for(weave, pair=resolved)
     vocab = "\n".join(f"  - {item['es']} ({item.get('en', '')})" for item in focus)
+    mature = _clean_deck_words(mature_words, limit=30)
+    review = _clean_deck_words(review_words, limit=15)
+    deck_lines: list[str] = []
+    if mature:
+        deck_lines.append(
+            f"- Mature vocabulary the learner already knows well (use these naturally in {target_name} "
+            f"WITHOUT inline (*gloss*) parentheses): {', '.join(mature)}"
+        )
+    if review:
+        deck_lines.append(
+            f"- Review vocabulary the learner is actively practising (recycle 2 to 5 of these naturally "
+            f"where they fit the topic): {', '.join(review)}"
+        )
+    deck_block = ("\n\nLearner deck context:\n" + "\n".join(deck_lines)) if deck_lines else ""
     feedback_block = f"\n\nYour previous attempt was rejected: {feedback}\n" if feedback else ""
     register = (
-        f"The reader is learning at roughly {level.code} ({level.name}), so keep the "
-        f"Spanish to this range: {level.grammar}"
-        if level.code != "auto" else
-        f"Match the register of the original: {level.grammar}"
+        f"The reader is learning at roughly {localized_level.code} ({localized_level.name}), so keep the "
+        f"{target_name} to this range: {localized_level.grammar}"
+        if localized_level.code != "auto" else
+        f"Match the register of the original: {localized_level.grammar}"
     )
-    # The model systematically overshoots a light target: "keep English as the
-    # majority" is satisfied by 29%, so it needs telling what a *light* weave
-    # actually looks like rather than just the number.
-    #
-    # These notes have to agree with the distribution rule below, not fight it.
-    # An earlier version said "spread the Spanish evenly -- a phrase in most
-    # sentences" while also asking for 22%, and the two instructions cannot both
-    # be obeyed: in short sentences, a phrase in most of them *is* more than
-    # 22%. The model resolved the conflict upward, which is most of why a
-    # requested 22% kept arriving at 29-32%.
     if grain.mixes_within_a_sentence:
-        # How *many* sentences carry Spanish, not how big the piece of Spanish in
-        # each one is. Saying "swap a single short phrase and leave the rest
-        # alone" also forbade translating a whole sentence, which is a perfectly
-        # good way to spend 22% of a paragraph -- and the reader does not care
-        # which unit the Spanish arrived in, only whether the passage reads well.
         if target <= 0.18:
             density = (
-                "A very light touch: roughly one sentence in four or five carries any Spanish "
+                f"A very light touch: roughly one sentence in four or five carries any {target_name} "
                 "at all, and inside it a phrase is usually enough. At this amount a whole "
                 "translated sentence will put you over, unless the sentences are long."
             )
         elif target <= 0.28:
             density = (
-                "A light weave: roughly every second or third sentence carries Spanish. In "
+                f"A light weave: roughly every second or third sentence carries {target_name}. In "
                 "each one, either swap a phrase or turn the whole sentence over -- the second "
                 "is often the better read when the sentence is short. Most sentences should "
-                "still be entirely English."
+                f"still be entirely {base_name}."
             )
         elif target <= 0.45:
             density = (
-                "A middle weave: roughly every other sentence carries Spanish, and the ones "
+                f"A middle weave: roughly every other sentence carries {target_name}, and the ones "
                 "that do can turn over most of their length, or all of it."
             )
         else:
             density = (
-                "A heavy weave: most sentences should be substantially or wholly Spanish, with "
-                "English carrying only the parts that would be hard to follow."
+                f"A heavy weave: most sentences should be substantially or wholly {target_name}, with "
+                f"{base_name} carrying only the parts that would be hard to follow."
             )
         distribution = (
-            "- Distribute the Spanish rather than concentrating it: do not leave a run of "
-            "sentences in English and then translate a whole paragraph at once."
+            f"- Distribute the {target_name} rather than concentrating it: do not leave a run of "
+            f"sentences in {base_name} and then translate a whole paragraph at once."
         )
     else:
         if target <= 0.18:
             density = (
                 "A very light weave. Turn over roughly one sentence in four or five, and "
-                "choose the longer ones -- a single long Spanish sentence is easier to read "
+                f"choose the longer ones -- a single long {target_name} sentence is easier to read "
                 "than three short ones, and easier to keep near the target."
             )
         elif target <= 0.28:
             density = (
                 "A light weave. Turn over roughly one sentence in three, preferring the "
                 "longer and more contentful ones. On a page of a dozen sentences, three or "
-                "four should be Spanish and the rest should be untouched English."
+                f"four should be {target_name} and the rest should be untouched {base_name}."
             )
         elif target <= 0.45:
             density = (
@@ -405,20 +425,20 @@ def _weave_prompt(
             )
         elif target <= 0.62:
             density = (
-                "A heavy weave: Spanish for most sentences. The English ones are the break "
+                f"A heavy weave: {target_name} for most sentences. The {base_name} ones are the break "
                 "the reader gets, so spend them on the short or the hardest sentences."
             )
         else:
             density = (
-                "Immersion: nearly every sentence is Spanish, with English left only for "
+                f"Immersion: nearly every sentence is {target_name}, with {base_name} left only for "
                 "the sentences that would be unreadable otherwise."
             )
         distribution = (
-            "- Spread the Spanish across the passage rather than piling it into one part: "
-            "most paragraphs should contain at least one Spanish sentence and one English "
+            f"- Spread the {target_name} across the passage rather than piling it into one part: "
+            f"most paragraphs should contain at least one {target_name} sentence and one {base_name} "
             "one, unless the amount is high enough that a paragraph has no room for both."
         )
-    return f"""Rewrite the English passage below, weaving Spanish into it for an English speaker learning Spanish.
+    return f"""Rewrite the {base_name} passage below, weaving {target_name} into it for a {base_name} speaker learning {target_name}.
 
 {grain.instruction}
 
@@ -427,18 +447,18 @@ Example of the transformation:
 
 {register}
 
-Amount: roughly {target:.0%} of the words should end up Spanish -- it is fine to be a little over or under, but do not overshoot. {density}
+Amount: roughly {target:.0%} of the words should end up {target_name} -- it is fine to be a little over or under, but do not overshoot. {density}
 
 Rules:
 - The author's meaning must survive exactly. Add nothing, cut nothing, do not summarise.
 - Every sentence of the original must still be present, in order, and complete.
 {distribution}
-- Straight after a Spanish phrase whose meaning is not obvious from the English around it, add the English in italics in parentheses: (*like this*). Do this for {level.gloss_rate}.
-- Bold a focus phrase the first two times it appears: **así**.
-- Leave proper nouns, work titles and quoted speech alone. Captions and photo credits are not prose: leave them in English and do not weave them.
+- Straight after a {target_name} phrase whose meaning is not obvious from the {base_name} around it, add the {base_name} in italics in parentheses: (*like this*). Do this for {localized_level.gloss_rate}.
+- Bold a focus phrase the first two times it appears: **like this**.
+- Leave proper nouns, work titles and quoted speech alone. Captions and photo credits are not prose: leave them in {base_name} and do not weave them.
 
 Use these focus phrases repeatedly, and bold them:
-{vocab}
+{vocab}{deck_block}
 
 Output one paragraph per input paragraph, in order, separated by a line containing only {PARAGRAPH_MARK}. No headings, no commentary, no code fences.{feedback_block}
 
@@ -574,6 +594,7 @@ def weave_chunk(
     level: Level | None = None, weave: Weave | str | None = None,
     pair: LanguagePair | None = None, usage: _UsageCounter | None = None,
     progress: Any = None, chunk_label: str = "",
+    mature_words: Sequence[str] = (), review_words: Sequence[str] = (),
 ) -> WovenChunk:
     """Weave one chunk, measuring the result, retrying with feedback, and keeping the best attempt."""
     resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
@@ -607,8 +628,11 @@ def weave_chunk(
             progress.check()
         if attempt > 1:
             _report(f"attempt {attempt}/3")
-        prompt = _weave_prompt(chunk=chunk, focus=focus, target=ask, level=level,
-                               weave=grain, feedback=feedback)
+        prompt = _weave_prompt(
+            chunk=chunk, focus=focus, target=ask, level=level,
+            weave=grain, feedback=feedback, pair=resolved,
+            mature_words=mature_words, review_words=review_words,
+        )
         try:
             response = tutor.client.complete(
                 prompt,
@@ -749,7 +773,11 @@ def weave_chunk(
         for idx, piece in enumerate(pieces, start=1):
             if progress is not None:
                 progress.check()
-            prompt = _weave_prompt(chunk=piece, focus=focus, target=target, level=level, weave=grain)
+            prompt = _weave_prompt(
+                chunk=piece, focus=focus, target=target, level=level,
+                weave=grain, pair=resolved,
+                mature_words=mature_words, review_words=review_words,
+            )
             piece_budget = min(5000, max(1500, int(len(piece.split()) * 5.0) + 800))
             try:
                 response = tutor.client.complete(
@@ -952,8 +980,10 @@ def assemble_markdown(
     target: float | None = None,
     requested_level: Level | None = None,
     source_note: str | None = None,
+    pair: LanguagePair | None = None,
 ) -> str:
     """Write the lesson out in the corpus's own Markdown dialect."""
+    resolved = pair or DEFAULT_PAIR
     lines: list[str] = [
         "### Article Identification & Preview",
         "",
@@ -965,20 +995,15 @@ def assemble_markdown(
         f"- **Direct URL:** {url}" if url else f"- **Source:** {source_note or 'pasted text'}",
         f"- **Preview:** {preview}",
         f"- **Imported:** {datetime.now(timezone.utc).date().isoformat()}",
+        f"- **Language Pair:** {resolved.id}",
     ]
     if level:
         lines.append(f"- **Level:** {level}")
-    # Record how the lesson was made, so the file explains itself and a later
-    # re-read can tell a deliberate 25% weave from a bad one.
     if register:
         lines.append(f"- **Register:** {register}")
     if target is not None:
         asked = requested_level.name if requested_level and requested_level.code != "auto" else "auto level"
-        lines.append(f"- **Spanish:** about {round(target * 100)}% ({asked})")
-        # The grain, for the same reason as the amount: a lesson woven sentence by
-        # sentence is a different text from the same lesson woven phrase by
-        # phrase, and the file should say which one it is. Written as the name
-        # rather than the code, because this line is read by people.
+        lines.append(f"- **{resolved.target.name}:** about {round(target * 100)}% ({asked})")
         lines.append(f"- **Weave:** {resolve_weave(weave).name}")
     lines += ["", f"# {title}", ""]
     if byline:
@@ -1025,20 +1050,12 @@ def assemble_markdown(
 # --------------------------------------------------------------------------- #
 
 
-def english_text(tutor: Tutor, *, text: str, cache: Any = None) -> tuple[str, str | None, list[str]]:
-    """A passage in English, and the language it was written in.
-
-    Returns ``(english, language, notes)``. ``language`` is ``None`` when the
-    passage was already English -- and in that case the text comes back untouched,
-    because it is the reader's own writing and their words are the point. The
-    model is trusted for its judgement there and nothing else: a model asked to
-    "translate" English paraphrases it, which for someone's own essay is a worse
-    outcome than not running the step at all.
-
-    Cached against the passage, so re-weaving a piece at a different amount does
-    not pay for the same translation again.
-    """
-    key = cache_key("english", hashlib.sha1(text.encode("utf-8")).hexdigest()[:24])
+def english_text(
+    tutor: Tutor, *, text: str, cache: Any = None, pair: LanguagePair | None = None,
+) -> tuple[str, str | None, list[str]]:
+    """Return ``(base_language_text, detected_language, notes)`` for writing imports."""
+    resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
+    key = cache_key("english", hashlib.sha1(text.encode("utf-8")).hexdigest()[:24], pair=resolved)
     found = cache.get(key) if cache is not None else None
     if not found:
         found = tutor.to_english(text=text)
@@ -1046,14 +1063,14 @@ def english_text(tutor: Tutor, *, text: str, cache: Any = None) -> tuple[str, st
             cache.put(key, found)
 
     language = str(found.get("language_name") or "").strip()
-    if not language or str(found.get("language") or "").strip().lower().startswith("en"):
+    if not language or str(found.get("language") or "").strip().lower().startswith(resolved.base.code.lower()):
         return text, None, []
 
     english = str(found.get("english") or "").strip()
     if not english:
         raise ImportError_(
-            "the passage could not be put into English, and the diglot format needs an "
-            "English base to weave Spanish into"
+            f"the passage could not be put into {resolved.base.name}, and the diglot format needs a "
+            f"{resolved.base.name} base to weave {resolved.target.name} into"
         )
     notes: list[str] = []
     return _keep_paragraph_shape(english, text, notes), language, notes
@@ -1098,24 +1115,15 @@ def import_writing(
     cache: Any = None,
     already_taught: Sequence[str] | None = None,
     already_explained: Sequence[str] | None = None,
+    mature_words: Sequence[str] = (),
+    review_words: Sequence[str] = (),
+    pair: LanguagePair | None = None,
 ) -> dict[str, Any]:
-    """Turn something the reader wrote into a lesson, in whatever language.
-
-    Two steps, in this order and for a reason. First the passage is put into
-    English: the diglot format is English prose with Spanish woven in, so a
-    passage written in Spanish -- or French, or Chinese -- has to be rendered
-    before it can be woven at all. Then it goes through the *same* pipeline as a
-    fetched article: the same three dials, the same focus vocabulary, the same
-    anchors, the same front matter. A lesson made from the reader's own writing is
-    not a second-class lesson; what they wrote is just a different way in.
-
-    The original passage identifies the lesson, not the translation of it: two
-    runs must produce the same slug, and a revision must not look like the version
-    before it.
-    """
+    """Turn something the reader wrote into a lesson, in whatever language."""
+    resolved = pair or getattr(tutor, "pair", None) or get_pair_or_default(getattr(settings, "active_pair", None))
     progress = progress or _SilentProgress()
     progress.step("Reading what you wrote", done=0, total=1)
-    english, language, notes = english_text(tutor, text=text, cache=cache)
+    english, language, notes = english_text(tutor, text=text, cache=cache, pair=resolved)
     progress.check()
 
     report = import_article(
@@ -1126,6 +1134,8 @@ def import_writing(
         source_id=f"writing:{hashlib.sha1(text.encode('utf-8')).hexdigest()}",
         min_words=MIN_WRITING_WORDS,
         already_taught=already_taught, already_explained=already_explained,
+        mature_words=mature_words, review_words=review_words,
+        pair=resolved,
     )
     report["notes"] = notes + report["notes"]
     report["source_language"] = language
@@ -1151,6 +1161,9 @@ def import_article(
     min_words: int = MIN_SOURCE_WORDS,
     already_taught: Sequence[str] | None = None,
     already_explained: Sequence[str] | None = None,
+    mature_words: Sequence[str] = (),
+    review_words: Sequence[str] = (),
+    pair: LanguagePair | None = None,
 ) -> dict[str, Any]:
     """Fetch, extract, weave and shelve one article. Returns a report.
 
@@ -1183,6 +1196,7 @@ def import_article(
     requested_level = resolve_level(level_code)
     grain = resolve_weave(weave)
     target = clamp_ratio(ratio, requested_level)
+    resolved_pair = pair or get_pair_or_default(getattr(settings, "active_pair", None))
 
     pasted = bool((text or "").strip())
     if pasted:
@@ -1197,7 +1211,9 @@ def import_article(
             raise ImportError_("no article to import: give a link or paste the text")
         progress.step("Fetching the page", done=0, total=1)
         try:
-            html_text, final_url = fetch_url(url, proxy=settings.proxy)
+            html_text, final_url = fetch_url(
+                url, proxy=settings.proxy, accept_language=resolved_pair.accept_language
+            )
         except FetchError as exc:
             raise ImportError_(str(exc)) from None
 
@@ -1226,7 +1242,7 @@ def import_article(
     heading_count = sum(1 for kind, _ in pieces if kind == "h")
 
     whole = "\n\n".join(paragraphs)
-    pair = get_pair_or_default(getattr(settings, "active_pair", None))
+    pair = resolved_pair
     model_name = _client_model(tutor)
     is_local_model = bool(getattr(getattr(tutor, "client", None), "is_local", False))
     has_api_key = bool(getattr(getattr(tutor, "client", None), "api_key", ""))
@@ -1273,7 +1289,11 @@ def import_article(
     def weave_one(index: int, group: list[str]) -> WovenChunk:
         """Weave a passage, reusing an earlier identical one for the same model."""
         chunk = "\n".join(group)
-        key = weave_cache_key(chunk, focus, target, requested_level, grain, model=model_name, pair=pair)
+        key = weave_cache_key(
+            chunk, focus, target, requested_level, grain,
+            model=model_name, pair=pair,
+            mature_words=mature_words, review_words=review_words,
+        )
         if cache is not None:
             hit = cache.get(key)
             if hit:
@@ -1285,6 +1305,7 @@ def import_article(
                 tutor, chunk=chunk, focus=focus, target=target,
                 level=requested_level, weave=grain, pair=pair, usage=usage,
                 progress=progress, chunk_label=label,
+                mature_words=mature_words, review_words=review_words,
             )
         except TypeError:
             # Preserve monkeypatched test stubs for weave_chunk.
@@ -1336,7 +1357,9 @@ def import_article(
                         if type(exc).__name__ == "JobCancelled":
                             raise
                         log.warning("weave passage %d failed: %s: %s", idx + 1, type(exc).__name__, exc)
-                        chunk_result = WovenChunk(paragraphs=[], notes=[f"{type(exc).__name__}: {exc}"])
+                        raise ImportError_(
+                            f"weaving passage {idx + 1} failed: {type(exc).__name__}: {exc}"
+                        ) from None
                     _record_chunk(idx, chunk_result)
             except BaseException:
                 for pending in futures:
@@ -1436,6 +1459,7 @@ def import_article(
         items=out_items, vocab=vocab, grammar=grammar, focus=focus, level=level, register=register,
         weave=grain, target=target, requested_level=requested_level,
         source_note=source_label or ("pasted text" if pasted else None),
+        pair=pair,
     )
 
     settings.library_dir.mkdir(parents=True, exist_ok=True)
@@ -1450,7 +1474,13 @@ def import_article(
         path = settings.library_dir / f"{base_slug}-{counter}.md"
         counter += 1
     slug = path.stem
-    path.write_text(markdown, encoding="utf-8")
+    tmp = path.with_name(f"{path.name}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(markdown, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
     progress.step("Checking the lesson reads correctly", done=total_units, total=total_units)
     # Read back what was written, with the same parser the corpus uses. If it

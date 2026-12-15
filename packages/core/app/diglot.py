@@ -240,6 +240,10 @@ class Article:
     language_pair: str = DEFAULT_PAIR_ID
     base_lang: str = DEFAULT_PAIR.base.code
     target_lang: str = DEFAULT_PAIR.target.code
+    _stats_cache: dict[str, Any] | None = field(default=None, init=False, compare=False, repr=False)
+    _focus_pairs_cache: tuple[VocabPair, ...] | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
 
     def to_dict(self, *, with_blocks: bool = True) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -269,6 +273,8 @@ class Article:
 
     def focus_pairs(self) -> list[VocabPair]:
         """Bold target-language spans paired with the gloss that follows them."""
+        if self._focus_pairs_cache is not None:
+            return list(self._focus_pairs_cache)
         pair = get_pair_or_default(self.language_pair)
         found: dict[str, VocabPair] = {}
         for block in self.blocks:
@@ -284,9 +290,12 @@ class Article:
                         found[key].en = span.gloss
                 else:
                     found[key] = VocabPair(es=span.text.strip(), en=span.gloss)
-        return list(found.values())
+        self._focus_pairs_cache = tuple(found.values())
+        return list(self._focus_pairs_cache)
 
     def stats(self) -> dict[str, Any]:
+        if self._stats_cache is not None:
+            return dict(self._stats_cache)
         pair = get_pair_or_default(self.language_pair)
         target_words = base_words = 0
         for block in self.blocks:
@@ -297,7 +306,7 @@ class Article:
                     base_words += pair.base.count_units(span.text)
         total = target_words + base_words
         ratio = round(target_words / total, 3) if total else 0.0
-        return {
+        self._stats_cache = {
             # Legacy EN-ES keys retained for full API/UI backwards compatibility:
             "es_words": target_words,
             "en_words": base_words,
@@ -312,6 +321,7 @@ class Article:
             "target_lang": self.target_lang,
             "paragraphs": sum(1 for b in self.blocks if b.kind == "p"),
         }
+        return dict(self._stats_cache)
 
     def context_for(self, term: str) -> str | None:
         """The sentence a term appears in -- shown on the back of its card."""
@@ -600,31 +610,17 @@ def _has_spanish(text: str, *, pair: LanguagePair = EN_ES_PAIR) -> bool:
     return pair.segmenter.has_target_language(text)
 
 
-def _looks_like_heading_line(text: str) -> bool:
-    """Detect the un-marked subheadings the source articles are full of.
-
-    Several of these files lost their heading markup on the way into Markdown,
-    leaving section titles as bare lines -- ``What Linguists Mean by
-    'Language'`` sits in the middle of the prose looking exactly like a
-    paragraph. A line is read as a heading when it is short, has no closing
-    punctuation, and contains no Spanish; the last condition matters because a
-    short Spanish sentence is content, not a title.
-
-    Two shapes that fit the rule and are not titles are excluded, both of them
-    seen in the wild: **metadata** -- "Posted April 29, 2026 | Reviewed by Lybi
-    Ma", "Updated 3 October 2025" -- and anything containing a pipe, which in
-    Markdown means a table row or a kicker naming the magazine and the column
-    ("*The Stories We Tell* | *Loneliness*"). A lesson whose contents pane listed
-    those was listing the page's furniture as if it were sections.
-    """
+def _looks_like_heading_line(text: str, *, pair: LanguagePair | None = None) -> bool:
+    """Detect unmarked subheadings (short, no closing punctuation, no target-language text)."""
+    resolved = pair or EN_ES_PAIR
     plain = _ITALIC_RE.sub(r"\1", _BOLD_RE.sub(r"\1", text)).strip()
     if not plain or len(plain) > 64:
         return False
-    if len(_WORD_RE.findall(plain)) > 9:
+    if len(resolved.target.word_re.findall(plain)) > 9:
         return False
     if plain[-1] in ".,;:—–-":
         return False
-    if _has_spanish(plain):
+    if _has_spanish(plain, pair=resolved):
         return False
     if _is_page_furniture(plain):
         return False
@@ -919,8 +915,7 @@ def parse_article(
                 elif "weave" in key or "grain" in key:
                     weave = value.strip().lower()
                 elif "language pair" in key or key == "languages":
-                    if pair is None:
-                        resolved_pair = get_pair_or_default(value.strip().lower())
+                    resolved_pair = get_pair_or_default(value.strip().lower())
                 elif "date" in key:
                     date = value
                 continue
@@ -962,7 +957,7 @@ def parse_article(
                 body.append(Block(kind="date", spans=[Span(lang=resolved_pair.base.code, text=inner)]))
                 continue
 
-        if not paragraph and _looks_like_heading_line(stripped):
+        if not paragraph and _looks_like_heading_line(stripped, pair=resolved_pair):
             flush()
             body.append(Block(kind="h", level=3, spans=[Span(lang=resolved_pair.base.code, text=_clean(stripped).strip())]))
             continue
@@ -1041,11 +1036,10 @@ def article_chunks(text: str) -> list[tuple[str | None, str]]:
     return out
 
 
-def parse_file(path: Path) -> list[Article]:
+def parse_file(path: Path, *, pair: LanguagePair | str | None = None) -> list[Article]:
     """Parse a diglot Markdown file into one or more articles.
 
-    Some files are single essays; ``diglot.md`` is a compilation with
-    ``### Day N`` separators, so it splits into one article per day.
+    Front-matter ``- **Language Pair:**`` always takes precedence over ``pair``.
     """
     text = path.read_text(encoding="utf-8", errors="replace")
     stem = path.stem
@@ -1058,14 +1052,16 @@ def parse_file(path: Path) -> list[Article]:
         articles: list[Article] = []
         for day, chunk in chunks:
             label = (day or "Day").title()
-            article = parse_article(chunk, fallback_slug=f"{stem}-{_slugify(label, 'day')}", day=label)
+            article = parse_article(
+                chunk, fallback_slug=f"{stem}-{_slugify(label, 'day')}", day=label, pair=pair
+            )
             if article:
                 article.slug = f"{stem}-{article.slug}"
                 articles.append(article)
         if articles:
             return articles
 
-    article = parse_article(text, fallback_slug=stem)
+    article = parse_article(text, fallback_slug=stem, pair=pair)
     if article is None:
         return []
     # The filename is the article's identity, not its title. Two imported

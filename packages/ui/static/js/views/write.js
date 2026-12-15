@@ -5,7 +5,7 @@
 import { $, $$, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { refreshDuePill, registerRouteCleanup, setActiveTab, store } from '../lib/state.js';
-import { targetName, writePlaceholder } from '../lib/language.js';
+import { baseName, targetName, writePlaceholder } from '../lib/language.js';
 import { openModal, setLookupPanel, showLookupPanel } from '../components/overlays.js';
 import { updateJob } from '../components/jobs.js';
 import {
@@ -61,7 +61,7 @@ export async function viewWrite(pieceId) {
           <button class="btn ghost sm" id="write-over" title="Clear the box. The piece and its versions stay.">Start over</button>
           <button class="btn ghost sm" id="write-draft">Keep as draft</button>
           <button class="btn ghost sm" id="write-lesson"
-                  title="Translate it if it is not in English, then weave ${escapeHtml(targetName())} in">Make a lesson</button>
+                  title="Translate it if it is not in ${escapeHtml(baseName())}, then weave ${escapeHtml(targetName())} in">Make a lesson</button>
           <button class="btn primary sm" id="write-check">Check this draft</button>
         </div>
         <div id="write-stale-slot"></div>
@@ -395,8 +395,9 @@ async function openLesson() {
     return;
   }
   const langLabel = targetName();
+  const baseLabel = baseName();
   openModal('Make a lesson from this', `
-    <p class="small muted" style="margin-top:0">Your piece is put into English if it is not
+    <p class="small muted" style="margin-top:0">Your piece is put into ${escapeHtml(baseLabel)} if it is not
     already, then woven into ${escapeHtml(langLabel)} with the settings below. It joins your library like any
     other lesson, with the same reader, notes and cards. This draft is kept as a version
     of the piece first, so the lesson refers back to something you can see.</p>
@@ -446,18 +447,19 @@ async function openLesson() {
 async function lessonNote(text) {
   const words = text.split(/\s+/).filter(Boolean).length;
   const langLabel = targetName();
+  const baseLabel = baseName();
   let share = 0;
   try {
     const data = await api('/api/writing/measure', {
       method: 'POST', body: { text, prompt: '', words: [] },
     });
-    share = Math.round(((data.reading || {}).spanish_share || 0) * 100);
+    share = Math.round(((data.reading || {}).target_share ?? (data.reading || {}).spanish_share ?? 0) * 100);
   } catch { /* the note is a nicety; the lesson still runs */ }
   if (!share) {
-    return `About ${words} words of English. It will be woven into ${langLabel} at the settings below.`;
+    return `About ${words} words of ${baseLabel}. It will be woven into ${langLabel} at the settings below.`;
   }
-  return `About ${words} words, roughly ${share}% of them ${langLabel}. What is not English is put `
-    + 'into English first, so this becomes a diglot either way.';
+  return `About ${words} words, roughly ${share}% of them ${langLabel}. What is not ${baseLabel} is put `
+    + `into ${baseLabel} first, so this becomes a diglot either way.`;
 }
 
 function markStale() {
@@ -468,7 +470,7 @@ function markStale() {
   const edited = $('#write-text').value.trim() !== String(shown.text || '').trim();
   host.innerHTML = edited
     ? '<div class="small muted write-stale">You have edited since this version was read. '
-      + 'check again to see what changed.</div>'
+      + 'Check again to see what changed.</div>'
     : '';
 }
 

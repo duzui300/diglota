@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from .schema import SCHEMA, migrate
+from .schema import migrate
 
 
 def now_iso() -> str:
@@ -43,19 +43,21 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._lock = threading.Lock()
-        self._conns: set[sqlite3.Connection] = set()
+        self._conns: list[tuple[sqlite3.Connection, threading.RLock]] = []
+        self._generation = 0
 
         bootstrap = self._connect()
         try:
-            bootstrap.executescript(SCHEMA)
-            migrate(bootstrap)
+            migrate(bootstrap, self.path)
         finally:
             bootstrap.close()
 
     def _connect(self) -> sqlite3.Connection:
         # isolation_level=None enables explicit BEGIN IMMEDIATE transactions
         # in write(), eliminating WAL read-to-write lock upgrade deadlocks.
-        conn = sqlite3.connect(self.path, timeout=15, isolation_level=None)
+        # check_same_thread=False lets close() release every worker thread's
+        # handle during shutdown while normal access stays thread-local.
+        conn = sqlite3.connect(self.path, timeout=15, isolation_level=None, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=15000")
@@ -63,46 +65,60 @@ class Database:
 
     @property
     def conn(self) -> sqlite3.Connection:
+        conn, _ = self._thread_conn()
+        return conn
+
+    def _thread_conn(self) -> tuple[sqlite3.Connection, threading.RLock]:
+        gen = self._generation
         conn = getattr(self._local, "conn", None)
-        if conn is None:
+        conn_lock = getattr(self._local, "conn_lock", None)
+        if conn is None or conn_lock is None or getattr(self._local, "gen", -1) != gen:
             conn = self._connect()
+            conn_lock = threading.RLock()
             self._local.conn = conn
+            self._local.conn_lock = conn_lock
+            self._local.gen = gen
             self._local.tx_depth = 0
             with self._lock:
-                self._conns.add(conn)
-        return conn
+                self._conns.append((conn, conn_lock))
+        return conn, conn_lock
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:
         """An explicit ``BEGIN IMMEDIATE`` write transaction (nest-safe)."""
-        conn = self.conn
-        depth = getattr(self._local, "tx_depth", 0)
-        if depth == 0:
-            conn.execute("BEGIN IMMEDIATE")
-        self._local.tx_depth = depth + 1
-        try:
-            yield conn
-        except Exception:
-            self._local.tx_depth = depth
-            if depth == 0 and conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-        else:
-            self._local.tx_depth = depth
-            if depth == 0 and conn.in_transaction:
-                conn.execute("COMMIT")
+        conn, conn_lock = self._thread_conn()
+        with conn_lock:
+            depth = getattr(self._local, "tx_depth", 0)
+            if depth == 0:
+                conn.execute("BEGIN IMMEDIATE")
+            self._local.tx_depth = depth + 1
+            try:
+                yield conn
+            except BaseException:
+                self._local.tx_depth = depth
+                if depth == 0 and conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+            else:
+                self._local.tx_depth = depth
+                if depth == 0 and conn.in_transaction:
+                    conn.execute("COMMIT")
 
     def close(self) -> None:
-        """Close every thread's SQLite connection opened through this instance."""
+        """Close every thread's SQLite connection safely after draining in-flight writes."""
         with self._lock:
+            self._generation += 1
             conns = list(self._conns)
             self._conns.clear()
-        for conn in conns:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        for conn, conn_lock in conns:
+            with conn_lock:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         self._local.conn = None
+        self._local.conn_lock = None
+        self._local.gen = -1
         self._local.tx_depth = 0
 
     def reset(self, keep_words: bool = False) -> None:
@@ -131,7 +147,13 @@ class Database:
             destination.close()
         return target
 
-    def forget_article(self, slug: str) -> None:
+    def forget_article(self, slug: str, *, language_pair: str | None = None) -> None:
         """Drop per-article progress when a lesson is removed from the library."""
         with self.write() as conn:
-            conn.execute("DELETE FROM article_progress WHERE slug = ?", (slug,))
+            if language_pair:
+                conn.execute(
+                    "DELETE FROM article_progress WHERE language_pair = ? AND slug = ?",
+                    (language_pair, slug),
+                )
+            else:
+                conn.execute("DELETE FROM article_progress WHERE slug = ?", (slug,))

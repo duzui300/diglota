@@ -8,9 +8,14 @@ let glossaryIndex = null;
 let glossaryLoading = null;
 
 export async function api(path, options = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Diglota-Request': '1',
+    ...(options.headers || {}),
+  };
   const response = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const text = await response.text();
@@ -21,6 +26,11 @@ export async function api(path, options = {}) {
     throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
   }
   return data;
+}
+
+export function invalidateGlossary() {
+  glossaryIndex = null;
+  glossaryLoading = null;
 }
 
 export async function ensureGlossary() {

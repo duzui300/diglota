@@ -248,7 +248,7 @@ def test_store_new_words_series_counts_each_lemma_once(tmp_path):
 
         # Verify schema version and language_pair column
         ver = store.conn.execute("PRAGMA user_version").fetchone()[0]
-        assert ver == 2
+        assert ver == 4
         cols = {row[1] for row in store.conn.execute("PRAGMA table_info(words)")}
         assert "language_pair" in cols
     finally:

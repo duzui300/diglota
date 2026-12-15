@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from .. import srs
 
 
 class ShareBody(BaseModel):
@@ -32,8 +34,23 @@ class SaveWordBody(BaseModel):
 
 
 class ReviewBody(BaseModel):
-    rating: str = Field(pattern="^(again|hard|good|easy)$")
+    rating: str | int
     elapsed_ms: int = 0
+
+    @field_validator("rating")
+    @classmethod
+    def _validate_rating(cls, value: str | int) -> str:
+        code = srs.normalize_rating(value)
+        return srs.RATING_NAMES[code]
+
+
+class UndoReviewBody(BaseModel):
+    review_id: int
+
+
+class ClozeBody(BaseModel):
+    word: str
+    sentence: str
 
 
 class AttemptBody(BaseModel):
@@ -53,6 +70,11 @@ class ImportBody(BaseModel):
     level: str | None = None
     ratio: float | None = None
     weave: str | None = None
+
+
+class ExtractFileBody(BaseModel):
+    filename: str
+    content_base64: str
 
 
 class DiscoverBody(BaseModel):
@@ -84,6 +106,17 @@ class SettingsBody(BaseModel):
     warm_glosses: str | None = None
     typesafe_api_key: str | None = None
     typesafe_model: str | None = None
+    active_pair: str | None = None
+
+
+SettingsPatch = SettingsBody
+
+
+class TestSettingsBody(BaseModel):
+    role: str = Field(default="default", pattern="^(default|lookup|weave)$")
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
 
 
 class QuoteBody(BaseModel):
@@ -97,7 +130,7 @@ class QuoteNoteBody(BaseModel):
 
 
 class ScaffoldingBody(BaseModel):
-    kind: str = Field(pattern="^(gloss-on|gloss-off|spanish-only|target-only|focus)$")
+    kind: str = Field(pattern="^(gloss-on|gloss-off|gloss-adaptive|spanish-only|target-only|focus)$")
     slug: str | None = None
 
 

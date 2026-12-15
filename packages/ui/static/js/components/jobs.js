@@ -3,7 +3,7 @@
  */
 
 import { $, $$, escapeHtml, toast } from '../lib/dom.js';
-import { api } from '../lib/api.js';
+import { api, invalidateGlossary } from '../lib/api.js';
 import { targetName } from '../lib/language.js';
 import { closeModal } from './overlays.js';
 
@@ -69,6 +69,9 @@ export function updateJob(job) {
     notifiedJobs.add(job.id);
     justSettled = true;
     if (job.status === 'done') {
+      if (job.kind === 'import' || job.kind === 'writing') {
+        invalidateGlossary();
+      }
       const detail = (job.kind === 'import' || job.kind === 'writing') && job.result
         ? `${job.result.words} words, ${Math.round((job.result.spanish_ratio || 0) * 100)}% ${targetName()}`
         : 'finished';

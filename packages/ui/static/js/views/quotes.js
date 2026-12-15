@@ -1,15 +1,23 @@
 /**
- * Quotes view: kept sentences, bilingual search, source filtering, and inline notes.
+ * Quotes view: kept sentences, bilingual search, source filtering, audio, gloss toggle, and inline notes.
  */
 
 import { $, $$, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { registerRouteCleanup, setActiveTab } from '../lib/state.js';
-import { isTargetLang, targetName } from '../lib/language.js';
+import { registerRouteCleanup, setActiveTab, store } from '../lib/state.js';
+import { baseName, isTargetLang, targetName } from '../lib/language.js';
+import { speak } from '../lib/speech.js';
 
 let quoteSearch = '';
 let quoteSource = 'all';
 let quoteTimer = null;
+let quoteShowGlosses = store.get('quoteShowGlosses', true);
+const activeArmTimers = new Set();
+
+function clearArmTimers() {
+  for (const id of activeArmTimers) clearTimeout(id);
+  activeArmTimers.clear();
+}
 
 const QUOTE_EMPTY = `<div class="empty"><h3>No sentences kept yet</h3>
   <p>Select a sentence while reading and press <strong>Keep</strong>. Sentences are what a
@@ -68,6 +76,7 @@ function quoteCard(row) {
   const body = row.spans && row.spans.length
     ? quoteSpans(row.spans)
     : `<span class="es">${escapeHtml(row.es || row.text)}</span>`;
+  const speakText = row.es || row.text || '';
   const term = row.term ? `<span class="chip accent" title="The word this lesson emphasised">${escapeHtml(row.term)}</span>` : '';
   const source = row.article_slug
     ? `<a class="quote-source" href="#/read/${encodeURIComponent(row.article_slug)}"
@@ -81,24 +90,33 @@ function quoteCard(row) {
     <div class="quote-meta">
       ${term}${source}${lost}
       <span class="spacer"></span>
-      <button class="btn ghost sm" data-note>${row.note ? 'Edit note' : 'Add note'}</button>
-      <button class="btn ghost sm" data-remove>Remove</button>
+      <button type="button" class="btn ghost sm" data-hear="${escapeHtml(speakText)}" title="Hear this sentence">Hear</button>
+      <button type="button" class="btn ghost sm" data-note>${row.note ? 'Edit note' : 'Add note'}</button>
+      <button type="button" class="btn ghost sm" data-remove>Remove</button>
     </div>
     <p class="quote-note" ${row.note ? '' : 'hidden'}>${escapeHtml(row.note || '')}</p>
     <div class="quote-note-edit" hidden>
       <textarea rows="2" placeholder="What is worth remembering about this sentence?">${escapeHtml(row.note || '')}</textarea>
       <div class="row" style="margin-top:8px">
-        <button class="btn primary sm" data-save-note>Save note</button>
-        <button class="btn ghost sm" data-cancel-note>Cancel</button>
+        <button type="button" class="btn primary sm" data-save-note>Save note</button>
+        <button type="button" class="btn ghost sm" data-cancel-note>Cancel</button>
       </div>
     </div>
   </article>`;
 }
 
 function wireQuoteCards(host) {
+  clearArmTimers();
   $$('.quote', host).forEach((card) => {
     const id = Number(card.dataset.id);
     const edit = card.querySelector('.quote-note-edit');
+
+    const hearBtn = card.querySelector('[data-hear]');
+    if (hearBtn) {
+      hearBtn.addEventListener('click', () => {
+        if (hearBtn.dataset.hear) speak(hearBtn.dataset.hear);
+      });
+    }
 
     card.querySelector('[data-note]').addEventListener('click', () => {
       edit.hidden = false;
@@ -120,26 +138,57 @@ function wireQuoteCards(host) {
 
     const remove = card.querySelector('[data-remove]');
     let armed = false;
+    let armTimer = null;
+    const disarm = () => {
+      if (armTimer !== null) {
+        clearTimeout(armTimer);
+        activeArmTimers.delete(armTimer);
+        armTimer = null;
+      }
+      armed = false;
+    };
     remove.addEventListener('click', async () => {
       if (!armed) {
         armed = true;
         remove.textContent = 'Remove?';
         remove.classList.add('danger');
-        setTimeout(() => {
+        armTimer = setTimeout(() => {
+          activeArmTimers.delete(armTimer);
+          armTimer = null;
           armed = false;
-          remove.textContent = 'Remove';
-          remove.classList.remove('danger');
+          if (remove.isConnected) {
+            remove.textContent = 'Remove';
+            remove.classList.remove('danger');
+          }
         }, 3000);
+        activeArmTimers.add(armTimer);
         return;
       }
+      disarm();
+      remove.disabled = true;
       try {
         await api(`/api/quote/${encodeURIComponent(id)}`, { method: 'DELETE' });
         card.remove();
         toast('Removed from your quotes');
         loadQuotes();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        remove.disabled = false;
+        remove.textContent = 'Remove';
+        remove.classList.remove('danger');
+        toast(err.message, 'err');
+      }
     });
   });
+}
+
+function syncQuoteGlossToggle() {
+  const list = $('#quote-list');
+  if (list) list.classList.toggle('hide-quote-glosses', !quoteShowGlosses);
+  const toggle = $('#quote-toggle-glosses');
+  if (toggle) {
+    toggle.textContent = quoteShowGlosses ? 'Hide glosses' : 'Show glosses';
+    toggle.setAttribute('aria-pressed', String(quoteShowGlosses));
+  }
 }
 
 async function loadQuotes() {
@@ -149,6 +198,7 @@ async function loadQuotes() {
   const query = params.toString();
   const list = $('#quote-list');
   if (!list) return;
+  clearArmTimers();
   list.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
 
   const data = await api(`/api/quotes${query ? `?${query}` : ''}`);
@@ -173,6 +223,7 @@ async function loadQuotes() {
         ${data.quotes.length === 1 ? 'sentence matches' : 'sentences match'}</div>`
       + data.quotes.map(quoteCard).join('')
     : data.quotes.map(quoteCard).join('');
+  syncQuoteGlossToggle();
   wireQuoteCards(list);
 }
 
@@ -185,15 +236,29 @@ export async function viewQuotes() {
   const langLabel = targetName();
   view.innerHTML = `
     <div class="page-head">
-      <h1>Quotes</h1>
-      <p id="quote-summary" class="muted"></p>
+      <div class="row quote-head-row">
+        <div>
+          <h1>Quotes</h1>
+          <p id="quote-summary" class="muted"></p>
+        </div>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost sm" id="quote-toggle-glosses" aria-pressed="${String(quoteShowGlosses)}">
+          ${quoteShowGlosses ? 'Hide glosses' : 'Show glosses'}
+        </button>
+      </div>
       <div class="field quote-search">
-        <input type="search" id="quote-q" placeholder="Search your sentences in ${escapeHtml(langLabel)} or English"
+        <input type="search" id="quote-q" placeholder="Search your sentences in ${escapeHtml(langLabel)} or ${escapeHtml(baseName())}"
                value="${escapeHtml(quoteSearch)}" aria-label="Search kept sentences">
       </div>
     </div>
     <div id="quote-sources" class="row filter-row"></div>
-    <div id="quote-list"></div>`;
+    <div id="quote-list" class="${quoteShowGlosses ? '' : 'hide-quote-glosses'}"></div>`;
+
+  $('#quote-toggle-glosses').addEventListener('click', () => {
+    quoteShowGlosses = !quoteShowGlosses;
+    store.set('quoteShowGlosses', quoteShowGlosses);
+    syncQuoteGlossToggle();
+  });
 
   const input = $('#quote-q');
   input.addEventListener('input', () => {
@@ -207,6 +272,7 @@ export async function viewQuotes() {
   registerRouteCleanup(() => {
     clearTimeout(quoteTimer);
     quoteTimer = null;
+    clearArmTimers();
   });
 
   await loadQuotes();

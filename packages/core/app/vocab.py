@@ -25,7 +25,8 @@ have enjoyed.
 from __future__ import annotations
 
 from collections import Counter
-from typing import Iterable
+from datetime import datetime, timezone
+from typing import Any, Iterable
 
 from .diglot import Article
 from .languages import (
@@ -48,6 +49,38 @@ _FUNCTION_WORDS = DEFAULT_PAIR.target.folded_function_words
 # *source* word instead -- see `known_stems`.
 MIN_STEM = DEFAULT_PAIR.target.min_stem_length
 MIN_SOURCE = DEFAULT_PAIR.target.min_source_length
+
+_STAGE_RANK: dict[str, int] = {
+    "new": 0,
+    "learning": 1,
+    "young": 2,
+    "mature": 3,
+}
+
+
+def _is_card_due(word: dict[str, Any], now: datetime) -> bool:
+    if "due" in word and word["due"] is not None:
+        return bool(word["due"])
+    reps = word.get("reps") or 0
+    lapses = word.get("lapses") or 0
+    if reps == 0 and lapses == 0:
+        return False
+    due_at = word.get("due_at")
+    if not due_at:
+        return False
+    try:
+        parsed = datetime.fromisoformat(str(due_at))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed <= now
+
+
+def _promote_stage(mapping: dict[str, str], key: str, stage: str) -> None:
+    existing = mapping.get(key)
+    if existing is None or _STAGE_RANK[stage] > _STAGE_RANK[existing]:
+        mapping[key] = stage
 
 
 def fold(text: str) -> str:
@@ -96,9 +129,79 @@ def known_stems(deck: Iterable[dict], *, pair: LanguagePair | None = None) -> se
     return out
 
 
-def article_vocabulary(article: Article, *, pair: LanguagePair | None = None) -> Counter[str]:
-    """Content words in the article's target language, with their frequencies."""
-    resolved = pair or get_pair_or_default(getattr(article, "language_pair", None))
+def known_stage_map(
+    deck: Iterable[dict[str, Any]],
+    pair: LanguagePair | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Map deck forms and stems to SRS mastery stage, plus separate due sets.
+
+    Mastery stages keep strict precedence ``mature > young > learning > new``.
+    Due status is returned separately so gloss fading and review cues never
+    conflate mastery with scheduling.
+    """
+    resolved = pair or DEFAULT_PAIR
+    target = resolved.target
+    ref_now = now or datetime.now(timezone.utc)
+
+    lemmas: dict[str, str] = {}
+    stems: dict[str, str] = {}
+    due_lemmas: set[str] = set()
+    due_stems: set[str] = set()
+
+    for word in deck:
+        raw_stage = str(word.get("stage") or "new").lower()
+        stage = raw_stage if raw_stage in _STAGE_RANK else "new"
+        due = _is_card_due(word, ref_now)
+
+        for field in ("term", "lemma"):
+            value = (word.get(field) or "").strip()
+            if not value:
+                continue
+            folded_value = target.fold(value)
+            if folded_value:
+                _promote_stage(lemmas, folded_value, stage)
+                if due:
+                    due_lemmas.add(folded_value)
+
+            pieces = {value, target.head_word(value), target.content_word(value)}
+            for piece in pieces:
+                folded_piece = target.fold(piece)
+                if not folded_piece:
+                    continue
+                if folded_piece != folded_value and folded_piece not in target.folded_function_words:
+                    _promote_stage(lemmas, folded_piece, stage)
+                    if due:
+                        due_lemmas.add(folded_piece)
+                if len(folded_piece) < target.min_source_length:
+                    continue
+                candidate = target.stem(piece)
+                if len(candidate) >= target.min_stem_length:
+                    _promote_stage(stems, candidate, stage)
+                    if due:
+                        due_stems.add(candidate)
+
+    return {
+        "lemmas": lemmas,
+        "stems": stems,
+        "due_lemmas": sorted(due_lemmas),
+        "due_stems": sorted(due_stems),
+    }
+
+
+def _article_vocab_profile(
+    article: Article, resolved: LanguagePair
+) -> tuple[Counter[str], tuple[tuple[str, str, int], ...], int]:
+    """Cached content-word counts and precomputed target stems per (article, pair)."""
+    cache = getattr(article, "_vocab_profile_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(article, "_vocab_profile_cache", cache)
+    hit = cache.get(resolved.id)
+    if hit is not None:
+        return hit
+
     target = resolved.target
     target_code = getattr(article, "target_lang", target.code)
     counts: Counter[str] = Counter()
@@ -113,45 +216,64 @@ def article_vocabulary(article: Article, *, pair: LanguagePair | None = None) ->
                 if len(folded) < target.min_word_length or folded in target.folded_function_words:
                     continue
                 counts[folded] += 1
-    return counts
+
+    # Store sorted by frequency descending so unknown[:14] requires no sort.
+    stemmed = tuple(
+        (word, target.stem(word), count) for word, count in counts.most_common()
+    )
+    total = sum(counts.values())
+    profile = (counts, stemmed, total)
+    cache[resolved.id] = profile
+    return profile
 
 
-def text_coverage(article: Article, deck: Iterable[dict], *, pair: LanguagePair | None = None) -> dict:
+def article_vocabulary(article: Article, *, pair: LanguagePair | None = None) -> Counter[str]:
+    """Content words in the article's target language, with their frequencies."""
+    resolved = pair or get_pair_or_default(getattr(article, "language_pair", None))
+    counts, _, _ = _article_vocab_profile(article, resolved)
+    return Counter(counts)
+
+
+def text_coverage(
+    article: Article,
+    deck: Iterable[dict],
+    *,
+    pair: LanguagePair | None = None,
+    known: set[str] | None = None,
+) -> dict:
     """What share of the article's target-language content words the deck covers."""
     resolved = pair or get_pair_or_default(getattr(article, "language_pair", None))
-    vocabulary = article_vocabulary(article, pair=resolved)
+    vocabulary, stemmed, total = _article_vocab_profile(article, resolved)
     if not vocabulary:
         return {"token_ratio": 1.0, "type_ratio": 1.0, "tokens": 0, "types": 0,
                 "known_types": 0, "unknown": []}
 
-    stems = known_stems(deck, pair=resolved)
+    stems = known if known is not None else known_stems(deck, pair=resolved)
     if not stems:
         return {
             "token_ratio": 0.0, "type_ratio": 0.0,
-            "tokens": sum(vocabulary.values()), "types": len(vocabulary),
+            "tokens": total, "types": len(vocabulary),
             "known_types": 0,
-            "unknown": [word for word, _ in vocabulary.most_common(12)],
+            "unknown": [word for word, _, _ in stemmed[:12]],
         }
 
     known_tokens = 0
     known_types = 0
-    unknown: list[tuple[str, int]] = []
-    for word, count in vocabulary.items():
-        if resolved.target.stem(word) in stems:
+    unknown: list[str] = []
+    for word, word_stem, count in stemmed:
+        if word_stem in stems:
             known_tokens += count
             known_types += 1
-        else:
-            unknown.append((word, count))
+        elif len(unknown) < 14:
+            unknown.append(word)
 
-    total = sum(vocabulary.values())
-    unknown.sort(key=lambda item: -item[1])
     return {
         "token_ratio": round(known_tokens / total, 3),
         "type_ratio": round(known_types / len(vocabulary), 3),
         "tokens": total,
         "types": len(vocabulary),
         "known_types": known_types,
-        "unknown": [word for word, _ in unknown[:14]],
+        "unknown": unknown,
     }
 
 

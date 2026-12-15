@@ -1,13 +1,40 @@
-"""Vocabulary deck, SRS cards, and review persistence."""
+"""Vocabulary deck, FSRS-4.5 cards, and review persistence."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any, Sequence
 
 from .. import srs
 from ..languages import DEFAULT_PAIR_ID
 from .db import Database, now_iso
+
+_CARD_SELECT = """
+    SELECT c.id AS card_id, c.due_at, c.stability, c.difficulty, c.state,
+           c.interval_days, c.reps, c.lapses, c.last_review,
+           w.id AS word_id, w.term, w.lemma, w.gloss, w.pos, w.note,
+           w.context, w.article_slug, w.language_pair
+      FROM cards c JOIN words w ON w.id = c.word_id
+"""
+
+
+def _state_from_dict(data: dict[str, Any]) -> srs.CardState:
+    return srs.CardState(
+        stability=float(data.get("stability") or 0.0),
+        difficulty=float(data.get("difficulty") or 0.0),
+        state=str(data.get("state") or srs.STATE_NEW),
+        interval_days=float(data.get("interval_days") or 0.0),
+        reps=int(data.get("reps") or 0),
+        lapses=int(data.get("lapses") or 0),
+        last_review=data.get("last_review"),
+        due_at=data.get("due_at"),
+    )
+
+
+def _preview_names(state: srs.CardState) -> dict[str, str]:
+    raw = srs.preview(state)
+    return {srs.RATING_NAMES[code]: label for code, label in raw.items()}
 
 
 class VocabularyRepo:
@@ -30,7 +57,10 @@ class VocabularyRepo:
         key = (lemma or term).strip().lower()
         stamp = now_iso()
         with self._db.write() as conn:
-            existing = conn.execute("SELECT * FROM words WHERE lemma = ?", (key,)).fetchone()
+            existing = conn.execute(
+                "SELECT * FROM words WHERE language_pair = ? AND lemma = ?",
+                (language_pair, key),
+            ).fetchone()
             if existing:
                 return dict(existing)
             cursor = conn.execute(
@@ -40,7 +70,7 @@ class VocabularyRepo:
             )
             word_id = cursor.lastrowid
             conn.execute(
-                "INSERT INTO cards (word_id, kind, due_at) VALUES (?, 'recall', ?)",
+                "INSERT INTO cards (word_id, kind, state, due_at) VALUES (?, 'recall', 'new', ?)",
                 (word_id, stamp),
             )
             row = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
@@ -48,10 +78,11 @@ class VocabularyRepo:
 
     def list_words(
         self, *, limit: int = 500, search: str | None = None,
-        language_pair: str | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
         sql = """
-            SELECT w.*, c.ease, c.interval_days, c.reps, c.lapses, c.due_at, c.last_reviewed_at
+            SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
+                   c.reps, c.lapses, c.last_review, c.due_at
               FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'
         """
         clauses: list[str] = []
@@ -66,9 +97,12 @@ class VocabularyRepo:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY w.created_at DESC LIMIT ?"
         params.append(limit)
-        return [self._word_row(row) for row in self._db.conn.execute(sql, params)]
+        return [
+            self._word_row(row, include_preview=include_preview)
+            for row in self._db.conn.execute(sql, params)
+        ]
 
-    def word_count(self, *, language_pair: str | None = None) -> int:
+    def word_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         if language_pair:
             return int(
                 self._db.conn.execute(
@@ -77,7 +111,7 @@ class VocabularyRepo:
             )
         return int(self._db.conn.execute("SELECT COUNT(*) FROM words").fetchone()[0])
 
-    def known_terms(self, *, language_pair: str | None = None) -> set[str]:
+    def known_terms(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> set[str]:
         if language_pair:
             return {
                 row[0]
@@ -102,23 +136,24 @@ class VocabularyRepo:
             conn.execute(f"UPDATE words SET {clause} WHERE id = ?", (*updates.values(), word_id))
 
     @staticmethod
-    def _word_row(row: sqlite3.Row) -> dict[str, Any]:
+    def _word_row(row: sqlite3.Row, *, include_preview: bool = True) -> dict[str, Any]:
         data = dict(row)
-        state = srs.CardState(
-            ease=data.get("ease") or srs.START_EASE,
-            interval_days=data.get("interval_days") or 0.0,
-            reps=data.get("reps") or 0,
-            lapses=data.get("lapses") or 0,
-        )
-        data["stage"] = state.stage
-        data["preview"] = srs.preview(state)
+        state = _state_from_dict(data)
+        data["stability"] = round(state.stability, 4)
+        data["difficulty"] = round(state.difficulty, 4)
+        data["state"] = state.state
+        data["retrievability"] = round(srs.retrievability(state), 4)
+        data["stage"] = srs.stage(state)
+        data["leech"] = srs.is_leech(state)
+        if include_preview:
+            data["preview"] = _preview_names(state)
         return data
 
     # -- review queue ----------------------------------------------------- #
 
     def due_cards(
         self, *, limit: int = 40, include_new: int = 12,
-        language_pair: str | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> list[dict[str, Any]]:
         stamp = now_iso()
         pair_clause = " AND w.language_pair = ?" if language_pair else ""
@@ -127,10 +162,7 @@ class VocabularyRepo:
             due_params.append(language_pair)
         due_params.append(limit)
         due = self._db.conn.execute(
-            f"""SELECT c.id AS card_id, c.due_at, c.ease, c.interval_days, c.reps, c.lapses,
-                       w.id AS word_id, w.term, w.lemma, w.gloss, w.pos, w.note,
-                       w.context, w.article_slug, w.language_pair
-                  FROM cards c JOIN words w ON w.id = c.word_id
+            f"""{_CARD_SELECT}
                  WHERE c.due_at IS NOT NULL AND c.due_at <= ?
                    AND NOT (c.reps = 0 AND c.lapses = 0){pair_clause}
                  ORDER BY c.due_at ASC LIMIT ?""",
@@ -144,10 +176,7 @@ class VocabularyRepo:
                 fresh_params.append(language_pair)
             fresh_params.append(min(include_new, limit - len(rows)))
             fresh = self._db.conn.execute(
-                f"""SELECT c.id AS card_id, c.due_at, c.ease, c.interval_days, c.reps, c.lapses,
-                           w.id AS word_id, w.term, w.lemma, w.gloss, w.pos, w.note,
-                           w.context, w.article_slug, w.language_pair
-                      FROM cards c JOIN words w ON w.id = c.word_id
+                f"""{_CARD_SELECT}
                      WHERE c.reps = 0 AND c.lapses = 0{pair_clause}
                      ORDER BY w.created_at DESC LIMIT ?""",
                 fresh_params,
@@ -159,14 +188,19 @@ class VocabularyRepo:
     @staticmethod
     def _card_row(row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)
-        state = srs.CardState(
-            ease=data["ease"], interval_days=data["interval_days"], reps=data["reps"], lapses=data["lapses"]
-        )
-        data["stage"] = state.stage
-        data["preview"] = srs.preview(state)
+        state = _state_from_dict(data)
+        data["stability"] = round(state.stability, 4)
+        data["difficulty"] = round(state.difficulty, 4)
+        data["state"] = state.state
+        data["retrievability"] = round(srs.retrievability(state), 4)
+        data["stage"] = srs.stage(state)
+        data["leech"] = srs.is_leech(state)
+        data["preview"] = _preview_names(state)
         return data
 
-    def review_card(self, card_id: int, rating: str, *, elapsed_ms: int = 0) -> dict[str, Any]:
+    def review_card(self, card_id: int, rating: int | str, *, elapsed_ms: int = 0) -> dict[str, Any]:
+        rating_code = srs.normalize_rating(rating)
+        rating_name = srs.RATING_NAMES[rating_code]
         with self._db.write() as conn:
             row = conn.execute(
                 """SELECT c.*, w.language_pair
@@ -176,35 +210,130 @@ class VocabularyRepo:
             ).fetchone()
             if row is None:
                 raise KeyError(f"no card {card_id}")
-            state = srs.CardState(
-                ease=row["ease"], interval_days=row["interval_days"], reps=row["reps"], lapses=row["lapses"]
-            )
-            new_state, due = srs.review(state, rating)
-            stamp = now_iso()
-            conn.execute(
-                """UPDATE cards SET ease = ?, interval_days = ?, reps = ?, lapses = ?,
-                          due_at = ?, last_reviewed_at = ? WHERE id = ?""",
-                (new_state.ease, new_state.interval_days, new_state.reps, new_state.lapses,
-                 due.isoformat(timespec="seconds"), stamp, card_id),
-            )
-            conn.execute(
-                "INSERT INTO reviews (card_id, rating, reviewed_at, elapsed_ms) VALUES (?, ?, ?, ?)",
-                (card_id, rating, stamp, elapsed_ms),
-            )
-            conn.execute(
+
+            prev_state = _state_from_dict(dict(row))
+            new_state = srs.review(prev_state, rating_code, fuzz=True)
+            stamp = new_state.last_review or now_iso()
+
+            event_cur = conn.execute(
                 "INSERT INTO events (at, kind, slug, amount, language_pair) VALUES (?, 'review', NULL, 1, ?)",
                 (stamp, row["language_pair"]),
             )
+            snapshot = json.dumps({
+                "stability": prev_state.stability,
+                "difficulty": prev_state.difficulty,
+                "state": prev_state.state,
+                "interval_days": prev_state.interval_days,
+                "reps": prev_state.reps,
+                "lapses": prev_state.lapses,
+                "last_review": prev_state.last_review,
+                "due_at": prev_state.due_at,
+                "event_id": event_cur.lastrowid,
+            })
+
+            conn.execute(
+                """UPDATE cards
+                      SET stability = ?, difficulty = ?, state = ?, interval_days = ?,
+                          reps = ?, lapses = ?, last_review = ?, due_at = ?
+                    WHERE id = ?""",
+                (
+                    new_state.stability,
+                    new_state.difficulty,
+                    new_state.state,
+                    new_state.interval_days,
+                    new_state.reps,
+                    new_state.lapses,
+                    new_state.last_review,
+                    new_state.due_at,
+                    card_id,
+                ),
+            )
+            rev_cur = conn.execute(
+                "INSERT INTO reviews (card_id, rating, reviewed_at, elapsed_ms, prev_state) VALUES (?, ?, ?, ?, ?)",
+                (card_id, rating_name, stamp, elapsed_ms, snapshot),
+            )
+            review_id = int(rev_cur.lastrowid)
+
         return {
+            "review_id": review_id,
             "card_id": card_id,
-            "due_at": due.isoformat(timespec="seconds"),
+            "due_at": new_state.due_at,
+            "last_review": new_state.last_review,
             "interval_days": new_state.interval_days,
-            "ease": new_state.ease,
-            "stage": new_state.stage,
-            "preview": srs.preview(new_state),
+            "stability": round(new_state.stability, 4),
+            "difficulty": round(new_state.difficulty, 4),
+            "state": new_state.state,
+            "reps": new_state.reps,
+            "lapses": new_state.lapses,
+            "retrievability": round(srs.retrievability(new_state), 4),
+            "leech": srs.is_leech(new_state),
+            "stage": srs.stage(new_state),
+            "preview": _preview_names(new_state),
         }
 
-    def due_count(self, *, language_pair: str | None = None) -> int:
+    record_review = review_card
+
+    def undo_review(self, review_id: int) -> dict[str, Any] | None:
+        """Atomically delete ``review_id`` and restore the card's exact prior state."""
+        with self._db.write() as conn:
+            rev = conn.execute(
+                "SELECT id, card_id, reviewed_at, prev_state FROM reviews WHERE id = ?",
+                (review_id,),
+            ).fetchone()
+            if rev is None or not rev["prev_state"]:
+                return None
+            card_id = int(rev["card_id"])
+            latest = conn.execute(
+                "SELECT MAX(id) FROM reviews WHERE card_id = ?",
+                (card_id,),
+            ).fetchone()
+            if latest is None or int(latest[0]) != int(rev["id"]):
+                return None
+            try:
+                prev = json.loads(rev["prev_state"])
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(prev, dict):
+                return None
+
+            conn.execute(
+                """UPDATE cards
+                      SET stability = ?, difficulty = ?, state = ?, interval_days = ?,
+                          reps = ?, lapses = ?, last_review = ?, due_at = ?
+                    WHERE id = ?""",
+                (
+                    float(prev.get("stability") or 0.0),
+                    float(prev.get("difficulty") or 0.0),
+                    str(prev.get("state") or srs.STATE_NEW),
+                    float(prev.get("interval_days") or 0.0),
+                    int(prev.get("reps") or 0),
+                    int(prev.get("lapses") or 0),
+                    prev.get("last_review"),
+                    prev.get("due_at") or now_iso(),
+                    card_id,
+                ),
+            )
+            conn.execute("DELETE FROM reviews WHERE id = ?", (review_id,))
+            event_id = prev.get("event_id")
+            if isinstance(event_id, int):
+                conn.execute("DELETE FROM events WHERE id = ? AND kind = 'review'", (event_id,))
+            else:
+                conn.execute(
+                    """DELETE FROM events
+                        WHERE id = (
+                            SELECT id FROM events
+                             WHERE kind = 'review' AND at = ?
+                             ORDER BY id DESC LIMIT 1
+                        )""",
+                    (rev["reviewed_at"],),
+                )
+            restored = conn.execute(
+                f"{_CARD_SELECT} WHERE c.id = ?",
+                (card_id,),
+            ).fetchone()
+        return self._card_row(restored) if restored is not None else None
+
+    def due_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         if language_pair:
             return int(
                 self._db.conn.execute(
@@ -224,8 +353,9 @@ class VocabularyRepo:
             ).fetchone()[0]
         )
 
-    def export_rows(self, *, language_pair: str | None = None) -> Sequence[sqlite3.Row]:
-        sql = """SELECT w.term, w.gloss, w.pos, w.context, w.article_slug, c.interval_days, c.ease,
+    def export_rows(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> Sequence[sqlite3.Row]:
+        sql = """SELECT w.term, w.gloss, w.pos, w.context, w.article_slug,
+                        c.interval_days, c.stability, c.difficulty, c.state,
                         w.created_at, c.due_at
                    FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'"""
         params: list[Any] = []

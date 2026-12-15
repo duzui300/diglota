@@ -10,12 +10,40 @@ from ..languages import DEFAULT_PAIR_ID, fold_text
 from .db import Database, now_iso
 
 _WORDS = re.compile(r"[^\W\d_]+", re.UNICODE)
+# Base Latin letters that carry combining diacritics in Spanish/French/etc.
+_DIACRITIC_BASES = frozenset("aeiouncy")
+
+
+def _like_pattern_for(needle: str) -> str | None:
+    """Build an accent-safe SQLite LIKE pre-filter for a folded ASCII needle."""
+    if not needle or not needle.isascii():
+        return None
+    parts: list[str] = ["%"]
+    literals = 0
+    for ch in needle:
+        if ch in _DIACRITIC_BASES:
+            if parts[-1] != "%":
+                parts.append("%")
+        else:
+            if ch in ("\\", "%", "_"):
+                parts.append("\\" + ch)
+            else:
+                parts.append(ch)
+            if not ch.isspace():
+                literals += 1
+    if literals < 2:
+        return None
+    if parts[-1] != "%":
+        parts.append("%")
+    return "".join(parts)
 
 
 def _contains_word(text: str, needle: str) -> bool:
     folded = fold_text(text)
+    if needle not in folded:
+        return False
     if " " in needle:
-        return needle in folded
+        return True
     return needle in _WORDS.findall(folded)
 
 
@@ -86,14 +114,17 @@ class ContentRepo:
                     (stamp, article_slug, language_pair),
                 )
             else:
-                row = conn.execute("SELECT id FROM quotes WHERE text = ?", (text,)).fetchone()
+                row = conn.execute(
+                    "SELECT id FROM quotes WHERE language_pair = ? AND text = ?",
+                    (language_pair, text),
+                ).fetchone()
                 quote_id = int(row["id"]) if row else 0
         return quote_id, created
 
     def quotes(
         self, *, search: str | None = None, slug: str | None = None,
         term: str | None = None, limit: int = 400,
-        language_pair: str | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -133,17 +164,43 @@ class ContentRepo:
             cursor = conn.execute("DELETE FROM quotes WHERE id = ?", (quote_id,))
             return cursor.rowcount > 0
 
-    def quote_count(self) -> int:
+    def quote_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        if language_pair:
+            return int(
+                self._db.conn.execute(
+                    "SELECT COUNT(*) FROM quotes WHERE language_pair = ?", (language_pair,)
+                ).fetchone()[0]
+            )
         return int(self._db.conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0])
 
-    def quotes_using(self, term: str, *, limit: int = 6) -> list[dict[str, Any]]:
+    def quotes_using(
+        self, term: str, *, limit: int = 6, language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
         needle = fold_text(term)
-        if len(needle) < 3:
+        if len(needle) < 3 or limit <= 0:
             return []
-        rows = self._db.conn.execute(
-            "SELECT * FROM quotes ORDER BY created_at DESC LIMIT ?", (self.QUOTE_SCAN,)
-        ).fetchall()
-        return [dict(row) for row in rows if _contains_word(row["es"], needle)][:limit]
+        pattern = _like_pattern_for(needle)
+        clauses: list[str] = []
+        params: list[Any] = []
+        if language_pair:
+            clauses.append("language_pair = ?")
+            params.append(language_pair)
+        if pattern is not None:
+            clauses.append("es LIKE ? ESCAPE '\\'")
+            params.append(pattern)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(self.QUOTE_SCAN)
+        cursor = self._db.conn.execute(
+            f"SELECT * FROM quotes{where} ORDER BY created_at DESC LIMIT ?",
+            params,
+        )
+        matches: list[dict[str, Any]] = []
+        for row in cursor:
+            if _contains_word(row["es"], needle):
+                matches.append(dict(row))
+                if len(matches) >= limit:
+                    break
+        return matches
 
     # -- writing ---------------------------------------------------------- #
 
@@ -208,11 +265,19 @@ class ContentRepo:
             row = conn.execute("SELECT * FROM revisions WHERE id = ?", (revision_id,)).fetchone()
         return _unpack_revision(dict(row)) if row else None
 
-    def writings(self, *, limit: int = 60) -> list[dict[str, Any]]:
+    def writings(
+        self, *, limit: int = 60, language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
         """Pieces newest first, batch-loading revisions in a single query (no N+1)."""
-        rows = self._db.conn.execute(
-            "SELECT * FROM writings ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,)
-        ).fetchall()
+        if language_pair:
+            rows = self._db.conn.execute(
+                "SELECT * FROM writings WHERE language_pair = ? ORDER BY updated_at DESC, id DESC LIMIT ?",
+                (language_pair, limit),
+            ).fetchall()
+        else:
+            rows = self._db.conn.execute(
+                "SELECT * FROM writings ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,)
+            ).fetchall()
         pieces = [dict(row) for row in rows]
         if not pieces:
             return []
@@ -246,9 +311,23 @@ class ContentRepo:
             conn.execute("DELETE FROM revisions WHERE writing_id = ?", (writing_id,))
             return conn.execute("DELETE FROM writings WHERE id = ?", (writing_id,)).rowcount > 0
 
-    def writing_totals(self) -> dict[str, Any]:
-        rows = self._db.conn.execute("SELECT reading, words FROM revisions").fetchall()
-        pieces = int(self._db.conn.execute("SELECT COUNT(*) FROM writings").fetchone()[0])
+    def writing_totals(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> dict[str, Any]:
+        if language_pair:
+            rows = self._db.conn.execute(
+                """SELECT r.reading, r.words
+                     FROM revisions r
+                     JOIN writings w ON w.id = r.writing_id
+                    WHERE w.language_pair = ?""",
+                (language_pair,),
+            ).fetchall()
+            pieces = int(
+                self._db.conn.execute(
+                    "SELECT COUNT(*) FROM writings WHERE language_pair = ?", (language_pair,)
+                ).fetchone()[0]
+            )
+        else:
+            rows = self._db.conn.execute("SELECT reading, words FROM revisions").fetchall()
+            pieces = int(self._db.conn.execute("SELECT COUNT(*) FROM writings").fetchone()[0])
         target_words = total = 0
         for row in rows:
             try:

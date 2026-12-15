@@ -26,34 +26,44 @@ unavailable, so the app degrades to its non-AI fallback instead of failing.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from .languages import DEFAULT_PAIR, LanguagePair
+
 log = logging.getLogger("diglot.judge")
 
-# The rubric behind the translation score. Ordered from zero, as Jev's Score
-# primitive expects: each entry describes what that score means.
-TRANSLATION_RUBRIC = [
-    "The Spanish does not convey the source meaning, or is not intelligible Spanish.",
-    "Only fragments of the meaning survive; a reader would misunderstand the sentence.",
-    "The meaning is roughly there but the sentence is broken or hard to read.",
-    "The meaning is preserved; there are errors a native speaker would notice.",
-    "Accurate and idiomatic; a native speaker would accept it unchanged.",
-]
 
-# The rubric for free writing, which is judged on different things: a paragraph
-# has no source to be faithful to, so correctness, variety and whether it did
-# what was asked are the questions. Deliberately not the translation rubric --
-# "the meaning is preserved" is not a thing to say about someone's own piece.
-WRITING_RUBRIC = [
-    "Not yet Spanish: mostly English, or not intelligible.",
-    "Understandable in places, but the Spanish breaks down often enough to lose a reader.",
-    "Communicates; a sympathetic reader would follow it, noticing errors throughout.",
-    "Clear and correct enough to read comfortably, with a few things a native would change.",
-    "Confident and varied; a native speaker would read it without noticing the seams.",
-]
+def translation_rubric(pair: LanguagePair | None = None) -> list[str]:
+    target_name = (pair or DEFAULT_PAIR).target.name
+    return [
+        f"The {target_name} does not convey the source meaning, or is not intelligible {target_name}.",
+        "Only fragments of the meaning survive; a reader would misunderstand the sentence.",
+        "The meaning is roughly there but the sentence is broken or hard to read.",
+        "The meaning is preserved; there are errors a native speaker would notice.",
+        "Accurate and idiomatic; a native speaker would accept it unchanged.",
+    ]
+
+
+def writing_rubric(pair: LanguagePair | None = None) -> list[str]:
+    resolved = pair or DEFAULT_PAIR
+    target_name = resolved.target.name
+    base_name = resolved.base.name
+    return [
+        f"Not yet {target_name}: mostly {base_name}, or not intelligible.",
+        f"Understandable in places, but the {target_name} breaks down often enough to lose a reader.",
+        "Communicates; a sympathetic reader would follow it, noticing errors throughout.",
+        "Clear and correct enough to read comfortably, with a few things a native would change.",
+        "Confident and varied; a native speaker would read it without noticing the seams.",
+    ]
+
+
+TRANSLATION_RUBRIC = translation_rubric(DEFAULT_PAIR)
+WRITING_RUBRIC = writing_rubric(DEFAULT_PAIR)
 
 
 @dataclass
@@ -121,79 +131,105 @@ class Verdict:
 class Judge:
     """Wraps the TypeSafe client. Safe to construct with no key configured."""
 
-    def __init__(self, api_key: str | None = None, model: str | None = None) -> None:
+    def __init__(
+        self, api_key: str | None = None, model: str | None = None,
+        *, pair: LanguagePair | None = None,
+    ) -> None:
         self.api_key = api_key or os.environ.get("TYPESAFE_API_KEY", "")
         self.model = model or os.environ.get("TYPESAFE_MODEL", "jev-latest")
+        self.pair = pair or DEFAULT_PAIR
         self._client: Any = None
+        self._lock = threading.Lock()
+        self._in_flight = 0
+        self._close_requested = False
 
     @property
     def available(self) -> bool:
         return bool(self.api_key)
 
     def _get_client(self) -> Any:
-        if self._client is not None:
+        with self._lock:
+            if self._client is not None:
+                return self._client
+            if not self.api_key:
+                raise RuntimeError("TYPESAFE_API_KEY is not set")
+            try:
+                from typesafe_sdk import TypeSafeClient
+            except ImportError as exc:  # pragma: no cover - install-time problem
+                raise RuntimeError("typesafe-sdk is not installed; run: pip install typesafe-sdk") from exc
+            kwargs: dict[str, Any] = {"model": self.model}
+            try:
+                sig = inspect.signature(TypeSafeClient)
+                if "api_key" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    kwargs["api_key"] = self.api_key
+            except (TypeError, ValueError):
+                kwargs["api_key"] = self.api_key
+            self._client = TypeSafeClient(**kwargs)
             return self._client
-        if not self.api_key:
-            raise RuntimeError("TYPESAFE_API_KEY is not set")
-        try:
-            from typesafe_sdk import TypeSafeClient
-        except ImportError as exc:  # pragma: no cover - install-time problem
-            raise RuntimeError("typesafe-sdk is not installed; run: pip install typesafe-sdk") from exc
-        self._client = TypeSafeClient(model=self.model)
-        return self._client
 
     def close(self) -> None:
-        if self._client is not None:
-            self._client.close()
-            self._client = None
+        client = None
+        with self._lock:
+            self._close_requested = True
+            if self._in_flight == 0 and self._client is not None:
+                client = self._client
+                self._client = None
+        if client is not None:
+            client.close()
 
     # -- translation ------------------------------------------------------ #
 
-    def grade_translation(self, *, source: str, reference: str, attempt: str) -> Verdict:
-        """Judge a learner's Spanish translation of an English sentence.
-
-        ``reference`` is the article's own Spanish for that sentence. It is
-        given as context, not as an answer key: the learner is allowed to
-        produce something different that means the same thing, which is the
-        entire reason a semantic judge is needed here.
-        """
+    def grade_translation(
+        self, *, source: str, reference: str, attempt: str, pair: LanguagePair | None = None,
+    ) -> Verdict:
+        """Judge a learner's target-language translation of a base-language sentence."""
+        resolved = pair or self.pair
+        target_name = resolved.target.name
+        base_name = resolved.base.name
         state = {
-            "task": "Grade a language learner's Spanish translation.",
-            "english_source": source,
-            "spanish_reference_translation_from_the_article": reference,
+            "task": f"Grade a language learner's {target_name} translation.",
+            "source_text": source,
+            "reference_translation_from_the_article": reference,
             "learner_translation": attempt,
             "note": (
                 "The reference is one correct rendering, not the only one. The learner's "
                 "sentence may be worded differently and still be fully correct. Judge "
-                "whether it means the same thing and whether it is well-formed Spanish."
+                f"whether it means the same thing and whether it is well-formed {target_name}."
             ),
         }
         questions = {
             "meaning": (
                 "noul",
-                "Does the learner's translation convey the same meaning as the English source?",
+                f"Does the learner's translation convey the same meaning as the {base_name} source?",
                 {"true": "the meaning is preserved", "false": "the meaning is changed, lost or invented"},
             ),
             "grammar": (
                 "noul",
-                "Is the learner's Spanish grammatically well-formed?",
+                f"Is the learner's {target_name} grammatically well-formed?",
                 {"true": "no grammatical errors", "false": "contains grammatical errors"},
             ),
             "natural": (
                 "noul",
-                "Would a native Spanish speaker write it this way?",
+                f"Would a native {target_name} speaker write it this way?",
                 {"true": "sounds natural", "false": "understandable but not how a native would say it"},
             ),
-            "quality_score": ("score", "overall quality of this translation", TRANSLATION_RUBRIC),
+            "quality_score": ("score", "overall quality of this translation", translation_rubric(resolved)),
         }
         return self._ask(state, questions)
 
     # -- cloze ------------------------------------------------------------ #
 
-    def grade_cloze(self, *, sentence: str, blank: str, target: str, attempt: str) -> Verdict:
+    def grade_cloze(
+        self, *, sentence: str, blank: str, target: str, attempt: str,
+        pair: LanguagePair | None = None,
+    ) -> Verdict:
         """Judge a word the learner supplied for a blank in a sentence."""
+        resolved = pair or self.pair
+        target_name = resolved.target.name
         state = {
-            "task": "A learner filled a blank in a Spanish sentence.",
+            "task": f"A learner filled a blank in a {target_name} sentence.",
             "sentence_with_blank": sentence,
             "blank_represents": blank,
             "word_from_the_original_article": target,
@@ -220,7 +256,7 @@ class Judge:
     # -- comprehension ---------------------------------------------------- #
 
     def grade_answer(self, *, question: str, reference: str, attempt: str) -> Verdict:
-        """Judge a free-text answer to a comprehension question, in Spanish."""
+        """Judge a free-text answer to a comprehension question."""
         state = {
             "task": "Grade a learner's answer to a reading-comprehension question.",
             "question": question,
@@ -241,37 +277,30 @@ class Judge:
         }
         return self._ask(state, questions)
 
-    def grade_writing(self, *, text: str, prompt: str, focus: list[str] | None = None) -> Verdict:
-        """Judge a piece of free writing the learner produced themselves.
-
-        No reference and no source: this is the one judgment in the app that is
-        about someone's *own* Spanish rather than their fidelity to a text. So it
-        asks different questions -- whether the Spanish holds up, whether it is
-        varied, and whether it did what the prompt asked -- and scores it on a
-        rubric written for a paragraph rather than for a translation.
-
-        The prompted words are given as context, not as a checklist to mark
-        against: the count of which ones appeared is already measured exactly
-        (see :mod:`app.writing`), and asking a model to count would make a
-        counted thing approximate.
-        """
+    def grade_writing(
+        self, *, text: str, prompt: str, focus: list[str] | None = None,
+        pair: LanguagePair | None = None,
+    ) -> Verdict:
+        """Judge a piece of free writing the learner produced themselves."""
+        resolved = pair or self.pair
+        target_name = resolved.target.name
         state = {
-            "task": "Review a language learner's own piece of Spanish writing.",
+            "task": f"Review a language learner's own piece of {target_name} writing.",
             "prompt_they_were_given": prompt or "(they were not given a prompt)",
             "what_they_wrote": text,
             "words_they_were_asked_to_use": ", ".join(focus or []) or "(none)",
             "note": (
-                "Judge the Spanish as written. Do not penalise a piece for failing to "
+                f"Judge the {target_name} as written. Do not penalise a piece for failing to "
                 "translate something -- there is no source text. Ignore trivia like a "
                 "missing accent unless it changes the meaning. Judge whether this reads "
-                "as Spanish someone could follow, and whether it is doing anything beyond "
+                f"as {target_name} someone could follow, and whether it is doing anything beyond "
                 "one repeated pattern."
             ),
         }
         questions = {
             "well_formed": (
                 "noul",
-                "Is the Spanish grammatical, allowing for errors a learner would plausibly make?",
+                f"Is the {target_name} grammatical, allowing for errors a learner would plausibly make?",
                 {"true": "no errors that break the sentence", "false": "errors that break sentences"},
             ),
             "range": (
@@ -284,45 +313,43 @@ class Judge:
                 "Did it do what the prompt asked -- the topic, and the words if any were named?",
                 {"true": "did what was asked", "false": "ignored the prompt"},
             ),
-            "quality_score": ("score", "overall quality of this piece of writing", WRITING_RUBRIC),
+            "quality_score": ("score", "overall quality of this piece of writing", writing_rubric(resolved)),
         }
         return self._ask(state, questions)
 
     # -- placement -------------------------------------------------------- #
 
-    def rate_difficulty(self, *, title: str, sample: str, spanish_ratio: float) -> Verdict:
-        """Place a text: how hard is it, and what kind of writing is it.
-
-        Two typed questions over one state, which is the point of asking a
-        judgment model rather than a chat model -- the same text is scored for
-        level and classified for register in a single round trip, and the
-        register costs nothing extra.
-        """
+    def rate_difficulty(
+        self, *, title: str, sample: str, spanish_ratio: float,
+        pair: LanguagePair | None = None,
+    ) -> Verdict:
+        """Place a text: how hard is it, and what kind of writing is it."""
+        resolved = pair or self.pair
+        target_name = resolved.target.name
+        base_name = resolved.base.name
         state = {
-            "task": "Place a Spanish/English diglot text for a learner.",
+            "task": f"Place a {target_name}/{base_name} diglot text for a learner.",
             "title": title,
-            "english_share_of_words": f"{1 - spanish_ratio:.0%}",
+            "base_language_share_of_words": f"{1 - spanish_ratio:.0%}",
             "sample": sample[:1500],
             "note": (
-                "The reader is an English speaker learning Spanish. In a diglot text the "
-                "English carries the meaning and the Spanish is embedded in it, so what "
-                "makes it hard is the density and complexity of the Spanish, not the topic."
+                f"The reader is a {base_name} speaker learning {target_name}. In a diglot text the "
+                f"{base_name} carries the meaning and the {target_name} is embedded in it, so what "
+                f"makes it hard is the density and complexity of the {target_name}, not the topic."
             ),
         }
         questions: dict[str, Any] = {
             "level": (
                 "score",
-                "What CEFR level is the Spanish in this text?",
+                f"What CEFR level is the {target_name} in this text?",
                 [
                     "A1 - beginner: present tense, basic vocabulary",
                     "A2 - elementary: common past tenses, everyday vocabulary",
                     "B1 - intermediate: most tenses, connected argument",
                     "B2 - upper intermediate: subjunctive, abstract topics",
-                    "C1 - advanced: idiomatic, literary or technical Spanish",
+                    f"C1 - advanced: idiomatic, literary or technical {target_name}",
                 ],
             ),
-            # A Choice, not a Score: news and essay are different things rather
-            # than points on a scale, and scoring them would imply an order.
             "register": (
                 "choice",
                 "What kind of writing is this?",
@@ -351,10 +378,14 @@ class Judge:
         """
         if not self.available:
             return Verdict(error="no TYPESAFE_API_KEY configured")
+        entered = False
         try:
             from typesafe_sdk import Choice, Noul, Score
             import time
 
+            with self._lock:
+                self._in_flight += 1
+                entered = True
             client = self._get_client()
             built = {}
             kinds: dict[str, str] = {}
@@ -402,3 +433,16 @@ class Judge:
         except Exception as exc:
             log.warning("judge call failed: %s: %s", type(exc).__name__, exc)
             return Verdict(error=f"{type(exc).__name__}: {exc}")
+        finally:
+            if entered:
+                deferred = None
+                with self._lock:
+                    self._in_flight -= 1
+                    if self._in_flight == 0 and self._close_requested and self._client is not None:
+                        deferred = self._client
+                        self._client = None
+                if deferred is not None:
+                    try:
+                        deferred.close()
+                    except Exception:
+                        pass

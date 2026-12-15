@@ -21,30 +21,32 @@ def save_quote(body: QuoteBody) -> dict[str, Any]:
     quote, reason = quote_pick(entry.article, body.block_index, body.text)
     if quote is None:
         raise HTTPException(400, reason)
+    art_pair_id = getattr(entry.article, "language_pair", application.active_pair.id)
     quote_id, created = application.store.save_quote(
         text=quote.text, es=quote.es, en=quote.en,
         article_slug=body.slug, block_index=quote.block_index,
         start=quote.start, end=quote.end, term=quote.term, glosses=quote.glosses,
-        language_pair=getattr(entry.article, "language_pair", "en-es"),
+        language_pair=art_pair_id,
     )
     return {
         "id": quote_id,
         "created": created,
         "quote": quote.to_dict(),
-        "total": application.store.quote_count(),
+        "total": application.store.quote_count(language_pair=art_pair_id),
     }
 
 
 @router.get("/api/quotes")
 def list_quotes(q: str | None = None, slug: str | None = None) -> dict[str, Any]:
     application = get_app()
-    rows = application.store.quotes(search=q, slug=slug)
+    pair_id = application.active_pair.id
+    rows = application.store.quotes(search=q, slug=slug, language_pair=pair_id)
     out = [_decorate(row, application) for row in rows]
     return {
         "quotes": out,
         "count": len(out),
-        "total": application.store.quote_count(),
-        "sources": _quote_sources(application),
+        "total": application.store.quote_count(language_pair=pair_id),
+        "sources": _quote_sources(application, pair_id=pair_id),
     }
 
 
@@ -64,9 +66,10 @@ def _decorate(row: dict[str, Any], application: App) -> dict[str, Any]:
     return row
 
 
-def _quote_sources(application: App) -> list[dict[str, Any]]:
+def _quote_sources(application: App, *, pair_id: str | None = None) -> list[dict[str, Any]]:
+    target_pair = pair_id or application.active_pair.id
     counts: dict[str, int] = {}
-    for row in application.store.quotes(limit=2000):
+    for row in application.store.quotes(limit=2000, language_pair=target_pair):
         slug = row.get("article_slug") or ""
         counts[slug] = counts.get(slug, 0) + 1
     out = []
@@ -92,4 +95,4 @@ def delete_quote(quote_id: int) -> dict[str, Any]:
     application = get_app()
     if not application.store.delete_quote(quote_id):
         raise HTTPException(404, f"no quote {quote_id}")
-    return {"ok": True, "total": application.store.quote_count()}
+    return {"ok": True, "total": application.store.quote_count(language_pair=application.active_pair.id)}

@@ -3,7 +3,7 @@
  */
 
 import { $, $$, escapeHtml, safeHttpUrl, toast } from '../lib/dom.js';
-import { api } from '../lib/api.js';
+import { api, invalidateGlossary } from '../lib/api.js';
 import {
   REGISTER_LABELS,
   gradingInfo,
@@ -14,12 +14,13 @@ import {
   store,
   themePageHex,
 } from '../lib/state.js';
-import { targetName } from '../lib/language.js';
+import { getAvailablePairs, getLanguagePair, syncLanguageLabels, targetName } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 import { jobState, updateJob } from '../components/jobs.js';
 import {
   importChoice,
   importControlsHtml,
+  invalidateImportOptions,
   loadImportOptions,
   wireImportControls,
 } from '../components/import-controls.js';
@@ -28,19 +29,46 @@ import {
 
 let importMode = store.get('importMode', 'link');
 
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 function importSourceHtml(prefill, titleHint) {
   const link = importMode === 'link';
+  const file = importMode === 'file';
+  const paste = importMode === 'paste';
   return `
     <p class="small muted" style="margin-top:0" id="import-lede"></p>
     <div class="chips" id="import-modes">
       <button type="button" class="choice sm ${link ? 'active' : ''}" data-way="link">From a link</button>
-      <button type="button" class="choice sm ${link ? '' : 'active'}" data-way="paste">Paste the text</button>
+      <button type="button" class="choice sm ${file ? 'active' : ''}" data-way="file">From a file</button>
+      <button type="button" class="choice sm ${paste ? 'active' : ''}" data-way="paste">Paste the text</button>
     </div>
     <div class="field" id="import-link-fields" ${link ? '' : 'hidden'}>
       <label for="import-url">Article URL</label>
       <input type="url" id="import-url" placeholder="https://…" value="${escapeHtml(prefill)}">
     </div>
-    <div class="field" id="import-paste-fields" ${link ? 'hidden' : ''}>
+    <div class="field" id="import-file-fields" ${file ? '' : 'hidden'}>
+      <label for="import-file-input">Local file <span class="muted">(.epub, .txt, .md)</span></label>
+      <div class="dropzone" id="import-dropzone" tabindex="0" role="button" aria-label="Drop or choose an .epub, .txt, or .md file">
+        <input type="file" id="import-file-input" accept=".epub,.txt,.md,.markdown,application/epub+zip,text/plain,text/markdown" hidden>
+        <div class="dropzone-title">Drop or choose a file (<code>.epub</code>, <code>.txt</code>, <code>.md</code>)</div>
+        <div class="small muted" id="import-file-status">Pick a book chapter, plain text, or a ready-made diglot lesson.</div>
+      </div>
+      <div id="import-diglot-callout" hidden></div>
+      <div class="field" id="import-chapter-field" hidden style="margin-top:12px">
+        <label for="import-chapter">Chapter</label>
+        <select id="import-chapter"></select>
+        <p class="small muted" id="import-chapter-preview" style="margin:6px 0 0"></p>
+      </div>
+    </div>
+    <div class="field" id="import-paste-fields" ${paste ? '' : 'hidden'}>
       <label for="import-text">Article text</label>
       <textarea id="import-text" rows="9"
                 placeholder="Select the article in your browser, copy it, and paste it here, headline and all."></textarea>
@@ -52,38 +80,49 @@ function importSourceHtml(prefill, titleHint) {
       <label for="import-title">Title <span class="muted" id="import-title-note"></span></label>
       <input type="text" id="import-title" value="${escapeHtml(titleHint)}">
     </div>
-    <div class="field" id="import-source-field" ${link ? 'hidden' : ''}>
+    <div class="field" id="import-source-field" ${paste ? '' : 'hidden'}>
       <label for="import-source-url">Original URL (optional)</label>
       <input type="url" id="import-source-url" placeholder="https://…, kept with the lesson for reference">
     </div>`;
 }
 
 function applyImportMode(mode) {
-  importMode = mode;
-  store.set('importMode', mode);
-  $$('[data-way]').forEach((b) => b.classList.toggle('active', b.dataset.way === mode));
-  const link = mode === 'link';
+  const valid = mode === 'link' || mode === 'file' || mode === 'paste' ? mode : 'link';
+  importMode = valid;
+  store.set('importMode', valid);
+  $$('[data-way]').forEach((b) => b.classList.toggle('active', b.dataset.way === valid));
+  const link = valid === 'link';
+  const file = valid === 'file';
+  const paste = valid === 'paste';
   const langLabel = targetName();
   $('#import-link-fields').hidden = !link;
-  $('#import-paste-fields').hidden = link;
-  $('#import-source-field').hidden = link;
+  $('#import-file-fields').hidden = !file;
+  $('#import-paste-fields').hidden = !paste;
+  $('#import-source-field').hidden = !paste;
   const lede = $('#import-lede');
   if (lede) {
-    lede.textContent = link
-      ? `The page is fetched, woven into ${langLabel}, and given post-reading notes. Then it joins your `
+    if (link) {
+      lede.textContent = `The page is fetched, woven into ${langLabel}, and given post-reading notes. Then it joins your `
         + 'library like any other text. That takes a few minutes and runs in the background, so you '
-        + 'can close this and keep reading.'
-      : `What you paste is woven into ${langLabel} and given post-reading notes, with no fetching at all. `
+        + 'can close this and keep reading.';
+    } else if (file) {
+      lede.textContent = `Drop a local .epub book, .txt, or .md file. Pick any chapter to weave into ${langLabel}, `
+        + 'or import a pre-woven diglot lesson offline in one click.';
+    } else {
+      lede.textContent = `What you paste is woven into ${langLabel} and given post-reading notes, with no fetching at all. `
         + 'So this works for a page the app cannot reach. It takes a few minutes and runs in the '
         + 'background, so you can close this and keep reading.';
+    }
   }
   const note = $('#import-title-note');
   if (note) {
     note.textContent = link
       ? '(optional, only if the page title comes out wrong)'
-      : '(optional, the headline if it is not the first line)';
+      : file
+        ? '(filled from the file or selected chapter)'
+        : '(optional, the headline if it is not the first line)';
   }
-  const focus = $(link ? '#import-url' : '#import-text');
+  const focus = link ? $('#import-url') : (paste ? $('#import-text') : null);
   if (focus && !focus.value) focus.focus();
 }
 
@@ -99,12 +138,14 @@ export async function openImport(prefill = '', titleHint = '') {
 
   if (prefill) importMode = 'link';
   const langLabel = targetName();
+  let extractedDoc = null;
+  let selectedChapterText = '';
 
   $('#import-form').innerHTML = `
     ${importSourceHtml(prefill, titleHint)}
     ${importControlsHtml(options)}
     <div class="row"><button class="btn primary" id="import-go">Weave it into ${escapeHtml(langLabel)}</button>
-      <span class="small muted">Best with long-form prose: essays, Wikipedia, magazine features.</span></div>
+      <span class="small muted">Best with long-form prose: essays, Wikipedia, magazine features, book chapters.</span></div>
     <div id="import-job"></div>`;
 
   wireImportControls();
@@ -112,12 +153,151 @@ export async function openImport(prefill = '', titleHint = '') {
   $$('[data-way]').forEach((button) => button.addEventListener('click',
     () => applyImportMode(button.dataset.way)));
 
+  const dropzone = $('#import-dropzone');
+  const fileInput = $('#import-file-input');
+  const fileStatus = $('#import-file-status');
+  const chapterField = $('#import-chapter-field');
+  const chapterSelect = $('#import-chapter');
+  const chapterPreview = $('#import-chapter-preview');
+  const diglotCallout = $('#import-diglot-callout');
+
+  const selectChapter = (idx) => {
+    if (!extractedDoc || !extractedDoc.chapters || !extractedDoc.chapters.length) return;
+    const chapter = extractedDoc.chapters[idx] || extractedDoc.chapters[0];
+    selectedChapterText = chapter.text || '';
+    const titleInput = $('#import-title');
+    if (titleInput) {
+      titleInput.value = extractedDoc.chapters.length > 1
+        ? `${extractedDoc.title}: ${chapter.title}`
+        : (chapter.title || extractedDoc.title || '');
+    }
+    if (chapterPreview) {
+      chapterPreview.textContent = chapter.preview
+        ? `${chapter.words.toLocaleString()} words — ${chapter.preview}`
+        : `${chapter.words.toLocaleString()} words`;
+    }
+  };
+
+  const handleLocalFile = async (chosen) => {
+    if (!chosen) return;
+    applyImportMode('file');
+    extractedDoc = null;
+    selectedChapterText = '';
+    if (chapterField) chapterField.hidden = true;
+    if (diglotCallout) { diglotCallout.hidden = true; diglotCallout.innerHTML = ''; }
+    if (fileStatus) fileStatus.innerHTML = `<span class="spinner"></span> reading ${escapeHtml(chosen.name)}…`;
+
+    try {
+      const buffer = await chosen.arrayBuffer();
+      const content_base64 = arrayBufferToBase64(buffer);
+      const data = await api('/api/import/extract', {
+        method: 'POST',
+        body: { filename: chosen.name, content_base64 },
+      });
+      extractedDoc = data;
+      const chapters = data.chapters || [];
+      if (!chapters.length) throw new Error('No readable text found in that file.');
+
+      const totalWords = chapters.reduce((sum, ch) => sum + Number(ch.words || 0), 0);
+      if (fileStatus) {
+        fileStatus.textContent = chapters.length > 1
+          ? `${chosen.name} — ${chapters.length} chapters (${totalWords.toLocaleString()} words)`
+          : `${chosen.name} — ${totalWords.toLocaleString()} words`;
+      }
+
+      if (chapters.length > 1 && chapterSelect && chapterField) {
+        chapterSelect.innerHTML = chapters.map((ch, i) => `
+          <option value="${i}">Chapter ${i + 1} — ${escapeHtml(ch.title)} (${Number(ch.words || 0).toLocaleString()} words)</option>
+        `).join('');
+        chapterField.hidden = false;
+      } else if (chapterField) {
+        chapterField.hidden = true;
+      }
+
+      selectChapter(0);
+
+      const rawText = chapters[0].text || '';
+      const looksDiglot = Boolean(data.is_diglot)
+        || (data.kind === 'md' && (rawText.includes('diglot/1') || /^##\s+Read\b/m.test(rawText)));
+      if (looksDiglot && diglotCallout) {
+        diglotCallout.hidden = false;
+        diglotCallout.innerHTML = `
+          <div class="diglot-offline-banner">
+            <div>
+              <strong>Ready-made diglot lesson detected.</strong>
+              <span class="small muted">Import directly into your library with no AI model needed.</span>
+            </div>
+            <button type="button" class="btn primary sm" id="import-diglot-direct">Import offline</button>
+          </div>`;
+        const directBtn = $('#import-diglot-direct', diglotCallout);
+        if (directBtn) {
+          directBtn.addEventListener('click', async () => {
+            directBtn.disabled = true;
+            directBtn.innerHTML = '<span class="spinner"></span> importing';
+            try {
+              const res = await api('/api/share/import', { method: 'POST', body: { text: rawText } });
+              closeModal();
+              toast(`Added “${res.title}” to your library`, 'ok');
+              window.dispatchEvent(new CustomEvent('diglota:library-changed'));
+              location.hash = `#/read/${encodeURIComponent(res.slug)}`;
+            } catch (err) {
+              directBtn.disabled = false;
+              directBtn.textContent = 'Import offline';
+              toast(err.message, 'err');
+            }
+          });
+        }
+      }
+    } catch (err) {
+      if (fileStatus) {
+        fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
+      }
+      toast(err.message, 'err');
+    }
+  };
+
+  if (chapterSelect) {
+    chapterSelect.addEventListener('change', () => selectChapter(Number(chapterSelect.value) || 0));
+  }
+  if (dropzone && fileInput) {
+    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        fileInput.click();
+      }
+    });
+    fileInput.addEventListener('change', () => {
+      const chosen = fileInput.files && fileInput.files[0];
+      if (chosen) handleLocalFile(chosen);
+    });
+    const formHost = $('#import-form');
+    const toggleDrag = (over) => dropzone.classList.toggle('is-dragover', over);
+    for (const target of [dropzone, formHost].filter(Boolean)) {
+      target.addEventListener('dragover', (event) => {
+        event.preventDefault();
+        toggleDrag(true);
+      });
+      target.addEventListener('dragleave', (event) => {
+        if (!target.contains(event.relatedTarget)) toggleDrag(false);
+      });
+      target.addEventListener('drop', (event) => {
+        event.preventDefault();
+        toggleDrag(false);
+        const dropped = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+        if (dropped) handleLocalFile(dropped);
+      });
+    }
+  }
+
   $('#import-go').addEventListener('click', async () => {
     const link = importMode === 'link';
+    const file = importMode === 'file';
     const url = link ? $('#import-url').value.trim() : '';
-    const text = link ? '' : $('#import-text').value.trim();
-    if (link && !url) { toast('Paste a URL first, or switch to pasting the text'); return; }
-    if (!link && !text) { toast('Paste the article text first'); return; }
+    const text = link ? '' : (file ? selectedChapterText.trim() : $('#import-text').value.trim());
+    if (link && !url) { toast('Paste a URL first, or switch to a file or pasted text'); return; }
+    if (file && !text) { toast('Drop or choose an .epub, .txt, or .md file first'); return; }
+    if (!link && !file && !text) { toast('Paste the article text first'); return; }
     const button = $('#import-go');
     button.disabled = true;
     button.innerHTML = '<span class="spinner"></span> queueing';
@@ -127,7 +307,7 @@ export async function openImport(prefill = '', titleHint = '') {
         body: {
           url: url || null,
           text: text || null,
-          source_url: link ? null : ($('#import-source-url').value.trim() || null),
+          source_url: importMode === 'paste' ? ($('#import-source-url').value.trim() || null) : null,
           title_hint: $('#import-title').value.trim() || null,
           level: importChoice.level,
           ratio: importChoice.ratio,
@@ -361,6 +541,14 @@ export function openDiscover() {
 
 /* -- settings -------------------------------------------------------------- */
 
+const PROVIDER_PRESETS = [
+  { id: 'openai', label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', local: false },
+  { id: 'deepseek', label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', local: false },
+  { id: 'openrouter', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', local: false },
+  { id: 'ollama', label: 'Ollama (local)', base_url: 'http://localhost:11434/v1', model: 'qwen2.5:7b', local: true },
+  { id: 'lmstudio', label: 'LM Studio (local)', base_url: 'http://localhost:1234/v1', model: 'local-model', local: true },
+];
+
 function roleOverrideHtml({ id, title, desc, cfg, urlPlaceholder, modelPlaceholder }) {
   const override = Boolean(cfg.override);
   const badge = override
@@ -417,6 +605,8 @@ export async function openSettings() {
   const weave = current.weave_llm || {};
   const warmMode = current.warm_glosses || 'off';
   const judge = current.judge || {};
+  const activePairId = current.active_pair || getLanguagePair().id;
+  const pairs = getAvailablePairs();
 
   const statusChips = [];
   if (llm.ready) {
@@ -437,10 +627,26 @@ export async function openSettings() {
   if (judge.ready) statusChips.push('<span class="chip">Graded by Jev</span>');
 
   openModal('Settings', `
+    <div class="field">
+      <label for="set-active-pair">Language pair
+        <span class="muted">Library, deck, progress, quotes and writing stay isolated per pair.</span>
+      </label>
+      <select id="set-active-pair">
+        ${pairs.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === activePairId ? 'selected' : ''}>${escapeHtml(p.label || p.id)}</option>`).join('')}
+      </select>
+    </div>
     <p class="small muted" style="margin-top:0">The default model handles quizzes, exercises, explanations,
     and — unless overridden below — word lookups and passage weaving. Everything else works without one:
     reading, saving words, review.${llm.from === 'env' ? ' These are currently coming from your <code>.env</code>;'
       + ' anything you set here takes over from it.' : ''}</p>
+    <div class="field">
+      <label>Quick provider presets</label>
+      <div class="chips provider-presets" id="settings-presets">
+        ${PROVIDER_PRESETS.map((p) => `
+          <button type="button" class="choice sm" data-preset="${escapeHtml(p.id)}"
+                  title="${escapeHtml(p.base_url)}">${escapeHtml(p.label)}</button>`).join('')}
+      </div>
+    </div>
     <div class="field">
       <label for="set-base-url">API base URL</label>
       <input type="text" id="set-base-url" autocapitalize="off" autocorrect="off" spellcheck="false"
@@ -490,8 +696,10 @@ export async function openSettings() {
     <div class="settings-state" id="settings-state">
       ${statusChips.join(' ')}
     </div>
+    <div id="settings-test-result" class="settings-test-result" aria-live="polite" hidden></div>
     <div class="row" style="margin-top:14px">
       <button class="btn primary" id="settings-save">Save</button>
+      <button type="button" class="btn" id="settings-test">Test connection</button>
       <button class="btn ghost" id="settings-clear">Forget default key</button>
       <span class="small muted" id="settings-note"></span>
     </div>
@@ -539,12 +747,21 @@ export async function openSettings() {
 
   const send = async (body, button, { reopen = false } = {}) => {
     const label = button.textContent;
+    const pairChanged = Boolean(body.active_pair && body.active_pair !== activePairId);
     button.disabled = true;
     button.innerHTML = '<span class="spinner"></span> saving';
     try {
       const fresh = await api('/api/settings', { method: 'POST', body });
+      if (pairChanged) {
+        invalidateGlossary();
+        invalidateImportOptions();
+      }
+      await refreshDuePill();
+      syncLanguageLabels();
+      if (pairChanged && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('diglota:pair-changed', { detail: { pairId: fresh.active_pair } }));
+      }
       toast(summarizeSaved(fresh));
-      refreshDuePill();
       if (reopen) openSettings();
       else closeModal();
     } catch (err) {
@@ -556,6 +773,7 @@ export async function openSettings() {
 
   $('#settings-save').addEventListener('click', () => {
     const body = {
+      active_pair: $('#set-active-pair')?.value || activePairId,
       llm_base_url: $('#set-base-url').value.trim(),
       llm_model: $('#set-model').value.trim(),
       lookup_llm_base_url: $('#set-lookup-base-url').value.trim(),
@@ -577,6 +795,69 @@ export async function openSettings() {
 
     send(body, $('#settings-save'));
   });
+
+  const testResultEl = $('#settings-test-result');
+  const presetModels = new Set(PROVIDER_PRESETS.map((p) => p.model));
+  $$('#settings-presets [data-preset]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const preset = PROVIDER_PRESETS.find((p) => p.id === button.dataset.preset);
+      if (!preset) return;
+      $$('#settings-presets [data-preset]').forEach((b) => b.classList.toggle('active', b === button));
+      const urlInput = $('#set-base-url');
+      const modelInput = $('#set-model');
+      const keyInput = $('#set-key');
+      if (urlInput) urlInput.value = preset.base_url;
+      if (modelInput) {
+        modelInput.placeholder = `e.g. ${preset.model}`;
+        if (!modelInput.value.trim() || presetModels.has(modelInput.value.trim())) {
+          modelInput.value = preset.model;
+        }
+      }
+      if (keyInput) {
+        keyInput.placeholder = preset.local
+          ? 'not required for local servers'
+          : 'paste your API key';
+      }
+      if (testResultEl) {
+        testResultEl.hidden = true;
+        testResultEl.textContent = '';
+      }
+    });
+  });
+
+  const testBtn = $('#settings-test');
+  if (testBtn && testResultEl) {
+    testBtn.addEventListener('click', async () => {
+      testBtn.disabled = true;
+      testBtn.innerHTML = '<span class="spinner"></span> testing…';
+      testResultEl.hidden = false;
+      testResultEl.className = 'settings-test-result';
+      testResultEl.textContent = 'Sending a tiny probe to your endpoint…';
+      const payload = {
+        role: 'default',
+        base_url: $('#set-base-url').value.trim() || null,
+        model: $('#set-model').value.trim() || null,
+      };
+      const typedKey = $('#set-key').value.trim();
+      if (typedKey) payload.api_key = typedKey;
+      try {
+        const res = await api('/api/settings/test', { method: 'POST', body: payload });
+        testResultEl.className = `settings-test-result ${res.ok ? 'ok' : 'err'}`;
+        if (res.ok) {
+          testResultEl.textContent = `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`;
+        } else {
+          testResultEl.textContent = `✗ ${res.detail || 'Connection failed'}`;
+        }
+      } catch (err) {
+        testResultEl.className = 'settings-test-result err';
+        testResultEl.textContent = `✗ ${err.message}`;
+      } finally {
+        testBtn.disabled = false;
+        testBtn.textContent = 'Test connection';
+      }
+    });
+  }
+
   $('#settings-clear').addEventListener('click', () =>
     send({ llm_api_key: '', llm_base_url: '', llm_model: '' }, $('#settings-clear'), { reopen: true }));
   $('#set-lookup-clear')?.addEventListener('click', () =>
@@ -773,6 +1054,7 @@ async function acceptShared(text) {
   try {
     const result = await api('/api/transfer/import', { method: 'POST', body: { text } });
     closeModal();
+    window.dispatchEvent(new CustomEvent('diglota:library-changed'));
     toast(`Added “${result.title}” to your library`);
     location.hash = `#/read/${encodeURIComponent(result.slug)}`;
   } catch (err) {

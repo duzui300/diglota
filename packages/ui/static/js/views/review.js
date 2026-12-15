@@ -4,20 +4,63 @@
 
 import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { STAGE_ORDER, refreshDuePill, setActiveTab, store } from '../lib/state.js';
+import {
+  STAGE_ORDER,
+  refreshDuePill,
+  registerRouteCleanup,
+  setActiveTab,
+  statusInfo,
+  store,
+} from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { blankOut, dictionaryForm, highlightIn, targetName } from '../lib/language.js';
+import {
+  accentChars,
+  baseName,
+  blankOut,
+  dictionaryForm,
+  highlightIn,
+  targetName,
+} from '../lib/language.js';
 
-let reviewQueue = [];
-let reviewIndex = 0;
-let reviewRevealed = false;
-let reviewShownAt = 0;
 let reviewMode = store.get('reviewMode', 'recognise');
+let reviewAutoAudio = Boolean(store.get('reviewAutoAudio', false));
+let renderGeneration = 0;
+
+let session = createSession([]);
 
 let cardsState = { query: '', stage: 'all', sort: 'recent', rows: [], total: 0, limit: 0 };
+const cardArmTimers = new Set();
 
-export const isReviewRevealed = () => reviewRevealed;
-export const currentReviewCard = () => reviewQueue[reviewIndex] || null;
+function createSession(cards) {
+  return {
+    queue: cards.map((card) => ({ ...card })),
+    index: 0,
+    revealed: false,
+    shownAt: 0,
+    startedAt: Date.now(),
+    reviewedCount: 0,
+    againCount: 0,
+    missedMap: new Map(),
+    lastAction: null,
+    busy: false,
+  };
+}
+
+function clearCardArmTimers() {
+  for (const id of cardArmTimers) clearTimeout(id);
+  cardArmTimers.clear();
+}
+
+export const isReviewRevealed = () => session.revealed;
+export const currentReviewCard = () => session.queue[session.index] || null;
+
+function formatDuration(ms) {
+  const totalSec = Math.max(1, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs ? `${mins}m ${secs}s` : `${mins}m`;
+}
 
 function daysUntil(iso) {
   if (!iso) return null;
@@ -62,10 +105,16 @@ function cardRowHtml(card) {
   const showsForm = lemma && fold(lemma) !== fold(card.term);
   const reviews = card.reps ? `${card.reps} review${card.reps === 1 ? '' : 's'}` : 'not reviewed';
   const lapses = card.lapses ? `, ${card.lapses} lapse${card.lapses === 1 ? '' : 's'}` : '';
+  const leech = card.leech
+    ? `<span class="chip leech" title="Missed ${escapeHtml(card.lapses)} times — add a note or re-read in context">Leech</span>`
+    : '';
   return `<div class="deck-row">
     <div class="deck-word">
-      <button class="btn-link es" data-hear="${escapeHtml(card.term)}"
-              title="Hear it">${escapeHtml(card.term)}</button>
+      <div class="deck-word-head">
+        <button type="button" class="btn-link es" data-hear="${escapeHtml(card.term)}"
+                title="Hear it">${escapeHtml(card.term)}</button>
+        ${leech}
+      </div>
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
         ${escapeHtml(lemma)}</div>` : ''}
       ${card.context ? `<div class="deck-context">${escapeHtml(card.context)}</div>` : ''}
@@ -79,13 +128,14 @@ function cardRowHtml(card) {
       ? `<a class="quote-source" href="#/read/${encodeURIComponent(card.article_slug)}"
             title="${escapeHtml(card.article_title || '')}">${escapeHtml(card.article_title || card.article_slug)}</a>`
       : '<span class="muted small">no article</span>'}</div>
-    <button class="icon-btn" data-drop-card="${escapeHtml(card.id)}" title="Remove" aria-label="Remove ${escapeHtml(card.term)} from the deck">✕</button>
+    <button type="button" class="icon-btn" data-drop-card="${escapeHtml(card.id)}" title="Remove" aria-label="Remove ${escapeHtml(card.term)} from the deck">✕</button>
   </div>`;
 }
 
 function renderCardList() {
   const host = $('#cards-list');
   if (!host) return;
+  clearCardArmTimers();
   const rows = visibleCards();
   const summary = $('#cards-summary');
   const langLabel = targetName();
@@ -107,37 +157,61 @@ function renderCardList() {
   host.innerHTML = `<div class="deck">${rows.map(cardRowHtml).join('')}</div>`;
   $$('[data-hear]', host).forEach((button) => button.addEventListener('click',
     () => speak(button.dataset.hear)));
-  $$('[data-drop-card]', host).forEach((button) => button.addEventListener('click', async () => {
-    if (button.dataset.armed !== '1') {
-      button.dataset.armed = '1';
-      button.classList.add('danger');
-      button.title = 'Click again to remove this word';
-      setTimeout(() => {
-        if (button.dataset.armed === '1') {
-          button.dataset.armed = '0';
-          button.classList.remove('danger');
-          button.title = 'Remove';
-        }
-      }, 3500);
-      return;
-    }
-    button.disabled = true;
-    try {
-      const id = button.dataset.dropCard;
-      await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      cardsState.rows = cardsState.rows.filter((row) => String(row.id) !== id);
-      cardsState.total = Math.max(0, cardsState.total - 1);
-      toast('Removed from the deck');
-      renderCardList();
-    } catch (err) {
-      button.disabled = false;
-      toast(err.message, 'err');
-    }
-  }));
+  $$('[data-drop-card]', host).forEach((button) => {
+    let armTimer = null;
+    button.addEventListener('click', async () => {
+      if (button.dataset.armed !== '1') {
+        button.dataset.armed = '1';
+        button.classList.add('danger');
+        button.title = 'Click again to remove this word';
+        armTimer = setTimeout(() => {
+          cardArmTimers.delete(armTimer);
+          armTimer = null;
+          if (button.isConnected && button.dataset.armed === '1') {
+            button.dataset.armed = '0';
+            button.classList.remove('danger');
+            button.title = 'Remove';
+          }
+        }, 3500);
+        cardArmTimers.add(armTimer);
+        return;
+      }
+      if (armTimer !== null) {
+        clearTimeout(armTimer);
+        cardArmTimers.delete(armTimer);
+        armTimer = null;
+      }
+      button.disabled = true;
+      try {
+        const id = button.dataset.dropCard;
+        await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        cardsState.rows = cardsState.rows.filter((row) => String(row.id) !== id);
+        cardsState.total = Math.max(0, cardsState.total - 1);
+        toast('Removed from the deck');
+        renderCardList();
+      } catch (err) {
+        button.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
+  });
+}
+
+export function openCardsWithQuery(query) {
+  cardsState.query = String(query || '').trim();
+  cardsState.stage = 'all';
+  if (location.hash === '#/cards') {
+    viewCards().then(() => {
+      const box = $('#cards-search');
+      if (box) box.focus();
+    });
+  } else {
+    location.hash = '#/cards';
+  }
 }
 
 export async function viewCards() {
-  setActiveTab('review');
+  setActiveTab('cards');
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
@@ -164,13 +238,13 @@ export async function viewCards() {
       </div>
     </div>
     <div class="cards-tools">
-      <input type="search" id="cards-search" placeholder="Search the ${escapeHtml(langLabel)}, the English, the sentence you met it in, or the article"
+      <input type="search" id="cards-search" placeholder="Search the ${escapeHtml(langLabel)}, the ${escapeHtml(baseName())}, the sentence you met it in, or the article"
              value="${escapeHtml(cardsState.query)}">
       <div class="chips" id="cards-stages">
-        <button class="choice sm ${cardsState.stage === 'all' ? 'active' : ''}" data-stage="all">
+        <button type="button" class="choice sm ${cardsState.stage === 'all' ? 'active' : ''}" data-stage="all">
           All <span class="muted">${cardsState.rows.length}</span></button>
         ${STAGE_ORDER.filter(([key]) => stages[key]).map(([key, label]) => `
-          <button class="choice sm ${cardsState.stage === key ? 'active' : ''}" data-stage="${escapeHtml(key)}">
+          <button type="button" class="choice sm ${cardsState.stage === key ? 'active' : ''}" data-stage="${escapeHtml(key)}">
             ${escapeHtml(label)} <span class="muted">${stages[key]}</span></button>`).join('')}
       </div>
       <label class="cards-sort">Order
@@ -208,6 +282,24 @@ export async function viewCards() {
     cardsState.sort = event.target.value;
     renderCardList();
   });
+
+  registerRouteCleanup(() => {
+    clearTimeout(timer);
+    clearCardArmTimers();
+  });
+}
+
+function updateHeaderControls() {
+  const undoBtn = $('#review-undo');
+  if (undoBtn) {
+    undoBtn.hidden = !session.lastAction;
+    undoBtn.disabled = session.busy;
+  }
+  const countEl = $('#review-count');
+  if (countEl) {
+    const remaining = Math.max(0, session.queue.length - session.index);
+    countEl.textContent = `${remaining} left`;
+  }
 }
 
 export async function viewReview() {
@@ -218,26 +310,33 @@ export async function viewReview() {
   view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
 
   const data = await api('/api/review');
-  reviewQueue = data.cards || [];
-  reviewIndex = 0;
+  session = createSession(data.cards || []);
   const langLabel = targetName();
-  if (!reviewQueue.length) {
+  if (!session.queue.length) {
     view.innerHTML = `<div class="empty"><h3>Nothing due</h3>
       <p>${data.due ? '' : 'Every card is scheduled for later. '}Save words while reading and they will come back here.</p>
       <p style="margin-top:16px"><a class="btn primary" href="#/library">Read something</a>
         <a class="btn ghost" href="#/cards">See every word you have saved</a></p></div>`;
     return;
   }
+
   view.innerHTML = `<div class="review-stage">
-    <div class="row" style="margin-bottom:14px">
+    <div class="row review-header" style="margin-bottom:14px">
       <div class="segmented" role="group" aria-label="Review mode">
-        <button data-mode="recognise" class="${reviewMode === 'recognise' ? 'active' : ''}"
+        <button type="button" data-mode="recognise" class="${reviewMode === 'recognise' ? 'active' : ''}"
           title="See the ${escapeHtml(langLabel)}, recall the meaning">Recognise</button>
-        <button data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
-          title="See the sentence with the word blanked, type it back">Produce</button>
+        <button type="button" data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
+          title="Recall and type the ${escapeHtml(langLabel)} word">Produce</button>
       </div>
+      <label class="toggle review-auto-audio" title="Speak each word automatically">
+        <input type="checkbox" id="review-auto-audio" ${reviewAutoAudio ? 'checked' : ''}>
+        <span>Auto-play</span>
+      </label>
       <span class="spacer"></span>
-      <span class="small muted">${reviewQueue.length} card${reviewQueue.length === 1 ? '' : 's'}</span>
+      <button type="button" class="btn ghost sm" id="review-undo" hidden title="Undo last rating (Z)">
+        Undo <kbd class="kbd">Z</kbd>
+      </button>
+      <span class="small muted" id="review-count">${session.queue.length} left</span>
       <a class="btn ghost sm" href="#/cards" title="Every saved word, not only what is due">All saved words</a>
     </div>
     <div id="review-stage"></div>
@@ -245,8 +344,9 @@ export async function viewReview() {
   <section class="page-adjunct review-adjunct">
     <div class="adjunct-lead">
       <h2>How a card moves</h2>
-      <p>An answer you recall easily moves the card to the next interval. A hard one
-      brings it back sooner, so the schedule follows what you actually remember.</p>
+      <p>FSRS-4.5 tracks memory stability and difficulty for each card. Recalling a word
+      right before you forget grows its interval fastest; missing one brings it back in
+      this session.</p>
     </div>
     <div class="stage-ladder">
       <div class="stage-step"><span class="name">New</span><span class="when">not yet reviewed</span></div>
@@ -255,75 +355,285 @@ export async function viewReview() {
       <div class="stage-step"><span class="name">Mature</span><span class="when">three weeks or more</span></div>
     </div>
   </section>`;
+
   $$('[data-mode]', view).forEach((button) => button.addEventListener('click', () => {
     reviewMode = button.dataset.mode;
     store.set('reviewMode', reviewMode);
     $$('[data-mode]', view).forEach((b) => b.classList.toggle('active', b.dataset.mode === reviewMode));
     renderCard();
   }));
+
+  $('#review-auto-audio').addEventListener('change', (event) => {
+    reviewAutoAudio = event.target.checked;
+    store.set('reviewAutoAudio', reviewAutoAudio);
+  });
+
+  $('#review-undo').addEventListener('click', () => undoLastReview());
+
+  registerRouteCleanup(() => {
+    renderGeneration += 1;
+  });
+
   renderCard();
+}
+
+function renderSummary(stage) {
+  const reviewed = session.reviewedCount;
+  const accuracy = reviewed > 0
+    ? Math.round(((reviewed - session.againCount) / reviewed) * 100)
+    : 100;
+  const elapsed = formatDuration(Date.now() - session.startedAt);
+  const missed = [...session.missedMap.values()];
+
+  stage.innerHTML = `<div class="review-summary">
+    <h3>Session complete</h3>
+    <div class="review-summary-stats">
+      <div class="summary-stat">
+        <span class="k">Reviewed</span>
+        <span class="v">${reviewed}</span>
+      </div>
+      <div class="summary-stat">
+        <span class="k">Accuracy</span>
+        <span class="v">${accuracy}%</span>
+      </div>
+      <div class="summary-stat">
+        <span class="k">Time</span>
+        <span class="v">${escapeHtml(elapsed)}</span>
+      </div>
+    </div>
+    ${missed.length ? `
+      <div class="review-missed">
+        <div class="review-missed-head">
+          <h4>Missed words (${missed.length})</h4>
+          <button type="button" class="btn primary sm" id="review-practice-missed">Practice missed words</button>
+        </div>
+        <ul class="review-missed-list">
+          ${missed.map((card) => `<li>
+            <button type="button" class="btn-link es" data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
+            <span class="muted">${escapeHtml(card.gloss || 'no gloss')}</span>
+          </li>`).join('')}
+        </ul>
+      </div>` : '<p class="muted small">Clean sweep — no missed cards this session.</p>'}
+    <div class="row review-summary-actions">
+      <a class="btn primary" href="#/library">Back to library</a>
+      <a class="btn ghost" href="#/cards">Saved words</a>
+      <a class="btn ghost" href="#/stats">See progress</a>
+    </div>
+  </div>`;
+
+  $$('[data-hear]', stage).forEach((btn) =>
+    btn.addEventListener('click', () => speak(btn.dataset.hear)));
+
+  const practiceBtn = $('#review-practice-missed', stage);
+  if (practiceBtn) {
+    practiceBtn.addEventListener('click', () => {
+      session = createSession(missed.map((card) => ({ ...card, _relearning: true })));
+      renderCard();
+    });
+  }
+
+  updateHeaderControls();
+  refreshDuePill();
+}
+
+function insertAtCursor(input, text) {
+  if (!input || input.disabled) return;
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? input.value.length;
+  input.value = `${input.value.slice(0, start)}${text}${input.value.slice(end)}`;
+  const caret = start + text.length;
+  input.focus();
+  input.setSelectionRange(caret, caret);
+}
+
+function renderDiacriticBar() {
+  const chars = accentChars();
+  if (!chars.length) return '';
+  return `<div class="diacritic-bar" role="group" aria-label="Insert accented character">
+    ${chars.map((ch) => `<button type="button" class="diacritic-btn" data-char="${escapeHtml(ch)}"
+      title="Insert ${escapeHtml(ch)} (Shift for uppercase)">${escapeHtml(ch)}</button>`).join('')}
+  </div>`;
+}
+
+function upgradeClozeFromTutor(card, generation) {
+  if (!card.context) return;
+  if (statusInfo?.llm?.ready === false) return;
+  api('/api/review/cloze', {
+    method: 'POST',
+    body: { word: card.term, sentence: card.context },
+  }).then((res) => {
+    if (generation !== renderGeneration || session.revealed) return;
+    if (!res || !res.sentence || !res.sentence.includes('_____')) return;
+    const host = $('#produce-prompt');
+    if (!host) return;
+    host.className = 'cloze-sentence';
+    host.innerHTML = escapeHtml(res.sentence).replace('_____', '<span class="blank">_____</span>');
+  }).catch(() => {});
 }
 
 function renderCard() {
   const stage = $('#review-stage');
   if (!stage) return;
-  if (reviewIndex >= reviewQueue.length) {
-    stage.innerHTML = `<div class="empty"><h3>That's the queue</h3>
-      <p>${reviewQueue.length} card${reviewQueue.length === 1 ? '' : 's'} reviewed.</p>
-      <p style="margin-top:16px"><a class="btn primary" href="#/library">Back to reading</a>
-      <a class="btn ghost" href="#/stats">See progress</a></p></div>`;
-    refreshDuePill();
+  renderGeneration += 1;
+  const generation = renderGeneration;
+
+  if (session.index >= session.queue.length) {
+    session.revealed = false;
+    renderSummary(stage);
     return;
   }
 
-  const card = reviewQueue[reviewIndex];
-  reviewRevealed = false;
-  reviewShownAt = Date.now();
+  const card = session.queue[session.index];
+  session.revealed = false;
+  session.shownAt = Date.now();
+  updateHeaderControls();
 
+  const isProduce = reviewMode === 'produce';
   const context = card.context ? highlightIn(card.context, card.term) : '';
-  const blank = reviewMode === 'produce' && card.context ? blankOut(card.context, card.term) : null;
-  const prompt = blank
-    ? `<div class="cloze-sentence">${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>`
-    : `<div class="prompt">${escapeHtml(card.term)}</div>`;
-  const wanted = blank ? (blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`) : '';
+  const blank = isProduce && card.context ? blankOut(card.context, card.term) : null;
+  const langLabel = targetName();
+
+  let promptHtml = '';
+  if (isProduce) {
+    if (blank) {
+      const wanted = blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`;
+      promptHtml = `
+        <div class="cloze-sentence" id="produce-prompt">${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
+        <div class="small muted" style="margin-top:10px">Type ${escapeHtml(wanted)}</div>`;
+    } else {
+      const meaning = card.gloss ? `“${escapeHtml(card.gloss)}”` : 'this card';
+      promptHtml = `
+        <div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')} for <strong>${meaning}</strong></div>
+        ${card.note ? `<div class="small muted" style="margin-top:6px">Hint available after checking</div>` : ''}`;
+    }
+  } else {
+    promptHtml = `
+      <div class="prompt">${escapeHtml(card.term)}</div>
+      ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
+      ${context ? `<div class="context">${context}</div>` : ''}`;
+  }
+
+  const leechBadge = card.leech
+    ? `<span class="chip leech" title="Forgotten ${escapeHtml(card.lapses)} times — add a personal note or re-read it in context">Leech</span>`
+    : '';
+  const relearningBadge = card._relearning
+    ? '<span class="chip relearning" title="Missed earlier in this session">Relearning</span>'
+    : '';
+  const sourceLink = card.article_slug
+    ? `<a class="card-source" href="#/read/${encodeURIComponent(card.article_slug)}" title="Re-read in source article">From article ↗</a>`
+    : '';
 
   stage.innerHTML = `
-    <div class="row" style="margin-bottom:12px">
-      <span class="small muted">${reviewIndex + 1} of ${reviewQueue.length}</span>
+    <div class="row card-meta-row" style="margin-bottom:12px">
+      <span class="small muted">${session.index + 1} of ${session.queue.length}</span>
+      ${sourceLink}
       <span class="spacer"></span>
+      ${relearningBadge}
+      ${leechBadge}
       <span class="chip">${escapeHtml(card.stage)}</span>
     </div>
-    <div class="card-face">
-      ${prompt}
-      ${blank ? `<div class="small muted" style="margin-top:10px">type ${escapeHtml(wanted)}</div>` : ''}
-      ${!blank && card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
-      ${!blank && context ? `<div class="context">${context}</div>` : ''}
-      ${blank ? `<div class="cloze-input">
-        <input type="text" id="cloze-answer" autocomplete="off" autocapitalize="off" spellcheck="false"
-               placeholder="${escapeHtml(card.gloss || 'the missing word')}">
-        <button class="btn primary sm" id="cloze-check">Check</button>
-      </div>` : ''}
+    <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face">
+      <div class="card-face-tools">
+        <button type="button" class="btn ghost sm card-hear" id="card-hear"
+                title="${isProduce ? 'Hear pronunciation hint (S)' : 'Hear pronunciation (S)'}">
+          Hear <kbd class="kbd">S</kbd>
+        </button>
+      </div>
+      ${promptHtml}
+      ${isProduce ? `
+        <div class="cloze-input">
+          <input type="text" id="cloze-answer" autocomplete="off" autocapitalize="off" spellcheck="false"
+                 placeholder="${escapeHtml(blank ? (card.gloss || 'Type the missing word') : `Type in ${langLabel}`)}">
+          <button type="button" class="btn primary sm" id="cloze-check">Check</button>
+        </div>
+        ${renderDiacriticBar()}
+        <div class="card-reveal-wrap">
+          <button type="button" class="btn ghost sm" id="review-reveal">Show answer</button>
+        </div>` : `
+        <div class="card-reveal-wrap">
+          <button type="button" class="btn primary" id="review-reveal">
+            Show answer <kbd class="kbd">Space</kbd>
+          </button>
+        </div>`}
       <div id="card-answer"></div>
     </div>
     <div id="card-grades"></div>
     <p class="shortcut-line small muted">
-      <span><span class="kbd">space</span> reveal</span>
-      <span><span class="kbd">1</span> to <span class="kbd">4</span> grade</span>
-      <span><span class="kbd">S</span> hear it</span>
+      <span><kbd class="kbd">Space</kbd> reveal</span>
+      <span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> grade</span>
+      <span><kbd class="kbd">S</kbd> hear</span>
+      <span><kbd class="kbd">Z</kbd> undo</span>
     </p>`;
 
-  if (blank) {
-    $('#card-answer').innerHTML = '<div class="muted small review-hint">Write it, then check your answer.</div>';
+  $('#card-hear').addEventListener('click', (event) => {
+    event.stopPropagation();
+    speak(card.term);
+  });
+
+  const revealBtn = $('#review-reveal');
+  if (revealBtn) {
+    revealBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (isProduce) {
+        revealProduceDirectly(card);
+      } else {
+        revealCard();
+      }
+    });
+  }
+
+  if (isProduce) {
     const input = $('#cloze-answer');
     input.focus();
     const submit = () => checkCloze(card);
     $('#cloze-check').addEventListener('click', submit);
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submit(); }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        submit();
+      }
     });
+    $$('.diacritic-btn', stage).forEach((btn) => {
+      btn.addEventListener('mousedown', (event) => event.preventDefault());
+      btn.addEventListener('click', (event) => {
+        const ch = event.shiftKey ? btn.dataset.char.toUpperCase() : btn.dataset.char;
+        insertAtCursor(input, ch);
+      });
+    });
+    if (!blank && card.context) {
+      upgradeClozeFromTutor(card, generation);
+    }
   } else {
-    $('#card-answer').innerHTML = '<div class="muted small review-hint">Recall the meaning, then reveal it.</div>';
+    const face = $('#card-face');
+    face.addEventListener('click', (event) => {
+      if (session.revealed) return;
+      if (event.target.closest('button, a, input, textarea, select, label')) return;
+      revealCard();
+    });
+    if (reviewAutoAudio) {
+      speak(card.term);
+    }
   }
+}
+
+function revealProduceDirectly(card) {
+  if (session.revealed) return;
+  const input = $('#cloze-answer');
+  const checkBtn = $('#cloze-check');
+  const revealWrap = $('.card-reveal-wrap');
+  if (input) input.disabled = true;
+  if (checkBtn) checkBtn.disabled = true;
+  if (revealWrap) revealWrap.remove();
+
+  session.revealed = true;
+  $('#card-answer').innerHTML = `<div class="answer">
+    <div class="gloss">${escapeHtml(card.term)}</div>
+    ${dictionaryForm(card)}
+    <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
+  </div>`;
+  if (reviewAutoAudio) speak(card.term);
+  renderGrades(card);
 }
 
 async function checkCloze(card) {
@@ -333,59 +643,92 @@ async function checkCloze(card) {
   if (!answer) { toast('Write something first'); return; }
 
   input.disabled = true;
-  $('#cloze-check').disabled = true;
+  const checkBtn = $('#cloze-check');
+  if (checkBtn) checkBtn.disabled = true;
+  const revealWrap = $('.card-reveal-wrap');
+  if (revealWrap) revealWrap.remove();
   $('#card-answer').innerHTML = '<div class="loading"><span class="spinner"></span> checking</div>';
 
   let result = null;
+  let gradeError = null;
   try {
     result = await api('/api/attempt', {
       method: 'POST',
       body: {
-        kind: 'cloze', answer, question: card.context || '',
-        reference: card.term, slug: card.article_slug,
+        kind: 'cloze',
+        answer,
+        question: card.context || '',
+        reference: card.term,
+        slug: card.article_slug,
       },
     });
   } catch (err) {
-    $('#card-answer').innerHTML = `<div class="small muted">could not grade: ${escapeHtml(err.message)}</div>`;
+    gradeError = err.message || 'could not reach grader';
   }
 
   const correct = result ? result.correct : null;
   const checks = (result && result.verdict && result.verdict.checks) || {};
+  const errorBanner = gradeError
+    ? `<div class="review-grade-err small">Could not auto-grade (${escapeHtml(gradeError)}). Compare your answer below and grade yourself.</div>`
+    : '';
   $('#card-answer').innerHTML = `<div class="answer">
+    ${errorBanner}
     <div class="gloss">${escapeHtml(card.term)}</div>
     ${dictionaryForm(card)}
+    <div class="review-typed small muted">You typed: <strong>${escapeHtml(answer)}</strong></div>
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
-    ${result ? `<div class="meters" style="max-width:340px;margin:14px auto 0">
+    ${result && Object.keys(checks).length ? `<div class="meters" style="max-width:340px;margin:14px auto 0">
       ${Object.entries(checks).map(([key, value]) => `
         <div class="meter"><span>${key === 'fits' ? 'fits the blank' : 'exact word'}</span>
         <span class="track"><i style="width:${Math.round(value * 100)}%;
           background:${value >= 0.6 ? 'var(--good)' : value >= 0.35 ? 'var(--warn)' : 'var(--bad)'}"></i></span>
         <span class="val">${Math.round(value * 100)}%</span></div>`).join('')}
     </div>` : ''}
-    ${correct === false ? '<div class="small" style="margin-top:8px;color:var(--bad)">not quite, but the meaning may still fit, so judge yourself</div>' : ''}
+    ${correct === false ? '<div class="small" style="margin-top:8px;color:var(--bad)">Not quite, though the meaning may still fit — judge yourself.</div>' : ''}
   </div>`;
-  reviewRevealed = true;
+  session.revealed = true;
+  if (reviewAutoAudio) speak(card.term);
   renderGrades(card);
 }
 
 function renderGrades(card) {
-  const order = [['again', 'Again'], ['hard', 'Hard'], ['good', 'Good'], ['easy', 'Easy']];
-  $('#card-grades').innerHTML = `<div class="grades">${order.map(([key, label]) => `
-    <button data-rating="${escapeHtml(key)}"><span class="label">${escapeHtml(label)}</span>
-      <span class="when">${escapeHtml((card.preview || {})[key] || '')}</span></button>`).join('')}</div>`;
+  const order = [
+    ['again', 'Again', '1'],
+    ['hard', 'Hard', '2'],
+    ['good', 'Good', '3'],
+    ['easy', 'Easy', '4'],
+  ];
+  const preview = card.preview || {};
+  $('#card-grades').innerHTML = `<div class="grades">${order.map(([key, label, num]) => `
+    <button type="button" data-rating="${escapeHtml(key)}">
+      <span class="grade-top"><kbd class="kbd">${num}</kbd><span class="label">${escapeHtml(label)}</span></span>
+      <span class="when">${escapeHtml(preview[key] || preview[num] || '')}</span>
+    </button>`).join('')}</div>`;
   $$('#card-grades button').forEach((button) =>
     button.addEventListener('click', () => gradeCard(button.dataset.rating)));
 }
 
 export function revealCard() {
-  if (reviewRevealed) return;
-  if (reviewMode === 'produce' && $('#cloze-answer') && !$('#cloze-answer').disabled) {
-    checkCloze(reviewQueue[reviewIndex]);
+  if (session.revealed) return;
+  const card = session.queue[session.index];
+  if (!card) return;
+
+  if (reviewMode === 'produce') {
+    const input = $('#cloze-answer');
+    if (input && !input.disabled && input.value.trim()) {
+      checkCloze(card);
+    } else {
+      revealProduceDirectly(card);
+    }
     return;
   }
-  reviewRevealed = true;
-  const card = reviewQueue[reviewIndex];
-  if (!card) return;
+
+  session.revealed = true;
+  const face = $('#card-face');
+  if (face) face.classList.remove('is-clickable');
+  const revealWrap = $('.card-reveal-wrap');
+  if (revealWrap) revealWrap.remove();
+
   $('#card-answer').innerHTML = `<div class="answer">
     <div class="gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
     ${dictionaryForm(card)}
@@ -395,15 +738,112 @@ export function revealCard() {
 }
 
 export async function gradeCard(rating) {
-  if (!reviewRevealed) { revealCard(); return; }
-  const card = reviewQueue[reviewIndex];
+  if (session.busy) return;
+  if (!session.revealed) { revealCard(); return; }
+  const card = session.queue[session.index];
   if (!card) return;
+
+  session.busy = true;
+  $$('#card-grades button').forEach((btn) => { btn.disabled = true; });
+  updateHeaderControls();
+
+  let response = null;
   try {
-    await api(`/api/review/${encodeURIComponent(card.card_id)}`, {
+    response = await api(`/api/review/${encodeURIComponent(card.card_id)}`, {
       method: 'POST',
-      body: { rating, elapsed_ms: Date.now() - reviewShownAt },
+      body: { rating, elapsed_ms: Date.now() - session.shownAt },
     });
-  } catch (err) { toast(err.message, 'err'); }
-  reviewIndex += 1;
+  } catch (err) {
+    session.busy = false;
+    $$('#card-grades button').forEach((btn) => { btn.disabled = false; });
+    updateHeaderControls();
+    toast(err.message, 'err');
+    return;
+  }
+
+  const queueIndex = session.index;
+  const prevMissedHadCard = session.missedMap.has(card.card_id);
+  let wasRequeued = false;
+  let requeuedAt = -1;
+
+  session.reviewedCount += 1;
+  if (rating === 'again') {
+    session.againCount += 1;
+    if (!prevMissedHadCard) {
+      session.missedMap.set(card.card_id, { ...card });
+    }
+    const remaining = session.queue.length - (queueIndex + 1);
+    const offset = remaining < 3 ? remaining : Math.min(remaining, 4);
+    requeuedAt = queueIndex + 1 + offset;
+    const requeuedCard = {
+      ...card,
+      _relearning: true,
+      stage: (response && response.stage) || 'learning',
+      lapses: (response && response.lapses != null) ? response.lapses : ((card.lapses || 0) + 1),
+      leech: (response && response.leech != null) ? response.leech : Boolean(card.leech),
+      preview: (response && response.preview) || card.preview,
+    };
+    session.queue.splice(requeuedAt, 0, requeuedCard);
+    wasRequeued = true;
+  }
+
+  session.lastAction = response && response.review_id ? {
+    reviewId: response.review_id,
+    card: { ...card },
+    queueIndex,
+    wasRequeued,
+    requeuedAt,
+    rating,
+    prevMissedHadCard,
+  } : null;
+
+  session.busy = false;
+  session.index += 1;
   renderCard();
+}
+
+export async function undoLastReview() {
+  if (!session.lastAction || session.busy) return;
+  const action = session.lastAction;
+  session.busy = true;
+  updateHeaderControls();
+
+  let restored = null;
+  try {
+    const res = await api('/api/review/undo', {
+      method: 'POST',
+      body: { review_id: action.reviewId },
+    });
+    restored = res && res.card ? res.card : null;
+  } catch (err) {
+    session.busy = false;
+    updateHeaderControls();
+    toast(err.message, 'err');
+    return;
+  }
+
+  if (action.wasRequeued && action.requeuedAt >= 0 && action.requeuedAt < session.queue.length) {
+    const candidate = session.queue[action.requeuedAt];
+    if (candidate && candidate.card_id === action.card.card_id && candidate._relearning) {
+      session.queue.splice(action.requeuedAt, 1);
+    }
+  }
+
+  session.queue[action.queueIndex] = restored
+    ? { ...restored, _relearning: Boolean(action.card._relearning) }
+    : { ...action.card };
+  session.index = action.queueIndex;
+  session.reviewedCount = Math.max(0, session.reviewedCount - 1);
+  if (action.rating === 'again') {
+    session.againCount = Math.max(0, session.againCount - 1);
+    if (!action.prevMissedHadCard) {
+      session.missedMap.delete(action.card.card_id);
+    }
+  }
+
+  session.lastAction = null;
+  session.busy = false;
+  renderCard();
+  refreshDuePill();
+  toast('Undid last rating');
 }

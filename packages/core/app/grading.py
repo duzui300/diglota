@@ -53,6 +53,11 @@ PARTIAL_THRESHOLD = 0.3
 # Reading doubt as correctness is the same mistake as reading doubt as failure,
 # just in the direction that flatters the learner.
 CORRECT_AT = MATCH_THRESHOLD
+_CLOZE_EDGE_PUNCT = " \t\r\n¿¡?!.,;:\"'()[]"
+
+
+def _normalize_cloze(text: str) -> str:
+    return fold(" ".join((text or "").split()).strip(_CLOZE_EDGE_PUNCT))
 
 
 def content_words(text: str, *, pair: LanguagePair | None = None) -> set[str]:
@@ -113,8 +118,8 @@ class Grading:
         elif generates:
             note = "No judgment model configured, so the tutor grades instead."
         else:
-            note = ("No model configured, so exercises cannot be generated. Add one and "
-                    "answers are checked by comparison with the article's own Spanish. "
+            note = (f"No model configured, so exercises cannot be generated. Add one and "
+                    f"answers are checked by comparison with the article's own {self.pair.target.name}. "
                     "Unusual ones are reported as unverified rather than wrong.")
         return {
             "tiers": self.tiers,
@@ -141,10 +146,12 @@ class Grading:
     def _tutor_translation(self, *, source: str, reference: str, attempt: str) -> Verdict | None:
         if self.tutor is None:
             return None
-        prompt = f"""Judge a language learner's Spanish translation.
+        target_name = self.pair.target.name
+        base_name = self.pair.base.name
+        prompt = f"""Judge a language learner's {target_name} translation.
 
-English source: {source}
-The article's own Spanish: {reference}
+{base_name} source: {source}
+The article's own {target_name}: {reference}
 Learner's translation: {attempt}
 
 The reference is one correct rendering, not the only one -- different wording
@@ -152,7 +159,7 @@ can be fully correct.
 
 Return JSON:
 {{"meaning": 0.0-1.0, "grammar": 0.0-1.0, "natural": 0.0-1.0,
-  "quality": 0-4, "why": "one short English sentence"}}
+  "quality": 0-4, "why": "one short {base_name} sentence"}}
 Numbers are your confidence that the dimension holds."""
         try:
             data, _ = self.tutor.client.complete_json(prompt, max_tokens=400, timeout=45)
@@ -183,7 +190,7 @@ Numbers are your confidence that the dimension holds."""
         A blank answer is the one case the fallback *can* call: there is no
         wording it could have been instead, so a mismatch is not a difference.
         """
-        if not content_words(attempt):
+        if not content_words(attempt, pair=self.pair):
             return Verdict(
                 score=0.0,
                 checks={"meaning": 0.0, "grammar": 0.0, "natural": 0.0},
@@ -192,7 +199,7 @@ Numbers are your confidence that the dimension holds."""
                 model="word comparison",
                 may_fail=False,
             )
-        share = overlap(attempt, reference)
+        share = overlap(attempt, reference, pair=self.pair)
         if share >= MATCH_THRESHOLD:
             meaning, note = share, "shares most of the article's wording"
         elif share >= PARTIAL_THRESHOLD:
@@ -220,7 +227,16 @@ Numbers are your confidence that the dimension holds."""
 
         # A cloze *does* have a right answer, so a comparison is legitimate here
         # -- it simply cannot accept a synonym, which is what Jev adds.
-        same = stem(attempt) == stem(target) if target else False
+        norm_attempt = _normalize_cloze(attempt)
+        norm_target = _normalize_cloze(target)
+        same = bool(norm_target) and (
+            norm_attempt == norm_target
+            or (
+                " " not in norm_target
+                and bool(norm_attempt)
+                and stem(norm_attempt, pair=self.pair) == stem(norm_target, pair=self.pair)
+            )
+        )
         return Verdict(
             checks={"fits": 1.0 if same else 0.0, "same_word": 1.0 if same else 0.0},
             labels={"note": "compared with the article's word"},
@@ -256,7 +272,7 @@ Confidence that the answer is correct and that the learner understood, even if w
             except Exception as exc:
                 log.warning("tutor comprehension grading failed: %s", exc)
 
-        share = overlap(attempt, reference)
+        share = overlap(attempt, reference, pair=self.pair)
         # Unlike translation, this *may* condemn. A comprehension question asks
         # about a fact that was stated, so a correct answer normally reuses the
         # statement's content words; an answer sharing none of them is far more
@@ -300,20 +316,22 @@ Confidence that the answer is correct and that the learner understood, even if w
         )
 
     def _tutor_writing(self, *, text: str, prompt: str, focus: list[str] | None) -> Verdict | None:
-        asked = f"""Judge a language learner's own piece of Spanish writing.
+        target_name = self.pair.target.name
+        base_name = self.pair.base.name
+        asked = f"""Judge a language learner's own piece of {target_name} writing.
 
 The prompt they were given: {prompt or "(none)"}
 Words they were asked to use: {", ".join(focus or []) or "(none)"}
 What they wrote:
 {text}
 
-There is no source text: this is their own Spanish, not a translation. Ignore
+There is no source text: this is their own {target_name}, not a translation. Ignore
 trivial slips like a missing accent unless the meaning changes.
 
 Return JSON:
 {{"well_formed": 0.0-1.0, "range": 0.0-1.0, "did_the_task": 0.0-1.0,
-  "quality": 0-4, "why": "one short English sentence"}}
-Confidence that the Spanish is grammatical, that it is varied rather than one
+  "quality": 0-4, "why": "one short {base_name} sentence"}}
+Confidence that the {target_name} is grammatical, that it is varied rather than one
 pattern repeated, and that it did what the prompt asked."""
         try:
             data, _ = self.tutor.client.complete_json(asked, max_tokens=500, timeout=60)

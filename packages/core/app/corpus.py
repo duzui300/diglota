@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from .diglot import Article
+from .languages import DEFAULT_PAIR, LanguagePair, fold_text
 from .reading import windows_for
 
 # A shared word has to be reasonably common to mean anything. With a threshold
@@ -218,39 +219,15 @@ def cluster_names(nodes: list[Node], edges: list[Edge], *, per_cluster: int = 4)
     }
 
 
-def topic_names(nodes: list[Node], *, per_cluster: int = 2) -> dict[int, list[str]]:
-    """Name each cluster by the subject its members' *titles* share.
-
-    The clusters were always topic-shaped -- on the live library one holds fifteen
-    passages about art and another nine about language models -- but naming them
-    from the vocabulary the members share *in their text* put ``escuela`` and
-    ``archivado`` at the top of the art cluster: true, shared, and saying nothing
-    about what the group is about.
-
-    A title is the writer's own label for the subject, so a word several members
-    have in common is the closest thing available here to a topic name, and the
-    reader can check it by reading the titles in the cluster. Two members is the
-    floor: one article mentioning "film" says nothing about the group.
-
-    A word that is as common outside the cluster as inside names neither -- that is
-    what keeps ``ai`` from labelling both of these groups when the whole library is
-    about AI -- and the score is the difference between the two shares. The second
-    word is only kept if it is nearly as characteristic as the first, because a
-    topic name with a weak word in it reads as a keyword pile again.
-
-    Returns an empty list for a cluster with no such subject, and the caller says
-    so rather than printing words that mean nothing together.
-    """
+def topic_names(
+    nodes: list[Node], *, per_cluster: int = 2, pair: LanguagePair | None = None,
+) -> dict[int, list[str]]:
+    """Name each cluster by the subject its members' *titles* share."""
     if not nodes:
         return {}
 
-    # The titles, with their source labels taken off: several end in
-    # " - Wikipedia" or " | Quanta Magazine", and those words are the app's own
-    # sources rather than anything about the subject. The rule is the shape of the
-    # title -- a dash, pipe or em dash followed by up to three words -- rather than
-    # a list of site names, so it holds for a source nobody has heard of yet.
     subjects = {node.slug: _subject_of(node.title) for node in nodes}
-    words_of = {slug: _title_words(subject) for slug, subject in subjects.items()}
+    words_of = {slug: _title_words(subject, pair=pair) for slug, subject in subjects.items()}
     stems_of = {slug: set(words.values()) for slug, words in words_of.items()}
 
     members: dict[int, list[str]] = defaultdict(list)
@@ -328,14 +305,13 @@ def _title_stem(word: str) -> str:
     return folded
 
 
-def _title_words(text: str) -> dict[str, str]:
+def _title_words(text: str, *, pair: LanguagePair | None = None) -> dict[str, str]:
     """{surface form: stem} for the content words of a title."""
-    from .glossary import STOPWORDS
-    from .languages import fold_text
+    stopwords = (pair or DEFAULT_PAIR).combined_stopwords
 
     out: dict[str, str] = {}
     for word in _WORDS_RE.split((text or "").lower()):
-        if len(word) >= 2 and fold_text(word) not in STOPWORDS:
+        if len(word) >= 2 and fold_text(word) not in stopwords:
             out.setdefault(word, _title_stem(word))
     return out
 
@@ -343,18 +319,36 @@ def _title_words(text: str) -> dict[str, str]:
 _WORDS_RE = re.compile(r"[^\w]+", re.UNICODE)
 
 
-def build_graph(entries: Iterable[Any], coverage: dict[str, float]) -> dict[str, Any]:
-    """Nodes, edges and clusters for the whole library."""
+def with_coverage(graph: dict[str, Any], coverage: dict[str, float]) -> dict[str, Any]:
+    """Return a graph view with refreshed per-node deck coverage, reusing topology."""
+    return {
+        **graph,
+        "nodes": [
+            {**node, "coverage": round(coverage.get(node["slug"], 0.0), 3)}
+            for node in graph["nodes"]
+        ],
+    }
+
+
+def build_graph(
+    entries: Iterable[Any], coverage: dict[str, float] | None = None,
+    *, pair: LanguagePair | None = None,
+) -> dict[str, Any]:
+    """Nodes, edges and clusters for the library."""
     from .languages import get_pair_or_default
     from .library import shelf_for
 
+    cov = coverage or {}
     nodes: list[Node] = []
+    detected_pair: LanguagePair | None = pair
     for entry in entries:
         article = entry.article
         stats = article.stats()
-        pair = get_pair_or_default(getattr(article, "language_pair", None))
+        art_pair = get_pair_or_default(getattr(article, "language_pair", None))
+        if detected_pair is None:
+            detected_pair = art_pair
         ratio = stats.get("target_ratio", stats["spanish_ratio"])
-        shelf, _ = shelf_for(ratio, pair=pair)
+        shelf, _ = shelf_for(ratio, pair=art_pair)
         nodes.append(Node(
             slug=article.slug,
             title=article.title,
@@ -362,7 +356,7 @@ def build_graph(entries: Iterable[Any], coverage: dict[str, float]) -> dict[str,
             words=stats["words"],
             spanish_ratio=ratio,
             lemmas=content_lemmas(article),
-            coverage=coverage.get(article.slug, 0.0),
+            coverage=cov.get(article.slug, 0.0),
         ))
 
     idf = document_frequencies([node.lemmas for node in nodes])
@@ -376,16 +370,13 @@ def build_graph(entries: Iterable[Any], coverage: dict[str, float]) -> dict[str,
             weight = similarity(left.lemmas, right.lemmas, idf)
             if weight < MIN_EDGE_WEIGHT:
                 continue
-            # Most characteristic first: the rare words that make the pair
-            # related are the ones worth studying to make the second passage
-            # easier, where a word shared with everything is not.
             ranked = sorted(shared, key=lambda word: (-idf.get(word, 0.0), word))[:12]
             edges.append(Edge(left.slug, right.slug, weight, ranked))
 
     edges = keep_strongest(nodes, edges, per_node=EDGES_PER_NODE)
     label_propagate(nodes, edges)
     names = cluster_names(nodes, edges)
-    topics = topic_names(nodes)
+    topics = topic_names(nodes, pair=detected_pair)
 
     return {
         "nodes": [node.to_dict() for node in nodes],

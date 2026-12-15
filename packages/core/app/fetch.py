@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import gzip
 import html
+import io
 import ipaddress
 import json
+import posixpath
 import re
 import socket
 import textwrap
@@ -28,11 +30,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any, Iterable
+
+from .languages import DEFAULT_PAIR, LanguagePair
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -89,16 +95,30 @@ def _is_disallowed_ip(
     *,
     allow_tun_fake_ip: bool = False,
 ) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     if allow_tun_fake_ip and _is_tun_fake_ip(ip):
         return False
     return (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
         or ip.is_reserved
         or ip.is_unspecified
     )
+
+
+_NUMERIC_IPV4_PART_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
+
+
+def _is_nonstandard_ipv4_literal(host: str) -> bool:
+    """Detect decimal, hex, octal, or short dotted IPv4 host literals."""
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    return all(_NUMERIC_IPV4_PART_RE.match(part) is not None for part in parts)
 
 
 def _validate_public_url(url: str, *, resolve_dns: bool = True) -> urllib.parse.ParseResult:
@@ -117,6 +137,8 @@ def _validate_public_url(url: str, *, resolve_dns: bool = True) -> urllib.parse.
         if _is_disallowed_ip(ip, allow_tun_fake_ip=False):
             raise FetchError("refusing to fetch a local or private network address")
         return parsed
+    if _is_nonstandard_ipv4_literal(host):
+        raise FetchError("refusing to fetch a local or private network address")
     if resolve_dns:
         try:
             infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80),
@@ -188,19 +210,21 @@ def _opener(proxy: str | None):
 
 
 def fetch_url(url: str, *, proxy: str | None = None, timeout: int = TIMEOUT,
-              accept_language: str = "en-US,en;q=0.9,es;q=0.8") -> tuple[str, str]:
+              accept_language: str | None = None,
+              pair: LanguagePair | None = None) -> tuple[str, str]:
     """GET a public HTTP(S) URL with SSRF and response-size safeguards."""
     cleaned = (url or "").strip()
     if "://" not in cleaned:
         cleaned = "https://" + cleaned
     _validate_public_url(cleaned, resolve_dns=not bool(proxy))
+    lang_header = accept_language or (pair or DEFAULT_PAIR).accept_language
 
     request = urllib.request.Request(
         cleaned,
         headers={
             "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": accept_language,
+            "Accept-Language": lang_header,
             "Accept-Encoding": "gzip, deflate",
         },
     )
@@ -652,23 +676,10 @@ def _is_readable(item: dict[str, str]) -> bool:
 
 
 def search_web(query: str, *, proxy: str | None = None, limit: int = 14,
-               exclude: set[str] | None = None) -> list[dict[str, str]]:
-    """Find readable articles about a topic, from several keyless sources.
-
-    DuckDuckGo is tried first because it is a real search engine and finds the
-    best match when it answers. On this machine it returns a bot challenge
-    rather than results, so the work is done by Wikipedia's search API and a set
-    of curated long-form RSS feeds -- both of which return direct article URLs
-    and neither of which needs a key.
-
-    Results carry the ``source`` they came from so the UI can say where a
-    suggestion came from, and are de-duplicated by URL.
-
-    ``exclude`` drops URLs the caller has already shown. That is what makes "these
-    are not what I want, show me others" possible at all: re-asking the same
-    sources the same question returns the same list, so the only honest way to
-    offer different results is to ask for the ones further down.
-    """
+               exclude: set[str] | None = None,
+               pair: LanguagePair | None = None) -> list[dict[str, str]]:
+    """Find readable articles about a topic, from several keyless sources."""
+    resolved = pair or DEFAULT_PAIR
     results: list[dict[str, str]] = []
     seen: set[str] = set()
     skip = {url.strip().rstrip("/") for url in (exclude or set()) if url.strip()}
@@ -681,20 +692,23 @@ def search_web(query: str, *, proxy: str | None = None, limit: int = 14,
         seen.add(key)
         results.append(item)
 
-    for item in _search_duckduckgo(query, proxy=proxy):
-        add(item)
-    for item in _search_wikipedia(query, proxy=proxy):
-        add(item)
-    for item in _search_feeds(query, proxy=proxy):
-        add(item)
+    for source_fn in (_search_duckduckgo, _search_wikipedia, _search_feeds):
+        try:
+            items = source_fn(query, proxy=proxy, pair=resolved)
+        except TypeError:
+            items = source_fn(query, proxy=proxy)
+        for item in items:
+            add(item)
 
     return results[:limit]
 
 
-def _search_duckduckgo(query: str, *, proxy: str | None) -> list[dict[str, str]]:
+def _search_duckduckgo(
+    query: str, *, proxy: str | None, pair: LanguagePair | None = None,
+) -> list[dict[str, str]]:
     url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
     try:
-        html_text, _ = fetch_url(url, proxy=proxy, timeout=20)
+        html_text, _ = fetch_url(url, proxy=proxy, timeout=20, pair=pair)
     except FetchError:
         return []
     out: list[dict[str, str]] = []
@@ -715,15 +729,18 @@ def _search_duckduckgo(query: str, *, proxy: str | None) -> list[dict[str, str]]
     return out
 
 
-def _search_wikipedia(query: str, *, proxy: str | None) -> list[dict[str, str]]:
-    """Wikipedia's search API. Encyclopedic, long, and cleanly extractable --
-    which makes it the most reliable source of lesson material here."""
-    api = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+def _search_wikipedia(
+    query: str, *, proxy: str | None, pair: LanguagePair | None = None,
+) -> list[dict[str, str]]:
+    """Wikipedia's search API. Encyclopedic, long, and cleanly extractable."""
+    resolved = pair or DEFAULT_PAIR
+    wiki_host = resolved.wikipedia_host or "en.wikipedia.org"
+    api = f"https://{wiki_host}/w/api.php?" + urllib.parse.urlencode({
         "action": "query", "list": "search", "srsearch": query,
         "srlimit": "20", "format": "json", "srprop": "snippet|wordcount",
     })
     try:
-        html_text, _ = fetch_url(api, proxy=proxy, timeout=20)
+        html_text, _ = fetch_url(api, proxy=proxy, timeout=20, pair=resolved)
         data = json.loads(html_text)
     except (FetchError, json.JSONDecodeError):
         return []
@@ -735,34 +752,29 @@ def _search_wikipedia(query: str, *, proxy: str | None) -> list[dict[str, str]]:
         if int(hit.get("wordcount") or 0) < MIN_ARTICLE_WORDS:
             continue
         out.append({
-            "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
+            "url": f"https://{wiki_host}/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
             "title": title,
             "snippet": _plain(str(hit.get("snippet", ""))) + f", {hit.get('wordcount', 0)} words",
-            "site": "en.wikipedia.org",
+            "site": wiki_host,
             "source": "Wikipedia",
         })
     return out
 
 
-def _search_feeds(query: str, *, proxy: str | None) -> list[dict[str, str]]:
-    """Keyword-filter the curated feeds.
-
-    Matching is on the feed's own title and summary, so "creativity" finds the
-    Aeon and Quanta pieces about creativity without needing a search engine.
-    Feeds with no match contribute nothing -- padding the list with unrelated
-    recent items would make the feature feel broken.
-
-    The feeds are independent, so they are fetched concurrently; a slow or dead
-    feed costs one timeout rather than seven in sequence.
-    """
+def _search_feeds(
+    query: str, *, proxy: str | None, pair: LanguagePair | None = None,
+) -> list[dict[str, str]]:
+    """Keyword-filter the curated feeds for ``pair``."""
+    resolved = pair or DEFAULT_PAIR
+    feeds = resolved.default_feeds or FEEDS
     terms = [t for t in re.split(r"\W+", query.lower()) if len(t) > 2]
-    if not terms:
+    if not terms or not feeds:
         return []
 
     def one(feed: tuple[str, str, str]) -> list[dict[str, str]]:
         name, url, topic = feed
         try:
-            text, _ = fetch_url(url, proxy=proxy, timeout=15)
+            text, _ = fetch_url(url, proxy=proxy, timeout=15, pair=resolved)
             items = _parse_feed(text)
         except (FetchError, Exception):
             return []
@@ -770,9 +782,6 @@ def _search_feeds(query: str, *, proxy: str | None) -> list[dict[str, str]]:
         for item in items:
             haystack = f"{item['title']} {item['snippet']}".lower()
             matched = sum(1 for term in terms if term in haystack)
-            # One matched word out of a three-word query is a coincidence, not
-            # a result -- "language acquisition" should not surface an article
-            # that merely says "language" somewhere.
             if matched < min(2, len(terms)):
                 continue
             hits.append((matched, {
@@ -782,11 +791,11 @@ def _search_feeds(query: str, *, proxy: str | None) -> list[dict[str, str]]:
                 "site": urllib.parse.urlparse(item["url"]).netloc.removeprefix("www."),
                 "source": f"{name}, {topic}",
             }))
-        hits.sort(key=lambda pair: -pair[0])
+        hits.sort(key=lambda pair_: -pair_[0])
         return [item for _, item in hits[:4]]
 
-    with ThreadPoolExecutor(max_workers=len(FEEDS)) as pool:
-        collected = list(pool.map(one, FEEDS))
+    with ThreadPoolExecutor(max_workers=len(feeds)) as pool:
+        collected = list(pool.map(one, feeds))
     return [item for group in collected for item in group]
 
 
@@ -832,3 +841,305 @@ def _unwrap_ddg(href: str) -> str:
 
 def _plain(fragment: str) -> str:
     return _clean_text(html.unescape(_TAGS_RE.sub(" ", fragment)))
+
+
+MAX_LOCAL_FILE_BYTES = 10 * 1024 * 1024
+MAX_EPUB_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+MAX_EPUB_CHAPTERS = 200
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+_DIGLOT_MARKER_RE = re.compile(
+    r"(?:diglot/1|###\s+Article\s+(?:Identification|Confirmation|Info|Preview)|^##\s+Read\b)",
+    re.I | re.M,
+)
+
+
+def _decode_text_bytes(raw: bytes) -> str:
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def _title_from_filename(filename: str) -> str:
+    stem = Path(filename or "document").stem
+    cleaned = re.sub(r"[_\-]+", " ", stem).strip()
+    return cleaned or "Untitled"
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+
+def _safe_zip_path(name: str) -> str:
+    raw = (name or "").replace("\\", "/")
+    if not raw or raw.startswith("/") or raw.startswith("~") or _WIN_DRIVE_RE.match(raw):
+        raise FetchError("EPUB contains an unsafe path")
+    clean = posixpath.normpath(raw)
+    if (
+        clean in ("", ".", "..")
+        or clean.startswith("../")
+        or clean.startswith("/")
+        or _WIN_DRIVE_RE.match(clean)
+    ):
+        raise FetchError("EPUB contains a path traversal entry")
+    return clean
+
+
+def _read_zip_member_bounded(
+    zf: zipfile.ZipFile, member_name: str, remaining_budget: int
+) -> bytes:
+    if remaining_budget <= 0:
+        raise FetchError("EPUB exceeds the 20 MiB uncompressed size limit")
+    try:
+        info = zf.getinfo(member_name)
+    except KeyError as exc:
+        raise FetchError(f"EPUB is missing expected entry: {member_name}") from exc
+    if info.file_size > remaining_budget:
+        raise FetchError("EPUB exceeds the 20 MiB uncompressed size limit")
+    chunks: list[bytes] = []
+    total = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > remaining_budget:
+                raise FetchError("EPUB exceeds the 20 MiB uncompressed size limit")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _extract_epub_xhtml(xhtml_text: str) -> tuple[str | None, str, int]:
+    builder = _TreeBuilder()
+    try:
+        builder.feed(xhtml_text)
+    except Exception as exc:
+        raise FetchError(f"could not parse EPUB chapter markup: {exc}") from None
+
+    root = builder.root
+    body = next(root.find_all({"body"}), root)
+
+    heading_title: str | None = None
+    for htag in ("h1", "h2", "h3"):
+        found = next(body.find_all({htag}), None)
+        if found is not None:
+            candidate = _clean_text(found.all_text())
+            if candidate and len(candidate) <= 180:
+                heading_title = candidate
+                break
+    if not heading_title:
+        title_node = next(root.find_all({"title"}), None)
+        if title_node is not None:
+            candidate = _clean_text(title_node.all_text())
+            if candidate and len(candidate) <= 180:
+                heading_title = candidate
+
+    parts: list[str] = []
+    seen: set[str] = set()
+    for node in _walk_blocks(body):
+        text = _clean_text(node.all_text())
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        if node.tag in {"h1", "h2", "h3", "h4"} and len(text) <= 140:
+            if heading_title and text == heading_title and not parts:
+                continue
+            parts.append(f"## {text}")
+        else:
+            parts.append(text)
+
+    if not parts:
+        fallback = _clean_text(body.all_text())
+        if fallback:
+            parts.append(fallback)
+
+    joined = "\n\n".join(parts)
+    words = len(joined.split())
+    return heading_title, joined, words
+
+
+def _extract_epub(filename: str, raw: bytes) -> dict[str, Any]:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise FetchError("this file is not a valid EPUB archive") from None
+
+    with zf:
+        total_declared = 0
+        member_lookup: dict[str, str] = {}
+        for info in zf.infolist():
+            clean_name = _safe_zip_path(info.filename)
+            total_declared += max(0, int(info.file_size))
+            if total_declared > MAX_EPUB_UNCOMPRESSED_BYTES:
+                raise FetchError("EPUB exceeds the 20 MiB uncompressed size limit")
+            member_lookup[clean_name] = info.filename
+            member_lookup[clean_name.lower()] = info.filename
+
+        budget = MAX_EPUB_UNCOMPRESSED_BYTES
+
+        def read_entry(path: str) -> bytes:
+            nonlocal budget
+            clean = _safe_zip_path(path)
+            actual = member_lookup.get(clean) or member_lookup.get(clean.lower())
+            if actual is None:
+                raise FetchError(f"EPUB is missing {clean}")
+            data = _read_zip_member_bounded(zf, actual, budget)
+            budget -= len(data)
+            return data
+
+        container_xml = read_entry("META-INF/container.xml")
+        try:
+            container_root = ET.fromstring(container_xml)
+        except ET.ParseError:
+            raise FetchError("EPUB META-INF/container.xml is malformed") from None
+
+        opf_path = ""
+        for elem in container_root.iter():
+            if _local_tag(elem.tag) == "rootfile":
+                opf_path = (elem.attrib.get("full-path") or "").strip()
+                if opf_path:
+                    break
+        if not opf_path:
+            raise FetchError("EPUB container.xml does not specify a package OPF file")
+        opf_path = _safe_zip_path(urllib.parse.unquote(opf_path))
+        opf_dir = posixpath.dirname(opf_path)
+
+        opf_xml = read_entry(opf_path)
+        try:
+            opf_root = ET.fromstring(opf_xml)
+        except ET.ParseError:
+            raise FetchError("EPUB package OPF XML is malformed") from None
+
+        book_title = ""
+        manifest: dict[str, tuple[str, str]] = {}
+        spine_ids: list[str] = []
+
+        for elem in opf_root.iter():
+            tag = _local_tag(elem.tag)
+            if tag == "title" and not book_title and (elem.text or "").strip():
+                book_title = _clean_text(elem.text or "")
+            elif tag == "item":
+                item_id = (elem.attrib.get("id") or "").strip()
+                href = urllib.parse.unquote((elem.attrib.get("href") or "").strip())
+                media_type = (elem.attrib.get("media-type") or "").strip().lower()
+                if item_id and href:
+                    joined = posixpath.join(opf_dir, href) if opf_dir else href
+                    manifest[item_id] = (_safe_zip_path(joined), media_type)
+            elif tag == "itemref":
+                idref = (elem.attrib.get("idref") or "").strip()
+                if idref:
+                    spine_ids.append(idref)
+
+        book_title = book_title or _title_from_filename(filename)
+
+        chapters: list[dict[str, Any]] = []
+        fallback_chapters: list[dict[str, Any]] = []
+        for idref in spine_ids:
+            if len(chapters) >= MAX_EPUB_CHAPTERS:
+                break
+            entry = manifest.get(idref)
+            if not entry:
+                continue
+            href, media_type = entry
+            is_html = (
+                "html" in media_type
+                or href.lower().endswith((".xhtml", ".html", ".htm"))
+            )
+            if not is_html:
+                continue
+            try:
+                chapter_bytes = read_entry(href)
+            except FetchError as exc:
+                if "size limit" in str(exc).lower() or "traversal" in str(exc).lower() or "unsafe" in str(exc).lower():
+                    raise
+                continue
+            xhtml = _decode_text_bytes(chapter_bytes)
+            ch_heading, ch_text, words = _extract_epub_xhtml(xhtml)
+            if words == 0:
+                continue
+            ch_title = ch_heading or f"Chapter {len(chapters) + 1}"
+            preview = textwrap.shorten(
+                " ".join(ch_text.replace("## ", "").split()), width=180, placeholder=" ..."
+            )
+            record = {
+                "index": len(chapters),
+                "title": ch_title,
+                "words": words,
+                "preview": preview,
+                "text": ch_text,
+            }
+            if words >= 20:
+                chapters.append(record)
+            else:
+                fallback_chapters.append(record)
+
+        if not chapters and fallback_chapters:
+            chapters = [
+                {**item, "index": idx}
+                for idx, item in enumerate(fallback_chapters[:MAX_EPUB_CHAPTERS])
+            ]
+        if not chapters:
+            raise FetchError("no readable chapters found in this EPUB")
+
+    return {
+        "title": book_title,
+        "kind": "epub",
+        "is_diglot": False,
+        "chapters": chapters,
+    }
+
+
+def extract_local_document(filename: str, raw: bytes) -> dict[str, Any]:
+    """Extract readable text and chapters from a local ``.epub``, ``.txt``, or ``.md`` file."""
+    if not raw:
+        raise FetchError("the uploaded file is empty")
+    if len(raw) > MAX_LOCAL_FILE_BYTES:
+        raise FetchError(
+            f"file is too large ({len(raw) // (1024 * 1024)} MiB; limit is {MAX_LOCAL_FILE_BYTES // (1024 * 1024)} MiB)"
+        )
+
+    ext = Path(filename or "").suffix.lower()
+    if ext == ".epub":
+        return _extract_epub(filename, raw)
+
+    if ext in (".txt", ".md", ".markdown"):
+        text = _decode_text_bytes(raw).replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not text:
+            raise FetchError("the file contains no readable text")
+        title: str | None = None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            heading = re.match(r"^#\s+(.*?)\s*#*$", stripped)
+            if heading:
+                title = _clean_text(heading.group(1))
+                break
+            art_title = re.match(r"^[-*]\s*\*\*Article Title:?\*\*:?\s*(.+)$", stripped, re.I)
+            if art_title:
+                title = _clean_text(art_title.group(1))
+                break
+        title = title or _title_from_filename(filename)
+        words = len(text.split())
+        preview = textwrap.shorten(" ".join(text.split()), width=180, placeholder=" ...")
+        is_diglot = ext in (".md", ".markdown") and bool(_DIGLOT_MARKER_RE.search(text))
+        return {
+            "title": title,
+            "kind": "md" if ext in (".md", ".markdown") else "txt",
+            "is_diglot": is_diglot,
+            "chapters": [
+                {
+                    "index": 0,
+                    "title": title,
+                    "words": words,
+                    "preview": preview,
+                    "text": text,
+                }
+            ],
+        }
+
+    raise FetchError("unsupported file type; choose a .epub, .txt, or .md file")

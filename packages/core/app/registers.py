@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .diglot import Article
+from .languages import DEFAULT_PAIR, LanguagePair
 
 
 @dataclass(frozen=True)
@@ -131,39 +132,37 @@ _CITATION = re.compile(r"\[\d+\]|\((?:19|20)\d{2}\)|\bet al\.|doi:")
 # those made three essays in this corpus read as interviews.
 _DIALOGUE_TURN = re.compile(
     r"(?:^|\n)\s*[—–]\s*\S"
-    r"|[\"“][^\"”]{10,}[.!?…][\"”]"
-    r"|[\"“][^\"”]{10,}[\"”]\s*,?\s*(?:said|asked|replied|dijo|preguntó|respondió)\b",
+    r"|[\"“«][^\"”»]{10,}[.!?…][\"”»]"
+    r"|[\"“«][^\"”»]{10,}[\"”»]\s*,?\s*(?:said|asked|replied|dijo|preguntó|respondió|dit|demanda|répondit)\b",
     re.M | re.I,
 )
-_SPEECH_VERB = re.compile(r"\b(?:said|asked|replied|told|dijo|preguntó|respondió)\b", re.I)
-# Reported speech attributed to a body rather than to a character: somebody on
-# the record, speaking for an institution, to nobody in particular.
-#
-# Naming the *speaker* is what makes this evidence. A bare "according to" or
-# "reported" is how an essay discusses research -- "according to a study",
-# "researchers have reported" -- and counting those made two essays in this
-# corpus read as news reports.
+_SPEECH_VERB = re.compile(
+    r"\b(?:said|asked|replied|told|dijo|preguntó|respondió|dit|demanda|répondit|déclaré)\b", re.I
+)
 _ATTRIBUTION = re.compile(
     r"\b(?:officials? said|a spokesperson|police said|"
     r"the (?:minister|department|report|study|paper) said|researchers said|"
     r"according to (?:officials|police|the ministry|the department|a spokesperson)|"
     r"said (?:in a statement|on Tuesday|on Monday)|"
-    r"según (?:fuentes|el ministerio|el gobierno)|fuentes oficiales)\b", re.I)
-_FIRST_PERSON = re.compile(r"\b(?:I|we|my|our|yo|creo|pienso|considero|argumento)\b")
+    r"según (?:fuentes|el ministerio|el gobierno)|fuentes oficiales|"
+    r"selon (?:des sources|le ministère|le gouvernement)|des sources officielles)\b", re.I)
+_FIRST_PERSON = re.compile(
+    r"\b(?:I|we|my|our|yo|creo|pienso|considero|argumento|je|nous|mon|ma|notre|pense|crois)\b"
+)
 _CONNECTIVE = re.compile(
     r"\b(?:however|therefore|moreover|thus|sin embargo|por lo tanto|además|"
-    r"en cambio|no obstante|por consiguiente)\b", re.I)
+    r"en cambio|no obstante|por consiguiente|cependant|par conséquent|en revanche|toutefois|néanmoins)\b", re.I)
 _NARRATIVE = re.compile(
     r"\b(?:walked|looked|felt|said nothing|miró|sintió|caminó|recordó|"
-    r"once upon|had been|había sido)\b", re.I)
-_IMPRESONAL = re.compile(r"\b(?:se observa|se define|se considera|it is argued|"
-                         r"we propose|this paper|este artículo)\b", re.I)
+    r"once upon|had been|había sido|regarda|sentit|marcha|il était une fois|avait été)\b", re.I)
+_IMPRESONAL = re.compile(
+    r"\b(?:se observa|se define|se considera|it is argued|"
+    r"we propose|this paper|este artículo|on observe|il est établi|cet article)\b", re.I
+)
 
-# News sites are recognisable from the source, and a domain is stronger evidence
-# than any amount of prose. Deliberately short -- a wrong guess costs more than
-# a missing one.
 _NEWS_HOSTS = ("bbc.", "reuters.", "apnews.", "elpais.", "nytimes.", "theguardian.",
-               "washingtonpost.", "cnn.", "aljazeera.", "dw.com", "efe.com")
+               "washingtonpost.", "cnn.", "aljazeera.", "dw.com", "efe.com",
+               "lemonde.", "lefigaro.", "france24.", "rfi.fr")
 _ACADEMIC_HOSTS = ("arxiv.", "nature.com", "science.org", "springer.", "wiley.",
                    "tandfonline.", "jstor.", "pubmed.", "aclanthology.", "mdpi.")
 
@@ -256,14 +255,22 @@ def effective(article: Article, *, trusted: bool = True) -> tuple[str, bool]:
     return infer(article), True
 
 
-def describe(code: str) -> str:
+def describe(code: str, *, pair: LanguagePair | None = None) -> str:
     register = resolve(code)
-    return register.blurb if register else ""
+    if not register:
+        return ""
+    resolved = pair or DEFAULT_PAIR
+    override = (resolved.register_blurbs or {}).get(register.code)
+    if override:
+        return override
+    if resolved.id == DEFAULT_PAIR.id:
+        return register.blurb
+    return register.blurb.replace("Spanish", resolved.target.name)
 
 
-def options() -> list[dict[str, Any]]:
+def options(*, pair: LanguagePair | None = None) -> list[dict[str, Any]]:
     return [
         {"code": register.code, "name": register.name,
-         "blurb": register.blurb, "signal": register.signal}
+         "blurb": describe(register.code, pair=pair), "signal": register.signal}
         for register in REGISTERS
     ]

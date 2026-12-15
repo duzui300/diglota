@@ -11,7 +11,7 @@ import {
   setActiveTab,
   store,
 } from '../lib/state.js';
-import { targetName } from '../lib/language.js';
+import { baseName, targetName } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 
 let analyticsDays = store.get('analyticsDays', 7);
@@ -203,7 +203,7 @@ async function renderReadingAnalytics(host) {
           is words you had not met before.</p>
         ${dailyExposureChart(data.series)}
 
-        <h4 class="sub-head">Depending on the English</h4>
+        <h4 class="sub-head">Depending on the ${escapeHtml(baseName())}</h4>
         <p class="panel-sub">Every time you reached for help, per thousand ${escapeHtml(langLabel)} words read.
           A rate rather than a score. 40 lookups is a lot in 800 words and nothing in 12,000.</p>
         <div class="tiles tight-tiles">
@@ -532,7 +532,9 @@ async function renderCorpusMap(host) {
           </g>
           <g class="map-nodes">
             ${nodes.map((node) => `
-              <g class="map-node" data-slug="${escapeHtml(node.slug)}"
+              <g class="map-node" tabindex="0" role="button"
+                 aria-label="${escapeHtml(`${node.title} (${Math.round((node.coverage || 0) * 100)}% known)`)}"
+                 data-slug="${escapeHtml(node.slug)}"
                  data-cluster="${escapeHtml(node.cluster)}"
                  data-title="${escapeHtml(node.title)}"
                  data-shared="${escapeHtml(sharedFor(data.edges, node.slug))}">
@@ -557,7 +559,7 @@ async function renderCorpusMap(host) {
       </div>
     </div>
     <p class="small muted map-hint">Drag to pan. Scroll to zoom. Click a passage to read it.
-      click a group to see only it</p>
+      Click a group to see only it.</p>
     <div class="legend legend-groups">
       ${data.clusters.map((cluster) => `<button class="item" data-cluster="${escapeHtml(cluster.id)}"
           title="${escapeHtml(cluster.terms.length
@@ -621,8 +623,18 @@ async function renderCorpusMap(host) {
       if (host.__mapSuppressed && host.__mapSuppressed()) return;
       location.hash = `#/read/${encodeURIComponent(group.dataset.slug)}`;
     });
+    group.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      location.hash = `#/read/${encodeURIComponent(group.dataset.slug)}`;
+    });
     group.addEventListener('mouseenter', () => { hovered = group.dataset.slug; paint(); });
     group.addEventListener('mouseleave', () => { hovered = null; paint(); });
+    group.addEventListener('focus', () => { hovered = group.dataset.slug; paint(); });
+    group.addEventListener('blur', () => {
+      if (hovered === group.dataset.slug) hovered = null;
+      paint();
+    });
     const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
     title.textContent = `${group.dataset.title}${group.dataset.shared ? `\nshares: ${group.dataset.shared}` : ''}`;
     group.appendChild(title);
@@ -655,7 +667,7 @@ function openReset(stats) {
       const result = await api('/api/reset', { method: 'POST' });
       closeModal();
       toast(`Cleared ${result.cleared.words} words and ${result.cleared.reviews} reviews. `
-        + 'lessons untouched, backup in data/backups');
+        + 'Lessons untouched, backup in data/backups.');
       refreshDuePill();
       viewStats();
     } catch (err) {
