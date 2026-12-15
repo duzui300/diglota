@@ -38,7 +38,7 @@ Diglota ships as a native Windows desktop app (one-file installer or portable fo
 
 Works on Windows 10 and 11 (requires Edge WebView2 runtime, preinstalled on Windows 11).
 
-1. Download or build `Diglota-Setup-1.1.0.exe` (`python packages/win/build.py --installer`).
+1. Download or build `Diglota-Setup-2.0.0.exe` (`python packages/win/build.py --installer`).
 2. Place the setup executable in the folder where Diglota should live (for example, `D:\Apps\Diglota`).
 3. Run it. Setup installs beside itself with no administrator rights and no hidden copy in `%LOCALAPPDATA%`, creating a Start menu shortcut, an optional desktop shortcut, and a Windows **Settings > Apps** entry.
 
@@ -59,7 +59,7 @@ python -m diglota_win
 # Build portable folder -> packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# Build portable folder + one-file setup exe -> packages/win/dist/Diglota-Setup-1.1.0.exe
+# Build portable folder + one-file setup exe -> packages/win/dist/Diglota-Setup-2.0.0.exe
 python packages/win/build.py --installer
 ```
 

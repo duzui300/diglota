@@ -82,7 +82,7 @@ class _RevalidatingStatic(StaticFiles):
 
 
 def create_app(application: App | None = None) -> FastAPI:
-    fastapi_app = FastAPI(title="Diglota", version="1.1.0", lifespan=lifespan)
+    fastapi_app = FastAPI(title="Diglota", version="2.0.0", lifespan=lifespan)
     if application is not None:
         fastapi_app.state.app = application
 

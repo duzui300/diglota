@@ -141,7 +141,7 @@ python packages/win/build.py --installer-only
 
 ```powershell
 # Unattended install
-.\Diglota-Setup-1.1.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
+.\Diglota-Setup-2.0.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
 
 # Unattended uninstall (choose whether to keep or delete user library/data)
 .\Uninstall-Diglota.exe --silent --keep-library
