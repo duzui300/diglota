@@ -44,7 +44,6 @@ def a_settings(tmp_path, **env) -> Settings:
         "weave_llm_base_url": "",
         "weave_llm_api_key": "",
         "weave_llm_model": "",
-        "typesafe_api_key": "",
     }
     values.update(env)
     return Settings(data_dir=tmp_path / "data", **values)

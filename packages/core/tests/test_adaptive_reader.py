@@ -113,7 +113,6 @@ def test_article_endpoint_returns_pair_scoped_known_stages(tmp_path: Path):
         llm_base_url="",
         llm_api_key="",
         llm_model="",
-        typesafe_api_key="",
     )
     application = server.App(settings)
     previous = getattr(server.app.state, "app", None)

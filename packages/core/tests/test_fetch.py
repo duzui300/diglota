@@ -18,8 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.fetch import (FetchError, _looks_like_citation,  # noqa: E402
-                       blocks_from_text, extract_article, search_web,
-                       _parse_feed, _unwrap_ddg)
+                       blocks_from_text, extract_article)
 
 
 # ------------------------------------------------------------- citations --
@@ -119,124 +118,6 @@ def test_extract_still_finds_the_article_beside_the_references():
     result = extract_article(html)
     assert result["words"] > 100
     assert result["dropped_citations"] == 0
-
-
-# ------------------------------------------------------------------ feeds --
-
-
-def test_parses_an_rss_feed():
-    rss = """<?xml version="1.0"?><rss version="2.0"><channel>
-      <item><title>First</title><link>https://example.com/1</link>
-        <description>About reading and language</description></item>
-    </channel></rss>"""
-    items = _parse_feed(rss)
-    assert items == [{"title": "First", "url": "https://example.com/1",
-                      "snippet": "About reading and language"}]
-
-
-def test_parses_an_atom_feed():
-    atom = """<?xml version="1.0"?>
-    <feed xmlns="http://www.w3.org/2005/Atom">
-      <entry><title>Second</title><link href="https://example.com/2"/>
-        <summary>A summary</summary></entry>
-    </feed>"""
-    items = _parse_feed(atom)
-    assert len(items) == 1
-    assert items[0]["url"] == "https://example.com/2"
-    assert items[0]["title"] == "Second"
-
-
-def test_a_malformed_feed_yields_nothing_rather_than_raising():
-    assert _parse_feed("this is not xml at all") == []
-
-
-def test_unwraps_a_duckduckgo_redirect():
-    wrapped = "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Farticle&rut=abc"
-    assert _unwrap_ddg(wrapped) == "https://example.com/article"
-
-
-def test_leaves_a_plain_link_alone():
-    assert _unwrap_ddg("https://example.com/x") == "https://example.com/x"
-
-
-# --------------------------------------------------------------- searching --
-
-
-def _a_search_that_returns(count: int):
-    """A fixed list of results, standing in for the network."""
-    return [
-        {"url": f"https://example.com/article-{index}", "title": f"Article number {index}",
-         "snippet": "A long piece about something worth reading.", "site": "example.com",
-         "source": "scripted"}
-        for index in range(count)
-    ]
-
-
-def test_a_search_shows_a_page_at_a_time(monkeypatch):
-    from app import fetch
-
-    scripted = _a_search_that_returns(5)
-    monkeypatch.setattr(fetch, "_search_duckduckgo", lambda q, proxy=None: list(scripted))
-    monkeypatch.setattr(fetch, "_search_wikipedia", lambda q, proxy=None: [])
-    monkeypatch.setattr(fetch, "_search_feeds", lambda q, proxy=None: [])
-
-    page = fetch.search_web("anything", limit=2)
-    assert [row["url"] for row in page] == ["https://example.com/article-0",
-                                            "https://example.com/article-1"]
-
-
-def test_asking_for_different_results_returns_the_ones_further_down(monkeypatch):
-    """This is the whole mechanism behind "these are not what I want". The
-    sources are deterministic, so re-running the query returns the identical
-    list -- the only honest way to show different results is to exclude the ones
-    already seen and ask for what comes next."""
-    from app import fetch
-
-    scripted = _a_search_that_returns(5)
-    monkeypatch.setattr(fetch, "_search_duckduckgo", lambda q, proxy=None: list(scripted))
-    monkeypatch.setattr(fetch, "_search_wikipedia", lambda q, proxy=None: [])
-    monkeypatch.setattr(fetch, "_search_feeds", lambda q, proxy=None: [])
-
-    first = fetch.search_web("anything", limit=2)
-    second = fetch.search_web("anything", limit=2, exclude={row["url"] for row in first})
-    assert second, "there were more results to give"
-    assert not {row["url"] for row in first} & {row["url"] for row in second}
-    assert [row["url"] for row in second] == ["https://example.com/article-2",
-                                              "https://example.com/article-3"]
-
-
-def test_excluding_is_indifferent_to_a_trailing_slash(monkeypatch):
-    """The URL that comes back from a source and the URL the browser sends back
-    are the same address written twice, and a difference of one character must
-    not make the reader see a result they just said they did not want."""
-    from app import fetch
-
-    scripted = _a_search_that_returns(3)
-    monkeypatch.setattr(fetch, "_search_duckduckgo", lambda q, proxy=None: list(scripted))
-    monkeypatch.setattr(fetch, "_search_wikipedia", lambda q, proxy=None: [])
-    monkeypatch.setattr(fetch, "_search_feeds", lambda q, proxy=None: [])
-
-    first = fetch.search_web("anything", limit=2)
-    second = fetch.search_web("anything", limit=2,
-                              exclude={row["url"] + "/" for row in first})
-    assert [row["url"] for row in second] == ["https://example.com/article-2"]
-
-
-def test_excluding_everything_yields_nothing_rather_than_repeating_itself(monkeypatch):
-    """When the sources have no more to give, the answer is an empty list. A
-    quiet fallback to the results already shown would look like the button
-    worked and would waste the reader's click."""
-    from app import fetch
-
-    scripted = _a_search_that_returns(3)
-    monkeypatch.setattr(fetch, "_search_duckduckgo", lambda q, proxy=None: list(scripted))
-    monkeypatch.setattr(fetch, "_search_wikipedia", lambda q, proxy=None: [])
-    monkeypatch.setattr(fetch, "_search_feeds", lambda q, proxy=None: [])
-
-    assert fetch.search_web("anything", exclude={row["url"] for row in scripted}) == []
-
-
-# ------------------------------------------------------------ pasted text --
 
 
 def test_blank_lines_separate_paragraphs():

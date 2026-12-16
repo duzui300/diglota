@@ -16,12 +16,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot, fetch, grading, quotes, reading, server, transfer, vocab  # noqa: E402
+from app import diglot, fetch, server, transfer, vocab  # noqa: E402
 from app.api.routes.vocabulary import _csv_safe  # noqa: E402
 from app.config import Settings, validate_base_url  # noqa: E402
 from app.glossary import Glossary  # noqa: E402
 from app.jobs import JobManager  # noqa: E402
-from app.judge import Verdict  # noqa: E402
 from app.languages import (  # noqa: E402
     CrossScriptSegmenter,
     EN_ES_PAIR,
@@ -36,7 +35,6 @@ from app.languages import (  # noqa: E402
 from app.library import Library  # noqa: E402
 from app.llm import LLMClient, LLMError  # noqa: E402
 from app.store import Store  # noqa: E402
-from app.warm import GlossWarmer  # noqa: E402
 
 
 # ---------------------------------------------------- language pairs: en-fr --
@@ -84,13 +82,6 @@ manière de comprendre le monde.
     cov = vocab.text_coverage(article, [{"term": "peinture", "lemma": "peinture"}], pair=EN_FR_PAIR)
     assert cov["tokens"] > 0 and cov["known_types"] >= 1
 
-    # Quote extraction respects target_lang='fr'
-    p_idx = next(i for i, b in enumerate(article.blocks) if b.kind == "p")
-    quote, why = quotes.locate(article, p_idx, "La peinture moderne a transformé notre regard sur la culture")
-    assert why == "" and quote is not None
-    assert "peinture" in quote.es.lower()
-
-    # Transfer round-trip preserves Language Pair front matter
     exported = transfer.share_text(article, creator="tester")
     assert "**Language Pair:** en-fr" in exported
     reparsed = diglot.parse_article(exported, fallback_slug="french-art-2")
@@ -147,39 +138,6 @@ def test_cross_script_en_zh_pair_parses_mixed_and_unspaced_text():
     assert [(s.lang, s.text) for s in unspaced] == [("en", "Read"), ("zh", "中文"), ("en", "now")]
 
 
-# ---------------------------------------------------------- core bug fixes --
-
-
-def test_grading_tutor_quality_is_not_clamped_to_one():
-    class FakeJudge:
-        available = False
-
-        def grade_translation(self, **kwargs):
-            return Verdict(error="no key")
-
-        def grade_writing(self, **kwargs):
-            return Verdict(error="no key")
-
-    class FakeClient:
-        def __init__(self, payload):
-            self.payload = payload
-
-        def complete_json(self, prompt, **kwargs):
-            return self.payload, {}
-
-    class FakeTutor:
-        def __init__(self, payload):
-            self.client = FakeClient(payload)
-
-    g_tr = grading.Grading(FakeJudge(), FakeTutor({"meaning": 0.9, "grammar": 0.9, "natural": 0.85, "quality": 3.5}))
-    v_tr = g_tr.grade_translation(source="a", reference="b", attempt="c")
-    assert v_tr.score == pytest.approx(3.5)
-
-    g_wr = grading.Grading(FakeJudge(), FakeTutor({"well_formed": 0.9, "range": 0.8, "did_the_task": 0.9, "quality": 4}))
-    v_wr = g_wr.grade_writing(text="texto", prompt="p", focus=[])
-    assert v_wr.score == pytest.approx(4.0)
-
-
 def test_llm_does_not_leak_reasoning_content_on_empty_content(monkeypatch):
     calls = []
 
@@ -216,13 +174,6 @@ def test_word_re_excludes_inverted_punctuation_while_word_score_keeps_signal():
     assert diglot.word_score("¿Qué") > 0
 
 
-def test_quotes_sentences_does_not_merge_lowercase_single_letter_endings():
-    found = quotes.sentences("We chose plan a. Next sentence starts here.")
-    assert len(found) == 2, [s.text for s in found]
-    assert found[0].text == "We chose plan a."
-    assert found[1].text == "Next sentence starts here."
-
-
 def test_library_add_article_bumps_revision_and_clears_coverage(tmp_path):
     lib = Library(tmp_path / "corpus", tmp_path / "library")
     lib.refresh()
@@ -237,18 +188,11 @@ def test_library_add_article_bumps_revision_and_clears_coverage(tmp_path):
 # ------------------------------------------------ storage & jobs bug fixes --
 
 
-def test_store_new_words_series_counts_each_lemma_once(tmp_path):
+def test_store_schema_v5_and_language_pair_column(tmp_path):
     store = Store(tmp_path / "test.db")
     try:
-        # Same lemma met in two articles on the same day -> 1 new word, not 2!
-        store.record_exposure(slug="a", lemmas={"pintura": 3}, known_stems=set(), glossed=set())
-        store.record_exposure(slug="b", lemmas={"pintura": 2, "arte": 1}, known_stems=set(), glossed=set())
-        series = store.new_words_series(days=7)
-        assert sum(row["new_words"] for row in series) == 2
-
-        # Verify schema version and language_pair column
         ver = store.conn.execute("PRAGMA user_version").fetchone()[0]
-        assert ver == 4
+        assert ver == 5
         cols = {row[1] for row in store.conn.execute("PRAGMA table_info(words)")}
         assert "language_pair" in cols
     finally:
@@ -290,39 +234,6 @@ def test_job_manager_restores_timestamps_and_stops_sse_cleanly(tmp_path):
         assert elapsed < 2.0
     finally:
         store.close()
-
-
-def test_warmer_detects_error_dict_and_does_not_mark_done():
-    art = diglot.parse_article("# Title\n\nEl hipopótamo camina.", fallback_slug="h")
-    assert art is not None
-    glossary = Glossary()
-    warmer = GlossWarmer(workers=1)
-    try:
-        warmer._one(("h", "hipopotamo"), "hipopótamo", art,
-                    lambda w, s: {"term": w, "error": "down", "retryable": True})
-        assert warmer.stats()["failed"] == 1
-        assert warmer.stats()["warmed"] == 0
-        assert ("h", "hipopotamo") not in warmer._done
-    finally:
-        warmer.stop()
-
-
-# ----------------------------------------- server, security & MIME fixes ---
-
-
-def test_recommend_endpoint_returns_serializable_job_id(tmp_path, monkeypatch):
-    for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "TYPESAFE_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    app_inst = server.App(Settings(corpus_dir=tmp_path / "c", data_dir=tmp_path / "d"))
-    app_inst.tutor = object()
-    monkeypatch.setattr(server, "ctx", lambda: app_inst)
-    try:
-        resp = server.start_recommend()
-        assert isinstance(resp["job_id"], str) and resp["job_id"]
-        json.dumps(resp)  # must be JSON serializable!
-    finally:
-        app_inst.jobs.stop()
-        app_inst.store.close()
 
 
 def test_deep_lookup_failure_preserves_existing_cached_gloss(tmp_path, monkeypatch):
@@ -472,16 +383,14 @@ def test_gloss_word_uses_prefix_cache_system_and_local_timeout():
     assert recorded["effort"] == "none"
 
 
-def test_lookup_fold_lemma_cache_singleflight_and_warmer_no_poison(tmp_path, monkeypatch):
+def test_lookup_fold_lemma_cache_and_singleflight(tmp_path, monkeypatch):
     import threading
     import time
 
-    for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "TYPESAFE_API_KEY", "DIGLOT_WARM_GLOSSES"):
+    for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
         monkeypatch.delenv(name, raising=False)
     settings = Settings(corpus_dir=tmp_path / "c", data_dir=tmp_path / "d")
-    assert settings.should_warm_glosses() is False
     app_inst = server.App(settings)
-    assert app_inst.warmer is None
 
     calls = 0
 
@@ -500,15 +409,6 @@ def test_lookup_fold_lemma_cache_singleflight_and_warmer_no_poison(tmp_path, mon
     stub = SlowTutor()
     app_inst.tutor = stub
     try:
-        # 1. Warmer failure must NOT poison the cache for real user clicks.
-        stub.fail = True
-        warm_fail = app_inst.resolve_word("caminar", "", None, from_warmer=True)
-        assert warm_fail.get("error")
-        stub.fail = False
-        user_ok = app_inst.resolve_word("caminar", "", None)
-        assert user_ok["gloss"] == "to speak"
-
-        # 2. Singleflight coalesces concurrent clicks on the same word into 1 call.
         before = calls
         results: list[dict] = []
         t1 = threading.Thread(target=lambda: results.append(app_inst.resolve_word("hablaba", "", None)))
@@ -517,13 +417,11 @@ def test_lookup_fold_lemma_cache_singleflight_and_warmer_no_poison(tmp_path, mon
         assert calls - before == 1, "concurrent clicks must coalesce into a single LLM call"
         assert len(results) == 2 and all(r["gloss"] == "to speak" for r in results)
 
-        # 3. Lemma cached from 'hablaba' answers 'hablar' without hitting the model.
         before = calls
         lemma_hit = app_inst.resolve_word("hablar", "", None)
         assert lemma_hit["gloss"] == "to speak" and lemma_hit["instant"] is True
         assert calls == before
 
-        # 4. fresh=True bypasses a user failure cache entry and retries immediately.
         stub.fail = True
         assert app_inst.resolve_word("desconocido", "", None).get("error")
         stub.fail = False

@@ -1,4 +1,4 @@
-"""Tests for offline drills/quiz, local file (.epub/.txt/.md) import, deck-aware weaving, and settings probe."""
+"""Tests for local file (.epub/.txt/.md) import, deck-aware weaving, and settings probe."""
 
 from __future__ import annotations
 
@@ -73,7 +73,6 @@ def offline_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "WEAVE_LLM_BASE_URL",
         "WEAVE_LLM_API_KEY",
         "WEAVE_LLM_MODEL",
-        "TYPESAFE_API_KEY",
         "DIGLOT_PROXY",
     ):
         monkeypatch.delenv(var, raising=False)
@@ -137,44 +136,6 @@ def _build_minimal_epub(chapters: list[tuple[str, str]], *, book_title: str = "A
 </package>""",
         )
     return buf.getvalue()
-
-
-def test_offline_drills_and_quiz_without_tutor(offline_client):
-    client, application = offline_client
-    slug = application.library.all()[0].article.slug
-
-    drills_resp = client.get(f"/api/article/{slug}/drills")
-    assert drills_resp.status_code == 200
-    drills_payload = drills_resp.json()
-    assert drills_payload["source"] == "offline"
-    assert len(drills_payload["drills"]) >= 3
-    first = drills_payload["drills"][0]
-    assert first["kind"] in ("cloze", "vocab")
-    assert first["prompt"]
-    assert first["answer"] and first["target"] == first["answer"] and first["es"] == first["answer"]
-    assert "_____" in first["prompt"] or first["kind"] == "vocab"
-
-    attempt_resp = client.post(
-        "/api/attempt",
-        headers={"X-Diglota-Request": "1"},
-        json={
-            "kind": "cloze",
-            "question": first["prompt"],
-            "answer": first["answer"],
-            "reference": first["answer"],
-            "slug": slug,
-        },
-    )
-    assert attempt_resp.status_code == 200
-    assert attempt_resp.json()["correct"] is True
-
-    quiz_resp = client.get(f"/api/article/{slug}/quiz")
-    assert quiz_resp.status_code == 200
-    quiz_payload = quiz_resp.json()
-    assert quiz_payload["source"] == "offline"
-    assert len(quiz_payload["questions"]) >= 3
-    assert "note" in quiz_payload and "Settings" in quiz_payload["note"]
-    assert all(q.get("question") and q.get("expected") for q in quiz_payload["questions"])
 
 
 def test_extract_local_epub_txt_md_and_endpoint(offline_client):

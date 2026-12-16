@@ -18,13 +18,13 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
 from .diglot import Article, parse_file
 from .languages import DEFAULT_PAIR, LanguagePair, get_pair_or_default
-from . import registers, vocab
+from . import vocab
 
 log = logging.getLogger("diglot.library")
 
@@ -56,22 +56,7 @@ def deck_signature(deck: Iterable[dict[str, Any]]) -> int:
 class LibraryEntry:
     article: Article
     imported: bool
-    # The file this article was read from, when there was one. Kept so a lesson
-    # can be exported byte-for-byte as its author wrote it: regenerating from the
-    # parsed model would be canonical but lossy, and a shareable file should be
-    # the author's words rather than this app's rendering of them.
     path: Path | None = None
-    # The register, computed once. Inferring it scans the article's text with a
-    # dozen patterns, and the shelf is rendered on the app's most-visited page --
-    # the same guess was being made twice per article per visit. Not part of the
-    # entry's identity, so it stays out of equality and repr.
-    _register: tuple[str, bool] | None = field(default=None, compare=False, repr=False)
-
-    def register(self) -> tuple[str, bool]:
-        """The register to show, and whether it was inferred rather than declared."""
-        if self._register is None:
-            self._register = registers.effective(self.article)
-        return self._register
 
     def to_dict(self, *, with_blocks: bool = False) -> dict[str, Any]:
         data = self.article.to_dict(with_blocks=with_blocks)
@@ -82,11 +67,6 @@ class LibraryEntry:
         data["shelf"] = shelf
         data["shelf_description"] = description
         data["focus_count"] = len(self.article.focus_pairs())
-        register, inferred = self.register()
-        data["register"] = register
-        data["register_inferred"] = inferred
-        data["register_label"] = registers.label(register)
-        data["register_blurb"] = registers.describe(register, pair=pair)
         return data
 
 
@@ -320,7 +300,6 @@ class Library:
     ) -> list[dict[str, Any]]:
         self._ensure()
         entries = self.all(pair_id=pair_id)
-        counts = self.passages_per_file(entries)
         sig = deck_signature(deck)
         stems_by_pair: dict[str, set[str]] = {}
         known_norm: set[str] | None = None
@@ -342,7 +321,6 @@ class Library:
                     art, deck, sig=sig, known_stems=stems_by_pair[pair.id], known_norm=known_norm
                 )
             data["coverage"] = cov
-            data["register_editable"] = counts.get(str(entry.path or ""), 1) == 1
             state = progress.get(art.slug) or {}
             data["progress"] = {
                 "position": state.get("position", 0.0),

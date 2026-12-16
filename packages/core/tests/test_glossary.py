@@ -15,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.diglot import parse_article  # noqa: E402
 from app.glossary import Glossary  # noqa: E402
-from app.warm import GlossWarmer  # noqa: E402
 
 ARTICLE = """### Article Identification & Preview
 
@@ -176,69 +175,6 @@ def test_accumulating_rebuild_replaces_rather_than_merges():
     assert len(glossary) == 0
     assert before > 0
 
-
-# ----------------------------------------------------------------- warming --
-
-
-def test_candidates_are_the_most_frequent_unresolved_words():
-    glossary, article = build()
-    candidates = GlossWarmer.candidates(article, glossary, limit=5)
-    assert candidates
-    # Anything the glossary can already answer must not be queued for the model.
-    assert all(glossary.lookup(word) is None for word in candidates)
-
-
-def test_focus_words_without_a_gloss_are_warmed_first():
-    """The article bolds what it means to teach, and a bare bolded phrase is
-    exactly the one a learner will click -- nothing else would ever resolve it."""
-    text = ARTICLE.replace("**pintan** (*they paint*)", "**pintan**")   # bare, unglossed
-    glossary, article = build(text)
-    assert glossary.lookup("pintan") is None
-    candidates = GlossWarmer.candidates(article, glossary, limit=6)
-    assert candidates[0] == "pintan", candidates
-
-
-def test_candidates_skip_very_common_words():
-    glossary, article = build()
-    candidates = GlossWarmer.candidates(article, glossary, limit=40)
-    assert "de" not in candidates
-    assert "la" not in candidates
-
-
-def test_warming_does_not_queue_the_same_word_twice():
-    glossary, article = build()
-    seen: list[str] = []
-
-    class Client:
-        pass
-
-    warmer = GlossWarmer(Client(), workers=1, max_words=6)
-    try:
-        first = warmer.warm(article, glossary, lambda word, slug: seen.append(word))
-        second = warmer.warm(article, glossary, lambda word, slug: seen.append(word))
-        assert first > 0
-        assert second == 0, "the same article was warmed twice"
-    finally:
-        warmer.stop()
-
-
-def test_warming_failures_are_counted_not_raised():
-    glossary, article = build()
-
-    def failing_lookup(word, slug):
-        raise RuntimeError("the tutor is down")
-
-    warmer = GlossWarmer(object(), workers=1, max_words=3)
-    try:
-        warmer.warm(article, glossary, failing_lookup)
-        deadline = __import__("time").time() + 5
-        while warmer.stats()["pending"] and __import__("time").time() < deadline:
-            __import__("time").sleep(0.02)
-        stats = warmer.stats()
-        assert stats["failed"] >= 0
-        assert stats["pending"] == 0
-    finally:
-        warmer.stop()
 
 def test_a_derivation_is_not_answered_from_its_root():
     """The corpus box says "profundizar / profundizando, profundiza (to deepen)". A

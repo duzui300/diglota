@@ -9,7 +9,6 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ... import registers
 from ...config import is_local_base_url, url_origin, validate_base_url
 from ...languages import get_registry, list_pairs
 from ...llm import LLMClient, LLMError
@@ -43,7 +42,6 @@ def status() -> dict[str, Any]:
     describe["articles"] = len(application.library.all(pair_id=pair_id))
     describe["words"] = application.store.word_count(language_pair=pair_id)
     describe["due"] = application.store.due_count(language_pair=pair_id)
-    describe["grading"] = application.grading.describe()
     describe["language"] = pair.to_dict()
     describe["active_pair"] = pair_id
     describe["languages"] = [p.to_dict() for p in list_pairs()]
@@ -60,13 +58,6 @@ def language_pairs() -> dict[str, Any]:
     }
 
 
-@router.get("/api/registers")
-def register_options() -> dict[str, Any]:
-    """The taxonomy, for the control that lets a reader correct a tag."""
-    application = get_app()
-    return {"registers": registers.options(pair=application.active_pair)}
-
-
 @router.get("/api/settings")
 def get_settings() -> dict[str, Any]:
     """What the app is configured with, and where each value came from."""
@@ -77,15 +68,6 @@ def get_settings() -> dict[str, Any]:
         "llm": settings.role_settings("default"),
         "lookup_llm": settings.role_settings("lookup"),
         "weave_llm": settings.role_settings("weave"),
-        "warm_glosses": settings.warm_glosses or "off",
-        "warm_glosses_active": settings.should_warm_glosses(),
-        "judge": {
-            "ready": settings.judge_ready,
-            "model": settings.typesafe_model,
-            "key_set": bool(settings.typesafe_api_key),
-            "from": "app" if "typesafe_api_key" in settings.saved() else
-                    ("env" if settings.typesafe_api_key else None),
-        },
         "env_file": str(settings.env_path) if settings.env_path else None,
         "settings_file": str(settings.settings_file),
     }
@@ -114,11 +96,6 @@ def save_settings(body: SettingsBody) -> dict[str, Any]:
             active_origin = url_origin(active_url)
             if new_origin and active_origin and new_origin != active_origin and key_field not in changes:
                 changes[key_field] = ""
-    if "warm_glosses" in changes:
-        mode = changes["warm_glosses"].strip().lower()
-        if mode and mode not in ("off", "auto", "on"):
-            raise HTTPException(400, "warm_glosses must be 'off', 'auto', or 'on'")
-        changes["warm_glosses"] = mode
     if "active_pair" in changes:
         pair_id = changes["active_pair"].strip().lower()
         if pair_id and not get_registry().has(pair_id):

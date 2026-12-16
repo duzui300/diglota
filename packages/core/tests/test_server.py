@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.config import Settings  # noqa: E402
 from app.llm import LLMError  # noqa: E402
-from app.server import App, _job_title, _writing_prompt  # noqa: E402
+from app.server import App, _job_title  # noqa: E402
 from app.tutor import PROMPT_VERSION, cache_key  # noqa: E402
 
 CORPUS_ARTICLE = """### Article Identification & Preview
@@ -74,7 +74,7 @@ def server(tmp_path, monkeypatch):
     depending on whether the machine running it happens to have a key. The tutor is
     a fake, assigned below.
     """
-    for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "TYPESAFE_API_KEY"):
+    for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
         monkeypatch.delenv(name, raising=False)
 
     corpus = tmp_path / "corpus"
@@ -203,19 +203,18 @@ def test_cache_keys_carry_their_prompt_version():
 def test_bumping_a_prompt_version_changes_the_key():
     import app.tutor as tutor_module
 
-    before = cache_key("quiz", "abc")
-    original = tutor_module.PROMPT_VERSION["quiz"]
+    before = cache_key("explain", "abc")
+    original = tutor_module.PROMPT_VERSION["explain"]
     try:
-        tutor_module.PROMPT_VERSION["quiz"] = original + 1
-        after = cache_key("quiz", "abc")
+        tutor_module.PROMPT_VERSION["explain"] = original + 1
+        after = cache_key("explain", "abc")
     finally:
-        tutor_module.PROMPT_VERSION["quiz"] = original
+        tutor_module.PROMPT_VERSION["explain"] = original
     assert before != after
 
 
 def test_every_ai_feature_has_a_declared_version():
-    for feature in ("gloss", "explain", "translate", "quiz", "drills", "feedback", "suggest",
-                    "weave", "anchors", "english"):
+    for feature in ("gloss", "explain", "translate", "focus", "weave", "anchors", "cloze"):
         assert feature in PROMPT_VERSION, feature
         assert PROMPT_VERSION[feature] >= 1
 
@@ -257,41 +256,6 @@ def test_the_glossary_rebuilds_when_the_library_changes(server, tmp_path):
     server.library.refresh()
     server.ensure_glossary()
     assert server.glossary.lookup("hipopótamos") is not None
-
-
-# ------------------------------------------------------------- the writing --
-
-
-def test_the_writing_prompt_survives_a_finished_article(server):
-    """`_writing_prompt` called `recommend.topics_from_titles`, but the name
-    `recommend` in the server is bound to the recommend *function* -- the module
-    was shadowed by its own import. So `/api/writing` raised AttributeError for
-    any reader who had finished an article, and the browser suite crashed on that
-    line instead of reporting a failure, which is how it went unnoticed.
-
-    The finished-article case is the one that broke, so it is the one tested.
-    """
-    server.store.save_progress("a-test-article", position=1.0, completed=True)
-    prompt = _writing_prompt(server).to_dict()
-    assert set(prompt) == {"topic", "words", "instruction", "source"}
-    # The topic is read off the title of what was read, which is the only path
-    # that reached the missing name -- so a topic here is the proof it ran.
-    assert "article" in prompt["topic"], prompt
-
-
-def test_the_writing_prompt_works_before_anything_is_finished(server):
-    """A reader who has read nothing still gets something to write about."""
-    prompt = _writing_prompt(server).to_dict()
-    assert prompt["instruction"]
-
-
-def test_a_saved_word_becomes_something_to_write_about(server):
-    server.store.add_word(term="el genoma", lemma="genoma", gloss="the genome")
-    prompt = _writing_prompt(server).to_dict()
-    assert "el genoma" in prompt["words"] or "genoma" in prompt["words"], prompt
-
-
-# ------------------------------------------------------------ the deck page --
 
 
 @pytest.fixture()
@@ -338,81 +302,6 @@ def test_the_page_is_told_the_real_total(deck):
     """A silent cap reads as "this is everything you have"."""
     payload = deck()
     assert payload["total"] == 2 and payload["limit"] >= 2
-
-
-# ---------------------------------------------------------------- register --
-
-
-def test_a_register_the_reader_sets_is_written_into_the_passage(server, monkeypatch):
-    """The tag lives in the file rather than beside it, so this has to be a real
-    edit. A tag the reader sets in the app and cannot see in the file would be a
-    second place for one fact to live, with a stale copy waiting to happen."""
-    from app import server as server_module
-
-    monkeypatch.setattr(server_module, "ctx", lambda: server)
-    entry = server.library.get("a-test-article")
-    assert entry is not None and entry.path is not None
-
-    result = server_module.set_register("a-test-article", server_module.RegisterBody(code="essay"))
-    assert result["register"] == "essay" and result["inferred"] is False
-    assert result["blurb"], "the picker shows the blurb beside each choice"
-
-    written = entry.path.read_text(encoding="utf-8")
-    assert "- **Register:** essay" in written
-    assert "- **Article Title:** A Test Article" in written, "the rest of the block survives"
-
-    # ...and the shelf agrees, because the library was re-read rather than patched.
-    again = server.library.get("a-test-article")
-    assert again is not None and again.register() == ("essay", False)
-
-
-def test_setting_it_twice_replaces_rather_than_stacking(server, monkeypatch):
-    from app import server as server_module
-
-    monkeypatch.setattr(server_module, "ctx", lambda: server)
-    entry = server.library.get("a-test-article")
-    server_module.set_register("a-test-article", server_module.RegisterBody(code="news"))
-    server_module.set_register("a-test-article", server_module.RegisterBody(code="academic"))
-    written = entry.path.read_text(encoding="utf-8")
-    assert written.count("**Register:**") == 1
-    assert "- **Register:** academic" in written
-
-
-def test_clearing_it_hands_the_decision_back_to_the_app(server, monkeypatch):
-    from app import server as server_module
-
-    monkeypatch.setattr(server_module, "ctx", lambda: server)
-    server_module.set_register("a-test-article", server_module.RegisterBody(code="fiction"))
-    cleared = server_module.set_register("a-test-article", server_module.RegisterBody(code=""))
-    assert "- **Register:**" not in server.library.get("a-test-article").path.read_text(encoding="utf-8")
-    # Nothing declared, so whatever is shown from now on is a guess and is marked
-    # as one -- which is a different claim from "the author said so".
-    assert cleared["inferred"] is True
-
-
-def test_an_unknown_register_is_refused(server, monkeypatch):
-    from fastapi import HTTPException
-
-    from app import server as server_module
-
-    monkeypatch.setattr(server_module, "ctx", lambda: server)
-    with pytest.raises(HTTPException) as caught:
-        server_module.set_register("a-test-article", server_module.RegisterBody(code="poetry"))
-    assert caught.value.status_code == 400
-
-
-def test_an_unknown_passage_is_refused(server, monkeypatch):
-    from fastapi import HTTPException
-
-    from app import server as server_module
-
-    monkeypatch.setattr(server_module, "ctx", lambda: server)
-    with pytest.raises(HTTPException) as caught:
-        server_module.set_register("no-such-article", server_module.RegisterBody(code="essay"))
-    assert caught.value.status_code == 404
-
-
-# ------------------------------------------------------- deleting a lesson --
 
 
 def test_deleting_a_lesson_takes_its_reading_progress_but_not_the_readers_words(server, monkeypatch, tmp_path):
@@ -658,51 +547,3 @@ def test_a_reset_copies_the_database_first(server, monkeypatch, tmp_path):
         assert saved.execute("SELECT COUNT(*) FROM words").fetchone()[0] == 5
     finally:
         saved.close()
-
-
-# ---------------------------------------------------- a lesson from writing --
-
-
-def test_a_lesson_from_your_own_writing_saves_the_version_it_weaves(server, monkeypatch):
-    """The lesson refers back to a revision the reader can actually see.
-
-    Without the save, the lesson would be the only copy of that text -- and
-    re-weaving the same piece at a different amount would leave nothing to compare
-    the two lessons against.
-    """
-    from app import server as server_module
-
-    monkeypatch.setattr(server_module, "ctx", lambda: server)
-    queued: dict = {}
-
-    class Job:
-        id = "job-1"
-        status = "queued"
-
-    def fake_start(self, text, title, level, ratio, weave):
-        queued.update(text=text, title=title, level=level, ratio=ratio, weave=weave)
-        return Job()
-
-    monkeypatch.setattr(server_module.App, "start_lesson_from_writing", fake_start)
-
-    result = server_module.writing_lesson(server_module.LessonBody(
-        text="Escribí sobre el río y el paseo largo de la tarde. " * 5,
-        level="B1", ratio=0.38, weave="sentence",
-    ))
-    assert result["job_id"] == "job-1"
-    piece = server.store.writing(result["writing_id"])
-    assert piece["revisions"], "the draft has to become a version of the piece"
-    assert result["revision"]["text"].startswith("Escribí")
-    assert queued["text"].startswith("Escribí")
-    assert queued["weave"] == "sentence" and queued["ratio"] == 0.38
-    assert queued["title"], "a job with no title is a blank row in the Activity panel"
-
-
-def test_a_lesson_from_nothing_is_refused(server, monkeypatch):
-    from app import server as server_module
-    from fastapi import HTTPException
-
-    monkeypatch.setattr(server_module, "ctx", lambda: server)
-    with pytest.raises(HTTPException) as caught:
-        server_module.writing_lesson(server_module.LessonBody(text="   "))
-    assert caught.value.status_code == 400

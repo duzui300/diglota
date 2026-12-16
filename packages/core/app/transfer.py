@@ -219,8 +219,6 @@ def _front_matter_lines(article: Article) -> list[str]:
         lines.append(f"- **Preview:** {article.preview}")
     if article.level:
         lines.append(f"- **Level:** {article.level}")
-    if article.register:
-        lines.append(f"- **Register:** {article.register}")
     if article.weave:
         lines.append(f"- **Weave:** {article.weave}")
     if article.date:
@@ -374,58 +372,6 @@ def stamp_text(
     return "\n".join(lines[:first] + kept + stamp + lines[last + 1:]) + trailing
 
 
-def set_front_matter_field(source: str, label: str, value: str) -> str | None:
-    """Set or clear one front-matter field, leaving every other line alone.
-
-    Returns the new text, or ``None`` when the file has no front-matter block to
-    write into. Creating one is not offered: it would mean regenerating the block
-    from the parsed article, and parsed articles are lossy in exactly the ways that
-    matter for a file the reader may have written by hand -- malformed markup parses
-    into literal text, and re-emitting it changes what it means. Refusing is the
-    honest answer rather than restructuring someone's document to hold one label.
-
-    An empty ``value`` removes the line. That is how a reader takes back a tag they
-    set: the app falls back to its own inference and says it is inferring, which is
-    a different claim from "the author declared this".
-
-    Same splice as the share stamp -- lines either side are passed through
-    untouched -- because the file is the author's, and the app's business in it is
-    one line at a time.
-
-    **This edits a file, not a passage, and a file can hold several passages.** The
-    corpus ships a compilation with four lessons under day headings and one
-    front-matter run between them, so a caller editing "the Register of this
-    passage" has to have established that the file holds only that passage -- see
-    ``Library.passages_per_file``. Called on a compilation this will write the line
-    into whichever passage owns that part of the block, which is a different lesson
-    from the one the reader was looking at. It did exactly that once.
-    """
-    lines, _fields, first, last = _scan_front(source)
-    if first is None:
-        return None
-
-    wanted = label.strip().lower().rstrip(":")
-    kept: list[str] = []
-    written = False
-    for line in lines[first:last + 1]:
-        field = _FIELD_RE.match(line)
-        key = field.group(1).strip().lower().rstrip(":") if field else ""
-        if key == wanted:
-            # The first occurrence is replaced, any later duplicates dropped: two
-            # Register lines would leave the reader with a tag they cannot change
-            # because the parser reads the first one.
-            if value and not written:
-                kept.append(f"- **{label}:** {value}")
-                written = True
-            continue
-        kept.append(line)
-    if value and not written:
-        kept.append(f"- **{label}:** {value}")
-
-    trailing = "\n" if source.endswith("\n") else ""
-    return "\n".join(lines[:first] + kept + lines[last + 1:]) + trailing
-
-
 def export_text(
     entry: Any, *, creator: str = "", origin: str = "", created: str | None = None
 ) -> str:
@@ -487,7 +433,6 @@ def inspect(text: str, *, library: Any = None, deck: list[dict[str, Any]] | None
         "url": article.url,
         "preview": article.preview,
         "level": article.level,
-        "register": article.register,
         "stats": stats,
         "suggested_filename": filename(article),
         "teaches": [p.to_dict() for p in article.focus_pairs()[:24]],

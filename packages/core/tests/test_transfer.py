@@ -92,69 +92,6 @@ def parsed(text: str = LESSON):
     return article
 
 
-# ---------------------------------------------------- editing the front matter --
-
-
-def test_setting_a_register_replaces_the_one_already_in_the_file():
-    out = transfer.set_front_matter_field(LESSON, "Register", "academic")
-    assert "- **Register:** academic" in out
-    assert "- **Register:** essay" not in out
-
-
-def test_editing_one_line_leaves_every_other_line_exactly_as_it_was():
-    """The file may be the reader's own writing, so the edit is one line: nothing is
-    reflowed, nothing is re-emitted from the parsed model, and the malformed glosses
-    this format has to survive stay exactly as malformed as they were."""
-    out = transfer.set_front_matter_field(LESSON, "Register", "news")
-    assert out.replace("- **Register:** news\n", "") == LESSON.replace("- **Register:** essay\n", "")
-
-
-def test_a_tag_can_be_added_to_a_passage_that_has_none():
-    without = LESSON.replace("- **Register:** essay\n", "")
-    out = transfer.set_front_matter_field(without, "Register", "fiction")
-    assert "- **Register:** fiction" in out
-    # ...and it lands where the parser will read it, not after the front matter ends.
-    assert parsed(out).register == "fiction"
-
-
-def test_clearing_a_tag_removes_the_line_rather_than_emptying_it():
-    """A line with an empty value would parse as a *declared* register of nothing and
-    shadow the inference; removing it hands the decision back to the app, which
-    then says the tag is inferred."""
-    out = transfer.set_front_matter_field(LESSON, "Register", "")
-    assert "Register" not in out
-    assert not parsed(out).register
-
-
-def test_a_second_register_line_is_dropped_while_setting_one():
-    """Two of them would leave the reader with a tag they cannot change, because the
-    parser reads the first."""
-    doubled = LESSON.replace("- **Register:** essay",
-                             "- **Register:** essay\n- **Register:** news")
-    out = transfer.set_front_matter_field(doubled, "Register", "academic")
-    assert out.count("**Register:**") == 1
-    assert parsed(out).register == "academic"
-
-
-def test_the_other_front_matter_fields_survive():
-    out = transfer.set_front_matter_field(LESSON, "Register", "news")
-    assert "### Article Identification & Preview" in out
-    assert "- **Article Title:** A Woven Lesson" in out
-    assert "- **Preview:** A short preview of what this is about." in out
-    assert out.endswith("\n")
-
-
-def test_a_file_with_no_front_matter_is_refused_rather_than_restructured():
-    """Writing a block would mean regenerating it from the parsed article, and a
-    parsed article is lossy in exactly the ways that matter for a file the reader
-    wrote by hand. Refusing is the honest answer."""
-    prose = "El arte se vuelve **más personal** (*more personal*) cada vez.\n"
-    assert transfer.set_front_matter_field(prose, "Register", "essay") is None
-
-
-# ------------------------------------------------------------------ fidelity --
-
-
 @pytest.mark.parametrize("folder", [CORPUS, IMPORTS])
 def test_every_lesson_survives_the_round_trip(folder):
     """The test that found the serialiser's bugs.
@@ -401,7 +338,6 @@ def test_inspect_describes_what_the_lesson_is():
     assert report["ok"] is True
     assert report["title"] == "A Woven Lesson"
     assert report["author"] == "Someone"
-    assert report["register"] == "essay"
     assert report["stats"]["words"] > 0
     assert report["anchor_count"] == 1
     assert report["grammar_count"] == 1

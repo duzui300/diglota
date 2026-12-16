@@ -18,10 +18,9 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot, drills, fetch, grading, transfer  # noqa: E402
+from app import diglot, fetch, transfer  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.config import Settings, url_origin  # noqa: E402
-from app.judge import Judge  # noqa: E402
 from app.languages import get_pair_or_default  # noqa: E402
 from app.llm import LLMClient, LLMError  # noqa: E402
 from app.runtime import App  # noqa: E402
@@ -91,7 +90,6 @@ def isolated_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "WEAVE_LLM_BASE_URL",
         "WEAVE_LLM_API_KEY",
         "WEAVE_LLM_MODEL",
-        "TYPESAFE_API_KEY",
         "DIGLOT_PAIR",
     ):
         monkeypatch.delenv(var, raising=False)
@@ -390,7 +388,6 @@ def test_fix07_run_tutor_lookup_pins_pair_across_mid_lookup_switch(isolated_app)
         "Estaba corriendo.",
         None,
         preserve_existing_cache=False,
-        from_warmer=False,
     )
     assert result["gloss"] == "to run"
     assert application.active_pair.id == "en-fr"
@@ -403,50 +400,6 @@ def test_fix07_run_tutor_lookup_pins_pair_across_mid_lookup_switch(isolated_app)
     assert application.store.cache_get(cache_key("gloss", "corriendo", pair=fr_pair)) is None
     assert application.store.cache_get(cache_key("gloss", "fold", "corriendo", pair=fr_pair)) is None
     assert application.store.cache_get(cache_key("gloss", "lemma", "correr", pair=fr_pair)) is None
-
-
-def test_fix08_scaffolding_accepts_gloss_adaptive(isolated_app):
-    _, client = isolated_app
-    headers = {"X-Diglota-Request": "1"}
-
-    ok = client.post(
-        "/api/scaffolding",
-        json={"kind": "gloss-adaptive", "slug": "red-threads-in-spanish"},
-        headers=headers,
-    )
-    assert ok.status_code == 200
-    assert ok.json()["ok"] is True
-
-    bad = client.post(
-        "/api/scaffolding",
-        json={"kind": "invalid-kind"},
-        headers=headers,
-    )
-    assert bad.status_code == 422
-
-
-def test_fix09_offline_drills_word_boundary_and_cloze_punctuation_grading():
-    article = diglot.parse_article(ES_LESSON, fallback_slug="red-threads")
-    assert article is not None
-
-    items = drills.build_offline_drills(article, limit=6)
-    red_drill = next(d for d in items if d["answer"].lower() == "red")
-    assert "sha_____" not in red_drill["prompt"]
-    assert "shared a _____" in red_drill["prompt"]
-
-    que_tal_drill = next(d for d in items if "que tal" in diglot.get_pair_or_default("en-es").target.fold(d["answer"]))
-    assert not que_tal_drill["answer"].startswith("¿")
-    assert not que_tal_drill["answer"].endswith("?")
-
-    grader = grading.Grading(Judge("", "jev-test"), tutor=None)
-    for attempt in ("Qué tal", "que tal", "¿Qué tal?", "  ¿qué tal?  "):
-        verdict = grader.grade_cloze(
-            sentence="Later everyone asked _____ in the warm courtyard.",
-            blank="¿Qué tal?",
-            target="¿Qué tal?",
-            attempt=attempt,
-        )
-        assert grading.is_correct("cloze", verdict.to_dict()) is True, f"failed on {attempt!r}"
 
 
 def test_fix10_library_progress_timestamps_and_future_schema_version_error(isolated_app, tmp_path: Path):
@@ -520,30 +473,6 @@ def test_fix11_stream_tutor_capture_and_cross_pair_quiz_drills_and_share(isolate
         assert "Hola " in body
         assert "mundo." in body
         assert "event: done" in body
-
-    seen_pairs: list[str] = []
-
-    class FakeLLM:
-        model = "fake-chat"
-
-        def complete_json(self, prompt: str, **_kwargs):
-            if "French" in prompt:
-                seen_pairs.append("en-fr")
-            elif "Spanish" in prompt:
-                seen_pairs.append("en-es")
-            return {"questions": [{"question": "Q?", "expected": "A"}], "drills": [{"en": "Hi", "es": "Salut"}]}, types.SimpleNamespace()
-
-    application.tutor = Tutor(FakeLLM(), pair=get_pair_or_default("en-es"))
-    fr_slug = next(e.article.slug for e in application.library.all(pair_id="en-fr"))
-
-    quiz_resp = client.get(f"/api/article/{fr_slug}/quiz")
-    assert quiz_resp.status_code == 200
-    assert quiz_resp.json()["source"] == "tutor"
-
-    drills_resp = client.get(f"/api/article/{fr_slug}/drills")
-    assert drills_resp.status_code == 200
-    assert drills_resp.json()["source"] == "tutor"
-    assert seen_pairs == ["en-fr", "en-fr"]
 
     application.store.add_word(term="le parapluie", lemma="parapluie", gloss="umbrella", language_pair="en-fr")
     application.store.add_word(term="la fenêtre", lemma="fenêtre", gloss="window", language_pair="en-fr")

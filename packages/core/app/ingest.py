@@ -41,8 +41,8 @@ from datetime import datetime, timezone
 from typing import Any, Sequence
 
 from .diglot import parse_article, parse_spans
-from .fetch import (MIN_SOURCE_WORDS, MIN_WRITING_WORDS, FetchError, blocks_from_text,
-                    extract_article, fetch_url, split_paragraphs)
+from .fetch import (MIN_SOURCE_WORDS, FetchError, blocks_from_text,
+                    extract_article, fetch_url)
 from .languages import DEFAULT_PAIR, LanguagePair, get_pair_or_default
 from .levels import (
     DEFAULT_LEVEL,
@@ -56,7 +56,6 @@ from .levels import (
     tolerance_for,
     weave_for,
 )
-from . import registers
 from .llm import LLMError, LLMResult, _strip_thinking
 from .tutor import SYSTEM, Tutor, cache_key
 
@@ -975,7 +974,6 @@ def assemble_markdown(
     grammar: list[dict],
     focus: list[dict],
     level: str | None,
-    register: str | None = None,
     weave: Weave | str | None = None,
     target: float | None = None,
     requested_level: Level | None = None,
@@ -999,8 +997,6 @@ def assemble_markdown(
     ]
     if level:
         lines.append(f"- **Level:** {level}")
-    if register:
-        lines.append(f"- **Register:** {register}")
     if target is not None:
         asked = requested_level.name if requested_level and requested_level.code != "auto" else "auto level"
         lines.append(f"- **{resolved.target.name}:** about {round(target * 100)}% ({asked})")
@@ -1050,105 +1046,12 @@ def assemble_markdown(
 # --------------------------------------------------------------------------- #
 
 
-def english_text(
-    tutor: Tutor, *, text: str, cache: Any = None, pair: LanguagePair | None = None,
-) -> tuple[str, str | None, list[str]]:
-    """Return ``(base_language_text, detected_language, notes)`` for writing imports."""
-    resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
-    key = cache_key("english", hashlib.sha1(text.encode("utf-8")).hexdigest()[:24], pair=resolved)
-    found = cache.get(key) if cache is not None else None
-    if not found:
-        found = tutor.to_english(text=text)
-        if cache is not None and found:
-            cache.put(key, found)
-
-    language = str(found.get("language_name") or "").strip()
-    if not language or str(found.get("language") or "").strip().lower().startswith(resolved.base.code.lower()):
-        return text, None, []
-
-    english = str(found.get("english") or "").strip()
-    if not english:
-        raise ImportError_(
-            f"the passage could not be put into {resolved.base.name}, and the diglot format needs a "
-            f"{resolved.base.name} base to weave {resolved.target.name} into"
-        )
-    notes: list[str] = []
-    return _keep_paragraph_shape(english, text, notes), language, notes
-
-
-def _keep_paragraph_shape(english: str, source: str, notes: list[str]) -> str:
-    """One paragraph out for one paragraph in.
-
-    The same failure the weave has: a model handed five paragraphs can return one
-    enormous block, and the reader then gets a wall of text. The content is all
-    there, so the breaks are recovered from the source's own shape rather than the
-    translation being thrown away -- which is what _redistribute already does for
-    the weave.
-    """
-    wanted = split_paragraphs(source)
-    got = split_paragraphs(english)
-    if len(got) == len(wanted):
-        return english
-    if len(got) < len(wanted):
-        fixed = _redistribute(got, wanted)
-        if len(fixed) == len(wanted):
-            notes.append(
-                f"the translation came back as {len(got)} paragraph(s) against {len(wanted)} "
-                "-- the breaks were rebuilt from yours"
-            )
-            return "\n\n".join(fixed)
-    notes.append(f"the translation came back as {len(got)} paragraph(s) against {len(wanted)}")
-    return english
-
-
-def import_writing(
-    *,
-    text: str,
-    settings: Any,
-    tutor: Tutor,
-    title: str | None = None,
-    judge: Any = None,
-    progress: Any = None,
-    level_code: str | None = None,
-    ratio: float | None = None,
-    weave: "Weave | str | None" = None,
-    cache: Any = None,
-    already_taught: Sequence[str] | None = None,
-    already_explained: Sequence[str] | None = None,
-    mature_words: Sequence[str] = (),
-    review_words: Sequence[str] = (),
-    pair: LanguagePair | None = None,
-) -> dict[str, Any]:
-    """Turn something the reader wrote into a lesson, in whatever language."""
-    resolved = pair or getattr(tutor, "pair", None) or get_pair_or_default(getattr(settings, "active_pair", None))
-    progress = progress or _SilentProgress()
-    progress.step("Reading what you wrote", done=0, total=1)
-    english, language, notes = english_text(tutor, text=text, cache=cache, pair=resolved)
-    progress.check()
-
-    report = import_article(
-        text=english, settings=settings, tutor=tutor, title_hint=title, judge=judge,
-        progress=progress, level_code=level_code, ratio=ratio, weave=weave, cache=cache,
-        source_label=("your own writing" if not language
-                      else f"your own writing, written in {language}"),
-        source_id=f"writing:{hashlib.sha1(text.encode('utf-8')).hexdigest()}",
-        min_words=MIN_WRITING_WORDS,
-        already_taught=already_taught, already_explained=already_explained,
-        mature_words=mature_words, review_words=review_words,
-        pair=resolved,
-    )
-    report["notes"] = notes + report["notes"]
-    report["source_language"] = language
-    return report
-
-
 def import_article(
     *,
     url: str | None = None,
     settings: Any,
     tutor: Tutor,
     title_hint: str | None = None,
-    judge: Any = None,
     progress: Any = None,
     level_code: str | None = None,
     ratio: float | None = None,
@@ -1165,33 +1068,7 @@ def import_article(
     review_words: Sequence[str] = (),
     pair: LanguagePair | None = None,
 ) -> dict[str, Any]:
-    """Fetch, extract, weave and shelve one article. Returns a report.
-
-    ``text`` is the reader's own paste, standing in for the fetch and the
-    extraction: some pages cannot be fetched at all -- paywalls, JavaScript-only
-    readers, hosts this machine cannot reach -- but the reader can read them and
-    copy them out. Everything after that point is the same pipeline, which is the
-    point: a pasted article is a lesson like any other, with the same three dials,
-    the same notes and the same front matter. ``source_url`` is where it came
-    from, kept for the reader's reference without being fetched.
-
-    ``source_label`` and ``source_id`` are provenance for a lesson that had no
-    page behind it: what to write on the front matter's ``Source:`` line when there
-    is no URL, and what the slug should digest so that two different sources do not
-    become one lesson. See ``import_writing``.
-
-    ``level_code``, ``ratio`` and ``weave`` are the learner's three dials: what
-    kind of Spanish the lesson may use, how much of it there should be, and what
-    unit it arrives in. All three are optional -- with none, the app estimates a
-    level afterwards and weaves to its own defaults. With any, the choice is
-    honoured and recorded in the lesson's front matter so the file says how it
-    was made.
-
-    ``progress`` is the job context: it receives a step name and unit counts so
-    the Activity panel can show "weaving passage 3 of 7" rather than a spinner,
-    and it is asked to check for cancellation between stages. Passing ``None``
-    runs the import silently, which is what the tests do.
-    """
+    """Fetch, extract, weave and shelve one article. Returns a report."""
     progress = progress or _SilentProgress()
     requested_level = resolve_level(level_code)
     grain = resolve_weave(weave)
@@ -1279,7 +1156,6 @@ def import_article(
         if cache is not None and focus:
             cache.put(f_key, focus)
     level: str | None = requested_level.code if requested_level.code != "auto" else None
-    register: str | None = None
 
     progress.check()
     target_name = pair.target.name
@@ -1433,30 +1309,11 @@ def import_article(
             vocab, grammar = [], []
     preview = textwrap.shorten(" ".join(paragraphs[0].split()), width=320, placeholder=" ...")
 
-    # Place the lesson on the CEFR scale and classify its register. If the
-    # learner picked a level explicitly, never override their choice -- still
-    # query Jev when available so the register is judged rather than guessed.
-    if judge is not None and getattr(judge, "available", False):
-        if level is None:
-            progress.step("Placing the lesson on the CEFR scale", done=done_units + 1, total=total_units)
-        try:
-            verdict = judge.rate_difficulty(title=title, sample=whole, spanish_ratio=measured)
-            if level is None and verdict.ok and verdict.probabilities:
-                best = max(verdict.probabilities, key=lambda k: verdict.probabilities[k])
-                level = (verdict.labels.get(str(best)) or "").split(" - ")[0].strip() or None
-            judged = (verdict.choice_of("register") or "").strip().lower()
-            register = judged if judged in registers.CODES else None
-        except Exception as exc:  # a missing level/register must not fail an import
-            notes.append(f"level estimate failed: {type(exc).__name__}")
-
-    # The slug's digest identifies the source: the URL for a fetch, the text for a
-    # paste -- which has no URL -- and whatever the caller names for a lesson with
-    # no page behind it at all. Two lessons from two sources must not be one.
     source_id = source_id or final_url or f"pasted:{hashlib.sha1((text or '').encode('utf-8')).hexdigest()}"
     base_slug = slugify(title, source_id)
     markdown = assemble_markdown(
         title=title, byline=extracted.get("byline"), url=final_url, preview=preview,
-        items=out_items, vocab=vocab, grammar=grammar, focus=focus, level=level, register=register,
+        items=out_items, vocab=vocab, grammar=grammar, focus=focus, level=level,
         weave=grain, target=target, requested_level=requested_level,
         source_note=source_label or ("pasted text" if pasted else None),
         pair=pair,
@@ -1498,7 +1355,6 @@ def import_article(
         "url": final_url,
         "path": str(path),
         "level": article.level,
-        "register": article.register,
         "weave": grain.code,
         "weave_name": grain.name,
         "focus": [f["es"] for f in focus],

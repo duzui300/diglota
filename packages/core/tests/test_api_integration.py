@@ -15,11 +15,10 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import corpus, diglot, fetch, ingest, library as library_mod, reading, srs  # noqa: E402
+from app import diglot, fetch, ingest, library as library_mod, srs  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.jobs import DONE, HISTORY_LIMIT, JobManager  # noqa: E402
-from app.judge import Judge  # noqa: E402
 from app.llm import LLMClient, LLMError  # noqa: E402
 from app.runtime import App  # noqa: E402
 from app.store import Store  # noqa: E402
@@ -73,7 +72,6 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "WEAVE_LLM_BASE_URL",
         "WEAVE_LLM_API_KEY",
         "WEAVE_LLM_MODEL",
-        "TYPESAFE_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -124,16 +122,10 @@ def test_core_endpoints_and_static_js_mime(isolated_env):
     assert art_data["blocks"]
     assert "coverage" in art_data
 
-    application.store.save_quote(
-        text="La cuestión principal importa.",
-        es="La cuestión principal importa.",
-        article_slug=slug,
-    )
     lookup = client.get("/api/word/lookup", params={"term": "cuestion", "slug": slug})
     assert lookup.status_code == 200
     lookup_data = lookup.json()
     assert lookup_data["gloss"] == "the question"
-    assert len(lookup_data["quotes"]) == 1
 
     saved = client.post(
         "/api/word/save",
@@ -294,29 +286,6 @@ def test_llm_client_handles_http_200_error_and_empty_choices(monkeypatch):
         client_empty.complete("hello")
 
 
-def test_judge_passes_api_key_to_typesafe_client(monkeypatch):
-    captured: dict[str, object] = {}
-
-    class FakeTypeSafeClient:
-        def __init__(self, *, model: str, api_key: str = "") -> None:
-            captured["model"] = model
-            captured["api_key"] = api_key
-
-        def close(self) -> None:
-            captured["closed"] = True
-
-    fake_sdk = types.SimpleNamespace(TypeSafeClient=FakeTypeSafeClient)
-    monkeypatch.setitem(sys.modules, "typesafe_sdk", fake_sdk)
-
-    judge = Judge(api_key="ts-key-123", model="jev-test")
-    client = judge._get_client()
-    assert isinstance(client, FakeTypeSafeClient)
-    assert captured["api_key"] == "ts-key-123"
-    assert captured["model"] == "jev-test"
-    judge.close()
-    assert captured.get("closed") is True
-
-
 def test_job_manager_trim_prunes_evicted_rows_from_sqlite(tmp_path):
     store = Store(tmp_path / "jobs.db")
     mgr = JobManager(workers=1, store=store)
@@ -398,25 +367,7 @@ def test_performance_invariants(isolated_env, monkeypatch):
     application.library.refresh()
     assert parse_calls == 1, "only the modified file should be re-parsed"
 
-    graph_builds = 0
-    real_build_graph = corpus.build_graph
-
-    def counting_build_graph(*args, **kwargs):
-        nonlocal graph_builds
-        graph_builds += 1
-        return real_build_graph(*args, **kwargs)
-
-    monkeypatch.setattr(corpus, "build_graph", counting_build_graph)
-    first_graph = application.corpus_graph()
-    assert graph_builds == 1
-
     application.store.add_word(term="memoria", lemma="memoria", gloss="memory")
-    second_graph = application.corpus_graph()
-    assert graph_builds == 1, "deck changes must reuse cached graph topology"
-    assert first_graph["edges"] == second_graph["edges"]
-    first_cov = {n["slug"]: n["coverage"] for n in first_graph["nodes"]}
-    second_cov = {n["slug"]: n["coverage"] for n in second_graph["nodes"]}
-    assert any(second_cov[s] > first_cov[s] for s in second_cov)
 
     preview_calls = 0
     real_preview = srs.preview
@@ -441,23 +392,6 @@ def test_performance_invariants(isolated_env, monkeypatch):
     assert art.focus_pairs() == art.focus_pairs()
     assert art._focus_pairs_cache is not None
 
-    monkeypatch.setattr(reading, "_CACHE_LIMIT", 3)
-    reading._CACHE.clear()
-    arts = [
-        diglot.parse_article(f"# Title {i}\n\nLa palabra numero {i} cambia.", fallback_slug=f"a-{i}")
-        for i in range(4)
-    ]
-    for a in arts[:3]:
-        assert a is not None
-        reading.windows_for(a)
-    reading.windows_for(arts[0])
-    reading.windows_for(arts[3])
-    assert len(reading._CACHE) == 3
-    key0 = f"en-es:{diglot.content_fingerprint(arts[0])}"
-    key1 = f"en-es:{diglot.content_fingerprint(arts[1])}"
-    assert key0 in reading._CACHE, "recently accessed entry must survive LRU eviction"
-    assert key1 not in reading._CACHE, "least recently used entry should be evicted"
-
 
 def test_llm_error_handler_returns_502(isolated_env):
     application, client = isolated_env
@@ -474,3 +408,221 @@ def test_llm_error_handler_returns_502(isolated_env):
     )
     assert resp.status_code == 502
     assert "upstream gateway timed out" in resp.json()["detail"]
+
+
+def test_schema_v4_to_v5_migration_preserves_core_data_and_drops_dead_tables(tmp_path: Path):
+    import sqlite3
+    from app.storage.schema import DEAD_V4_TABLES, SCHEMA_VERSION
+
+    db_path = tmp_path / "v4.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE words (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            lemma TEXT NOT NULL,
+            term TEXT NOT NULL,
+            gloss TEXT,
+            pos TEXT,
+            note TEXT,
+            article_slug TEXT,
+            context TEXT,
+            created_at TEXT NOT NULL,
+            language_pair TEXT NOT NULL DEFAULT 'en-es',
+            UNIQUE (language_pair, lemma)
+        );
+        CREATE TABLE cards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            word_id INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL DEFAULT 'recall',
+            stability REAL NOT NULL DEFAULT 0.0,
+            difficulty REAL NOT NULL DEFAULT 0.0,
+            state TEXT NOT NULL DEFAULT 'new',
+            interval_days REAL NOT NULL DEFAULT 0.0,
+            reps INTEGER NOT NULL DEFAULT 0,
+            lapses INTEGER NOT NULL DEFAULT 0,
+            last_review TEXT,
+            due_at TEXT NOT NULL,
+            UNIQUE (word_id, kind)
+        );
+        CREATE TABLE reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+            rating TEXT NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            elapsed_ms INTEGER DEFAULT 0,
+            prev_state TEXT
+        );
+        CREATE TABLE article_progress (
+            language_pair TEXT NOT NULL DEFAULT 'en-es',
+            slug TEXT NOT NULL,
+            position REAL NOT NULL DEFAULT 0,
+            completed_at TEXT,
+            last_opened_at TEXT,
+            seconds_spent INTEGER NOT NULL DEFAULT 0,
+            credited_to REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY (language_pair, slug)
+        );
+        CREATE TABLE events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            slug TEXT,
+            amount REAL NOT NULL DEFAULT 0,
+            language_pair TEXT NOT NULL DEFAULT 'en-es'
+        );
+        CREATE TABLE cache (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE lookups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            term TEXT NOT NULL,
+            lemma TEXT,
+            gloss TEXT,
+            article_slug TEXT,
+            context TEXT,
+            at TEXT NOT NULL,
+            language_pair TEXT NOT NULL DEFAULT 'en-es'
+        );
+        CREATE TABLE jobs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL,
+            step TEXT NOT NULL DEFAULT '',
+            done INTEGER NOT NULL DEFAULT 0,
+            total INTEGER NOT NULL DEFAULT 0,
+            detail TEXT NOT NULL DEFAULT '',
+            error TEXT,
+            result TEXT,
+            created_at TEXT NOT NULL,
+            finished_at TEXT,
+            language_pair TEXT NOT NULL DEFAULT 'en-es'
+        );
+        CREATE TABLE quiz_attempts (id INTEGER PRIMARY KEY);
+        CREATE TABLE exposure (day TEXT NOT NULL);
+        CREATE TABLE scaffolding (id INTEGER PRIMARY KEY);
+        CREATE TABLE quotes (id INTEGER PRIMARY KEY);
+        CREATE TABLE challenges (id INTEGER PRIMARY KEY);
+        CREATE TABLE writings (id INTEGER PRIMARY KEY);
+        CREATE TABLE revisions (id INTEGER PRIMARY KEY);
+
+        INSERT INTO words (lemma, term, gloss, created_at, language_pair)
+        VALUES ('idioma', 'el idioma', 'language', '2026-01-01T00:00:00+00:00', 'en-es');
+        INSERT INTO cards (word_id, due_at) VALUES (1, '2026-01-01T00:00:00+00:00');
+        INSERT INTO article_progress (language_pair, slug, position, completed_at, last_opened_at, seconds_spent, credited_to)
+        VALUES ('en-es', 'memory-language', 1.0, '2026-01-02T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 90, 1.0);
+        INSERT INTO lookups (term, lemma, gloss, at, language_pair)
+        VALUES ('cuestión', 'cuestión', 'question', '2026-01-02T00:00:00+00:00', 'en-es');
+        PRAGMA user_version = 4;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(db_path)
+    try:
+        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        backups = list((tmp_path / "backups").glob("v4-legacy-v4-*.db"))
+        assert len(backups) == 1
+
+        tables = {
+            row[0]
+            for row in store.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        assert tables == {
+            "words", "cards", "reviews", "article_progress",
+            "events", "cache", "lookups", "jobs",
+        }
+        assert not (tables & set(DEAD_V4_TABLES))
+        assert store.word_count(language_pair="en-es") == 1
+        assert store.progress_for("memory-language")["completed_at"] == "2026-01-02T00:00:00+00:00"
+        assert store.lookup_count("cuestión") == 1
+    finally:
+        store.close()
+
+    reopened = Store(db_path)
+    try:
+        assert reopened.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert len(list((tmp_path / "backups").glob("v4-legacy-v4-*.db"))) == 1
+        assert reopened.word_count(language_pair="en-es") == 1
+    finally:
+        reopened.close()
+
+
+def test_lightweight_stats_endpoint_and_removed_routes(isolated_env):
+    application, client = isolated_env
+    headers = {"X-Diglota-Request": "1"}
+
+    entries = application.library.all(pair_id="en-es")
+    assert len(entries) == 2
+    first_slug = entries[0].article.slug
+    second_slug = entries[1].article.slug
+    first_target_words = entries[0].article.stats()["target_words"]
+    second_target_words = entries[1].article.stats()["target_words"]
+
+    client.post(
+        f"/api/article/{first_slug}/progress",
+        json={"position": 1.0, "seconds": 60, "completed": True},
+        headers=headers,
+    )
+    client.post(
+        f"/api/article/{second_slug}/progress",
+        json={"position": 0.5, "seconds": 30, "completed": False},
+        headers=headers,
+    )
+    saved_word = client.post(
+        "/api/word/save",
+        json={"term": "idioma", "lemma": "idioma", "gloss": "language", "article_slug": first_slug},
+        headers=headers,
+    ).json()["word"]
+    card_id = application.store.conn.execute(
+        "SELECT id FROM cards WHERE word_id = ?", (saved_word["id"],)
+    ).fetchone()[0]
+    application.store.review_card(card_id, "good")
+    with application.store.write() as conn:
+        conn.execute(
+            "UPDATE cards SET due_at = '2020-01-01T00:00:00+00:00' WHERE id = ?",
+            (card_id,),
+        )
+    for _ in range(3):
+        application.store.log_lookup(
+            term="memoria", lemma="memoria", gloss="memory", article_slug=first_slug
+        )
+
+    resp = client.get("/api/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["articles_total"] == 2
+    assert data["articles_finished"] == 1
+    assert data["articles_started"] == 1
+    assert data["target_words_read"] == first_target_words + round(second_target_words * 0.5)
+    assert data["words_saved"] == 1
+    assert data["due_today"] == 1
+    assert data["streak_days"] >= 1
+    assert set(data["stages"]) == {"new", "learning", "young", "mature"}
+    assert len(data["activity_30d"]) == 30
+    assert data["activity_30d"][-1]["reads"] >= 2
+    assert data["activity_30d"][-1]["reviews"] == 1
+    assert [row["lemma"] for row in data["frequent_lookups"]] == ["memoria"]
+    assert len(data["articles"]) == 2
+    by_slug = {row["slug"]: row for row in data["articles"]}
+    assert by_slug[first_slug]["completed"] is True
+    assert by_slug[first_slug]["scroll_pct"] == 1.0
+    assert by_slug[second_slug]["completed"] is False
+    assert by_slug[second_slug]["scroll_pct"] == 0.5
+
+    for removed_path in (
+        "/api/writing",
+        "/api/quotes",
+        "/api/challenge",
+        "/api/analytics/reading",
+        "/api/registers",
+        f"/api/article/{first_slug}/quiz",
+        f"/api/article/{first_slug}/drills",
+    ):
+        assert client.get(removed_path).status_code == 404, removed_path

@@ -19,10 +19,6 @@ class ProgressBody(BaseModel):
     completed: bool = False
 
 
-class RegisterBody(BaseModel):
-    code: str | None = None
-
-
 class SaveWordBody(BaseModel):
     term: str
     gloss: str | None = None
@@ -53,15 +49,6 @@ class ClozeBody(BaseModel):
     sentence: str
 
 
-class AttemptBody(BaseModel):
-    kind: str = Field(pattern="^(translate|cloze|comprehension)$")
-    question: str = ""
-    answer: str
-    source: str | None = None
-    reference: str | None = None
-    slug: str | None = None
-
-
 class ImportBody(BaseModel):
     url: str | None = None
     text: str | None = None
@@ -75,11 +62,6 @@ class ImportBody(BaseModel):
 class ExtractFileBody(BaseModel):
     filename: str
     content_base64: str
-
-
-class DiscoverBody(BaseModel):
-    query: str
-    exclude: list[str] = []
 
 
 class ExplainBody(BaseModel):
@@ -103,9 +85,6 @@ class SettingsBody(BaseModel):
     weave_llm_base_url: str | None = None
     weave_llm_api_key: str | None = None
     weave_llm_model: str | None = None
-    warm_glosses: str | None = None
-    typesafe_api_key: str | None = None
-    typesafe_model: str | None = None
     active_pair: str | None = None
 
 
@@ -119,50 +98,8 @@ class TestSettingsBody(BaseModel):
     model: str | None = None
 
 
-class QuoteBody(BaseModel):
-    slug: str
-    block_index: int
-    text: str
-
-
-class QuoteNoteBody(BaseModel):
-    note: str = ""
-
-
-class ScaffoldingBody(BaseModel):
-    kind: str = Field(pattern="^(gloss-on|gloss-off|gloss-adaptive|spanish-only|target-only|focus)$")
-    slug: str | None = None
-
-
 class PreviewBody(BaseModel):
     level: str | None = None
     ratio: float | None = None
     weave: str | None = None
     subject: str | None = None
-
-
-class WritingBody(BaseModel):
-    text: str
-    prompt: str = ""
-    words: list[str] = []
-
-
-class DraftBody(WritingBody):
-    writing_id: int | None = None
-
-
-class ImproveBody(WritingBody):
-    mode: str = "grammar"
-
-
-class LessonBody(WritingBody):
-    writing_id: int | None = None
-    title: str | None = None
-    level: str | None = None
-    ratio: float | None = None
-    weave: str | None = None
-
-
-class ChallengeBody(BaseModel):
-    kind: str
-    target: int | None = None

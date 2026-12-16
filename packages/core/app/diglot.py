@@ -232,10 +232,6 @@ class Article:
     grammar: list[GrammarNote]
     source: str
     level: str | None = None
-    register: str | None = None
-    # The grain the lesson was woven at: phrases inside sentences, or whole
-    # sentences. Read from the front matter, so a lesson says how it was made --
-    # the same reason the level and the amount are recorded there.
     weave: str | None = None
     language_pair: str = DEFAULT_PAIR_ID
     base_lang: str = DEFAULT_PAIR.base.code
@@ -255,7 +251,6 @@ class Article:
             "date": self.date,
             "day": self.day,
             "level": self.level,
-            "register": self.register,
             "weave": self.weave,
             "language_pair": self.language_pair,
             "base_lang": self.base_lang,
@@ -813,7 +808,7 @@ def parse_article(
     resolved_pair: LanguagePair = pair if isinstance(pair, LanguagePair) else get_pair_or_default(pair)
     lines = source.splitlines()
 
-    title = author = url = preview = date = level = register = weave = None
+    title = author = url = preview = date = level = weave = None
     body: list[Block] = []
     vocab_lines: list[str] = []
     grammar_lines: list[str] = []
@@ -910,8 +905,6 @@ def parse_article(
                     preview = value
                 elif "level" in key or "cefr" in key:
                     level = value
-                elif "register" in key or "genre" in key or "text type" in key:
-                    register = value.strip().lower()
                 elif "weave" in key or "grain" in key:
                     weave = value.strip().lower()
                 elif "language pair" in key or key == "languages":
@@ -1003,7 +996,6 @@ def parse_article(
         grammar=grammar,
         source=fallback_slug,
         level=level,
-        register=register,
         weave=weave,
         language_pair=resolved_pair.id,
         base_lang=resolved_pair.base.code,

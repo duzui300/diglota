@@ -16,7 +16,6 @@ from app import ingest  # noqa: E402
 from app import levels  # noqa: E402
 from app import srs  # noqa: E402
 from app import vocab  # noqa: E402
-from app.recommend import probe_words, score_text  # noqa: E402
 from app.store import Store  # noqa: E402
 
 NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
@@ -747,7 +746,7 @@ def test_the_grain_is_written_into_the_lesson_and_read_back():
     markdown = ingest.assemble_markdown(
         title="A Test Article", byline=None, url="https://example.com/a",
         preview="A preview.", items=[("p", "El genoma es un libro.")],
-        vocab=[], grammar=[], focus=[], level="B1", register="reportage",
+        vocab=[], grammar=[], focus=[], level="B1",
         weave="sentence", target=0.54,
     )
     assert "- **Weave:** Whole sentences only" in markdown
@@ -941,172 +940,6 @@ def test_neither_a_link_nor_a_paste_is_refused(monkeypatch, tmp_path):
     assert "paste" in str(caught.value) or "link" in str(caught.value)
 
 
-# ------------------------------------------------- the reader's own writing --
-
-
-def _bilingual_tutor(*, language="Spanish", english=None, weave_text=None):
-    """A real tutor over a scripted client, so the prompts under test are the real
-    ones and the answers are the shapes the model actually returns."""
-    from app.llm import LLMResult
-    from app.tutor import Tutor as RealTutor
-
-    class Client:
-        def __init__(self):
-            self.prompts: list[str] = []
-
-        def complete_json(self, prompt, **kwargs):
-            self.prompts.append(prompt)
-            if "language_name" in prompt:
-                return {"language": "en" if language == "English" else "xx",
-                        "language_name": language, "english": english or ""}, None
-            if "post-reading anchors" in prompt:
-                return {"vocab": [], "grammar": []}, None
-            return {"items": [{"es": "la casa", "en": "the house", "kind": "noun"}]}, None
-
-        def complete(self, prompt, *a, **k):
-            self.prompts.append(prompt)
-            return LLMResult(
-                text=weave_text or "La casa es grande. The house is big and the room is bright.")
-
-    return RealTutor(Client())
-
-
-class _WritingSettings:
-    proxy = None
-
-    def __init__(self, tmp_path):
-        self.library_dir = tmp_path
-
-
-def test_a_piece_written_in_english_is_woven_from_the_readers_own_words():
-    """The translation step runs on every piece, so the case that has to be right
-    is the one where it should do nothing. A model asked to put English "into
-    English" paraphrases it, and this is the reader's own writing: their words are
-    the point, so the model is trusted for its judgement only."""
-    from app import ingest
-
-    mine = "I walked to the river and watched the water for an hour. " * 6
-    tutor = _bilingual_tutor(language="English", english="A smoothed over retelling, not their words.")
-    english, language, notes = ingest.english_text(tutor, text=mine)
-    assert english == mine, "their text must come back untouched"
-    assert language is None, "nothing was translated, so there is no language to report"
-    assert notes == []
-
-
-def test_a_piece_written_in_spanish_is_put_into_english_first():
-    """The diglot format is English prose with Spanish woven in, so a Spanish
-    passage has to be rendered before it can be woven at all."""
-    from app import ingest
-
-    english, language, notes = ingest.english_text(
-        _bilingual_tutor(language="Spanish", english="The house is big."),
-        text="La casa es grande.",
-    )
-    assert english == "The house is big."
-    assert language == "Spanish"
-
-
-def test_the_translation_is_cached_so_reweaving_does_not_pay_twice():
-    """Re-weaving a piece at a different amount must not buy the same translation
-    again -- the dials are meant to be tried."""
-    from app import ingest
-
-    class Cache:
-        def __init__(self):
-            self.store: dict = {}
-
-        def get(self, key):
-            return self.store.get(key)
-
-        def put(self, key, value):
-            self.store[key] = value
-
-    cache = Cache()
-    tutor = _bilingual_tutor(language="French", english="The house is big.")
-    ingest.english_text(tutor, text="La maison est grande.", cache=cache)
-    asked = len(tutor.client.prompts)
-    again, language, _ = ingest.english_text(tutor, text="La maison est grande.", cache=cache)
-    assert again == "The house is big." and language == "French"
-    assert len(tutor.client.prompts) == asked, "the second call should be a cache hit"
-
-
-def test_a_merged_translation_is_resplit_to_the_writers_paragraphs():
-    """A model handed five paragraphs can return one enormous block, which the
-    reader then gets as a wall of text. The content is all there, so the breaks are
-    recovered from the source rather than the translation being thrown away."""
-    from app import ingest
-
-    source = "\n\n".join(
-        f"Paragraph {n} of my own writing, about the river and the walk. " * 3 for n in range(3)
-    )
-    merged = " ".join(source.split())
-    english, language, notes = ingest.english_text(
-        _bilingual_tutor(language="Spanish", english=merged), text=source)
-    assert english.count("\n\n") == 2, english
-    assert language == "Spanish"
-    assert any("paragraph" in note for note in notes), notes
-
-
-def test_a_translation_that_fails_entirely_says_so_rather_than_writing_an_empty_lesson():
-    from app import ingest
-
-    with pytest.raises(ingest.ImportError_) as caught:
-        ingest.english_text(_bilingual_tutor(language="Chinese", english=""), text="你好。" * 40)
-    assert "English" in str(caught.value)
-
-
-def test_a_lesson_made_from_writing_records_where_it_came_from(monkeypatch, tmp_path):
-    """It is a lesson like any other -- the same dials, the same anchors, the same
-    reader -- and the front matter says the source was the reader's own writing,
-    and in what language, so the file explains itself a year later."""
-    from app import ingest
-
-    def no_network(*a, **k):
-        raise AssertionError("a piece you wrote must not touch the network")
-
-    monkeypatch.setattr(ingest, "fetch_url", no_network)
-    monkeypatch.setattr(ingest, "extract_article", no_network)
-
-    mine = "Escribí sobre el río y el paseo largo de la tarde. " * 8
-    result = ingest.import_writing(
-        text=mine, settings=_WritingSettings(tmp_path),
-        tutor=_bilingual_tutor(language="Spanish",
-                               english=("I wrote about the river and the long walk in the afternoon. " * 8)),
-        title="El río", level_code="B1", ratio=0.38, weave="sentence",
-    )
-    assert result["source_language"] == "Spanish"
-    assert result["title"] == "El río"
-    written = (tmp_path / f"{result['slug']}.md").read_text(encoding="utf-8")
-    assert "- **Source:** your own writing, written in Spanish" in written
-    assert "- **Direct URL:**" not in written
-    assert "- **Weave:** Whole sentences only" in written
-
-
-def test_a_rewritten_piece_is_a_different_lesson(tmp_path):
-    """The original passage identifies the lesson, so a revision must not take the
-    slug of the version before it -- and asking twice for the same text must not
-    write over the first file either."""
-    from app import ingest
-
-    first = "Escribí sobre el río. " * 20
-    second = "Escribí sobre el río y el mar. " * 20
-    english = "I wrote about the river and the long walk in the afternoon. " * 12
-
-    def run(text):
-        return ingest.import_writing(
-            text=text, settings=_WritingSettings(tmp_path),
-            tutor=_bilingual_tutor(language="Spanish", english=english),
-            title="El río", level_code="B1", ratio=0.38,
-        )
-
-    one = run(first)
-    two = run(second)
-    three = run(first)
-    assert one["slug"] != two["slug"], "a revision is not the piece it revised"
-    assert one["slug"] != three["slug"], "and a repeat does not overwrite the file"
-    assert (tmp_path / f"{one['slug']}.md").is_file()
-
-
 def test_import_survives_failing_post_reading_notes(monkeypatch, tmp_path):
     """The weave is the expensive part; losing the anchors at the last step
     must not throw the article away. A DNS blip during an import is what
@@ -1151,7 +984,7 @@ def test_import_survives_failing_post_reading_notes(monkeypatch, tmp_path):
         library_dir = tmp_path
 
     result = ingest.import_article(url="https://example.com/a", settings=Settings(),
-                                   tutor=FakeTutor(), judge=None, weave="sentence")
+                                   tutor=FakeTutor(), weave="sentence")
     assert result["anchors"] == {"vocab": 0, "grammar": 0}
     # The grain reaches the weaver and comes back in the report: a dial that is
     # accepted and then dropped on the floor is worse than no dial.
@@ -1197,43 +1030,3 @@ def test_frequent_lookups_can_skip_function_words(store):
 
     filtered = store.frequent_lookups(minimum=2, skip={"del", "a", "la"})
     assert [row["lemma"] for row in filtered] == ["genoma"]
-
-
-def test_probe_words_extracts_content_words():
-    probes = probe_words([{"term": "el genoma", "gloss": "the genome"}])
-    assert probes == {"el genoma": ["genome"]}
-
-
-def test_probe_words_skips_stopwords_and_short_words():
-    probes = probe_words([{"term": "a la vez", "gloss": "at the same moment"}])
-    # "moment" is the only content word long enough to be usable evidence:
-    # "same" and "time" are too common to prove two texts share a topic.
-    assert probes == {"a la vez": ["moment"]}
-
-
-def test_probe_words_ignores_glossless_words():
-    assert probe_words([{"term": "x", "gloss": None}]) == {}
-
-
-def test_score_text_counts_matching_words():
-    probes = {"el genoma": ["genome"], "la célula": ["cell"]}
-    score, hits = score_text("The genome contains many cells.", probes)
-    assert score == pytest.approx(1.0)
-    assert set(hits) == {"el genoma", "la célula"}
-
-
-def test_score_text_uses_stems():
-    probes = {"el genoma": ["genome"]}
-    score, _ = score_text("Genomic studies of genomes.", probes)
-    assert score == pytest.approx(1.0)
-
-
-def test_score_text_is_a_fraction_of_the_whole_deck():
-    probes = {"el genoma": ["genome"], "la célula": ["cell"], "el arte": ["painting"]}
-    score, hits = score_text("A text about the genome only.", probes)
-    assert score == pytest.approx(1 / 3)
-    assert hits == ["el genoma"]
-
-
-def test_score_text_with_no_probes_is_zero():
-    assert score_text("anything", {}) == (0.0, [])

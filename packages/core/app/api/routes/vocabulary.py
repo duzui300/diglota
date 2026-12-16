@@ -50,7 +50,6 @@ def lookup(
         article_slug=slug, context=sentence or None, language_pair=pair_id,
     )
     data["looked_up_before"] = application.store.lookup_count(lemma, language_pair=pair_id)
-    data["quotes"] = application.store.quotes_using(term, language_pair=pair_id)
     return data
 
 

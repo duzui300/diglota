@@ -10,7 +10,17 @@ from pathlib import Path
 
 log = logging.getLogger("diglot.store")
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+
+DEAD_V4_TABLES = (
+    "quiz_attempts",
+    "exposure",
+    "scaffolding",
+    "quotes",
+    "challenges",
+    "revisions",
+    "writings",
+)
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -61,7 +71,6 @@ CREATE TABLE IF NOT EXISTS article_progress (
     completed_at   TEXT,
     last_opened_at TEXT,
     seconds_spent  INTEGER NOT NULL DEFAULT 0,
-    credited_to    REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (language_pair, slug)
 );
 
@@ -71,18 +80,6 @@ CREATE TABLE IF NOT EXISTS events (
     kind          TEXT NOT NULL,
     slug          TEXT,
     amount        REAL NOT NULL DEFAULT 0,
-    language_pair TEXT NOT NULL DEFAULT 'en-es'
-);
-
-CREATE TABLE IF NOT EXISTS quiz_attempts (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    slug          TEXT,
-    question      TEXT NOT NULL,
-    answer        TEXT,
-    verdict       TEXT,
-    score         REAL,
-    feedback      TEXT,
-    at            TEXT NOT NULL,
     language_pair TEXT NOT NULL DEFAULT 'en-es'
 );
 
@@ -119,91 +116,14 @@ CREATE TABLE IF NOT EXISTS jobs (
     language_pair TEXT NOT NULL DEFAULT 'en-es'
 );
 
-CREATE TABLE IF NOT EXISTS exposure (
-    day           TEXT NOT NULL,
-    language_pair TEXT NOT NULL DEFAULT 'en-es',
-    slug          TEXT NOT NULL,
-    lemma         TEXT NOT NULL,
-    times         INTEGER NOT NULL DEFAULT 0,
-    known         INTEGER NOT NULL DEFAULT 0,
-    glossed       INTEGER NOT NULL DEFAULT 0,
-    first_day     TEXT NOT NULL,
-    PRIMARY KEY (day, language_pair, slug, lemma)
-);
-
-CREATE TABLE IF NOT EXISTS scaffolding (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    at            TEXT NOT NULL,
-    kind          TEXT NOT NULL,
-    slug          TEXT,
-    term          TEXT,
-    language_pair TEXT NOT NULL DEFAULT 'en-es'
-);
-
-CREATE TABLE IF NOT EXISTS quotes (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    text          TEXT NOT NULL,
-    es            TEXT NOT NULL,
-    en            TEXT NOT NULL DEFAULT '',
-    glosses       TEXT NOT NULL DEFAULT '',
-    note          TEXT,
-    article_slug  TEXT,
-    block_index   INTEGER,
-    start         INTEGER,
-    end           INTEGER,
-    term          TEXT,
-    created_at    TEXT NOT NULL,
-    language_pair TEXT NOT NULL DEFAULT 'en-es',
-    UNIQUE (language_pair, text)
-);
-
-CREATE TABLE IF NOT EXISTS challenges (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind          TEXT NOT NULL,
-    target        INTEGER NOT NULL,
-    started_at    TEXT NOT NULL,
-    ended_at      TEXT,
-    completed_at  TEXT,
-    language_pair TEXT NOT NULL DEFAULT 'en-es'
-);
-
-CREATE TABLE IF NOT EXISTS writings (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    title         TEXT NOT NULL DEFAULT '',
-    prompt        TEXT NOT NULL DEFAULT '',
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL,
-    language_pair TEXT NOT NULL DEFAULT 'en-es'
-);
-
-CREATE TABLE IF NOT EXISTS revisions (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    writing_id INTEGER NOT NULL REFERENCES writings(id) ON DELETE CASCADE,
-    text       TEXT NOT NULL,
-    reading    TEXT NOT NULL DEFAULT '',
-    verdict    TEXT NOT NULL DEFAULT '',
-    feedback   TEXT NOT NULL DEFAULT '',
-    words      INTEGER NOT NULL DEFAULT 0,
-    checked    INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_revisions_writing ON revisions (writing_id, id);
 CREATE INDEX IF NOT EXISTS idx_cards_due ON cards (due_at);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events (at);
 CREATE INDEX IF NOT EXISTS idx_reviews_at ON reviews (reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_lookups_lemma ON lookups (lemma);
 CREATE INDEX IF NOT EXISTS idx_lookups_pair_at ON lookups (language_pair, at);
 CREATE INDEX IF NOT EXISTS idx_words_pair_created ON words (language_pair, created_at);
-CREATE INDEX IF NOT EXISTS idx_quiz_attempts_pair_slug_at ON quiz_attempts (language_pair, slug, at);
 CREATE INDEX IF NOT EXISTS idx_article_progress_pair_completed ON article_progress (language_pair, completed_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_exposure_day ON exposure (day);
-CREATE INDEX IF NOT EXISTS idx_exposure_lemma ON exposure (lemma);
-CREATE INDEX IF NOT EXISTS idx_scaffolding_at ON scaffolding (at);
-CREATE INDEX IF NOT EXISTS idx_quotes_slug ON quotes (article_slug);
-CREATE INDEX IF NOT EXISTS idx_quotes_created ON quotes (created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_quotes_pair_created ON quotes (language_pair, created_at);
 """
 
 
@@ -231,9 +151,9 @@ def _backup_legacy(conn: sqlite3.Connection, db_path: Path, version: int) -> Pat
 def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | None:
     """Ensure the database matches :data:`SCHEMA_VERSION`.
 
-    Existing v4 databases return immediately. Incompatible pre-v4 databases are
-    backed up into ``backups/`` (when backed by a real disk path) and recreated
-    cleanly with the v4 FSRS schema.
+    v4 databases are backed up into ``backups/`` and migrated in place by
+    dropping removed peripheral tables while preserving all 8 core tables.
+    Incompatible pre-v4 databases are backed up and recreated cleanly.
     """
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if version == SCHEMA_VERSION:
@@ -245,9 +165,24 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
 
     tables = _user_tables(conn)
     backup_path: Path | None = None
-    is_legacy = (0 < version < SCHEMA_VERSION) or (version == 0 and bool(tables))
-    if is_legacy:
-        if db_path is not None and str(db_path) != ":memory:" and db_path.exists():
+    has_disk_file = db_path is not None and str(db_path) != ":memory:" and db_path.exists()
+
+    if version == 4:
+        if has_disk_file:
+            backup_path = _backup_legacy(conn, db_path, version)
+            log.warning(
+                "SQLite schema v4 backed up to %s; migrating in place to v%d",
+                backup_path,
+                SCHEMA_VERSION,
+            )
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            for table in DEAD_V4_TABLES:
+                conn.execute(f'DROP TABLE IF EXISTS "{table}"')
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+    elif (0 < version < 4) or (version == 0 and bool(tables)):
+        if has_disk_file:
             backup_path = _backup_legacy(conn, db_path, version)
             log.warning(
                 "legacy SQLite schema v%d backed up to %s; recreating clean v%d schema",

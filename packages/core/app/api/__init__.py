@@ -49,18 +49,14 @@ async def lifespan(app: FastAPI):
     application.library.refresh()
     app.state.app = application
     log.info(
-        "diglota ready: %d articles, %d words, llm=%s judge=%s pair=%s",
+        "diglota ready: %d articles, %d words, llm=%s pair=%s",
         len(application.library), application.store.word_count(),
-        settings.llm_ready, settings.judge_ready, settings.active_pair,
+        settings.llm_ready, settings.active_pair,
     )
     try:
         yield
     finally:
-        if application.warmer is not None:
-            application.warmer.stop()
         application.jobs.stop()
-        if application.judge is not None:
-            application.judge.close()
         application.store.close()
 
 

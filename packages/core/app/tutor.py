@@ -1,43 +1,22 @@
-"""The tutor: everything the chat model is asked to do.
-
-The division of labour in this app is deliberate. The chat model *generates*
--- glosses, questions, corrections, diglot weaves -- and Jev *judges* (see
-:mod:`app.judge`). Asking a chat model to grade its own output would be asking
-it to do the one thing it is worst at; asking Jev to write a paragraph of
-feedback would be asking it to do the one thing it does not do at all.
-
-Prompts here are written to demand JSON and to pin the register: the learner is
-an English speaker reading Spanish, so glosses are English, explanations are
-English, and everything the learner has to *read* in Spanish is kept to the
-vocabulary the article already uses.
-"""
+"""The tutor: inline word glosses, grammar explanations, translations, and review cloze."""
 
 from __future__ import annotations
 
 import logging
 from typing import Any, Iterator
 
-from .diglot import Article
 from .languages import DEFAULT_PAIR, DEFAULT_PAIR_ID, LanguagePair
 from .llm import LLMClient, LLMError
-from .writing import keep_notes, mode_for
 
 log = logging.getLogger("diglot.tutor")
 
 SYSTEM = DEFAULT_PAIR.system_prompt()
 
-# Timeouts by whether a human is waiting on the answer.
-#
-# A word gloss is interactive: cloud endpoints fail fast at 25s, while local
-# endpoints (Ollama / LM Studio / llama.cpp) get 60s to cover cold VRAM load
-# and single-slot queuing without premature cancellation.
 GLOSS_TIMEOUT = 25
 LOCAL_GLOSS_TIMEOUT = 60
 EXPLAIN_TIMEOUT = 60
 BATCH_TIMEOUT = 150
 
-# Static system prompt for word lookups so every click shares an identical
-# prefix for provider Prompt Caching and local KV prefix caching.
 _GLOSS_SYSTEM_TEMPLATE = """{system}
 
 You act as an inline dictionary for a reader who clicked a {target_name} word or phrase.
@@ -55,30 +34,13 @@ Always respond with a single compact JSON object containing exactly these keys:
 }}
 Keep every field concise and accurate. Output JSON only."""
 
-# Prompt identity, for cache keys.
-#
-# Every AI result is cached against a hash of its *input*, which says nothing
-# about the prompt that produced it. So improving a prompt left every already
-# cached answer serving the old one, silently and forever -- the explain prompt
-# was rewritten to be a quarter the length and anything explained beforehand
-# kept returning the long version. Bump the relevant number whenever its prompt
-# changes; the stale entries are simply ignored and regenerated on demand.
 PROMPT_VERSION = {
     "gloss": 1,
-    "explain": 2,      # rewritten: 60-word bulleted shape, was 2-4 paragraphs
+    "explain": 2,
     "translate": 1,
-    "quiz": 1,
-    "drills": 1,
-    "feedback": 1,
-    "writing": 2,      # 2: notes placed on the draft, not only a block of feedback
-    "suggest": 1,
     "focus": 1,
-    # Woven passages are cached so a retry or a restart does not redo work that
-    # already succeeded -- a twelve-chunk weave is ten minutes.
-    "weave": 4,        # 4: model-scoped cache key, best-of-N, gloss-stripped length check
+    "weave": 4,
     "anchors": 1,
-    # The reader's own writing, into English, before it can be woven.
-    "english": 1,
     "cloze": 1,
 }
 
@@ -91,27 +53,8 @@ def cache_key(feature: str, *parts: str, pair: str | LanguagePair | None = None)
     return ":".join([feature, f"v{PROMPT_VERSION.get(feature, 1)}", *parts])
 
 
-def _article_context(article: Article, *, paragraphs: int = 6) -> str:
-    """A trimmed plain-text rendering of the article, for use as prompt context."""
-    chunks: list[str] = []
-    for block in article.blocks:
-        if block.kind == "h":
-            chunks.append(f"## {block.plain}")
-        elif block.kind == "p":
-            chunks.append(block.plain)
-        if len(chunks) >= paragraphs + 4:
-            break
-    return "\n\n".join(chunks)[:6000]
-
-
 def _trim_answer(text: str, *, max_words: int = 130) -> str:
-    """Backstop for an answer that ignores its length instruction.
-
-    Deliberately loose: the prompt asks for 60 words, so this only fires on a
-    genuine ramble, and it cuts at a line boundary first because the answer is
-    bullets. Trimming at a boundary rather than mid-clause means a caught answer
-    still reads as a shorter version of itself rather than as a truncated one.
-    """
+    """Backstop for an answer that ignores its length instruction."""
     if not text or len(text.split()) <= max_words:
         return text
 
@@ -125,8 +68,6 @@ def _trim_answer(text: str, *, max_words: int = 130) -> str:
         used += words
 
     trimmed = "\n".join(kept).strip() or text
-    # A single bullet can still be a paragraph in disguise; cut that at the last
-    # sentence that fits.
     while len(trimmed.split()) > max_words:
         head, sep, _ = trimmed.rpartition(". ")
         if not sep or head == trimmed:
@@ -140,14 +81,8 @@ class Tutor:
         self.client = client
         self.pair = pair or DEFAULT_PAIR
 
-    # -- word lookup ------------------------------------------------------ #
-
     def gloss_word(self, *, word: str, sentence: str, article_title: str) -> dict[str, Any]:
-        """The dictionary entry behind a click in the reader.
-
-        Uses a static system prompt with the full schema so repeated clicks hit
-        KV / Prompt Prefix Caches, and adapts timeout/retries for local models.
-        """
+        """The dictionary entry behind a click in the reader."""
         pair = self.pair
         system = _GLOSS_SYSTEM_TEMPLATE.format(
             system=pair.system_prompt(),
@@ -168,8 +103,6 @@ class Tutor:
             attempts=attempts,
         )
         return _as_dict(data)
-
-    # -- explanation ------------------------------------------------------ #
 
     def _explain_prompt(self, *, text: str, sentence: str, question: str | None = None) -> str:
         target_name = self.pair.target.name
@@ -193,8 +126,10 @@ Rules: no preamble, do not restate the question or the sentence, do not explain 
     def explain(self, *, text: str, sentence: str, question: str | None = None) -> str:
         """A short explanation of a phrase, optionally answering a question."""
         prompt = self._explain_prompt(text=text, sentence=sentence, question=question)
-        result = self.client.complete(prompt, system=self.pair.system_prompt(), max_tokens=700, effort="low",
-                                      timeout=EXPLAIN_TIMEOUT, attempts=2)
+        result = self.client.complete(
+            prompt, system=self.pair.system_prompt(), max_tokens=700, effort="low",
+            timeout=EXPLAIN_TIMEOUT, attempts=2,
+        )
         return _trim_answer(result.text.strip())
 
     def stream_explain(self, *, text: str, sentence: str, question: str | None = None) -> Iterator[str]:
@@ -209,84 +144,6 @@ Rules: no preamble, do not restate the question or the sentence, do not explain 
             timeout=EXPLAIN_TIMEOUT,
         )
 
-    # -- comprehension quiz ----------------------------------------------- #
-
-    def quiz(self, article: Article) -> list[dict[str, Any]]:
-        """Comprehension questions for an article, asked in the target language."""
-        pair = self.pair
-        target_name = pair.target.name
-        base_name = pair.base.name
-        prompt = f"""Here is an article from a {target_name}-learning diglot reader.
-
-Title: {article.title}
-
----
-{_article_context(article, paragraphs=14)}
----
-
-Write exactly 5 reading-comprehension questions **in {target_name}**, using only vocabulary that appears in the article. Ask about the argument, not trivia.
-
-Return JSON:
-{{
-  "questions": [
-    {{
-      "question": "the question, in {target_name}",
-      "expected": "a good answer, in {target_name}, 1-2 sentences",
-      "hint": "a 3-8 word {base_name} hint pointing at where in the article the answer is"
-    }}
-  ]
-}}"""
-        data, _ = self.client.complete_json(prompt, system=pair.system_prompt(), max_tokens=1800, effort="medium",
-                                           timeout=BATCH_TIMEOUT, attempts=2)
-        questions = _as_dict(data).get("questions") or []
-        return [q for q in questions if isinstance(q, dict) and q.get("question")]
-
-    # -- production drills ------------------------------------------------ #
-
-    def translation_drills(self, article: Article) -> list[dict[str, Any]]:
-        """Base-language sentences to translate into the target language, with reference answers."""
-        pair = self.pair
-        target_name = pair.target.name
-        base_name = pair.base.name
-        prompt = f"""Build translation practice from this diglot article.
-
-Title: {article.title}
-
----
-{_article_context(article, paragraphs=12)}
----
-
-Choose 6 sentences that are worth being able to say in {target_name}. Where the article already gives {target_name} for an idea, use that {target_name} as the reference translation, unchanged. Where it does not, write the {target_name} yourself, reusing the article's own vocabulary and structures so the learner has already met every word.
-
-Vary them: include at least one sentence using a focus construction the article bolds, and at least one that is short.
-
-Return JSON:
-{{
-  "drills": [
-    {{
-      "en": "the {base_name} sentence to translate",
-      "target": "the reference {target_name} translation",
-      "focus": "3-6 {base_name} words naming what this drill practises, e.g. 'future tense for predictions'",
-      "vocabulary": ["2-4 {target_name} words from the sentence the learner should have ready"]
-    }}
-  ]
-}}"""
-        data, _ = self.client.complete_json(prompt, system=pair.system_prompt(), max_tokens=2000, effort="medium",
-                                           timeout=BATCH_TIMEOUT, attempts=2)
-        drills = _as_dict(data).get("drills") or []
-        normalized: list[dict[str, Any]] = []
-        for item in drills:
-            if not isinstance(item, dict):
-                continue
-            source = item.get("en")
-            target_text = item.get("target") or item.get("es")
-            if not source or not target_text:
-                continue
-            normalized.append({**item, "target": target_text, "es": target_text})
-        return normalized
-
-    # -- cloze ------------------------------------------------------------ #
-
     def cloze_candidates(self, *, word: str, sentence: str) -> str | None:
         """A sentence from the article with the target word blanked out."""
         pair = self.pair
@@ -297,8 +154,10 @@ Return JSON:
 
 Return JSON: {{"surface": "the exact substring of the sentence to replace with a blank -- the inflected form of {word} as it appears, including any attached pronoun. Empty string if the word does not appear."}}"""
         try:
-            data, _ = self.client.complete_json(prompt, system=pair.system_prompt(), max_tokens=400,
-                                           timeout=GLOSS_TIMEOUT, attempts=1)
+            data, _ = self.client.complete_json(
+                prompt, system=pair.system_prompt(), max_tokens=400,
+                timeout=GLOSS_TIMEOUT, attempts=1,
+            )
         except LLMError:
             return None
         surface = str(_as_dict(data).get("surface") or "").strip()
@@ -306,181 +165,19 @@ Return JSON: {{"surface": "the exact substring of the sentence to replace with a
             return sentence.replace(surface, "_____", 1)
         return None
 
-    # -- feedback --------------------------------------------------------- #
-
-    def translation_feedback(
-        self, *, source: str, reference: str, attempt: str, verdict: dict[str, Any] | None
-    ) -> dict[str, Any]:
-        """Turn a judge verdict into specific, actionable correction."""
-        pair = self.pair
-        target_name = pair.target.name
-        base_name = pair.base.name
-        scores = ""
-        if verdict:
-            checks = verdict.get("checks") or {}
-            if checks:
-                scores = "\n".join(f"- {k}: {v:.0%} confident yes" for k, v in checks.items())
-            if verdict.get("score") is not None:
-                scores += f"\n- overall quality: {verdict['score']:.1f} / {verdict.get('score_max', 4)}"
-
-        prompt = f"""A learner translated this {base_name} sentence into {target_name}.
-
-{base_name}: {source}
-Their {target_name}: {attempt}
-The article's own {target_name} for this idea: {reference}
-
-An automated judge scored it:
-{scores or "(no scores available)"}
-
-Return JSON:
-{{
-  "verdict": "one of: correct, close, wrong",
-  "summary": "one sentence in {base_name} telling them how they did",
-  "corrections": [
-    {{"their_text": "the exact fragment they got wrong", "should_be": "what it should be", "why": "the rule, in one short {base_name} sentence"}}
-  ],
-  "better": "your own best {target_name} rendering of the sentence",
-  "praise": "one specific thing they got right, or empty string"
-}}
-Be accurate about what is actually wrong: do not invent errors, and do not flag a valid alternative wording as a mistake."""
-        try:
-            data, _ = self.client.complete_json(prompt, system=pair.system_prompt(), max_tokens=1200, effort="medium",
-                                           timeout=BATCH_TIMEOUT, attempts=2)
-        except LLMError as exc:
-            return {"verdict": "unknown", "summary": f"could not generate feedback: {exc}",
-                    "corrections": [], "better": reference, "praise": ""}
-        out = _as_dict(data)
-        out.setdefault("corrections", [])
-        return out
-
-    # -- reader helpers --------------------------------------------------- #
-
-    def writing_feedback(
-        self, *, text: str, prompt: str, reading: dict[str, Any] | None = None,
-        verdict: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Specific correction for a piece of the learner's own target-language writing."""
-        pair = self.pair
-        target_name = pair.target.name
-        base_name = pair.base.name
-        scores = ""
-        if verdict:
-            checks = verdict.get("checks") or {}
-            if checks:
-                scores = "\n".join(f"- {k}: {v:.0%} confident yes" for k, v in checks.items())
-            if verdict.get("score") is not None:
-                scores += f"\n- overall quality: {verdict['score']:.1f} / {verdict.get('score_max', 4)}"
-        measured = ""
-        if reading:
-            share = float(reading.get("target_share", reading.get("spanish_share")) or 0)
-            measured = (f"\nMeasured without a model: {reading.get('words')} words, "
-                        f"{round(share * 100)}% {target_name}, "
-                        f"{reading.get('sentences')} sentences. "
-                        f"Prompted words used: {', '.join(reading.get('used') or []) or 'none'}. "
-                        f"Missed: {', '.join(reading.get('missed') or []) or 'none'}.")
-
-        prompt_text = f"""A learner wrote this in {target_name} for practice.
-
-The prompt they were given: {prompt or "(no prompt)"}
-What they wrote:
-{text}
-{measured}
-
-An automated judge scored it:
-{scores or "(no scores available)"}
-
-Return JSON:
-{{
-  "summary": "one sentence in {base_name} telling them how it reads",
-  "notes": [
-    {{"fragment": "an exact substring of what they wrote",
-      "kind": "good" | "fix" | "style",
-      "issue": "what is wrong with it, at most 5 words (empty for good)",
-      "suggestion": "what it should be (empty for good)",
-      "why": "one short {base_name} sentence"}}
-  ],
-  "corrections": [
-    {{"their_text": "the exact fragment from their piece", "should_be": "what it should be", "why": "the rule, in one short {base_name} sentence"}}
-  ],
-  "praise": "one specific thing they got right, or empty string",
-  "next": "one thing to try in the next piece, in one short {base_name} sentence"
-}}
-
-About "notes": these are placed *on* their text, so the fragment must be copied
-character for character from what they wrote -- a fragment that is not there
-cannot be shown. Mark at least one thing they got right with "good" before you
-mark anything wrong: a piece with four errors and no acknowledgement reads as
-hostile. Use "fix" for what is wrong and "style" for what is correct but would
-be better said another way. At most eight notes, and fewer is better -- the
-useful ones are always fewer than the available ones.
-
-About "corrections": only for errors the notes do not already cover, and empty
-if the notes say everything -- repeating them twice is a longer answer, not a
-better one.
-
-Be accurate: do not invent errors, and do not flag a valid alternative as a mistake. If the piece is mostly {base_name}, say so plainly -- that is the most useful thing you can tell them."""
-        try:
-            data, _ = self.client.complete_json(prompt_text, system=pair.system_prompt(), max_tokens=1400,
-                                                effort="medium", timeout=BATCH_TIMEOUT, attempts=2)
-        except LLMError as exc:
-            log.warning("writing feedback failed: %s", exc)
-            return {"failed": True, "summary": "The tutor could not be reached, so there are no "
-                                               "corrections for this piece. The measurements and "
-                                               "the scores above are still yours.",
-                    "notes": [], "corrections": [], "praise": "", "next": ""}
-        out = _as_dict(data)
-        out.setdefault("corrections", [])
-        out["notes"] = keep_notes(text, out.get("notes"))
-        return out
-
-    def improve_writing(
-        self, *, text: str, mode: str, prompt: str = "", focus: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """One revision of a piece, and why it is a revision."""
-        pair = self.pair
-        target_name = pair.target.name
-        base_name = pair.base.name
-        chosen = mode_for(mode, pair=pair)
-        words = ", ".join(focus or [])
-        asked = f"""{chosen["instruction"]}
-
-The learner wrote this in {target_name}:
-{text}
-
-The prompt they were given: {prompt or "(none)"}
-{f"Vocabulary they are currently learning, to use where it belongs naturally: {words}" if words else ""}
-
-Return JSON:
-{{
-  "revision": "the whole piece, revised, in {target_name} -- complete sentences, nothing omitted",
-  "changed": "one short {base_name} sentence on what you changed and why"
-}}
-Keep it the same length unless the instruction says otherwise. Do not add new ideas
-or comment on the piece; return the revision itself and nothing else."""
-        try:
-            data, _ = self.client.complete_json(asked, system=pair.system_prompt(), max_tokens=1800,
-                                                effort="medium", timeout=BATCH_TIMEOUT, attempts=2)
-        except LLMError as exc:
-            log.warning("improve failed: %s", exc)
-            return {"failed": True, "mode": chosen["id"], "revision": "",
-                    "changed": "", "summary": "The tutor could not be reached, so there is no "
-                                              "suggestion for this draft."}
-        out = _as_dict(data)
-        out["mode"] = chosen["id"]
-        out["label"] = chosen["label"]
-        return out
-
     def _sentence_translation_prompt(self, *, sentence: str, target: str) -> str:
         return f"""Translate this sentence into {target}. Return only the translation, no commentary.
 
 {sentence}"""
 
     def sentence_translation(self, *, sentence: str, target: str) -> str:
-        """A full translation of one sentence, for the reader's "show me" button."""
+        """A full translation of one sentence, for the reader's selection popover."""
         prompt = self._sentence_translation_prompt(sentence=sentence, target=target)
         system = self.pair.translation_system_prompt(target)
-        result = self.client.complete(prompt, system=system, max_tokens=600, temperature=0.0,
-                                     timeout=GLOSS_TIMEOUT, attempts=2)
+        result = self.client.complete(
+            prompt, system=system, max_tokens=600, temperature=0.0,
+            timeout=GLOSS_TIMEOUT, attempts=2,
+        )
         return result.text.strip()
 
     def stream_sentence_translation(self, *, sentence: str, target: str) -> Iterator[str]:
@@ -495,50 +192,6 @@ or comment on the piece; return the revision itself and nothing else."""
             effort="low",
             timeout=GLOSS_TIMEOUT,
         )
-
-    def to_english(self, *, text: str) -> dict[str, Any]:
-        """Put the reader's passage into the pair's base language (English)."""
-        base_name = self.pair.base.name
-        prompt = f"""Someone wrote this passage, possibly not in {base_name}. Put it into {base_name}.
-
-{text}
-
-Return JSON with exactly these keys:
-{{
-  "language": "the ISO 639-1 code of the language the passage is written in, e.g. en, es, fr, zh",
-  "language_name": "that language in {base_name}, e.g. English, Spanish, French, Chinese",
-  "english": "the passage in {base_name}"
-}}
-
-Rules for "english":
-- Keep the paragraph breaks exactly as they are: the same number of paragraphs, in the same
-  order, separated by a blank line. Do not merge them or split them.
-- Translate faithfully. Do not add sentences, do not drop sentences, do not summarise, and do
-  not explain anything.
-- Keep the writer's own register and tone -- a diary entry stays a diary entry.
-- If the passage is already {base_name}, return it character for character, exactly as given:
-  do not fix it, shorten it, rephrase it or improve it."""
-        data, _ = self.client.complete_json(prompt, system=self.pair.system_prompt(), max_tokens=4000,
-                                           timeout=BATCH_TIMEOUT, attempts=2)
-        return _as_dict(data)
-
-    def suggest_next(self, *, read: list[str], saved: list[str], library: list[str]) -> str:
-        """A short note on what to read next, from what the learner has read and saved."""
-        pair = self.pair
-        target_name = pair.target.name
-        base_name = pair.base.name
-        prompt = f"""A {target_name} learner using a diglot reader has finished these articles:
-{chr(10).join('- ' + t for t in read) or '(none yet)'}
-
-They have saved these words: {', '.join(saved[:40]) or '(none yet)'}
-
-Articles still available:
-{chr(10).join('- ' + t for t in library) or '(none)'}
-
-In 2-3 sentences of {base_name}, say what to read next and why -- pick one article and give a concrete reason connected to what they have already read or saved. If nothing fits, say so plainly. No headings, no lists."""
-        result = self.client.complete(prompt, system=pair.system_prompt(), max_tokens=500, temperature=0.4,
-                                     timeout=EXPLAIN_TIMEOUT, attempts=2)
-        return result.text.strip()
 
 
 def _as_dict(data: Any) -> dict[str, Any]:

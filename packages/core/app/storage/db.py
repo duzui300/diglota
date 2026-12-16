@@ -124,9 +124,7 @@ class Database:
     def reset(self, keep_words: bool = False) -> None:
         """Clear accumulated study history while keeping the corpus files intact."""
         tables = [
-            "cards", "reviews", "events", "article_progress", "quiz_attempts", "cache",
-            "lookups", "jobs", "exposure", "scaffolding", "quotes", "challenges",
-            "revisions", "writings",
+            "cards", "reviews", "events", "article_progress", "cache", "lookups", "jobs",
         ]
         if not keep_words:
             tables.append("words")

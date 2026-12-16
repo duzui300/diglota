@@ -1,4 +1,4 @@
-"""Import, discovery, recommendation, and lesson transfer/sharing routes."""
+"""Import and lesson transfer/sharing routes."""
 
 from __future__ import annotations
 
@@ -16,10 +16,9 @@ from ...diglot import Article, content_fingerprint
 from ...fetch import FetchError, extract_local_document
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
-from ...recommend import broaden as recommend_broaden
-from ...runtime import App, DISCOVER_PAGE
-from ..deps import get_app, require_article, require_tutor, require_weave_tutor
-from ..schemas import DiscoverBody, ExtractFileBody, ImportBody, PreviewBody, ShareBody
+from ...runtime import App
+from ..deps import get_app, require_article, require_weave_tutor
+from ..schemas import ExtractFileBody, ImportBody, PreviewBody, ShareBody
 
 log = logging.getLogger("diglot")
 router = APIRouter()
@@ -27,7 +26,7 @@ router = APIRouter()
 
 @router.post("/api/import")
 def import_url(body: ImportBody) -> dict[str, Any]:
-    """Queue a link -- or a paste -- to be woven into a lesson. Returns the job."""
+    """Queue a link or pasted text to be woven into a lesson. Returns the job."""
     application = require_weave_tutor()
     url = (body.url or "").strip()
     text = (body.text or "").strip()
@@ -86,9 +85,6 @@ def import_preview(body: PreviewBody) -> dict[str, Any]:
     }
 
 
-# -- transfer / sharing --------------------------------------------------- #
-
-
 def _origin(application: App, entry: LibraryEntry) -> str:
     if not entry.imported:
         return "hand-made"
@@ -140,6 +136,7 @@ def _share_pair_id(text: str, default_pair_id: str) -> str:
 
 
 @router.post("/api/transfer/inspect")
+@router.post("/api/share/inspect")
 def inspect_share(body: ShareBody) -> dict[str, Any]:
     application = get_app()
     art_pair_id = _share_pair_id(body.text, application.active_pair.id)
@@ -177,98 +174,3 @@ def import_share(body: ShareBody) -> dict[str, Any]:
         entry.path = path
     log.info("imported shared lesson %s (%d words)", slug, report["stats"]["words"])
     return {"slug": slug, "title": article.title, "report": report}
-
-
-# -- discovery & recommendations ----------------------------------------- #
-
-
-def _annotate(results: list[dict[str, Any]], application: App) -> list[dict[str, Any]]:
-    """Add what the app already knows about each search result."""
-    from ...registers import host_register, label
-
-    have: dict[str, str] = {}
-    pair = getattr(application, "active_pair", None)
-    try:
-        entries = application.library.all(pair_id=pair.id) if pair is not None else application.library.all()
-    except TypeError:
-        entries = application.library.all()
-    for entry in entries:
-        url = (entry.article.url or "").strip().rstrip("/")
-        if url:
-            have.setdefault(url, entry.article.slug)
-        have.setdefault(f"title:{(entry.article.title or '').strip().lower()}", entry.article.slug)
-
-    out = []
-    for item in results:
-        row = dict(item)
-        url = str(row.get("url", "")).strip().rstrip("/")
-        row["already_have"] = have.get(url) or have.get(f"title:{str(row.get('title', '')).strip().lower()}")
-        code = host_register(url)
-        row["register"] = code
-        row["register_label"] = label(code) if code else ""
-        out.append(row)
-    return out
-
-
-@router.post("/api/discover")
-def discover(body: DiscoverBody) -> dict[str, Any]:
-    from ...fetch import FetchError, search_web
-
-    application = get_app()
-    query = body.query.strip()
-    if not query:
-        raise HTTPException(400, "query is required")
-    try:
-        found = search_web(
-            query,
-            proxy=application.settings.proxy,
-            limit=DISCOVER_PAGE + 1 + len(body.exclude),
-            exclude=set(body.exclude),
-            pair=application.active_pair,
-        )
-    except FetchError as exc:
-        raise HTTPException(502, str(exc)) from None
-    return {
-        "query": query,
-        "results": _annotate(found[:DISCOVER_PAGE], application),
-        "more": len(found) > DISCOVER_PAGE,
-    }
-
-
-@router.get("/api/discover/gaps")
-def discovery_gaps() -> dict[str, Any]:
-    application = get_app()
-    pair = application.active_pair
-    return {
-        "gaps": recommend_broaden(
-            application.library.all(pair_id=pair.id),
-            application.store.all_progress(language_pair=pair.id),
-            pair=pair,
-        )
-    }
-
-
-@router.get("/api/suggest")
-def suggest() -> dict[str, Any]:
-    application = require_tutor()
-    pair_id = application.active_pair.id
-    progress = application.store.all_progress(language_pair=pair_id)
-    read = [
-        entry.article.title
-        for slug, entry in ((s, application.library.get(s)) for s in progress)
-        if entry is not None and progress[slug].get("completed_at") and entry.article.language_pair == pair_id
-    ]
-    saved = [
-        w["term"]
-        for w in application.store.list_words(limit=60, include_preview=False, language_pair=pair_id)
-    ]
-    available = [e.article.title for e in application.library.all(pair_id=pair_id)]
-    return {"suggestion": application.tutor.suggest_next(read=read, saved=saved, library=available)}
-
-
-@router.post("/api/recommend")
-def start_recommend() -> dict[str, Any]:
-    """Start looking for the next article by vocabulary overlap."""
-    application = require_tutor()
-    job = application.start_recommend()
-    return {"job_id": job.id, "status": job.status}

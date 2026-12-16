@@ -42,9 +42,6 @@ PANEL_KEYS = (
     "weave_llm_base_url",
     "weave_llm_api_key",
     "weave_llm_model",
-    "warm_glosses",
-    "typesafe_api_key",
-    "typesafe_model",
     "active_pair",
 )
 
@@ -223,11 +220,6 @@ class Settings:
     weave_llm_base_url: str = field(default_factory=lambda: os.environ.get("WEAVE_LLM_BASE_URL", "").rstrip("/"))
     weave_llm_api_key: str = field(default_factory=lambda: os.environ.get("WEAVE_LLM_API_KEY", ""), repr=False)
     weave_llm_model: str = field(default_factory=lambda: os.environ.get("WEAVE_LLM_MODEL", ""))
-    # Background word pre-warming on article open: "auto" (off for local models
-    # and on for remote cloud endpoints), "on", or "off".
-    warm_glosses: str = field(default_factory=lambda: (os.environ.get("DIGLOT_WARM_GLOSSES", "off").strip().lower() or "off"))
-    typesafe_api_key: str = field(default_factory=lambda: os.environ.get("TYPESAFE_API_KEY", ""), repr=False)
-    typesafe_model: str = field(default_factory=lambda: os.environ.get("TYPESAFE_MODEL", "jev-latest"))
     # Outbound web access, for a machine that needs a proxy. **Empty means connect
     # directly**, which is right nearly everywhere -- so it defaults to empty and a
     # machine behind one sets DIGLOT_PROXY. It used to default to this machine's own
@@ -475,25 +467,6 @@ class Settings:
     def weave_llm_ready(self) -> bool:
         return self.resolve_llm("weave").ready
 
-    def should_warm_glosses(self) -> bool:
-        """Whether opening an article should pre-warm unknown words in the background.
-
-        Defaults to off (on-demand lookup saves ~80% lookup tokens and avoids
-        flooding single-slot local servers like Ollama/LM Studio). Can be set
-        to ``"on"`` or ``"auto"`` (remote endpoints only) in Settings or ``.env``.
-        """
-        mode = (self.warm_glosses or "off").strip().lower()
-        if mode in ("on", "true", "1", "yes"):
-            return True
-        if mode == "auto":
-            lookup = self.resolve_llm("lookup")
-            return lookup.ready and not lookup.local
-        return False
-
-    @property
-    def judge_ready(self) -> bool:
-        return bool(self.typesafe_api_key)
-
     def describe(self) -> dict[str, object]:
         """What the status endpoint reports. Never includes key material."""
         default = self.resolve_llm("default")
@@ -518,10 +491,6 @@ class Settings:
                     "model": weave.model or None,
                     "override": not weave.inherited,
                 },
-            },
-            "judge": {
-                "ready": self.judge_ready,
-                "model": self.typesafe_model or None,
             },
             "language_pair": self.active_pair,
         }
