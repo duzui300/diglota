@@ -41,7 +41,7 @@ a = Analysis(
         (str(HERE / "assets" / "diglota.ico"), "assets"),
         (str(UI), "packages/ui/static"),
     ],
-    hiddenimports=UVICORN + ["typesafe_sdk"],
+    hiddenimports=UVICORN,
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter", "pytest", "PIL"],

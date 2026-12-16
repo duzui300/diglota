@@ -1,160 +1,169 @@
-# Development, Testing & Packaging Guide
+# Development, testing, and packaging guide
 
-This guide covers local development setup, running the test and QA suites, and building the Windows desktop distribution and installer.
+This guide covers local environment setup, automated tests, headless browser verification, corpus QA tools, and Windows packaging.
 
 ---
 
-## 1. Local Environment Setup
+## 1. Local environment setup
 
-Requires **Python 3.11+** (tested on Python 3.13).
+Requires Python 3.11 or newer (tested on Python 3.13). Node 22 or newer is used for the zero-dependency CDP UI verification script (`tools/ui_verify.mjs`).
 
 ```bash
 # Core web server dependencies
 pip install -r requirements.txt
 
-# Unit & browser testing dependencies (on top of requirements.txt)
+# Test dependencies
 pip install -r requirements-dev.txt
 
-# Windows native desktop shell & PyInstaller build dependencies
+# Windows desktop shell and PyInstaller build dependencies
 pip install -r packages/win/requirements.txt
 ```
 
-> **Icon regeneration:** `packages/win/make_icon.py` uses `Pillow` (`pip install Pillow`). You only need Pillow if you delete or regenerate `packages/win/assets/diglota.ico`.
+> **Icon regeneration.** `packages/win/make_icon.py` uses `Pillow` (`pip install Pillow`). You only need Pillow if you delete or regenerate `packages/win/assets/diglota.ico`.
 
 ### Configuration (`.env`)
 
-Copy `.env.example` to `.env` if you want environment-level defaults (optional — everything works offline without keys, and keys can also be entered in the in-app **Settings** panel, which writes `data/settings.json`):
+Copy `.env.example` to `.env` for machine-level defaults. Every variable is optional. Values saved in the in-app **Settings** panel are written to `data/settings.json` and override `.env`.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `LLM_BASE_URL` | *(empty)* | OpenAI-compatible chat API base URL (`http://` or `https://`). |
-| `LLM_API_KEY` | *(empty)* | API key for the Tutor LLM (never sent to the browser). |
-| `LLM_MODEL` | *(empty)* | Chat model identifier. |
-| `TYPESAFE_API_KEY` | *(empty)* | Optional TypeSafe / Jev API key for calibrated semantic grading and placement. |
-| `TYPESAFE_MODEL` | `jev-latest` | Jev model identifier. |
-| `DIGLOT_CORPUS` | `./corpus` | Directory of curated hand-made Markdown lessons (read-only except explicit Register edits). |
+| `LLM_BASE_URL` | *(empty)* | Default OpenAI-compatible API base URL (`http://` or `https://`). |
+| `LLM_API_KEY` | *(empty)* | Default API key (optional for localhost and private LAN endpoints; never sent to the browser). |
+| `LLM_MODEL` | *(empty)* | Default chat model identifier for weaving, explanations, and translations. |
+| `LOOKUP_LLM_BASE_URL` | *(empty)* | Optional fast/local word lookup endpoint (such as Ollama or LM Studio). Configurable in **Settings**. |
+| `LOOKUP_LLM_API_KEY` | *(empty)* | Optional API key for the lookup endpoint. |
+| `LOOKUP_LLM_MODEL` | *(empty)* | Optional model name for word lookup. |
+| `WEAVE_LLM_BASE_URL` | *(empty)* | Optional `.env` override endpoint for lesson weaving. |
+| `WEAVE_LLM_API_KEY` | *(empty)* | Optional API key for the weaving endpoint. |
+| `WEAVE_LLM_MODEL` | *(empty)* | Optional model name for lesson weaving. |
+| `DIGLOT_CORPUS` | `./corpus` | Directory of curated Markdown lessons. |
 | `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `backups/`, and logs. |
-| `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound web fetches. Empty connects directly. |
-| `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es` or `en-fr`). |
-| `DIGLOT_ENV_FILE` | *(empty)* | Optional explicit `.env` file path checked ahead of `./.env`. |
+| `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound URL fetching. Empty connects directly. |
+| `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, or alias `jp-kr`). |
+| `DIGLOT_ENV_FILE` | *(empty)* | Optional explicit `.env` file path loaded ahead of `./.env`. |
 
-### Running Locally
+### Running locally
 
 ```bash
 # Browser mode (default http://127.0.0.1:8787)
 python run.py
 
-# Browser mode with file logging (automatically creates parent directories)
+# Browser mode with file logging
 pythonw run.py --log data/app.log
 
 # Windows double-click browser launcher (windowless)
 wscript "Open Diglota.vbs"
 
 # Native Windows desktop window (pywebview / Edge WebView2)
-python -m diglota_win          # with PYTHONPATH=packages/win
+cd packages/win
+python -m diglota_win
 ```
 
 ---
 
-## 2. Testing & Quality Assurance
+## 2. Testing and quality assurance
 
-### Unit Tests (`pytest`)
+### Unit and integration tests (`pytest`)
 
-`pytest.ini` configures `testpaths = packages/core/tests packages/win/tests` and `pythonpath = packages/core packages/win`, keeping the Playwright scripts under `tools/` out of pytest discovery.
+`pytest.ini` sets `testpaths = packages/core/tests packages/win/tests` and `pythonpath = packages/core packages/win`, keeping scripts under `tools/` out of pytest discovery.
 
 ```bash
 python -m pytest -q
 ```
 
-- **Fresh clone behavior:** Calibration tests that validate segmenter accuracy and round-trip fidelity across a large library require at least `15` `.md` lessons in `DIGLOT_CORPUS` (`packages/core/tests/corpus_support.py`, `MIN_REAL_CORPUS = 15`). On a fresh clone with only the single bundled sample passage (`corpus/why-reading-teaches-a-language.md`), those 13 calibration tests skip cleanly while the rest of the suite runs and passes.
-- **Testing grading fallbacks explicitly:**
-  ```bash
-  TYPESAFE_API_KEY= python -m pytest -q packages/core/tests/test_grading.py
-  ```
+Calibration tests in `packages/core/tests/corpus_support.py` require at least `MIN_REAL_CORPUS = 15` Markdown files in `DIGLOT_CORPUS` and skip cleanly when fewer lessons are present.
 
-### Frontend Static Verification
+### Headless browser smoke suite (`tools/ui_verify.mjs`)
 
-The UI uses **zero-build native ES Modules** under [`packages/ui/static/js/`](../packages/ui/static/js/). To verify all JS syntax and relative module imports without needing a bundler:
+`tools/ui_verify.mjs` drives headless Chrome or Edge over raw Chrome DevTools Protocol with zero npm dependencies. By default it starts an isolated Diglota server on a free loopback port against a temporary `DIGLOT_DATA` directory and tears everything down when done:
 
 ```bash
-# Check syntax of every ES module with Node (if installed)
-node --check packages/ui/static/js/main.js
+# Self-contained run (spawns isolated server + headless Chrome/Edge)
+node tools/ui_verify.mjs
+
+# Or run against an already-running server
+node tools/ui_verify.mjs --url http://127.0.0.1:8787
 ```
 
-### Browser E2E Suite (`tools/ui_test.py` & `tools/ui_import_test.py`)
+It verifies `en-es`, `en-fr`, and `ja-ko` switching, the distraction-free reader, offline word lookup and saving, `+ Weave` modes, Settings Default and Local Word Lookup, unified Review and Saved Words (including FSRS-4.5 grading and Anki CSV export), Progress, and zero JS or console errors.
 
-Both scripts drive an installed Chrome via Playwright against an **already-running** server at `http://127.0.0.1:8787`:
+For live end-to-end network import testing with Playwright against a running server and configured LLM:
 
 ```bash
-# Terminal 1
-python run.py
-
-# Terminal 2
-python tools/ui_test.py                 # ~307 offline UI checks (expects >10 lessons in library)
-python tools/ui_test.py --with-ai       # also exercises live AI grading/tutor paths
-python tools/ui_import_test.py          # end-to-end live import + toast + reader check
+python tools/ui_import_test.py --url https://en.wikipedia.org/wiki/Extensive_reading
 ```
 
-> **Note:** `tools/ui_test.py` asserts `cards > 10` in the library shelf and writes screenshots into `shots/` (gitignored). Run it against a populated `DIGLOT_CORPUS` or after importing sample articles.
-
-### Corpus & Segmenter QA Tools
+### Hot-path benchmark and corpus QA tools
 
 ```bash
-# Inspect how diglot.py segments a single Markdown lesson
-python tools/segment_preview.py corpus/why-reading-teaches-a-language.md
+# Benchmark library refresh, /api/library, /api/word/lookup, and /api/stats
+python tools/bench_hotpaths.py
 
-# Audit every lesson in DIGLOT_CORPUS for suspect segmentation spans
+# Audit segmentation across all corpus lessons (en-es, en-fr, ja-ko)
 python tools/segment_qa.py
+
+# Preview how diglot.py segments a single lesson
+python tools/segment_preview.py corpus/why-reading-teaches-a-language.md
+python tools/segment_preview.py corpus/ja-ko-morning-market.md
+```
+
+### Frontend syntax check
+
+The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/). Check syntax with Node:
+
+```bash
+node --check packages/ui/static/js/main.js
 ```
 
 ---
 
-## 3. Windows Desktop Packaging & Installer (`packages/win/`)
+## 3. Windows desktop packaging and installer (`packages/win/`)
 
-The Windows desktop package embeds the exact same FastAPI engine + static ES-module UI into a single-process `pywebview` (Edge WebView2) window on an ephemeral loopback port (`127.0.0.1:0`).
+The Windows desktop build embeds the FastAPI engine and static ES-module UI into a single-process `pywebview` (Edge WebView2) window bound to `127.0.0.1:0`.
 
-### Key Files
+### Key files
 
 | File | Role |
 |---|---|
-| `packages/win/diglota_win/shell.py` | Launches FastAPI/Uvicorn in-process on an ephemeral port, manages the single-instance mutex (`Local\Diglota.Desktop`), saves/restores DPI-aware window geometry in `data/ui.json`, and serves `splash.html` until `/api/status` responds. |
-| `packages/win/diglota.spec` | PyInstaller one-dir spec bundling `packages/core/app`, `packages/ui/static` (recursive, including `js/`, `brand/`, `fonts/`), and `corpus/why-reading-teaches-a-language.md` into `dist/Diglota/`. |
-| `packages/win/build.py` | Build driver for portable folder, uninstaller, payload zip, and setup exe. |
-| `packages/win/installer.py` / `installer.spec` | Self-contained Tkinter installer (`Diglota-Setup-<VERSION>.exe`) embedding `build/payload.zip`. Preserves existing `data/` and `corpus/` files on upgrade. |
-| `packages/win/uninstaller.py` / `uninstaller.spec` | Self-relocating uninstaller copied into the install folder. |
-| `packages/win/setup_common.py` | Single source of truth for `VERSION`, zip-slip-safe extraction, shortcut creation, and process detection. |
+| `packages/win/diglota_win/shell.py` | Runs FastAPI/Uvicorn in-process on an ephemeral loopback port, enforces the single-instance mutex (`Local\Diglota.Desktop`), saves DPI-aware window geometry in `data/ui.json`, and displays `splash.html` while booting. |
+| `packages/win/diglota.spec` | PyInstaller one-dir spec bundling `packages/core/app` and `packages/ui/static` into `dist/Diglota/`. |
+| `packages/win/build.py` | Copies `corpus/`, `README.md`, `LICENSE`, and `.env.example` beside `Diglota.exe`, builds `Uninstall.exe`, creates `build/payload.zip`, and wraps the setup executable. |
+| `packages/win/installer.py` / `installer.spec` | Self-contained Tkinter installer (`Diglota-Setup-<VERSION>.exe`) that preserves existing `data/` and `corpus/` files on upgrade. |
+| `packages/win/uninstaller.py` / `uninstaller.spec` | Self-relocating uninstaller copied into the install folder as `Uninstall.exe`. |
+| `packages/win/setup_common.py` | Single source of truth for `VERSION`, zip-slip-safe extraction, shortcut creation, and running-app detection. |
 
-### Build Commands
+### Build commands
 
 ```bash
-# 1. Portable desktop folder only -> dist/Diglota/Diglota.exe
+# 1. Portable desktop folder -> packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# 2. Full release: portable folder + uninstaller + Diglota-Setup-<VERSION>.exe
+# 2. Full release: portable folder + uninstaller + Diglota-Setup-2.0.0.exe
 python packages/win/build.py --installer
 
 # 3. Rebuild only the installer from an existing dist/Diglota/
 python packages/win/build.py --installer-only
 ```
 
-### Silent Install & Uninstall CLI Flags
+### Silent install and uninstall flags
 
 ```powershell
 # Unattended install
 .\Diglota-Setup-2.0.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
 
-# Unattended uninstall (choose whether to keep or delete user library/data)
-.\Uninstall-Diglota.exe --silent --keep-library
-.\Uninstall-Diglota.exe --silent --delete-library
+# Unattended uninstall (keep or delete user library and data)
+.\Uninstall.exe --silent --keep-library
+.\Uninstall.exe --silent --delete-library
 ```
 
-### Version Bump Checklist
+### Version bump checklist
 
-When cutting a new release, keep versions aligned in:
+When cutting a release, keep versions aligned in:
+
 1. [`packages/win/setup_common.py`](../packages/win/setup_common.py) (`VERSION`)
 2. [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py) (`FastAPI(..., version=...)`)
-3. [`README.md`](../README.md) (release notes & installer filename)
+3. [`README.md`](../README.md) (installer filename)
 
-### Maintainer Export Tool (`tools/publish.py`)
+### Maintainer export tool (`tools/publish.py`)
 
-`tools/publish.py` exports git-tracked files into a **separate** clean repository directory (`--target <other-dir>`). It refuses to run if `--target` resolves to the source repository itself.
+`tools/publish.py` exports git-tracked files into a separate clean directory (`--target <other-dir>`). It refuses to run if `--target` resolves to the source repository itself.

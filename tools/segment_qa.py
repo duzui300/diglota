@@ -1,72 +1,90 @@
-"""Corpus-wide sanity check on language segmentation.
+"""Corpus-wide sanity check on language segmentation across all language pairs.
 
-There is no gold-standard label set for "which words here are Spanish", so this
-does not measure accuracy. It measures *implausibility*: a Spanish span that is
-mostly English function words, or an English span that is mostly Spanish ones,
-is almost certainly a decode error. Counting those gives a cheap regression
-signal that can be run after every change to the segmenter.
+Measures implausibility rather than accuracy against a gold set: a target-language
+span dominated by base-language words (or vice versa) signals a decode error.
+Supports both same-script pairs (en-es, en-fr) and cross-script pairs (ja-ko).
 """
 
 from __future__ import annotations
 
 import io
+import re
 import sys
 from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "core"))
 
+from app import diglot  # noqa: E402
 from app.config import corpus_dir  # noqa: E402
+from app.languages import LanguagePair, get_pair_or_default  # noqa: E402
+
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
-from app import diglot  # noqa: E402
-
 CORPUS = corpus_dir()
-MIN_WORDS = 3
+SAME_SCRIPT_MIN_WORDS = 3
+CROSS_SCRIPT_MIN_WORDS = 1
 TOLERANCE = 0.34
+
+
+def _span_words(text: str, pair: LanguagePair) -> list[str]:
+    if pair.base.script == pair.target.script:
+        return pair.target.word_re.findall(text)
+    combined = re.compile(f"(?:{pair.target.word_pattern})|(?:{pair.base.word_pattern})")
+    return combined.findall(text)
 
 
 def main() -> None:
     articles = diglot.parse_corpus(CORPUS)
     total_bad = 0
     total_spans = 0
-    offenders: list[tuple[str, str, str, float]] = []
+    offenders: list[tuple[str, str, str, str, float]] = []
 
     for article in articles:
+        pair = get_pair_or_default(article.language_pair)
+        min_words = (
+            SAME_SCRIPT_MIN_WORDS
+            if pair.base.script == pair.target.script
+            else CROSS_SCRIPT_MIN_WORDS
+        )
         bad = 0
         spans = 0
         for block in article.blocks:
             if block.kind != "p":
                 continue
             for span in block.spans:
-                words = diglot._WORD_RE.findall(span.text)
-                if len(words) < MIN_WORDS:
+                words = _span_words(span.text, pair)
+                if len(words) < min_words:
                     continue
                 spans += 1
+                is_target = pair.is_target_span(span.lang)
                 wrong = [
                     w for w in words
-                    if (diglot.word_score(w) < 0) if span.lang == "es"
-                ] if span.lang == "es" else [
-                    w for w in words if diglot.word_score(w) > 0
+                    if (
+                        pair.segmenter.word_score(w) < 0
+                        if is_target
+                        else pair.segmenter.word_score(w) > 0
+                    )
                 ]
                 ratio = len(wrong) / len(words)
                 if ratio > TOLERANCE:
                     bad += 1
-                    offenders.append((article.slug, span.lang, span.text.strip()[:110], ratio))
+                    offenders.append((article.slug, pair.id, span.lang, span.text.strip()[:110], ratio))
         total_bad += bad
         total_spans += spans
         flag = "  <-- check" if bad else ""
-        print(f"{article.slug[:52]:<54} spans {spans:>4}   suspect {bad:>3}{flag}")
+        print(f"[{pair.id:<5}] {article.slug[:46]:<48} spans {spans:>4}   suspect {bad:>3}{flag}")
 
     print()
-    print(f"TOTAL: {total_bad} suspect spans out of {total_spans} ({total_bad / max(total_spans, 1):.2%})")
-    print()
-    print("Worst offenders:")
-    for slug, lang, text, ratio in sorted(offenders, key=lambda o: -o[3])[:15]:
-        print(f"  [{lang} {ratio:.0%}] {slug[:30]}")
-        print(f"        {text}")
+    print(f"TOTAL ({len(articles)} lessons): {total_bad} suspect spans out of {total_spans} ({total_bad / max(total_spans, 1):.2%})")
+    if offenders:
+        print()
+        print("Worst offenders:")
+        for slug, pair_id, lang, text, ratio in sorted(offenders, key=lambda o: -o[4])[:15]:
+            print(f"  [{pair_id} {lang} {ratio:.0%}] {slug[:30]}")
+            print(f"        {text}")
 
-    counts = Counter(lang for _, lang, _, _ in offenders)
+    counts = Counter(lang for _, _, lang, _, _ in offenders)
     print()
     print(f"by language: {dict(counts)}")
 

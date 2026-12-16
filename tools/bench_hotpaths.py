@@ -21,7 +21,7 @@ from app.runtime import App  # noqa: E402
 SAMPLE_MD = (ROOT / "corpus" / "why-reading-teaches-a-language.md").read_text(encoding="utf-8")
 
 
-def build_fixture(tmp: Path, n_articles: int = 24, n_words: int = 400, n_quotes: int = 200) -> App:
+def build_fixture(tmp: Path, n_articles: int = 24, n_words: int = 400) -> App:
     corpus_dir = tmp / "corpus"
     data_dir = tmp / "data"
     corpus_dir.mkdir(parents=True)
@@ -44,14 +44,14 @@ def build_fixture(tmp: Path, n_articles: int = 24, n_words: int = 400, n_quotes:
             context=f"Una palabra{idx} nueva en contexto.",
             article_slug="lesson-00",
         )
-    for idx in range(n_quotes):
-        app_state.store.save_quote(
-            text=f"En el texto numero {idx} aparece idioma y memoria con claridad.",
-            es="idioma memoria claridad",
-            en="In the text number appears language and memory clearly.",
-            glosses=json.dumps({"idioma": "language", "memoria": "memory"}),
-            article_slug="lesson-00",
+    for idx in range(min(6, n_articles)):
+        app_state.store.save_progress(
+            f"lesson-{idx:02d}",
+            position=1.0 if idx < 3 else 0.45,
+            seconds=120,
+            completed=idx < 3,
         )
+        app_state.store.log_event("read", slug=f"lesson-{idx:02d}", amount=120)
     return app_state
 
 
@@ -84,25 +84,15 @@ def main() -> None:
                 resp = client.get("/api/word/lookup", params={"term": "idioma", "slug": "lesson-00"})
                 assert resp.status_code == 200, resp.text
 
-            counter = 0
-
-            def graph_after_word_save() -> None:
-                nonlocal counter
-                counter += 1
-                app_state.store.add_word(
-                    term=f"extra{counter}",
-                    lemma=f"extra{counter}",
-                    gloss="extra",
-                    context="extra",
-                    article_slug="lesson-00",
-                )
-                app_state.corpus_graph()
+            def get_stats() -> None:
+                resp = client.get("/api/stats")
+                assert resp.status_code == 200, resp.text
 
             results = {
                 "library_refresh_warm": bench(app_state.library.refresh, runs=5),
                 "get_library": bench(get_library, runs=10),
                 "word_lookup": bench(word_lookup, runs=15),
-                "corpus_graph_after_save": bench(graph_after_word_save, runs=6),
+                "get_stats": bench(get_stats, runs=10),
             }
             print(json.dumps(results, indent=2))
         finally:

@@ -20,7 +20,7 @@ a = Analysis(
     hookspath=[],
     runtime_hooks=[],
     excludes=["app", "webview", "uvicorn", "fastapi", "starlette", "pytest",
-              "PIL", "numpy", "typesafe_sdk"],
+              "PIL", "numpy"],
     noarchive=False,
 )
 

@@ -1,10 +1,8 @@
 """Render a parsed article back to text with language tags made visible.
 
-Segmentation is the one part of this app that cannot be unit-tested by
-assertion -- "is this run of words Spanish?" has no oracle. So it is checked by
-eye instead, through this: Spanish is wrapped in brackets, glosses are shown in
-angle brackets, and focus words keep their asterisks. If a line reads cleanly,
-the parser got it right.
+Target-language runs are wrapped in braces with their language code (for example
+``{ES ...}``, ``{FR ...}``, ``{KO ...}``), glosses appear in angle brackets, and
+focus words keep their asterisks.
 """
 
 from __future__ import annotations
@@ -15,16 +13,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "core"))
 
-from app.config import corpus_dir  # noqa: E402
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-
 from app import diglot  # noqa: E402
+from app.config import corpus_dir  # noqa: E402
+from app.languages import get_pair_or_default  # noqa: E402
+
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 CORPUS = corpus_dir()
 
 
 def render(article: diglot.Article) -> str:
-    out: list[str] = [f"# {article.title}", f"by {article.author}", ""]
+    pair = get_pair_or_default(article.language_pair)
+    tag = pair.target.code.upper()
+    out: list[str] = [f"# {article.title} [{pair.id}]", f"by {article.author}", ""]
     for block in article.blocks:
         if block.kind == "h":
             out.append(f"\n{'#' * block.level} {block.plain}\n")
@@ -34,10 +35,10 @@ def render(article: diglot.Article) -> str:
             continue
         line = []
         for span in block.spans:
-            if span.lang == "es":
+            if pair.is_target_span(span.lang):
                 text = f"*{span.text}*" if span.bold else span.text
                 gloss = f"<{span.gloss}>" if span.gloss else ""
-                line.append(f"{{ES {text.strip()}}}{gloss}")
+                line.append(f"{{{tag} {text.strip()}}}{gloss}")
             else:
                 line.append(span.text)
         out.append("".join(line).strip())
@@ -46,10 +47,16 @@ def render(article: diglot.Article) -> str:
 
 def main() -> None:
     wanted = sys.argv[1] if len(sys.argv) > 1 else None
-    articles = diglot.parse_corpus(CORPUS)
+    wanted_path = Path(wanted) if wanted else None
+    if wanted_path and wanted_path.is_file():
+        articles = diglot.parse_file(wanted_path)
+    else:
+        needle = wanted_path.stem if wanted_path and wanted_path.suffix == ".md" else wanted
+        articles = [
+            article for article in diglot.parse_corpus(CORPUS)
+            if not needle or needle in article.slug
+        ]
     for article in articles:
-        if wanted and wanted not in article.slug:
-            continue
         print("=" * 100)
         print(render(article))
         print()

@@ -33,7 +33,7 @@ a = Analysis(
     runtime_hooks=[],
     # The setup program must not drag in the reader's stack by accident.
     excludes=["app", "webview", "uvicorn", "fastapi", "starlette", "pytest",
-              "PIL", "numpy", "typesafe_sdk"],
+              "PIL", "numpy"],
     noarchive=False,
 )
 

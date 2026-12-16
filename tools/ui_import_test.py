@@ -162,7 +162,7 @@ def run(page: Page, url: str, timeout: float) -> None:
         page.goto(f"{BASE}/#/read/{slug}")
         page.wait_for_selector("#prose .es", timeout=20000)
         check("the imported lesson is readable", page.locator("#prose .es").count() > 10)
-        check("its Spanish is glossed", page.locator("#prose .gloss").count() > 0,
+        check("its target phrases are glossed", page.locator("#prose .gloss").count() > 0,
               f"{page.locator('#prose .gloss').count()} glosses")
         check("the lesson has post-reading anchors",
               page.locator(".rail .grammar-note").count() > 0)

@@ -11,9 +11,11 @@
 
 </p>
 
-Diglota is a local-first language reading app built around the **diglot weave**. It sets target-language phrases with short inline glosses into base-language prose so you can read real articles at any level. It ships with English to Spanish (`en-es`) and English to French (`en-fr`), live language-pair switching with isolated decks and progress per pair, 11 curated starter lessons, and a pluggable language-pair registry ready for additional same-script and cross-script pairs.
+Diglota is a local-first bilingual reading app built around the **diglot weave**. It generates bilingual-interleaved articles that set target-language phrases with short inline glosses into base-language prose, and presents them in a distraction-free reader.
 
-The adaptive reader, morphological dictionary lookups, vocabulary coverage metrics, offline cloze and vocabulary drills, sentence capture (**Quotes**), writing metrics, and pure-Python **FSRS-4.5** spaced repetition all run 100% offline with no account and no API key. When you want streaming tutor explanations, open-ended comprehension quizzes, or deck-aware lesson weaving from web URLs, pasted text, or local `.epub`, `.txt`, and `.md` files, connect any OpenAI-compatible chat model in **Settings**, and optionally TypeSafe Jev for calibrated semantic grading.
+Diglota ships with three built-in language pairs and 13 starter lessons: English to Spanish (`en-es`, 7 lessons), English to French (`en-fr`, 4 lessons), and Japanese to Korean (`ja-ko`, alias `jp-kr`, 2 lessons). Switching pairs isolates decks, reading progress, and shelves per pair.
+
+Reading, offline morphological glossary lookups, vocabulary coverage metrics, pure-Python FSRS-4.5 spaced repetition, Anki CSV export, and `.md` lesson sharing all run offline without an account or API key. Connect any OpenAI-compatible chat model in **Settings** to weave web URLs, `.epub`, `.txt`, or `.md` files, and pasted text into new diglot lessons, or to stream grammar explanations and sentence translations. You can also connect a separate local model (such as Ollama or LM Studio) for fast word lookups.
 
 ![Diglota desktop splash screen](assets/splash.png)
 
@@ -23,53 +25,53 @@ The adaptive reader, morphological dictionary lookups, vocabulary coverage metri
 
 ## Documentation
 
-- [**Architecture and invariants (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) covers the monorepo layout, modular backend and frontend design, SQLite schema, and engineering invariants.
-- [**Adding new language pairs (`docs/LANGUAGE_PAIRS.md`)**](docs/LANGUAGE_PAIRS.md) explains how to add same-script (`SameScriptHMMSegmenter`) and cross-script (`CrossScriptSegmenter`) pairs such as `en-zh`, `zh-en`, `en-de`, or `en-ja`.
-- [**HTTP and SSE API reference (`docs/API.md`)**](docs/API.md) lists endpoints grouped by domain with offline, LLM, and Jev requirements.
-- [**Development, testing, and packaging (`docs/DEVELOPMENT.md`)**](docs/DEVELOPMENT.md) covers environment setup, pytest and browser tests, corpus QA tools, and Windows installer builds.
+- [Architecture and invariants (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md) covers the monorepo layout, backend and frontend modules, SQLite schema v5, and security boundaries.
+- [Adding new language pairs (`docs/LANGUAGE_PAIRS.md`)](docs/LANGUAGE_PAIRS.md) explains how to compose pairs from language profiles and add same-script (`SameScriptHMMSegmenter`) or cross-script (`CrossScriptSegmenter`) pairs.
+- [HTTP and SSE API reference (`docs/API.md`)](docs/API.md) lists every endpoint grouped by route module with offline and AI model requirements.
+- [Development, testing, and packaging (`docs/DEVELOPMENT.md`)](docs/DEVELOPMENT.md) covers local setup, pytest and headless browser verification, corpus QA scripts, and Windows installer builds.
 
 ---
 
 ## Three ways to run
 
-Diglota ships as a native Windows desktop app (one-file installer or portable folder) and as a cross-platform local web server.
+Diglota runs as a Windows desktop app (one-file installer or portable folder) or as a cross-platform local web server.
 
-### 1. One-file Windows installer (recommended on Windows)
+### 1. One-file Windows installer
 
-Works on Windows 10 and 11 (requires Edge WebView2 runtime, preinstalled on Windows 11).
+Requires Windows 10 or 11 with the Edge WebView2 runtime (preinstalled on Windows 11).
 
-1. Download or build `Diglota-Setup-2.0.0.exe` (`python packages/win/build.py --installer`).
+1. Download or build `Diglota-Setup-2.0.0.exe` by running `python packages/win/build.py --installer`.
 2. Place the setup executable in the folder where Diglota should live (for example, `D:\Apps\Diglota`).
-3. Run it. Setup installs beside itself with no administrator rights and no hidden copy in `%LOCALAPPDATA%`, creating a Start menu shortcut, an optional desktop shortcut, and a Windows **Settings > Apps** entry.
+3. Run it. Setup installs beside itself without administrator rights, adds a Start menu shortcut, adds an optional desktop shortcut, and creates a Windows **Settings > Apps** entry.
 
 ![Diglota Windows installer](assets/installer.png)
 
-> **Updating and uninstalling.** Re-running the installer upgrades program files while preserving your database (`data/`) and lessons (`corpus/`). The uninstaller keeps your library, settings, and deck by default unless you opt to delete them. Silent CLI flags (`--silent`, `--dir`, `--keep-library`) are documented in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+> **Updating and uninstalling.** Re-running the installer upgrades program files while keeping your database (`data/`) and lessons (`corpus/`). The uninstaller keeps your library, settings, and deck by default unless you choose to delete them. Silent CLI flags (`--silent`, `--dir`, `--keep-library`) are documented in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
-### 2. Portable desktop folder (Windows, from source or build)
+### 2. Portable desktop folder on Windows
 
 ```bash
-# Install both core and Windows desktop dependencies
+# Install core and Windows desktop dependencies
 pip install -r requirements.txt -r packages/win/requirements.txt
 
 # Run the native desktop window from source
 cd packages/win
 python -m diglota_win
 
-# Build portable folder -> packages/win/dist/Diglota/Diglota.exe
+# Build portable folder at packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# Build portable folder + one-file setup exe -> packages/win/dist/Diglota-Setup-2.0.0.exe
+# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.0.0.exe
 python packages/win/build.py --installer
 ```
 
-### 3. Web and CLI (cross-platform)
+### 3. Local web server (cross-platform)
 
 ```bash
 # Install core dependencies
 pip install -r requirements.txt
 
-# Start the server (http://127.0.0.1:8787)
+# Start the server on http://127.0.0.1:8787
 python run.py
 
 # Optional flags
@@ -77,114 +79,101 @@ python run.py --port 9000 --reload
 pythonw run.py --log data/app.log
 ```
 
-> **Windows browser launcher (`Open Diglota.vbs`).** Double-click `Open Diglota.vbs` to start the server windowlessly via `pythonw` (logging to `data/app.log`) and open Diglota in your default browser. Stop the server anytime via **Settings > Quit the app**.
+> **Windows browser launcher (`Open Diglota.vbs`).** Double-click `Open Diglota.vbs` to start the server without a console window via `pythonw` (logging to `data/app.log`) and open Diglota in your default browser. Stop the server from **Settings > Quit the app**.
 
 ---
 
 ## Configuration and local-first storage
 
-- **`data/`** (gitignored) stores the SQLite v4 database (`diglot.db`), Settings overrides (`settings.json`), app-imported lessons (`library/`), automatic backups (`backups/`), and logs. Opening a pre-v4 database backs it up automatically into `data/backups/` before initializing schema v4.
-- **`corpus/`** stores curated Markdown lessons. Diglota ships 11 interconnected starter lessons (`7` for `en-es` and `4` for `en-fr`) spanning `A1` through `C1` and all five registers (`conversation`, `fiction`, `news`, `essay`, `academic`), and you can add your own `.md` lessons locally.
+- **`data/`** (gitignored) holds the SQLite v5 database (`diglot.db`), Settings overrides (`settings.json`), app-imported lessons (`library/`), automatic backups (`backups/`), and logs. Upgrading from SQLite v4 backs up the existing database into `data/backups/` and migrates in place.
+- **`corpus/`** holds curated Markdown lessons. Diglota ships 13 starter lessons (`7` for `en-es`, `4` for `en-fr`, and `2` for `ja-ko`), and you can drop your own `.md` lessons into this folder.
 
-Configure optional AI services and your active language pair in the in-app **Settings** panel (`data/settings.json`, which takes precedence) using built-in presets (**OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, **LM Studio**) and the live **Test connection** check, or via `.env` (see [`.env.example`](.env.example)):
+Configure AI endpoints and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, and live **Test connection** checks. You can also configure defaults through `.env` (see [`.env.example`](.env.example)):
 
 ```env
-# Optional: semantic evaluation and placement (TypeSafe System One / Jev)
-TYPESAFE_API_KEY=your_key_here
-TYPESAFE_MODEL=jev-latest
+# Optional: default model for weaving, grammar explanations, and sentence translations
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_API_KEY=your_key_here
+LLM_MODEL=deepseek-chat
 
-# Optional: streaming tutor, quizzes, glossing, and lesson weaving
-LLM_BASE_URL=https://api.openai.com/v1     # Any OpenAI-compatible endpoint
-LLM_API_KEY=your_key_here                  # Optional for localhost / LAN endpoints
-LLM_MODEL=deepseek-chat                    # Or gpt-4o, etc.
-
-# Optional: separate models for word lookup (e.g. local Ollama) and passage weaving
+# Optional: fast local word lookup model (also configurable in Settings)
 LOOKUP_LLM_BASE_URL=http://localhost:11434/v1
 LOOKUP_LLM_MODEL=qwen3:4b
+
+# Optional: .env override for lesson weaving
 WEAVE_LLM_BASE_URL=https://api.openai.com/v1
 WEAVE_LLM_API_KEY=your_key_here
 WEAVE_LLM_MODEL=gpt-4.1
 
-# Optional overrides
-DIGLOT_CORPUS=./corpus                     # Curated lesson directory
-DIGLOT_DATA=./data                         # Database, settings, and imported library directory
-DIGLOT_PROXY=                              # HTTP/HTTPS proxy (leave empty to connect directly)
-DIGLOT_PAIR=en-es                          # Active language pair (en-es or en-fr)
-DIGLOT_WARM_GLOSSES=off                    # Background pre-warming: off, auto, or on
+# Optional workspace and language overrides
+DIGLOT_CORPUS=./corpus
+DIGLOT_DATA=./data
+DIGLOT_PROXY=
+DIGLOT_PAIR=en-es
 ```
 
-> **Key and network safety.** API keys are never sent to the browser (`repr=False` on `Settings`; the UI receives only `key_set` and a masked `key_hint`), changing an endpoint origin (`scheme`, `host`, or `port`) clears any saved key for that role unless you explicitly supply one, mutating routes enforce same-origin and custom-header CSRF checks, and URL fetching blocks loopback, private, link-local, IPv4-mapped IPv6, non-standard IPv4 literal, and non-global CGNAT addresses.
+> **Key and network safety.** API keys never leave the server (`repr=False` on `Settings`; the browser receives only `key_set` and a masked `key_hint`). Changing an endpoint origin clears any saved key for that role unless you enter a new one. Mutating endpoints enforce same-origin CSRF checks, and URL fetching blocks loopback, private, link-local, and non-global IP targets.
 
 ### Feature availability matrix
 
-| Feature | Offline (no keys) | With Chat LLM (`LLM_*`) | With Chat LLM + TypeSafe Jev |
-| :--- | :---: | :---: | :---: |
-| **Adaptive Reader, Mastery Cues, Themes, and Custom Page Colour** | Full | Full | Full |
-| **Instant Local Glossary and Morphological Lookups** | Full | Full | Full |
-| **Interactive Bilingual Read-Aloud (Pause/Resume, Speed, Voice Switch)** | Web Speech API | Web Speech API | Web Speech API |
-| **FSRS-4.5 Spaced Repetition (Recognise, Produce, Undo, Relearning, Leeches)** | Full | Full | Full |
-| **Sentence Capture (Quotes + TTS) and Anki CSV Export** | Full | Full | Full |
-| **Command Palette (`Ctrl/Cmd+K`), Shortcuts (`?`), and Live Pair Switcher** | Full | Full | Full |
-| **Reading Analytics, Exposure, and Keyboard-Accessible Passage Map** | Full | Full | Full |
-| **Writing Workspace Live Metrics and Revision History (All Pairs)** | Full | + AI Feedback and Revisions | + Calibrated Jev Grading |
-| **Practice Drills and Vocabulary Checks** | Offline cloze and vocab checks | Generated + LLM-graded | Generated + Calibrated Jev |
-| **Deep Dictionary Entries, Streaming Explanations, and Translation Swap** | Local glossary only | Live SSE streaming tutor | Live SSE streaming tutor |
-| **Local `.epub`/`.txt`/`.md`, Web URL, and Paste Import** | Pre-woven `diglot/1` `.md` | Deck-aware autonomous weaving | + Calibrated CEFR and Register |
+| Feature | Offline (no keys) | With AI Model (Default + optional Local Lookup) |
+| :--- | :---: | :---: |
+| **Adaptive distraction-free reader, themes, and mastery cues** | Full | Full |
+| **Offline glossary and morphological word lookup** | Full | + LLM fallback and deep dictionary entries |
+| **Bilingual read-aloud player (pause, resume, speed, voice switch)** | Web Speech API | Web Speech API |
+| **Modular language pairs (`en-es`, `en-fr`, `ja-ko`) with isolated decks** | Full | Full |
+| **Unified Review and Saved Words (FSRS-4.5, undo, Anki CSV export)** | Full | + context-aware cloze blanking |
+| **Progress tiles, reading history, and 30-day activity** | Full | Full |
+| **Command palette (`Ctrl/Cmd+K`) and keyboard shortcuts (`?`)** | Full | Full |
+| **Streaming grammar explanations and sentence translations** | Unavailable | Live SSE streaming |
+| **`+ Weave` from web URLs, `.epub`/`.txt`/`.md` files, and pasted text** | Pre-woven `diglot/1` `.md` import | Deck-aware background weaving |
 
 ---
 
 ## Core features
 
-### 1. The adaptive reader
+### 1. Adaptive distraction-free reader
 
 ![The reader interface](assets/reader.png)
 
-- **Segmented reading and gloss controls.** Switch cleanly between **Diglot**, **Fade Base** (dims base text to 30% opacity with hover peek), and **Target Only**. Set inline glosses to **Adaptive** (automatically fades glosses on mature words you already know, with hover or tap to peek), **All**, or **Off**.
-- **Mastery cues and instant save.** Articles highlight target words by SRS stage on load (`new`, `learning`, `young`, `mature`, and `due`). Click any word for an instant offline glossary card with immediate saving, or `Shift+Click` any target word to quick-save without breaking reading flow.
-- **Viewport-clamped streaming popovers.** Selecting a phrase opens a toolbar (**Keep**, **Hear**, **Translate**, **Explain**) anchored cleanly inside the viewport. With an LLM configured, explanations and translations stream token by token over SSE, and translations include a one-click direction swap button.
-- **Interactive read-aloud player.** Pause and resume without losing your sentence, click the play handle beside any sentence (or `Alt+Click`) to start there, adjust speed (`0.8x`, `1.0x`, `1.2x`), toggle target-only audio, and switch voices automatically when changing language pairs.
-- **Keyboard navigation and quick switcher.** Press `Ctrl/Cmd+K` anywhere to jump across lessons, saved words, quotes, and actions, or press `?` for the full shortcut guide (`G` cycle glosses, `F` fade base, `E` target only, `R` read aloud or pause/resume, `S` speak selection, `Esc` close overlays).
+- **Reading and gloss modes.** Switch between **Diglot**, **Fade base** (dims base prose with hover peek), and **Target only**. Set inline glosses to **Adaptive** (fades glosses on mature words, with hover or tap to peek), **All**, or **Off**.
+- **Mastery cues and instant save.** Target words reflect their FSRS stage on load (`new`, `learning`, `young`, `mature`, and `due`). Click any word for an instant offline glossary popover, or `Shift+Click` to quick-save without interrupting reading.
+- **Selection toolbar with streaming tutor.** Selecting a phrase opens a toolbar with **Hear**, **Translate**, and **Explain**. With a model configured, explanations and translations stream token by token over SSE, and translations support one-click direction swap.
+- **Interactive read-aloud player.** Pause and resume without losing your sentence, click the play handle beside any sentence (or `Alt+Click`) to start there, adjust playback rate (`0.8x`, `1.0x`, `1.2x`), toggle target-only audio, and switch TTS voices automatically across language pairs.
+- **Keyboard shortcuts and quick switcher.** Press `Ctrl/Cmd+K` to jump across lessons, saved words, and actions. Press `?` for shortcuts (`G` cycle glosses, `F` fade base, `E` target only, `R` read aloud or pause, `S` speak selection, `Esc` close overlays).
 
-### 2. Library shelves, instant filtering, and multi-language isolation
+### 2. Library and `+ Weave`
 
 ![Library shelves and vocabulary coverage](assets/library.png)
 
-- **Instant filtering and sorting.** Filter lessons by status, register, and search query in memory without reloading, and sort by **Recommended**, **% Known**, **Shortest**, **Level**, or **Recent**.
-- **Live language-pair switching.** Switch between `en-es` and `en-fr` from the top bar or **Settings**. Saved words, FSRS cards, quotes, reading progress, exposure history, weekly goals, writings, glossaries, prompts, and library shelves stay isolated per language pair.
-- **First-run onboarding.** New learners see a dismissible three-step loop guide alongside 11 ready-to-read starter lessons covering every shelf and register.
+- **Instant filtering and sorting.** Filter lessons by reading status (`All`, `Unread`, `Started`, `Finished`) and search query in memory. Sort by **Recommended**, **% Known**, **Shortest**, **Level**, or **Recent**.
+- **Weave from URLs, local files, or pasted text.** Click **+ Weave** to import from a web URL, drop a local `.epub` (with pure-Python chapter extraction and chapter picker), `.txt`, or `.md` file, or paste article text. Pick **Level** (`A1` through `C1` or `Auto`), **Target share** (`15%` to `75%`), and **Weave mode** (`Mixed` or `Whole sentences`).
+- **Deck-aware weaving.** The weaver passes your mature words so they appear without inline glosses and recycles due or struggling words in new sentences.
+- **Portable `.md` lesson sharing (`diglot/1`).** Export any lesson as a self-contained Markdown file with digest metadata and `- **Language Pair:**` header, or import shared `.md` lessons completely offline.
 
-### 3. In-context spaced repetition (FSRS-4.5)
+### 3. Modular language pairs (`en-es`, `en-fr`, `ja-ko`)
+
+Switch language pairs live from the top bar or **Settings**. Diglota separates single-language profiles from thin pair builders, supporting both same-script pairs (`en-es`, `en-fr`) and cross-script pairs (`ja-ko`, alias `jp-kr`). Saved words, FSRS schedules, reading progress, lookup history, and library shelves stay isolated per language pair.
+
+### 4. Unified Review and Saved Words
 
 ![Card review](assets/review.png)
 
-- **Pure-Python FSRS-4.5 scheduler.** Tracks memory stability, difficulty, elapsed-time retrievability, bounded interval fuzzing, and **Leech** flags (`4+` lapses) without external dependencies.
-- **Ergonomic Recognise and Produce modes.** Recognise cards provide a visible **Show answer** button, tap-anywhere card reveal, a **Hear** button, and optional audio auto-play. Produce mode blanks target words cleanly (including short words under four letters), adds a clickable diacritic bar for target-language accents, and never leaks the answer when irregular forms do not match regexes.
-- **In-session relearning, atomic undo, and deck management.** Rating **Again** (`1`) re-queues the card 3 to 5 positions later in the same session. Press `Z` or click **Undo** to restore the previous card state atomically. Jump directly to your saved deck from the top-bar **Words** tab, filter by review stage, search with accent folding (`cuestion` matches `cuestión`), and export to Anki CSV (`GET /api/export.csv`).
+- **Pure-Python FSRS-4.5 scheduler.** Tracks stability, difficulty, retrievability, bounded interval fuzzing, and **Needs practice** leech flags (`4+` lapses) with zero external dependencies.
+- **Recognise and Produce modes.** Recognise cards show the target word in context with **Show answer**, tap-anywhere reveal, **Hear**, and optional auto-play. Produce mode blanks target words cleanly and adds a target-language diacritic bar.
+- **In-session relearning, atomic undo, and deck management.** Rating **Again** (`1`) re-queues the card 3 to 5 positions later in the same session. Press `Z` or click **Undo** to restore the previous card state atomically. Switch to the **Saved words** sub-tab (`#/cards`) to filter by stage, search with accent folding, or download an Anki-compatible CSV (`GET /api/export.csv`).
 
 ![Saved words view](assets/saved-words.png)
 
-### 4. Sentence capture (Quotes)
-
-Select any passage while reading and click **Keep** to save complete sentence boundaries offline. Kept quotes support TTS **Hear** playback, an inline gloss toggle, full search across text, glosses, and notes, and resurface inside word popovers when you meet those words again.
-
-### 5. Writing workspace
-
-Draft in any active target language (`en-es` or `en-fr`) with targeted prompts drawn from frequent lookups, saved words, quotes, and reading topics, live pair-aware target share metrics, revision history, optional inline **Good / Fix / Style** annotations, side-by-side revisions, and one-click conversion of your draft into a diglot lesson.
-
-### 6. Reading analytics, weekly goals, and passage map
+### 5. Lightweight Progress and 30-day activity
 
 ![Progress and analytics](assets/progress.png)
 
-Track target-language words read, new versus familiar versus repeated vocabulary, reading-aid usage per 1,000 words, dynamic weekly goals, and an IDF-weighted, keyboard-accessible force-directed passage map scoped to the active language pair. Resetting study records writes an automatic SQLite backup into `data/backups/` first.
+Track finished lessons, target words read, saved words, and current streak alongside a 30-day reading and review activity chart, recent reading history, and frequently looked-up unsaved words. Resetting study data writes an automatic SQLite backup into `data/backups/` first while keeping your lessons untouched.
 
-### 7. Semantic grading, local and web import, discovery, and sharing (`diglot/1`)
+### 6. Local Word Lookup settings
 
-![Discover engine](assets/discover.png)
-
-- **Three-tier grading and offline drills.** TypeSafe Jev falls back to the chat LLM, then to asymmetric offline overlap that never falsely fails a valid paraphrase. Without an LLM, articles still generate deterministic offline cloze and vocabulary drills.
-- **Local file, URL, and paste import.** Drag and drop `.epub` books (with pure-Python chapter extraction and a chapter picker), `.txt`, or `.md` files, or import from public URLs or pasted text. Configure **Level** (`A1` to `C1` or `Auto`), **Target share** (`15%` to `75%`), and **Weave mode** (`Mixed` or `Whole sentences`).
-- **Deck-aware weaving.** The weaver feeds your mature words into the prompt so they appear naturally without inline glosses, and recycles due or learning words in fresh context.
-- **Discover and portable sharing (`diglot/1`).** Search DuckDuckGo, Wikipedia, and pair-specific curated RSS and Atom feeds. Export and import self-contained `.md` lessons with digest verification and `- **Language Pair:**` metadata.
+Configure a fast local OpenAI-compatible model (such as Ollama or LM Studio on `localhost`) inside **Settings** specifically for word lookups while keeping a stronger default model for weaving and explanations. Local endpoints do not require an API key, and each model slot has its own **Test connection** check.
 
 ---
 
@@ -194,9 +183,11 @@ Track target-language words read, new versus familiar versus repeated vocabulary
 pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 python tools/bench_hotpaths.py
+python tools/segment_qa.py
+node tools/ui_verify.mjs
 ```
 
-See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for calibration corpus details, browser tests (`tools/ui_test.py`), and corpus QA scripts (`tools/segment_qa.py`).
+See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for browser verification details, corpus QA tools, and Windows packaging commands.
 
 ---
 
@@ -204,4 +195,4 @@ See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for calibration corpus details,
 
 **GNU Affero General Public License v3.0** (see [`LICENSE`](LICENSE)).
 
-Use it, change it, share it. Anyone distributing it, or running a modified version as a network service, must publish their source under the same terms (AGPL §13).
+Use it, change it, and share it. Anyone distributing it, or running a modified version as a network service, must publish their source under the same terms (AGPL §13).
