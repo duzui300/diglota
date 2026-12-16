@@ -14,6 +14,7 @@ from fastapi.responses import Response
 from ... import ingest, levels, transfer
 from ...diglot import Article, content_fingerprint
 from ...fetch import FetchError, extract_local_document
+from ...languages import slugify_text
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
 from ...runtime import App
@@ -57,7 +58,7 @@ def import_extract(body: ExtractFileBody) -> dict[str, Any]:
     except (binascii.Error, ValueError):
         raise HTTPException(400, "content_base64 is not valid base64") from None
     try:
-        return extract_local_document(filename, raw)
+        return extract_local_document(filename, raw, pair=get_app().active_pair)
     except FetchError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -97,7 +98,7 @@ def _free_slug(article: Article, application: App, *, requested: str | None) -> 
     base = (
         ingest.slugify(article.title, article.url or article.slug)
         if article.url
-        else re.sub(r"[^a-z0-9]+", "-", article.title.lower()).strip("-")[:48] or "shared"
+        else slugify_text(article.title, fallback="shared", max_length=48)
     )
     if requested:
         base = re.sub(r"[^a-z0-9-]+", "-", requested.lower()).strip("-") or base

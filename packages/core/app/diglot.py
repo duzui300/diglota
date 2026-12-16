@@ -36,6 +36,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Sequence
@@ -44,20 +45,15 @@ from .languages import (
     DEFAULT_PAIR,
     DEFAULT_PAIR_ID,
     EN_ES_PAIR,
+    EN_PROFILE,
+    ES_PROFILE,
     LanguagePair,
     fold_text,
     get_pair_or_default,
+    get_registry,
     slugify_text,
 )
-from .languages.en_es import (
-    EN_ES_AMBIGUOUS,
-    EN_HMM_WORDS,
-    EN_SUFFIXES,
-    ES_ACCENTS,
-    ES_HMM_WORDS,
-    ES_PROFILE,
-    ES_SUFFIXES,
-)
+from .languages.pairs import EN_ES_AMBIGUOUS
 
 log = logging.getLogger("diglot.parser")
 
@@ -96,12 +92,12 @@ _UNIT_SPLIT = re.compile("(\\s+|\x00[BG]\\d+\x00)")
 # Language identification (delegated to ``app.languages``; EN-ES kept as default)
 # --------------------------------------------------------------------------- #
 
-_ES_WORDS = ES_HMM_WORDS
-_EN_WORDS = EN_HMM_WORDS
+_ES_WORDS = ES_PROFILE.hmm_words
+_EN_WORDS = EN_PROFILE.hmm_words
 _AMBIGUOUS = EN_ES_AMBIGUOUS | (_ES_WORDS & _EN_WORDS)
-_ACCENTS = set(ES_ACCENTS)
-_ES_SUFFIXES = ES_SUFFIXES
-_EN_SUFFIXES = EN_SUFFIXES
+_ACCENTS = set(ES_PROFILE.accent_chars)
+_ES_SUFFIXES = ES_PROFILE.hmm_suffixes
+_EN_SUFFIXES = EN_PROFILE.hmm_suffixes
 
 # Clean Latin/Spanish word regex without inverted punctuation ``¿¡``.
 _WORD_RE = ES_PROFILE.word_re
@@ -320,12 +316,13 @@ class Article:
 
     def context_for(self, term: str) -> str | None:
         """The sentence a term appears in -- shown on the back of its card."""
-        needle = _fold(term)
+        pair = get_pair_or_default(self.language_pair)
+        needle = pair.target.fold(term)
         for block in self.blocks:
             if block.kind != "p":
                 continue
-            for sentence in re.split(r"(?<=[.!?])\s+", block.plain):
-                if needle in _fold(sentence):
+            for sentence in pair.split_sentences(block.plain):
+                if needle in pair.target.fold(sentence):
                     return sentence.strip()
         return None
 
@@ -504,7 +501,7 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
             host = next((s for s in reversed(spans) if s.lang == target_code), None)
             if host is not None and host.gloss is None:
                 host.gloss = gloss
-                host.text = host.text.rstrip() + " "
+                host.text = host.text.rstrip() + (" " if resolved.base.word_spaced else "")
                 pending_break = True
             else:
                 spans.append(Span(lang=base_code, text=f"({gloss})"))
@@ -611,9 +608,9 @@ def _looks_like_heading_line(text: str, *, pair: LanguagePair | None = None) -> 
     plain = _ITALIC_RE.sub(r"\1", _BOLD_RE.sub(r"\1", text)).strip()
     if not plain or len(plain) > 64:
         return False
-    if len(resolved.target.word_re.findall(plain)) > 9:
+    if resolved.base.count_units(plain) > 9 or len(resolved.target.word_re.findall(plain)) > 9:
         return False
-    if plain[-1] in ".,;:—–-":
+    if plain[-1] in ".,;:—–-。！？、」』":
         return False
     if _has_spanish(plain, pair=resolved):
         return False
@@ -776,7 +773,7 @@ def _slugify(text: str, fallback: str) -> str:
 
 
 def _normalise(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    return re.sub(r"[^\w]+", " ", unicodedata.normalize("NFKC", text).lower()).strip()
 
 
 def _drop_repeated_front_matter(blocks: list[Block], title: str | None, author: str | None) -> list[Block]:
@@ -908,7 +905,18 @@ def parse_article(
                 elif "weave" in key or "grain" in key:
                     weave = value.strip().lower()
                 elif "language pair" in key or key == "languages":
-                    resolved_pair = get_pair_or_default(value.strip().lower())
+                    raw_pair = value.strip().lower()
+                    registry = get_registry()
+                    if registry.has(raw_pair):
+                        resolved_pair = registry.get(raw_pair)
+                    else:
+                        log.warning(
+                            "unrecognized language pair %r in %s; falling back to %s",
+                            raw_pair,
+                            fallback_slug,
+                            DEFAULT_PAIR_ID,
+                        )
+                        resolved_pair = DEFAULT_PAIR
                 elif "date" in key:
                     date = value
                 continue

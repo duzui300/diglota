@@ -40,7 +40,7 @@ from .languages import (
 )
 
 # Words too common to be worth counting as "vocabulary": auto-folded in
-# ``app.languages.en_es`` so accented words like ``había`` and ``están`` match.
+# ``app.languages.profiles`` so accented words like ``había`` and ``están`` match.
 _FUNCTION_WORDS = DEFAULT_PAIR.target.folded_function_words
 
 # Shortest stem worth comparing. Three, not four: stripping the ending from

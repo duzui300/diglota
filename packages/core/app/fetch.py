@@ -337,7 +337,28 @@ def _link_density(node: _Node) -> float:
     return min(link_text / total, 1.0)
 
 
-def extract_article(html_text: str) -> dict[str, Any]:
+_CJK_KANA_RUN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\u3005\u30fc]+")
+_NON_CJK_WORD_RE = re.compile(r"[^\s\u3000\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\u3005\u30fc]+")
+
+
+def count_source_units(text: str, pair: LanguagePair | None = None) -> int:
+    """Script-aware lexical unit counter for source prose.
+
+    Uses ``pair.base.count_units(text)`` when a language pair is provided;
+    otherwise counts spaced words plus 2-character CJK/Kana chunks so
+    Japanese, Korean, and Chinese articles work even before a pair is bound.
+    """
+    source = text or ""
+    if not source.strip():
+        return 0
+    if pair is not None:
+        return pair.base.count_units(source)
+    cjk_units = sum(max(1, (len(m.group(0)) + 1) // 2) for m in _CJK_KANA_RUN_RE.finditer(source))
+    spaced_units = len(_NON_CJK_WORD_RE.findall(source))
+    return cjk_units + spaced_units
+
+
+def extract_article(html_text: str, *, pair: LanguagePair | None = None) -> dict[str, Any]:
     """Pull the title, byline and body paragraphs out of a page."""
     builder = _TreeBuilder()
     try:
@@ -400,7 +421,7 @@ def extract_article(html_text: str) -> dict[str, Any]:
         blocks.pop()
 
     paragraphs = [b for b in blocks if b["kind"] == "p"]
-    words = sum(len(b["text"].split()) for b in paragraphs)
+    words = sum(count_source_units(b["text"], pair=pair) for b in paragraphs)
     if words < 120:
         raise FetchError(
             f"only found {words} words of article text on that page -- it is probably "
@@ -436,7 +457,12 @@ def split_paragraphs(text: str) -> list[str]:
     return chunks
 
 
-def blocks_from_text(text: str, *, min_words: int = MIN_SOURCE_WORDS) -> dict[str, Any]:
+def blocks_from_text(
+    text: str,
+    *,
+    min_words: int = MIN_SOURCE_WORDS,
+    pair: LanguagePair | None = None,
+) -> dict[str, Any]:
     """Read blocks out of text the reader pasted, rather than out of a page.
 
     For when the page cannot be fetched -- a paywall, a JavaScript-only reader, a
@@ -490,7 +516,7 @@ def blocks_from_text(text: str, *, min_words: int = MIN_SOURCE_WORDS) -> dict[st
         blocks.pop()
 
     paragraphs = [b for b in blocks if b["kind"] == "p"]
-    words = sum(len(b["text"].split()) for b in paragraphs)
+    words = sum(count_source_units(b["text"], pair=pair) for b in paragraphs)
     if words < min_words:
         raise FetchError(
             f"only {words} words of text, and weaving a lesson needs at least {min_words} -- "
@@ -505,7 +531,9 @@ def _looks_like_headline(line: str) -> bool:
     """Short, and not a sentence. A genuine one-line paragraph is rare in prose
     and ends in punctuation; a headline does not."""
     stripped = line.strip()
-    return 3 < len(stripped) <= 120 and not stripped.endswith((".", "!", "?", ":", ",", ";"))
+    return 3 < len(stripped) <= 120 and not stripped.endswith(
+        (".", "!", "?", ":", ",", ";", "。", "！", "？")
+    )
 
 
 def _walk_blocks(node: _Node) -> Iterable[_Node]:
@@ -686,7 +714,9 @@ def _read_zip_member_bounded(
     return b"".join(chunks)
 
 
-def _extract_epub_xhtml(xhtml_text: str) -> tuple[str | None, str, int]:
+def _extract_epub_xhtml(
+    xhtml_text: str, *, pair: LanguagePair | None = None
+) -> tuple[str | None, str, int]:
     builder = _TreeBuilder()
     try:
         builder.feed(xhtml_text)
@@ -731,11 +761,13 @@ def _extract_epub_xhtml(xhtml_text: str) -> tuple[str | None, str, int]:
             parts.append(fallback)
 
     joined = "\n\n".join(parts)
-    words = len(joined.split())
+    words = count_source_units(joined, pair=pair)
     return heading_title, joined, words
 
 
-def _extract_epub(filename: str, raw: bytes) -> dict[str, Any]:
+def _extract_epub(
+    filename: str, raw: bytes, *, pair: LanguagePair | None = None
+) -> dict[str, Any]:
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw))
     except zipfile.BadZipFile:
@@ -831,7 +863,7 @@ def _extract_epub(filename: str, raw: bytes) -> dict[str, Any]:
                     raise
                 continue
             xhtml = _decode_text_bytes(chapter_bytes)
-            ch_heading, ch_text, words = _extract_epub_xhtml(xhtml)
+            ch_heading, ch_text, words = _extract_epub_xhtml(xhtml, pair=pair)
             if words == 0:
                 continue
             ch_title = ch_heading or f"Chapter {len(chapters) + 1}"
@@ -866,7 +898,9 @@ def _extract_epub(filename: str, raw: bytes) -> dict[str, Any]:
     }
 
 
-def extract_local_document(filename: str, raw: bytes) -> dict[str, Any]:
+def extract_local_document(
+    filename: str, raw: bytes, *, pair: LanguagePair | None = None
+) -> dict[str, Any]:
     """Extract readable text and chapters from a local ``.epub``, ``.txt``, or ``.md`` file."""
     if not raw:
         raise FetchError("the uploaded file is empty")
@@ -877,7 +911,7 @@ def extract_local_document(filename: str, raw: bytes) -> dict[str, Any]:
 
     ext = Path(filename or "").suffix.lower()
     if ext == ".epub":
-        return _extract_epub(filename, raw)
+        return _extract_epub(filename, raw, pair=pair)
 
     if ext in (".txt", ".md", ".markdown"):
         text = _decode_text_bytes(raw).replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -897,7 +931,7 @@ def extract_local_document(filename: str, raw: bytes) -> dict[str, Any]:
                 title = _clean_text(art_title.group(1))
                 break
         title = title or _title_from_filename(filename)
-        words = len(text.split())
+        words = count_source_units(text, pair=pair)
         preview = textwrap.shorten(" ".join(text.split()), width=180, placeholder=" ...")
         is_diglot = ext in (".md", ".markdown") and bool(_DIGLOT_MARKER_RE.search(text))
         return {

@@ -1,16 +1,33 @@
 """Pluggable language-pair support for Diglota."""
 
-from .en_es import EN_ES_PAIR, EN_PROFILE, ES_PROFILE, spanish_stem
-from .en_fr import EN_FR_PAIR, FR_PROFILE, french_stem
+from .builder import build_pair, default_shelves
+from .pairs import BUILTIN_PAIRS, EN_ES_PAIR, EN_FR_PAIR, JA_KO_PAIR
+from .profiles import (
+    BUILTIN_PROFILES,
+    EN_PROFILE,
+    ES_PROFILE,
+    FR_PROFILE,
+    JA_PROFILE,
+    KO_PROFILE,
+    french_stem,
+    japanese_tokenize,
+    korean_stem,
+    spanish_stem,
+)
 from .registry import (
     DEFAULT_PAIR,
     DEFAULT_PAIR_ID,
     LanguageRegistry,
+    canonical_pair_id,
+    create_pair,
     get_pair,
     get_pair_or_default,
+    get_profile,
     get_registry,
     list_pairs,
+    list_profiles,
     register_pair,
+    register_profile,
     resolve_language_name,
 )
 from .types import (
@@ -26,6 +43,8 @@ from .types import (
 )
 
 __all__ = [
+    "BUILTIN_PAIRS",
+    "BUILTIN_PROFILES",
     "CrossScriptSegmenter",
     "DEFAULT_PAIR",
     "DEFAULT_PAIR_ID",
@@ -35,20 +54,32 @@ __all__ = [
     "EN_PROFILE",
     "ES_PROFILE",
     "FR_PROFILE",
+    "JA_KO_PAIR",
+    "JA_PROFILE",
+    "KO_PROFILE",
     "LanguagePair",
     "LanguageProfile",
     "LanguageRegistry",
     "SameScriptHMMSegmenter",
+    "build_pair",
+    "canonical_pair_id",
+    "create_pair",
     "default_content_word",
     "default_head_word",
+    "default_shelves",
     "fold_text",
     "french_stem",
     "get_pair",
     "get_pair_or_default",
+    "get_profile",
     "get_registry",
+    "japanese_tokenize",
+    "korean_stem",
     "list_pairs",
+    "list_profiles",
     "register_pair",
+    "register_profile",
     "resolve_language_name",
-    "spanish_stem",
     "slugify_text",
+    "spanish_stem",
 ]

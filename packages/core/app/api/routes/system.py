@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from ...config import is_local_base_url, url_origin, validate_base_url
-from ...languages import get_registry, list_pairs
+from ...languages import get_registry, list_pairs, list_profiles
 from ...llm import LLMClient, LLMError
 from ..deps import get_app
 from ..schemas import SettingsBody, TestSettingsBody
@@ -50,11 +50,12 @@ def status() -> dict[str, Any]:
 
 @router.get("/api/languages")
 def language_pairs() -> dict[str, Any]:
-    """Registered language pairs and the currently active pair."""
+    """Registered language pairs, profiles, and the currently active pair."""
     application = get_app()
     return {
         "active": application.active_pair.id,
         "pairs": [pair.to_dict() for pair in list_pairs()],
+        "profiles": [profile.to_dict() for profile in list_profiles()],
     }
 
 
@@ -98,12 +99,13 @@ def save_settings(body: SettingsBody) -> dict[str, Any]:
                 changes[key_field] = ""
     if "active_pair" in changes:
         pair_id = changes["active_pair"].strip().lower()
-        if pair_id and not get_registry().has(pair_id):
+        registry = get_registry()
+        if pair_id and not registry.has(pair_id):
             supported = ", ".join(p.id for p in list_pairs())
             raise HTTPException(
                 400, f"unknown language pair {pair_id!r} (supported: {supported})"
             )
-        changes["active_pair"] = pair_id
+        changes["active_pair"] = registry.canonical_pair_id(pair_id) if pair_id else ""
     application.settings.update_saved(changes)
     application.reload_models()
     return get_settings()

@@ -1,11 +1,13 @@
-"""Thread-safe registry of supported language pairs."""
+"""Thread-safe registry of supported language profiles and language pairs."""
 
 from __future__ import annotations
 
 import threading
+from typing import Any
 
-from .en_es import EN_ES_PAIR
-from .en_fr import EN_FR_PAIR
+from .builder import build_pair
+from .pairs import BUILTIN_PAIRS, EN_ES_PAIR
+from .profiles import BUILTIN_PROFILES
 from .types import LanguagePair, LanguageProfile
 
 DEFAULT_PAIR_ID = "en-es"
@@ -13,49 +15,106 @@ DEFAULT_PAIR = EN_ES_PAIR
 
 
 class LanguageRegistry:
-    """Stores available :class:`LanguagePair` definitions keyed by pair id (e.g. ``en-es``)."""
+    """Stores :class:`LanguageProfile` and :class:`LanguagePair` definitions with alias resolution."""
 
-    def __init__(self, initial: tuple[LanguagePair, ...] = (EN_ES_PAIR, EN_FR_PAIR)) -> None:
+    def __init__(
+        self,
+        initial: tuple[LanguagePair, ...] = BUILTIN_PAIRS,
+        profiles: tuple[LanguageProfile, ...] = BUILTIN_PROFILES,
+    ) -> None:
         self._lock = threading.RLock()
         self._pairs: dict[str, LanguagePair] = {}
+        self._aliases: dict[str, str] = {}
         self._profiles: dict[str, LanguageProfile] = {}
+        for profile in profiles:
+            self.register_profile(profile)
         for pair in initial:
             self.register(pair)
+
+    def register_profile(self, profile: LanguageProfile) -> None:
+        with self._lock:
+            self._profiles[profile.code.strip().lower()] = profile
+
+    def get_profile(self, code: str) -> LanguageProfile:
+        key = (code or "").strip().lower()
+        with self._lock:
+            if key in self._profiles:
+                return self._profiles[key]
+            raise KeyError(f"unsupported language profile: {code!r}")
+
+    def list_profiles(self) -> list[LanguageProfile]:
+        with self._lock:
+            return list(self._profiles.values())
 
     def register(self, pair: LanguagePair) -> None:
         with self._lock:
             key = pair.id.strip().lower()
             self._pairs[key] = pair
-            self._profiles[pair.base.code.lower()] = pair.base
-            self._profiles[pair.target.code.lower()] = pair.target
+            self._profiles[pair.base.code.strip().lower()] = pair.base
+            self._profiles[pair.target.code.strip().lower()] = pair.target
+            for alias in pair.aliases:
+                norm = alias.strip().lower()
+                if norm and norm != key:
+                    self._aliases[norm] = key
+
+    def create_pair(
+        self,
+        base_code: str,
+        target_code: str,
+        *,
+        register: bool = True,
+        **kwargs: Any,
+    ) -> LanguagePair:
+        """Assemble a new :class:`LanguagePair` from two registered profile codes in one call."""
+        with self._lock:
+            base = self.get_profile(base_code)
+            target = self.get_profile(target_code)
+            pair = build_pair(base, target, **kwargs)
+            if register:
+                self.register(pair)
+            return pair
+
+    def _resolve_key(self, pair_id: str | None) -> str:
+        raw = (pair_id or "").strip().lower()
+        if not raw:
+            return DEFAULT_PAIR_ID
+        if raw in self._pairs:
+            return raw
+        return self._aliases.get(raw, raw)
+
+    def canonical_pair_id(self, pair_id: str | None) -> str:
+        """Return the canonical pair id for an id or alias (e.g. ``jp-kr`` -> ``ja-ko``)."""
+        with self._lock:
+            return self._resolve_key(pair_id)
 
     def has(self, pair_id: str | None) -> bool:
         if not pair_id:
             return False
         with self._lock:
-            return pair_id.strip().lower() in self._pairs
+            return self._resolve_key(pair_id) in self._pairs
 
     def get(self, pair_id: str | None = None) -> LanguagePair:
-        """Resolve ``pair_id``, falling back to :data:`DEFAULT_PAIR` when omitted."""
-        key = (pair_id or DEFAULT_PAIR_ID).strip().lower()
+        """Resolve ``pair_id`` (or an alias), falling back to :data:`DEFAULT_PAIR` when omitted."""
         with self._lock:
+            key = self._resolve_key(pair_id)
             if key in self._pairs:
                 return self._pairs[key]
             raise KeyError(f"unsupported language pair: {pair_id!r}")
 
     def get_or_default(self, pair_id: str | None = None) -> LanguagePair:
-        """Resolve ``pair_id``, falling back safely to :data:`DEFAULT_PAIR` if unknown."""
+        """Resolve ``pair_id`` (or an alias), falling back safely to :data:`DEFAULT_PAIR` if unknown."""
         if not pair_id:
             return DEFAULT_PAIR
         with self._lock:
-            return self._pairs.get(pair_id.strip().lower(), DEFAULT_PAIR)
+            key = self._resolve_key(pair_id)
+            return self._pairs.get(key, DEFAULT_PAIR)
 
     def list_pairs(self) -> list[LanguagePair]:
         with self._lock:
             return list(self._pairs.values())
 
     def resolve_language_name(self, target: str, *, default_pair: LanguagePair | None = None) -> str:
-        """Resolve a language code or name (``en``, ``es``, ``French``, ``zh``) to its display name."""
+        """Resolve a language code or name (``en``, ``es``, ``ko``, ``日本語``) to its display name."""
         raw = (target or "").strip()
         pair = default_pair or DEFAULT_PAIR
         if not raw:
@@ -67,8 +126,6 @@ class LanguageRegistry:
             for profile in self._profiles.values():
                 if lowered == profile.name.lower() or lowered == profile.native_name.lower():
                     return profile.name
-        # Preserve explicit language names like "French" or "Chinese" rather than
-        # collapsing everything non-English into Spanish.
         if lowered.startswith(pair.base.code.lower()) and len(lowered) <= len(pair.base.name):
             if pair.base.name.lower().startswith(lowered):
                 return pair.base.name
@@ -82,8 +139,34 @@ def get_registry() -> LanguageRegistry:
     return _REGISTRY
 
 
+def register_profile(profile: LanguageProfile) -> None:
+    _REGISTRY.register_profile(profile)
+
+
+def get_profile(code: str) -> LanguageProfile:
+    return _REGISTRY.get_profile(code)
+
+
+def list_profiles() -> list[LanguageProfile]:
+    return _REGISTRY.list_profiles()
+
+
 def register_pair(pair: LanguagePair) -> None:
     _REGISTRY.register(pair)
+
+
+def create_pair(
+    base_code: str,
+    target_code: str,
+    *,
+    register: bool = True,
+    **kwargs: Any,
+) -> LanguagePair:
+    return _REGISTRY.create_pair(base_code, target_code, register=register, **kwargs)
+
+
+def canonical_pair_id(pair_id: str | None) -> str:
+    return _REGISTRY.canonical_pair_id(pair_id)
 
 
 def get_pair(pair_id: str | None = None) -> LanguagePair:

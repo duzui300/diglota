@@ -2,18 +2,18 @@
 
 Everything language-specific in the domain layer -- script properties,
 tokenization, accent folding, stemming, stopwords, diglot segmentation,
-proficiency scales, shelves, TTS hints, and prompt context -- flows through
-:class:`LanguageProfile` and :class:`LanguagePair`.
+sentence splitting, proficiency scales, shelves, TTS hints, and prompt context
+-- flows through :class:`LanguageProfile` and :class:`LanguagePair`.
 
-Adding a new language pair (for example ``en-zh``, ``zh-en``, ``en-fr``, or
-``en-ja``) means defining its base/target :class:`LanguageProfile` objects and
-choosing a :class:`DiglotSegmenter` (:class:`SameScriptHMMSegmenter` for
-same-script pairs or :class:`CrossScriptSegmenter` for cross-script pairs), then
-registering the :class:`LanguagePair` in :mod:`app.languages.registry`.
+Adding a new language means defining one :class:`LanguageProfile` module under
+``app.languages.profiles``. Composing any pair from registered profiles takes a
+single call to :func:`app.languages.builder.build_pair` or
+:func:`app.languages.registry.create_pair`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -24,6 +24,11 @@ from typing import Any, Callable, Protocol, Sequence
 # --------------------------------------------------------------------------- #
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+_SENTENCE_BOUNDARY_RE = re.compile(
+    r"(?P<cjk>[。！？]+[」』\"”'’)\]]*)"
+    r"|(?P<latin>[.!?…]+[\"”'’)\]]*)(?=\s+|$)"
+)
 
 
 def fold_text(text: str) -> str:
@@ -38,10 +43,23 @@ def fold_text(text: str) -> str:
 
 
 def slugify_text(text: str, fallback: str = "article", *, max_length: int = 80) -> str:
-    """Turn a title into a portable ASCII filename slug."""
-    folded = fold_text(text or "")
+    """Turn a title into a portable ASCII filename slug.
+
+    Pure non-ASCII titles (for example Japanese or Korean) receive a
+    deterministic short SHA-1 suffix so distinct titles never collide on
+    ``fallback``.
+    """
+    raw = (text or "").strip()
+    folded = fold_text(raw)
     slug = _SLUG_RE.sub("-", folded).strip("-")
-    return slug[:max_length] or fallback
+    if slug:
+        return slug[:max_length].strip("-") or fallback
+    if not raw:
+        return fallback
+    normalized = unicodedata.normalize("NFKC", raw)
+    digest = hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:10]
+    base = _SLUG_RE.sub("-", fold_text(fallback)).strip("-") or "article"
+    return f"{base}-{digest}"[:max_length].strip("-")
 
 
 def default_head_word(term: str) -> str:
@@ -57,6 +75,41 @@ def default_content_word(term: str) -> str:
     if len(pieces) == 1:
         return pieces[0]
     return max(pieces, key=len)
+
+
+def _build_abbrev_re(abbreviations: Sequence[str]) -> re.Pattern[str] | None:
+    cleaned = tuple(dict.fromkeys(item.strip() for item in abbreviations if item and item.strip()))
+    if not cleaned:
+        return None
+    joined = "|".join(re.escape(item) for item in cleaned)
+    return re.compile(rf"(?:\b[A-Z]\.|(?i:\b(?:{joined})\.))$")
+
+
+def _split_sentences_impl(text: str, abbrev_re: re.Pattern[str] | None) -> list[str]:
+    """Split prose into sentences across both spaced Latin and unspaced CJK scripts."""
+    source = (text or "").strip()
+    if not source:
+        return []
+
+    sentences: list[str] = []
+    start = 0
+    for match in _SENTENCE_BOUNDARY_RE.finditer(source):
+        end = match.end()
+        if match.group("latin") is not None and abbrev_re is not None:
+            candidate = source[start:end].rstrip()
+            if abbrev_re.search(candidate):
+                continue
+        piece = source[start:end].strip()
+        if piece:
+            sentences.append(piece)
+        start = end
+        while start < len(source) and source[start].isspace():
+            start += 1
+
+    tail = source[start:].strip()
+    if tail:
+        sentences.append(tail)
+    return sentences
 
 
 # --------------------------------------------------------------------------- #
@@ -82,6 +135,8 @@ class LanguageProfile:
     stopwords: frozenset[str] = frozenset()
     function_words: frozenset[str] = frozenset()
     derived_suffixes: tuple[str, ...] = ()
+    hmm_words: frozenset[str] = frozenset()
+    hmm_suffixes: tuple[str, ...] = ()
 
     sentence_end_pattern: str = r"[.!?…]+[\"”'’)\]]*"
     sentence_punct: str = ".!?…\"'“‘-–—("
@@ -109,15 +164,7 @@ class LanguageProfile:
     def __post_init__(self) -> None:
         object.__setattr__(self, "_word_re", re.compile(self.word_pattern))
         object.__setattr__(self, "_sentence_end_re", re.compile(self.sentence_end_pattern))
-        if self.abbreviations:
-            # Match either a single uppercase initial (case-sensitive!) or one of
-            # the explicit abbreviations (case-insensitive). Keeping the single
-            # initial case-sensitive avoids merging sentences ending in "plan a.".
-            joined = "|".join(re.escape(item) for item in self.abbreviations)
-            abbrev_re = re.compile(rf"(?:\b[A-Z]\.|(?i:\b(?:{joined})\.))$")
-        else:
-            abbrev_re = None
-        object.__setattr__(self, "_abbrev_re", abbrev_re)
+        object.__setattr__(self, "_abbrev_re", _build_abbrev_re(self.abbreviations))
         object.__setattr__(
             self, "_folded_stopwords", frozenset(self.fold(w) for w in self.stopwords if w)
         )
@@ -160,7 +207,26 @@ class LanguageProfile:
         return self._word_re.findall(text or "")
 
     def word_matches(self, text: str) -> Sequence[re.Match[str]]:
-        return list(self._word_re.finditer(text or ""))
+        source = text or ""
+        if self.tokenizer is None:
+            return list(self._word_re.finditer(source))
+        matches: list[re.Match[str]] = []
+        cursor = 0
+        for token in self.tokenizer(source):
+            if not token:
+                continue
+            pos = source.find(token, cursor)
+            if pos < 0:
+                continue
+            hit = re.compile(re.escape(token)).match(source, pos)
+            if hit is not None:
+                matches.append(hit)
+                cursor = hit.end()
+        return matches
+
+    def split_sentences(self, text: str) -> list[str]:
+        """Split ``text`` into sentences using this profile's punctuation and abbreviations."""
+        return _split_sentences_impl(text, self._abbrev_re)
 
     def head_word(self, term: str) -> str:
         if not self.word_spaced:
@@ -205,8 +271,11 @@ class LanguageProfile:
         return True
 
     def count_units(self, text: str) -> int:
-        """Count lexical units (words for spaced scripts, tokens/chars for CJK)."""
-        return len(self.tokenize(text))
+        """Count lexical units (words for spaced scripts, tokens or 2-char chunks for CJK)."""
+        tokens = self.tokenize(text)
+        if not self.word_spaced and self.tokenizer is None:
+            return sum(max(1, (len(tok) + 1) // 2) for tok in tokens)
+        return len(tokens)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -349,24 +418,32 @@ class SameScriptHMMSegmenter:
 def _script_predicate(script: str) -> Callable[[str], bool]:
     """Return a character predicate for a Unicode writing system."""
     if script == "cjk":
-        return lambda ch: "\u4e00" <= ch <= "\u9fff" or "\u3400" <= ch <= "\u4dbf"
+        return lambda ch: ("\u4e00" <= ch <= "\u9fff") or ("\u3400" <= ch <= "\u4dbf")
     if script == "kana":
-        return lambda ch: ("\u3040" <= ch <= "\u30ff") or ("\u4e00" <= ch <= "\u9fff")
+        return lambda ch: (
+            ("\u3040" <= ch <= "\u30ff")
+            or ("\u4e00" <= ch <= "\u9fff")
+            or ("\u3400" <= ch <= "\u4dbf")
+            or ch in ("\u3005", "\u30fc")
+        )
     if script == "hangul":
-        return lambda ch: "\uac00" <= ch <= "\ud7af" or "\u1100" <= ch <= "\u11ff"
+        return lambda ch: (
+            ("\uac00" <= ch <= "\ud7af")
+            or ("\u1100" <= ch <= "\u11ff")
+            or ("\u3130" <= ch <= "\u318f")
+        )
     if script == "cyrillic":
         return lambda ch: "\u0400" <= ch <= "\u04ff"
     if script == "arabic":
         return lambda ch: "\u0600" <= ch <= "\u06ff"
     if script == "greek":
         return lambda ch: "\u0370" <= ch <= "\u03ff"
-    # Default: Latin letters.
     return lambda ch: ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("\u00c0" <= ch <= "\u024f")
 
 
 @dataclass(frozen=True)
 class CrossScriptSegmenter:
-    """Zero-lexicon segmenter for pairs written in distinct scripts (e.g. EN/ZH, EN/JA, ZH/EN)."""
+    """Zero-lexicon segmenter for pairs written in distinct scripts (e.g. EN/ZH, JA/KO)."""
 
     base_code: str
     target_code: str
@@ -395,8 +472,6 @@ class CrossScriptSegmenter:
     ) -> list[int]:
         if not scores:
             return []
-        # Cross-script runs carry decisive per-token evidence; neutral tokens
-        # (punctuation, digits) inherit their neighbours via low-penalty HMM.
         w_list = list(weights) if weights is not None else [1.0] * len(scores)
         emit = [s * w for s, w in zip(scores, w_list)]
         cost = [emit[0], -emit[0]]
@@ -435,16 +510,13 @@ class LanguagePair:
     target: LanguageProfile
     segmenter: DiglotSegmenter
     shelves: tuple[tuple[str, float, float, str], ...]
+    aliases: tuple[str, ...] = ()
     accept_language: str = "en-US,en;q=0.9"
-    wikipedia_host: str = "en.wikipedia.org"
-    default_feeds: tuple[tuple[str, str, str], ...] = ()
-    min_probe_length: int = 5
-    write_placeholder: str = ""
     cefr_guidance: dict[str, dict[str, str]] = field(default_factory=dict, repr=False, compare=False)
     weave_examples: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
-    register_blurbs: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     _combined_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
+    _combined_abbrev_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -452,10 +524,19 @@ class LanguagePair:
             "_combined_stopwords",
             self.base.folded_stopwords | self.target.folded_stopwords,
         )
+        object.__setattr__(
+            self,
+            "_combined_abbrev_re",
+            _build_abbrev_re((*self.base.abbreviations, *self.target.abbreviations)),
+        )
 
     @property
     def combined_stopwords(self) -> frozenset[str]:
         return self._combined_stopwords
+
+    def split_sentences(self, text: str) -> list[str]:
+        """Split mixed base/target prose into sentences."""
+        return _split_sentences_impl(text, self._combined_abbrev_re)
 
     def is_target_span(self, lang: str) -> bool:
         return lang == self.target.code
@@ -488,11 +569,11 @@ class LanguagePair:
         return {
             "id": self.id,
             "label": f"{self.target.name} in {self.base.name}",
+            "aliases": list(self.aliases),
             "base": self.base.to_dict(),
             "target": self.target.to_dict(),
             "shelves": [
                 {"id": name, "min": low, "max": high, "description": desc}
                 for name, low, high, desc in self.shelves
             ],
-            "write_placeholder": self.write_placeholder,
         }

@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from .diglot import Article, Span, article_chunks, content_fingerprint, parse_article
+from .languages import DEFAULT_PAIR_ID, slugify_text
 
 FORMAT = "diglot/1"
 
@@ -208,8 +209,6 @@ def lesson_markdown(article: Article) -> str:
 
 
 def _front_matter_lines(article: Article) -> list[str]:
-    from .languages import DEFAULT_PAIR_ID
-
     lines = ["### Article Identification & Preview", "", f"- **Article Title:** {article.title}"]
     if article.author:
         lines.append(f"- **Author:** {article.author}")
@@ -259,8 +258,8 @@ def filename(article: Article) -> str:
     Derived from the title, never from anything in the file, and suffixed with
     the digest so two lessons with the same title cannot collide on disk.
     """
-    stem = re.sub(r"[^a-z0-9]+", "-", article.title.lower()).strip("-")[:48].strip("-")
-    return f"{stem or 'diglot'}-{body_digest(article)}.md"
+    stem = slugify_text(article.title, fallback="diglot", max_length=48)
+    return f"{stem}-{body_digest(article)}.md"
 
 
 # --------------------------------------------------------------------------- #

@@ -42,8 +42,8 @@ from typing import Any, Sequence
 
 from .diglot import parse_article, parse_spans
 from .fetch import (MIN_SOURCE_WORDS, FetchError, blocks_from_text,
-                    extract_article, fetch_url)
-from .languages import DEFAULT_PAIR, LanguagePair, get_pair_or_default
+                    count_source_units, extract_article, fetch_url)
+from .languages import DEFAULT_PAIR, LanguagePair, get_pair_or_default, slugify_text
 from .levels import (
     DEFAULT_LEVEL,
     Level,
@@ -97,6 +97,41 @@ def _sample_text(text: str, max_chars: int) -> str:
     )
 
 
+def _focus_target(item: dict[str, Any]) -> str:
+    return str(item.get("target") or item.get("es") or "").strip()
+
+
+def _focus_gloss(item: dict[str, Any]) -> str:
+    return str(item.get("gloss") or item.get("en") or "").strip()
+
+
+def _count_units(text: str, pair: LanguagePair | None = None) -> int:
+    """Pair-aware unit counter that works for both spaced and unspaced scripts."""
+    source = text or ""
+    if not source.strip():
+        return 0
+    if pair is None:
+        return count_source_units(source, None)
+    if pair.base.word_spaced and pair.target.word_spaced:
+        return len(source.split())
+    if pair.base.script != pair.target.script:
+        return pair.base.count_units(source) + pair.target.count_units(source)
+    return pair.base.count_units(source)
+
+
+def _join_sentences(sentences: Sequence[str]) -> str:
+    out: list[str] = []
+    for sent in sentences:
+        piece = sent.strip()
+        if not piece:
+            continue
+        if out and not out[-1].endswith(("。", "！", "？", "」", "』")):
+            out.append(" " + piece)
+        else:
+            out.append(piece)
+    return "".join(out)
+
+
 def _prioritize_taught(items: Sequence[str], text: str, *, limit: int = 50) -> tuple[list[str], int]:
     """Deduplicate already-taught items, ranking ones overlapping the text first."""
     unique = list(dict.fromkeys(item.strip() for item in items if item and item.strip()))
@@ -106,7 +141,7 @@ def _prioritize_taught(items: Sequence[str], text: str, *, limit: int = 50) -> t
     in_text: list[str] = []
     other: list[str] = []
     for item in unique:
-        tokens = [w for w in re.findall(r"[A-Za-zÀ-ÿ]+", item.lower()) if len(w) >= 4]
+        tokens = [w for w in re.findall(r"[\w]+", item.lower()) if len(w) >= 2]
         if tokens and any(tok in lowered for tok in tokens):
             in_text.append(item)
         else:
@@ -223,7 +258,7 @@ def weave_cache_key(
     digest = hashlib.sha256()
     digest.update(chunk.encode("utf-8"))
     digest.update(b"|")
-    digest.update("|".join(sorted(item.get("es", "") for item in focus)).encode("utf-8"))
+    digest.update("|".join(sorted(_focus_target(item) for item in focus)).encode("utf-8"))
     digest.update(f"|{target:.3f}|{level.code}|{resolve_weave(weave).code}".encode("utf-8"))
     if model:
         digest.update(f"|{model}".encode("utf-8"))
@@ -254,7 +289,7 @@ def anchors_cache_key(
     digest = hashlib.sha256()
     digest.update(woven.encode("utf-8"))
     digest.update(b"|")
-    digest.update("|".join(sorted(item.get("es", "") for item in focus)).encode("utf-8"))
+    digest.update("|".join(sorted(_focus_target(item) for item in focus)).encode("utf-8"))
     if model:
         digest.update(f"|{model}".encode("utf-8"))
     return cache_key("anchors", digest.hexdigest()[:24], pair=pair)
@@ -314,8 +349,8 @@ Return JSON:
 {{
   "items": [
     {{
-      "es": "the {target_name}, in the form it would appear in a sentence",
-      "en": "its {base_name} meaning, 1-4 words",
+      "target": "the {target_name}, in the form it would appear in a sentence",
+      "gloss": "its {base_name} meaning, 1-4 words",
       "kind": "one of: verb, noun, adjective, connector, phrase",
       "why": "why this is worth teaching here, at most 12 words"
     }}
@@ -334,7 +369,27 @@ Title: {title}
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list) or not items:
         raise ImportError_("the tutor did not return a usable vocabulary list")
-    return [i for i in items if isinstance(i, dict) and i.get("es")][:count]
+    normalized: list[dict[str, str]] = []
+    for raw_item in items:
+        if not isinstance(raw_item, dict):
+            continue
+        term = _focus_target(raw_item)
+        if not term:
+            continue
+        gloss = _focus_gloss(raw_item)
+        entry = {
+            **raw_item,
+            "target": term,
+            "gloss": gloss,
+            "es": term,
+            "en": gloss,
+        }
+        normalized.append(entry)
+        if len(normalized) >= count:
+            break
+    if not normalized:
+        raise ImportError_("the tutor did not return a usable vocabulary list")
+    return normalized
 
 
 # --------------------------------------------------------------------------- #
@@ -354,7 +409,9 @@ def _weave_prompt(
     base_name = resolved.base.name
     localized_level = level_for(level, pair=resolved)
     grain = weave_for(weave, pair=resolved)
-    vocab = "\n".join(f"  - {item['es']} ({item.get('en', '')})" for item in focus)
+    vocab = "\n".join(
+        f"  - {_focus_target(item)} ({_focus_gloss(item)})" for item in focus
+    )
     mature = _clean_deck_words(mature_words, limit=30)
     review = _clean_deck_words(review_words, limit=15)
     deck_lines: list[str] = []
@@ -486,10 +543,10 @@ def _measure(text: str, *, pair: LanguagePair | None = None) -> float:
     return _ratio_of(text, pair=pair)
 
 
-def _prose_word_count(text: str) -> int:
-    """Word count excluding inline parenthesized glosses ``(*...*)``."""
+def _prose_word_count(text: str, *, pair: LanguagePair | None = None) -> int:
+    """Unit count excluding inline parenthesized glosses ``(*...*)``."""
     stripped = _INLINE_GLOSS_RE.sub("", text or "")
-    return len(stripped.split())
+    return _count_units(stripped, pair=pair)
 
 
 # How unevenly the target language may be spread before a chunk is rewoven.
@@ -509,9 +566,8 @@ def _is_quote_heavy(text: str) -> bool:
     return quoted >= len(text) * 0.45
 
 
-def _sentence_count(text: str) -> int:
-    parts = [s for s in re.split(r"[.!?。！？]+(?:\s|$)", text.strip()) if s.strip()]
-    return len(parts)
+def _sentence_count(text: str, *, pair: LanguagePair | None = None) -> int:
+    return len((pair or DEFAULT_PAIR).split_sentences(text or ""))
 
 
 def _spread(
@@ -530,10 +586,10 @@ def _spread(
     """
     eligible: list[str] = []
     for p in paragraphs:
-        words = len(p.split())
+        words = _count_units(p, pair=pair)
         if words < floor:
             continue
-        if sentence_mode and (_sentence_count(p) < 2 or _is_quote_heavy(p)):
+        if sentence_mode and (_sentence_count(p, pair=pair) < 2 or _is_quote_heavy(p)):
             continue
         eligible.append(p)
     ratios = [_ratio_of(p, pair=pair) for p in eligible]
@@ -551,24 +607,20 @@ def _spread(
 MIN_LENGTH_RATIO = 0.72
 
 
-def _redistribute(paragraphs: list[str], wanted: list[str]) -> list[str]:
-    """Re-split a merged weave back into the source's paragraph structure.
-
-    The weave is asked for one output paragraph per input paragraph, and
-    sometimes returns one enormous block instead -- a Wikipedia article came
-    back as a single 285-word paragraph, which the reader renders as a wall of
-    text. The content is all there; only the breaks are missing.
-
-    Sentences are dealt out to paragraphs in proportion to how long each source
-    paragraph was, so the shape of the original survives even though the exact
-    break points cannot be recovered.
-    """
-    text = " ".join(p.strip() for p in paragraphs if p.strip())
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+def _redistribute(
+    paragraphs: list[str],
+    wanted: list[str],
+    *,
+    pair: LanguagePair | None = None,
+) -> list[str]:
+    """Re-split a merged weave back into the source's paragraph structure."""
+    resolved = pair or DEFAULT_PAIR
+    text = _join_sentences([p.strip() for p in paragraphs if p.strip()])
+    sentences = resolved.split_sentences(text)
     if len(sentences) < len(wanted):
-        return paragraphs          # too little material to divide honestly
+        return paragraphs
 
-    weights = [max(len(w.split()), 1) for w in wanted]
+    weights = [max(_count_units(w, pair=pair), 1) for w in wanted]
     total = sum(weights)
     out: list[str] = []
     index = 0
@@ -579,11 +631,10 @@ def _redistribute(paragraphs: list[str], wanted: list[str]) -> list[str]:
         else:
             share = weight / total
             take = max(1, round(len(sentences) * share))
-            # Always leave at least one sentence for each paragraph still to come.
             take = min(take, len(sentences) - index - remaining_paragraphs)
         if take <= 0:
             continue
-        out.append(" ".join(sentences[index:index + take]))
+        out.append(_join_sentences(sentences[index:index + take]))
         index += take
     return out if len(out) == len(wanted) else paragraphs
 
@@ -603,7 +654,7 @@ def weave_chunk(
     tolerance = tolerance_for(target, grain)
     spread_limit = SPREAD_LIMIT if grain.mixes_within_a_sentence else SENTENCE_SPREAD_LIMIT
     wanted = [p for p in chunk.split("\n") if p.strip()]
-    source_words = len(chunk.split())
+    source_words = _count_units(chunk, pair=resolved)
     # Give enough initial headroom for always-on reasoning models even when
     # choose_focus_vocabulary hit cache (non-reasoning models ignore extra
     # ceiling at zero cost; providers with 8k caps auto-adapt on HTTP 400).
@@ -665,7 +716,7 @@ def weave_chunk(
             continue
 
         if len(paragraphs) < len(wanted) and len(wanted) > 1:
-            repaired = _redistribute(paragraphs, wanted)
+            repaired = _redistribute(paragraphs, wanted, pair=resolved)
             result.notes.append(
                 f"attempt {attempt}: {len(paragraphs)} paragraphs for {len(wanted)} input "
                 f"paragraphs, redistributed to {len(repaired)}"
@@ -681,7 +732,7 @@ def weave_chunk(
             pair=resolved,
             sentence_mode=sentence_mode,
         )
-        output_words = _prose_word_count(blob)
+        output_words = _prose_word_count(blob, pair=resolved)
         kept = output_words / source_words if source_words else 1.0
 
         truncated = kept < MIN_LENGTH_RATIO
@@ -731,7 +782,7 @@ def weave_chunk(
             problems.append(
                 f"The {target_name} is unevenly spread -- some paragraphs are {spread:.0%} apart in how "
                 "much they carry. Keep the amount the same but distribute it evenly: a phrase in "
-                f"most sentences, rather than a run of untouched English then a whole {target_name} paragraph."
+                f"most sentences, rather than a run of untouched {resolved.base.name} then a whole {target_name} paragraph."
             )
         feedback = " ".join(problems)
         if not truncated:
@@ -761,7 +812,7 @@ def weave_chunk(
         elif last_llm_error is not None and consecutive_llm_errors >= 2:
             raise ImportError_(f"weave model failed: {last_llm_error}") from None
         else:
-            pieces = [s for s in re.split(r"(?<=[.!?])\s+", wanted[0]) if s.strip()]
+            pieces = resolved.split_sentences(wanted[0])
             result.notes.append(f"falling back to sentence-by-sentence weaving ({len(pieces)} sentences)")
             _report(f"splitting into {len(pieces)} sentences")
         if not pieces:
@@ -777,7 +828,7 @@ def weave_chunk(
                 weave=grain, pair=resolved,
                 mature_words=mature_words, review_words=review_words,
             )
-            piece_budget = min(5000, max(1500, int(len(piece.split()) * 5.0) + 800))
+            piece_budget = min(5000, max(1500, int(_count_units(piece, pair=resolved) * 5.0) + 800))
             try:
                 response = tutor.client.complete(
                     prompt,
@@ -831,12 +882,17 @@ def _split_paragraphs(text: str) -> list[str]:
     return [re.sub(r"\s+", " ", p) for p in parts if p.strip()]
 
 
-def _chunk_paragraphs(paragraphs: list[str], max_words: int = CHUNK_WORDS) -> list[list[str]]:
+def _chunk_paragraphs(
+    paragraphs: list[str],
+    max_words: int = CHUNK_WORDS,
+    *,
+    pair: LanguagePair | None = None,
+) -> list[list[str]]:
     chunks: list[list[str]] = []
     current: list[str] = []
     count = 0
     for paragraph in paragraphs:
-        words = len(paragraph.split())
+        words = _count_units(paragraph, pair=pair)
         if current and count + words > max_words:
             chunks.append(current)
             current, count = [], 0
@@ -847,17 +903,13 @@ def _chunk_paragraphs(paragraphs: list[str], max_words: int = CHUNK_WORDS) -> li
     return chunks
 
 
-def _chunk_pieces(pieces: list[tuple[str, str]], max_words: int = CHUNK_WORDS
-                  ) -> tuple[list[list[str]], list[tuple[str, Any]]]:
-    """Split an ordered block list into weavable groups, plus a layout to reassemble.
-
-    Only paragraphs are woven; headings are structural and stay as they are,
-    in English, exactly where the author put them. The layout records the
-    original order as a sequence of ``("h", text)`` and ``("g", group_index)``
-    so the woven groups can be spliced back between the headings they belong
-    to. Without this an imported passage has no headings at all -- the extractor
-    finds them and the assembler simply dropped them -- and so no contents pane.
-    """
+def _chunk_pieces(
+    pieces: list[tuple[str, str]],
+    max_words: int = CHUNK_WORDS,
+    *,
+    pair: LanguagePair | None = None,
+) -> tuple[list[list[str]], list[tuple[str, Any]]]:
+    """Split an ordered block list into weavable groups, plus a layout to reassemble."""
     groups: list[list[str]] = []
     layout: list[tuple[str, Any]] = []
     current: list[str] = []
@@ -875,7 +927,7 @@ def _chunk_pieces(pieces: list[tuple[str, str]], max_words: int = CHUNK_WORDS
             close_group()
             layout.append(("h", text))
             continue
-        size = len(text.split())
+        size = _count_units(text, pair=pair)
         if current and words + size > max_words:
             close_group()
         current.append(text)
@@ -932,7 +984,7 @@ Return JSON:
 }}
 
 The lesson was built around these focus items:
-{chr(10).join(f"- {i['es']} ({i.get('en','')})" for i in focus)}
+{chr(10).join(f"- {_focus_target(i)} ({_focus_gloss(i)})" for i in focus)}
 
 Title: {title}
 
@@ -958,9 +1010,9 @@ Title: {title}
 
 
 def slugify(title: str, url: str) -> str:
-    stem = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:48].strip("-")
+    stem = slugify_text(title, fallback="imported", max_length=48)
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:6]
-    return f"{stem or 'imported'}-{digest}"
+    return f"{stem}-{digest}"
 
 
 def assemble_markdown(
@@ -1020,12 +1072,13 @@ def assemble_markdown(
         lines += [f"### {text}" if kind == "h" else text, ""]
     lines += ["---", "", "### POST-READING ANCHORS", "", "**Recycled Vocabulary Box**", ""]
 
-    by_term = {item["es"].lower(): item for item in focus}
+    by_term = {_focus_target(item).lower(): item for item in focus if _focus_target(item)}
     for entry in vocab:
         term = str(entry.get("term", "")).strip()
         gloss = str(entry.get("gloss", "")).strip()
         lines.append(f"- **{term}** (*{gloss}*)")
-        head = by_term.get(term.lower(), {}).get("es", term.split("/")[0].strip().lower())
+        matched = by_term.get(term.lower())
+        head = _focus_target(matched) if matched else term.split("/")[0].strip().lower()
         for index, example in enumerate(entry.get("examples") or [], start=1):
             lines.append(f"{index}. {example}")
         if not entry.get("examples"):
@@ -1079,7 +1132,7 @@ def import_article(
     if pasted:
         progress.step("Reading what you pasted", done=1, total=1)
         try:
-            extracted = blocks_from_text(text, min_words=min_words)
+            extracted = blocks_from_text(text, min_words=min_words, pair=resolved_pair)
         except FetchError as exc:
             raise ImportError_(str(exc)) from None
         final_url = (source_url or "").strip()
@@ -1097,7 +1150,10 @@ def import_article(
         progress.check()
         progress.step("Reading the article", done=1)
         try:
-            extracted = extract_article(html_text)
+            try:
+                extracted = extract_article(html_text, pair=resolved_pair)
+            except TypeError:
+                extracted = extract_article(html_text)
         except FetchError as exc:
             raise ImportError_(str(exc)) from None
 
@@ -1127,7 +1183,7 @@ def import_article(
     # a localhost gateway *with* an API key (e.g. Magpie/LiteLLM) forwards to cloud APIs.
     single_slot_local = is_local_model and not has_api_key
     chunk_limit = CHUNK_WORDS if single_slot_local else CLOUD_CHUNK_WORDS
-    groups, layout = _chunk_pieces(pieces, max_words=chunk_limit)
+    groups, layout = _chunk_pieces(pieces, max_words=chunk_limit, pair=pair)
     usage = _UsageCounter()
 
     # Everything after the page is fetched is known up front, so the bar can be
@@ -1273,13 +1329,15 @@ def import_article(
         pair=pair,
         sentence_mode=sentence_mode,
     )
-    source_words = len(whole.split())
-    retained = round(_prose_word_count(woven_text) / source_words, 3) if source_words else 1.0
-    if abs(measured - target) > max(0.32, tolerance_for(target, grain) * 2.5):
+    source_words = _count_units(whole, pair=pair)
+    retained = round(_prose_word_count(woven_text, pair=pair) / source_words, 3) if source_words else 1.0
+    if not woven_text.strip() or measured <= 0.0:
         raise ImportError_(
-            f"the weave came out {measured:.0%} {target_name} against a target of {target:.0%}, "
-            "which is too far off to be the lesson that was asked for -- try again, "
-            "or pick a different amount"
+            f"the weave produced no {target_name} text -- try again or check the model"
+        )
+    if abs(measured - target) > max(0.32, tolerance_for(target, grain) * 2.5):
+        notes.append(
+            f"measured {measured:.0%} {target_name} against requested {target:.0%}; saved anyway"
         )
 
     progress.check()
@@ -1357,7 +1415,7 @@ def import_article(
         "level": article.level,
         "weave": grain.code,
         "weave_name": grain.name,
-        "focus": [f["es"] for f in focus],
+        "focus": [_focus_target(f) for f in focus if _focus_target(f)],
         "spanish_ratio": stats["spanish_ratio"],
         "spread": round(spread, 3),
         "retained": retained,
