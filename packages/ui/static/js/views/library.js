@@ -1,20 +1,13 @@
-/**
- * Library view: instant client-side shelves, reading-state & register filters, sort, live search,
- * onboarding strip, empty-state CTAs, and worth-saving panel.
- */
-
 import { $, $$, escapeHtml, fold, hostOf, shortenText, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
-  REGISTER_LABELS,
-  REGISTER_ORDER,
   refreshDuePill,
   setActiveTab,
   statusInfo,
   store,
 } from '../lib/state.js';
 import { baseName, targetName } from '../lib/language.js';
-import { openDiscover, openImport, openSettings, openSharedLesson } from '../modals/modals.js';
+import { openImport, openSettings, openSharedLesson } from '../modals/modals.js';
 
 const SHELF_FILTERS = [
   ['all', 'All'],
@@ -34,7 +27,6 @@ const SORT_OPTIONS = [
 const LEVEL_RANK = { A1: 1, A2: 2, B1: 3, B2: 4, C1: 5, C2: 6 };
 
 let libraryFilter = store.get('libraryFilter', 'all');
-let registerFilter = store.get('registerFilter', 'all');
 let librarySort = store.get('librarySort', 'recommended');
 let libraryQuery = '';
 let cachedData = null;
@@ -48,16 +40,17 @@ if (typeof window !== 'undefined') {
   window.addEventListener('diglota:pair-changed', invalidateLibraryCache);
 }
 
+function targetRatioOf(article) {
+  const stats = article.stats || {};
+  return Number(stats.target_ratio ?? stats.spanish_ratio ?? 0);
+}
+
 function articleMatchesFilter(article, filter) {
   const progress = article.progress || {};
   if (filter === 'unread') return !progress.completed && !(progress.position > 0.02);
   if (filter === 'reading') return !progress.completed && progress.position > 0.02;
   if (filter === 'finished') return !!progress.completed;
   return true;
-}
-
-function articleMatchesRegister(article, register) {
-  return register === 'all' || (article.register || 'unspecified') === register;
 }
 
 function articleMatchesQuery(article, query) {
@@ -69,7 +62,6 @@ function articleMatchesQuery(article, query) {
     article.level,
     article.shelf,
     article.url ? hostOf(article.url) : '',
-    REGISTER_LABELS[article.register] || article.register,
   ].filter(Boolean).join(' '));
   return haystack.includes(fold(query));
 }
@@ -98,12 +90,11 @@ function sortArticles(articles, sortKey) {
   if (sortKey === 'recommended') return articles;
   const copy = [...articles];
   if (sortKey === 'known') {
-    copy.sort((a, b) => knownRatioOf(b) - knownRatioOf(a) || (a.stats.words - b.stats.words));
+    copy.sort((a, b) => knownRatioOf(b) - knownRatioOf(a) || ((a.stats?.words || 0) - (b.stats?.words || 0)));
   } else if (sortKey === 'shortest') {
-    copy.sort((a, b) => (a.stats.words || 0) - (b.stats.words || 0));
+    copy.sort((a, b) => (a.stats?.words || 0) - (b.stats?.words || 0));
   } else if (sortKey === 'level') {
-    copy.sort((a, b) => levelRankOf(a) - levelRankOf(b)
-      || (a.stats.spanish_ratio - b.stats.spanish_ratio));
+    copy.sort((a, b) => levelRankOf(a) - levelRankOf(b) || (targetRatioOf(a) - targetRatioOf(b)));
   } else if (sortKey === 'recent') {
     copy.sort((a, b) => {
       const ra = recencyKeyOf(a);
@@ -124,15 +115,14 @@ function libraryShelvesHtml(articles, query, sortKey) {
   if (!articles.length) {
     if (query) {
       return `<div class="empty"><h3>Nothing matches “${escapeHtml(query)}”</h3>
-        <p>Searched titles, authors, sources, levels and registers, but not the text of
-        the lessons themselves.</p>
-        <p style="margin-top:14px"><button class="btn ghost sm" id="library-search-clear">
+        <p>Searched titles, authors, sources, and levels.</p>
+        <p style="margin-top:14px"><button type="button" class="btn ghost sm" id="library-search-clear">
           Clear the search</button></p></div>`;
     }
-    return `<div class="empty"><h3>Nothing ${libraryFilter === 'finished' ? 'finished' : 'matches these filters'}</h3>
+    return `<div class="empty"><h3>Nothing ${libraryFilter === 'finished' ? 'finished' : 'matches this filter'}</h3>
       <p>${libraryFilter === 'finished'
         ? 'Articles you mark as finished will collect here.'
-        : 'Try switching back to All or clearing the register filter.'}</p></div>`;
+        : 'Try switching back to All.'}</p></div>`;
   }
 
   if (sortKey !== 'recommended') {
@@ -172,6 +162,7 @@ function onboardingStripHtml(candidate) {
     <div class="onboarding-head">
       <span class="onboarding-kicker">Getting started</span>
       <div class="onboarding-actions">
+        <button type="button" class="btn primary xs" id="onboarding-weave">+ Weave your own</button>
         ${llmReady ? '' : '<button type="button" class="btn ghost xs" id="onboarding-connect-ai">Connect an AI model</button>'}
         <button type="button" class="btn ghost xs" id="onboarding-dismiss" aria-label="Dismiss getting started guide">Dismiss</button>
       </div>
@@ -194,8 +185,8 @@ function onboardingStripHtml(candidate) {
       <li>
         <span class="step-num">3</span>
         <div>
-          <a href="#/review"><strong>Review with FSRS</strong></a>
-          <span class="small muted">Short spaced-repetition sessions lock words in for your next article.</span>
+          <a href="#/review"><strong>Spaced review</strong></a>
+          <span class="small muted">Short review sessions lock words in for your next article.</span>
         </div>
       </li>
     </ol>
@@ -206,7 +197,7 @@ function featuredLessonHtml(article, allRead) {
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const known = Math.round((text.token_ratio || 0) * 100);
-  const ratio = Math.round(article.stats.spanish_ratio * 100);
+  const ratio = Math.round(targetRatioOf(article) * 100);
   const progress = article.progress || {};
   const band = coverage.band || 'immersion';
   const started = progress.position > 0.02 && !progress.completed;
@@ -230,8 +221,6 @@ function featuredLessonHtml(article, allRead) {
           <span>${ratio}% ${escapeHtml(langLabel)}</span>
           <span>${article.stats.words} words</span>
           ${article.level ? `<span>${escapeHtml(article.level)}</span>` : ''}
-          ${article.register && article.register !== 'unspecified'
-            ? `<span>${escapeHtml(REGISTER_LABELS[article.register] || article.register)}</span>` : ''}
         </div>
       </div>
       ${article.preview ? `<p class="cover-quote">“${escapeHtml(shortenText(article.preview, 130))}”</p>` : '<span></span>'}
@@ -260,8 +249,8 @@ function articleCard(article) {
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const known = Math.round((text.token_ratio || 0) * 100);
-  const ratio = Math.round(article.stats.spanish_ratio * 100);
-  const progress = article.progress;
+  const ratio = Math.round(targetRatioOf(article) * 100);
+  const progress = article.progress || {};
   const band = coverage.band || 'immersion';
   const hasDeck = (text.types || 0) > 0 && known > 0;
   const langLabel = targetName();
@@ -273,13 +262,10 @@ function articleCard(article) {
       <div class="meta">
         <span class="chip">${ratio}% ${escapeHtml(langLabel)}</span>
         <span class="chip">${article.stats.words} words</span>
-        ${article.level ? `<span class="chip" title="Estimated CEFR level of the ${escapeHtml(langLabel)}">${escapeHtml(article.level)}</span>` : ''}
-        ${article.register && article.register !== 'unspecified'
-          ? `<span class="chip register" title="${escapeHtml(article.register_blurb || '')}">
-               ${escapeHtml(REGISTER_LABELS[article.register] || article.register)}</span>` : ''}
+        ${article.level ? `<span class="chip" title="Estimated level of the ${escapeHtml(langLabel)}">${escapeHtml(article.level)}</span>` : ''}
         ${hasDeck ? `<span class="chip accent" title="${escapeHtml(coverage.advice || '')}">
           ${known}% of ${escapeHtml(langLabel)} known</span>` : ''}
-        ${article.imported ? '<span class="chip imported">imported</span>' : ''}
+        ${article.imported ? '<span class="chip imported">woven</span>' : ''}
         ${progress.completed ? '<span class="complete-tick">Read</span>' : ''}
       </div>
       ${hasDeck ? `<div class="bar thin band-${escapeHtml(band)}"
@@ -290,7 +276,7 @@ function articleCard(article) {
     </a>
     ${article.imported ? `<div class="card-foot">
       <button type="button" class="btn ghost xs danger-hover" data-remove-lesson="${escapeHtml(article.slug)}"
-              title="Delete this lesson's file and its reading progress. Words you saved from it stay in your deck.">Remove</button>
+              title="Delete this lesson file and its reading progress. Saved words stay in your deck.">Remove</button>
     </div>` : ''}
   </article>`;
 }
@@ -312,17 +298,18 @@ export async function viewLibrary() {
       ${data.words === 0 ? onboardingStripHtml(null) : ''}
       <div class="empty empty-library">
         <h3>Your ${escapeHtml(langLabel)} shelf is empty</h3>
-        <p>Import a web article, drop an <code>.epub</code>, <code>.txt</code>, or <code>.md</code> file,
-        or search curated long-form feeds to build your first lesson.</p>
+        <p>Weave any web article, <code>.epub</code> chapter, or pasted text into a bilingual lesson,
+        or open a shared lesson file offline.</p>
         <div class="row empty-ctas">
-          <button type="button" class="btn primary" id="empty-import">Import file or URL</button>
-          <button type="button" class="btn" id="empty-discover">Discover articles</button>
+          <button type="button" class="btn primary" id="empty-import">+ Weave a lesson</button>
+          <button type="button" class="btn" id="empty-share">Open a shared lesson</button>
           <button type="button" class="btn ghost" id="empty-settings">Settings</button>
         </div>
       </div>`;
     $('#empty-import', view)?.addEventListener('click', () => openImport());
-    $('#empty-discover', view)?.addEventListener('click', openDiscover);
+    $('#empty-share', view)?.addEventListener('click', openSharedLesson);
     $('#empty-settings', view)?.addEventListener('click', openSettings);
+    $('#onboarding-weave', view)?.addEventListener('click', () => openImport());
     $('#onboarding-connect-ai', view)?.addEventListener('click', openSettings);
     $('#onboarding-dismiss', view)?.addEventListener('click', () => {
       store.set('onboardingDismissed', true);
@@ -332,22 +319,15 @@ export async function viewLibrary() {
   }
 
   const counts = {};
-  const registerCounts = {};
   for (const [key] of SHELF_FILTERS) {
     counts[key] = data.articles.filter((a) => articleMatchesFilter(a, key)).length;
   }
-  for (const article of data.articles) {
-    const code = article.register || 'unspecified';
-    registerCounts[code] = (registerCounts[code] || 0) + 1;
-  }
-  const presentRegisters = REGISTER_ORDER.filter((code) => registerCounts[code]);
-  if (registerFilter !== 'all' && !registerCounts[registerFilter]) registerFilter = 'all';
   if (!SORT_OPTIONS.some(([k]) => k === librarySort)) librarySort = 'recommended';
 
   const query = libraryQuery.trim();
-  const isFiltered = libraryFilter !== 'all' || registerFilter !== 'all' || Boolean(query);
+  const isFiltered = libraryFilter !== 'all' || Boolean(query);
   const shown = data.articles.filter((a) => articleMatchesFilter(a, libraryFilter)
-    && articleMatchesRegister(a, registerFilter) && articleMatchesQuery(a, query));
+    && articleMatchesQuery(a, query));
 
   const readCount = counts.finished;
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -368,7 +348,7 @@ export async function viewLibrary() {
         <span>${readCount} finished</span>
         <span>${plural(data.words, 'word', 'words')} saved</span>
       </p>
-      <p class="library-note">Shelves run from mostly-${escapeHtml(baseName())} to ${escapeHtml(langLabel)}-dominant, so you can pick the next thing you can actually read.</p>
+      <p class="library-note">Shelves run from mostly-${escapeHtml(baseName())} to ${escapeHtml(langLabel)}-dominant, so you can pick the next thing you can comfortably read.</p>
     </div>`);
 
   parts.push(`<div id="library-feature-wrap" ${isFiltered ? 'hidden' : ''}>${featuredLessonHtml(candidate, allRead)}</div>`);
@@ -376,7 +356,7 @@ export async function viewLibrary() {
   parts.push(`<div class="library-toolbar">
     <div class="row filter-row" role="group" aria-label="Filter articles">
       ${SHELF_FILTERS.map(([key, label]) => `
-        <button class="choice sm ${key === libraryFilter ? 'active' : ''}" data-filter="${escapeHtml(key)}">
+        <button type="button" class="choice sm ${key === libraryFilter ? 'active' : ''}" data-filter="${escapeHtml(key)}">
           ${escapeHtml(label)} <span class="muted">${counts[key]}</span>
         </button>`).join('')}
     </div>
@@ -388,22 +368,10 @@ export async function viewLibrary() {
       <input type="search" id="library-search" class="library-search"
              placeholder="Search titles, authors, sources…" aria-label="Search the library"
              value="${escapeHtml(libraryQuery)}">
-      <button class="btn ghost sm" id="btn-open-share"
-              title="A diglot .md file someone sent you">Open a shared lesson</button>
+      <button type="button" class="btn ghost sm" id="btn-open-share"
+              title="Open a shared lesson file (.md)">Open a shared lesson</button>
     </div>
   </div>`);
-
-  if (presentRegisters.length > 1) {
-    parts.push(`<div class="row filter-row register-row" role="group" aria-label="Filter by register">
-      <button class="choice sm ${registerFilter === 'all' ? 'active' : ''}" data-register="all">
-        Every register</button>
-      ${presentRegisters.map((code) => `
-        <button class="choice sm ${code === registerFilter ? 'active' : ''}" data-register="${escapeHtml(code)}"
-                title="${escapeHtml((data.articles.find((a) => (a.register || 'unspecified') === code) || {}).register_blurb || '')}">
-          ${escapeHtml(REGISTER_LABELS[code] || code)} <span class="muted">${registerCounts[code]}</span>
-        </button>`).join('')}
-    </div>`);
-  }
 
   parts.push(`<div id="library-shelves">${libraryShelvesHtml(shown, query, librarySort)}</div>`);
 
@@ -413,7 +381,7 @@ export async function viewLibrary() {
       <p class="panel-sub">You have looked these up more than once and not saved them yet.
         That usually means they have not stuck.</p>
       <div class="row">
-        ${data.worth_saving.map((word) => `<button class="btn sm" data-worth="${escapeHtml(word.lemma)}"
+        ${data.worth_saving.map((word) => `<button type="button" class="btn sm" data-worth="${escapeHtml(word.lemma)}"
             data-gloss="${escapeHtml(word.gloss || '')}" data-term="${escapeHtml(word.term)}"
             data-context="${escapeHtml(word.context || '')}" data-slug="${escapeHtml(word.article_slug || '')}"
             title="Looked up ${word.times} times">
@@ -424,6 +392,7 @@ export async function viewLibrary() {
 
   view.innerHTML = parts.join('');
 
+  $('#onboarding-weave', view)?.addEventListener('click', () => openImport());
   $('#onboarding-connect-ai', view)?.addEventListener('click', openSettings);
   $('#onboarding-dismiss', view)?.addEventListener('click', () => {
     store.set('onboardingDismissed', true);
@@ -479,14 +448,13 @@ export async function viewLibrary() {
   const filtered = () => {
     const articles = (cachedData && cachedData.articles) || [];
     const q = libraryQuery.trim();
-    return articles.filter((a) => articleMatchesFilter(a, libraryFilter)
-      && articleMatchesRegister(a, registerFilter) && articleMatchesQuery(a, q));
+    return articles.filter((a) => articleMatchesFilter(a, libraryFilter) && articleMatchesQuery(a, q));
   };
 
   const paintMatch = (rows) => {
     if (!match) return;
     const total = ((cachedData && cachedData.articles) || []).length;
-    const active = libraryFilter !== 'all' || registerFilter !== 'all' || Boolean(libraryQuery.trim());
+    const active = libraryFilter !== 'all' || Boolean(libraryQuery.trim());
     match.textContent = active
       ? `${rows.length} of ${total} ${rows.length === 1 ? 'lesson' : 'lessons'}`
       : (counts.reading ? `${counts.reading} part-read` : '');
@@ -496,12 +464,11 @@ export async function viewLibrary() {
     const host = $('#library-shelves', view);
     if (!host) return;
     const q = libraryQuery.trim();
-    const active = libraryFilter !== 'all' || registerFilter !== 'all' || Boolean(q);
+    const active = libraryFilter !== 'all' || Boolean(q);
     if (featureWrap) featureWrap.hidden = active;
     if (worthWrap) worthWrap.hidden = libraryFilter !== 'all';
 
     $$('[data-filter]', view).forEach((b) => b.classList.toggle('active', b.dataset.filter === libraryFilter));
-    $$('[data-register]', view).forEach((b) => b.classList.toggle('active', b.dataset.register === registerFilter));
 
     const rows = filtered();
     host.innerHTML = libraryShelvesHtml(rows, q, librarySort);
@@ -521,11 +488,6 @@ export async function viewLibrary() {
   $$('[data-filter]', view).forEach((button) => button.addEventListener('click', () => {
     libraryFilter = button.dataset.filter;
     store.set('libraryFilter', libraryFilter);
-    refilter();
-  }));
-  $$('[data-register]', view).forEach((button) => button.addEventListener('click', () => {
-    registerFilter = button.dataset.register;
-    store.set('registerFilter', registerFilter);
     refilter();
   }));
   if (sortEl) {

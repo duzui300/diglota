@@ -1,7 +1,3 @@
-/**
- * Overlays: modal dialog, word lookup / tutor popover, and reader selection toolbar.
- */
-
 import { $, $$, escapeHtml, mdBlock, toast } from '../lib/dom.js';
 import { api, localEntry } from '../lib/api.js';
 import { refreshDuePill } from '../lib/state.js';
@@ -10,7 +6,6 @@ import { baseName, selectionTarget, targetName } from '../lib/language.js';
 
 let popoverAnchor = null;
 let lookupController = null;
-let readerSlug = null;
 let selectionBarBound = false;
 let overlaysInitialized = false;
 let interactingWithSelectionBar = false;
@@ -211,7 +206,12 @@ function rectOfAnchor(anchor) {
   return null;
 }
 
-function currentTopbarHeight() {
+function currentHeaderHeight() {
+  if (typeof document !== 'undefined' && document.body.classList.contains('is-reading')) {
+    const readerBar = $('#reader-bar');
+    if (readerBar && !readerBar.hidden) return readerBar.getBoundingClientRect().height || 52;
+    return 0;
+  }
   const topbar = $('.topbar');
   if (!topbar) return 64;
   return topbar.getBoundingClientRect().height || 64;
@@ -226,7 +226,7 @@ export function placePopover(elOrAnchor, maybeAnchor) {
 
   const width = pop.offsetWidth || 344;
   const height = pop.offsetHeight || 220;
-  const topbarH = currentTopbarHeight();
+  const topbarH = currentHeaderHeight();
 
   const minLeft = window.scrollX + 12;
   const maxLeft = Math.max(minLeft, window.scrollX + window.innerWidth - width - 12);
@@ -261,13 +261,7 @@ export function initOverlays() {
   $('#modal')?.addEventListener('keydown', trapModalTab);
   $('#pop-close')?.addEventListener('click', closePopover);
 
-  /* Clicking anywhere else dismisses the panel.
-   *
-   * Bound on `mousedown` in the capture phase rather than on `click`, because
-   * clicking a *different* word has to close this panel and open that one, and
-   * both happen on the same gesture: mousedown closes, click reopens. A `click`
-   * handler on the document would run after the word's own handler and shut the
-   * panel it had just opened. */
+  // Capture-phase mousedown closes before a click on another word reopens.
   document.addEventListener('mousedown', (event) => {
     const pop = $('#popover');
     if (!pop || pop.hidden) return;
@@ -284,8 +278,6 @@ export function initOverlays() {
   });
 }
 
-/* The popover doubles as the panel for selection actions, so a translation and
-   a dictionary entry look and behave the same way. */
 export function showLookupPanel(term, anchor) {
   abortActiveStream();
   const pop = $('#popover');
@@ -348,7 +340,7 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
     }
     $('#pop-sub').textContent = '';
     $('#pop-body').innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
-    $('#pop-actions').innerHTML = '<button class="btn sm ghost" id="pop-retry">Retry</button>';
+    $('#pop-actions').innerHTML = '<button type="button" class="btn sm ghost" id="pop-retry">Retry</button>';
     $('#pop-retry')?.addEventListener('click', () =>
       lookupWord(word, sentence, slug, anchor, savedTerm, { deep, fresh: true, onSaved }));
     placePopover(pop, anchor);
@@ -367,7 +359,7 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
       : '';
     $('#pop-body').innerHTML = `<div class="muted small">${escapeHtml(data.error)}</div>${detail}`;
     if (data.retryable) {
-      $('#pop-actions').innerHTML = '<button class="btn sm ghost" id="pop-retry">Retry</button>';
+      $('#pop-actions').innerHTML = '<button type="button" class="btn sm ghost" id="pop-retry">Retry</button>';
       $('#pop-retry')?.addEventListener('click', () =>
         lookupWord(word, sentence, slug, anchor, savedTerm, { deep, fresh: true, onSaved }));
     }
@@ -462,14 +454,6 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
   if (data.related && data.related.length) {
     bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map(escapeHtml).join(', ')}</div>`);
   }
-  if (data.quotes && data.quotes.length) {
-    bits.push(`<div class="pop-quotes">
-      <div class="small muted">In your quotes</div>
-      ${data.quotes.slice(0, 2).map((quote) => `<div class="pop-quote">${escapeHtml(
-        quote.es.length > 96 ? `${quote.es.slice(0, 96)}…` : quote.es)}</div>`).join('')}
-      <a class="small" href="#/quotes">${data.quotes.length === 1 ? 'See that sentence' : 'See those sentences'}</a>
-    </div>`);
-  }
   if (provisional) {
     bits.push('<div class="loading" style="margin-top:8px"><span class="spinner"></span> full entry</div>');
   }
@@ -487,10 +471,10 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
 
   if (provisional) {
     $('#pop-actions').innerHTML = `
-      <button class="btn sm ${already ? '' : 'primary'}" id="pop-save" ${already ? 'disabled' : ''}>
+      <button type="button" class="btn sm ${already ? '' : 'primary'}" id="pop-save" ${already ? 'disabled' : ''}>
         ${already ? 'Saved' : 'Save word'}
       </button>
-      <button class="btn sm ghost" id="pop-say">Hear it</button>`;
+      <button type="button" class="btn sm ghost" id="pop-say">Hear it</button>`;
     $('#pop-say').addEventListener('click', () => speak(data.display || word));
     wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved });
     placePopover($('#popover'), anchor);
@@ -499,14 +483,14 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
 
   const fromCorpus = !data.model && !data.error;
   $('#pop-actions').innerHTML = `
-    <button class="btn sm ${already ? '' : 'primary'}" id="pop-save" ${already ? 'disabled' : ''}>
+    <button type="button" class="btn sm ${already ? '' : 'primary'}" id="pop-save" ${already ? 'disabled' : ''}>
       ${already ? 'Saved' : 'Save word'}
     </button>
-    <button class="btn sm ghost" id="pop-say">Hear it</button>
+    <button type="button" class="btn sm ghost" id="pop-say">Hear it</button>
     ${fromCorpus
-      ? '<button class="btn sm ghost" id="pop-deep" title="Ask the tutor for the lemma, an example and a note">Full entry</button>'
+      ? '<button type="button" class="btn sm ghost" id="pop-deep" title="Ask the tutor for the lemma, an example and a note">Full entry</button>'
       : ''}
-    <button class="btn sm ghost" id="pop-explain">Explain</button>`;
+    <button type="button" class="btn sm ghost" id="pop-explain">Explain</button>`;
 
   if ($('#pop-deep')) {
     $('#pop-deep').addEventListener('click', () =>
@@ -519,9 +503,6 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
   placePopover($('#popover'), anchor);
 }
 
-/* Ask for a grammar explanation and append it to whichever panel is open --
-   the word popover or the selection toolbar's. Kept as its own function
-   because both call it. */
 export async function explainPassage(text, sentence, anchor) {
   const body = $('#pop-body');
   if (!body) return;
@@ -646,8 +627,6 @@ async function streamSelectionTranslate(text, target, anchor) {
   }
 }
 
-/* selection toolbar -------------------------------------------------------- */
-
 export function hideSelectionBar() {
   const bar = $('#selection-bar');
   if (bar) bar.hidden = true;
@@ -683,8 +662,8 @@ function showSelectionBar() {
   if (!rect) { hideSelectionBar(); return; }
 
   bar.hidden = false;
-  const width = bar.offsetWidth || 260;
-  const topbarH = currentTopbarHeight();
+  const width = bar.offsetWidth || 220;
+  const topbarH = currentHeaderHeight();
   const left = Math.max(window.scrollX + 12, Math.min(
     rect.left + window.scrollX + rect.width / 2 - width / 2,
     window.scrollX + window.innerWidth - width - 12,
@@ -704,8 +683,7 @@ function scheduleSelectionBar() {
   }, 55);
 }
 
-export function wireSelectionBar(slug) {
-  readerSlug = slug;
+export function wireSelectionBar() {
   hideSelectionBar();
 
   if (selectionBarBound) return;
@@ -718,7 +696,7 @@ export function wireSelectionBar(slug) {
 
   $$('#selection-bar button').forEach((button) => button.addEventListener('mousedown', (event) => {
     interactingWithSelectionBar = true;
-    event.preventDefault();   // keep the selection alive through the click
+    event.preventDefault();
   }));
 
   $$('#selection-bar button').forEach((button) => button.addEventListener('click', async () => {
@@ -730,7 +708,6 @@ export function wireSelectionBar(slug) {
     if (!text) return;
 
     if (button.dataset.sel === 'speak') { speak(text); return; }
-    if (button.dataset.sel === 'quote') { await keepSelection(readerSlug); return; }
 
     const anchor = anchorRect || $('#prose');
     if (button.dataset.sel === 'translate') {
@@ -753,71 +730,4 @@ export function wireSelectionBar(slug) {
     if (!interactingWithSelectionBar) scheduleSelectionBar();
   });
   document.addEventListener('scroll', hideSelectionBar, { passive: true });
-}
-
-/* Keeping a sentence ------------------------------------------------------- */
-
-function nodeOf(node) {
-  return node && node.nodeType === 3 ? node.parentElement : node;
-}
-
-function sentenceText(el) {
-  const clone = el.cloneNode(true);
-  clone.querySelectorAll('.gloss, .sent-play').forEach((node) => node.remove());
-  return clone.textContent.replace(/\s+/g, ' ').trim();
-}
-
-function selectedSentences() {
-  const selection = window.getSelection();
-  if (!selection || selection.isCollapsed || !selection.rangeCount) return [];
-  const range = selection.getRangeAt(0);
-  const prose = $('#prose');
-  if (!prose) return [];
-  const first = nodeOf(range.startContainer) && nodeOf(range.startContainer).closest('.sent');
-  const last = nodeOf(range.endContainer) && nodeOf(range.endContainer).closest('.sent');
-  if (!first || !last || !prose.contains(first) || !prose.contains(last)) return [];
-
-  const all = $$('.sent', prose);
-  const from = all.indexOf(first);
-  const to = all.indexOf(last);
-  if (from < 0 || to < 0) return [];
-
-  const groups = new Map();
-  for (let i = Math.min(from, to); i <= Math.max(from, to); i += 1) {
-    const block = all[i].closest('[data-block]');
-    if (!block) continue;
-    const key = block.dataset.block;
-    if (!groups.has(key)) groups.set(key, []);
-    const text = sentenceText(all[i]);
-    if (text) groups.get(key).push(text);
-  }
-  return [...groups.entries()].map(([block, parts]) => ({
-    block_index: Number(block), text: parts.join(' '),
-  }));
-}
-
-export async function keepSelection(slug) {
-  const parts = selectedSentences();
-  if (!parts.length) { toast('Select a sentence first'); return; }
-  window.getSelection().removeAllRanges();
-  hideSelectionBar();
-
-  let kept = 0;
-  let already = 0;
-  let reason = '';
-  for (const part of parts) {
-    try {
-      const result = await api('/api/quote', { method: 'POST', body: { slug, ...part } });
-      if (result.created) kept += 1; else already += 1;
-    } catch (err) {
-      reason = err.message;
-    }
-  }
-  if (kept) {
-    toast(kept === 1 ? 'Kept that sentence' : `Kept ${kept} sentences`);
-  } else if (already && !reason) {
-    toast('That sentence is already in your quotes');
-  } else if (reason) {
-    toast(reason, 'err');
-  }
 }

@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="A local-first Spanish reading app: diglot lessons, word lookup, review and writing, with your library on your own machine.">
-<title>Diglota: read Spanish into English</title>
+<meta name="description" content="A local-first bilingual reading app: diglot weave lessons, instant word lookup, and spaced review on your own machine.">
+<title>Diglota: bilingual diglot reader</title>
 <link rel="preload" href="/static/fonts/newsreader-normal-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/hanken-grotesk-normal-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=7">
+<link rel="stylesheet" href="/static/style.css?v=8">
 <link rel="icon" type="image/svg+xml" href="/static/brand/favicon.svg">
 </head>
 <body>
@@ -25,48 +25,37 @@
   <nav class="tabs" role="tablist">
     <a href="#/library" data-tab="library" role="tab">Library</a>
     <a href="#/review" data-tab="review" role="tab">Review <span class="pill" id="due-pill" hidden>0</span></a>
-    <a href="#/cards" data-tab="cards" role="tab">Words</a>
-    <a href="#/quotes" data-tab="quotes" role="tab">Quotes</a>
-    <a href="#/write" data-tab="write" role="tab">Write</a>
     <a href="#/stats" data-tab="stats" role="tab">Progress</a>
   </nav>
 
   <div class="topbar-actions">
-    <button type="button" class="btn ghost topbar-search" id="btn-palette" title="Quick switcher (Ctrl+K)" aria-label="Search lessons, words, quotes, and actions">
-      Search <kbd class="kbd" id="palette-kbd">Ctrl K</kbd>
-    </button>
+    <button type="button" class="btn primary sm" id="btn-import" title="Weave a link, file, or pasted text into a lesson">+ Weave</button>
     <select id="pair-switcher" class="pair-switcher" aria-label="Language pair" title="Switch language pair">
-      <option value="en-es">Spanish</option>
+      <option value="en-es">English → Spanish</option>
     </select>
-    <button class="btn ghost" id="btn-activity" title="Background work: imports and searches">
+    <button type="button" class="btn ghost" id="btn-activity" title="Background weaving jobs" hidden>
       Activity <span class="pill" id="job-pill" hidden>0</span>
     </button>
-    <button class="btn ghost" id="btn-discover" title="Find something to read: about a topic, or from the words you have saved">Discover</button>
-    <button class="btn ghost" id="btn-import" title="Turn a link, or text you paste, into a lesson">Import</button>
-    <button class="btn ghost" id="btn-settings" title="Your API key and model">Settings</button>
+    <button type="button" class="btn ghost" id="btn-settings" title="AI model and local word lookup settings">Settings</button>
     <div class="theme-switch" role="group" aria-label="Theme">
-      <button data-theme-set="paper" title="Paper">Paper</button>
-      <button data-theme-set="sepia" title="Sepia">Sepia</button>
-      <button data-theme-set="night" title="Night">Night</button>
+      <button type="button" data-theme-set="paper" title="Paper">Paper</button>
+      <button type="button" data-theme-set="sepia" title="Sepia">Sepia</button>
+      <button type="button" data-theme-set="night" title="Night">Night</button>
     </div>
   </div>
 </header>
 
-<!-- Reader controls, only visible while reading.
-     Placed *before* <main>: a sticky element occupies its normal-flow position,
-     so putting this after the article pins it below the whole text, where it
-     only appears once you have already scrolled past everything. -->
 <div id="reader-bar" class="reader-bar" hidden>
   <div class="reader-bar-inner">
-    <button class="btn ghost" id="reader-back" title="Back to the library (Esc)">Back to library</button>
+    <button type="button" class="btn ghost" id="reader-back" title="Back to library">Back to library</button>
     <div class="reader-progress" title="How far through the article you are">
       <div class="reader-progress-fill" id="reader-progress-fill"></div>
     </div>
     <div class="reader-controls">
       <div class="reader-seg" id="seg-reading-mode" role="group" aria-label="Reading mode">
         <button type="button" data-reading-mode="bilingual" title="Read both languages together">Diglot</button>
-        <button type="button" data-reading-mode="fade" id="btn-mode-fade" title="Fade English so Spanish stands out (F)">Fade English</button>
-        <button type="button" data-reading-mode="target" id="btn-mode-target" title="Hide English and read only Spanish (E)">Spanish only</button>
+        <button type="button" data-reading-mode="fade" id="btn-mode-fade" title="Fade base language (F)">Fade base</button>
+        <button type="button" data-reading-mode="target" id="btn-mode-target" title="Read target language only (E)">Target only</button>
       </div>
       <div class="reader-seg" id="seg-gloss-mode" role="group" aria-label="Glosses">
         <button type="button" data-gloss-mode="adaptive" title="Fade glosses for words you know well (G)">Adaptive</button>
@@ -74,10 +63,10 @@
         <button type="button" data-gloss-mode="off" title="Hide inline glosses (G)">Off</button>
       </div>
       <div class="stepper" role="group" aria-label="Text size">
-        <button id="font-down" title="Smaller text">A−</button>
-        <button id="font-up" title="Larger text">A+</button>
+        <button type="button" id="font-down" title="Smaller text">A−</button>
+        <button type="button" id="font-up" title="Larger text">A+</button>
       </div>
-      <button class="btn ghost sm" id="btn-read-aloud" title="Read the article aloud, sentence by sentence (R)">
+      <button type="button" class="btn ghost sm" id="btn-read-aloud" title="Read the article aloud, sentence by sentence (R)">
         Read aloud
       </button>
     </div>
@@ -94,38 +83,34 @@
     <span class="read-player-pos" id="player-pos" aria-live="polite"></span>
     <span class="spacer"></span>
     <button type="button" class="btn ghost xs" id="player-rate" title="Playback speed">1.0×</button>
-    <button type="button" class="btn ghost xs" id="player-target-only" aria-pressed="false" title="Read only target-language phrases">Spanish only</button>
+    <button type="button" class="btn ghost xs" id="player-target-only" aria-pressed="false" title="Read only target-language phrases">Target only</button>
     <button type="button" class="btn ghost xs" id="player-stop" title="Stop reading aloud (Esc)" aria-label="Stop reading aloud">Close</button>
   </div>
 </div>
 
-<!-- Floating actions for text selected in the reader ---------------------- -->
 <div id="selection-bar" class="selection-bar" hidden>
-  <button data-sel="quote" title="Keep this sentence in your collection">Keep</button>
-  <button data-sel="speak" title="Hear it read aloud">Hear</button>
-  <button data-sel="translate" title="Translate the selection">Translate</button>
-  <button data-sel="explain" title="Explain the grammar">Explain</button>
+  <button type="button" data-sel="speak" title="Hear it read aloud">Hear</button>
+  <button type="button" data-sel="translate" title="Translate the selection">Translate</button>
+  <button type="button" data-sel="explain" title="Explain the grammar">Explain</button>
 </div>
 
-<!-- Word popup ------------------------------------------------------------- -->
 <div id="popover" class="popover" hidden>
   <div class="popover-head">
     <div>
       <div class="popover-term" id="pop-term"></div>
       <div class="popover-sub" id="pop-sub"></div>
     </div>
-    <button class="btn ghost xs" id="pop-close" aria-label="Close the word panel (Esc)">Close</button>
+    <button type="button" class="btn ghost xs" id="pop-close" aria-label="Close the word panel (Esc)">Close</button>
   </div>
   <div class="popover-body" id="pop-body"></div>
   <div class="popover-actions" id="pop-actions"></div>
 </div>
 
-<!-- Modal ------------------------------------------------------------------ -->
 <div id="modal" class="modal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
     <div class="modal-head">
       <h2 id="modal-title">Title</h2>
-      <button class="btn ghost xs" id="modal-close" title="Close (Esc)" aria-label="Close (Esc)">Close</button>
+      <button type="button" class="btn ghost xs" id="modal-close" title="Close (Esc)" aria-label="Close (Esc)">Close</button>
     </div>
     <div class="modal-body" id="modal-body"></div>
   </div>
@@ -135,8 +120,8 @@
   <div class="palette-card">
     <div class="palette-head">
       <input type="search" id="palette-input" class="palette-input"
-             placeholder="Jump to a lesson, word, quote, or action…"
-             aria-label="Jump to a lesson, word, quote, or action"
+             placeholder="Jump to a lesson, word, or action…"
+             aria-label="Jump to a lesson, word, or action"
              aria-autocomplete="list" aria-controls="palette-results"
              autocomplete="off" spellcheck="false">
       <kbd class="kbd">Esc</kbd>
@@ -150,12 +135,11 @@
   </div>
 </div>
 
-<!-- Activity: background jobs, outliving the dialog that started them ------- -->
 <aside id="activity" class="activity" hidden aria-label="Background activity">
   <div class="activity-head">
     <h2>Activity</h2>
-    <button class="btn ghost xs" id="activity-clear" title="Clear finished jobs">Clear</button>
-    <button class="btn ghost xs" id="activity-close" title="Close (Esc)" aria-label="Close activity (Esc)">Close</button>
+    <button type="button" class="btn ghost xs" id="activity-clear" title="Clear finished jobs">Clear</button>
+    <button type="button" class="btn ghost xs" id="activity-close" title="Close (Esc)" aria-label="Close activity (Esc)">Close</button>
   </div>
   <div class="activity-list" id="activity-list"></div>
 </aside>

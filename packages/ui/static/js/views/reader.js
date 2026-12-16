@@ -1,40 +1,32 @@
-/**
- * Reader view: prose rendering, word lookup, register tagger, TOC, scroll progress, and exercises.
- */
-
 import { $, $$, escapeHtml, fold, hostOf, mdInline, safeHttpUrl, toast } from '../lib/dom.js';
 import { api, ensureGlossary, localEntry } from '../lib/api.js';
 import {
-  REGISTER_LABELS,
   applyPrefs,
-  gradingNote,
   refreshDuePill,
   registerRouteCleanup,
   setActiveTab,
-  store,
 } from '../lib/state.js';
 import { pauseReading, readAloud, reader as speechReader, stopReading } from '../lib/speech.js';
 import {
   SENTENCE_END,
-  baseName,
+  foldForCompare,
   isTargetLang,
   isTargetStopword,
   splitSentencePieces,
   splitTargetTokens,
   stemWord,
+  targetCode,
   targetName,
 } from '../lib/language.js';
 import {
-  closeModal,
   hideSelectionBar,
   lookupWord,
-  openModal,
   wireSelectionBar,
 } from '../components/overlays.js';
 import { downloadShare } from '../modals/modals.js';
+import { invalidateLibraryCache } from './library.js';
 
 let readerState = null;
-let registerOptions = null;
 let activeScrollCleanup = null;
 
 function splitIntoRuns(spans) {
@@ -74,17 +66,24 @@ function normalizeKnownStages(raw) {
   };
 }
 
+function minStemLength() {
+  return targetCode() === 'ko' ? 2 : 3;
+}
+
 function wordMastery(word, knownStages, savedSet) {
-  const folded = fold(word);
+  const folded = foldForCompare(word);
   if (!folded) return { stage: null, due: false };
-  const s = folded.length >= 4 ? stemWord(folded) : '';
-  const validStem = s.length >= 3 ? s : '';
+  const minStem = minStemLength();
+  const s = folded.length >= (minStem + 1) ? stemWord(word) : '';
+  const validStem = s.length >= minStem ? s : '';
 
   if (knownStages) {
-    const exactStage = knownStages.lemmas[folded] || null;
+    const exactStage = knownStages.lemmas[folded] || knownStages.lemmas[fold(word)] || null;
     const stemStage = !exactStage && validStem ? (knownStages.stems[validStem] || null) : null;
     const stage = exactStage || stemStage;
-    const due = knownStages.dueLemmas.has(folded) || (Boolean(validStem) && knownStages.dueStems.has(validStem));
+    const due = knownStages.dueLemmas.has(folded)
+      || knownStages.dueLemmas.has(fold(word))
+      || (Boolean(validStem) && knownStages.dueStems.has(validStem));
     if (stage) return { stage, due };
   }
   if (savedSet && savedSet.has(String(word).toLowerCase())) {
@@ -94,10 +93,11 @@ function wordMastery(word, knownStages, savedSet) {
 }
 
 function isSpanMature(spanText, knownStages, savedSet) {
+  const minLen = targetCode() === 'ko' ? 2 : 3;
   const words = splitTargetTokens(spanText)
     .filter((seg) => seg.isWord && seg.word)
     .map((seg) => seg.word)
-    .filter((w) => fold(w).length >= 3 && !isTargetStopword(w));
+    .filter((w) => foldForCompare(w).length >= minLen && !isTargetStopword(w));
   if (!words.length) return false;
   return words.every((w) => wordMastery(w, knownStages, savedSet).stage === 'mature');
 }
@@ -198,7 +198,7 @@ function markCurrentSection() {
   let current = -1;
   for (const section of sections) {
     const node = document.getElementById(`sec-${section.index}`);
-    if (node && node.getBoundingClientRect().top <= 140) current = section.index;
+    if (node && node.getBoundingClientRect().top <= 120) current = section.index;
   }
   links.forEach((link) => link.classList.toggle('current', Number(link.dataset.goto) === current));
 }
@@ -216,7 +216,7 @@ function renderRail(article) {
         <div class="vocab-body">
           <div class="vocab-line"><span class="t">${escapeHtml(f.es)}</span> <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
-        <button class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}">Save</button>
+        <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}">Save</button>
       </div>`).join('')}</section>` : ''}
     ${vocab.length ? `<section><h4>Recycled vocabulary</h4>${vocab.map((v) => `
       <div class="vocab-item">
@@ -231,73 +231,6 @@ function renderRail(article) {
         ${g.explanation ? `<p>${mdInline(g.explanation)}</p>` : ''}
       </div>`).join('')}</section>` : ''}
   </aside>`;
-}
-
-function paintRegister(slug, article) {
-  const host = $('#register-note');
-  if (!host) return;
-  const code = article.register || 'unspecified';
-  const known = code !== 'unspecified';
-  const editable = article.register_editable !== false;
-  host.innerHTML = `
-    <span class="register-name">${known
-      ? escapeHtml(REGISTER_LABELS[code] || code) : 'No register'}</span>
-    <span class="register-blurb">${escapeHtml(article.register_blurb
-      || (known ? '' : 'nothing in the text said what kind of writing this is'))}</span>
-    ${known && article.register_inferred
-      ? '<span class="register-inferred" title="Guessed from how the text is written; not declared by the author">inferred</span>'
-      : ''}
-    ${editable
-      ? `<button class="btn ghost sm" data-set-register="${escapeHtml(slug)}">${known ? 'Change' : 'Set it'}</button>`
-      : '<span class="small muted" title="This file holds several passages, and the app cannot tell which one a tag in it would belong to">set in the file; this one holds several passages</span>'}`;
-  const button = $('[data-set-register]', host);
-  if (button) button.addEventListener('click', () => openRegisterPicker(slug, known ? code : ''));
-}
-
-async function openRegisterPicker(slug, current) {
-  try {
-    if (!registerOptions) registerOptions = (await api('/api/registers')).registers;
-  } catch (err) {
-    toast(err.message, 'err');
-    return;
-  }
-  openModal('What kind of writing is this?', `
-    <p class="small muted" style="margin-top:0">Some passages declare their own kind in the file they
-    came from; the rest are guessed from how they are written, and the guess is marked <em>inferred</em>.
-    Whatever you choose here is written into the passage's file, so it stays right if the file is moved
-    or shared. A passage you wrote yourself keeps its every other word.</p>
-    <div class="register-choices">
-      ${registerOptions.map((option) => `
-        <button type="button" class="choice ${option.code === current ? 'active' : ''}"
-                data-register-pick="${escapeHtml(option.code)}">
-          <span class="choice-name">${escapeHtml(REGISTER_LABELS[option.code] || option.name)}</span>
-          <span class="small muted">${escapeHtml(option.blurb)}</span>
-        </button>`).join('')}
-      <button type="button" class="choice ${current ? '' : 'active'}" data-register-pick="">
-        <span class="choice-name">Let the app guess</span>
-        <span class="small muted">Takes the tag out of the file; the app infers one and says that it did</span>
-      </button>
-    </div>`);
-
-  $$('[data-register-pick]').forEach((button) => button.addEventListener('click', async () => {
-    try {
-      const fresh = await api(`/api/article/${encodeURIComponent(slug)}/register`, {
-        method: 'POST', body: { code: button.dataset.registerPick },
-      });
-      closeModal();
-      toast(fresh.register
-        ? `Marked as ${REGISTER_LABELS[fresh.register] || fresh.register}`
-        : 'Tag removed. The app will guess');
-      paintRegister(slug, {
-        register: fresh.register || 'unspecified',
-        register_blurb: fresh.blurb,
-        register_inferred: fresh.inferred,
-        register_editable: true,
-      });
-    } catch (err) {
-      toast(err.message, 'err');
-    }
-  }));
 }
 
 function textOffsetWithin(root, node) {
@@ -318,7 +251,7 @@ function sentenceAround(node) {
   node.setAttribute(marker, '1');
   const clone = paragraph.cloneNode(true);
   node.removeAttribute(marker);
-  clone.querySelectorAll('.gloss, .sent-play').forEach((node) => node.remove());
+  clone.querySelectorAll('.gloss, .sent-play').forEach((n) => n.remove());
   const clonedNode = clone.hasAttribute(marker) ? clone : clone.querySelector(`[${marker}]`);
   const text = clone.textContent;
   const offset = clonedNode ? textOffsetWithin(clone, clonedNode) : -1;
@@ -441,15 +374,16 @@ function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
   if (!readerState) return;
   const forms = [term, lemma, word].filter(Boolean);
   const stages = readerState.knownStages;
+  const minStem = minStemLength();
   for (const form of forms) {
     const lower = String(form).toLowerCase();
     readerState.saved.add(lower);
-    const folded = fold(form);
+    const folded = foldForCompare(form);
     if (folded) {
       promoteStage(stages.lemmas, folded, stage);
-      if (folded.length >= 4) {
-        const s = stemWord(folded);
-        if (s.length >= 3) promoteStage(stages.stems, s, stage);
+      if (folded.length >= (minStem + 1)) {
+        const s = stemWord(form);
+        if (s.length >= minStem) promoteStage(stages.stems, s, stage);
       }
     }
     const tokens = splitTargetTokens(String(form))
@@ -457,11 +391,11 @@ function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
       .map((seg) => seg.word)
       .filter((w) => !isTargetStopword(w));
     for (const token of tokens) {
-      const f = fold(token);
+      const f = foldForCompare(token);
       if (f) promoteStage(stages.lemmas, f, stage);
-      if (f.length >= 4) {
-        const s = stemWord(f);
-        if (s.length >= 3) promoteStage(stages.stems, s, stage);
+      if (f.length >= (minStem + 1)) {
+        const s = stemWord(token);
+        if (s.length >= minStem) promoteStage(stages.stems, s, stage);
       }
     }
   }
@@ -529,18 +463,27 @@ async function quickSaveWord(wordEl, slug) {
 function findWordInProse(word) {
   const prose = $('#prose');
   if (!prose || !word) return null;
-  const targetFolded = fold(word);
-  const targetStem = targetFolded.length >= 4 ? stemWord(targetFolded) : '';
+  const targetFolded = foldForCompare(word);
+  const minStem = minStemLength();
+  const targetStem = targetFolded.length >= (minStem + 1) ? stemWord(word) : '';
   const words = $$('.w', prose);
-  const exact = words.find((el) => fold(el.dataset.word) === targetFolded);
+  const exact = words.find((el) => foldForCompare(el.dataset.word) === targetFolded);
   if (exact) return exact;
-  if (targetStem.length >= 3) {
+  if (targetStem.length >= minStem) {
     return words.find((el) => {
-      const f = fold(el.dataset.word);
-      return f.length >= 4 && stemWord(f) === targetStem;
+      const f = foldForCompare(el.dataset.word);
+      return f.length >= (minStem + 1) && stemWord(el.dataset.word) === targetStem;
     }) || null;
   }
   return null;
+}
+
+function pickNextLesson(articles, currentSlug) {
+  const others = (articles || []).filter((a) => a.slug !== currentSlug);
+  return others.find((a) => {
+    const p = a.progress || {};
+    return p.position > 0.02 && !p.completed;
+  }) || others.find((a) => !(a.progress || {}).completed) || null;
 }
 
 function wireReader(article) {
@@ -647,17 +590,32 @@ function wireReader(article) {
   wireSelectionBar(slug);
   wireToc(article);
 
-  $('#btn-quiz').addEventListener('click', () => loadExercises(slug, 'quiz'));
-  $('#btn-drills').addEventListener('click', () => loadExercises(slug, 'drills'));
   $('#btn-done').addEventListener('click', async () => {
-    await api(`/api/article/${encodeURIComponent(slug)}/progress`, {
-      method: 'POST',
-      body: { completed: true, position: 1 },
-    });
-    if (readerState) readerState.lastPosition = 1;
-    $('#btn-done').textContent = 'Finished';
-    toast('Marked as finished');
+    const btn = $('#btn-done');
+    btn.disabled = true;
+    try {
+      await api(`/api/article/${encodeURIComponent(slug)}/progress`, {
+        method: 'POST',
+        body: { completed: true, position: 1 },
+      });
+      if (readerState) {
+        readerState.lastPosition = 1;
+        readerState.article.progress = {
+          ...(readerState.article.progress || {}),
+          completed_at: new Date().toISOString(),
+          position: 1,
+        };
+      }
+      invalidateLibraryCache();
+      btn.textContent = 'Finished';
+      btn.classList.remove('primary');
+      toast('Marked as finished', 'ok');
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message, 'err');
+    }
   });
+
   $('#btn-share').addEventListener('click', () => downloadShare(slug));
 
   if (activeScrollCleanup) {
@@ -688,197 +646,6 @@ function wireReader(article) {
   };
 }
 
-/* -- exercises ------------------------------------------------------------- */
-
-async function loadExercises(slug, kind) {
-  const host = $('#exercises');
-  const langLabel = targetName();
-  host.innerHTML = `<div class="empty"><span class="spinner"></span>
-    <div class="small muted" style="margin-top:10px">${kind === 'quiz'
-      ? `preparing questions in ${escapeHtml(langLabel)}` : 'building practice drills'}…</div></div>`;
-
-  let data;
-  try {
-    data = await api(`/api/article/${encodeURIComponent(slug)}/${kind}`);
-  } catch (err) {
-    host.innerHTML = `<div class="empty"><h3>Could not load exercises</h3><p>${escapeHtml(err.message)}</p></div>`;
-    return;
-  }
-
-  const isOffline = data.source === 'offline';
-  const offlineBadge = isOffline ? '<span class="chip offline-badge">Offline drill</span>' : '';
-  const offlineBanner = isOffline && data.note
-    ? `<div class="grading-note offline-note">${escapeHtml(data.note)}</div>`
-    : gradingNote();
-
-  if (kind === 'quiz') {
-    const questions = data.questions || [];
-    if (!questions.length) { host.innerHTML = '<div class="empty">No questions were generated.</div>'; return; }
-    host.innerHTML = offlineBanner + questions.map((q, i) => {
-      const attemptKind = q.kind === 'cloze' ? 'cloze' : 'comprehension';
-      return `
-      <div class="exercise" data-kind="${attemptKind}" data-index="${i}">
-        <div class="exercise-head">
-          <span class="focus-chip">Question ${i + 1} of ${questions.length}</span>
-          ${offlineBadge}
-        </div>
-        <div class="q">${escapeHtml(q.question)}</div>
-        ${q.hint ? `<div class="small muted" style="margin-bottom:9px">hint: ${escapeHtml(q.hint)}</div>` : ''}
-        <textarea placeholder="${attemptKind === 'cloze'
-          ? `Fill in the missing ${escapeHtml(langLabel)}`
-          : `Answer in ${escapeHtml(langLabel)}, or in ${escapeHtml(baseName())} if you are stuck`}"></textarea>
-        <div class="row" style="margin-top:9px">
-          <button class="btn primary sm" data-check>Check answer</button>
-          <button class="btn ghost sm" data-reveal>Show a model answer</button>
-        </div>
-        <div class="verdict-slot"></div>
-      </div>`;
-    }).join('');
-    $$('[data-check]', host).forEach((button) => button.addEventListener('click', () => {
-      const box = button.closest('.exercise');
-      checkAnswer(button, box.dataset.kind || 'comprehension', slug, questions);
-    }));
-    $$('[data-reveal]', host).forEach((button) => button.addEventListener('click', () => {
-      const box = button.closest('.exercise');
-      box.querySelector('.verdict-slot').innerHTML =
-        `<div class="verdict"><div class="headline">Model answer</div>
-         <div style="font-family:var(--serif);color:var(--es-ink);font-size:15px">${escapeHtml(questions[+box.dataset.index].expected)}</div></div>`;
-    }));
-  } else {
-    const drills = data.drills || [];
-    if (!drills.length) { host.innerHTML = '<div class="empty">No drills were generated.</div>'; return; }
-    host.innerHTML = (isOffline
-      ? '<div class="grading-note offline-note">Offline drills built from this lesson’s vocabulary. Configure an AI model in Settings for full-sentence translation practice.</div>'
-      : gradingNote()) + drills.map((d, i) => {
-      const isCloze = d.kind === 'cloze' || d.kind === 'vocab';
-      const attemptKind = isCloze ? 'cloze' : 'translate';
-      const promptText = d.prompt || d.en || '';
-      return `
-      <div class="exercise" data-kind="${attemptKind}" data-index="${i}">
-        <div class="exercise-head">
-          <span class="focus-chip">${escapeHtml(d.focus || (isCloze ? 'cloze' : 'translation'))}${!isCloze && d.vocabulary && d.vocabulary.length ? `, ${d.vocabulary.map(escapeHtml).join(', ')}` : ''}</span>
-          ${offlineBadge}
-        </div>
-        <div class="q">${escapeHtml(promptText)}</div>
-        ${d.hint ? `<div class="small muted" style="margin-bottom:9px">hint: ${escapeHtml(d.hint)}</div>` : ''}
-        <textarea placeholder="${isCloze
-          ? `Type the ${escapeHtml(langLabel)} word or phrase`
-          : `Write it in ${escapeHtml(langLabel)}`}"></textarea>
-        <div class="row" style="margin-top:9px">
-          <button class="btn primary sm" data-check>${isCloze ? 'Check answer' : `Check my ${escapeHtml(langLabel)}`}</button>
-          <button class="btn ghost sm" data-reveal>${isCloze ? 'Show answer' : "Show the article's version"}</button>
-        </div>
-        <div class="verdict-slot"></div>
-      </div>`;
-    }).join('');
-    $$('[data-check]', host).forEach((button) => button.addEventListener('click', () => {
-      const box = button.closest('.exercise');
-      checkAnswer(button, box.dataset.kind || 'translate', slug, drills);
-    }));
-    $$('[data-reveal]', host).forEach((button) => button.addEventListener('click', () => {
-      const box = button.closest('.exercise');
-      const item = drills[+box.dataset.index];
-      const answerText = item.answer || item.target || item.es || '';
-      box.querySelector('.verdict-slot').innerHTML =
-        `<div class="verdict"><div class="headline">${item.kind === 'cloze' || item.kind === 'vocab' ? 'Answer' : `The article's ${escapeHtml(langLabel)}`}</div>
-         <div style="font-family:var(--serif);color:var(--es-ink);font-size:15px">${escapeHtml(answerText)}</div>
-         ${item.gloss ? `<div class="small muted" style="margin-top:4px">${escapeHtml(item.gloss)}</div>` : ''}</div>`;
-    }));
-  }
-  host.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-}
-
-async function checkAnswer(button, kind, slug, items) {
-  const box = button.closest('.exercise');
-  const item = items[+box.dataset.index];
-  const answer = box.querySelector('textarea').value.trim();
-  if (!answer) { toast('Write something first'); return; }
-
-  const slot = box.querySelector('.verdict-slot');
-  button.disabled = true;
-  slot.innerHTML = '<div class="verdict"><div class="loading"><span class="spinner"></span> checking your answer</div></div>';
-
-  const body = kind === 'translate'
-    ? { kind, answer, source: item.en, reference: item.target || item.es, question: item.en, slug }
-    : kind === 'cloze'
-      ? { kind, answer, question: item.prompt || item.question || item.en || '', reference: item.answer || item.target || item.es || item.expected || '', slug }
-      : { kind, answer, question: item.question, reference: item.expected, slug };
-
-  try {
-    const result = await api('/api/attempt', { method: 'POST', body });
-    slot.innerHTML = renderVerdict(result, kind, item);
-    refreshDuePill();
-  } catch (err) {
-    slot.innerHTML = `<div class="verdict wrong"><div class="headline">Could not grade that</div>
-      <div class="small">${escapeHtml(err.message)}</div></div>`;
-  } finally {
-    button.disabled = false;
-  }
-}
-
-function renderVerdict(result, kind, item) {
-  const verdict = result.verdict || {};
-  const checks = verdict.checks || {};
-  const feedback = result.feedback || {};
-  const correct = result.correct;
-  const provisional = result.provisional === true;
-
-  const labels = {
-    meaning: 'meaning kept', grammar: 'grammar', natural: 'naturalness',
-    fits: 'fits the blank', same_word: 'exact word', correct: 'correct', understood: 'understood',
-  };
-  const meters = Object.entries(checks).map(([key, value]) => `
-    <div class="meter">
-      <span>${escapeHtml(labels[key] || key)}</span>
-      <span class="track"><i style="width:${Math.round(value * 100)}%;
-        background:${value >= 0.6 ? 'var(--good)' : value >= 0.35 ? 'var(--warn)' : 'var(--bad)'}"></i></span>
-      <span class="val">${Math.round(value * 100)}%</span>
-    </div>`).join('');
-
-  const gradedBy = verdict.model
-    ? `${verdict.method === 'local' ? 'checked' : 'judged'} by ${escapeHtml(verdict.model)}`
-      + (verdict.latency_ms ? ` in ${verdict.latency_ms} ms` : '')
-    : '';
-  const scoreLine = verdict.score != null
-    ? `<div class="small muted" style="margin-top:6px">overall ${verdict.score.toFixed(1)} / ${verdict.score_max}
-       ${gradedBy ? `, ${gradedBy}` : ''}</div>`
-    : (gradedBy ? `<div class="small muted" style="margin-top:6px">${gradedBy}</div>` : '');
-
-  const corrections = (feedback.corrections || []).length ? `
-    <ul class="corrections">${feedback.corrections.map((c) => `
-      <li><span class="was">${escapeHtml(c.their_text || '')}</span> →
-          <span class="now">${escapeHtml(c.should_be || '')}</span>
-          <span class="why">${escapeHtml(c.why || '')}</span></li>`).join('')}</ul>` : '';
-
-  const reference = kind === 'translate'
-    ? (item.target || item.es)
-    : (kind === 'cloze' ? (item.answer || item.target || item.es || item.expected) : item.expected);
-  const uncheckable = provisional && result.may_fail === false && !correct;
-  const comparison = provisional ? (verdict.labels || {}).note || '' : '';
-  const headline = uncheckable
-    ? 'This answer is too different from the article’s wording to check'
-    : (correct ? '✓ ' : '✗ ') + escapeHtml(
-      comparison && correct ? comparison
-        : feedback.summary || (correct ? 'That works.' : 'Not quite.'),
-    );
-
-  return `<div class="verdict ${uncheckable ? 'provisional' : correct ? 'correct' : 'wrong'}">
-    <div class="headline">${headline}</div>
-    ${provisional ? `<div class="small muted">No judgment model is configured, so this was
-      compared word by word against the article. An unusual but correct answer cannot be
-      recognised this way. Judge it yourself.</div>` : ''}
-    ${verdict.error ? `<div class="small muted">${escapeHtml(verdict.error)}</div>` : ''}
-    <div class="meters">${meters}</div>
-    ${scoreLine}
-    ${corrections}
-    ${feedback.praise ? `<div class="small" style="margin-top:8px">${escapeHtml(feedback.praise)}</div>` : ''}
-    ${feedback.better ? `<div style="margin-top:10px"><div class="small muted">A natural rendering</div>
-      <div style="font-family:var(--serif);color:var(--es-ink);font-size:15px">${escapeHtml(feedback.better)}</div></div>` : ''}
-    <div style="margin-top:10px"><div class="small muted">${kind === 'translate' ? "The article's version" : (kind === 'cloze' ? 'Answer' : 'Model answer')}</div>
-      <div style="font-family:var(--serif);color:var(--es-ink);font-size:15px">${escapeHtml(reference || '')}</div></div>
-  </div>`;
-}
-
 export async function viewReader(slug) {
   setActiveTab('library');
   const view = $('#view');
@@ -886,13 +653,18 @@ export async function viewReader(slug) {
   view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
 
   let article;
+  let libraryData = null;
   try {
-    article = await api(`/api/article/${encodeURIComponent(slug)}`);
+    [article, libraryData] = await Promise.all([
+      api(`/api/article/${encodeURIComponent(slug)}`),
+      api('/api/library').catch(() => null),
+    ]);
   } catch (err) {
     view.innerHTML = `<div class="empty"><h3>Could not open that article</h3><p>${escapeHtml(err.message)}</p></div>`;
     return;
   }
 
+  const progress = article.progress || {};
   const knownStages = normalizeKnownStages(article.known_stages);
   const savedSet = new Set((article.known || []).map((w) => String(w).toLowerCase()));
   readerState = {
@@ -900,7 +672,7 @@ export async function viewReader(slug) {
     startedAt: Date.now(),
     saved: savedSet,
     knownStages,
-    lastPosition: Number((article.progress && article.progress.position) || 0),
+    lastPosition: Number(progress.position || 0),
     scrollRestored: false,
   };
   ensureGlossary();
@@ -915,6 +687,9 @@ export async function viewReader(slug) {
   const knownPct = Math.round((text.token_ratio || 0) * 100);
   const langLabel = targetName();
   const safeArticleUrl = safeHttpUrl(article.url);
+  const ratio = Math.round((article.stats?.target_ratio ?? article.stats?.spanish_ratio ?? 0) * 100);
+  const next = pickNextLesson(libraryData?.articles, article.slug);
+  const isFinished = Boolean(progress.completed_at);
 
   view.innerHTML = `
     <div class="reader-wrap ${rail ? 'has-rail' : ''}">
@@ -925,9 +700,8 @@ export async function viewReader(slug) {
           <div class="source">
             ${safeArticleUrl ? `<a href="${escapeHtml(safeArticleUrl)}" target="_blank" rel="noopener">${escapeHtml(hostOf(safeArticleUrl))}</a>` : ''}
             <span>${article.stats.words} words</span>
-            <span>${Math.round(article.stats.spanish_ratio * 100)}% ${escapeHtml(langLabel)}</span>
+            <span>${ratio}% ${escapeHtml(langLabel)}</span>
           </div>
-          <div class="register-note" id="register-note"></div>
           ${text.types && knownPct > 0 ? `<div class="coverage-line band-${escapeHtml(coverage.band || '')}">
             <strong>${knownPct}%</strong> of the ${escapeHtml(langLabel)} words here are already in your deck.
             ${escapeHtml(coverage.advice || '')}
@@ -939,27 +713,23 @@ export async function viewReader(slug) {
         <div class="prose" id="prose">${blocks}</div>
 
         <div class="article-foot">
-          <div class="row">
-            <button class="btn primary" id="btn-quiz">Comprehension questions</button>
-            <button class="btn" id="btn-drills">Translate into ${escapeHtml(langLabel)}</button>
+          <div class="row article-foot-actions">
+            <button type="button" class="btn ${isFinished ? '' : 'primary'}" id="btn-done" ${isFinished ? 'disabled' : ''}>
+              ${isFinished ? 'Finished' : 'Mark as finished'}
+            </button>
+            ${next
+              ? `<a class="btn" id="btn-next-lesson" href="#/read/${encodeURIComponent(next.slug)}" title="${escapeHtml(next.title)}">Next lesson →</a>`
+              : '<a class="btn" id="btn-next-lesson" href="#/library">Back to library</a>'}
             <span class="spacer"></span>
-            <button class="btn" id="btn-done">${article.progress.completed_at ? 'Finished' : 'Mark as finished'}</button>
+            <button type="button" class="btn ghost sm" id="btn-share"
+                    title="Download this lesson as a Markdown file">Export .md</button>
           </div>
-          <div class="share-row">
-            <input id="share-name" class="share-name" placeholder="your name (optional)"
-                   aria-label="Your name, recorded in the file you share"
-                   value="${escapeHtml(store.get('shareName', ''))}">
-            <button class="btn ghost sm" id="btn-share"
-                    title="Download this lesson as a file to send to someone">Share this lesson</button>
-          </div>
-          <div id="exercises" style="margin-top:20px"></div>
         </div>
       </div>
       ${rail}
     </div>`;
 
   wireReader(article);
-  paintRegister(article.slug, article);
-  restoreScroll(article.progress.position);
+  restoreScroll(progress.position);
   updateProgressBar();
 }

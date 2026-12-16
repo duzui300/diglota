@@ -54,15 +54,12 @@ def main() -> None:
     print(f"corpus   : {settings.corpus_dir}  ({'found' if settings.corpus_dir.is_dir() else 'MISSING'})")
     print(f"library  : {settings.library_dir}")
     print(f"database : {settings.db_path}")
-    print(f"tutor    : {'ready — ' + settings.llm_model if settings.llm_ready else 'not configured (reading and review still work)'}")
-    if settings.judge_ready:
-        print(f"judge    : ready — {settings.typesafe_model}")
-    elif settings.llm_ready:
-        print("judge    : not configured (the tutor grades instead, less precisely)")
-    else:
-        print("judge    : not configured, and neither is the tutor — exercises cannot be "
-              "generated or graded, so reading, quotes and review are what there is")
-    print(f"\n  →  http://{args.host}:{args.port}\n")
+    print(f"pair     : {settings.active_pair}")
+    print(f"ai model : {'ready (' + settings.llm_model + ')' if settings.llm_ready else 'not configured (offline reading and review still work)'}")
+    lookup_ep = settings.resolve_llm("lookup")
+    if not lookup_ep.inherited and lookup_ep.ready:
+        print(f"lookup   : local/override ({lookup_ep.model})")
+    print(f"\n  -> http://{args.host}:{args.port}\n")
 
     # Built by hand rather than with ``uvicorn.run`` so the server object exists to
     # be stopped: the reader can quit from the app, which matters because the

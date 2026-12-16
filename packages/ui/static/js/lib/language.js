@@ -1,10 +1,3 @@
-/**
- * Language-pair profile & script-aware text helpers.
- *
- * Defaults to `en-es` and can hydrate from `/api/status` or `/api/languages`
- * payloads when available.
- */
-
 import { escapeHtml, escapeRegExp, fold } from './dom.js';
 
 const DEFAULT_BASE_STOPWORDS = [
@@ -29,7 +22,7 @@ const DEFAULT_SPANISH_STOPWORDS = [
 
 const DEFAULT_PAIR = {
   id: 'en-es',
-  label: 'Spanish in English',
+  label: 'English → Spanish',
   base: {
     code: 'en',
     name: 'English',
@@ -55,7 +48,6 @@ const DEFAULT_PAIR = {
     accent_chars: 'áéíóúñü¿¡ÁÉÍÓÚÑÜ',
     stopwords: DEFAULT_SPANISH_STOPWORDS,
   },
-  write_placeholder: 'Escribe aquí. No busques las palabras, usa las que tienes.',
 };
 
 const DEFAULT_BLANK_STOPWORDS = new Set([
@@ -66,14 +58,23 @@ const DEFAULT_BLANK_STOPWORDS = new Set([
 const SCRIPT_PATTERNS = {
   cjk: /[\u4e00-\u9fff\u3400-\u4dbf]/,
   kana: /[\u3040-\u30ff\u4e00-\u9fff]/,
-  hangul: /[\uac00-\ud7af\u1100-\u11ff]/,
+  hangul: /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/,
   cyrillic: /[\u0400-\u04ff]/,
   arabic: /[\u0600-\u06ff]/,
   greek: /[\u0370-\u03ff]/,
 };
 
-const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const NON_SPACED_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const HANGUL_CHAR_RE = /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/;
+const MIXED_SCRIPT_TOKEN_RE = /([\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf\u3005\u30fc]+|[\p{Script=Latin}\p{N}]+(?:['’-][\p{Script=Latin}\p{N}]+)*|\s+|[^\s\p{L}\p{N}]+|[\p{L}\p{N}]+)/gu;
 const TRIM_PUNCT_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+
+const KO_PARTICLES = [
+  '에서는', '으로는', '에게는', '한테서', '에서도', '으로도',
+  '부터', '까지', '에서', '에게', '으로', '에는', '에도', '한테',
+  '처럼', '보다', '마저', '조차', '밖에', '이나', '이랑',
+  '은', '는', '이', '가', '을', '를', '에', '로', '와', '과', '도', '만', '의',
+];
 
 let activePair = clonePair(DEFAULT_PAIR);
 let availablePairs = [clonePair(DEFAULT_PAIR)];
@@ -126,9 +127,14 @@ export function setLanguagePair(pair) {
   return activePair;
 }
 
-/**
- * Hydrate language pair metadata from `/api/status` or `/api/languages` responses.
- */
+export function pairLabel(pair = activePair) {
+  if (!pair) return '';
+  const base = pair.base && pair.base.name ? String(pair.base.name).trim() : '';
+  const target = pair.target && pair.target.name ? String(pair.target.name).trim() : '';
+  if (base && target) return `${base} → ${target}`;
+  return pair.label || pair.id || '';
+}
+
 export function hydrateLanguage(payload) {
   if (!payload || typeof payload !== 'object') return activePair;
   const list = Array.isArray(payload.pairs)
@@ -180,7 +186,7 @@ export function syncLanguageLabels() {
   if (typeof document === 'undefined') return;
   const tName = targetName();
   const bName = baseName();
-  document.title = `Diglota: read ${tName} into ${bName}`;
+  document.title = `Diglota: ${pairLabel(activePair)}`;
 
   const btnFade = document.getElementById('btn-mode-fade');
   if (btnFade) {
@@ -201,9 +207,11 @@ export function syncLanguageLabels() {
   const switcher = document.getElementById('pair-switcher');
   if (switcher) {
     const pairs = availablePairs.length ? availablePairs : [activePair];
-    const desired = pairs.map((p) => `${p.id}:${p.target?.name || p.id}`).join('|');
+    const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
     if (switcher.dataset.pairs !== desired) {
-      switcher.innerHTML = pairs.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label || `${p.target?.name || p.id}`)}</option>`).join('');
+      switcher.innerHTML = pairs
+        .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`)
+        .join('');
       switcher.dataset.pairs = desired;
     }
     switcher.value = activePair.id;
@@ -214,7 +222,6 @@ export const targetCode = () => activePair.target.code || 'es';
 export const baseCode = () => activePair.base.code || 'en';
 export const targetName = () => activePair.target.name || 'Spanish';
 export const baseName = () => activePair.base.name || 'English';
-export const writePlaceholder = () => activePair.write_placeholder || DEFAULT_PAIR.write_placeholder;
 
 export function accentChars() {
   const raw = String((activePair && activePair.target && activePair.target.accent_chars) || '');
@@ -237,9 +244,22 @@ const ES_ENDING_RE = /(?:ando|iendo|ado|ido|ar|er|ir|es|os|as|o|a|e|s)$/;
 const FR_ENDING_RE = /(?:aient|erait|irait|ions|iez|ons|ez|ent|ant|ais|ait|er|ir|re|es|s|e)$/;
 
 export function stemWord(word) {
-  let text = fold(String(word || '').trim().replace(TRIM_PUNCT_RE, ''));
-  if (!text) return '';
+  const cleaned = String(word || '').trim().replace(TRIM_PUNCT_RE, '');
+  if (!cleaned) return '';
   const code = targetCode();
+  if (code === 'ko') {
+    const norm = cleaned.normalize('NFKC');
+    if (norm.length <= 2) return norm;
+    for (const particle of KO_PARTICLES) {
+      if (norm.endsWith(particle)) {
+        const candidate = norm.slice(0, -particle.length);
+        if (candidate.length >= 2) return candidate;
+      }
+    }
+    return norm;
+  }
+  let text = fold(cleaned);
+  if (!text) return '';
   if (code === 'es') {
     if (text.length > 6) text = text.replace(ES_REFLEXIVE_RE, '');
     text = text.replace(/ue/g, 'o').replace(/ie/g, 'e');
@@ -257,15 +277,15 @@ export function stemWord(word) {
 }
 
 export function isTargetStopword(word) {
-  const folded = fold(word);
+  const folded = foldForCompare(word);
   if (!folded) return true;
   const stops = activePair.target.stopwords && activePair.target.stopwords.length
     ? activePair.target.stopwords
     : DEFAULT_SPANISH_STOPWORDS;
   for (const stop of stops) {
-    if (fold(stop) === folded) return true;
+    if (foldForCompare(stop) === folded) return true;
   }
-  return DEFAULT_BLANK_STOPWORDS.has(folded);
+  return activePair.target.script === 'latin' && DEFAULT_BLANK_STOPWORDS.has(folded);
 }
 
 export function isTargetLang(lang) {
@@ -276,9 +296,6 @@ function ttsProfile(role) {
   return (role === 'base' || role === baseCode()) ? activePair.base : activePair.target;
 }
 
-/**
- * Pick the best SpeechSynthesisVoice using the profile's `tts_locales` list.
- */
 export function pickVoiceFor(voices, role) {
   const list = Array.isArray(voices) ? voices : [];
   if (!list.length) return null;
@@ -333,9 +350,6 @@ export const SENTENCE_END = /(?:[.!?…]["'”’)\]]*|[。！？][」』”’"
 
 const SENTENCE_SPLIT_RE = /(?<=[.!?…]["'”’)\]]*)\s+|(?<=[。！？][」』”’"')】）\]]*)\s+|(?<=[。！？][」』”’"')】）\]]*)(?=[^\s])/u;
 
-/**
- * Split a span's text into sentence-bounded pieces (works for Latin and CJK).
- */
 export function splitSentencePieces(text) {
   return String(text ?? '').split(SENTENCE_SPLIT_RE).filter((piece) => piece.length);
 }
@@ -343,21 +357,16 @@ export function splitSentencePieces(text) {
 function isNonSpacedProfile(profile, text = '') {
   if (profile && profile.word_spaced === false) return true;
   if (profile && (profile.script === 'cjk' || profile.script === 'kana')) return true;
-  return CJK_CHAR_RE.test(text);
+  return profile?.script !== 'hangul' && NON_SPACED_CHAR_RE.test(text);
 }
 
-/**
- * Split target-language text into renderable segments `{ text, isWord, word }`.
- * Strips leading/trailing punctuation from `word`, preserves whitespace, and
- * uses `Intl.Segmenter` for non-spaced CJK scripts.
- */
 export function splitTargetTokens(text) {
   const raw = String(text ?? '');
   if (!raw) return [];
 
   if (isNonSpacedProfile(activePair.target, raw)) {
     if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-      const seg = new Intl.Segmenter(targetCode() || 'zh', { granularity: 'word' });
+      const seg = new Intl.Segmenter(targetCode() || 'ja', { granularity: 'word' });
       const out = [];
       for (const part of seg.segment(raw)) {
         if (!part.segment) continue;
@@ -370,8 +379,16 @@ export function splitTargetTokens(text) {
       }
       return out;
     }
-    const fallbackRe = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}]+|\s+|[^\s\p{L}\p{N}]+)/gu;
-    const parts = raw.match(fallbackRe) || [raw];
+    const parts = raw.match(MIXED_SCRIPT_TOKEN_RE) || [raw];
+    return parts.map((part) => {
+      if (!part.trim()) return { text: part, isWord: false, word: '' };
+      const clean = part.replace(TRIM_PUNCT_RE, '');
+      return { text: part, isWord: Boolean(clean), word: clean };
+    });
+  }
+
+  if (activePair.target.script === 'hangul' || HANGUL_CHAR_RE.test(raw) || NON_SPACED_CHAR_RE.test(raw)) {
+    const parts = raw.match(MIXED_SCRIPT_TOKEN_RE) || [raw];
     return parts.map((part) => {
       if (!part.trim()) return { text: part, isWord: false, word: '' };
       const clean = part.replace(TRIM_PUNCT_RE, '');
@@ -383,20 +400,17 @@ export function splitTargetTokens(text) {
     if (!part) return null;
     if (!part.trim()) return { text: part, isWord: false, word: '' };
     const clean = part.replace(TRIM_PUNCT_RE, '');
-    return { text: part, isWord: true, word: clean };
+    return { text: part, isWord: Boolean(clean), word: clean };
   }).filter(Boolean);
 }
 
-/**
- * Extract clean lexical tokens for spaced or non-spaced scripts.
- */
 export function tokenizeWords(text, role = 'target') {
   const profile = ttsProfile(role);
   const raw = String(text ?? '');
   if (!raw.trim()) return [];
   if (isNonSpacedProfile(profile, raw)) {
     if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-      const seg = new Intl.Segmenter(profile.code || 'zh', { granularity: 'word' });
+      const seg = new Intl.Segmenter(profile.code || 'ja', { granularity: 'word' });
       const words = [];
       for (const part of seg.segment(raw)) {
         if (!part.isWordLike) continue;
@@ -405,24 +419,32 @@ export function tokenizeWords(text, role = 'target') {
       }
       return words;
     }
-    return raw.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}]+/gu) || [];
+    return (raw.match(MIXED_SCRIPT_TOKEN_RE) || [])
+      .map((part) => part.replace(TRIM_PUNCT_RE, ''))
+      .filter(Boolean);
   }
   return raw.split(/[\s/,(]+/)
     .map((w) => w.replace(TRIM_PUNCT_RE, ''))
     .filter(Boolean);
 }
 
-/**
- * Guess which language a reader's selected passage should be translated INTO.
- */
 export function selectionTarget(text) {
   const sample = String(text || '');
   const target = activePair.target;
   const base = activePair.base;
 
   if (target.script && base.script && target.script !== base.script) {
-    const scriptRe = SCRIPT_PATTERNS[target.script];
-    if (scriptRe && scriptRe.test(sample)) return base.name;
+    const targetRe = SCRIPT_PATTERNS[target.script];
+    const baseRe = SCRIPT_PATTERNS[base.script];
+    const hasTarget = Boolean(targetRe && targetRe.test(sample));
+    const hasBase = Boolean(baseRe && baseRe.test(sample));
+    if (hasTarget && !hasBase) return base.name;
+    if (hasBase && !hasTarget) return target.name;
+    if (hasTarget && hasBase) {
+      const targetCount = (sample.match(new RegExp(targetRe.source, 'g')) || []).length;
+      const baseCount = (sample.match(new RegExp(baseRe.source, 'g')) || []).length;
+      return targetCount >= baseCount ? base.name : target.name;
+    }
     return target.name;
   }
 
@@ -447,25 +469,22 @@ export function selectionTarget(text) {
 }
 
 function activeBlankStopwords() {
-  const stop = new Set(DEFAULT_BLANK_STOPWORDS);
+  const stop = new Set(activePair.target.script === 'latin' ? DEFAULT_BLANK_STOPWORDS : []);
   for (const w of activePair.target.stopwords || []) {
-    if (w) stop.add(fold(w));
+    if (w) stop.add(foldForCompare(w));
   }
   return stop;
 }
 
-/**
- * Blank the target word or multi-word construction out of a sentence.
- */
 export function blankOut(sentence, term) {
   const text = String(sentence ?? '');
   const targetTerm = String(term ?? '').trim();
   if (!text || !targetTerm) return null;
 
-  if (isNonSpacedProfile(activePair.target, targetTerm) || CJK_CHAR_RE.test(targetTerm)) {
+  if (isNonSpacedProfile(activePair.target, targetTerm) || HANGUL_CHAR_RE.test(targetTerm) || NON_SPACED_CHAR_RE.test(targetTerm)) {
     const cleanTerm = targetTerm.replace(TRIM_PUNCT_RE, '');
     if (cleanTerm && text.includes(cleanTerm)) {
-      return { sentence: text.replace(cleanTerm, '_____'), kind: 'word' };
+      return { sentence: text.replace(cleanTerm, '_____'), kind: cleanTerm.includes(' ') ? 'phrase' : 'word' };
     }
     const tokens = tokenizeWords(targetTerm, 'target');
     if (tokens.length >= 2) {
@@ -540,15 +559,14 @@ export function blankOut(sentence, term) {
   return null;
 }
 
-function foldForCompare(text) {
+export function foldForCompare(text) {
   const script = activePair.target.script;
   if (script === 'cjk' || script === 'kana' || script === 'hangul') {
-    return String(text ?? '').toLowerCase().normalize('NFKC');
+    return String(text ?? '').trim().toLowerCase().normalize('NFKC');
   }
-  return fold(text);
+  return fold(String(text ?? '').trim());
 }
 
-/* The dictionary form, when the word on the card is not already it. */
 export function dictionaryForm(card) {
   const lemma = String((card && card.lemma) || '').trim();
   const term = String((card && card.term) || '').trim();
@@ -557,10 +575,6 @@ export function dictionaryForm(card) {
   return `<div class="form-of">${escapeHtml(label)} <b>${escapeHtml(lemma)}</b></div>`;
 }
 
-/**
- * Safely highlight `term` inside `sentence`, returning HTML with `<b>...</b>`.
- * Uses escapeRegExp and Unicode-aware letter classes (`\p{L}\p{M}`) rather than ASCII `\w*`.
- */
 export function highlightIn(sentence, term) {
   const raw = String(sentence ?? '');
   const head = String(term ?? '').trim().split(/\s+/)[0] || '';
@@ -568,7 +582,7 @@ export function highlightIn(sentence, term) {
   if (!stem) return escapeHtml(raw);
 
   const escapedStem = escapeRegExp(stem);
-  const pattern = isNonSpacedProfile(activePair.target, stem) || CJK_CHAR_RE.test(stem)
+  const pattern = isNonSpacedProfile(activePair.target, stem) || HANGUL_CHAR_RE.test(stem) || NON_SPACED_CHAR_RE.test(stem)
     ? new RegExp(`(${escapedStem})`, 'iu')
     : new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapedStem}[\\p{L}\\p{M}]*)`, 'iu');
 

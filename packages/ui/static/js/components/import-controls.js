@@ -1,7 +1,3 @@
-/**
- * Shared level / ratio / weave controls used by Import and Write -> Make a lesson.
- */
-
 import { $, $$, escapeHtml } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { store } from '../lib/state.js';

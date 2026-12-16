@@ -1,12 +1,8 @@
-/**
- * Quick-switcher command palette (Ctrl/Cmd+K) and keyboard shortcuts help modal (?).
- */
-
-import { $, $$, escapeHtml, fold, shortenText, toast } from '../lib/dom.js';
+import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { baseName, getAvailablePairs, getLanguagePair, targetName } from '../lib/language.js';
-import { REGISTER_LABELS, switchLanguagePair } from '../lib/state.js';
-import { openDiscover, openImport, openSettings } from '../modals/modals.js';
+import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
+import { switchLanguagePair } from '../lib/state.js';
+import { openImport, openSettings } from '../modals/modals.js';
 import { closePopover, openModal } from './overlays.js';
 import { openCardsWithQuery } from '../views/review.js';
 
@@ -14,11 +10,10 @@ const CATEGORY_ORDER = [
   ['actions', 'Actions'],
   ['lessons', 'Lessons'],
   ['words', 'Saved words'],
-  ['quotes', 'Quotes'],
 ];
 
-const EMPTY_LIMITS = { actions: 12, lessons: 6, words: 6, quotes: 4 };
-const QUERY_LIMITS = { actions: 8, lessons: 8, words: 10, quotes: 6 };
+const EMPTY_LIMITS = { actions: 10, lessons: 6, words: 6 };
+const QUERY_LIMITS = { actions: 8, lessons: 8, words: 10 };
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -32,8 +27,7 @@ const FOCUSABLE_SELECTOR = [
 const cache = {
   lessons: null,
   words: null,
-  quotes: null,
-  inflight: { lessons: null, words: null, quotes: null },
+  inflight: { lessons: null, words: null },
 };
 
 let paletteBound = false;
@@ -49,10 +43,6 @@ export function invalidatePaletteCache(scope = 'all') {
   if (scope === 'all' || scope === 'words') {
     cache.words = null;
     cache.inflight.words = null;
-  }
-  if (scope === 'all' || scope === 'quotes') {
-    cache.quotes = null;
-    cache.inflight.quotes = null;
   }
 }
 
@@ -76,8 +66,8 @@ function ensurePaletteEl() {
     <div class="palette-card">
       <div class="palette-head">
         <input type="search" id="palette-input" class="palette-input"
-               placeholder="Jump to a lesson, word, quote, or action…"
-               aria-label="Jump to a lesson, word, quote, or action"
+               placeholder="Jump to a lesson, word, or action…"
+               aria-label="Jump to a lesson, word, or action"
                aria-autocomplete="list" aria-controls="palette-results"
                autocomplete="off" spellcheck="false">
         <kbd class="kbd">Esc</kbd>
@@ -141,7 +131,7 @@ function scoreMatch(queryFolded, titleFolded, haystackFolded) {
 async function cycleLanguagePair() {
   const pairs = getAvailablePairs();
   if (pairs.length < 2) {
-    toast(`Only ${getLanguagePair().label || targetName()} is configured`);
+    toast(`Only ${pairLabel()} is configured`);
     return;
   }
   const activeId = getLanguagePair().id;
@@ -149,7 +139,7 @@ async function cycleLanguagePair() {
   const next = pairs[(idx + 1) % pairs.length];
   try {
     await switchLanguagePair(next.id);
-    toast(`Switched to ${targetName()} in ${baseName()}`);
+    toast(`Switched to ${pairLabel()}`);
   } catch (err) {
     toast(err.message, 'err');
   }
@@ -161,9 +151,7 @@ function buildActions() {
   const nextPair = pairs.length > 1
     ? pairs[(pairs.findIndex((p) => p.id === current.id) + 1) % pairs.length]
     : null;
-  const pairMeta = nextPair
-    ? `${current.target?.name || current.id} → ${nextPair.target?.name || nextPair.id}`
-    : (current.label || current.id);
+  const pairMeta = nextPair ? pairLabel(nextPair) : pairLabel(current);
 
   return [
     {
@@ -176,10 +164,19 @@ function buildActions() {
       run: () => { location.hash = '#/library'; },
     },
     {
+      id: 'act-import',
+      category: 'actions',
+      title: '+ Weave a lesson',
+      sub: 'Turn a link, EPUB, or pasted text into a bilingual lesson',
+      meta: '',
+      keywords: 'weave import add upload epub url link paste',
+      run: () => { openImport(); },
+    },
+    {
       id: 'act-review',
       category: 'actions',
       title: 'Start Review',
-      sub: 'Review due FSRS cards',
+      sub: 'Review due spaced-repetition cards',
       meta: '',
       keywords: 'flashcards spaced repetition study due',
       run: () => { location.hash = '#/review'; },
@@ -188,72 +185,36 @@ function buildActions() {
       id: 'act-words',
       category: 'actions',
       title: 'Open Saved Words',
-      sub: 'Search and manage your deck',
+      sub: 'Search and manage your saved vocabulary',
       meta: '',
       keywords: 'cards deck vocabulary dictionary',
       run: () => { location.hash = '#/cards'; },
     },
     {
-      id: 'act-quotes',
-      category: 'actions',
-      title: 'Open Quotes',
-      sub: 'Kept sentences and notes',
-      meta: '',
-      keywords: 'sentences bookmarks highlights',
-      run: () => { location.hash = '#/quotes'; },
-    },
-    {
-      id: 'act-write',
-      category: 'actions',
-      title: 'Open Write',
-      sub: 'Draft and check a passage',
-      meta: '',
-      keywords: 'writing compose essay practice',
-      run: () => { location.hash = '#/write'; },
-    },
-    {
       id: 'act-progress',
       category: 'actions',
       title: 'Open Progress',
-      sub: 'Analytics, streak, and passage map',
+      sub: 'Milestones, 30-day activity, and frequent lookups',
       meta: '',
-      keywords: 'stats analytics chart corpus map',
+      keywords: 'stats analytics chart streak history',
       run: () => { location.hash = '#/stats'; },
-    },
-    {
-      id: 'act-import',
-      category: 'actions',
-      title: 'Import file or URL',
-      sub: 'Turn an article, EPUB, or pasted text into a lesson',
-      meta: '',
-      keywords: 'add upload epub url link paste',
-      run: () => { openImport(); },
-    },
-    {
-      id: 'act-discover',
-      category: 'actions',
-      title: 'Discover articles',
-      sub: 'Find reading material by topic or vocabulary',
-      meta: '',
-      keywords: 'search feeds recommend find',
-      run: () => { openDiscover(); },
     },
     {
       id: 'act-settings',
       category: 'actions',
       title: 'Open Settings',
-      sub: 'API key, model, and reading appearance',
+      sub: 'Default AI model and local word lookup model',
       meta: '',
-      keywords: 'preferences config llm provider theme',
+      keywords: 'preferences config llm provider ollama lmstudio',
       run: () => { openSettings(); },
     },
     {
       id: 'act-pair',
       category: 'actions',
       title: 'Switch language pair',
-      sub: nextPair ? `Cycle to ${nextPair.label || nextPair.id}` : 'Cycle available language pairs',
+      sub: nextPair ? `Switch to ${pairLabel(nextPair)}` : 'Switch active language pair',
       meta: pairMeta,
-      keywords: `language switch pair ${pairs.map((p) => `${p.id} ${p.label || ''} ${p.target?.name || ''}`).join(' ')}`,
+      keywords: `language switch pair ${pairs.map((p) => `${p.id} ${pairLabel(p)}`).join(' ')}`,
       run: () => { cycleLanguagePair(); },
     },
     {
@@ -274,13 +235,10 @@ function mapLessons(articles) {
     const text = coverage.text || {};
     const known = Math.round((text.token_ratio || 0) * 100);
     const hasKnown = (text.types || 0) > 0 && known > 0;
-    const register = article.register && article.register !== 'unspecified'
-      ? (REGISTER_LABELS[article.register] || article.register)
-      : '';
+    const ratio = Math.round(((article.stats?.target_ratio ?? article.stats?.spanish_ratio) || 0) * 100);
     const metaParts = [
       article.level || '',
-      register,
-      hasKnown ? `${known}% known` : `${Math.round(((article.stats || {}).spanish_ratio || 0) * 100)}% ${targetName()}`,
+      hasKnown ? `${known}% known` : `${ratio}% ${targetName()}`,
     ].filter(Boolean);
     return {
       id: `lesson:${article.slug}`,
@@ -288,7 +246,7 @@ function mapLessons(articles) {
       title: article.title || article.slug,
       sub: article.author || '',
       meta: metaParts.join(' · '),
-      keywords: [article.slug, article.author, article.level, register, article.shelf].filter(Boolean).join(' '),
+      keywords: [article.slug, article.author, article.level, article.shelf].filter(Boolean).join(' '),
       run: () => { location.hash = `#/read/${encodeURIComponent(article.slug)}`; },
     };
   });
@@ -304,21 +262,6 @@ function mapWords(words) {
     keywords: [word.lemma, word.gloss, word.pos, word.stage, word.article_title].filter(Boolean).join(' '),
     run: () => { openCardsWithQuery(word.term); },
   }));
-}
-
-function mapQuotes(quotes) {
-  return (quotes || []).map((quote) => {
-    const raw = quote.es || quote.text || '';
-    return {
-      id: `quote:${quote.id ?? raw.slice(0, 24)}`,
-      category: 'quotes',
-      title: shortenText(raw, 86),
-      sub: quote.en ? shortenText(quote.en, 72) : '',
-      meta: quote.source_title ? shortenText(quote.source_title, 28) : '',
-      keywords: [raw, quote.en, quote.term, quote.note, quote.source_title].filter(Boolean).join(' '),
-      run: () => { location.hash = '#/quotes'; },
-    };
-  });
 }
 
 function ensureCategoryData() {
@@ -348,19 +291,6 @@ function ensureCategoryData() {
         if (isPaletteOpen()) renderResults();
       });
   }
-  if (!cache.quotes && !cache.inflight.quotes) {
-    cache.inflight.quotes = api('/api/quotes')
-      .then((data) => {
-        cache.quotes = mapQuotes(data.quotes);
-      })
-      .catch(() => {
-        cache.quotes = [];
-      })
-      .finally(() => {
-        cache.inflight.quotes = null;
-        if (isPaletteOpen()) renderResults();
-      });
-  }
 }
 
 function renderResults() {
@@ -375,7 +305,6 @@ function renderResults() {
     actions: buildActions(),
     lessons: cache.lessons || [],
     words: cache.words || [],
-    quotes: cache.quotes || [],
   };
 
   const sections = [];
@@ -404,7 +333,7 @@ function renderResults() {
   currentItems = flat;
   if (!flat.length) {
     activeIndex = 0;
-    const stillLoading = Boolean(cache.inflight.lessons || cache.inflight.words || cache.inflight.quotes);
+    const stillLoading = Boolean(cache.inflight.lessons || cache.inflight.words);
     host.innerHTML = stillLoading
       ? '<div class="palette-empty"><span class="spinner"></span> Loading library…</div>'
       : `<div class="palette-empty">Nothing matches “${escapeHtml(query)}”.</div>`;

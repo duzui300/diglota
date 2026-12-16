@@ -1,9 +1,5 @@
-/**
- * Diglot client entry point: hash router, global keyboard shortcuts, toolbar bindings, and startup.
- */
-
 import { $, $$, escapeHtml, toast } from './lib/dom.js';
-import { baseName, dictionaryForm, syncLanguageLabels, targetName } from './lib/language.js';
+import { baseName, dictionaryForm, pairLabel, syncLanguageLabels, targetName } from './lib/language.js';
 import {
   applyPrefs,
   prefs,
@@ -41,17 +37,9 @@ import {
   viewCards,
   viewReview,
 } from './views/review.js';
-import { viewQuotes } from './views/quotes.js';
-import { viewWrite } from './views/write.js';
 import { viewStats } from './views/stats.js';
-import {
-  openDiscover,
-  openImport,
-  openSettings,
-  renderRecommendResult,
-} from './modals/modals.js';
+import { openImport, openSettings } from './modals/modals.js';
 
-// Exposed globally for tools/ui_test.py compatibility.
 window.dictionaryForm = dictionaryForm;
 
 async function route() {
@@ -59,16 +47,16 @@ async function route() {
   if (isPaletteOpen()) closePalette();
   closePopover();
   closeActivity();
-  if (!location.hash.startsWith('#/read/')) stopReading();
-  window.scrollTo({ top: 0 });
   const hash = location.hash || '#/library';
   const [, path, param] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [, 'library', ''];
+  const isReading = path === 'read' && Boolean(param);
+  document.body.classList.toggle('is-reading', isReading);
+  if (!isReading) stopReading();
+  window.scrollTo({ top: 0 });
   try {
-    if (path === 'read' && param) { await viewReader(decodeURIComponent(param)); return; }
+    if (isReading) { await viewReader(decodeURIComponent(param)); return; }
     if (path === 'review') { await viewReview(); return; }
     if (path === 'cards') { await viewCards(); return; }
-    if (path === 'quotes') { await viewQuotes(); return; }
-    if (path === 'write') { await viewWrite(param ? Number(param) : null); return; }
     if (path === 'stats') { await viewStats(); return; }
     await viewLibrary();
   } catch (err) {
@@ -79,14 +67,11 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 onJobUpdate((job, { justSettled }) => {
-  if (justSettled && job.status === 'done') {
-    if (job.kind === 'import' || job.kind === 'writing') {
-      invalidateLibraryCache();
-      invalidatePaletteCache();
-    }
+  if (justSettled && job.status === 'done' && job.kind === 'import') {
+    invalidateLibraryCache();
+    invalidatePaletteCache();
     if (location.hash === '' || location.hash === '#/library') viewLibrary();
   }
-  if (job.kind === 'recommend') renderRecommendResult(job.id);
 });
 
 document.addEventListener('keydown', (event) => {
@@ -189,17 +174,7 @@ syncTopbarHeight();
 $('#font-up').addEventListener('click', () => savePref('size', Math.min(prefs.size + 1, 26)));
 $('#font-down').addEventListener('click', () => savePref('size', Math.max(prefs.size - 1, 15)));
 $('#btn-import').addEventListener('click', () => openImport());
-$('#btn-discover').addEventListener('click', openDiscover);
 $('#btn-settings').addEventListener('click', openSettings);
-
-const paletteBtn = $('#btn-palette');
-if (paletteBtn) {
-  const isMac = /(Mac|iPhone|iPad|iPod)/i.test(navigator.platform || navigator.userAgent || '');
-  const kbd = $('#palette-kbd');
-  if (kbd) kbd.textContent = isMac ? '⌘K' : 'Ctrl K';
-  paletteBtn.title = isMac ? 'Quick switcher (⌘K)' : 'Quick switcher (Ctrl+K)';
-  paletteBtn.addEventListener('click', () => openPalette());
-}
 
 const pairSwitcher = $('#pair-switcher');
 if (pairSwitcher) {
@@ -209,7 +184,7 @@ if (pairSwitcher) {
     try {
       invalidateImportOptions();
       await switchLanguagePair(nextPair);
-      toast(`Switched to ${targetName()} in ${baseName()}`);
+      toast(`Switched to ${pairLabel()}`);
     } catch (err) {
       toast(err.message, 'err');
       syncLanguageLabels();
@@ -255,10 +230,7 @@ window.addEventListener('beforeunload', () => {
 });
 
 $$('.theme-switch button').forEach((button) =>
-  button.addEventListener('click', () => {
-    if (prefs.pageColor) savePref('pageColor', '');
-    savePref('theme', button.dataset.themeSet);
-  }));
+  button.addEventListener('click', () => savePref('theme', button.dataset.themeSet)));
 
 initSpeech();
 initOverlays();

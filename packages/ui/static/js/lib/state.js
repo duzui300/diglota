@@ -1,7 +1,3 @@
-/**
- * Shared client preferences, constants, status/grading state, and route cleanup registry.
- */
-
 import { $, $$ } from './dom.js';
 import { api, invalidateGlossary } from './api.js';
 import { hydrateLanguage, loadLanguagePair, syncLanguageLabels } from './language.js';
@@ -16,12 +12,18 @@ export const store = {
     }
   },
   set(key, value) {
-    try { localStorage.setItem(`diglot.${key}`, JSON.stringify(value)); } catch { /* private mode */ }
+    try { localStorage.setItem(`diglot.${key}`, JSON.stringify(value)); } catch {}
   },
 };
 
+const VALID_THEMES = new Set(['paper', 'sepia', 'night']);
 const VALID_READING_MODES = new Set(['bilingual', 'fade', 'target']);
 const VALID_GLOSS_MODES = new Set(['adaptive', 'all', 'off']);
+
+function initialTheme() {
+  const saved = store.get('theme', 'paper');
+  return VALID_THEMES.has(saved) ? saved : 'paper';
+}
 
 function initialReadingMode() {
   const saved = store.get('readingMode', null);
@@ -39,8 +41,7 @@ function initialGlossMode() {
 }
 
 export const prefs = {
-  theme: store.get('theme', 'paper'),
-  pageColor: store.get('pageColor', ''),
+  theme: initialTheme(),
   readingMode: initialReadingMode(),
   glossMode: initialGlossMode(),
   size: store.get('size', 19.5),
@@ -53,50 +54,10 @@ export const STAGE_ORDER = [
   ['mature', 'Mature', 'var(--stage-4)'],
 ];
 
-export const REGISTER_LABELS = {
-  news: 'News',
-  essay: 'Essay',
-  conversation: 'Conversation',
-  academic: 'Academic',
-  fiction: 'Fiction',
-  unspecified: 'Other',
-};
-
-// The taxonomy's order, so the filter row does not reshuffle as the library
-// grows -- a moving row has to be re-read every time.
-export const REGISTER_ORDER = ['news', 'essay', 'conversation', 'academic', 'fiction', 'unspecified'];
-
-function relativeLuminance(hex) {
-  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
-  if (!match) return 0.6;
-  const value = parseInt(match[1], 16);
-  const channel = (part) => {
-    const c = part / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel((value >> 16) & 255)
-    + 0.7152 * channel((value >> 8) & 255)
-    + 0.0722 * channel(value & 255);
-}
-
-function pageTone(hex) {
-  return relativeLuminance(hex) < 0.18 ? 'dark' : 'light';
-}
-
-export function themePageHex(theme) {
-  return { paper: '#e9ece0', sepia: '#e4d6bd', night: '#151d17' }[theme] || '#e9ece0';
-}
-
 export function applyPrefs() {
   if (typeof document === 'undefined') return;
-  document.documentElement.dataset.theme = prefs.theme;
-  if (prefs.pageColor) {
-    document.documentElement.style.setProperty('--page', prefs.pageColor);
-    document.documentElement.dataset.pageTone = pageTone(prefs.pageColor);
-  } else {
-    document.documentElement.style.removeProperty('--page');
-    delete document.documentElement.dataset.pageTone;
-  }
+  const theme = VALID_THEMES.has(prefs.theme) ? prefs.theme : 'paper';
+  document.documentElement.dataset.theme = theme;
   document.documentElement.style.setProperty('--reader-size', `${prefs.size}px`);
   const readingMode = VALID_READING_MODES.has(prefs.readingMode) ? prefs.readingMode : 'bilingual';
   const glossMode = VALID_GLOSS_MODES.has(prefs.glossMode) ? prefs.glossMode : 'adaptive';
@@ -105,8 +66,7 @@ export function applyPrefs() {
   document.body.classList.toggle('gloss-adaptive', glossMode === 'adaptive');
   document.body.classList.toggle('gloss-all', glossMode === 'all');
   document.body.classList.toggle('hide-gloss', glossMode === 'off');
-  $$('.theme-switch button').forEach((b) => b.classList.toggle('active',
-    !prefs.pageColor && b.dataset.themeSet === prefs.theme));
+  $$('.theme-switch button').forEach((b) => b.classList.toggle('active', b.dataset.themeSet === theme));
   $$('#seg-reading-mode [data-reading-mode]').forEach((btn) => {
     const active = btn.dataset.readingMode === readingMode;
     btn.classList.toggle('active', active);
@@ -130,45 +90,9 @@ export function savePref(key, value) {
   prefs[key] = value;
   store.set(key, value);
   applyPrefs();
-  reportMode(key, value);
 }
 
-/* Mode changes are the one scaffolding signal the server cannot observe for
-   itself -- it never sees which reading mode you were in. Sent with
-   `sendBeacon`, which hands the request to the browser and returns
-   immediately, so a toggle costs the reader nothing. Only fires on an actual
-   change, which is a handful of events per session. */
-export function reportMode(key, value) {
-  let kind = null;
-  if (key === 'readingMode') {
-    if (value === 'target') kind = 'spanish-only';
-    else if (value === 'fade') kind = 'focus';
-  } else if (key === 'glossMode') {
-    if (value === 'off') kind = 'gloss-off';
-    else if (value === 'all') kind = 'gloss-on';
-    else if (value === 'adaptive') kind = 'gloss-adaptive';
-  }
-  if (!kind || typeof navigator === 'undefined' || !navigator.sendBeacon) return;
-  const slug = location.hash.startsWith('#/read/')
-    ? decodeURIComponent(location.hash.replace('#/read/', '')) : null;
-  try {
-    navigator.sendBeacon('/api/scaffolding',
-      new Blob([JSON.stringify({ kind, slug })], { type: 'application/json' }));
-  } catch { /* telemetry must never break the reader */ }
-}
-
-export let gradingInfo = null;
 export let statusInfo = null;
-
-export function gradingNote() {
-  if (!gradingInfo || gradingInfo.primary === 'jev') return '';
-  if (gradingInfo.primary === 'local') {
-    return `<div class="grading-note">No AI model is configured. Answers are checked locally
-      against the lesson’s own wording.</div>`;
-  }
-  return `<div class="grading-note">No calibrated judge is configured. The tutor model
-    grades these, so the scores are rougher than usual.</div>`;
-}
 
 export async function refreshDuePill() {
   try {
@@ -179,11 +103,10 @@ export async function refreshDuePill() {
       pill.hidden = !status.due;
       pill.textContent = status.due;
     }
-    gradingInfo = status.grading || null;
     hydrateLanguage(status);
     await loadLanguagePair(api, '/api/languages');
     syncLanguageLabels();
-  } catch { /* the pill is not worth an error toast */ }
+  } catch {}
 }
 
 export async function switchLanguagePair(pairId) {
@@ -203,10 +126,6 @@ export function setActiveTab(name) {
 
 const routeCleanups = new Set();
 
-/**
- * Register a cleanup callback to be invoked on the next hash route transition.
- * Returns an unsubscribe function if a view cleans up earlier (e.g. in-page re-render).
- */
 export function registerRouteCleanup(fn) {
   if (typeof fn !== 'function') return () => {};
   routeCleanups.add(fn);
@@ -218,6 +137,6 @@ export function registerRouteCleanup(fn) {
 export function runRouteCleanups() {
   for (const fn of [...routeCleanups]) {
     routeCleanups.delete(fn);
-    try { fn(); } catch { /* cleanup must never block navigation */ }
+    try { fn(); } catch {}
   }
 }

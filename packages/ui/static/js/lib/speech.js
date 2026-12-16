@@ -66,7 +66,7 @@ function syncPlayerUi() {
 
   const headerBtn = $('#btn-read-aloud');
   if (headerBtn) {
-    headerBtn.textContent = playing ? '⏸ Pause' : (reader.state === 'paused' ? '▶ Resume' : '▶ Read aloud');
+    headerBtn.textContent = playing ? 'Pause' : (reader.state === 'paused' ? 'Resume' : 'Read aloud');
     headerBtn.classList.toggle('active', open);
   }
 

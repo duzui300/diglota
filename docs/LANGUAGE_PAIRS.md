@@ -1,59 +1,58 @@
 # Extending Diglota to New Language Pairs
 
-Diglota is built around a pluggable language-pair layer in [`packages/core/app/languages/`](../packages/core/app/languages/) and a lightweight client companion in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
+Diglota uses a modular profile-first language architecture in [`packages/core/app/languages/`](../packages/core/app/languages/) paired with a lightweight client helper in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
 
-Out of the box, the registry ships two pairs:
+Built-in pairs out of the box:
 
-- **`en-es`** (English → Spanish) — default pair, calibrated against the full reading corpus.
-- **`en-fr`** (English → French) — second built-in same-script pair demonstrating multi-pair registration.
-
-This guide explains how every layer participates when you add another language pair — both **same-script** pairs (e.g., `en-de`, `en-it`, `en-pt`) and **cross-script** pairs (e.g., `en-zh`, `zh-en`, `en-ja`, `en-ko`, `en-ru`).
+- **`en-es`** (English to Spanish). Default pair with 7 starter lessons.
+- **`en-fr`** (English to French). Same-script pair with 4 starter lessons.
+- **`ja-ko`** (Japanese to Korean, alias `jp-kr`). Cross-script pair with 2 starter lessons.
 
 ---
 
-## 1. Architecture Overview
+## 1. Architecture overview
 
-Every language-specific rule flows through three core abstractions in [`packages/core/app/languages/types.py`](../packages/core/app/languages/types.py):
+Language rules are separated into single-language profiles and thin pair builders:
 
-| Abstraction | Responsibility |
+| Module | Responsibility |
 |---|---|
-| `LanguageProfile` | Single-language metadata & NLP hooks: ISO code, script (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`), `word_spaced`, `cased`, `nouns_capitalized`, `proficiency_scale` (`CEFR`, `HSK`, `JLPT`, …), `word_pattern`, auto-folded `stopwords` & `function_words`, `derived_suffixes`, sentence boundary regex & case-sensitive abbreviations, TTS locale priority & speaking rate, and optional custom `stemmer` / `tokenizer` / `folder`. |
-| `DiglotSegmenter` | Classifies mixed prose into base (`0`) vs. target (`1`) runs. Two built-in implementations cover almost all pairs:<br>• **`SameScriptHMMSegmenter`** — two-state Viterbi HMM with lexicons, diacritics, and suffixes (for `en-es`, `en-fr`, `en-de`, …).<br>• **`CrossScriptSegmenter`** — zero-lexicon Unicode script classifier (for `en-zh`, `zh-en`, `en-ja`, `en-ko`, `en-ru`, `en-ar`). |
-| `LanguagePair` | Combines `base: LanguageProfile`, `target: LanguageProfile`, `segmenter`, difficulty `shelves`, web discovery settings (`accept_language`, `wikipedia_host`, `default_feeds`), and tutor prompt helpers (`system_prompt()`, `translation_system_prompt()`). |
+| [`languages/types.py`](../packages/core/app/languages/types.py) | `LanguageProfile`, `LanguagePair`, `SameScriptHMMSegmenter`, `CrossScriptSegmenter`, Unicode-safe `slugify_text()`, and script-aware `split_sentences()` / `count_units()`. |
+| [`languages/profiles/`](../packages/core/app/languages/profiles/) | One file per language (`en.py`, `es.py`, `fr.py`, `ja.py`, `ko.py`). Defined once and reusable as either base or target language. |
+| [`languages/builder.py`](../packages/core/app/languages/builder.py) | `build_pair(base, target, ...)` automatically picks `CrossScriptSegmenter` when `base.script != target.script` or `SameScriptHMMSegmenter` when same-script, and generates default shelves if omitted. |
+| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
+| [`languages/registry.py`](../packages/core/app/languages/registry.py) | Thread-safe `LanguageRegistry` supporting `register_profile()`, `register_pair()`, `create_pair(base_code, target_code)`, and alias resolution (such as `jp-kr` -> `ja-ko`). |
 
-All pairs are registered in `LanguageRegistry` ([`packages/core/app/languages/registry.py`](../packages/core/app/languages/registry.py)) and exposed to the UI over `GET /api/languages` and `GET /api/status`.
-
----
-
-## 2. Step-by-Step: Adding a Same-Script Pair (e.g., `en-de`)
-
-Use [`packages/core/app/languages/en_fr.py`](../packages/core/app/languages/en_fr.py) as your template:
-
-1. **Create `packages/core/app/languages/en_de.py`:**
-   - Define `DE_PROFILE = LanguageProfile(...)`:
-     - Set `nouns_capitalized=True` (important for German so `is_proper_noun()` does not filter out capitalized mid-sentence nouns!).
-     - Provide `word_pattern` covering `ÄÖÜäöüß`, `accent_chars`, `stopwords`, `function_words`, `derived_suffixes`, `abbreviations`, `tts_locales=("de-DE", "de-AT", "de-CH", "de")`, and a lightweight `german_stem` callable.
-     - Note: `LanguageProfile.__post_init__` automatically folds all `stopwords` and `function_words`, so accented entries never fail to match folded tokens.
-   - Define `EN_DE_SEGMENTER = SameScriptHMMSegmenter(...)` with German/English word lists, ambiguous homographs, diacritics, and characteristic suffixes.
-   - Define `EN_DE_PAIR = LanguagePair(id="en-de", base=EN_PROFILE, target=DE_PROFILE, segmenter=EN_DE_SEGMENTER, shelves=...)`.
-2. **Register the pair:**
-   - Import `EN_DE_PAIR` in [`packages/core/app/languages/registry.py`](../packages/core/app/languages/registry.py) and include it in `LanguageRegistry.__init__`'s default tuple (or call `register_pair(EN_DE_PAIR)` at startup).
-   - Re-export it in [`packages/core/app/languages/__init__.py`](../packages/core/app/languages/__init__.py).
+All registered pairs and profiles are served to the frontend via `GET /api/languages`.
 
 ---
 
-## 3. Step-by-Step: Adding a Cross-Script Pair (e.g., `en-zh` or `zh-en`)
+## 2. Composing a new pair from existing profiles (1 call)
 
-Cross-script pairs need **no HMM lexicon maintenance** because `CrossScriptSegmenter` classifies characters directly by Unicode script block, and `diglot._split_units()` automatically splits script boundaries even when there are no spaces between them (e.g., `Read中文now` → `en("Read")`, `zh("中文")`, `en("now")`).
+When both languages already exist in `languages/profiles/` (for example `fr` and `es`, or `ko` and `ja`), create and register the pair in one line:
 
 ```python
-from app.languages import (
-    CrossScriptSegmenter,
-    EN_PROFILE,
-    LanguagePair,
-    LanguageProfile,
-    register_pair,
-)
+from app.languages import create_pair
+
+create_pair("fr", "es")
+create_pair("ko", "ja")
+```
+
+`create_pair()` looks up both profiles, chooses the matching segmenter (`SameScriptHMMSegmenter` for `fr-es`, `CrossScriptSegmenter` for `ko-ja`), generates default shelves, and registers the pair.
+
+---
+
+## 3. Adding a new language profile (e.g., `zh` or `de`)
+
+1. **Create `packages/core/app/languages/profiles/<code >.py`** with one `LanguageProfile`:
+   - Set `code`, `name`, `native_name`, `script` (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`), `word_spaced`, `cased`, `word_pattern`, `sentence_end_pattern`, `stopwords`, and `tts_locales`.
+   - For same-script languages (such as German `de`), also supply `hmm_words`, `hmm_suffixes`, `accent_chars`, `nouns_capitalized=True`, and an optional lightweight `stemmer`.
+   - For unspaced scripts (such as Chinese `zh` or Japanese `ja`), supply a `tokenizer` (or rely on the built-in 2-character chunk fallback in `count_units()`).
+2. **Export the profile** in `packages/core/app/languages/profiles/__init__.py` and add it to `BUILTIN_PROFILES`.
+3. **Create a pair file** in `packages/core/app/languages/pairs/<base>_<target>.py` calling `build_pair(BASE_PROFILE, TARGET_PROFILE, ...)`, then add it to `BUILTIN_PAIRS` in `packages/core/app/languages/pairs/__init__.py`.
+
+```python
+from app.languages import LanguageProfile, build_pair, register_pair, register_profile
+from app.languages.profiles import EN_PROFILE
 
 ZH_PROFILE = LanguageProfile(
     code="zh",
@@ -62,10 +61,8 @@ ZH_PROFILE = LanguageProfile(
     script="cjk",
     word_spaced=False,
     cased=False,
-    proficiency_scale="HSK",
     word_pattern=r"[\u4e00-\u9fff]+",
-    stopwords=frozenset({"的", "了", "在", "是", "和", "有", "也", "就", "都", "而"}),
-    function_words=frozenset({"的", "了", "在", "是", "和", "有", "也", "就", "都", "而"}),
+    stopwords=frozenset({"的", "了", "在", "是", "和", "有", "也", "就", "都"}),
     sentence_end_pattern=r"[。！？.!?…]+[”’」』)\]]*",
     sentence_punct=".!?…。！？\"'“‘「『-–—(",
     min_word_length=1,
@@ -73,79 +70,38 @@ ZH_PROFILE = LanguageProfile(
     min_source_length=1,
     tts_locales=("zh-CN", "zh-TW", "zh"),
     tts_rate=0.95,
-    # Optional: plug in jieba or a custom word segmenter:
-    # tokenizer=lambda text: list(jieba.cut(text)),
 )
 
-EN_ZH_PAIR = LanguagePair(
-    id="en-zh",
-    base=EN_PROFILE,
-    target=ZH_PROFILE,
-    segmenter=CrossScriptSegmenter(
-        base_code="en",
-        target_code="zh",
-        base_script="latin",
-        target_script="cjk",
-    ),
-    shelves=(
-        ("gentle", 0.00, 0.45, "Mostly English, Chinese in short phrases"),
-        ("steady", 0.45, 0.65, "Balanced English and Chinese"),
-        ("dense", 0.65, 0.80, "Chinese carries whole sentences"),
-        ("immersion", 0.80, 1.01, "Chinese-dominant"),
-    ),
-    accept_language="en-US,en;q=0.9,zh-CN;q=0.8",
-    wikipedia_host="en.wikipedia.org",
-    write_placeholder="在这里写作。不要查词典，只用你已经掌握的词。",
-)
-
-register_pair(EN_ZH_PAIR)
+register_profile(ZH_PROFILE)
+register_pair(build_pair(EN_PROFILE, ZH_PROFILE))
 ```
-
-> **Note on non-spaced scripts (`zh`, `ja`, `th`):**
-> - By default, `word_pattern=r"[\u4e00-\u9fff]+"` treats contiguous Hanzi runs as tokens. For true word-level click-to-lookup and vocabulary coverage in Chinese or Japanese, pass a `tokenizer` (e.g. `jieba` for Chinese, `fugashi` for Japanese) on `LanguageProfile` and adjust chunk sizing in `ingest.py` if you also enable AI weaving for CJK.
-> - Bundled fonts (`Newsreader`, `Hanken Grotesk`) ship `latin` and `latin-ext` glyph ranges only; non-Latin scripts fall back cleanly to OS system fonts.
 
 ---
 
-## 4. Lesson Front Matter & Storage Conventions
+## 4. Lesson front matter and storage conventions
 
-### Markdown Front Matter (`diglot/1`)
+### Markdown front matter
 
-Lessons default to `en-es` when no language pair is declared. For any other pair, add a single line to the front-matter block:
+Lessons default to `en-es` when no language pair is declared. Declare any pair (or registered alias) in the front-matter block:
 
 ```markdown
 ### Article Identification & Preview
 
-- **Article Title:** French Art and Reading
-- **Author:** Claire
-- **Language Pair:** en-fr
+- **Article Title:** 朝の市場で交わすあいさつ
+- **Author:** Diglota Editorial
+- **Language Pair:** ja-ko
 ```
 
-- `diglot.parse_article()` reads `- **Language Pair:** ...`, selects the matching registered `LanguagePair`, and tags `Span.lang` with the pair's `base.code` / `target.code`.
-- `transfer.share_text()` automatically preserves `- **Language Pair:** ...` on export so shared files round-trip losslessly.
-- `Article.stats()` emits language-neutral keys (`target_words`, `base_words`, `target_ratio`, `language_pair`, `base_lang`, `target_lang`) alongside legacy `es_words` / `en_words` / `spanish_ratio` aliases for backwards compatibility.
+`diglot.parse_article()` resolves the pair (logging a warning if unknown), splits unspaced script boundaries cleanly, and attaches inline glosses in `(*...*)` to the preceding target-language span. Non-ASCII titles automatically generate collision-free ASCII slugs with a deterministic short hash.
 
-### SQLite Schema (`user_version = 2`)
+### SQLite schema (`user_version = 5`)
 
-Every domain table (`words`, `article_progress`, `events`, `lookups`, `jobs`, `exposure`, `scaffolding`, `quotes`, `challenges`, `writings`) includes a `language_pair TEXT NOT NULL DEFAULT 'en-es'` column managed by the versioned migration runner in [`packages/core/app/storage/schema.py`](../packages/core/app/storage/schema.py).
+All 8 core tables (`words`, `cards`, `reviews`, `article_progress`, `events`, `cache`, `lookups`, `jobs`) are isolated by `language_pair` (`UNIQUE(language_pair, lemma)` on `words`, `PRIMARY KEY(language_pair, slug)` on `article_progress`) in [`packages/core/app/storage/schema.py`](../packages/core/app/storage/schema.py).
 
-If you later enable simultaneous multi-pair decks inside the same database (where cognates like `animal`, `hotel`, or `fin` exist in two target languages at once), add schema migration `v3` to widen `words.UNIQUE(lemma)` to `UNIQUE(language_pair, lemma)`, `article_progress.PK` to `(language_pair, slug)`, and `exposure.PK` to `(language_pair, day, slug, lemma)`.
+### Activating a pair via environment
 
-### Activating a Pair via Configuration
-
-Set `DIGLOT_PAIR` in `.env` or your process environment (default: `en-es`):
+Set `DIGLOT_PAIR` in `.env` or switch live from the top bar:
 
 ```env
-DIGLOT_PAIR=en-fr
+DIGLOT_PAIR=ja-ko
 ```
-
----
-
-## 5. Remaining Touchpoints for Full AI Weaving & UI Localization
-
-The core parser, glossary, vocabulary coverage, reading exposure, quotes, storage schema, transfer format, and frontend language helper (`js/lib/language.js`) already consume `LanguagePair`. To make a new pair 100% first-class across AI generation and UI copy:
-
-1. **Proficiency Levels & Weave Examples** (`packages/core/app/levels.py`): Add target-language grammar guidelines (e.g., HSK 1–6 or French CEFR cues) and pair-specific worked weave examples.
-2. **Register Heuristics** (`packages/core/app/registers.py`): Add target-language discourse/connective regexes and news/academic domains.
-3. **LLM Prompts & Rubrics** (`packages/core/app/ingest.py`, `tutor.py`, `judge.py`, `grading.py`, `writing.py`): Parameterize prompt instructions and rubrics from `pair.base.name` / `pair.target.name` (and bump `tutor.PROMPT_VERSION` when changing cached prompts).
-4. **Verification**: Add a test in [`packages/core/tests/test_languages_and_fixes.py`](../packages/core/tests/test_languages_and_fixes.py) verifying segmentation, glossary lookup, vocabulary coverage, quote extraction, and transfer round-trip for your new pair.

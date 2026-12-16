@@ -1,7 +1,3 @@
-/**
- * Review (#/review) and Saved Words Deck (#/cards) views.
- */
-
 import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
@@ -18,6 +14,7 @@ import {
   baseName,
   blankOut,
   dictionaryForm,
+  foldForCompare,
   highlightIn,
   targetName,
 } from '../lib/language.js';
@@ -53,6 +50,21 @@ function clearCardArmTimers() {
 
 export const isReviewRevealed = () => session.revealed;
 export const currentReviewCard = () => session.queue[session.index] || null;
+
+function subTabsHtml(active, { dueCount, savedCount } = {}) {
+  const dueBadge = Number(dueCount || 0) > 0
+    ? ` <span class="sub-tab-count">${Number(dueCount)}</span>`
+    : '';
+  const savedBadge = savedCount != null
+    ? ` <span class="sub-tab-count">${Number(savedCount)}</span>`
+    : '';
+  return `<nav class="sub-tabs" role="tablist" aria-label="Study views">
+    <a href="#/review" role="tab" aria-selected="${active === 'review' ? 'true' : 'false'}"
+       class="sub-tab ${active === 'review' ? 'active' : ''}">Review${dueBadge}</a>
+    <a href="#/cards" role="tab" aria-selected="${active === 'cards' ? 'true' : 'false'}"
+       class="sub-tab ${active === 'cards' ? 'active' : ''}">Saved words${savedBadge}</a>
+  </nav>`;
+}
 
 function formatDuration(ms) {
   const totalSec = Math.max(1, Math.round(ms / 1000));
@@ -102,18 +114,18 @@ function visibleCards() {
 function cardRowHtml(card) {
   const due = dueText(card.due_at, card.stage);
   const lemma = String(card.lemma || '').trim();
-  const showsForm = lemma && fold(lemma) !== fold(card.term);
+  const showsForm = lemma && foldForCompare(lemma) !== foldForCompare(card.term);
   const reviews = card.reps ? `${card.reps} review${card.reps === 1 ? '' : 's'}` : 'not reviewed';
-  const lapses = card.lapses ? `, ${card.lapses} lapse${card.lapses === 1 ? '' : 's'}` : '';
-  const leech = card.leech
-    ? `<span class="chip leech" title="Missed ${escapeHtml(card.lapses)} times — add a note or re-read in context">Leech</span>`
+  const lapses = card.lapses ? `, ${card.lapses} missed` : '';
+  const needsPractice = card.leech
+    ? `<span class="chip leech" title="Missed ${escapeHtml(card.lapses)} times — re-read it in context">Needs practice</span>`
     : '';
   return `<div class="deck-row">
     <div class="deck-word">
       <div class="deck-word-head">
         <button type="button" class="btn-link es" data-hear="${escapeHtml(card.term)}"
                 title="Hear it">${escapeHtml(card.term)}</button>
-        ${leech}
+        ${needsPractice}
       </div>
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
         ${escapeHtml(lemma)}</div>` : ''}
@@ -125,7 +137,7 @@ function cardRowHtml(card) {
       <div class="small muted">${reviews}${lapses}</div>
     </div>
     <div class="deck-from">${card.article_slug
-      ? `<a class="quote-source" href="#/read/${encodeURIComponent(card.article_slug)}"
+      ? `<a class="deck-source" href="#/read/${encodeURIComponent(card.article_slug)}"
             title="${escapeHtml(card.article_title || '')}">${escapeHtml(card.article_title || card.article_slug)}</a>`
       : '<span class="muted small">no article</span>'}</div>
     <button type="button" class="icon-btn" data-drop-card="${escapeHtml(card.id)}" title="Remove" aria-label="Remove ${escapeHtml(card.term)} from the deck">✕</button>
@@ -187,8 +199,9 @@ function renderCardList() {
         await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
         cardsState.rows = cardsState.rows.filter((row) => String(row.id) !== id);
         cardsState.total = Math.max(0, cardsState.total - 1);
-        toast('Removed from the deck');
+        toast('Removed from your saved words');
         renderCardList();
+        refreshDuePill();
       } catch (err) {
         button.disabled = false;
         toast(err.message, 'err');
@@ -211,7 +224,7 @@ export function openCardsWithQuery(query) {
 }
 
 export async function viewCards() {
-  setActiveTab('cards');
+  setActiveTab('review');
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
@@ -225,8 +238,10 @@ export async function viewCards() {
   const stages = Object.fromEntries(STAGE_ORDER.map(([key]) => [key, 0]));
   cardsState.rows.forEach((row) => { if (row.stage in stages) stages[row.stage] += 1; });
   const langLabel = targetName();
+  const dueCount = statusInfo?.due || 0;
 
   view.innerHTML = `
+    ${subTabsHtml('cards', { dueCount, savedCount: cardsState.total })}
     <div class="page-head cards-head">
       <div>
         <h1>Saved words</h1>
@@ -234,11 +249,10 @@ export async function viewCards() {
       </div>
       <div class="row">
         <a class="btn ghost sm" href="/api/export.csv">Export for Anki</a>
-        <a class="btn ghost sm" href="#/review">Review</a>
       </div>
     </div>
     <div class="cards-tools">
-      <input type="search" id="cards-search" placeholder="Search the ${escapeHtml(langLabel)}, the ${escapeHtml(baseName())}, the sentence you met it in, or the article"
+      <input type="search" id="cards-search" placeholder="Search ${escapeHtml(langLabel)}, ${escapeHtml(baseName())}, context sentence, or article"
              value="${escapeHtml(cardsState.query)}">
       <div class="chips" id="cards-stages">
         <button type="button" class="choice sm ${cardsState.stage === 'all' ? 'active' : ''}" data-stage="all">
@@ -252,7 +266,7 @@ export async function viewCards() {
           <option value="recent">recently saved</option>
           <option value="alpha">A–Z</option>
           <option value="due">due first</option>
-          <option value="stuck">most forgotten</option>
+          <option value="stuck">needs practice</option>
         </select>
       </label>
     </div>
@@ -312,49 +326,63 @@ export async function viewReview() {
   const data = await api('/api/review');
   session = createSession(data.cards || []);
   const langLabel = targetName();
+  const savedCount = statusInfo?.words ?? null;
+  const dueCount = data.due ?? session.queue.length;
+
   if (!session.queue.length) {
-    view.innerHTML = `<div class="empty"><h3>Nothing due</h3>
-      <p>${data.due ? '' : 'Every card is scheduled for later. '}Save words while reading and they will come back here.</p>
-      <p style="margin-top:16px"><a class="btn primary" href="#/library">Read something</a>
-        <a class="btn ghost" href="#/cards">See every word you have saved</a></p></div>`;
+    const hasWords = savedCount !== 0 && (savedCount > 0 || Boolean(data.due));
+    const emptyTitle = hasWords ? 'All caught up' : 'No words saved yet';
+    const emptyBody = hasWords
+      ? 'Every saved word is scheduled for later. Come back when cards are due, or keep reading to add new ones.'
+      : `Click any ${escapeHtml(langLabel)} word while reading to save it for spaced review.`;
+    view.innerHTML = `
+      ${subTabsHtml('review', { dueCount, savedCount })}
+      <div class="empty">
+        <h3>${emptyTitle}</h3>
+        <p>${emptyBody}</p>
+        <p style="margin-top:16px">
+          <a class="btn primary" href="#/library">Read a lesson</a>
+          <a class="btn ghost" href="#/cards">Browse saved words</a>
+        </p>
+      </div>`;
     return;
   }
 
-  view.innerHTML = `<div class="review-stage">
-    <div class="row review-header" style="margin-bottom:14px">
-      <div class="segmented" role="group" aria-label="Review mode">
-        <button type="button" data-mode="recognise" class="${reviewMode === 'recognise' ? 'active' : ''}"
-          title="See the ${escapeHtml(langLabel)}, recall the meaning">Recognise</button>
-        <button type="button" data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
-          title="Recall and type the ${escapeHtml(langLabel)} word">Produce</button>
+  view.innerHTML = `
+    ${subTabsHtml('review', { dueCount, savedCount })}
+    <div class="review-stage">
+      <div class="row review-header" style="margin-bottom:14px">
+        <div class="segmented" role="group" aria-label="Review mode">
+          <button type="button" data-mode="recognise" class="${reviewMode === 'recognise' ? 'active' : ''}"
+            title="See the ${escapeHtml(langLabel)}, recall the meaning">Recognise</button>
+          <button type="button" data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
+            title="Recall and type the ${escapeHtml(langLabel)} word">Produce</button>
+        </div>
+        <label class="toggle review-auto-audio" title="Speak each word automatically">
+          <input type="checkbox" id="review-auto-audio" ${reviewAutoAudio ? 'checked' : ''}>
+          <span>Auto-play</span>
+        </label>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost sm" id="review-undo" hidden title="Undo last rating (Z)">
+          Undo <kbd class="kbd">Z</kbd>
+        </button>
+        <span class="small muted" id="review-count">${session.queue.length} left</span>
       </div>
-      <label class="toggle review-auto-audio" title="Speak each word automatically">
-        <input type="checkbox" id="review-auto-audio" ${reviewAutoAudio ? 'checked' : ''}>
-        <span>Auto-play</span>
-      </label>
-      <span class="spacer"></span>
-      <button type="button" class="btn ghost sm" id="review-undo" hidden title="Undo last rating (Z)">
-        Undo <kbd class="kbd">Z</kbd>
-      </button>
-      <span class="small muted" id="review-count">${session.queue.length} left</span>
-      <a class="btn ghost sm" href="#/cards" title="Every saved word, not only what is due">All saved words</a>
+      <div id="review-stage"></div>
     </div>
-    <div id="review-stage"></div>
-  </div>
-  <section class="page-adjunct review-adjunct">
-    <div class="adjunct-lead">
-      <h2>How a card moves</h2>
-      <p>FSRS-4.5 tracks memory stability and difficulty for each card. Recalling a word
-      right before you forget grows its interval fastest; missing one brings it back in
-      this session.</p>
-    </div>
-    <div class="stage-ladder">
-      <div class="stage-step"><span class="name">New</span><span class="when">not yet reviewed</span></div>
-      <div class="stage-step"><span class="name">Learning</span><span class="when">back within a day</span></div>
-      <div class="stage-step"><span class="name">Young</span><span class="when">under three weeks</span></div>
-      <div class="stage-step"><span class="name">Mature</span><span class="when">three weeks or more</span></div>
-    </div>
-  </section>`;
+    <section class="page-adjunct review-adjunct">
+      <div class="adjunct-lead">
+        <h2>How spaced review works</h2>
+        <p>Spaced review schedules each word right before you would forget it. Recalling a word
+        stretches its interval; missing one brings it back in this session.</p>
+      </div>
+      <div class="stage-ladder">
+        <div class="stage-step"><span class="name">New</span><span class="when">not yet reviewed</span></div>
+        <div class="stage-step"><span class="name">Learning</span><span class="when">back within a day</span></div>
+        <div class="stage-step"><span class="name">Young</span><span class="when">under three weeks</span></div>
+        <div class="stage-step"><span class="name">Mature</span><span class="when">three weeks or more</span></div>
+      </div>
+    </section>`;
 
   $$('[data-mode]', view).forEach((button) => button.addEventListener('click', () => {
     reviewMode = button.dataset.mode;
@@ -504,7 +532,7 @@ function renderCard() {
       const meaning = card.gloss ? `“${escapeHtml(card.gloss)}”` : 'this card';
       promptHtml = `
         <div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')} for <strong>${meaning}</strong></div>
-        ${card.note ? `<div class="small muted" style="margin-top:6px">Hint available after checking</div>` : ''}`;
+        ${card.note ? '<div class="small muted" style="margin-top:6px">Hint available after checking</div>' : ''}`;
     }
   } else {
     promptHtml = `
@@ -513,8 +541,8 @@ function renderCard() {
       ${context ? `<div class="context">${context}</div>` : ''}`;
   }
 
-  const leechBadge = card.leech
-    ? `<span class="chip leech" title="Forgotten ${escapeHtml(card.lapses)} times — add a personal note or re-read it in context">Leech</span>`
+  const practiceBadge = card.leech
+    ? `<span class="chip leech" title="Missed ${escapeHtml(card.lapses)} times — re-read it in context">Needs practice</span>`
     : '';
   const relearningBadge = card._relearning
     ? '<span class="chip relearning" title="Missed earlier in this session">Relearning</span>'
@@ -529,7 +557,7 @@ function renderCard() {
       ${sourceLink}
       <span class="spacer"></span>
       ${relearningBadge}
-      ${leechBadge}
+      ${practiceBadge}
       <span class="chip">${escapeHtml(card.stage)}</span>
     </div>
     <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face">
@@ -560,7 +588,7 @@ function renderCard() {
     <div id="card-grades"></div>
     <p class="shortcut-line small muted">
       <span><kbd class="kbd">Space</kbd> reveal</span>
-      <span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> grade</span>
+      <span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> rate</span>
       <span><kbd class="kbd">S</kbd> hear</span>
       <span><kbd class="kbd">Z</kbd> undo</span>
     </p>`;
@@ -636,7 +664,7 @@ function revealProduceDirectly(card) {
   renderGrades(card);
 }
 
-async function checkCloze(card) {
+function checkCloze(card) {
   const input = $('#cloze-answer');
   if (!input || input.disabled) return;
   const answer = input.value.trim();
@@ -647,44 +675,28 @@ async function checkCloze(card) {
   if (checkBtn) checkBtn.disabled = true;
   const revealWrap = $('.card-reveal-wrap');
   if (revealWrap) revealWrap.remove();
-  $('#card-answer').innerHTML = '<div class="loading"><span class="spinner"></span> checking</div>';
 
-  let result = null;
-  let gradeError = null;
-  try {
-    result = await api('/api/attempt', {
-      method: 'POST',
-      body: {
-        kind: 'cloze',
-        answer,
-        question: card.context || '',
-        reference: card.term,
-        slug: card.article_slug,
-      },
-    });
-  } catch (err) {
-    gradeError = err.message || 'could not reach grader';
-  }
+  const normAnswer = answer.trim().toLowerCase().normalize('NFKC');
+  const normTerm = String(card.term || '').trim().toLowerCase().normalize('NFKC');
+  const normLemma = String(card.lemma || '').trim().toLowerCase().normalize('NFKC');
+  const exact = normAnswer === normTerm || (Boolean(normLemma) && normAnswer === normLemma);
+  const foldedMatch = !exact && (
+    foldForCompare(answer) === foldForCompare(card.term)
+    || (Boolean(card.lemma) && foldForCompare(answer) === foldForCompare(card.lemma))
+  );
 
-  const correct = result ? result.correct : null;
-  const checks = (result && result.verdict && result.verdict.checks) || {};
-  const errorBanner = gradeError
-    ? `<div class="review-grade-err small">Could not auto-grade (${escapeHtml(gradeError)}). Compare your answer below and grade yourself.</div>`
-    : '';
+  const matchHtml = exact
+    ? '<div class="review-match is-exact">Exact match</div>'
+    : foldedMatch
+      ? '<div class="review-match is-close">Close — check accents or spelling</div>'
+      : '<div class="review-match is-diff">Compare your answer below and rate yourself</div>';
+
   $('#card-answer').innerHTML = `<div class="answer">
-    ${errorBanner}
+    ${matchHtml}
     <div class="gloss">${escapeHtml(card.term)}</div>
     ${dictionaryForm(card)}
     <div class="review-typed small muted">You typed: <strong>${escapeHtml(answer)}</strong></div>
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
-    ${result && Object.keys(checks).length ? `<div class="meters" style="max-width:340px;margin:14px auto 0">
-      ${Object.entries(checks).map(([key, value]) => `
-        <div class="meter"><span>${key === 'fits' ? 'fits the blank' : 'exact word'}</span>
-        <span class="track"><i style="width:${Math.round(value * 100)}%;
-          background:${value >= 0.6 ? 'var(--good)' : value >= 0.35 ? 'var(--warn)' : 'var(--bad)'}"></i></span>
-        <span class="val">${Math.round(value * 100)}%</span></div>`).join('')}
-    </div>` : ''}
-    ${correct === false ? '<div class="small" style="margin-top:8px;color:var(--bad)">Not quite, though the meaning may still fit — judge yourself.</div>' : ''}
   </div>`;
   session.revealed = true;
   if (reviewAutoAudio) speak(card.term);
