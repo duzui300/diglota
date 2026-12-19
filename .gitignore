@@ -14,9 +14,10 @@ shots/
 
 .env
 
-# PyInstaller output (packages/win/build.py builds the desktop app)
+# PyInstaller output (packages/win/build.py builds the desktop app) and extension zip builds
 build/
 dist/
+node_modules/
 
 # Intermediate PNG make_icon.py writes before composing the .ico
 packages/win/assets/diglota-256.png

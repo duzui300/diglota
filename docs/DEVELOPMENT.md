@@ -40,6 +40,7 @@ Copy `.env.example` to `.env` for machine-level defaults. Every variable is opti
 | `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `backups/`, and logs. |
 | `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound URL fetching. Empty connects directly. |
 | `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, or alias `jp-kr`). |
+| `DIGLOT_ALLOWED_EXTENSION_IDS` | *(empty)* | Optional comma-separated Chrome/Firefox extension IDs allowed to access the local clipping API. |
 | `DIGLOT_ENV_FILE` | *(empty)* | Optional explicit `.env` file path loaded ahead of `./.env`. |
 
 ### Running locally
@@ -107,11 +108,21 @@ python tools/segment_preview.py corpus/why-reading-teaches-a-language.md
 python tools/segment_preview.py corpus/ja-ko-morning-market.md
 ```
 
-### Frontend syntax check
+### Frontend syntax check and browser extension (`packages/extension/`)
 
-The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/). Check syntax with Node:
+The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/), and [`packages/extension/`](../packages/extension/README.md) ships a zero-build Manifest V3 browser extension that reuses canonical CSS tokens and JS helpers synced into `packages/extension/vendor/`.
 
 ```bash
+# Sync shared tokens, JS modules, brand marks, and PNG icons into packages/extension/
+python tools/sync_extension_assets.py
+
+# Verify extension vendor assets and icons have not drifted (also enforced by pytest)
+python tools/sync_extension_assets.py --check
+
+# Package dist/diglota-extension-<version>.zip
+python tools/build_extension.py
+
+# Check frontend ES module syntax
 node --check packages/ui/static/js/main.js
 ```
 

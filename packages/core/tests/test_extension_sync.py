@@ -1,0 +1,1073 @@
+"""Automated drift, manifest, syntax, and Node unit tests for the MV3 extension."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+EXT_DIR = ROOT / "packages" / "extension"
+UI_JS_DIR = ROOT / "packages" / "ui" / "static" / "js"
+SYNC_SCRIPT = ROOT / "tools" / "sync_extension_assets.py"
+
+
+def _require_node() -> str:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node executable not available on PATH")
+    return node
+
+
+def test_extension_assets_in_sync() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SYNC_SCRIPT), "--check"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"sync --check failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_extension_manifest_mv3_contract() -> None:
+    manifest_path = EXT_DIR / "manifest.json"
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    assert manifest["manifest_version"] == 3
+    assert manifest["name"] == "Diglota Clipper"
+    assert manifest["version"]
+    assert manifest["background"]["service_worker"] == "service-worker.js"
+    assert manifest["background"]["type"] == "module"
+    assert manifest["action"]["default_popup"] == "popup.html"
+    assert manifest["options_ui"]["page"] == "options.html"
+
+    perms = set(manifest["permissions"])
+    assert {"activeTab", "scripting", "storage", "alarms", "notifications", "contextMenus"} <= perms
+
+    host_perms = manifest["host_permissions"]
+    assert "<all_urls>" not in host_perms
+    assert all(
+        entry.startswith(("http://127.0.0.1/", "http://localhost/"))
+        for entry in host_perms
+    ), f"non-loopback host permission: {host_perms}"
+
+    for size in ("16", "32", "48", "128"):
+        icon_rel = manifest["icons"][size]
+        icon_file = EXT_DIR / icon_rel
+        assert icon_file.is_file(), f"missing icon {icon_rel}"
+        assert icon_file.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        assert manifest["action"]["default_icon"][size] == icon_rel
+
+    gecko = manifest.get("browser_specific_settings", {}).get("gecko", {})
+    assert gecko.get("id")
+    assert gecko.get("strict_min_version")
+
+
+def test_all_frontend_and_extension_js_pass_node_syntax_check() -> None:
+    node = _require_node()
+    js_files = sorted(
+        list(UI_JS_DIR.rglob("*.js")) + list(EXT_DIR.rglob("*.js"))
+    )
+    assert js_files
+    for js_file in js_files:
+        proc = subprocess.run(
+            [node, "--check", str(js_file)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"syntax error in {js_file.relative_to(ROOT)}:\n{proc.stderr}"
+
+
+def test_shared_modules_and_extension_helpers_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const { createApiClient } = await importLocal('packages/ui/static/js/lib/api.js');
+const { renderWeaveControlsHtml, weaveExampleHtml } = await importLocal('packages/ui/static/js/lib/weave-controls.js');
+const { renderJobCardHtml, formatTokens, cleanJobTitle, elapsedText } = await importLocal('packages/ui/static/js/lib/job-card.js');
+const { normalizeServerUrl, probeServer, discoverServer } = await importLocal('packages/extension/lib/server.js');
+
+{
+  const calls = [];
+  const fakeFetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith('/api/import/inspect')) {
+      return {
+        ok: false,
+        status: 422,
+        text: async () => JSON.stringify({
+          detail: 'Page blocked automated fetch',
+          code: 'blocked_bot',
+          suggest_extension: true,
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true }),
+    };
+  };
+
+  const client = createApiClient({ baseUrl: 'http://127.0.0.1:8787///', fetchImpl: fakeFetch });
+  const okData = await client('api/status');
+  assert.deepEqual(okData, { ok: true });
+  assert.equal(calls[0].url, 'http://127.0.0.1:8787/api/status');
+  assert.equal(calls[0].init.headers['X-Diglota-Request'], '1');
+  assert.equal(calls[0].init.headers['Content-Type'], 'application/json');
+
+  await assert.rejects(
+    () => client('/api/import/inspect', { method: 'POST', body: { url: 'https://example.com' } }),
+    (err) => {
+      assert.equal(err.status, 422);
+      assert.equal(err.data.code, 'blocked_bot');
+      assert.equal(err.data.suggest_extension, true);
+      assert.match(err.message, /blocked automated fetch/);
+      return true;
+    },
+  );
+}
+
+{
+  const opts = {
+    default_level: 'B1',
+    min_ratio: 0.15,
+    max_ratio: 0.75,
+    levels: [
+      { code: 'auto', name: 'Match deck', grammar: 'Adaptive', suggested_ratio: 0.35 },
+      { code: 'B1', name: 'Intermediate', grammar: 'Core <grammar>', suggested_ratio: 0.40 },
+    ],
+    amounts: [
+      { label: 'Light', ratio: 0.25, note: 'Gentle' },
+      { label: 'Balanced', ratio: 0.40, note: 'Default' },
+    ],
+    weaves: [
+      { code: 'chunk', name: 'Mixed', blurb: 'Phrases <safe>', example: '**hola** (*hello*)' },
+      { code: 'sentence', name: 'Whole', blurb: 'Full sentences', example: '**buenos días**' },
+    ],
+  };
+  const html = renderWeaveControlsHtml(
+    opts,
+    { level: 'B1', ratio: 0.40, weave: 'chunk' },
+    { targetLabel: 'Spanish <script>' },
+  );
+  assert.ok(html.includes('Spanish &lt;script&gt;'));
+  assert.ok(html.includes('id="level-chips"'));
+  assert.ok(html.includes('id="import-ratio"'));
+  assert.ok(html.includes('id="weave-chips"'));
+  assert.ok(html.includes('<strong>hola</strong> (<em>hello</em>)'));
+  assert.equal(weaveExampleHtml('<img src=x> **ok**'), '&lt;img src=x&gt; <strong>ok</strong>');
+
+  assert.equal(formatTokens(1540), '1.5k');
+  assert.equal(formatTokens(420), '420');
+  assert.equal(cleanJobTitle('News · Daily — Special'), 'News, Daily. Special');
+  assert.equal(elapsedText(125), '2 min');
+
+  const card = renderJobCardHtml(
+    {
+      id: 'job-1',
+      title: 'Test <Title>',
+      status: 'done',
+      elapsed: 45,
+      result: {
+        slug: 'my-lesson',
+        words: 320,
+        target_ratio: 0.42,
+        level: 'B1',
+        usage: { total_tokens: 2400, prompt_tokens: 1800, cached_tokens: 900 },
+        spread: 0.55,
+        retained: 0.85,
+      },
+    },
+    { targetLabel: 'Spanish', openLabel: 'Read it', showDismiss: true },
+  );
+  assert.ok(card.includes('Test &lt;Title&gt;'));
+  assert.ok(card.includes('2.4k tokens (50% cached)'));
+  assert.ok(card.includes('data-job-open="my-lesson"'));
+  assert.ok(card.includes('data-job-dismiss="job-1"'));
+  assert.ok(card.includes('85% of source text retained'));
+}
+
+{
+  assert.equal(normalizeServerUrl('http://127.0.0.1:8787/'), 'http://127.0.0.1:8787');
+  assert.equal(normalizeServerUrl('http://localhost:18787///'), 'http://localhost:18787');
+  assert.equal(normalizeServerUrl('https://127.0.0.1:8787'), null);
+  assert.equal(normalizeServerUrl('https://localhost:8787'), null);
+  assert.equal(normalizeServerUrl('http://[::1]:8787'), null);
+  assert.equal(normalizeServerUrl('http://example.com:8787'), null);
+  assert.equal(normalizeServerUrl('javascript:alert(1)'), null);
+  assert.equal(normalizeServerUrl('http://user:pass@127.0.0.1:8787'), null);
+  assert.equal(normalizeServerUrl('http://127.0.0.1:8787/?q=1'), null);
+
+  const probeNotDiglota = await probeServer('http://127.0.0.1:8787', {
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ app: 'other' }) }),
+  });
+  assert.equal(probeNotDiglota.ok, false);
+
+  const found = await discoverServer({
+    savedUrl: '',
+    fetchImpl: async (url) => {
+      if (url.startsWith('http://127.0.0.1:18787/')) {
+        return { ok: true, status: 200, json: async () => ({ app: 'diglota', mode: 'desktop' }) };
+      }
+      throw new Error('ECONNREFUSED');
+    },
+  });
+  assert.equal(found.ok, true);
+  assert.equal(found.baseUrl, 'http://127.0.0.1:18787');
+  assert.equal(found.status.mode, 'desktop');
+}
+
+{
+  const captureSource = fs.readFileSync(path.join(root, 'packages/extension/capture.js'), 'utf8');
+  const sandbox = { TextEncoder, URL };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(captureSource, sandbox);
+  assert.equal(typeof sandbox.__diglotaCapture, 'function');
+
+  function makeText(value) {
+    return { nodeType: 3, nodeValue: String(value), get textContent() { return this.nodeValue; } };
+  }
+
+  function escapeAttr(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  }
+
+  function escapeText(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function makeEl(tag, attrs = {}, children = [], extras = {}) {
+    const attrMap = new Map(Object.entries(attrs));
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      childNodes: [],
+      hidden: Boolean(extras.hidden),
+      shadowRoot: extras.shadowRoot || null,
+      assignedNodes: extras.assignedNodes || undefined,
+      _style: extras.style || {},
+      get attributes() {
+        return [...attrMap.entries()].map(([name, value]) => ({ name, value }));
+      },
+      getAttribute(name) {
+        const key = [...attrMap.keys()].find((k) => k.toLowerCase() === name.toLowerCase());
+        return key !== undefined ? attrMap.get(key) : null;
+      },
+      setAttribute(name, value) {
+        attrMap.set(name, String(value));
+      },
+      appendChild(child) {
+        this.childNodes.push(child);
+        return child;
+      },
+      get textContent() {
+        return this.childNodes.map((c) => c.textContent || c.nodeValue || '').join('');
+      },
+      set textContent(v) {
+        this.childNodes = v ? [makeText(v)] : [];
+      },
+      get innerText() { return this.textContent; },
+      get outerHTML() {
+        const lower = tag.toLowerCase();
+        const attrStr = [...attrMap.entries()].map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
+        if (lower === 'input' || lower === 'meta' || lower === 'link' || lower === 'img') {
+          return `<${lower}${attrStr}>`;
+        }
+        const inner = this.childNodes.map((c) => (c.nodeType === 3 ? escapeText(c.nodeValue) : c.outerHTML)).join('');
+        return `<${lower}${attrStr}>${inner}</${lower}>`;
+      },
+    };
+    for (const child of children) {
+      el.appendChild(typeof child === 'string' ? makeText(child) : child);
+    }
+    return el;
+  }
+
+  const head = makeEl('head', {}, [
+    makeEl('title', {}, ['Sample Essay']),
+    makeEl('meta', { property: 'og:title', content: 'Clean OG Title' }),
+    makeEl('meta', { name: 'csrf-token', content: 'LEAKED_CSRF_META' }),
+    makeEl('meta', { name: 'authenticity_token', content: 'LEAKED_AUTH_META' }),
+    makeEl('meta', { property: 'session-secret', content: 'LEAKED_SESSION_META' }),
+    makeEl('meta', { 'http-equiv': 'x-csrf-token', content: 'LEAKED_HTTPEQUIV_META' }),
+    makeEl('link', { rel: 'canonical', href: 'https://example.com/essay' }),
+    makeEl('link', { rel: 'stylesheet', href: 'https://example.com/app.css' }),
+    makeEl('style', {}, ['body { color: red; }']),
+    makeEl('script', { type: 'application/ld+json' }, ['{"@type":"Article","headline":"Sample Essay"}']),
+    makeEl('script', {}, ['window.__secret = "leak";']),
+  ]);
+
+  const slottedProse = makeEl('p', {}, ['Projected light-DOM paragraph via slot.']);
+  const slotEl = makeEl('slot', {}, [], {
+    assignedNodes: () => [slottedProse],
+  });
+
+  const shadowArticle = makeEl('article', {}, [slottedProse], {
+    shadowRoot: {
+      childNodes: [
+        makeEl('p', {}, ['Shadow paragraph inside article.']),
+        makeEl('div', { class: 'slot-wrap' }, [slotEl]),
+      ],
+    },
+  });
+
+  const body = makeEl('body', {}, [
+    makeEl('div', { id: 'hidden-css' }, ['Secret hidden nav'], { style: { display: 'none' } }),
+    makeEl('div', { id: 'hidden-aria', 'aria-hidden': 'true' }, ['Hidden aria']),
+    makeEl('input', { type: 'hidden', name: 'csrf', value: 'TOP_SECRET_TOKEN' }),
+    makeEl('textarea', { name: 'draft' }, ['PRIVATE_USER_DRAFT']),
+    makeEl('img', { src: 'data:image/png;base64,AAAA', alt: 'inline' }),
+    makeEl('img', { src: 'https://example.com/pic.jpg', alt: 'real' }),
+    makeEl('script', {}, ['alert(1)']),
+    makeEl('svg', {}, ['<path/>']),
+    shadowArticle,
+    makeEl('p', {}, ['Main article body paragraph with plenty of readable text.']),
+  ]);
+
+  const rootEl = makeEl('html', {}, [head, body]);
+  const fakeDoc = {
+    title: 'Sample Essay',
+    contentType: 'text/html',
+    documentElement: rootEl,
+    head,
+    body,
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (v) => makeText(v),
+    querySelector: () => shadowArticle,
+    querySelectorAll: () => [shadowArticle],
+  };
+  const fakeWin = {
+    location: { href: 'https://example.com/essay', protocol: 'https:' },
+    getComputedStyle: (el) => el._style || {},
+    getSelection: () => ({ toString: () => 'Selected passage longer than twenty five characters.' }),
+  };
+
+  const result = sandbox.__diglotaCapture(fakeDoc, fakeWin);
+  assert.equal(result.ok, true);
+  assert.equal(result.title, 'Sample Essay');
+  assert.equal(result.selectionText, 'Selected passage longer than twenty five characters.');
+  assert.ok(result.html.includes('<title>Sample Essay</title>'));
+  assert.ok(result.html.includes('og:title'));
+  assert.ok(!result.html.includes('LEAKED_CSRF_META'));
+  assert.ok(!result.html.includes('LEAKED_AUTH_META'));
+  assert.ok(!result.html.includes('LEAKED_SESSION_META'));
+  assert.ok(!result.html.includes('LEAKED_HTTPEQUIV_META'));
+  assert.ok(result.html.includes('application/ld+json'));
+  assert.ok(result.html.includes('rel="canonical"'));
+  assert.ok(result.html.includes('data-diglota-hidden="1"'));
+  assert.ok(result.html.includes('Shadow paragraph inside article.'));
+  assert.ok(result.html.includes('Projected light-DOM paragraph via slot.'));
+  assert.ok(result.html.includes('https://example.com/pic.jpg'));
+  assert.ok(!result.html.includes('__secret'));
+  assert.ok(!result.html.includes('alert(1)'));
+  assert.ok(!result.html.includes('<style'));
+  assert.ok(!result.html.includes('<svg'));
+  assert.ok(!result.html.includes('TOP_SECRET_TOKEN'));
+  assert.ok(!result.html.includes('PRIVATE_USER_DRAFT'));
+  assert.ok(!result.html.includes('data:image/png'));
+
+  const longQueryUrl = `https://example.com/articles/long-story?utm=${'x'.repeat(2500)}#section`;
+  const cappedResult = sandbox.__diglotaCapture(
+    { ...fakeDoc, title: 'T'.repeat(550) },
+    {
+      ...fakeWin,
+      location: { href: longQueryUrl, protocol: 'https:' },
+      getSelection: () => ({ toString: () => 'S'.repeat(510000) }),
+    },
+  );
+  assert.equal(cappedResult.title.length, 400);
+  assert.equal(cappedResult.url, 'https://example.com/articles/long-story');
+  assert.equal(cappedResult.selectionText.length, 480000);
+
+  const hugePathUrl = `https://example.com/${'p'.repeat(2100)}`;
+  const hugePathResult = sandbox.__diglotaCapture(fakeDoc, {
+    ...fakeWin,
+    location: { href: hugePathUrl, protocol: 'https:' },
+  });
+  assert.equal(hugePathResult.url, '');
+
+  const shortTeaser = makeEl('article', {}, [makeEl('p', {}, ['Tiny teaser'])]);
+  const mainEssay = makeEl('article', {}, [makeEl('p', {}, ['Real full essay body text '.repeat(100)])]);
+  const filler = makeEl('div', {}, ['X'.repeat(4 * 1024 * 1024)]);
+  const bigBody = makeEl('body', {}, [shortTeaser, mainEssay, filler]);
+  const bigRoot = makeEl('html', {}, [head, bigBody]);
+  const bigDoc = {
+    title: 'Big Page',
+    contentType: 'text/html',
+    documentElement: bigRoot,
+    head,
+    body: bigBody,
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (v) => makeText(v),
+    querySelectorAll: () => [shortTeaser, mainEssay],
+  };
+  const bigResult = sandbox.__diglotaCapture(bigDoc, fakeWin);
+  assert.equal(bigResult.truncated, true);
+  assert.ok(bigResult.html.includes('Real full essay body text'));
+  assert.ok(!bigResult.html.includes('Tiny teaser'));
+
+  const blockedChrome = sandbox.__diglotaCapture(fakeDoc, {
+    location: { href: 'chrome://extensions', protocol: 'chrome:' },
+  });
+  assert.equal(blockedChrome.ok, false);
+  assert.equal(blockedChrome.code, 'unsupported_page');
+
+  const blockedPdf = sandbox.__diglotaCapture(
+    { ...fakeDoc, contentType: 'application/pdf' },
+    fakeWin,
+  );
+  assert.equal(blockedPdf.ok, false);
+  assert.equal(blockedPdf.code, 'unsupported_pdf');
+}
+
+console.log('node extension unit checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Node unit tests failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "node extension unit checks passed" in proc.stdout
+
+
+def test_weave_controls_and_service_worker_races_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const { bindWeaveControls } = await importLocal('packages/ui/static/js/lib/weave-controls.js');
+
+{
+  const makeButton = (dataset) => {
+    const classes = new Set();
+    const listeners = new Map();
+    return {
+      dataset,
+      classList: {
+        toggle(cls, force) { force ? classes.add(cls) : classes.delete(cls); },
+        remove(cls) { classes.delete(cls); },
+        contains(cls) { return classes.has(cls); },
+      },
+      addEventListener(evt, fn) { listeners.set(evt, fn); },
+      trigger(evt) { return listeners.get(evt)?.(); },
+    };
+  };
+
+  const levelA = makeButton({ level: 'A2' });
+  const levelB = makeButton({ level: 'B2' });
+  const amountBtn = makeButton({ amount: '0.25' });
+  const previewEl = { textContent: '' };
+  const ratioLabel = { textContent: '' };
+  const sliderListeners = new Map();
+  const sliderEl = {
+    value: '35',
+    addEventListener(evt, fn) { sliderListeners.set(evt, fn); },
+    trigger(evt) { return sliderListeners.get(evt)?.(); },
+  };
+
+  const fakeRoot = {
+    querySelector(sel) {
+      if (sel === '#import-preview') return previewEl;
+      if (sel === '#ratio-value') return ratioLabel;
+      if (sel === '#import-ratio') return sliderEl;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '[data-level]') return [levelA, levelB];
+      if (sel === '[data-amount]') return [amountBtn];
+      if (sel === '[data-weave]') return [];
+      return [];
+    },
+  };
+
+  const deferred = [];
+  const fetchPreview = (body) => new Promise((resolve) => {
+    deferred.push({ body, resolve });
+  });
+
+  const changes = [];
+  const choice = { level: 'auto', ratio: null, weave: 'chunk' };
+  const options = {
+    levels: [
+      { code: 'A2', suggested_ratio: 0.25 },
+      { code: 'B2', suggested_ratio: 0.55 },
+    ],
+    weaves: [],
+  };
+
+  bindWeaveControls(fakeRoot, options, choice, {
+    fetchPreview,
+    onChange: (c) => changes.push({ ...c }),
+  });
+
+  assert.equal(changes.length, 0);
+  assert.equal(deferred.length, 1);
+
+  levelA.trigger('click');
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].level, 'A2');
+  assert.equal(changes[0].ratio, 0.25);
+  assert.equal(deferred.length, 2);
+
+  levelB.trigger('click');
+  assert.equal(changes.length, 2);
+  assert.equal(changes[1].level, 'B2');
+  assert.equal(changes[1].ratio, 0.55);
+  assert.equal(deferred.length, 3);
+
+  deferred[2].resolve({ description: 'B2 preview', ratio: 0.55 });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(previewEl.textContent, 'B2 preview');
+  assert.equal(ratioLabel.textContent, '55%');
+  assert.equal(sliderEl.value, 55);
+
+  deferred[1].resolve({ description: 'STALE A2 preview', ratio: 0.25 });
+  deferred[0].resolve({ description: 'STALE initial preview', ratio: 0.35 });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(previewEl.textContent, 'B2 preview');
+  assert.equal(ratioLabel.textContent, '55%');
+  assert.equal(sliderEl.value, 55);
+}
+
+{
+  const storage = {};
+  const notifications = [];
+  const badge = { text: '', color: '' };
+  const alarms = new Set();
+  const listeners = { message: null, contextMenu: null };
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const out = {};
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) {
+            if (k in storage) out[k] = structuredClone(storage[k]);
+          }
+          return out;
+        },
+        async set(values) {
+          for (const [k, v] of Object.entries(values)) {
+            storage[k] = structuredClone(v);
+          }
+        },
+      },
+    },
+    alarms: {
+      async create(name) { alarms.add(name); },
+      async clear(name) { alarms.delete(name); },
+      onAlarm: { addListener() {} },
+    },
+    action: {
+      async setBadgeBackgroundColor({ color }) { badge.color = color; },
+      async setBadgeText({ text }) { badge.text = text; },
+    },
+    notifications: {
+      async create(id, opts) { notifications.push({ id, ...opts }); },
+      onClicked: { addListener() {} },
+    },
+    runtime: {
+      getURL(p) { return `chrome-extension://test/${p}`; },
+      onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
+      onMessage: { addListener(fn) { listeners.message = fn; } },
+    },
+    contextMenus: {
+      removeAll(cb) { cb?.(); },
+      create() {},
+      onClicked: { addListener(fn) { listeners.contextMenu = fn; } },
+    },
+    tabs: {
+      async create() {},
+    },
+    scripting: {
+      async executeScript() { return [{ result: { ok: false, reason: 'unused' } }]; },
+    },
+  };
+
+  let fetchHandler = async () => { throw new Error('unhandled fetch'); };
+  globalThis.fetch = (url, init) => fetchHandler(url, init);
+
+  await importLocal('packages/extension/service-worker.js');
+  assert.equal(typeof listeners.message, 'function');
+
+  const sendMsg = (msg) => new Promise((resolve) => {
+    listeners.message(msg, {}, resolve);
+  });
+
+  await sendMsg({
+    action: 'trackJob',
+    job: { id: 'job-1', status: 'running', title: 'First', created_at: 100 },
+    baseUrl: 'http://127.0.0.1:8787',
+  });
+  await sendMsg({
+    action: 'trackJob',
+    job: { id: 'job-2', status: 'running', title: 'Second', created_at: 101 },
+    baseUrl: 'http://127.0.0.1:8787',
+  });
+  storage['diglota.badgeFlag'] = 'done';
+
+  let releasePoll;
+  const pollGate = new Promise((r) => { releasePoll = r; });
+  let pollFetchStarted = 0;
+  let allStartedResolve;
+  const allStarted = new Promise((r) => { allStartedResolve = r; });
+
+  fetchHandler = async (url) => {
+    if (url.includes('/api/jobs/job-1') || url.includes('/api/jobs/job-2')) {
+      pollFetchStarted += 1;
+      if (pollFetchStarted >= 2) allStartedResolve();
+      await pollGate;
+      const id = url.includes('job-1') ? 'job-1' : 'job-2';
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ id, status: 'running', title: id === 'job-1' ? 'First' : 'Second' }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const pollPromise = sendMsg({ action: 'pollNow' });
+  await allStarted;
+
+  await sendMsg({
+    action: 'trackJob',
+    job: { id: 'job-3', status: 'queued', title: 'Third', created_at: 102 },
+    baseUrl: 'http://127.0.0.1:8787',
+  });
+  await sendMsg({ action: 'dismissJob', jobId: 'job-2' });
+  await sendMsg({ action: 'clearBadge' });
+
+  releasePoll();
+  const pollRes = await pollPromise;
+  assert.equal(pollRes.ok, true);
+  const jobIds = pollRes.jobs.map((j) => j.id).sort();
+  assert.deepEqual(jobIds, ['job-1', 'job-3'], 'dismissed job-2 must not resurrect and new job-3 must survive');
+  assert.equal(storage['diglota.badgeFlag'], '', 'cleared badgeFlag must not be reverted by poll');
+
+  notifications.length = 0;
+  let releaseDone;
+  const doneGate = new Promise((r) => { releaseDone = r; });
+  fetchHandler = async (url) => {
+    await doneGate;
+    if (url.includes('/api/jobs/job-1')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ id: 'job-1', status: 'done', title: 'First', result: { slug: 'first', words: 120 } }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ id: 'job-3', status: 'running', title: 'Third' }),
+    };
+  };
+
+  const p1 = sendMsg({ action: 'pollNow' });
+  const p2 = sendMsg({ action: 'pollNow' });
+  await new Promise((r) => setTimeout(r, 20));
+  releaseDone();
+  await Promise.all([p1, p2]);
+  const readyNotifs = notifications.filter((n) => n.id === 'diglota-job:job-1');
+  assert.equal(readyNotifs.length, 1, `expected exactly 1 notification, got ${readyNotifs.length}`);
+
+  const cancelCalls = [];
+  fetchHandler = async (url, init) => {
+    if (init?.method === 'POST' && url.endsWith('/cancel')) {
+      cancelCalls.push(url);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ id: 'job-3', status: 'cancelled', title: 'Third' }),
+    };
+  };
+  const cancelRes = await sendMsg({
+    action: 'cancelJob',
+    jobId: 'job-3',
+    baseUrl: 'http://127.0.0.1:18787',
+  });
+  assert.equal(cancelRes.ok, true);
+  assert.deepEqual(cancelCalls, ['http://127.0.0.1:8787/api/jobs/job-3/cancel']);
+
+  notifications.length = 0;
+  let postedImportBody = null;
+  fetchHandler = async (url, init) => {
+    if (url.endsWith('/api/status')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ app: 'diglota', weave_ready: true, language: { target: { name: 'Spanish' } } }),
+      };
+    }
+    if (url.endsWith('/api/import') && init?.method === 'POST') {
+      postedImportBody = JSON.parse(init.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ job_id: 'ctx-job-1', status: 'queued' }) };
+    }
+    if (url.endsWith('/api/jobs/ctx-job-1')) {
+      throw new Error('transient network blip');
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  await listeners.contextMenu(
+    { menuItemId: 'diglota-weave-selection', selectionText: 'W'.repeat(500500) },
+    { id: 1, url: `https://example.com/a?q=${'z'.repeat(2500)}`, title: 'H'.repeat(500) },
+  );
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(postedImportBody);
+  assert.equal(postedImportBody.text.length, 480000);
+  assert.equal(postedImportBody.title_hint.length, 400);
+  assert.equal(postedImportBody.source_url, 'https://example.com/a');
+  const trackedCtx = (storage['diglota.jobs'] || []).find((j) => j.id === 'ctx-job-1');
+  assert.ok(trackedCtx, 'queued job must be tracked even if GET /api/jobs/:id fails');
+  assert.equal(notifications.some((n) => n.id.startsWith('diglota-submit-err:')), false);
+  assert.equal(notifications.some((n) => n.id === 'diglota-started:ctx-job-1'), true);
+}
+
+console.log('node race and concurrency checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Node race tests failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "node race and concurrency checks passed" in proc.stdout
+
+
+def test_popup_races_and_error_handling_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+function makeNode(id = '', extra = {}) {
+  const classes = new Set();
+  const listeners = new Map();
+  return {
+    id,
+    hidden: false,
+    disabled: false,
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    title: '',
+    dataset: { ...(extra.dataset || {}) },
+    classList: {
+      toggle(cls, force) { force ? classes.add(cls) : classes.delete(cls); },
+      remove(cls) { classes.delete(cls); },
+      contains(cls) { return classes.has(cls); },
+    },
+    addEventListener(evt, fn) {
+      if (!listeners.has(evt)) listeners.set(evt, []);
+      listeners.get(evt).push(fn);
+    },
+    async trigger(evt, eventObj) {
+      const fns = listeners.get(evt) || [];
+      for (const fn of fns) {
+        await fn(eventObj || { target: this });
+      }
+    },
+    scrollIntoView() {},
+    closest() { return null; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    ...extra,
+  };
+}
+
+const byId = new Map();
+for (const id of [
+  'btn-theme', 'btn-options', 'btn-offline-options', 'btn-retry',
+  'btn-open-app-settings', 'btn-open-library', 'btn-switch-edit', 'btn-submit',
+  'status-pill', 'status-text', 'offline-panel', 'llm-warning',
+  'capture-section', 'weave-section', 'jobs-section', 'jobs-error',
+  'capture-loading', 'capture-error', 'capture-error-text', 'capture-ready',
+  'clip-title', 'clip-meta', 'clip-warnings', 'excerpt-box', 'clip-excerpt',
+  'edit-text-field', 'clip-text', 'submit-error', 'weave-controls-host',
+]) {
+  byId.set(id, makeNode(id));
+}
+byId.get('btn-submit').textContent = 'Weave & save to Diglota';
+
+const modePage = makeNode('', { dataset: { mode: 'page' } });
+const modeSel = makeNode('', { dataset: { mode: 'selection' } });
+const modeEdit = makeNode('', { dataset: { mode: 'edit' } });
+const modeChips = makeNode('mode-chips', {
+  querySelector(sel) {
+    if (sel === '[data-mode="selection"]') return modeSel;
+    return null;
+  },
+  querySelectorAll(sel) {
+    if (sel === '[data-mode]') return [modePage, modeSel, modeEdit];
+    return [];
+  },
+});
+byId.set('mode-chips', modeChips);
+
+let cancelButtons = [];
+const jobsList = makeNode('jobs-list', {
+  querySelectorAll(sel) {
+    if (sel === '[data-job-cancel]') return cancelButtons;
+    return [];
+  },
+});
+Object.defineProperty(jobsList, 'innerHTML', {
+  get() { return this._html || ''; },
+  set(val) {
+    this._html = val;
+    cancelButtons = [];
+    const matches = [...String(val).matchAll(/data-job-cancel="([^"]+)"/g)];
+    for (const m of matches) {
+      const card = { dataset: { jobId: m[1] } };
+      cancelButtons.push(makeNode('', {
+        dataset: { jobCancel: m[1] },
+        closest(sel) { return sel === '[data-job-id]' ? card : null; },
+      }));
+    }
+  },
+});
+byId.set('jobs-list', jobsList);
+
+globalThis.document = {
+  documentElement: { dataset: {} },
+  querySelector(sel) {
+    if (sel.startsWith('#')) return byId.get(sel.slice(1)) || null;
+    return null;
+  },
+  querySelectorAll() { return []; },
+};
+const windowListeners = new Map();
+globalThis.window = {
+  matchMedia: () => ({ matches: false }),
+  addEventListener(evt, fn) {
+    if (!windowListeners.has(evt)) windowListeners.set(evt, []);
+    windowListeners.get(evt).push(fn);
+  },
+};
+
+const bgCalls = [];
+let storedJobs = [
+  { id: 'old-job', status: 'running', title: 'Old Job', baseUrl: 'http://127.0.0.1:8787', created_at: 50 },
+];
+let cancelShouldFail = true;
+
+globalThis.chrome = {
+  storage: {
+    local: {
+      async get() { return {}; },
+      async set() {},
+    },
+  },
+  tabs: {
+    async query() { return [{ id: 1, url: 'https://example.com/post' }]; },
+  },
+  scripting: {
+    async executeScript() {
+      return [{
+        result: {
+          ok: true,
+          url: 'https://example.com/post',
+          title: 'Raw Browser Tab Title | Site',
+          html: '<html><head><meta property="og:title" content="Clean OG Title"></head><body><p>Body text.</p></body></html>',
+          selectionText: '',
+          fallbackText: '',
+        },
+      }];
+    },
+  },
+  runtime: {
+    openOptionsPage() {},
+    async sendMessage(msg) {
+      bgCalls.push(msg);
+      if (msg.action === 'getState') {
+        return { ok: true, jobs: storedJobs, choice: { level: 'auto', ratio: null, weave: 'chunk' } };
+      }
+      if (msg.action === 'discover') {
+        return {
+          ok: true,
+          baseUrl: 'http://127.0.0.1:18787',
+          status: { app: 'diglota', mode: 'desktop', weave_ready: true, language: { base: { code: 'en' }, target: { code: 'es', name: 'Spanish' } } },
+        };
+      }
+      if (msg.action === 'pollNow') {
+        return { ok: true, jobs: storedJobs };
+      }
+      if (msg.action === 'trackJob') {
+        storedJobs = [msg.job, ...storedJobs.filter((j) => j.id !== msg.job.id)];
+        return { ok: true, jobs: storedJobs };
+      }
+      if (msg.action === 'cancelJob') {
+        if (cancelShouldFail) {
+          return { ok: false, error: 'Server unreachable' };
+        }
+        return { ok: true, jobs: [] };
+      }
+      return { ok: true };
+    },
+  },
+};
+
+const inspectCalls = [];
+let secondInspectDeferred = null;
+let secondInspectSignal = null;
+
+globalThis.fetch = async (url, init) => {
+  if (url.endsWith('/api/import/options')) {
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        default_level: 'B1',
+        levels: [{ code: 'auto', name: 'Auto', grammar: '', suggested_ratio: 0.35 }],
+        amounts: [],
+        weaves: [],
+      }),
+    };
+  }
+  if (url.endsWith('/api/import/preview')) {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ description: 'Preview', ratio: 0.35 }) };
+  }
+  if (url.endsWith('/api/import/inspect')) {
+    const parsed = JSON.parse(init.body);
+    inspectCalls.push(parsed);
+    if (inspectCalls.length === 1) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true,
+          title: 'Clean OG Title',
+          words: 120,
+          paragraphs: 2,
+          plain_text: 'Extracted page body.',
+          excerpt: 'Extracted page body.',
+        }),
+      };
+    }
+    secondInspectSignal = init.signal;
+    return new Promise((resolve) => {
+      secondInspectDeferred = () => resolve({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true,
+          title: 'STALE TITLE',
+          words: 999,
+          paragraphs: 9,
+          plain_text: 'STALE OVERWRITE TEXT',
+        }),
+      });
+    });
+  }
+  if (url.endsWith('/api/import') && init?.method === 'POST') {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ job_id: 'popup-job-1', status: 'queued' }) };
+  }
+  if (url.endsWith('/api/jobs/popup-job-1')) {
+    throw new Error('transient GET 503');
+  }
+  throw new Error(`Unexpected fetch: ${url}`);
+};
+
+await importLocal('packages/extension/popup.js');
+await new Promise((r) => setTimeout(r, 40));
+
+assert.equal(inspectCalls.length, 1);
+assert.equal(inspectCalls[0].title_hint, null);
+assert.equal(byId.get('clip-title').value, 'Clean OG Title');
+
+assert.equal(cancelButtons.length, 1);
+await cancelButtons[0].trigger('click');
+const cancelMsg = bgCalls.find((m) => m.action === 'cancelJob');
+assert.equal(cancelMsg.baseUrl, 'http://127.0.0.1:8787');
+assert.equal(cancelButtons[0].disabled, false);
+assert.equal(byId.get('jobs-error').hidden, false);
+assert.equal(byId.get('jobs-error').textContent, 'Server unreachable');
+
+await byId.get('btn-submit').trigger('click');
+await new Promise((r) => setTimeout(r, 30));
+const trackCall = bgCalls.find((m) => m.action === 'trackJob' && m.job?.id === 'popup-job-1');
+assert.ok(trackCall, 'stub job must be tracked immediately after POST /api/import');
+assert.equal(byId.get('btn-submit').textContent, 'Queued in Diglota');
+assert.equal(byId.get('submit-error').hidden, true);
+
+await modePage.trigger('click');
+await new Promise((r) => setTimeout(r, 10));
+assert.equal(inspectCalls.length, 2);
+await modeEdit.trigger('click');
+assert.equal(secondInspectSignal?.aborted, true, 'switching mode must abort prior inspect');
+byId.get('clip-text').value = 'My custom edited text';
+await byId.get('clip-text').trigger('input');
+assert.equal(byId.get('btn-submit').textContent, 'Weave & save to Diglota');
+assert.equal(byId.get('btn-submit').disabled, false);
+
+secondInspectDeferred();
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(byId.get('clip-text').value, 'My custom edited text');
+assert.match(byId.get('clip-meta').textContent, /\(edited\)/);
+
+for (const fn of windowListeners.get('unload') || []) fn();
+console.log('node popup checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Node popup tests failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "node popup checks passed" in proc.stdout
+
+
+def test_build_extension_module_importable(tmp_path: Path) -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import pathlib, tools.build_extension as m; "
+                f"archive = m.build_extension_zip(pathlib.Path({str(tmp_path)!r})); "
+                "assert archive.is_file() and archive.stat().st_size > 0; "
+                "print(archive.name)"
+            ),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"python -m tools.build_extension import failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "diglota-extension-" in proc.stdout

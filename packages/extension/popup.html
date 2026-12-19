@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="paper">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diglota Clipper</title>
+<link rel="stylesheet" href="vendor/tokens.css">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <div class="brand">
+      <img class="brand-mark mark-light" src="vendor/brand/diglota-mark.svg" alt="" aria-hidden="true">
+      <img class="brand-mark mark-dark" src="vendor/brand/diglota-mark-night.svg" alt="" aria-hidden="true">
+      <span class="brand-name">Diglota</span>
+    </div>
+    <div class="head-right">
+      <span class="status-pill" id="status-pill" title="Connection status">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">Connecting…</span>
+      </span>
+      <button type="button" class="icon-chip" id="btn-theme" title="Cycle theme (Paper / Sepia / Night)" aria-label="Cycle theme">Paper</button>
+      <button type="button" class="icon-chip" id="btn-options" title="Extension server settings" aria-label="Server settings">Settings</button>
+    </div>
+  </header>
+
+  <main class="main" id="main">
+    <section class="card notice" id="offline-panel" hidden>
+      <h2 class="card-title">Diglota is not running</h2>
+      <p class="small muted">Start the Diglota web server or Windows desktop app on this machine, then retry.</p>
+      <div class="row">
+        <button type="button" class="btn primary sm" id="btn-retry">Retry</button>
+        <button type="button" class="btn sm" id="btn-offline-options">Server settings</button>
+      </div>
+    </section>
+
+    <section class="card warn-card" id="llm-warning" hidden>
+      <div class="warn-body">
+        <strong>Connect an AI model to weave pages</strong>
+        <p class="small muted">Diglota is connected, but no weaving model is configured yet.</p>
+      </div>
+      <button type="button" class="btn sm" id="btn-open-app-settings">Open Diglota</button>
+    </section>
+
+    <section class="card" id="capture-section" hidden>
+      <div class="section-head">
+        <div class="chips" id="mode-chips" role="tablist" aria-label="Capture mode">
+          <button type="button" class="choice sm active" data-mode="page" role="tab">Whole page</button>
+          <button type="button" class="choice sm" data-mode="selection" role="tab" disabled>Selection</button>
+          <button type="button" class="choice sm" data-mode="edit" role="tab">Edit text</button>
+        </div>
+      </div>
+
+      <div id="capture-loading" class="loading-row" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="small muted">Reading current page…</span>
+      </div>
+
+      <div id="capture-error" class="error-box" hidden>
+        <p id="capture-error-text"></p>
+        <div class="row" style="margin-top:8px">
+          <button type="button" class="btn sm" id="btn-switch-edit">Paste or edit text instead</button>
+        </div>
+      </div>
+
+      <div id="capture-ready" hidden>
+        <div class="field">
+          <label for="clip-title">Title</label>
+          <input type="text" id="clip-title" placeholder="Article title">
+        </div>
+
+        <div class="meta-line" id="clip-meta"></div>
+        <div class="warnings-box" id="clip-warnings" hidden></div>
+
+        <details class="excerpt-box" id="excerpt-box" hidden>
+          <summary>Preview extracted text</summary>
+          <p class="excerpt-text" id="clip-excerpt"></p>
+        </details>
+
+        <div class="field" id="edit-text-field" hidden>
+          <label for="clip-text">Article text</label>
+          <textarea id="clip-text" rows="7" placeholder="Edit or paste article text. Keep blank lines between paragraphs."></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="weave-section" hidden>
+      <div id="weave-controls-host"></div>
+      <div class="submit-row">
+        <button type="button" class="btn primary full" id="btn-submit">Weave &amp; save to Diglota</button>
+      </div>
+      <p class="small error-inline" id="submit-error" hidden></p>
+    </section>
+
+    <section class="card" id="jobs-section" hidden>
+      <div class="jobs-head">
+        <h2 class="card-title">Weaving jobs</h2>
+        <button type="button" class="btn ghost xs" id="btn-open-library">Open library</button>
+      </div>
+      <p class="small error-inline" id="jobs-error" hidden></p>
+      <div class="jobs-list" id="jobs-list"></div>
+    </section>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

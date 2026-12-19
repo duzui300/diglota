@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="paper">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diglota Clipper Settings</title>
+<link rel="stylesheet" href="vendor/tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--page);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .wrap {
+    max-width: 520px;
+    margin: 0 auto;
+    padding: 20px;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .brand-mark { width: 24px; height: 24px; }
+  .mark-dark { display: none; }
+  :root[data-theme="night"] .mark-light { display: none; }
+  :root[data-theme="night"] .mark-dark { display: block; }
+  h1 {
+    margin: 0;
+    font-family: var(--serif);
+    font-size: 20px;
+    font-weight: 600;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .field { margin-bottom: 12px; }
+  .field label {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-2);
+    margin-bottom: 5px;
+  }
+  .field input {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--page);
+    color: var(--ink);
+    font: inherit;
+  }
+  .field input:focus {
+    outline: 2px solid var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .small { font-size: 12.5px; }
+  .muted { color: var(--ink-2); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn {
+    padding: 7px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--page);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 560;
+    cursor: pointer;
+  }
+  .btn:hover { border-color: var(--ink-3); }
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-on);
+  }
+  .btn.primary:hover { background: var(--accent-ink); border-color: var(--accent-ink); }
+  .status {
+    margin-top: 10px;
+    font-size: 12.5px;
+    min-height: 20px;
+  }
+  .status.ok { color: var(--good); }
+  .status.err { color: var(--bad); }
+  code.id-box {
+    display: inline-block;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--page);
+    font-family: var(--mono);
+    font-size: 12.5px;
+    user-select: all;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <img class="brand-mark mark-light" src="vendor/brand/diglota-mark.svg" alt="" aria-hidden="true">
+      <img class="brand-mark mark-dark" src="vendor/brand/diglota-mark-night.svg" alt="" aria-hidden="true">
+      <h1>Diglota Clipper Settings</h1>
+    </header>
+
+    <section class="card">
+      <div class="field">
+        <label for="server-url">Local Diglota server URL (optional)</label>
+        <input type="url" id="server-url" placeholder="Auto-detect (http://127.0.0.1:8787 or desktop app)">
+      </div>
+      <p class="small muted" style="margin:0 0 12px">
+        Leave blank for automatic discovery across web (<code>:8787</code>) and desktop (<code>:18787–18791</code>).
+        Only local loopback addresses (<code>127.0.0.1</code> or <code>localhost</code>) are allowed.
+      </p>
+      <div class="row">
+        <button type="button" class="btn primary" id="btn-save">Save</button>
+        <button type="button" class="btn" id="btn-test">Test connection</button>
+        <button type="button" class="btn" id="btn-reset">Reset to auto-discovery</button>
+      </div>
+      <div class="status" id="status-msg" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card">
+      <div class="field" style="margin-bottom:8px">
+        <label>Extension ID</label>
+        <div class="row">
+          <code class="id-box" id="ext-id">Loading…</code>
+          <button type="button" class="btn" id="btn-copy-id">Copy</button>
+        </div>
+      </div>
+      <p class="small muted" style="margin:0">
+        Optional: set <code>DIGLOT_ALLOWED_EXTENSION_IDS</code> in your Diglota <code>.env</code> to restrict local API access to this extension ID.
+      </p>
+    </section>
+  </div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

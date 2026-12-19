@@ -110,6 +110,8 @@ DIGLOT_CORPUS=./corpus
 DIGLOT_DATA=./data
 DIGLOT_PROXY=
 DIGLOT_PAIR=en-es
+# Optional: restrict local extension API access to specific Chrome/Firefox extension IDs
+DIGLOT_ALLOWED_EXTENSION_IDS=
 ```
 
 > **Key and network safety.** API keys never leave the server (`repr=False` on `Settings`; the browser receives only `key_set` and a masked `key_hint`). Changing an endpoint origin clears any saved key for that role unless you enter a new one. Mutating endpoints enforce same-origin CSRF checks, and URL fetching blocks loopback, private, link-local, and non-global IP targets.
@@ -147,7 +149,7 @@ DIGLOT_PAIR=en-es
 ![Library shelves and vocabulary coverage](assets/library.png)
 
 - **Instant filtering and sorting.** Filter lessons by reading status (`All`, `Unread`, `Started`, `Finished`) and search query in memory. Sort by **Recommended**, **% Known**, **Shortest**, **Level**, or **Recent**.
-- **Weave from URLs, local files, or pasted text.** Click **+ Weave** to import from a web URL, drop a local `.epub` (with pure-Python chapter extraction and chapter picker), `.txt`, or `.md` file, or paste article text. Pick **Level** (`A1` through `C1` or `Auto`), **Target share** (`15%` to `75%`), and **Weave mode** (`Mixed` or `Whole sentences`).
+- **Weave from URLs, local files, pasted text, or the browser extension.** Click **+ Weave** to import from a web URL, drop a local `.epub` (with pure-Python chapter extraction and chapter picker), `.txt`, or `.md` file, or paste article text. For logged-in, JS-rendered, or paywalled pages, install the zero-build MV3 **Diglota Clipper** extension from [`packages/extension/`](packages/extension/README.md) to capture the active tab or selection straight into Diglota. Pick **Level** (`A1` through `C1` or `Auto`), **Target share** (`15%` to `75%`), and **Weave mode** (`Mixed` or `Whole sentences`).
 - **Deck-aware weaving.** The weaver passes your mature words so they appear without inline glosses and recycles due or struggling words in new sentences.
 - **Portable `.md` lesson sharing (`diglot/1`).** Export any lesson as a self-contained Markdown file with digest metadata and `- **Language Pair:**` header, or import shared `.md` lessons completely offline.
 

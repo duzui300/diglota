@@ -7,26 +7,42 @@ import { fold } from './dom.js';
 let glossaryIndex = null;
 let glossaryLoading = null;
 
-export async function api(path, options = {}) {
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-Diglota-Request': '1',
-    ...(options.headers || {}),
-  };
-  const response = await fetch(path, {
-    ...options,
-    headers,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-  const text = await response.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
-  if (!response.ok) {
-    const detail = (data && (data.detail || data.error)) || `HTTP ${response.status}`;
-    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
-  }
-  return data;
+function joinBaseUrl(baseUrl, path) {
+  const base = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const target = String(path || '');
+  if (!base || /^https?:\/\//i.test(target)) return target;
+  return target.startsWith('/') ? `${base}${target}` : `${base}/${target}`;
 }
+
+export function createApiClient({ baseUrl = '', extraHeaders = {}, fetchImpl } = {}) {
+  return async function request(path, options = {}) {
+    const fetchFn = fetchImpl || fetch;
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Diglota-Request': '1',
+      ...extraHeaders,
+      ...(options.headers || {}),
+    };
+    const response = await fetchFn(joinBaseUrl(baseUrl, path), {
+      ...options,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+    const text = await response.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
+    if (!response.ok) {
+      const detail = (data && (data.detail || data.error)) || `HTTP ${response.status}`;
+      const error = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+      error.status = response.status;
+      error.data = data;
+      throw error;
+    }
+    return data;
+  };
+}
+
+export const api = createApiClient();
 
 export function invalidateGlossary() {
   glossaryIndex = null;

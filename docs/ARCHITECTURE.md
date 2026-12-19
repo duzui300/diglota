@@ -88,12 +88,13 @@ flowchart LR
 │   │   │   ├── srs.py                # Pure-Python FSRS-4.5 spaced repetition scheduler
 │   │   │   └── jobs.py               # Bounded thread-pool job manager with SQLite history & SSE stream
 │   │   └── tests/                    # Core pytest suite
-│   ├── ui/static/                    # Zero-build frontend (index.html, style.css, js/, brand/, fonts/)
+│   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, style.css, js/, brand/, fonts/)
+│   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests
 ├── corpus/                           # 13 starter lessons (7 en-es, 4 en-fr, 2 ja-ko)
 ├── assets/                           # Brand SVG sources & README screenshots
-├── tools/                            # bench_hotpaths.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, publish.py
+├── tools/                            # bench_hotpaths.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
 ├── docs/                             # ARCHITECTURE.md, LANGUAGE_PAIRS.md, API.md, DEVELOPMENT.md
 ├── run.py                            # Root launcher delegating to packages/web/run.py
 └── Open Diglota.vbs                  # Windows windowless browser launcher
@@ -151,7 +152,7 @@ Upgrading a v4 database takes an online SQLite backup into `data/backups/` and m
 
 ## 5. Security and concurrency boundaries
 
-- **Same-origin CSRF guard.** `same_origin_csrf_guard` rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE` requests whose `Origin` or `Referer` is not loopback (`127.0.0.1`, `localhost`, `::1`). Requests with `Origin: null` require the `X-Diglota-Request: 1` header.
-- **SSRF and payload caps (`fetch.py`).** Rejects non-`http(s)` schemes and loopback, private, link-local, multicast, reserved, or non-global IP targets across initial requests and HTTP redirects. Enforces a 5 MiB wire cap and 20 MiB decompression cap.
+- **Same-origin CSRF and extension guard.** `same_origin_csrf_guard` enforces loopback `Host` headers (blocking DNS rebinding) and rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE` requests from external websites. Valid `chrome-extension://` and `moz-extension://` origins (optionally pinned via `DIGLOT_ALLOWED_EXTENSION_IDS`) receive CORS headers only on an explicit clipping/job route allowlist and must send `X-Diglota-Request: 1` on mutations.
+- **SSRF and payload caps (`net.py` / `fetch.py`).** Rejects non-`http(s)` schemes and loopback, private, link-local, multicast, reserved, or non-global IP targets across initial requests and HTTP redirects with pinned-DNS connections. Enforces a 5 MiB wire cap and 20 MiB decompression cap.
 - **XSS and CSV formula defense.** Frontend validates `http(s):` via `safeHttpUrl()` before rendering external article links. `/api/export.csv` prefixes cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` with `'`.
 - **Thread safety and clean shutdown.** `App` synchronizes model reloads (`_model_lock`), glossary rebuilds (`_glossary_lock`), and singleflight lookup coalescing (`_inflight_lock`). `JobManager.stop()` wakes every open `/api/jobs/stream` subscriber with a sentinel so SSE streams exit immediately on shutdown.
