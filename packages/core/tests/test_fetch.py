@@ -201,3 +201,734 @@ def test_a_paste_too_short_to_be_an_article_is_refused():
 def test_an_empty_paste_is_refused():
     with pytest.raises(FetchError):
         blocks_from_text("   \n\n  ")
+
+
+def test_decode_html_bytes_honors_bom_header_and_meta_charsets():
+    from app.fetch import decode_html_bytes
+
+    utf8_bom = b"\xef\xbb\xbf<p>Caf\xc3\xa9</p>"
+    assert decode_html_bytes(utf8_bom) == "<p>Café</p>"
+
+    utf16_le = "<p>日本語の本文</p>".encode("utf-16")
+    assert decode_html_bytes(utf16_le) == "<p>日本語の本文</p>"
+
+    utf16_be = b"\xfe\xff" + "<p>Bonjour</p>".encode("utf-16-be")
+    assert decode_html_bytes(utf16_be) == "<p>Bonjour</p>"
+
+    sjis_html = '<html><head><meta charset="shift_jis"></head><body><p>東京の読書習慣</p></body></html>'.encode("shift_jis")
+    assert "東京の読書習慣" in decode_html_bytes(sjis_html)
+
+    # ISO-8859-1 / Latin-1 must map to cp1252 so smart quotes 0x93/0x94 decode cleanly.
+    win1252_html = (
+        b'<html><head><meta http-equiv="content-type" content="text/html; charset=iso-8859-1"></head>'
+        b"<body><p>\x93Smart quotes\x94 and an em\x97dash.</p></body></html>"
+    )
+    decoded_1252 = decode_html_bytes(win1252_html)
+    assert "\u201cSmart quotes\u201d" in decoded_1252
+    assert "\u2014" in decoded_1252
+
+    # Header charset overrides meta charset when no BOM is present.
+    header_override = (
+        '<html><head><meta charset="utf-8"></head><body><p>京都</p></body></html>'.encode("shift_jis")
+    )
+    assert "京都" in decode_html_bytes(header_override, header_charset="shift_jis")
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "javascript:alert(1)",
+        "data:text/html,<p>hi</p>",
+        "file:///etc/passwd",
+        "ftp://example.com/file",
+        "//example.com/protocol-relative",
+    ],
+)
+def test_fetch_url_rejects_disallowed_schemes_and_protocol_relative(bad_url: str):
+    from app.fetch import fetch_url
+
+    with pytest.raises(FetchError) as caught:
+        fetch_url(bad_url)
+    assert caught.value.code == "invalid_url"
+
+
+def test_unclosed_nav_and_outer_form_do_not_corrupt_extraction():
+    html = f"""
+    <html><head><title>Resilient Page</title></head><body>
+      <form id="aspnetForm">
+        <div class="top-bar"><nav><a href="/">Home</a><a href="/about">About</a></div>
+        <nav><a href="/broken">Unclosed Nav</a>
+        <article>
+          <p>{filler("resilience", 4)}</p>
+          <p>{filler("parsing", 4)}</p>
+        </article>
+      </form>
+    </body></html>
+    """
+    result = extract_article(html)
+    texts = [b["text"] for b in result["blocks"]]
+    assert result["words"] >= 120
+    assert any("resilience" in t for t in texts)
+    assert all("Unclosed Nav" not in t for t in texts)
+
+
+def test_article_header_h1_and_byline_retained_while_site_chrome_ignored():
+    html = f"""
+    <html>
+      <head>
+        <link rel="CANONICAL" href="https://example.com/canonical-post">
+      </head>
+      <body lang="en">
+        <header class="site-header"><a href="/">Home</a><a href="/news">News</a></header>
+        <article>
+          <header class="article-header">
+            <h1>Why Deep Reading Matters Today</h1>
+            <p class="byline">By Ada Lovelace</p>
+          </header>
+          <p>{filler("deep reading", 4)}</p>
+          <p>{filler("attention", 4)}</p>
+        </article>
+        <footer class="site-footer"><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>
+      </body>
+    </html>
+    """
+    result = extract_article(html)
+    assert result["title"] == "Why Deep Reading Matters Today"
+    assert result["byline"] == "Ada Lovelace"
+    assert result["canonical_url"] == "https://example.com/canonical-post"
+    assert all("Privacy" not in b["text"] for b in result["blocks"])
+
+
+def test_inline_spacing_and_no_double_unescape():
+    html = f"""
+    <html lang="en"><body><article>
+      <p>It was <b>un</b>believable to see <b>this</b> <i>now</i>, and <span>東京</span>に行く is natural. {filler("inline", 4)}</p>
+      <p>In HTML examples write &amp;lt;div&amp;gt; and &lt;span&gt; without losing literal entities. {filler("entities", 4)}</p>
+    </article></body></html>
+    """
+    result = extract_article(html)
+    joined = "\n".join(b["text"] for b in result["blocks"])
+    assert "unbelievable" in joined
+    assert "un believable" not in joined
+    assert "see this now" in joined
+    assert "東京に行く" in joined
+    assert "東京 に行く" not in joined
+    assert "&lt;div&gt;" in joined
+    assert "<span>" in joined
+    assert result["lang"] == "en"
+
+
+def test_cjk_short_character_paragraphs_extract_cleanly():
+    ja_paras = [
+        f"<p>毎朝静かな図書館で本を読む習慣は、語彙力と読解力を着実に伸ばす第{i}の方法である。</p>"
+        for i in range(1, 12)
+    ]
+    html = f"""
+    <html lang="ja"><head><title>読書の力</title></head>
+    <body><article>{''.join(ja_paras)}</article></body></html>
+    """
+    assert all(len(p) < 60 for p in ja_paras)
+    result = extract_article(html)
+    assert result["title"] == "読書の力"
+    assert result["words"] >= 120
+    assert len(result["blocks"]) >= 8
+
+
+def test_negative_hint_boundaries_do_not_penalize_commentary_or_shareholder():
+    html = f"""
+    <html><body>
+      <div class="sidebar comments">
+        <p>{filler("noise", 1)}</p>
+        <p>{filler("other", 1)}</p>
+      </div>
+      <div class="commentary shareholder-update post-metadata">
+        <p>{filler("quarterly essay", 5)}</p>
+        <p>{filler("long term thinking", 5)}</p>
+      </div>
+    </body></html>
+    """
+    result = extract_article(html)
+    joined = " ".join(b["text"] for b in result["blocks"])
+    assert "quarterly essay" in joined
+    assert "noise" not in joined
+
+
+def test_json_ld_graph_provides_metadata_and_article_body_fallback():
+    import json as _json
+
+    ld = {
+        "@context": "https://schema.org",
+        "@graph": [
+            {"@type": "WebSite", "name": "Example Daily"},
+            {
+                "@type": "NewsArticle",
+                "headline": "Structured Fallback Headline",
+                "author": [{"@type": "Person", "name": "Elena Rostova"}],
+                "mainEntityOfPage": {"@id": "https://example.com/ld-story"},
+                "articleBody": f"{filler('structured', 4)}\n\n{filler('metadata', 4)}",
+            },
+        ],
+    }
+    html = f"""
+    <html>
+      <head>
+        <script type="application/ld+json">{_json.dumps(ld)}</script>
+      </head>
+      <body><div id="app"></div></body>
+    </html>
+    """
+    result = extract_article(html)
+    assert result["title"] == "Structured Fallback Headline"
+    assert result["byline"] == "Elena Rostova"
+    assert result["canonical_url"] == "https://example.com/ld-story"
+    assert result["words"] >= 120
+    assert result["warnings"]
+
+
+def test_anti_bot_paywall_and_spa_diagnostics(monkeypatch):
+    from app import fetch, net
+
+    def raise_cf(*args, **kwargs):
+        raise net.NetError(
+            "the site returned HTTP 403",
+            code="http_error",
+            status_code=403,
+            headers={"cf-mitigated": "challenge", "server": "cloudflare"},
+            body=b"<title>Just a moment...</title><div id='challenge-platform'></div>",
+        )
+
+    monkeypatch.setattr(net, "http_request", raise_cf)
+    with pytest.raises(FetchError) as cf_err:
+        fetch.fetch_url("https://protected.example/post")
+    assert cf_err.value.code == "bot_challenge"
+    assert cf_err.value.suggest_extension is True
+    assert "extension" in str(cf_err.value).lower()
+
+    paywall_html = """
+    <html><head>
+      <script type="application/ld+json">
+        {"@type": "NewsArticle", "headline": "Locked", "isAccessibleForFree": false}
+      </script>
+    </head><body><article><p>A brief teaser paragraph before the paywall gate appears here.</p></article></body></html>
+    """
+    with pytest.raises(FetchError) as pw_err:
+        extract_article(paywall_html)
+    assert pw_err.value.code == "paywall"
+    assert pw_err.value.suggest_extension is True
+
+    spa_html = """
+    <html><body><div id="__next"></div><script src="/bundle.js"></script></body></html>
+    """
+    with pytest.raises(FetchError) as spa_err:
+        extract_article(spa_html)
+    assert spa_err.value.code == "js_required"
+    assert spa_err.value.suggest_extension is True
+
+
+def test_hidden_elements_including_diglota_hidden_are_skipped():
+    html = f"""
+    <html><body><article>
+      <div data-diglota-hidden="1"><div>Nested invisible drawer text that must not appear.</div>Still hidden text.</div>
+      <div hidden><p>HTML hidden block that must be skipped completely.</p></div>
+      <span aria-hidden="true">Decorative icon text</span>
+      <p>{filler("visible prose", 4)}</p>
+      <p>{filler("clean extraction", 4)}</p>
+    </article></body></html>
+    """
+    result = extract_article(html)
+    joined = " ".join(b["text"] for b in result["blocks"])
+    assert "visible prose" in joined
+    assert "invisible drawer" not in joined
+    assert "Still hidden text" not in joined
+    assert "HTML hidden block" not in joined
+    assert "Decorative icon" not in joined
+
+
+def test_title_hint_preserves_short_non_punctuated_first_line():
+    first_line = "Prologue on the coastal trail"
+    body = f"{first_line}\n\n{filler('coastal walking', 6)}"
+    kept = blocks_from_text(body, title_hint="My Custom Lesson Title")
+    assert kept["blocks"][0]["text"] == first_line
+
+    matched = blocks_from_text(body, title_hint=first_line)
+    assert matched["title"] == first_line
+    assert matched["blocks"][0]["text"] != first_line
+
+
+def test_import_article_html_source_skips_network_fetch_and_weaves(tmp_path: Path, monkeypatch):
+    import types
+    from app import ingest
+    from app.config import Settings
+
+    def fail_fetch(*args, **kwargs):
+        raise AssertionError("fetch_url must not be called for html imports")
+
+    monkeypatch.setattr(ingest, "fetch_url", fail_fetch)
+
+    class StubClient:
+        model = "stub-model"
+        is_local = True
+        api_key = ""
+
+        def complete_json(self, prompt, **kwargs):
+            if '"items"' in prompt:
+                return {"items": [{"target": "el camino", "gloss": "the path"}], "level": "B1"}, None
+            return {"vocab": [], "grammar": []}, None
+
+        def complete(self, prompt, **kwargs):
+            from app.llm import LLMResult
+            return LLMResult(
+                text=(
+                    "Extensive reading along **el camino** (*the path*) builds strong fluency "
+                    "para los lectores que disfrutan de textos largos cada mañana en casa.\n\n"
+                    "@@@\n\n"
+                    "Every paragraph keeps **el camino** (*the path*) clear mientras el texto "
+                    "avanza con frases naturales en español durante la lectura diaria."
+                ),
+                model="stub-model",
+            )
+
+    tutor = types.SimpleNamespace(client=StubClient(), pair=None)
+    settings = Settings(corpus_dir=tmp_path / "corpus", data_dir=tmp_path / "data")
+    html = f"""
+    <html><head><title>Captured Essay</title></head><body><article>
+      <p>{filler("mountain trail", 4)}</p>
+      <p>{filler("evening reading", 4)}</p>
+    </article></body></html>
+    """
+    report = ingest.import_article(
+        html=html,
+        source_url="https://example.com/captured",
+        settings=settings,
+        tutor=tutor,
+        ratio=0.35,
+    )
+    assert report["title"] == "Captured Essay"
+    assert report["url"] == "https://example.com/captured"
+    assert Path(report["path"]).exists()
+
+    source_report = ingest.import_article(
+        source=ingest.HtmlSource(
+            html=html,
+            source_url="https://example.com/captured-source",
+            title_hint="Explicit Source Title",
+        ),
+        settings=settings,
+        tutor=tutor,
+        ratio=0.35,
+    )
+    assert source_report["title"] == "Explicit Source Title"
+    assert source_report["url"] == "https://example.com/captured-source"
+
+
+def test_div_br_prose_fallback_extracts_articles_without_p_tags():
+    html = f"""
+    <html><head><title>Old Blog</title></head><body>
+      <div class="post-content">
+        {filler("vintage blogging", 4)}<br><br>
+        {filler("classic layout", 4)}
+      </div>
+    </body></html>
+    """
+    result = extract_article(html)
+    assert result["title"] == "Old Blog"
+    assert result["words"] >= 120
+    assert len(result["blocks"]) == 2
+
+
+def test_build_anchors_reraises_job_cancelled_instead_of_swallowing(tmp_path: Path, monkeypatch):
+    import types
+    from app import ingest
+    from app.config import Settings
+
+    class JobCancelled(RuntimeError):
+        pass
+
+    class AnchorCancelClient:
+        model = "stub-model"
+        is_local = True
+        api_key = ""
+
+        def complete_json(self, prompt, **kwargs):
+            if '"items"' in prompt:
+                return {"items": [{"target": "el camino", "gloss": "the path"}], "level": "B1"}, None
+            raise JobCancelled("cancelled during anchors")
+
+        def complete(self, prompt, **kwargs):
+            from app.llm import LLMResult
+            return LLMResult(
+                text=(
+                    "Extensive reading along **el camino** (*the path*) builds strong fluency "
+                    "para los lectores que disfrutan de textos largos cada mañana en casa.\n\n"
+                    "@@@\n\n"
+                    "Every paragraph keeps **el camino** (*the path*) clear mientras el texto "
+                    "avanza con frases naturales en español durante la lectura diaria."
+                ),
+                model="stub-model",
+            )
+
+    tutor = types.SimpleNamespace(client=AnchorCancelClient(), pair=None)
+    settings = Settings(corpus_dir=tmp_path / "corpus", data_dir=tmp_path / "data")
+    text = f"{filler('mountain trail', 4)}\n\n{filler('evening reading', 4)}"
+    with pytest.raises(JobCancelled):
+        ingest.import_article(text=text, title_hint="Anchor Cancel", settings=settings, tutor=tutor)
+
+
+def test_parallel_weave_cancellation_exits_promptly_without_hanging(tmp_path: Path, monkeypatch):
+    import threading
+    import time
+    import types
+    from app import ingest
+    from app.config import Settings
+
+    class JobCancelled(RuntimeError):
+        pass
+
+    cancel_flag = threading.Event()
+    worker_entered = threading.Event()
+    release_workers = threading.Event()
+
+    class CancelProgress:
+        def step(self, name: str, **kwargs):
+            pass
+
+        def check(self):
+            if cancel_flag.is_set():
+                raise JobCancelled("cancelled by user")
+
+    call_num = 0
+
+    def slow_weave_chunk(tutor, *, chunk, focus, target, level, weave, **kwargs):
+        nonlocal call_num
+        call_num += 1
+        if call_num == 1:
+            return ingest.WovenChunk(paragraphs=["Primer párrafo tejido en español con calma."])
+        worker_entered.set()
+        release_workers.wait(5.0)
+        return ingest.WovenChunk(paragraphs=["Segundo párrafo."])
+
+    monkeypatch.setattr(ingest, "weave_chunk", slow_weave_chunk)
+    monkeypatch.setattr(
+        ingest,
+        "choose_focus_vocabulary",
+        lambda *a, **kw: [{"target": "el libro", "gloss": "the book"}],
+    )
+
+    tutor = types.SimpleNamespace(
+        client=types.SimpleNamespace(model="cloud-model", is_local=False, api_key="sk-test"),
+        pair=None,
+    )
+    settings = Settings(corpus_dir=tmp_path / "corpus", data_dir=tmp_path / "data")
+    # Build enough paragraphs to split into 3+ chunks so remaining runs in ThreadPoolExecutor.
+    big_text = "\n\n".join(filler(f"topic {i}", 12) for i in range(6))
+
+    def trigger_cancel():
+        worker_entered.wait(2.0)
+        cancel_flag.set()
+
+    canceller = threading.Thread(target=trigger_cancel, daemon=True)
+    canceller.start()
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(JobCancelled):
+            ingest.import_article(
+                text=big_text,
+                title_hint="Long Essay",
+                settings=settings,
+                tutor=tutor,
+                progress=CancelProgress(),
+            )
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5, f"parallel cancellation hung for {elapsed:.2f}s"
+    finally:
+        release_workers.set()
+
+
+def test_llm_bounded_response_cap_and_fast_cancel_during_backoff(monkeypatch):
+    import io
+    import time
+    from app.llm import LLMClient, LLMError, MAX_LLM_RESPONSE_BYTES
+
+    class JobCancelled(RuntimeError):
+        pass
+
+    oversized = b"{" + (b"a" * (MAX_LLM_RESPONSE_BYTES + 1024)) + b"}"
+    monkeypatch.setattr(
+        "app.llm.urllib.request.urlopen",
+        lambda req, timeout=None: io.BytesIO(oversized),
+    )
+    client = LLMClient("https://example.invalid/v1", "sk-test", "demo", max_attempts=1)
+    with pytest.raises(LLMError, match="4 MiB"):
+        client.complete("hi")
+
+    def fail_network(req, timeout=None):
+        raise OSError("temporary disconnect")
+
+    monkeypatch.setattr("app.llm.urllib.request.urlopen", fail_network)
+    checks = 0
+
+    def cancel_after_first():
+        nonlocal checks
+        checks += 1
+        if checks >= 2:
+            raise JobCancelled("stopped")
+
+    retry_client = LLMClient("https://example.invalid/v1", "sk-test", "demo", max_attempts=3)
+    started = time.monotonic()
+    with pytest.raises(JobCancelled):
+        retry_client.complete("hi", cancel_check=cancel_after_first)
+    assert time.monotonic() - started < 0.6
+
+
+def test_llm_sse_enforces_response_size_cap_and_propagates_abort_weave(monkeypatch):
+    import io
+    from app.ingest import _AbortWeave, _AbortableProgress
+    from app.llm import LLMClient, LLMError, MAX_LLM_RESPONSE_BYTES
+
+    class FakeSSEResponse:
+        headers = {"Content-Type": "text/event-stream"}
+
+        def __init__(self, payload: bytes) -> None:
+            self._buf = io.BytesIO(payload)
+
+        def readline(self, size: int = -1) -> bytes:
+            return self._buf.readline(size)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    chunk_line = b'data: {"choices":[{"delta":{"content":"' + (b"x" * 65536) + b'"}}]}\n'
+    oversized_sse = chunk_line * ((MAX_LLM_RESPONSE_BYTES // len(chunk_line)) + 2)
+    monkeypatch.setattr(
+        "app.llm.urllib.request.urlopen",
+        lambda req, timeout=None: FakeSSEResponse(oversized_sse),
+    )
+    client = LLMClient("https://example.invalid/v1", "sk-test", "demo", max_attempts=1)
+    with pytest.raises(LLMError, match="4 MiB"):
+        client.complete("hi", stream=True)
+
+    with pytest.raises(LLMError, match="4 MiB"):
+        list(client.stream_chat(None, "hi"))
+
+    def abort_check():
+        raise _AbortWeave("aborted")
+
+    monkeypatch.setattr("app.llm.urllib.request.urlopen", lambda req, timeout=None: FakeSSEResponse(b""))
+    with pytest.raises(_AbortWeave):
+        client.complete("hi", cancel_check=abort_check)
+
+    with pytest.raises(_AbortWeave):
+        list(client.stream_chat(None, "hi", cancel_check=abort_check))
+
+    import threading
+
+    ev = threading.Event()
+    ev.set()
+    steps: list[str] = []
+
+    class DummyProgress:
+        def step(self, name: str, **kwargs):
+            steps.append(name)
+
+        def check(self):
+            pass
+
+    prog = _AbortableProgress(DummyProgress(), ev)
+    with pytest.raises(_AbortWeave):
+        prog.step("should abort")
+    assert steps == []
+
+
+def test_parallel_weave_does_not_cache_after_abort(tmp_path: Path, monkeypatch):
+    import threading
+    import time
+    import types
+    from app import ingest
+    from app.config import Settings
+
+    class JobCancelled(RuntimeError):
+        pass
+
+    cancel_flag = threading.Event()
+    worker_entered = threading.Event()
+    release_worker = threading.Event()
+    cache_puts: list[str] = []
+
+    class SpyCache:
+        def get(self, key: str):
+            return None
+
+        def put(self, key: str, value):
+            cache_puts.append(key)
+
+    class CancelProgress:
+        def step(self, name: str, **kwargs):
+            pass
+
+        def check(self):
+            if cancel_flag.is_set():
+                raise JobCancelled("cancelled")
+
+    call_num = 0
+
+    def slow_weave(tutor, *, chunk, focus, target, level, weave, **kwargs):
+        nonlocal call_num
+        call_num += 1
+        if call_num == 1:
+            return ingest.WovenChunk(paragraphs=["Primer párrafo tejido en español."])
+        worker_entered.set()
+        release_worker.wait(5.0)
+        return ingest.WovenChunk(paragraphs=["Late result after abort."])
+
+    monkeypatch.setattr(ingest, "weave_chunk", slow_weave)
+    monkeypatch.setattr(
+        ingest,
+        "choose_focus_vocabulary",
+        lambda *a, **kw: [{"target": "el libro", "gloss": "the book"}],
+    )
+
+    tutor = types.SimpleNamespace(
+        client=types.SimpleNamespace(model="cloud-model", is_local=False, api_key="sk-test"),
+        pair=None,
+    )
+    settings = Settings(corpus_dir=tmp_path / "corpus", data_dir=tmp_path / "data")
+    big_text = "\n\n".join(filler(f"topic {i}", 12) for i in range(6))
+
+    def trigger_cancel():
+        worker_entered.wait(2.0)
+        cancel_flag.set()
+
+    threading.Thread(target=trigger_cancel, daemon=True).start()
+    try:
+        with pytest.raises(JobCancelled):
+            ingest.import_article(
+                text=big_text,
+                title_hint="Abort Cache Guard",
+                settings=settings,
+                tutor=tutor,
+                progress=CancelProgress(),
+                cache=SpyCache(),
+            )
+        puts_before_release = len(cache_puts)
+        release_worker.set()
+        time.sleep(0.15)
+        assert len(cache_puts) == puts_before_release
+    finally:
+        release_worker.set()
+
+
+def test_decode_html_bytes_rejects_non_text_codecs_handles_utf32_and_meta_sniffing():
+    from app.fetch import _lookup_charset, decode_html_bytes
+
+    for bad_codec in ("base64", "hex", "zlib", "rot_13", "bz2"):
+        assert _lookup_charset(bad_codec) is None
+        decoded = decode_html_bytes(b"<p>Caf\xc3\xa9</p>", header_charset=bad_codec)
+        assert decoded == "<p>Café</p>"
+
+    utf32_le = b"\xff\xfe\x00\x00" + "<p>東京</p>".encode("utf-32-le")
+    assert decode_html_bytes(utf32_le) == "<p>東京</p>"
+
+    utf32_be = b"\x00\x00\xfe\xff" + "<p>Bonjour</p>".encode("utf-32-be")
+    assert decode_html_bytes(utf32_be) == "<p>Bonjour</p>"
+
+    # <meta name="description"> mentioning charset=shift_jis must not override UTF-8 body.
+    desc_trap = (
+        '<html><head><meta name="description" content="How charset=shift_jis works">'
+        '<meta charset="utf-8"></head><body><p>Café 東京</p></body></html>'
+    ).encode("utf-8")
+    assert "Café 東京" in decode_html_bytes(desc_trap)
+
+    # Invalid/non-text first <meta charset> must keep scanning to the valid <meta charset>.
+    second_meta = (
+        '<html><head><meta charset="base64"><meta charset="shift_jis"></head>'
+        '<body><p>東京の読書</p></body></html>'
+    ).encode("shift_jis")
+    assert "東京の読書" in decode_html_bytes(second_meta)
+
+
+def test_inline_whitespace_between_adjacent_spans_is_preserved():
+    html = f"""
+    <html lang="en"><body><article>
+      <p><span>Hello </span><span>world</span> and <span>good</span><span> morning</span>. {filler("spacing", 4)}</p>
+      <p>It was <b>un</b>believable in <span>東京</span>に行く. {filler("glue", 4)}</p>
+    </article></body></html>
+    """
+    result = extract_article(html)
+    joined = "\n".join(b["text"] for b in result["blocks"])
+    assert "Hello world" in joined
+    assert "Helloworld" not in joined
+    assert "good morning" in joined
+    assert "unbelievable" in joined
+    assert "東京に行く" in joined
+
+
+def test_mixed_single_p_and_br_prose_and_inline_phrasing_tags_survive():
+    html = f"""
+    <html><head><title>Mixed Layout</title></head><body>
+      <article>
+        <p>A brief introductory paragraph before the legacy break-separated body begins.</p>
+        {filler("first section", 4)} with <q>quoted text</q>, <ruby>漢字<rt>かんじ</rt></ruby>,
+        <ins>added phrase</ins>, <del>removed note</del>, <kbd>Ctrl+C</kbd>, and
+        <custom-tag>custom inline</custom-tag> plus <span>Hello </span><span>world</span>.<br><br>
+        {filler("second section", 4)}
+      </article>
+    </body></html>
+    """
+    result = extract_article(html)
+    joined = "\n".join(b["text"] for b in result["blocks"])
+    assert result["words"] >= 120
+    assert "introductory paragraph" in joined
+    assert "quoted text" in joined
+    assert "漢字" in joined
+    assert "added phrase" in joined
+    assert "removed note" in joined
+    assert "Ctrl+C" in joined
+    assert "custom inline" in joined
+    assert "Hello world" in joined
+    assert "Helloworld" not in joined
+
+
+def test_canonical_url_sanitization_and_jsonld_whitespace_body_ranking():
+    import json as _json
+
+    ld = [
+        {
+            "@type": "NewsArticle",
+            "headline": "Empty Body First",
+            "url": "javascript:alert(1)",
+            "articleBody": "   \n\t  ",
+        },
+        {
+            "@type": "NewsArticle",
+            "headline": "Valid Body Second",
+            "url": "https://example.com/valid-ld-story",
+            "articleBody": f"{filler('valid jsonld', 4)}\n\n{filler('second paragraph', 4)}",
+        },
+    ]
+    html = f"""
+    <html><head>
+      <link rel="canonical" href="javascript:alert(1)">
+      <meta property="og:url" content="http://example.com:99999/bad">
+      <script type="application/ld+json">{_json.dumps(ld)}</script>
+    </head><body><div id="app"></div></body></html>
+    """
+    result = extract_article(html)
+    assert result["title"] == "Valid Body Second"
+    assert result["canonical_url"] == "https://example.com/valid-ld-story"
+    assert result["words"] >= 120
+
+    unsafe_only = f"""
+    <html><head>
+      <link rel="canonical" href="javascript:alert(1)">
+    </head><body><article>
+      <p>{filler('safe body', 4)}</p>
+      <p>{filler('more body', 4)}</p>
+    </article></body></html>
+    """
+    safe_res = extract_article(unsafe_only)
+    assert safe_res["canonical_url"] is None
+

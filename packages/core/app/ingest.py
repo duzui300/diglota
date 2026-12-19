@@ -35,10 +35,10 @@ import re
 import textwrap
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any, Callable, Literal, Sequence
 
 from .diglot import parse_article, parse_spans
 from .fetch import (MIN_SOURCE_WORDS, FetchError, blocks_from_text,
@@ -193,6 +193,54 @@ class ImportError_(RuntimeError):
     """The article could not be fetched, woven, or validated."""
 
 
+@dataclass(frozen=True)
+class UrlSource:
+    kind: Literal["url"] = "url"
+    url: str = ""
+    title_hint: str | None = None
+
+
+@dataclass(frozen=True)
+class HtmlSource:
+    kind: Literal["html"] = "html"
+    html: str = ""
+    source_url: str = ""
+    title_hint: str | None = None
+
+
+@dataclass(frozen=True)
+class TextSource:
+    kind: Literal["text"] = "text"
+    text: str = ""
+    source_url: str | None = None
+    title_hint: str | None = None
+
+
+ImportSource = UrlSource | HtmlSource | TextSource
+
+
+class _AbortWeave(RuntimeError):
+    """Internal signal to stop sibling worker threads after cancellation or failure."""
+
+
+class _AbortableProgress:
+    """Progress wrapper that checks both the job cancel signal and a shared abort event."""
+
+    def __init__(self, inner: Any, abort_event: threading.Event) -> None:
+        self._inner = inner
+        self._abort_event = abort_event
+
+    def step(self, name: str, **kwargs: Any) -> None:
+        if self._abort_event.is_set():
+            raise _AbortWeave("aborted")
+        self._inner.step(name, **kwargs)
+
+    def check(self) -> None:
+        if self._abort_event.is_set():
+            raise _AbortWeave("aborted")
+        self._inner.check()
+
+
 class _SilentProgress:
     """Stand-in for the job context when import runs outside the job system."""
 
@@ -304,6 +352,7 @@ def choose_focus_vocabulary(
     tutor: Tutor, *, title: str, text: str, count: int = 6, level: Level | None = None,
     already_taught: Sequence[str] | None = None, pair: LanguagePair | None = None,
     usage: _UsageCounter | None = None,
+    cancel_check: Callable[[], None] | None = None,
 ) -> list[dict[str, str]]:
     """Pick the phrases the lesson will teach, before any weaving happens."""
     resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
@@ -363,7 +412,17 @@ Title: {title}
 ---
 {sample}
 ---"""
-    data, llm_res = tutor.client.complete_json(prompt, system=resolved.system_prompt(), max_tokens=4000)
+    if cancel_check is not None:
+        cancel_check()
+    try:
+        data, llm_res = tutor.client.complete_json(
+            prompt,
+            system=resolved.system_prompt(),
+            max_tokens=4000,
+            cancel_check=cancel_check,
+        )
+    except TypeError:
+        data, llm_res = tutor.client.complete_json(prompt, system=resolved.system_prompt(), max_tokens=4000)
     if usage is not None:
         usage.add(llm_res)
     items = data.get("items") if isinstance(data, dict) else None
@@ -645,6 +704,7 @@ def weave_chunk(
     pair: LanguagePair | None = None, usage: _UsageCounter | None = None,
     progress: Any = None, chunk_label: str = "",
     mature_words: Sequence[str] = (), review_words: Sequence[str] = (),
+    cancel_event: threading.Event | None = None,
 ) -> WovenChunk:
     """Weave one chunk, measuring the result, retrying with feedback, and keeping the best attempt."""
     resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
@@ -684,16 +744,29 @@ def weave_chunk(
             mature_words=mature_words, review_words=review_words,
         )
         try:
-            response = tutor.client.complete(
-                prompt,
-                system=resolved.system_prompt(),
-                max_tokens=budget,
-                temperature=0.5,
-                effort="low",
-                attempts=2,
-                stream=True,
-                cancel_check=(progress.check if progress is not None else None),
-            )
+            try:
+                response = tutor.client.complete(
+                    prompt,
+                    system=resolved.system_prompt(),
+                    max_tokens=budget,
+                    temperature=0.5,
+                    effort="low",
+                    attempts=2,
+                    stream=True,
+                    cancel_check=(progress.check if progress is not None else None),
+                    cancel_event=cancel_event,
+                )
+            except TypeError:
+                response = tutor.client.complete(
+                    prompt,
+                    system=resolved.system_prompt(),
+                    max_tokens=budget,
+                    temperature=0.5,
+                    effort="low",
+                    attempts=2,
+                    stream=True,
+                    cancel_check=(progress.check if progress is not None else None),
+                )
             if usage is not None:
                 usage.add(response)
             consecutive_llm_errors = 0
@@ -830,16 +903,29 @@ def weave_chunk(
             )
             piece_budget = min(5000, max(1500, int(_count_units(piece, pair=resolved) * 5.0) + 800))
             try:
-                response = tutor.client.complete(
-                    prompt,
-                    system=resolved.system_prompt(),
-                    max_tokens=piece_budget,
-                    temperature=0.5,
-                    effort="low",
-                    attempts=1,
-                    stream=True,
-                    cancel_check=(progress.check if progress is not None else None),
-                )
+                try:
+                    response = tutor.client.complete(
+                        prompt,
+                        system=resolved.system_prompt(),
+                        max_tokens=piece_budget,
+                        temperature=0.5,
+                        effort="low",
+                        attempts=1,
+                        stream=True,
+                        cancel_check=(progress.check if progress is not None else None),
+                        cancel_event=cancel_event,
+                    )
+                except TypeError:
+                    response = tutor.client.complete(
+                        prompt,
+                        system=resolved.system_prompt(),
+                        max_tokens=piece_budget,
+                        temperature=0.5,
+                        effort="low",
+                        attempts=1,
+                        stream=True,
+                        cancel_check=(progress.check if progress is not None else None),
+                    )
                 if usage is not None:
                     usage.add(response)
                 piece_errors = 0
@@ -945,6 +1031,7 @@ def build_anchors(
     tutor: Tutor, *, title: str, woven: str, focus: list[dict[str, str]],
     already_explained: Sequence[str] | None = None,
     pair: LanguagePair | None = None, usage: _UsageCounter | None = None,
+    cancel_check: Callable[[], None] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Generate the post-reading Recycled Vocabulary Box and Grammar Breakdown."""
     resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
@@ -991,9 +1078,20 @@ Title: {title}
 ---
 {sample}
 ---"""
-    data, llm_res = tutor.client.complete_json(
-        prompt, system=resolved.system_prompt(), max_tokens=6000, effort="low",
-    )
+    if cancel_check is not None:
+        cancel_check()
+    try:
+        data, llm_res = tutor.client.complete_json(
+            prompt,
+            system=resolved.system_prompt(),
+            max_tokens=6000,
+            effort="low",
+            cancel_check=cancel_check,
+        )
+    except TypeError:
+        data, llm_res = tutor.client.complete_json(
+            prompt, system=resolved.system_prompt(), max_tokens=6000, effort="low",
+        )
     if usage is not None:
         usage.add(llm_res)
     vocab = data.get("vocab") if isinstance(data, dict) else None
@@ -1099,6 +1197,40 @@ def assemble_markdown(
 # --------------------------------------------------------------------------- #
 
 
+def _resolve_import_source(
+    *,
+    source: ImportSource | None,
+    url: str | None,
+    html: str | None,
+    text: str | None,
+    source_url: str | None,
+    title_hint: str | None,
+) -> ImportSource:
+    if source is not None:
+        if title_hint and not source.title_hint:
+            if isinstance(source, UrlSource):
+                return UrlSource(url=source.url, title_hint=title_hint)
+            if isinstance(source, HtmlSource):
+                return HtmlSource(html=source.html, source_url=source.source_url, title_hint=title_hint)
+            return TextSource(text=source.text, source_url=source.source_url, title_hint=title_hint)
+        return source
+    if (html or "").strip():
+        return HtmlSource(
+            html=html or "",
+            source_url=(source_url or url or "").strip(),
+            title_hint=title_hint,
+        )
+    if (text or "").strip():
+        return TextSource(
+            text=text or "",
+            source_url=(source_url or "").strip() or None,
+            title_hint=title_hint,
+        )
+    if (url or "").strip():
+        return UrlSource(url=(url or "").strip(), title_hint=title_hint)
+    raise ImportError_("no article to import: give a link or paste the text")
+
+
 def import_article(
     *,
     url: str | None = None,
@@ -1111,6 +1243,8 @@ def import_article(
     weave: "Weave | str | None" = None,
     cache: Any = None,
     text: str | None = None,
+    html: str | None = None,
+    source: ImportSource | None = None,
     source_url: str | None = None,
     source_label: str | None = None,
     source_id: str | None = None,
@@ -1127,22 +1261,59 @@ def import_article(
     grain = resolve_weave(weave)
     target = clamp_ratio(ratio, requested_level)
     resolved_pair = pair or get_pair_or_default(getattr(settings, "active_pair", None))
+    resolved_source = _resolve_import_source(
+        source=source,
+        url=url,
+        html=html,
+        text=text,
+        source_url=source_url,
+        title_hint=title_hint,
+    )
+    effective_title_hint = (title_hint or resolved_source.title_hint or "").strip() or None
+    default_source_note: str | None = None
+    hash_payload = ""
 
-    pasted = bool((text or "").strip())
-    if pasted:
+    if isinstance(resolved_source, TextSource):
         progress.step("Reading what you pasted", done=1, total=1)
         try:
-            extracted = blocks_from_text(text, min_words=min_words, pair=resolved_pair)
+            try:
+                extracted = blocks_from_text(
+                    resolved_source.text,
+                    min_words=min_words,
+                    pair=resolved_pair,
+                    strip_headline=not bool(effective_title_hint),
+                    title_hint=effective_title_hint,
+                )
+            except TypeError:
+                extracted = blocks_from_text(resolved_source.text, min_words=min_words, pair=resolved_pair)
         except FetchError as exc:
             raise ImportError_(str(exc)) from None
-        final_url = (source_url or "").strip()
+        final_url = (resolved_source.source_url or "").strip()
+        default_source_note = "pasted text"
+        hash_payload = resolved_source.text
+    elif isinstance(resolved_source, HtmlSource):
+        progress.check()
+        progress.step("Reading the article", done=1, total=1)
+        try:
+            try:
+                extracted = extract_article(resolved_source.html, pair=resolved_pair, min_words=min_words)
+            except TypeError:
+                try:
+                    extracted = extract_article(resolved_source.html, pair=resolved_pair)
+                except TypeError:
+                    extracted = extract_article(resolved_source.html)
+        except FetchError as exc:
+            raise ImportError_(str(exc)) from None
+        final_url = (resolved_source.source_url or extracted.get("canonical_url") or "").strip()
+        default_source_note = "browser capture"
+        hash_payload = resolved_source.html
     else:
-        if not (url or "").strip():
+        if not resolved_source.url.strip():
             raise ImportError_("no article to import: give a link or paste the text")
         progress.step("Fetching the page", done=0, total=1)
         try:
             html_text, final_url = fetch_url(
-                url, proxy=settings.proxy, accept_language=resolved_pair.accept_language
+                resolved_source.url, proxy=settings.proxy, accept_language=resolved_pair.accept_language
             )
         except FetchError as exc:
             raise ImportError_(str(exc)) from None
@@ -1157,7 +1328,7 @@ def import_article(
         except FetchError as exc:
             raise ImportError_(str(exc)) from None
 
-    title = (title_hint or extracted["title"] or final_url or "Pasted text").strip()
+    title = (effective_title_hint or extracted["title"] or final_url or "Pasted text").strip()
     blocks = extracted["blocks"]
     paragraphs = [b["text"] for b in blocks if b["kind"] == "p"]
     if not paragraphs:
@@ -1202,13 +1373,20 @@ def import_article(
             focus = choose_focus_vocabulary(
                 tutor, title=title, text=whole, level=requested_level,
                 already_taught=already_taught, pair=pair, usage=usage,
+                cancel_check=progress.check,
             )
         except TypeError:
-            # Preserve monkeypatched 4-arg test stubs for choose_focus_vocabulary.
-            focus = choose_focus_vocabulary(
-                tutor, title=title, text=whole, level=requested_level,
-                already_taught=already_taught,
-            )
+            try:
+                focus = choose_focus_vocabulary(
+                    tutor, title=title, text=whole, level=requested_level,
+                    already_taught=already_taught, pair=pair, usage=usage,
+                )
+            except TypeError:
+                # Preserve monkeypatched 4-arg test stubs for choose_focus_vocabulary.
+                focus = choose_focus_vocabulary(
+                    tutor, title=title, text=whole, level=requested_level,
+                    already_taught=already_taught,
+                )
         if cache is not None and focus:
             cache.put(f_key, focus)
     level: str | None = requested_level.code if requested_level.code != "auto" else None
@@ -1218,8 +1396,12 @@ def import_article(
     progress.step(f"Weaving {target_name} into the text (aiming for {target:.0%})",
                   done=2, total=total_units)
 
+    abort_event = threading.Event()
+    worker_progress = _AbortableProgress(progress, abort_event)
+
     def weave_one(index: int, group: list[str]) -> WovenChunk:
         """Weave a passage, reusing an earlier identical one for the same model."""
+        worker_progress.check()
         chunk = "\n".join(group)
         key = weave_cache_key(
             chunk, focus, target, requested_level, grain,
@@ -1236,15 +1418,26 @@ def import_article(
             result = weave_chunk(
                 tutor, chunk=chunk, focus=focus, target=target,
                 level=requested_level, weave=grain, pair=pair, usage=usage,
-                progress=progress, chunk_label=label,
+                progress=worker_progress, chunk_label=label,
                 mature_words=mature_words, review_words=review_words,
+                cancel_event=abort_event,
             )
         except TypeError:
-            # Preserve monkeypatched test stubs for weave_chunk.
-            result = weave_chunk(
-                tutor, chunk=chunk, focus=focus, target=target,
-                level=requested_level, weave=grain,
-            )
+            try:
+                result = weave_chunk(
+                    tutor, chunk=chunk, focus=focus, target=target,
+                    level=requested_level, weave=grain, pair=pair, usage=usage,
+                    progress=worker_progress, chunk_label=label,
+                    mature_words=mature_words, review_words=review_words,
+                )
+            except TypeError:
+                # Preserve monkeypatched test stubs for weave_chunk.
+                result = weave_chunk(
+                    tutor, chunk=chunk, focus=focus, target=target,
+                    level=requested_level, weave=grain,
+                )
+        if abort_event.is_set():
+            raise _AbortWeave("aborted")
         if cache is not None and result.paragraphs:
             cache.put(key, result.to_dict())
         return result
@@ -1275,15 +1468,23 @@ def import_article(
     remaining = list(enumerate(groups[1:], start=1))
     if remaining:
         max_workers = 1 if single_slot_local else min(3, len(remaining))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = {pool.submit(weave_one, idx, group): idx for idx, group in remaining}
-            try:
-                for future in as_completed(futures):
+        pool = ThreadPoolExecutor(max_workers=max_workers)
+        futures = {pool.submit(weave_one, idx, group): idx for idx, group in remaining}
+        aborted = False
+        try:
+            pending_set = set(futures.keys())
+            while pending_set:
+                progress.check()
+                done_set, pending_set = wait(pending_set, timeout=0.1, return_when=FIRST_COMPLETED)
+                for future in done_set:
                     progress.check()
                     idx = futures[future]
                     try:
                         chunk_result = future.result()
                     except ImportError_:
+                        raise
+                    except _AbortWeave:
+                        progress.check()
                         raise
                     except Exception as exc:
                         if type(exc).__name__ == "JobCancelled":
@@ -1293,10 +1494,16 @@ def import_article(
                             f"weaving passage {idx + 1} failed: {type(exc).__name__}: {exc}"
                         ) from None
                     _record_chunk(idx, chunk_result)
-            except BaseException:
-                for pending in futures:
-                    pending.cancel()
-                raise
+        except BaseException:
+            aborted = True
+            abort_event.set()
+            for pending in futures:
+                pending.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        finally:
+            if not aborted:
+                pool.shutdown(wait=True)
     reused = sum(1 for result in woven if any("reused" in note for note in result.notes))
 
     # Reassemble in the source's order: headings as they were, woven groups
@@ -1354,26 +1561,35 @@ def import_article(
                 vocab, grammar = build_anchors(
                     tutor, title=title, woven=woven_text, focus=focus,
                     already_explained=already_explained, pair=pair, usage=usage,
+                    cancel_check=progress.check,
                 )
             except TypeError:
-                vocab, grammar = build_anchors(
-                    tutor, title=title, woven=woven_text, focus=focus,
-                    already_explained=already_explained,
-                )
+                try:
+                    vocab, grammar = build_anchors(
+                        tutor, title=title, woven=woven_text, focus=focus,
+                        already_explained=already_explained, pair=pair, usage=usage,
+                    )
+                except TypeError:
+                    vocab, grammar = build_anchors(
+                        tutor, title=title, woven=woven_text, focus=focus,
+                        already_explained=already_explained,
+                    )
             if cache is not None and (vocab or grammar):
                 cache.put(a_key, {"vocab": vocab, "grammar": grammar})
         except Exception as exc:
+            if type(exc).__name__ == "JobCancelled":
+                raise
             notes.append(f"post-reading notes could not be generated: {type(exc).__name__}: {exc}")
             vocab, grammar = [], []
     preview = textwrap.shorten(" ".join(paragraphs[0].split()), width=320, placeholder=" ...")
 
-    source_id = source_id or final_url or f"pasted:{hashlib.sha1((text or '').encode('utf-8')).hexdigest()}"
+    source_id = source_id or final_url or f"pasted:{hashlib.sha1(hash_payload.encode('utf-8')).hexdigest()}"
     base_slug = slugify(title, source_id)
     markdown = assemble_markdown(
         title=title, byline=extracted.get("byline"), url=final_url, preview=preview,
         items=out_items, vocab=vocab, grammar=grammar, focus=focus, level=level,
         weave=grain, target=target, requested_level=requested_level,
-        source_note=source_label or ("pasted text" if pasted else None),
+        source_note=source_label or default_source_note,
         pair=pair,
     )
 

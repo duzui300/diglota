@@ -28,9 +28,13 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
+from . import net
 from .config import is_local_base_url
 
 log = logging.getLogger("diglot.llm")
+
+_STDLIB_URLOPEN = urllib.request.urlopen
+MAX_LLM_RESPONSE_BYTES = 4 * 1024 * 1024
 
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -177,6 +181,82 @@ class LLMError(RuntimeError):
         self.fatal = fatal
 
 
+def _read_bounded_bytes(response: Any, limit: int = MAX_LLM_RESPONSE_BYTES) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        try:
+            chunk = response.read(65536)
+        except TypeError:
+            chunk = response.read()
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8")
+            if len(chunk) > limit:
+                raise LLMError(f"LLM response exceeded {limit // (1024 * 1024)} MiB limit")
+            return chunk
+        if not chunk:
+            break
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
+        total += len(chunk)
+        if total > limit:
+            raise LLMError(f"LLM response exceeded {limit // (1024 * 1024)} MiB limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _iter_bounded_lines(response: Any, limit: int = MAX_LLM_RESPONSE_BYTES) -> Iterator[Any]:
+    readline = getattr(response, "readline", None)
+    total = 0
+    if callable(readline):
+        while True:
+            remaining = limit - total
+            try:
+                raw_line = readline(remaining + 1)
+            except TypeError:
+                raw_line = readline()
+            if not raw_line:
+                break
+            line_len = len(raw_line) if isinstance(raw_line, (bytes, bytearray)) else len(str(raw_line).encode("utf-8"))
+            total += line_len
+            if total > limit:
+                raise LLMError(f"LLM response exceeded {limit // (1024 * 1024)} MiB limit")
+            yield raw_line
+        return
+    for raw_line in response:
+        line_len = len(raw_line) if isinstance(raw_line, (bytes, bytearray)) else len(str(raw_line).encode("utf-8"))
+        total += line_len
+        if total > limit:
+            raise LLMError(f"LLM response exceeded {limit // (1024 * 1024)} MiB limit")
+        yield raw_line
+
+
+def _sleep_cancellable(
+    delay: float,
+    *,
+    cancel_check: Callable[[], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    if delay <= 0:
+        return
+    if cancel_event is not None:
+        cancel_event.wait(delay)
+        if cancel_check is not None:
+            cancel_check()
+        return
+    if cancel_check is None:
+        time.sleep(delay)
+        return
+    end = time.monotonic() + delay
+    while True:
+        cancel_check()
+        rem = end - time.monotonic()
+        if rem <= 0:
+            break
+        time.sleep(min(0.05, rem))
+    cancel_check()
+
+
 def _read_completion_response(
     response: Any, *, cancel_check: Callable[[], None] | None = None
 ) -> dict[str, Any]:
@@ -184,11 +264,8 @@ def _read_completion_response(
     headers = getattr(response, "headers", None)
     content_type = str(headers.get("Content-Type", "") if headers else "").lower()
     if "text/event-stream" not in content_type:
-        raw = response.read()
-        if isinstance(raw, bytes):
-            text = raw.decode("utf-8", "replace")
-        else:
-            text = str(raw)
+        raw = _read_bounded_bytes(response, MAX_LLM_RESPONSE_BYTES)
+        text = raw.decode("utf-8", "replace")
         stripped = text.lstrip()
         if not stripped.startswith("data:"):
             return json.loads(stripped)
@@ -248,7 +325,7 @@ def _read_completion_response(
             if consume_line(line):
                 break
     else:
-        for raw_line in response:
+        for raw_line in _iter_bounded_lines(response, MAX_LLM_RESPONSE_BYTES):
             if consume_line(raw_line):
                 break
 
@@ -325,6 +402,25 @@ class LLMClient:
         self._is_reasoning_model = False
         self._max_tokens_cap: int | None = None
 
+    def _open_request(self, request: urllib.request.Request, *, timeout: float) -> Any:
+        # Preserve monkeypatched urllib.request.urlopen in tests.
+        if urllib.request.urlopen is not _STDLIB_URLOPEN:
+            return urllib.request.urlopen(request, timeout=timeout)
+        policy = net.HttpPolicy(
+            proxy=None if self.is_local else self.proxy,
+            allow_private=self.is_local,
+            pin_dns=not self.is_local and not self.proxy,
+            max_redirects=5,
+            allow_https_downgrade=self.is_local,
+            strip_auth_on_cross_origin=True,
+            reject_post_body_drop_redirect=True,
+            use_ephemeral_cookies=False,
+            per_attempt_timeout=float(timeout),
+            total_deadline=float(timeout),
+            max_attempts=1,
+        )
+        return net.open_http_stream(request, policy=policy, timeout=float(timeout))
+
     def complete(
         self,
         prompt: str,
@@ -338,6 +434,7 @@ class LLMClient:
         attempts: int | None = None,
         stream: bool = False,
         cancel_check: Callable[[], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> LLMResult:
         """Run one completion, with SSE streaming, 400 parameter fallback, and retries."""
         messages: list[dict[str, str]] = []
@@ -407,13 +504,7 @@ class LLMClient:
                     method="POST",
                 )
                 req_timeout = timeout or self.timeout
-                if self.proxy and not self.is_local:
-                    opener = urllib.request.build_opener(
-                        urllib.request.ProxyHandler({"http": self.proxy, "https": self.proxy})
-                    )
-                    ctx_resp = opener.open(request, timeout=req_timeout)
-                else:
-                    ctx_resp = urllib.request.urlopen(request, timeout=req_timeout)
+                ctx_resp = self._open_request(request, timeout=req_timeout)
                 with ctx_resp as response:
                     data = _read_completion_response(response, cancel_check=cancel_check)
                 latency_ms = int((time.perf_counter() - started) * 1000)
@@ -480,7 +571,11 @@ class LLMClient:
                     )
                     log.warning("LLM %s attempt %d/%d: %s", self.model, attempt, total_attempts, last_error)
                     if attempt < total_attempts:
-                        time.sleep(0.8 * attempt)
+                        _sleep_cancellable(
+                            0.8 * attempt,
+                            cancel_check=cancel_check,
+                            cancel_event=cancel_event,
+                        )
                         continue
                     raise last_error
 
@@ -545,16 +640,33 @@ class LLMClient:
                 log.warning("LLM %s HTTP %d: %s", self.model, exc.code, detail)
                 if exc.code not in _RETRYABLE:
                     break
+            except net.NetError as exc:
+                last_status = exc.status_code
+                last_fatal = exc.code in (
+                    "https_downgrade",
+                    "redirect_method_change",
+                    "ssrf_blocked",
+                    "invalid_url",
+                    "tls_error",
+                )
+                last_error = LLMError(str(exc), status_code=exc.status_code, fatal=last_fatal)
+                log.warning("LLM %s transport error (%s): %s", self.model, exc.code, exc)
+                if last_fatal:
+                    break
             except LLMError:
                 raise
             except Exception as exc:  # network, timeout, malformed JSON, cancellation
-                if type(exc).__name__ == "JobCancelled":
+                if type(exc).__name__ in ("JobCancelled", "_AbortWeave"):
                     raise
                 last_error = exc
                 log.warning("LLM %s attempt %d/%d error: %s: %s", self.model, attempt, total_attempts, type(exc).__name__, exc)
 
             if attempt < total_attempts:
-                time.sleep(_BACKOFF_SECONDS[min(attempt - 1, len(_BACKOFF_SECONDS) - 1)])
+                _sleep_cancellable(
+                    _BACKOFF_SECONDS[min(attempt - 1, len(_BACKOFF_SECONDS) - 1)],
+                    cancel_check=cancel_check,
+                    cancel_event=cancel_event,
+                )
 
         raise LLMError(
             f"LLM call failed after {attempts_made} attempt(s): {last_error}",
@@ -571,6 +683,8 @@ class LLMClient:
         effort: str | None = None,
         timeout: int | None = None,
         attempts: int | None = None,
+        cancel_check: Callable[[], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[Any, LLMResult]:
         """Complete and parse JSON, tolerating fences and surrounding prose.
 
@@ -584,8 +698,19 @@ class LLMClient:
         answer came back *empty*; text that is merely cut short is returned as-is.
         """
         for budget in (max_tokens, min(max_tokens * 3, _MAX_BUDGET)):
-            result = self.complete(prompt, system=system, max_tokens=budget, json_mode=True,
-                                   effort=effort, timeout=timeout, attempts=attempts)
+            if cancel_check is not None:
+                cancel_check()
+            result = self.complete(
+                prompt,
+                system=system,
+                max_tokens=budget,
+                json_mode=True,
+                effort=effort,
+                timeout=timeout,
+                attempts=attempts,
+                cancel_check=cancel_check,
+                cancel_event=cancel_event,
+            )
             cleaned = _FENCE.sub("", result.text).strip()
             parsed = _loads_lenient(cleaned)
             if parsed is not None:
@@ -603,6 +728,7 @@ class LLMClient:
         temperature: float = 0.2,
         effort: str | None = None,
         timeout: int | None = None,
+        cancel_check: Callable[[], None] | None = None,
     ) -> Iterator[str]:
         """Yield visible text deltas from an OpenAI-compatible SSE stream."""
         messages: list[dict[str, str]] = []
@@ -635,6 +761,8 @@ class LLMClient:
 
         req_timeout = timeout or self.timeout
         for attempt in range(2):
+            if cancel_check is not None:
+                cancel_check()
             request = urllib.request.Request(
                 f"{self.base_url}/chat/completions",
                 data=json.dumps(payload).encode(),
@@ -642,13 +770,7 @@ class LLMClient:
                 method="POST",
             )
             try:
-                if self.proxy and not self.is_local:
-                    opener = urllib.request.build_opener(
-                        urllib.request.ProxyHandler({"http": self.proxy, "https": self.proxy})
-                    )
-                    ctx_resp = opener.open(request, timeout=req_timeout)
-                else:
-                    ctx_resp = urllib.request.urlopen(request, timeout=req_timeout)
+                ctx_resp = self._open_request(request, timeout=req_timeout)
             except urllib.error.HTTPError as exc:
                 detail = exc.read()[:300].decode("utf-8", "replace")
                 low = detail.lower()
@@ -667,15 +789,29 @@ class LLMClient:
                     status_code=exc.code,
                     fatal=exc.code in (400, 401, 403, 404, 422),
                 ) from exc
+            except net.NetError as exc:
+                raise LLMError(
+                    str(exc),
+                    status_code=exc.status_code,
+                    fatal=exc.code in (
+                        "https_downgrade",
+                        "redirect_method_change",
+                        "ssrf_blocked",
+                        "invalid_url",
+                        "tls_error",
+                    ),
+                ) from exc
             except Exception as exc:
+                if type(exc).__name__ in ("JobCancelled", "_AbortWeave"):
+                    raise
                 raise LLMError(f"LLM stream failed: {exc}") from exc
 
             with ctx_resp as response:
                 resp_headers = getattr(response, "headers", None)
                 content_type = str(resp_headers.get("Content-Type", "") if resp_headers else "").lower()
                 if "text/event-stream" not in content_type:
-                    raw = response.read()
-                    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+                    raw = _read_bounded_bytes(response, MAX_LLM_RESPONSE_BYTES)
+                    text = raw.decode("utf-8", "replace")
                     stripped = text.lstrip()
                     if not stripped.startswith("data:"):
                         try:
@@ -698,10 +834,12 @@ class LLMClient:
                         return
                     line_iter: Any = text.splitlines()
                 else:
-                    line_iter = response
+                    line_iter = _iter_bounded_lines(response, MAX_LLM_RESPONSE_BYTES)
 
                 think_filter = _ThinkStreamFilter()
                 for raw_line in line_iter:
+                    if cancel_check is not None:
+                        cancel_check()
                     line = (
                         raw_line.decode("utf-8", "replace") if isinstance(raw_line, bytes) else str(raw_line)
                     ).strip()
