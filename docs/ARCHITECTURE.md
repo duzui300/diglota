@@ -12,20 +12,22 @@ This document covers the repository layout, module boundaries, SQLite schema v5,
 flowchart LR
     subgraph Clients
         Browser["Browser (http://127.0.0.1:8787)"]
-        Desktop["Windows Desktop (pywebview + Edge WebView2 on 127.0.0.1:0)"]
+        Desktop["Windows Desktop (pywebview on 127.0.0.1:18787..18791 or :0)"]
+        Extension["Diglota Clipper (MV3 Extension)"]
     end
 
     subgraph Frontend["packages/ui/static/ (Zero-Build ES Modules)"]
         MainJS["js/main.js (Hash Router & Shell)"]
+        SharedJS["tokens.css + js/lib/{api,dom,weave-controls,job-card}.js"]
         LangJS["js/lib/language.js (Active Pair & Script Helpers)"]
         Views["js/views/*, js/modals/*, js/components/*"]
     end
 
     subgraph Core["packages/core/app/"]
-        API["api/ (FastAPI Factory, CSRF & MIME Middleware, 6 Route Modules)"]
+        API["api/ (FastAPI Factory, Host/CSRF/Extension CORS Middleware, 6 Route Modules)"]
         FacadeS["server.py (Compatibility Facade)"]
         Runtime["runtime.py (Thread-Safe App Container)"]
-        Domain["Domain Modules (diglot, vocab, glossary, library, levels, transfer, fetch, ingest, llm, tutor, srs, jobs)"]
+        Domain["Domain Modules (diglot, vocab, glossary, library, levels, transfer, net, fetch, ingest, llm, tutor, srs, jobs)"]
         LangPy["languages/ (Profiles, Pair Builder, Registry, Segmenters)"]
         FacadeDB["store.py (Store Facade)"]
         Storage["storage/ (Database Pool, Schema v5, 3 Domain Repos)"]
@@ -33,6 +35,8 @@ flowchart LR
 
     Browser --> Frontend
     Desktop --> Frontend
+    Extension -.vendor sync.-> SharedJS
+    Extension --> API
     Frontend --> API
     FacadeS -.re-exports.-> API
     FacadeS -.re-exports.-> Runtime
@@ -81,8 +85,9 @@ flowchart LR
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
 │   │   │   ├── levels.py             # CEFR levels, target-share presets (15% to 75%), and weave grains
 │   │   │   ├── transfer.py           # diglot/1 portable Markdown export, digest verification, and import
-│   │   │   ├── fetch.py              # SSRF-guarded HTTP fetcher, readability extractor, and local .epub/.txt/.md reader
-│   │   │   ├── ingest.py             # URL/file/paste -> deck-aware woven Markdown lesson pipeline
+│   │   │   ├── net.py                # Shared stdlib HTTP transport (pinned-DNS SSRF, redirect/auth guards, retries, deadlines)
+│   │   │   ├── fetch.py              # Charset/HTML/JSON-LD readability extractor, anti-bot diagnostics, and local .epub/.txt/.md reader
+│   │   │   ├── ingest.py             # ImportSource (url/html/text) -> deck-aware woven Markdown lesson pipeline
 │   │   │   ├── llm.py                # OpenAI-compatible HTTP client with streaming SSE and retry/budget handling
 │   │   │   ├── tutor.py              # Chat LLM prompts, streaming helpers, and PROMPT_VERSION cache keys
 │   │   │   ├── srs.py                # Pure-Python FSRS-4.5 spaced repetition scheduler
@@ -109,7 +114,7 @@ flowchart LR
    - `PROJECT_ROOT` holds writable user state (`data/`, `corpus/`, `.env`). In a frozen PyInstaller build (`sys.frozen`), it resolves to the directory containing `Diglota.exe`.
    - `BUNDLE_ROOT` holds read-only shipped assets (`packages/ui/static/`). When frozen, it resolves to `sys._MEIPASS`.
 2. **One engine across all surfaces.**
-   - Web (`run.py`), Windows VBS (`Open Diglota.vbs`), and Windows Desktop (`packages/win/diglota_win/shell.py`) run the same FastAPI `app` from `app.server`. The desktop shell binds `127.0.0.1:0` in-process so it never collides with a web instance on port `8787`.
+   - Web (`run.py`), Windows VBS (`Open Diglota.vbs`), and Windows Desktop (`packages/win/diglota_win/shell.py`) run the same FastAPI `app` from `app.server`. The desktop shell prefers loopback ports `18787..18791` (falling back to `:0` on contention) so it never collides with a web instance on port `8787` while remaining auto-discoverable by the browser extension. Both surfaces publish atomic `data/server.json` after binding succeeds and clean it up on exit.
 3. **Settings precedence and secret containment.**
    - `data/settings.json` (written atomically via temp file and `os.replace`) overlays `.env` and `DIGLOT_ENV_FILE`. Setting a panel value to `""` deletes the override and falls back to the environment.
    - All API key fields on `Settings` and `LLMEndpoint` carry `repr=False`. `GET /api/settings` returns `key_set` and a masked `key_hint`, never raw key material.
@@ -125,6 +130,7 @@ flowchart LR
 6. **Zero-build native ES modules on the frontend.**
    - `packages/ui/static/index.html` loads `<script type="module" src="/static/js/main.js"></script>`.
    - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome.
+   - `packages/ui/static/tokens.css` and pure ES modules (`js/lib/api.js`, `js/lib/dom.js`, `js/lib/weave-controls.js`, `js/lib/job-card.js`) are the single canonical source synced into `packages/extension/vendor/` by `tools/sync_extension_assets.py` (enforced by `test_extension_sync.py`).
    - `packages/ui/static/js/lib/language.js` centralizes active pair metadata, script-aware tokenization, TTS voice selection, and Unicode-safe cloze logic.
 7. **Storage compatibility identifiers.**
    - Environment variables (`DIGLOT_*`), database filename (`data/diglot.db`), CSV export filename (`diglot-vocabulary.csv`), `localStorage` prefix (`diglot.*`), and lesson sharing format (`diglot/1`) keep the `diglot` prefix for upgrade compatibility.

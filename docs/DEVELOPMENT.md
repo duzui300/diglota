@@ -119,8 +119,8 @@ python tools/sync_extension_assets.py
 # Verify extension vendor assets and icons have not drifted (also enforced by pytest)
 python tools/sync_extension_assets.py --check
 
-# Package dist/diglota-extension-<version>.zip
-python tools/build_extension.py
+# Package dist/diglota-extension-2.1.0.zip
+python -m tools.build_extension
 
 # Check frontend ES module syntax
 node --check packages/ui/static/js/main.js
@@ -130,13 +130,13 @@ node --check packages/ui/static/js/main.js
 
 ## 3. Windows desktop packaging and installer (`packages/win/`)
 
-The Windows desktop build embeds the FastAPI engine and static ES-module UI into a single-process `pywebview` (Edge WebView2) window bound to `127.0.0.1:0`.
+The Windows desktop build embeds the FastAPI engine and static ES-module UI into a single-process `pywebview` (Edge WebView2) window on a preferred loopback port (`127.0.0.1:18787..18791`, falling back to `:0`).
 
 ### Key files
 
 | File | Role |
 |---|---|
-| `packages/win/diglota_win/shell.py` | Runs FastAPI/Uvicorn in-process on an ephemeral loopback port, enforces the single-instance mutex (`Local\Diglota.Desktop`), saves DPI-aware window geometry in `data/ui.json`, and displays `splash.html` while booting. |
+| `packages/win/diglota_win/shell.py` | Runs FastAPI/Uvicorn in-process on preferred loopback ports `18787..18791` (with `:0` fallback), writes `data/server.json` after startup, enforces the single-instance mutex (`Local\Diglota.Desktop`), saves DPI-aware window geometry in `data/ui.json`, and displays `splash.html` while booting. |
 | `packages/win/diglota.spec` | PyInstaller one-dir spec bundling `packages/core/app` and `packages/ui/static` into `dist/Diglota/`. |
 | `packages/win/build.py` | Copies `corpus/`, `README.md`, `LICENSE`, and `.env.example` beside `Diglota.exe`, builds `Uninstall.exe`, creates `build/payload.zip`, and wraps the setup executable. |
 | `packages/win/installer.py` / `installer.spec` | Self-contained Tkinter installer (`Diglota-Setup-<VERSION>.exe`) that preserves existing `data/` and `corpus/` files on upgrade. |
@@ -149,7 +149,7 @@ The Windows desktop build embeds the FastAPI engine and static ES-module UI into
 # 1. Portable desktop folder -> packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# 2. Full release: portable folder + uninstaller + Diglota-Setup-2.0.0.exe
+# 2. Full release: portable folder + uninstaller + Diglota-Setup-2.1.0.exe
 python packages/win/build.py --installer
 
 # 3. Rebuild only the installer from an existing dist/Diglota/
@@ -160,7 +160,7 @@ python packages/win/build.py --installer-only
 
 ```powershell
 # Unattended install
-.\Diglota-Setup-2.0.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
+.\Diglota-Setup-2.1.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
 
 # Unattended uninstall (keep or delete user library and data)
 .\Uninstall.exe --silent --keep-library
@@ -173,7 +173,10 @@ When cutting a release, keep versions aligned in:
 
 1. [`packages/win/setup_common.py`](../packages/win/setup_common.py) (`VERSION`)
 2. [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py) (`FastAPI(..., version=...)`)
-3. [`README.md`](../README.md) (installer filename)
+3. [`packages/core/app/api/routes/system.py`](../packages/core/app/api/routes/system.py) (`describe["version"]`)
+4. [`packages/core/app/config.py`](../packages/core/app/config.py) (`write_server_info(..., version=...)`)
+5. [`packages/extension/manifest.json`](../packages/extension/manifest.json) (`"version"`)
+6. [`README.md`](../README.md) and [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) (installer and extension archive filenames)
 
 ### Maintainer export tool (`tools/publish.py`)
 

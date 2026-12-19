@@ -9,7 +9,7 @@ All endpoints are served by the local FastAPI application ([`packages/core/app/a
 
 ### Security note
 
-All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) pass through the same-origin CSRF middleware in [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py). Browser requests carrying a non-loopback `Origin` or `Referer` receive HTTP `403`.
+Every request validates that the `Host` header targets loopback (`127.0.0.1`, `localhost`, or `::1`), blocking DNS rebinding. All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) pass through the guard in [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py), which rejects external `http(s)` origins with HTTP `403` and emits no CORS headers for websites. Valid `chrome-extension://` and `moz-extension://` origins (optionally restricted via `DIGLOT_ALLOWED_EXTENSION_IDS`) receive echoed CORS and Private Network Access headers only on the clipping and job route allowlist (`GET /api/status`, `/api/languages`, `/api/import/options`, `/api/jobs`, `/api/jobs/{id}`; `POST /api/import/preview`, `/api/import/inspect`, `/api/import`, `/api/jobs/{id}/cancel`), and must send `X-Diglota-Request: 1` on mutations. Extension origins receive HTTP `403` on `/api/settings`, `/api/reset`, `/api/quit`, `/api/article/*`, `/api/transfer/*`, `/api/words/*`, and `DELETE /api/jobs*`.
 
 ---
 
@@ -17,7 +17,7 @@ All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) pass through the same-ori
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
-| `GET` | `/api/status` | Offline | Server readiness, article, word, and due counts, configured LLM role summaries, active language pair, and registered pair list. Never returns raw API keys. |
+| `GET` | `/api/status` | Offline | App identity (`app`, `version`, `mode`), server readiness, article, word, and due counts, configured LLM role summaries, active language pair, and registered pair list. Never returns raw API keys. |
 | `GET` | `/api/languages` | Offline | Lists registered language pairs (`en-es`, `en-fr`, `ja-ko`), single-language profiles, and the active pair ID. |
 | `GET` | `/api/settings` | Offline | Returns active pair and non-secret settings for `llm` (default), `lookup_llm`, and `weave_llm` (`ready`, `local`, `key_set`, masked `key_hint`, `from`, `override`). |
 | `POST` | `/api/settings` | Offline | Saves overrides (`llm_*`, `lookup_llm_*`, `weave_llm_*`, `active_pair`) atomically to `data/settings.json` and hot-reloads AI clients. An empty string clears an override back to `.env`. |
@@ -73,7 +73,8 @@ All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) pass through the same-ori
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
-| `POST` | `/api/import` | Weave/Default AI model | Queues a background job to fetch an SSRF-checked URL or weave pasted text into a diglot Markdown lesson. Returns `{job_id, status, queued}`. |
+| `POST` | `/api/import` | Weave/Default AI model | Queues a background job to weave an SSRF-checked `url`, browser-captured `html` snapshot (up to 4 MiB), or pasted `text` (up to 500 KiB) into a diglot Markdown lesson. Exactly one of `url`, `html`, or `text` is required. Returns `{job_id, status, queued}`. |
+| `POST` | `/api/import/inspect` | Offline | Dry-run article extraction without requiring an AI model. Accepts exactly one of `url`, `html`, or `text` plus optional `source_url` and `title_hint`, returning `{ok, title, byline, canonical_url, source_url, words, paragraphs, headings, excerpt, plain_text, warnings, dropped_citations}` or HTTP `422` with coded diagnostics (`code`, `status_code`, `suggest_extension`). |
 | `POST` | `/api/import/extract` | Offline | Extracts text and selectable chapters from a base64-encoded local `.epub`, `.txt`, or `.md` file, detecting pre-woven `diglot/1` lessons. |
 | `GET` | `/api/import/options` | Offline | Returns CEFR levels, target-share presets and bounds, and weave modes for the active pair. |
 | `POST` | `/api/import/preview` | Offline | Returns a one-line summary of the selected level, target share, and weave mode. |

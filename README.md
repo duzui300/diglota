@@ -28,7 +28,8 @@ Reading, offline morphological glossary lookups, vocabulary coverage metrics, pu
 - [Architecture and invariants (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md) covers the monorepo layout, backend and frontend modules, SQLite schema v5, and security boundaries.
 - [Adding new language pairs (`docs/LANGUAGE_PAIRS.md`)](docs/LANGUAGE_PAIRS.md) explains how to compose pairs from language profiles and add same-script (`SameScriptHMMSegmenter`) or cross-script (`CrossScriptSegmenter`) pairs.
 - [HTTP and SSE API reference (`docs/API.md`)](docs/API.md) lists every endpoint grouped by route module with offline and AI model requirements.
-- [Development, testing, and packaging (`docs/DEVELOPMENT.md`)](docs/DEVELOPMENT.md) covers local setup, pytest and headless browser verification, corpus QA scripts, and Windows installer builds.
+- [Browser extension (`packages/extension/README.md`)](packages/extension/README.md) explains how to install and use **Diglota Clipper** (MV3) in Chrome, Edge, and Firefox.
+- [Development, testing, and packaging (`docs/DEVELOPMENT.md`)](docs/DEVELOPMENT.md) covers local setup, pytest and headless browser verification, extension asset sync/packaging, corpus QA scripts, and Windows installer builds.
 
 ---
 
@@ -40,7 +41,7 @@ Diglota runs as a Windows desktop app (one-file installer or portable folder) or
 
 Requires Windows 10 or 11 with the Edge WebView2 runtime (preinstalled on Windows 11).
 
-1. Download or build `Diglota-Setup-2.0.0.exe` by running `python packages/win/build.py --installer`.
+1. Download or build `Diglota-Setup-2.1.0.exe` by running `python packages/win/build.py --installer`.
 2. Place the setup executable in the folder where Diglota should live (for example, `D:\Apps\Diglota`).
 3. Run it. Setup installs beside itself without administrator rights, adds a Start menu shortcut, adds an optional desktop shortcut, and creates a Windows **Settings > Apps** entry.
 
@@ -61,7 +62,7 @@ python -m diglota_win
 # Build portable folder at packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.0.0.exe
+# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.1.0.exe
 python packages/win/build.py --installer
 ```
 
@@ -80,6 +81,16 @@ pythonw run.py --log data/app.log
 ```
 
 > **Windows browser launcher (`Open Diglota.vbs`).** Double-click `Open Diglota.vbs` to start the server without a console window via `pythonw` (logging to `data/app.log`) and open Diglota in your default browser. Stop the server from **Settings > Quit the app**.
+
+### Browser extension (`Diglota Clipper`)
+
+Capture logged-in, JS-rendered, or crawler-blocked articles straight from Chrome, Edge, or Firefox into your running local Diglota instance:
+
+1. Download `diglota-extension-2.1.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
+2. In Chrome or Edge, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and pick the extracted folder. In Firefox, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `manifest.json`.
+3. Start Diglota (web server or Windows desktop app), open any webpage, and click the Diglota toolbar icon (or right-click -> **Weave this page in Diglota** / **Weave selection in Diglota**).
+
+The extension auto-discovers both the web server (`http://127.0.0.1:8787`) and the Windows desktop app (`http://127.0.0.1:18787..18791`), previews extracted prose via `POST /api/import/inspect`, supports **Whole page**, **Selection**, and **Edit text** modes, tracks weaving jobs in the background, and opens finished lessons directly in Diglota (`#/read/{slug}`). See [`packages/extension/README.md`](packages/extension/README.md) for custom port settings and `DIGLOT_ALLOWED_EXTENSION_IDS` pinning.
 
 ---
 
@@ -114,7 +125,7 @@ DIGLOT_PAIR=en-es
 DIGLOT_ALLOWED_EXTENSION_IDS=
 ```
 
-> **Key and network safety.** API keys never leave the server (`repr=False` on `Settings`; the browser receives only `key_set` and a masked `key_hint`). Changing an endpoint origin clears any saved key for that role unless you enter a new one. Mutating endpoints enforce same-origin CSRF checks, and URL fetching blocks loopback, private, link-local, and non-global IP targets.
+> **Key and network safety.** API keys never leave the server (`repr=False` on `Settings`; the browser receives only `key_set` and a masked `key_hint`). Changing an endpoint origin clears any saved key for that role unless you enter a new one. Local endpoints enforce loopback `Host` header checks (blocking DNS rebinding), same-origin CSRF checks, and a strict extension route allowlist (optionally pinned via `DIGLOT_ALLOWED_EXTENSION_IDS`). Outbound HTTP fetching (`net.py`) uses pinned-DNS SSRF validation across redirects, strips `Authorization` and `Cookie` headers on cross-origin redirects, and enforces wire and decompression caps.
 
 ### Feature availability matrix
 
@@ -128,7 +139,7 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 | **Progress tiles, reading history, and 30-day activity** | Full | Full |
 | **Command palette (`Ctrl/Cmd+K`) and keyboard shortcuts (`?`)** | Full | Full |
 | **Streaming grammar explanations and sentence translations** | Unavailable | Live SSE streaming |
-| **`+ Weave` from web URLs, `.epub`/`.txt`/`.md` files, and pasted text** | Pre-woven `diglot/1` `.md` import | Deck-aware background weaving |
+| **`+ Weave` from web URLs, browser extension clips, `.epub`/`.txt`/`.md` files, and pasted text** | Pre-woven `diglot/1` `.md` import & dry-run clip preview | Deck-aware background weaving |
 
 ---
 
