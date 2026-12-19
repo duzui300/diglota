@@ -25,6 +25,7 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import socket
 import sys
 import threading
 import time
@@ -35,6 +36,7 @@ APP_NAME = "Diglota"
 MUTEX_NAME = "Local\\Diglota.Desktop"
 DEFAULT_SIZE = (1280, 860)
 SPLASH_SIZE = (720, 520)
+PREFERRED_DESKTOP_PORTS = tuple(range(18787, 18792))
 
 PALETTES = {"paper": "#e9ece0", "sepia": "#e4d6bd", "night": "#151d17"}
 
@@ -56,7 +58,7 @@ if not getattr(sys, "frozen", False) and str(CORE) not in sys.path:
 
 import uvicorn  # noqa: E402
 
-from app.config import Settings  # noqa: E402
+from app.config import Settings, remove_server_info, write_server_info  # noqa: E402
 from app.server import app as asgi_app  # noqa: E402
 from app.server import set_shutdown_hook  # noqa: E402
 
@@ -68,16 +70,36 @@ except ImportError:  # pragma: no cover - the packaged build always has it
 
 # -- the engine ----------------------------------------------------------- #
 
-class Engine:
-    """The FastAPI app on a background thread, on a port the OS chooses."""
+def _pick_desktop_port(host: str = "127.0.0.1") -> int:
+    for candidate in PREFERRED_DESKTOP_PORTS:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind((host, candidate))
+            except OSError:
+                continue
+            return candidate
+    return 0
 
-    def __init__(self, settings: Settings) -> None:
+
+class Engine:
+    """The FastAPI app on a background thread, on a loopback desktop port."""
+
+    def __init__(self, settings: Settings, port: int | None = None) -> None:
         self.settings = settings
-        self.server = uvicorn.Server(uvicorn.Config(
-            asgi_app, host="127.0.0.1", port=0, log_config=None, access_log=False))
+        self._port_explicit = port is not None
+        self._chosen_port = _pick_desktop_port("127.0.0.1") if port is None else port
+        asgi_app.state.runtime_mode = "desktop"
+        bound = getattr(asgi_app.state, "app", None)
+        if bound is not None:
+            bound.runtime_mode = "desktop"
+        self.server = self._make_server(self._chosen_port)
         self.thread = threading.Thread(target=self._run, name="diglota-engine", daemon=True)
         self.error: str | None = None
         self._stopped = False
+
+    def _make_server(self, port: int) -> uvicorn.Server:
+        return uvicorn.Server(uvicorn.Config(
+            asgi_app, host="127.0.0.1", port=port, log_config=None, access_log=False))
 
     def _run(self) -> None:
         try:
@@ -86,9 +108,8 @@ class Engine:
             self.error = f"{type(exc).__name__}: {exc}"
             log.exception("engine thread failed")
 
-    def start(self, timeout: float = 30.0) -> bool:
+    def _start_once(self, deadline: float, timeout: float) -> bool:
         self.thread.start()
-        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.server.started:
                 return True
@@ -100,6 +121,37 @@ class Engine:
             time.sleep(0.05)
         self.error = f"The engine did not answer within {int(timeout)} seconds."
         return False
+
+    def start(self, timeout: float = 30.0) -> bool:
+        deadline = time.monotonic() + timeout
+        if not self._start_once(deadline, timeout):
+            # Fall back to an OS-assigned ephemeral port if the preferred port
+            # was claimed between _pick_desktop_port probing and uvicorn bind.
+            if not self._port_explicit and self._chosen_port != 0 and time.monotonic() < deadline:
+                log.warning(
+                    "preferred desktop port %d failed to start (%s); retrying on port 0",
+                    self._chosen_port,
+                    self.error,
+                )
+                self.server.should_exit = True
+                self.error = None
+                self._chosen_port = 0
+                self.server = self._make_server(0)
+                self.thread = threading.Thread(target=self._run, name="diglota-engine", daemon=True)
+                if not self._start_once(deadline, timeout):
+                    return False
+            else:
+                return False
+        try:
+            write_server_info(
+                self.settings.server_file,
+                mode="desktop",
+                host="127.0.0.1",
+                port=self.port,
+            )
+        except OSError:
+            log.warning("could not write server.json", exc_info=True)
+        return True
 
     @property
     def port(self) -> int:
@@ -119,6 +171,9 @@ class Engine:
             return
         self._stopped = True
         self.server.should_exit = True
+        settings = getattr(self, "settings", None)
+        if settings is not None:
+            remove_server_info(settings.server_file)
 
 
 # -- window state --------------------------------------------------------- #
@@ -512,6 +567,7 @@ def main() -> int:
     finally:
         if state.engine:
             state.engine.stop()
+        remove_server_info(settings.server_file)
         state.save_ui()
         log.info("desktop stop")
     return 0

@@ -25,8 +25,36 @@ sys.path.insert(0, str(_WORKSPACE / "packages" / "core"))
 
 import uvicorn  # noqa: E402
 
-from app.config import Settings  # noqa: E402
+from app.config import Settings, remove_server_info, write_server_info  # noqa: E402
 from app.server import set_shutdown_hook  # noqa: E402
+
+
+class _DiglotaServer(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config, *, server_file: Path) -> None:
+        super().__init__(config)
+        self._server_file = server_file
+        self.published_server_info = False
+
+    def _bound_port(self) -> int:
+        for srv in getattr(self, "servers", ()):
+            for sock in getattr(srv, "sockets", None) or ():
+                try:
+                    return int(sock.getsockname()[1])
+                except (OSError, IndexError, TypeError, ValueError):
+                    continue
+        return int(self.config.port)
+
+    async def startup(self, sockets: list | None = None) -> None:
+        await super().startup(sockets=sockets)
+        if not self.started:
+            return
+        write_server_info(
+            self._server_file,
+            mode="web",
+            host=self.config.host,
+            port=self._bound_port(),
+        )
+        self.published_server_info = True
 
 
 def main() -> None:
@@ -66,9 +94,13 @@ def main() -> None:
     # launcher starts it with no console and no window to close.
     config = uvicorn.Config("app.server:app", host=args.host, port=args.port,
                             reload=args.reload, log_level="info")
-    server = uvicorn.Server(config)
+    server = _DiglotaServer(config, server_file=settings.server_file)
     set_shutdown_hook(lambda: setattr(server, "should_exit", True))
-    server.run()
+    try:
+        server.run()
+    finally:
+        if server.published_server_info:
+            remove_server_info(settings.server_file)
 
 
 if __name__ == "__main__":

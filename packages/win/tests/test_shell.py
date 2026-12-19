@@ -8,6 +8,8 @@ the right edge, and a js_api object that exposed more than it meant to.
 from __future__ import annotations
 
 import json
+import os
+import socket
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -150,3 +152,98 @@ def test_stopping_twice_is_harmless() -> None:
     engine.stop()
     engine.stop()
     assert engine.server.should_exit is True
+
+
+def test_pick_desktop_port_skips_occupied_and_falls_back_to_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s1 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s1.bind(("127.0.0.1", 0))
+        s2.bind(("127.0.0.1", 0))
+        p1 = s1.getsockname()[1]
+        p2 = s2.getsockname()[1]
+        s2.close()
+
+        monkeypatch.setattr(shell, "PREFERRED_DESKTOP_PORTS", (p1, p2))
+        assert shell._pick_desktop_port("127.0.0.1") == p2
+
+        monkeypatch.setattr(shell, "PREFERRED_DESKTOP_PORTS", (p1,))
+        assert shell._pick_desktop_port("127.0.0.1") == 0
+    finally:
+        s1.close()
+        s2.close()
+
+
+def test_engine_sets_desktop_mode_and_cleans_owned_server_info(tmp_path: Path) -> None:
+    prev_mode = getattr(shell.asgi_app.state, "runtime_mode", None)
+    try:
+        settings = Settings(data_dir=tmp_path, corpus_dir=tmp_path / "corpus")
+        engine = shell.Engine(settings, port=0)
+        assert shell.asgi_app.state.runtime_mode == "desktop"
+
+        shell.write_server_info(settings.server_file, mode="desktop", host="127.0.0.1", port=18787)
+        data = json.loads(settings.server_file.read_text(encoding="utf-8"))
+        assert data["mode"] == "desktop"
+        assert data["pid"] == os.getpid()
+
+        engine.stop()
+        assert not settings.server_file.exists()
+    finally:
+        if prev_mode is None:
+            if hasattr(shell.asgi_app.state, "runtime_mode"):
+                delattr(shell.asgi_app.state, "runtime_mode")
+        else:
+            shell.asgi_app.state.runtime_mode = prev_mode
+
+
+def test_engine_falls_back_to_ephemeral_port_on_preferred_port_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prev_mode = getattr(shell.asgi_app.state, "runtime_mode", None)
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    occupied = blocker.getsockname()[1]
+
+    # Simulate _pick_desktop_port returning a port that another process claims before bind.
+    monkeypatch.setattr(shell, "_pick_desktop_port", lambda host="127.0.0.1": occupied)
+    settings = Settings(data_dir=tmp_path, corpus_dir=tmp_path / "corpus")
+    engine = shell.Engine(settings)
+    try:
+        assert engine.start(timeout=10.0) is True
+        assert engine.port != occupied
+        assert engine.port > 0
+        written = json.loads(settings.server_file.read_text(encoding="utf-8"))
+        assert written["port"] == engine.port
+        assert written["url"] == f"http://127.0.0.1:{engine.port}"
+    finally:
+        engine.stop()
+        blocker.close()
+        if prev_mode is None:
+            if hasattr(shell.asgi_app.state, "runtime_mode"):
+                delattr(shell.asgi_app.state, "runtime_mode")
+        else:
+            shell.asgi_app.state.runtime_mode = prev_mode
+
+
+def test_engine_does_not_override_explicit_occupied_port(tmp_path: Path) -> None:
+    prev_mode = getattr(shell.asgi_app.state, "runtime_mode", None)
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    occupied = blocker.getsockname()[1]
+    settings = Settings(data_dir=tmp_path, corpus_dir=tmp_path / "corpus")
+    engine = shell.Engine(settings, port=occupied)
+    try:
+        assert engine.start(timeout=5.0) is False
+        assert not settings.server_file.exists()
+    finally:
+        engine.stop()
+        blocker.close()
+        if prev_mode is None:
+            if hasattr(shell.asgi_app.state, "runtime_mode"):
+                delattr(shell.asgi_app.state, "runtime_mode")
+        else:
+            shell.asgi_app.state.runtime_mode = prev_mode

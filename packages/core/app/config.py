@@ -81,6 +81,67 @@ STATIC_DIR = UI_DIR
 DEFAULT_CORPUS = PROJECT_ROOT / "corpus"
 DEFAULT_DATA = PROJECT_ROOT / "data"
 
+def _parse_allowed_extension_ids(raw: str) -> tuple[str, ...]:
+    return tuple(item.strip().lower() for item in (raw or "").split(",") if item.strip())
+
+
+def _client_url_host(host: str) -> str:
+    cleaned = (host or "").strip()
+    bare = cleaned[1:-1] if cleaned.startswith("[") and cleaned.endswith("]") else cleaned
+    try:
+        ip = ipaddress.ip_address(bare)
+    except ValueError:
+        return cleaned or "127.0.0.1"
+    if ip.is_unspecified:
+        return "[::1]" if isinstance(ip, ipaddress.IPv6Address) else "127.0.0.1"
+    if isinstance(ip, ipaddress.IPv6Address):
+        return f"[{ip.compressed}]"
+    return str(ip)
+
+
+def write_server_info(
+    path: Path, *, mode: str, host: str, port: int, version: str = "2.0.0"
+) -> None:
+    """Atomically publish the running server's loopback address for local clients."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    url_host_part = _client_url_host(host)
+    payload = (
+        json.dumps(
+            {
+                "app": "diglota",
+                "version": version,
+                "mode": mode,
+                "url": f"http://{url_host_part}:{int(port)}",
+                "host": host,
+                "port": int(port),
+                "pid": os.getpid(),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def remove_server_info(path: Path) -> None:
+    """Remove ``server.json`` only if this process owns it."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return
+    if isinstance(data, dict) and data.get("pid") == os.getpid():
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _env_candidates() -> tuple[Path, ...]:
     paths: list[Path] = []
     explicit = os.environ.get("DIGLOT_ENV_FILE", "").strip()
@@ -227,6 +288,11 @@ class Settings:
     # until the reader worked out why.
     proxy: str = field(default_factory=lambda: os.environ.get("DIGLOT_PROXY", ""))
     active_pair: str = field(default_factory=lambda: os.environ.get("DIGLOT_PAIR", DEFAULT_PAIR_ID).strip().lower() or DEFAULT_PAIR_ID)
+    allowed_extension_ids: tuple[str, ...] = field(
+        default_factory=lambda: _parse_allowed_extension_ids(
+            os.environ.get("DIGLOT_ALLOWED_EXTENSION_IDS", "")
+        )
+    )
     env_path: Path | None = None
     # The values the environment gave, kept so clearing a panel setting can put
     # them back: the file is an overlay, and an overlay needs something to sit on.
@@ -234,6 +300,9 @@ class Settings:
 
     def __post_init__(self) -> None:
         self._env = {key: getattr(self, key) for key in PANEL_KEYS}
+        self.allowed_extension_ids = tuple(
+            str(item).strip().lower() for item in self.allowed_extension_ids if str(item).strip()
+        )
 
     @classmethod
     def load(cls) -> "Settings":
@@ -443,6 +512,10 @@ class Settings:
     @property
     def db_path(self) -> Path:
         return self.data_dir / "diglot.db"
+
+    @property
+    def server_file(self) -> Path:
+        return self.data_dir / "server.json"
 
     @property
     def library_dir(self) -> Path:

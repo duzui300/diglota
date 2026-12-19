@@ -6,40 +6,180 @@ import base64
 import binascii
 import logging
 import re
+import textwrap
+import urllib.parse
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 from ... import ingest, levels, transfer
 from ...diglot import Article, content_fingerprint
-from ...fetch import FetchError, extract_local_document
+from ...fetch import FetchError, blocks_from_text, extract_article, extract_local_document, fetch_url
+from ...ingest import HtmlSource, ImportSource, TextSource, UrlSource
 from ...languages import slugify_text
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
 from ...runtime import App
 from ..deps import get_app, require_article, require_weave_tutor
-from ..schemas import ExtractFileBody, ImportBody, PreviewBody, ShareBody
+from ..schemas import ExtractFileBody, ImportBody, InspectBody, PreviewBody, ShareBody
 
 log = logging.getLogger("diglot")
 router = APIRouter()
 
 
+def _validate_source_url(raw: str | None) -> str | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    if any(ch in cleaned for ch in ("\r", "\n")):
+        raise HTTPException(400, "invalid source_url")
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+        port = parsed.port
+    except ValueError:
+        raise HTTPException(400, "invalid source_url") from None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(400, "source_url must use http:// or https://")
+    if port is not None and not (1 <= port <= 65535):
+        raise HTTPException(400, "invalid source_url")
+    return cleaned
+
+
+def _resolve_import_body(
+    *,
+    url: str | None,
+    html: str | None,
+    text: str | None,
+    source_url: str | None,
+    title_hint: str | None,
+) -> ImportSource:
+    clean_url = (url or "").strip()
+    clean_html = (html or "").strip()
+    clean_text = (text or "").strip()
+    provided = sum(bool(v) for v in (clean_url, clean_html, clean_text))
+    if provided == 0:
+        raise HTTPException(400, "give a link, captured html, or pasted article text")
+    if provided > 1:
+        raise HTTPException(400, "give only one of url, html, or text")
+    validated_source_url = _validate_source_url(source_url)
+    clean_hint = (title_hint or "").strip() or None
+    if clean_url:
+        return UrlSource(url=clean_url, title_hint=clean_hint)
+    if clean_html:
+        return HtmlSource(
+            html=html or "",
+            source_url=validated_source_url or "",
+            title_hint=clean_hint,
+        )
+    return TextSource(
+        text=text or "",
+        source_url=validated_source_url,
+        title_hint=clean_hint,
+    )
+
+
+def _make_excerpt(paragraphs: list[str], limit: int = 280) -> str:
+    prose = " ".join(" ".join(paragraphs).split())
+    if len(prose) <= limit:
+        return prose
+    shortened = textwrap.shorten(prose, width=limit, placeholder="…")
+    if shortened == "…":
+        return prose[: limit - 1].rstrip() + "…"
+    return shortened
+
+
 @router.post("/api/import")
 def import_url(body: ImportBody) -> dict[str, Any]:
-    """Queue a link or pasted text to be woven into a lesson. Returns the job."""
+    """Queue a link, captured HTML, or pasted text to be woven into a lesson."""
     application = require_weave_tutor()
-    url = (body.url or "").strip()
-    text = (body.text or "").strip()
-    if not url and not text:
-        raise HTTPException(400, "give a link to fetch, or paste the article's text")
-    if url and text:
-        raise HTTPException(400, "give either a link or pasted text, not both")
+    source = _resolve_import_body(
+        url=body.url,
+        html=body.html,
+        text=body.text,
+        source_url=body.source_url,
+        title_hint=body.title_hint,
+    )
     job = application.start_import(
-        url or None, body.title_hint, body.level, body.ratio, body.weave,
-        text=text or None, source_url=(body.source_url or "").strip() or None,
+        None,
+        source.title_hint,
+        body.level,
+        body.ratio,
+        body.weave,
+        source=source,
     )
     return {"job_id": job.id, "status": job.status, "queued": application.jobs.active > 1}
+
+
+@router.post("/api/import/inspect", response_model=None)
+def import_inspect(body: InspectBody) -> Any:
+    """Dry-run article extraction without requiring a configured weave LLM."""
+    application = get_app()
+    source = _resolve_import_body(
+        url=body.url,
+        html=body.html,
+        text=body.text,
+        source_url=body.source_url,
+        title_hint=body.title_hint,
+    )
+    pair = application.active_pair
+    try:
+        if isinstance(source, HtmlSource):
+            extracted = extract_article(source.html, pair=pair)
+            final_url = source.source_url or extracted.get("canonical_url") or None
+        elif isinstance(source, TextSource):
+            extracted = blocks_from_text(
+                source.text,
+                pair=pair,
+                strip_headline=not bool(source.title_hint),
+                title_hint=source.title_hint,
+            )
+            final_url = source.source_url or None
+        else:
+            html_text, fetched_url = fetch_url(
+                source.url,
+                proxy=application.settings.proxy,
+                accept_language=pair.accept_language,
+            )
+            extracted = extract_article(html_text, pair=pair)
+            final_url = fetched_url or extracted.get("canonical_url") or None
+    except FetchError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": str(exc),
+                "code": exc.code,
+                "status_code": exc.status_code,
+                "suggest_extension": exc.suggest_extension,
+            },
+        )
+
+    blocks = extracted["blocks"]
+    paragraphs = [b["text"] for b in blocks if b["kind"] == "p"]
+    headings = [b["text"] for b in blocks if b["kind"] == "h"]
+    plain_parts = [
+        f"## {b['text']}" if b["kind"] == "h" else b["text"]
+        for b in blocks
+        if b["kind"] in ("h", "p")
+    ]
+    plain_text = "\n\n".join(plain_parts)
+    excerpt = _make_excerpt(paragraphs, limit=280)
+    title = (source.title_hint or extracted.get("title") or final_url or "Untitled").strip()
+
+    return {
+        "ok": True,
+        "title": title,
+        "byline": extracted.get("byline"),
+        "canonical_url": extracted.get("canonical_url"),
+        "source_url": final_url,
+        "words": extracted["words"],
+        "paragraphs": len(paragraphs),
+        "headings": len(headings),
+        "excerpt": excerpt,
+        "plain_text": plain_text,
+        "warnings": extracted.get("warnings", []),
+        "dropped_citations": extracted.get("dropped_citations", 0),
+    }
 
 
 @router.post("/api/import/extract")

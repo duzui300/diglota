@@ -51,12 +51,21 @@ class ClozeBody(BaseModel):
 
 class ImportBody(BaseModel):
     url: str | None = None
-    text: str | None = None
-    source_url: str | None = None
-    title_hint: str | None = None
+    html: str | None = Field(default=None, max_length=4 * 1024 * 1024)
+    text: str | None = Field(default=None, max_length=500_000)
+    source_url: str | None = Field(default=None, max_length=2048)
+    title_hint: str | None = Field(default=None, max_length=400)
     level: str | None = None
     ratio: float | None = None
     weave: str | None = None
+
+
+class InspectBody(BaseModel):
+    url: str | None = None
+    html: str | None = Field(default=None, max_length=4 * 1024 * 1024)
+    text: str | None = Field(default=None, max_length=500_000)
+    source_url: str | None = Field(default=None, max_length=2048)
+    title_hint: str | None = Field(default=None, max_length=400)
 
 
 class ExtractFileBody(BaseModel):

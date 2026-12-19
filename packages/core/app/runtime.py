@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import Settings
 from .glossary import Glossary
-from .ingest import import_article
+from .ingest import HtmlSource, ImportSource, TextSource, UrlSource, import_article
 from .jobs import Job, JobManager
 from .languages import LanguagePair, get_pair_or_default
 from .levels import clamp_ratio, resolve_level, resolve_weave
@@ -65,8 +65,9 @@ class _WeaveCache:
 class App:
     """Everything the routes need, built once at startup with thread-safe reloads."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, runtime_mode: str = "web") -> None:
         self.settings = settings
+        self.runtime_mode: str = runtime_mode
         self.store = Store(settings.db_path)
         self.library = Library(
             settings.corpus_dir, settings.library_dir, pair_id=self.active_pair.id
@@ -441,7 +442,8 @@ class App:
         self, url: str | None, title_hint: str | None,
         level: str | None = None, ratio: float | None = None,
         weave: str | None = None, text: str | None = None,
-        source_url: str | None = None,
+        source_url: str | None = None, html: str | None = None,
+        source: ImportSource | None = None,
     ) -> Job:
         if self.weave_tutor is None:
             raise LLMError("the weave model is not configured")
@@ -460,7 +462,8 @@ class App:
             result = import_article(
                 url=url, settings=self.settings, tutor=tutor, title_hint=title_hint,
                 progress=progress, level_code=chosen.code, ratio=amount,
-                weave=grain, cache=self.weave_cache, text=text, source_url=source_url,
+                weave=grain, cache=self.weave_cache, text=text, html=html,
+                source=source, source_url=source_url,
                 already_taught=known["taught"], already_explained=known["explained"],
                 mature_words=mature_words, review_words=review_words,
                 pair=pair,
@@ -469,5 +472,18 @@ class App:
             return result
 
         settings_note = f"{chosen.code}, {round(amount * 100)}% {target_name}"
-        label = title_hint or (_paste_title(text) if (text or "").strip() else _job_title(url or "", None))
+        if source is not None:
+            hint = title_hint or source.title_hint
+            if isinstance(source, TextSource):
+                label = hint or _paste_title(source.text)
+            elif isinstance(source, HtmlSource):
+                label = hint or _job_title(source.source_url or "", None) or "Captured page"
+            else:
+                label = hint or _job_title(source.url or "", None)
+        elif (html or "").strip():
+            label = title_hint or _job_title(source_url or url or "", None) or "Captured page"
+        elif (text or "").strip():
+            label = title_hint or _paste_title(text or "")
+        else:
+            label = title_hint or _job_title(url or "", None)
         return self.jobs.submit(kind="import", title=f"{label}. {settings_note}", work=work)

@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import mimetypes
 import os
+import re
 import urllib.parse
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -28,6 +30,21 @@ mimetypes.add_type("text/javascript", ".js")
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ALLOWED_HOST_NAMES = _LOOPBACK_HOSTS | frozenset({"testserver"})
+_BRACKETED_HOST_RE = re.compile(r"\A\[([^\]]+)\](?::([0-9]+))?\Z", re.ASCII)
+_CHROME_EXT_ORIGIN_RE = re.compile(r"^chrome-extension://([a-p]{32})$")
+_MOZ_EXT_ORIGIN_RE = re.compile(
+    r"^moz-extension://([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+    re.IGNORECASE,
+)
+_EXTENSION_GET_PATHS = frozenset(
+    {"/api/status", "/api/languages", "/api/import/options", "/api/jobs"}
+)
+_EXTENSION_POST_PATHS = frozenset(
+    {"/api/import/preview", "/api/import/inspect", "/api/import"}
+)
+_EXTENSION_JOB_GET_RE = re.compile(r"^/api/jobs/[^/]+$")
+_EXTENSION_JOB_CANCEL_RE = re.compile(r"^/api/jobs/[^/]+/cancel$")
 
 
 def _is_loopback_origin(header_value: str) -> bool:
@@ -39,13 +56,71 @@ def _is_loopback_origin(header_value: str) -> bool:
     return parsed.scheme in ("http", "https") and host in _LOOPBACK_HOSTS
 
 
+def _is_loopback_host(host_header: str) -> bool:
+    if not host_header or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in host_header):
+        return False
+    if host_header.startswith("["):
+        match = _BRACKETED_HOST_RE.match(host_header)
+        if not match or match.group(1).lower() != "::1":
+            return False
+        port_str = match.group(2)
+        return port_str is None or 1 <= int(port_str) <= 65535
+    if host_header.lower() == "::1":
+        return True
+    if ":" in host_header:
+        host, _, port_str = host_header.rpartition(":")
+        if ":" in host or not (port_str.isascii() and port_str.isdigit()):
+            return False
+        if not (1 <= int(port_str) <= 65535):
+            return False
+    else:
+        host = host_header
+    return host.lower() in _ALLOWED_HOST_NAMES
+
+
+def _is_extension_origin(origin: str, allowed_ids: Sequence[str] = ()) -> bool:
+    match = _CHROME_EXT_ORIGIN_RE.match(origin) or _MOZ_EXT_ORIGIN_RE.match(origin)
+    if not match:
+        return False
+    if allowed_ids:
+        allowed = {str(item).strip().lower() for item in allowed_ids if str(item).strip()}
+        if allowed and match.group(1).lower() not in allowed:
+            return False
+    return True
+
+
+def _is_extension_route(method: str, path: str) -> bool:
+    upper = method.upper()
+    is_get = path in _EXTENSION_GET_PATHS or bool(_EXTENSION_JOB_GET_RE.match(path))
+    is_post = path in _EXTENSION_POST_PATHS or bool(_EXTENSION_JOB_CANCEL_RE.match(path))
+    if upper == "GET":
+        return is_get
+    if upper == "POST":
+        return is_post
+    if upper == "OPTIONS":
+        return is_get or is_post
+    return False
+
+
+def _add_vary_origin(response: Response) -> None:
+    existing = response.headers.get("vary")
+    if not existing:
+        response.headers["Vary"] = "Origin"
+    elif "origin" not in {part.strip().lower() for part in existing.split(",")}:
+        response.headers["Vary"] = f"{existing}, Origin"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if getattr(app.state, "app", None) is not None:
+        mode = getattr(app.state, "runtime_mode", None)
+        if mode:
+            app.state.app.runtime_mode = str(mode)
         yield
         return
     settings = Settings.load()
-    application = App(settings)
+    runtime_mode = str(getattr(app.state, "runtime_mode", "web") or "web")
+    application = App(settings, runtime_mode=runtime_mode)
     application.library.refresh()
     app.state.app = application
     log.info(
@@ -84,11 +159,49 @@ def create_app(application: App | None = None) -> FastAPI:
 
     @fastapi_app.middleware("http")
     async def same_origin_csrf_guard(request: Request, call_next):
-        """Reject cross-site browser mutations and bind the app instance to the request context."""
-        if request.method in _MUTATING_METHODS:
-            origin = (request.headers.get("origin") or "").strip()
-            referer = (request.headers.get("referer") or "").strip()
-            has_marker = (request.headers.get("x-diglota-request") or "").strip() == "1"
+        """Enforce loopback Host, extension CORS/allowlist, CSRF guard, and request app binding."""
+        raw_host = request.headers.get("host")
+        if raw_host is not None and not _is_loopback_host(raw_host):
+            return JSONResponse({"detail": "invalid host header"}, status_code=403)
+
+        bound = getattr(request.app.state, "app", None)
+        allowed_ids = bound.settings.allowed_extension_ids if bound is not None else ()
+        origin = (request.headers.get("origin") or "").strip()
+        referer = (request.headers.get("referer") or "").strip()
+        has_marker = (request.headers.get("x-diglota-request") or "").strip() == "1"
+        extension_origin: str | None = None
+
+        if origin.lower().startswith(("chrome-extension://", "moz-extension://")):
+            if not _is_extension_origin(origin, allowed_ids):
+                return JSONResponse({"detail": "extension origin refused"}, status_code=403)
+            if not _is_extension_route(request.method, request.url.path):
+                return JSONResponse(
+                    {"detail": "extension access to this route is not allowed"},
+                    status_code=403,
+                )
+            if request.method == "OPTIONS":
+                headers = {
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type, X-Diglota-Request",
+                    "Access-Control-Max-Age": "600",
+                    "Vary": "Origin",
+                }
+                pna = (request.headers.get("access-control-request-private-network") or "").strip().lower()
+                if pna == "true":
+                    headers["Access-Control-Allow-Private-Network"] = "true"
+                return Response(status_code=204, headers=headers)
+            if request.method in _MUTATING_METHODS:
+                if not has_marker:
+                    return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+                if referer and not (
+                    _is_loopback_origin(referer)
+                    or referer == origin
+                    or referer.startswith(origin + "/")
+                ):
+                    return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+            extension_origin = origin
+        elif request.method in _MUTATING_METHODS:
             if origin:
                 if origin.lower() == "null":
                     if not has_marker:
@@ -100,14 +213,19 @@ def create_app(application: App | None = None) -> FastAPI:
             elif referer and not _is_loopback_origin(referer):
                 return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
 
-        bound = getattr(request.app.state, "app", None)
         if bound is not None:
             token = _request_app.set(bound)
             try:
-                return await call_next(request)
+                response = await call_next(request)
             finally:
                 _request_app.reset(token)
-        return await call_next(request)
+        else:
+            response = await call_next(request)
+
+        if extension_origin is not None:
+            response.headers["Access-Control-Allow-Origin"] = extension_origin
+            _add_vary_origin(response)
+        return response
 
     for router in ROUTERS:
         fastapi_app.include_router(router)

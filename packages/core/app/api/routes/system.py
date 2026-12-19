@@ -39,6 +39,9 @@ def status() -> dict[str, Any]:
     pair = application.active_pair
     pair_id = pair.id
     describe = application.settings.describe()
+    describe["app"] = "diglota"
+    describe["version"] = "2.0.0"
+    describe["mode"] = getattr(application, "runtime_mode", "web")
     describe["articles"] = len(application.library.all(pair_id=pair_id))
     describe["words"] = application.store.word_count(language_pair=pair_id)
     describe["due"] = application.store.due_count(language_pair=pair_id)
