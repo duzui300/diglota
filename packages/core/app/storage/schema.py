@@ -118,13 +118,22 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 CREATE INDEX IF NOT EXISTS idx_cards_due ON cards (due_at);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events (at);
+CREATE INDEX IF NOT EXISTS idx_events_pair_at ON events (language_pair, at);
 CREATE INDEX IF NOT EXISTS idx_reviews_at ON reviews (reviewed_at);
+CREATE INDEX IF NOT EXISTS idx_reviews_card_id ON reviews (card_id, id);
 CREATE INDEX IF NOT EXISTS idx_lookups_lemma ON lookups (lemma);
 CREATE INDEX IF NOT EXISTS idx_lookups_pair_at ON lookups (language_pair, at);
+CREATE INDEX IF NOT EXISTS idx_lookups_pair_lemma ON lookups (language_pair, lemma);
 CREATE INDEX IF NOT EXISTS idx_words_pair_created ON words (language_pair, created_at);
 CREATE INDEX IF NOT EXISTS idx_article_progress_pair_completed ON article_progress (language_pair, completed_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC);
 """
+
+_V5_COMPOSITE_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_events_pair_at ON events (language_pair, at)",
+    "CREATE INDEX IF NOT EXISTS idx_reviews_card_id ON reviews (card_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_lookups_pair_lemma ON lookups (language_pair, lemma)",
+)
 
 
 def _user_tables(conn: sqlite3.Connection) -> list[str]:
@@ -157,6 +166,8 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
     """
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if version == SCHEMA_VERSION:
+        for statement in _V5_COMPOSITE_INDEXES:
+            conn.execute(statement)
         return None
     if version > SCHEMA_VERSION:
         raise RuntimeError(
