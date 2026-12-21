@@ -6,6 +6,15 @@ import { fold } from './dom.js';
 
 let glossaryIndex = null;
 let glossaryLoading = null;
+const articleLexiconIndex = new Map();
+const articleLexiconLoading = new Map();
+
+function currentReaderSlug() {
+  if (typeof location === 'undefined' || !location.hash) return null;
+  const match = location.hash.match(/^#\/read\/(.+)$/);
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+}
 
 function joinBaseUrl(baseUrl, path) {
   const base = String(baseUrl || '').trim().replace(/\/+$/, '');
@@ -47,9 +56,37 @@ export const api = createApiClient();
 export function invalidateGlossary() {
   glossaryIndex = null;
   glossaryLoading = null;
+  articleLexiconIndex.clear();
+  articleLexiconLoading.clear();
 }
 
-export async function ensureGlossary() {
+export async function preloadArticleGlossary(slug) {
+  const cleanSlug = String(slug || '').trim();
+  if (!cleanSlug) return {};
+  if (articleLexiconIndex.has(cleanSlug)) return articleLexiconIndex.get(cleanSlug);
+  if (!articleLexiconLoading.has(cleanSlug)) {
+    const req = api(`/api/glossary/article/${encodeURIComponent(cleanSlug)}`)
+      .then((data) => {
+        const entries = (data && data.entries) || {};
+        articleLexiconIndex.set(cleanSlug, entries);
+        return entries;
+      })
+      .catch(() => {
+        const empty = {};
+        articleLexiconIndex.set(cleanSlug, empty);
+        return empty;
+      })
+      .finally(() => {
+        articleLexiconLoading.delete(cleanSlug);
+      });
+    articleLexiconLoading.set(cleanSlug, req);
+  }
+  return articleLexiconLoading.get(cleanSlug);
+}
+
+export async function ensureGlossary(slug = null) {
+  const activeSlug = slug || currentReaderSlug();
+  if (activeSlug) preloadArticleGlossary(activeSlug);
   if (glossaryIndex) return glossaryIndex;
   if (!glossaryLoading) {
     glossaryLoading = api('/api/glossary')
@@ -60,10 +97,17 @@ export async function ensureGlossary() {
 }
 
 export function localEntry(term, slug) {
-  const candidates = glossaryIndex ? glossaryIndex[`w:${fold(term)}`] : null;
-  if (!candidates || !candidates.length) return null;
-  // The lesson being read wins, as it does on the server: a form can be glossed
-  // differently by two lessons, and answering with the other one's sense is the same
-  // failure as answering with the wrong word.
-  return candidates.find((entry) => entry.article && entry.article === slug) || candidates[0];
+  const key = `w:${fold(term)}`;
+  const candidates = glossaryIndex ? glossaryIndex[key] : null;
+  if (candidates && candidates.length) {
+    // The lesson being read wins, as it does on the server: a form can be glossed
+    // differently by two lessons, and answering with the other one's sense is the same
+    // failure as answering with the wrong word.
+    return candidates.find((entry) => entry.article && entry.article === slug) || candidates[0];
+  }
+  const activeSlug = slug || currentReaderSlug();
+  const articleEntries = activeSlug ? articleLexiconIndex.get(activeSlug) : null;
+  const lexCandidates = articleEntries ? articleEntries[key] : null;
+  if (lexCandidates && lexCandidates.length) return lexCandidates[0];
+  return null;
 }

@@ -1,0 +1,415 @@
+"""Tests for bundled read-only SQLite offline lexicons, priority layering,
+article-scoped preloading, missing-DB fallback, and tools/build_lexicons.py.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[3]
+CORE = ROOT / "packages" / "core"
+TOOLS = ROOT / "tools"
+for path in (CORE, TOOLS):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+import build_lexicons  # noqa: E402
+from app import diglot  # noqa: E402
+from app.api import create_app  # noqa: E402
+from app.config import Settings  # noqa: E402
+from app.languages import BUILTIN_PAIRS, EN_ES_PAIR, EN_FR_PAIR, EN_PROFILE, KO_PROFILE, build_pair  # noqa: E402
+from app.lexicon import LexiconManager, PairLexicon  # noqa: E402
+from app.runtime import App  # noqa: E402
+from app.tutor import cache_key  # noqa: E402
+
+
+def _make_mini_lexicon(db_path: Path, pair, rows: list[tuple[str, str, str, str, int]]) -> Path:
+    build_lexicons.compile_lexicon_db(pair, rows, db_path, source_label="test")
+    return db_path
+
+
+def test_pair_lexicon_opens_read_only_and_supports_folded_lemma_and_stem(tmp_path):
+    db_path = _make_mini_lexicon(
+        tmp_path / "en-es.db",
+        EN_ES_PAIR,
+        [
+            ("plaza", "plaza", "noun", "square, plaza", 1),
+            ("madera", "madera", "noun", "wood", 2),
+            ("profundizar", "profundizar", "verb", "to deepen", 3),
+        ],
+    )
+
+    lex = PairLexicon(db_path)
+    try:
+        # Exact folded match
+        hit = lex.lookup("Plaza", pair=EN_ES_PAIR)
+        assert hit is not None
+        assert hit.gloss == "square, plaza"
+        assert hit.source == "lexicon"
+        assert hit.lemma == "plaza"
+        assert hit.pos == "noun"
+
+        # Inflected stem match
+        inflected = lex.lookup("profundizando", pair=EN_ES_PAIR)
+        assert inflected is not None
+        assert inflected.gloss == "to deepen"
+
+        # Derivation must NOT falsely match via shared stem
+        assert lex.lookup("profundamente", pair=EN_ES_PAIR) is None
+
+        # Verify read-only SQLite connection rejects writes
+        with pytest.raises(sqlite3.OperationalError):
+            lex._conn.execute("DELETE FROM entries")
+    finally:
+        lex.close()
+
+
+def test_lexicon_manager_override_precedence_and_missing_or_corrupt_db(tmp_path):
+    bundled = tmp_path / "bundled"
+    override = tmp_path / "override"
+    bundled.mkdir()
+    override.mkdir()
+
+    _make_mini_lexicon(
+        bundled / "en-es.db",
+        EN_ES_PAIR,
+        [("plaza", "plaza", "noun", "bundled square", 1)],
+    )
+
+    mgr = LexiconManager(bundled, override)
+    try:
+        assert mgr.lookup("plaza", pair=EN_ES_PAIR).gloss == "bundled square"
+
+        # User override takes precedence over bundled DB
+        _make_mini_lexicon(
+            override / "en-es.db",
+            EN_ES_PAIR,
+            [("plaza", "plaza", "noun", "custom user square", 1)],
+        )
+        assert mgr.lookup("plaza", pair=EN_ES_PAIR).gloss == "custom user square"
+
+        # Missing pair DB gracefully returns None / {}
+        assert mgr.lookup("lecture", pair=EN_FR_PAIR) is None
+        assert mgr.lookup_many(["lecture", "mémoire"], pair=EN_FR_PAIR) == {}
+
+        # Corrupt DB file degrades gracefully without raising
+        (bundled / "en-fr.db").write_text("not a sqlite file", encoding="utf-8")
+        assert mgr.lookup("lecture", pair=EN_FR_PAIR) is None
+    finally:
+        mgr.close()
+
+
+def test_resolve_word_priority_order_and_offline_bundled_hits(tmp_path, monkeypatch):
+    for var in (
+        "LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL",
+        "LOOKUP_LLM_BASE_URL", "LOOKUP_LLM_API_KEY", "LOOKUP_LLM_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    corpus_dir = tmp_path / "corpus"
+    data_dir = tmp_path / "data"
+    lex_dir = tmp_path / "lexicons"
+    corpus_dir.mkdir()
+    data_dir.mkdir()
+    lex_dir.mkdir()
+
+    lesson = """### Article Identification & Preview
+
+- **Article Title:** Plaza Lesson
+- **Language Pair:** en-es
+
+# Plaza Lesson
+
+Caminamos por la **plaza** (*town square*) con una mesa de madera vieja.
+"""
+    (corpus_dir / "plaza-lesson.md").write_text(lesson, encoding="utf-8")
+    _make_mini_lexicon(
+        lex_dir / "en-es.db",
+        EN_ES_PAIR,
+        [
+            ("plaza", "plaza", "noun", "lexicon plaza", 1),
+            ("madera", "madera", "noun", "wood", 2),
+            ("mesa", "mesa", "noun", "table", 3),
+        ],
+    )
+
+    settings = Settings(corpus_dir=corpus_dir, data_dir=data_dir, lexicons_dir=lex_dir)
+    application = App(settings)
+    try:
+        assert application.tutor is None
+
+        # 1. Active lesson focus entry wins over lexicon
+        from_lesson = application.resolve_word("plaza", "", "plaza-lesson")
+        assert from_lesson["gloss"] == "town square"
+        assert from_lesson["source"] == "focus"
+
+        # 2. Uncovered lesson word hits bundled lexicon offline
+        from_lex = application.resolve_word("madera", "", "plaza-lesson")
+        assert from_lex["gloss"] == "wood"
+        assert from_lex["source"] == "lexicon"
+        assert from_lex["instant"] is True
+        assert from_lex["model"] is False
+
+        # 3. Saved deck word wins over lexicon
+        application.store.add_word(term="mesa", lemma="mesa", gloss="my study desk", language_pair="en-es")
+        from_deck = application.resolve_word("mesa", "", "plaza-lesson")
+        assert from_deck["gloss"] == "my study desk"
+        assert from_deck["source"] == "your deck"
+
+        # 4. Cached AI lookup wins over both lexicon and glossary
+        application.store.cache_put(
+            cache_key("gloss", "madera", pair=EN_ES_PAIR),
+            {"gloss": "timber (AI)", "lemma": "madera", "pos": "noun"},
+        )
+        from_cache = application.resolve_word("madera", "", "plaza-lesson")
+        assert from_cache["gloss"] == "timber (AI)"
+        assert from_cache["instant"] is True
+
+        # 5. Lexicon beats cached stem fallback
+        application.store.cache_put(
+            cache_key("gloss", "stem", EN_ES_PAIR.target.stem("mesa"), pair=EN_ES_PAIR),
+            {"gloss": "stem fallback", "lemma": "mesa"},
+        )
+        # Clear deck word for mesa so lexicon is tested against cached stem
+        for row in application.store.list_words(language_pair="en-es"):
+            application.store.delete_word(row["id"])
+        lex_over_stem = application.resolve_word("mesa", "", "plaza-lesson")
+        assert lex_over_stem["gloss"] == "table"
+        assert lex_over_stem["source"] == "lexicon"
+
+        # 6. Completely unknown word still reports offline error cleanly
+        missing = application.resolve_word("hipopótamo", "", "plaza-lesson")
+        assert "not configured" in missing["error"]
+    finally:
+        application.lexicons.close()
+        application.jobs.stop()
+        application.store.close()
+
+
+def test_zero_lesson_pair_with_lexicon_and_missing_lexicon_fallback(tmp_path, monkeypatch):
+    for var in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+
+    corpus_dir = tmp_path / "empty_corpus"
+    data_dir = tmp_path / "data"
+    lex_dir = tmp_path / "lexicons"
+    corpus_dir.mkdir()
+    data_dir.mkdir()
+    lex_dir.mkdir()
+
+    en_ko = build_pair(EN_PROFILE, KO_PROFILE)
+    _make_mini_lexicon(
+        lex_dir / "en-ko.db",
+        en_ko,
+        [("시장", "시장", "noun", "market", 1)],
+    )
+
+    mgr = LexiconManager(lex_dir)
+    try:
+        hit = mgr.lookup("시장에서", pair=en_ko)
+        assert hit is not None
+        assert hit.gloss == "market"
+        assert hit.source == "lexicon"
+    finally:
+        mgr.close()
+
+    # Pair with 0 lessons and NO lexicon DB degrades cleanly
+    settings = Settings(
+        corpus_dir=corpus_dir,
+        data_dir=data_dir,
+        lexicons_dir=tmp_path / "no_lexicons",
+        active_pair="en-fr",
+    )
+    application = App(settings)
+    try:
+        res = application.resolve_word("lecture", "", None)
+        assert "not configured" in res["error"]
+    finally:
+        application.lexicons.close()
+        application.jobs.stop()
+        application.store.close()
+
+
+def test_article_scoped_glossary_preload_endpoints(tmp_path, monkeypatch):
+    for var in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+
+    corpus_dir = tmp_path / "corpus"
+    data_dir = tmp_path / "data"
+    lex_dir = tmp_path / "lexicons"
+    corpus_dir.mkdir()
+    data_dir.mkdir()
+    lex_dir.mkdir()
+
+    lesson = """### Article Identification & Preview
+
+- **Article Title:** French Reading
+- **Language Pair:** en-fr
+
+# French Reading
+
+La **mémoire** (*the memory*) travaille pendant la lecture tranquille.
+"""
+    (corpus_dir / "french-reading.md").write_text(lesson, encoding="utf-8")
+    _make_mini_lexicon(
+        lex_dir / "en-fr.db",
+        EN_FR_PAIR,
+        [
+            ("mémoire", "mémoire", "noun", "lexicon memory", 1),
+            ("lecture", "lecture", "noun", "reading", 2),
+            ("tranquille", "tranquille", "adj", "quiet, calm", 3),
+            ("montagne", "montagne", "noun", "mountain (not in article)", 4),
+        ],
+    )
+
+    settings = Settings(
+        corpus_dir=corpus_dir,
+        data_dir=data_dir,
+        lexicons_dir=lex_dir,
+        active_pair="en-fr",
+    )
+    application = App(settings)
+    fastapi_app = create_app(application)
+    try:
+        with TestClient(fastapi_app, headers={"X-Diglota-Request": "1"}) as client:
+            # Base /api/glossary stays compact: no full lexicon dump
+            base = client.get("/api/glossary").json()
+            assert "w:memoire" in base["entries"]
+            assert base["entries"]["w:memoire"][0]["source"] == "focus"
+            assert "w:lecture" not in base["entries"]
+            assert "w:montagne" not in base["entries"]
+
+            # Article-scoped /api/glossary?slug=... includes uncovered article words only
+            scoped = client.get("/api/glossary", params={"slug": "french-reading"}).json()
+            assert scoped["entries"]["w:memoire"][0]["source"] == "focus"
+            assert scoped["entries"]["w:lecture"][0]["gloss"] == "reading"
+            assert scoped["entries"]["w:lecture"][0]["source"] == "lexicon"
+            assert scoped["entries"]["w:tranquille"][0]["gloss"] == "quiet, calm"
+            assert "w:montagne" not in scoped["entries"]
+
+            # Dedicated /api/glossary/article/{slug} returns only uncovered lexicon entries
+            art_only = client.get("/api/glossary/article/french-reading").json()
+            assert art_only["slug"] == "french-reading"
+            assert "w:lecture" in art_only["entries"]
+            assert "w:tranquille" in art_only["entries"]
+            assert "w:memoire" not in art_only["entries"]
+            assert "w:montagne" not in art_only["entries"]
+    finally:
+        application.lexicons.close()
+        application.jobs.stop()
+        application.store.close()
+
+
+def test_build_lexicons_supports_tsv_freedict_kaikki_and_max_entries(tmp_path):
+    # 1. TSV input with max_entries cap
+    tsv = tmp_path / "dict.tsv"
+    tsv.write_text(
+        "term\tgloss\tlemma\tpos\tfreq_rank\n"
+        "plaza\tsquare\tplaza\tnoun\t1\n"
+        "madera\twood\tmadera\tnoun\t2\n"
+        "puente\tbridge\tpuente\tnoun\t3\n",
+        encoding="utf-8",
+    )
+    tsv_db, count = build_lexicons.build_pair_lexicon(
+        "en-es", tmp_path / "out_tsv", input_path=tsv, include_seed=False, max_entries=2
+    )
+    assert count == 2
+    lex = PairLexicon(tsv_db)
+    try:
+        assert lex.lookup("plaza", pair=EN_ES_PAIR).gloss == "square"
+        assert lex.lookup("madera", pair=EN_ES_PAIR).gloss == "wood"
+        assert lex.lookup("puente", pair=EN_ES_PAIR) is None
+    finally:
+        lex.close()
+
+    # 2. FreeDict TEI XML input
+    tei = tmp_path / "fra-eng.tei"
+    tei.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0">
+  <text><body>
+    <entry>
+      <form><orth>lecture</orth></form>
+      <gramGrp><pos>n</pos></gramGrp>
+      <sense><cit type="trans"><quote>reading</quote></cit></sense>
+    </entry>
+  </body></text>
+</TEI>
+""",
+        encoding="utf-8",
+    )
+    tei_db, tei_count = build_lexicons.build_pair_lexicon(
+        "en-fr", tmp_path / "out_tei", input_path=tei, fmt="freedict", include_seed=False
+    )
+    assert tei_count == 1
+    lex2 = PairLexicon(tei_db)
+    try:
+        hit = lex2.lookup("lecture", pair=EN_FR_PAIR)
+        assert hit is not None and hit.gloss == "reading" and hit.pos == "n"
+    finally:
+        lex2.close()
+
+    # 3. Kaikki JSONL.gz input
+    kaikki = tmp_path / "es.jsonl.gz"
+    with gzip.open(kaikki, "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps({"word": "cerro", "pos": "noun", "senses": [{"glosses": ["hill"]}]}) + "\n")
+    kaikki_db, k_count = build_lexicons.build_pair_lexicon(
+        "en-es", tmp_path / "out_kaikki", input_path=kaikki, include_seed=False
+    )
+    assert k_count == 1
+    lex3 = PairLexicon(kaikki_db)
+    try:
+        hit = lex3.lookup("cerro", pair=EN_ES_PAIR)
+        assert hit is not None and hit.gloss == "hill" and hit.pos == "noun"
+    finally:
+        lex3.close()
+
+
+def test_bundled_lexicons_resolve_audit_words_and_achieve_high_corpus_coverage():
+    lexicons_dir = ROOT / "lexicons"
+    corpus_dir = ROOT / "corpus"
+    mgr = LexiconManager(lexicons_dir)
+    try:
+        # Acceptance criteria spot-checks
+        assert mgr.lookup("plaza", pair=EN_ES_PAIR) is not None
+        assert mgr.lookup("madera", pair=EN_ES_PAIR) is not None
+        assert mgr.lookup("lecture", pair=EN_FR_PAIR) is not None
+        assert mgr.lookup("mémoire", pair=EN_FR_PAIR) is not None
+
+        # Verify >85% offline hit rate across built-in starter lessons with an empty deck
+        from app.glossary import Glossary
+
+        articles_by_pair: dict[str, list] = {p.id: [] for p in BUILTIN_PAIRS}
+        for md_path in sorted(corpus_dir.glob("*.md")):
+            for art in diglot.parse_file(md_path):
+                articles_by_pair.setdefault(art.language_pair, []).append(art)
+
+        for pair in BUILTIN_PAIRS:
+            arts = articles_by_pair[pair.id]
+            glossary = Glossary(pair=pair).build(arts, [])
+            unique_words: dict[str, str] = {}
+            for art in arts:
+                for blk in art.blocks:
+                    for span in blk.spans:
+                        if span.lang == pair.target.code:
+                            for tok in pair.target.tokenize(span.text):
+                                folded = pair.target.fold(tok)
+                                if len(folded) < pair.target.min_word_length or folded in pair.combined_stopwords:
+                                    continue
+                                unique_words.setdefault(folded, tok)
+            hits = sum(
+                1
+                for tok in unique_words.values()
+                if glossary.lookup(tok, pair=pair) is not None or mgr.lookup(tok, pair=pair) is not None
+            )
+            rate = hits / max(1, len(unique_words))
+            assert rate >= 0.85, f"{pair.id} offline hit rate {rate:.1%} below 85%"
+    finally:
+        mgr.close()

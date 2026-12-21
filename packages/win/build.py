@@ -46,6 +46,12 @@ def build_app() -> None:
     if not ICON.is_file():
         run(sys.executable, str(HERE / "make_icon.py"))
 
+    lexicons_dir = ROOT / "lexicons"
+    if not lexicons_dir.is_dir() or not any(lexicons_dir.glob("*.db")):
+        build_lexicons = ROOT / "tools" / "build_lexicons.py"
+        if build_lexicons.is_file():
+            run(sys.executable, str(build_lexicons), "--output-dir", str(lexicons_dir))
+
     run(sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm",
         str(HERE / "diglota.spec"))
 
