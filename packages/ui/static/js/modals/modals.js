@@ -217,6 +217,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   let chapterTooShort = false;
   let lastInspectedKey = '';
   let lastInspectedData = null;
+  let preflightInFlight = false;
 
   const noticeHtml = weaveReady ? '' : `
     <div class="llm-notice-banner" id="import-llm-banner">
@@ -245,7 +246,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     if (!button) return;
     button.classList.add('primary');
     button.textContent = `Weave into ${targetName()}`;
-    button.disabled = importMode === 'file' && chapterTooShort;
+    button.disabled = preflightInFlight || (importMode === 'file' && chapterTooShort);
   };
 
   const formEl = $('#import-form');
@@ -330,7 +331,8 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     }
   };
 
-  const runPreflight = async (mode) => {
+  const runPreflight = async (mode, { fromSubmit = false } = {}) => {
+    if (preflightInFlight) return null;
     const isLink = mode === 'link';
     const urlInput = $('#import-url');
     const textInput = $('#import-text');
@@ -349,9 +351,15 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
 
     const previewBtn = isLink ? $('#import-preview-btn') : $('#import-paste-preview-btn');
     const prevLabel = previewBtn ? previewBtn.textContent : '';
+    const submitBtn = $('#import-go');
+    const submitWasDisabled = submitBtn ? submitBtn.disabled : false;
+    preflightInFlight = true;
     if (previewBtn) {
       previewBtn.disabled = true;
       previewBtn.innerHTML = '<span class="spinner"></span> checking…';
+    }
+    if (submitBtn && !fromSubmit) {
+      submitBtn.disabled = true;
     }
     const host = preflightHostFor(mode);
     if (host) {
@@ -378,9 +386,13 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
       renderPreflightError(mode, err, url);
       return null;
     } finally {
+      preflightInFlight = false;
       if (previewBtn) {
         previewBtn.disabled = false;
         previewBtn.textContent = prevLabel;
+      }
+      if (submitBtn && !fromSubmit && !submitWasDisabled) {
+        submitBtn.disabled = importMode === 'file' && chapterTooShort;
       }
     }
   };
@@ -616,6 +628,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   }
 
   $('#import-go').addEventListener('click', async () => {
+    if (preflightInFlight) return;
     const link = importMode === 'link';
     const file = importMode === 'file';
     const urlInput = $('#import-url');
@@ -647,7 +660,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
       const key = `link:${url}`;
       if (lastInspectedKey !== key) {
         button.innerHTML = '<span class="spinner"></span> checking…';
-        const inspected = await runPreflight('link');
+        const inspected = await runPreflight('link', { fromSubmit: true });
         if (!inspected) {
           resetSubmitButton();
           return;
