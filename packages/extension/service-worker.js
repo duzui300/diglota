@@ -20,6 +20,18 @@ const ERROR_BADGE = '#9b3b2e';
 
 const MENU_PAGE = 'diglota-weave-page';
 const MENU_SELECTION = 'diglota-weave-selection';
+const MIN_SELECTION_WORDS = 120;
+
+function countSelectionWords(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return 0;
+  const spaced = trimmed.split(/\s+/).filter(Boolean);
+  if (spaced.length === 1 && spaced[0].length >= 1000) {
+    return Math.floor(spaced[0].length / 5);
+  }
+  const cjk = (trimmed.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) || []).length;
+  return Math.max(spaced.length, Math.floor(cjk / 2));
+}
 
 let storageQueue = Promise.resolve();
 
@@ -329,6 +341,14 @@ async function handleContextMenuWeave(info, tab) {
 
   const found = await discoverCurrentServer();
   if (!found.ok || !found.baseUrl) {
+    if (found.code === 'origin_refused') {
+      await notify(
+        `diglota-origin-refused:${Date.now()}`,
+        'Diglota refused this extension',
+        'Add your extension ID to DIGLOT_ALLOWED_EXTENSION_IDS in Diglota.',
+      );
+      return;
+    }
     await notify(
       `diglota-offline:${Date.now()}`,
       'Diglota is not running',
@@ -349,12 +369,44 @@ async function handleContextMenuWeave(info, tab) {
 
   const choice = await getSavedChoice();
   const targetLabel = found.status?.language?.target?.name || 'target language';
+  const activePair = found.status?.active_pair || found.status?.language_pair || null;
   const client = createApiClient({ baseUrl: found.baseUrl });
 
   let body;
-  if (info.menuItemId === MENU_SELECTION && info.selectionText && info.selectionText.trim().length > 0) {
+  if (info.menuItemId === MENU_SELECTION) {
+    let selectionText = '';
+    try {
+      const target = { tabId: tab.id };
+      if (typeof info.frameId === 'number') {
+        target.frameIds = [info.frameId];
+      }
+      const injected = await chrome.scripting.executeScript({
+        target,
+        func: () => (window.getSelection ? String(window.getSelection().toString() || '') : ''),
+      });
+      const liveText = injected && injected[0] && typeof injected[0].result === 'string'
+        ? injected[0].result
+        : '';
+      if (liveText.trim()) {
+        selectionText = liveText;
+      }
+    } catch {
+      // Fall back to info.selectionText if script injection is blocked on this frame.
+    }
+    if (!selectionText.trim() && info.selectionText) {
+      selectionText = String(info.selectionText);
+    }
+    const wordCount = countSelectionWords(selectionText);
+    if (wordCount < MIN_SELECTION_WORDS) {
+      await notify(
+        `diglota-short-selection:${Date.now()}`,
+        'Selection too short to weave',
+        `Select at least ${MIN_SELECTION_WORDS} words (currently ${wordCount}), or weave the whole page.`,
+      );
+      return;
+    }
     body = {
-      text: capText(info.selectionText),
+      text: capText(selectionText),
       source_url: capSourceUrl(tab.url),
       title_hint: capTitleHint(tab.title),
       level: choice.level,
@@ -415,6 +467,7 @@ async function handleContextMenuWeave(info, tab) {
     id: queued.job_id,
     status: queued.status || 'queued',
     title: body.title_hint || 'Current page',
+    language_pair: activePair,
     created_at: Date.now() / 1000,
   };
   await trackJob(job, { baseUrl: found.baseUrl, targetLabel });

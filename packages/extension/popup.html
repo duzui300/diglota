@@ -19,15 +19,15 @@
         <span class="status-dot" id="status-dot"></span>
         <span id="status-text">Connecting…</span>
       </span>
-      <button type="button" class="icon-chip" id="btn-theme" title="Cycle theme (Paper / Sepia / Night)" aria-label="Cycle theme">Paper</button>
+      <button type="button" class="icon-chip" id="btn-theme" title="Cycle theme (Paper / Sepia / Night)" aria-label="Paper, cycle theme">Paper</button>
       <button type="button" class="icon-chip" id="btn-options" title="Extension server settings" aria-label="Server settings">Settings</button>
     </div>
   </header>
 
   <main class="main" id="main">
     <section class="card notice" id="offline-panel" role="alert" hidden>
-      <h2 class="card-title">Diglota is not running</h2>
-      <p class="small muted">Start the Diglota web server or Windows desktop app on this machine, then retry.</p>
+      <h2 class="card-title" id="offline-title">Diglota is not running</h2>
+      <p class="small muted" id="offline-desc">Start the Diglota web server or Windows desktop app on this machine, then retry.</p>
       <div class="row">
         <button type="button" class="btn primary sm" id="btn-retry">Retry</button>
         <button type="button" class="btn sm" id="btn-offline-options">Server settings</button>
@@ -71,6 +71,7 @@
 
         <div class="meta-line" id="clip-meta"></div>
         <div class="warnings-box" id="clip-warnings" role="alert" hidden></div>
+        <div class="lang-mismatch-box" id="clip-lang-mismatch" role="status" hidden></div>
 
         <details class="excerpt-box" id="excerpt-box" hidden>
           <summary>Preview extracted text</summary>
@@ -85,6 +86,10 @@
     </section>
 
     <section class="card" id="weave-section" hidden>
+      <div class="pair-row" id="clip-pair-row" hidden>
+        <label for="clip-pair-select">Language pair</label>
+        <select id="clip-pair-select" aria-label="Language pair"></select>
+      </div>
       <div id="weave-controls-host"></div>
       <div class="submit-row">
         <button type="button" class="btn primary full" id="btn-submit">Weave &amp; save to Diglota</button>

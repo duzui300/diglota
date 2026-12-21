@@ -91,6 +91,11 @@ body {
 .status-pill.is-offline .status-dot { background: var(--bad); }
 
 .icon-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   border: 1px solid var(--line);
   background: transparent;
   color: var(--ink-2);
@@ -99,6 +104,19 @@ body {
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
+}
+
+.icon-chip:focus-visible,
+.choice:focus-visible,
+.btn:focus-visible,
+.icon-btn:focus-visible,
+.excerpt-box summary:focus-visible,
+.job-details summary:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .icon-chip:hover {
@@ -268,6 +286,56 @@ fieldset.field > legend {
   color: var(--ink-2);
 }
 
+.lang-mismatch-box {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--warn) 10%, var(--page));
+  font-size: 12px;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lang-mismatch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pair-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.pair-row label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.pair-row select {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
 .excerpt-box {
   margin-bottom: 10px;
   border: 1px solid var(--line-soft);
@@ -277,6 +345,9 @@ fieldset.field > legend {
 }
 
 .excerpt-box summary {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
   cursor: pointer;
   font-size: 12px;
   font-weight: 560;
@@ -388,10 +459,15 @@ fieldset.field > legend {
 }
 .btn.ghost:hover:not(:disabled) { color: var(--ink); }
 .btn.sm { padding: 5px 10px; font-size: 12px; }
-.btn.xs { padding: 3px 7px; font-size: 11.5px; }
+.btn.xs { min-width: 24px; min-height: 24px; padding: 3px 7px; font-size: 11.5px; }
 .btn.full { width: 100%; }
 
 .icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   border: none;
   background: transparent;
   color: var(--ink-3);
@@ -470,7 +546,12 @@ fieldset.field > legend {
   color: var(--ink-2);
 }
 
-.job-details summary { cursor: pointer; }
+.job-details summary {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  cursor: pointer;
+}
 .job-diag-line.is-warn { color: var(--warn); }
 
 .bar {

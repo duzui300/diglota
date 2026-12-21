@@ -64,6 +64,11 @@ $('#btn-test')?.addEventListener('click', async () => {
       const pair = res.status?.active_pair || res.status?.language_pair || '';
       const mode = res.status?.mode || 'web';
       setStatus(`Connected to ${res.baseUrl} (${mode}${pair ? `, ${pair}` : ''}).`, 'ok');
+    } else if (res.code === 'origin_refused') {
+      setStatus(
+        `${res.error} Copy your extension ID below and restart Diglota with DIGLOT_ALLOWED_EXTENSION_IDS set.`,
+        'err',
+      );
     } else {
       setStatus(res.error || 'Could not reach Diglota at that address.', 'err');
     }
@@ -74,6 +79,11 @@ $('#btn-test')?.addEventListener('click', async () => {
     const pair = found.status?.active_pair || found.status?.language_pair || '';
     const mode = found.status?.mode || 'web';
     setStatus(`Auto-discovered ${found.baseUrl} (${mode}${pair ? `, ${pair}` : ''}).`, 'ok');
+  } else if (found.code === 'origin_refused') {
+    setStatus(
+      `${found.error} Copy your extension ID below and restart Diglota with DIGLOT_ALLOWED_EXTENSION_IDS set.`,
+      'err',
+    );
   } else {
     setStatus(found.error || 'No running Diglota server found.', 'err');
   }

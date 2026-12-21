@@ -6,13 +6,17 @@ import {
   savePref,
   statusInfo,
   store,
+  switchLanguagePair,
 } from '../lib/state.js';
 import {
+  baseCode,
   baseName,
+  getAvailablePairs,
   getLanguagePair,
   getVoiceOverride,
   getVoiceOverrides,
   listVoicesFor,
+  pairLabel,
   setVoiceOverride,
   syncLanguageLabels,
   targetCode,
@@ -25,11 +29,56 @@ import { updateJob } from '../components/jobs.js';
 import {
   importChoice,
   importControlsHtml,
+  invalidateImportOptions,
   loadImportOptions,
   wireImportControls,
 } from '../components/import-controls.js';
 
+const MIN_SOURCE_WORDS = 120;
 let importMode = store.get('importMode', 'link');
+let switchToPasteBound = false;
+
+function primaryLangSubtag(tag) {
+  const cleaned = String(tag || '').trim().toLowerCase().replace(/_/g, '-');
+  if (!cleaned) return '';
+  return cleaned.split('-')[0];
+}
+
+function findPairById(pairId) {
+  const id = String(pairId || '').trim().toLowerCase();
+  if (!id) return null;
+  const available = getAvailablePairs();
+  const hit = available.find((p) => String(p.id || '').toLowerCase() === id);
+  if (hit) return hit;
+  const active = getLanguagePair();
+  if (active && String(active.id || '').toLowerCase() === id) return active;
+  return null;
+}
+
+function bindSwitchToPasteEvent() {
+  if (switchToPasteBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  switchToPasteBound = true;
+  window.addEventListener('diglota:switch-to-paste', (event) => {
+    const detail = event?.detail || {};
+    const url = detail.url || '';
+    const title = detail.title || '';
+    const modal = $('#modal');
+    const form = $('#import-form');
+    if (modal && !modal.hidden && form && $('#import-text')) {
+      applyImportMode('paste');
+      const srcInput = $('#import-source-url');
+      if (srcInput && url) srcInput.value = url;
+      const titleInput = $('#import-title');
+      if (titleInput && title && !titleInput.value.trim()) titleInput.value = title;
+      $('#import-text')?.focus();
+      form.dispatchEvent(new CustomEvent('diglota:reset-import-go'));
+      return;
+    }
+    openImport('', title, { mode: 'paste', sourceUrl: url });
+  });
+}
+
+bindSwitchToPasteEvent();
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -41,11 +90,21 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-function importSourceHtml(prefill, titleHint) {
+function importSourceHtml(prefill, titleHint, sourceUrl = '') {
   const link = importMode === 'link';
   const file = importMode === 'file';
   const paste = importMode === 'paste';
+  const active = getLanguagePair();
+  const pairs = getAvailablePairs();
+  const pairOptions = (pairs.length ? pairs : [active])
+    .map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === active.id ? 'selected' : ''}>${escapeHtml(pairLabel(p))}</option>`)
+    .join('');
+
   return `
+    <div class="import-pair-bar">
+      <label for="import-pair-select">Active language pair</label>
+      <select id="import-pair-select" aria-label="Active language pair">${pairOptions}</select>
+    </div>
     <p class="small muted" style="margin-top:0" id="import-lede"></p>
     <div class="chips" id="import-modes" role="group" aria-label="Import source">
       <button type="button" class="choice sm ${link ? 'active' : ''}" data-way="link" aria-pressed="${link ? 'true' : 'false'}">From a link</button>
@@ -54,8 +113,12 @@ function importSourceHtml(prefill, titleHint) {
     </div>
     <div class="field" id="import-link-fields" ${link ? '' : 'hidden'}>
       <label for="import-url">Article URL</label>
-      <input type="url" id="import-url" placeholder="https://…" value="${escapeHtml(prefill)}">
+      <div class="import-url-row">
+        <input type="url" id="import-url" placeholder="https://…" value="${escapeHtml(prefill)}">
+        <button type="button" class="btn sm" id="import-preview-btn">Preview</button>
+      </div>
       <p class="field-error" id="import-url-error" role="alert" hidden></p>
+      <div id="import-link-preflight" hidden></div>
     </div>
     <div class="field" id="import-file-fields" ${file ? '' : 'hidden'}>
       <label for="import-file-input">Local file <span class="muted">(.epub, .txt, .md)</span></label>
@@ -73,11 +136,15 @@ function importSourceHtml(prefill, titleHint) {
       </div>
     </div>
     <div class="field" id="import-paste-fields" ${paste ? '' : 'hidden'}>
-      <label for="import-text">Article text</label>
+      <div class="row" style="justify-content:space-between;margin-bottom:4px">
+        <label for="import-text" style="margin:0">Article text</label>
+        <button type="button" class="btn ghost sm" id="import-paste-preview-btn">Preview text</button>
+      </div>
       <textarea id="import-text" rows="9"
                 placeholder="Copy an article from your browser and paste it here, headline and all."></textarea>
       <p class="field-error" id="import-text-error" role="alert" hidden></p>
       <p class="small muted" style="margin:6px 0 0">Keep blank lines between paragraphs so each paragraph weaves cleanly.</p>
+      <div id="import-paste-preflight" hidden></div>
     </div>
     <div class="field">
       <label for="import-title">Title <span class="muted" id="import-title-note"></span></label>
@@ -85,7 +152,7 @@ function importSourceHtml(prefill, titleHint) {
     </div>
     <div class="field" id="import-source-field" ${paste ? '' : 'hidden'}>
       <label for="import-source-url">Original URL (optional)</label>
-      <input type="url" id="import-source-url" placeholder="https://…, kept with the lesson for reference">
+      <input type="url" id="import-source-url" placeholder="https://…, kept with the lesson for reference" value="${escapeHtml(sourceUrl)}">
     </div>`;
 }
 
@@ -101,6 +168,7 @@ function applyImportMode(mode) {
   const file = valid === 'file';
   const paste = valid === 'paste';
   const langLabel = targetName();
+  const baseLabel = baseName();
   $('#import-link-fields').hidden = !link;
   $('#import-file-fields').hidden = !file;
   $('#import-paste-fields').hidden = !paste;
@@ -108,11 +176,11 @@ function applyImportMode(mode) {
   const lede = $('#import-lede');
   if (lede) {
     if (link) {
-      lede.textContent = `Fetch a web article and weave it into ${langLabel} with vocabulary and grammar notes. Runs in the background so you can keep reading.`;
+      lede.textContent = `Fetch a ${baseLabel} web article and weave it into ${langLabel} with vocabulary and grammar notes. Runs in the background so you can keep reading.`;
     } else if (file) {
       lede.textContent = `Drop a local .epub book, .txt, or .md file. Pick a chapter to weave into ${langLabel}, or import a pre-woven .md lesson offline in one click.`;
     } else {
-      lede.textContent = `Paste any article text to weave into ${langLabel} without fetching a URL. Works great for paywalled or reader-view articles.`;
+      lede.textContent = `Paste any ${baseLabel} article text to weave into ${langLabel} without fetching a URL. Works great for paywalled or reader-view articles.`;
     }
   }
   const note = $('#import-title-note');
@@ -127,7 +195,8 @@ function applyImportMode(mode) {
   if (focus && !focus.value) focus.focus();
 }
 
-export async function openImport(prefill = '', titleHint = '') {
+export async function openImport(prefill = '', titleHint = '', opts = {}) {
+  bindSwitchToPasteEvent();
   openModal('Weave a lesson', '<div id="import-form"><div class="empty"><span class="spinner"></span></div></div>');
   let options;
   try {
@@ -137,11 +206,17 @@ export async function openImport(prefill = '', titleHint = '') {
     return;
   }
 
-  if (prefill) importMode = 'link';
-  const langLabel = targetName();
+  if (opts && (opts.mode === 'link' || opts.mode === 'file' || opts.mode === 'paste')) {
+    importMode = opts.mode;
+  } else if (prefill) {
+    importMode = 'link';
+  }
   const weaveReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
   let extractedDoc = null;
   let selectedChapterText = '';
+  let chapterTooShort = false;
+  let lastInspectedKey = '';
+  let lastInspectedData = null;
 
   const noticeHtml = weaveReady ? '' : `
     <div class="llm-notice-banner" id="import-llm-banner">
@@ -154,9 +229,9 @@ export async function openImport(prefill = '', titleHint = '') {
 
   $('#import-form').innerHTML = `
     ${noticeHtml}
-    ${importSourceHtml(prefill, titleHint)}
-    ${importControlsHtml(options)}
-    <div class="row"><button type="button" class="btn primary" id="import-go">Weave into ${escapeHtml(langLabel)}</button>
+    ${importSourceHtml(prefill, titleHint, opts?.sourceUrl || '')}
+    <div id="import-controls-host">${importControlsHtml(options)}</div>
+    <div class="row"><button type="button" class="btn primary" id="import-go">Weave into ${escapeHtml(targetName())}</button>
       <span class="small muted">Best with long-form prose: essays, Wikipedia, features, book chapters.</span></div>
     <div id="import-job"></div>`;
 
@@ -164,8 +239,205 @@ export async function openImport(prefill = '', titleHint = '') {
 
   wireImportControls();
   applyImportMode(importMode);
-  $$('[data-way]').forEach((button) => button.addEventListener('click',
-    () => applyImportMode(button.dataset.way)));
+
+  const resetSubmitButton = () => {
+    const button = $('#import-go');
+    if (!button) return;
+    button.classList.add('primary');
+    button.textContent = `Weave into ${targetName()}`;
+    button.disabled = importMode === 'file' && chapterTooShort;
+  };
+
+  const formEl = $('#import-form');
+  formEl?.addEventListener('diglota:reset-import-go', () => resetSubmitButton());
+
+  const preflightHostFor = (mode) => (mode === 'paste' ? $('#import-paste-preflight') : $('#import-link-preflight'));
+
+  const renderPreflightResult = (mode, inspected) => {
+    const host = preflightHostFor(mode);
+    if (!host) return;
+    if (!inspected) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    const warnings = Array.isArray(inspected.warnings) ? inspected.warnings.filter(Boolean) : [];
+    const warningsHtml = warnings.length
+      ? `<div class="import-preflight-warnings">${warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('')}</div>`
+      : '';
+
+    let mismatchHtml = '';
+    const detectedSubtag = primaryLangSubtag(inspected.lang);
+    const activeBaseSubtag = primaryLangSubtag(baseCode());
+    if (detectedSubtag && activeBaseSubtag && detectedSubtag !== activeBaseSubtag) {
+      const matchingPair = getAvailablePairs().find(
+        (p) => primaryLangSubtag(p.base?.code) === detectedSubtag,
+      );
+      const switchBtn = matchingPair
+        ? `<button type="button" class="btn sm" data-preflight-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(pairLabel(matchingPair))}</button>`
+        : '';
+      mismatchHtml = `
+        <div class="import-lang-mismatch" role="status">
+          <span>This article looks like <strong>${escapeHtml(inspected.lang)}</strong>, but your active pair starts from <strong>${escapeHtml(baseName())}</strong> (${escapeHtml(pairLabel(getLanguagePair()))}).</span>
+          ${switchBtn}
+        </div>`;
+    }
+
+    host.hidden = false;
+    host.innerHTML = `
+      <div class="import-preflight-card" data-preflight-ok="1">
+        <h3 class="import-preflight-title">${escapeHtml(inspected.title || 'Untitled')}</h3>
+        <div class="import-preflight-meta">${Number(inspected.words || 0).toLocaleString()} words · ${Number(inspected.paragraphs || 0)} paragraphs · Ready to weave</div>
+        ${inspected.excerpt ? `<p class="import-preflight-excerpt">${escapeHtml(inspected.excerpt)}</p>` : ''}
+        ${warningsHtml}
+      </div>
+      ${mismatchHtml}`;
+
+    const switchBtn = $('[data-preflight-switch-pair]', host);
+    if (switchBtn) {
+      switchBtn.addEventListener('click', () => {
+        const pairSelect = $('#import-pair-select');
+        if (pairSelect) {
+          pairSelect.value = switchBtn.dataset.preflightSwitchPair;
+          pairSelect.dispatchEvent(new Event('change'));
+        }
+      });
+    }
+  };
+
+  const renderPreflightError = (mode, err, failedUrl = '') => {
+    const host = preflightHostFor(mode);
+    if (!host) return;
+    const message = err?.message || 'Could not inspect this article.';
+    const showPaste = mode === 'link';
+    host.hidden = false;
+    host.innerHTML = `
+      <div class="import-preflight-card is-error" role="alert">
+        <p class="small" style="margin:0;color:var(--bad)">${escapeHtml(message)}</p>
+        ${showPaste ? `<div class="row" style="margin-top:8px">
+          <button type="button" class="btn sm" id="import-preflight-paste">Switch to Paste</button>
+        </div>` : ''}
+      </div>`;
+    const pasteBtn = $('#import-preflight-paste', host);
+    if (pasteBtn) {
+      pasteBtn.addEventListener('click', () => {
+        applyImportMode('paste');
+        const srcInput = $('#import-source-url');
+        if (srcInput && failedUrl) srcInput.value = failedUrl;
+        resetSubmitButton();
+        $('#import-text')?.focus();
+      });
+    }
+  };
+
+  const runPreflight = async (mode) => {
+    const isLink = mode === 'link';
+    const urlInput = $('#import-url');
+    const textInput = $('#import-text');
+    const url = isLink ? (urlInput?.value.trim() || '') : '';
+    const text = isLink ? '' : (textInput?.value.trim() || '');
+    if (isLink && !url) {
+      setFieldError(urlInput, $('#import-url-error'), 'Paste a URL first, or switch to a file or pasted text.');
+      return null;
+    }
+    if (!isLink && !text) {
+      setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
+      return null;
+    }
+    clearFieldError(urlInput, $('#import-url-error'));
+    clearFieldError(textInput, $('#import-text-error'));
+
+    const previewBtn = isLink ? $('#import-preview-btn') : $('#import-paste-preview-btn');
+    const prevLabel = previewBtn ? previewBtn.textContent : '';
+    if (previewBtn) {
+      previewBtn.disabled = true;
+      previewBtn.innerHTML = '<span class="spinner"></span> checking…';
+    }
+    const host = preflightHostFor(mode);
+    if (host) {
+      host.hidden = false;
+      host.innerHTML = '<div class="import-preflight-card"><span class="spinner"></span> Inspecting article…</div>';
+    }
+    try {
+      const inspected = await api('/api/import/inspect', {
+        method: 'POST',
+        body: {
+          url: isLink ? url : null,
+          text: isLink ? null : text,
+          source_url: isLink ? null : ($('#import-source-url')?.value.trim() || null),
+          title_hint: $('#import-title')?.value.trim() || null,
+        },
+      });
+      lastInspectedKey = isLink ? `link:${url}` : `paste:${text.slice(0, 200)}:${text.length}`;
+      lastInspectedData = { mode, inspected };
+      renderPreflightResult(mode, inspected);
+      return inspected;
+    } catch (err) {
+      lastInspectedKey = '';
+      lastInspectedData = null;
+      renderPreflightError(mode, err, url);
+      return null;
+    } finally {
+      if (previewBtn) {
+        previewBtn.disabled = false;
+        previewBtn.textContent = prevLabel;
+      }
+    }
+  };
+
+  $('#import-preview-btn')?.addEventListener('click', () => runPreflight('link'));
+  $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
+
+  const pairSelect = $('#import-pair-select');
+  if (pairSelect) {
+    pairSelect.addEventListener('change', async () => {
+      const nextPairId = pairSelect.value;
+      pairSelect.disabled = true;
+      try {
+        await switchLanguagePair(nextPairId);
+        invalidateImportOptions();
+        options = await loadImportOptions();
+        const controlsHost = $('#import-controls-host');
+        if (controlsHost) {
+          controlsHost.innerHTML = importControlsHtml(options);
+          wireImportControls();
+        }
+        applyImportMode(importMode);
+        resetSubmitButton();
+        if (lastInspectedData) {
+          renderPreflightResult(lastInspectedData.mode, lastInspectedData.inspected);
+        }
+      } catch (err) {
+        pairSelect.value = getLanguagePair().id;
+        toast(err.message, 'err');
+      } finally {
+        pairSelect.disabled = false;
+      }
+    });
+  }
+
+  $$('[data-way]').forEach((button) => button.addEventListener('click', () => {
+    applyImportMode(button.dataset.way);
+    resetSubmitButton();
+  }));
+
+  $('#import-url')?.addEventListener('input', () => {
+    clearFieldError($('#import-url'), $('#import-url-error'));
+    lastInspectedKey = '';
+    lastInspectedData = null;
+    const host = $('#import-link-preflight');
+    if (host) { host.hidden = true; host.innerHTML = ''; }
+    resetSubmitButton();
+  });
+  $('#import-text')?.addEventListener('input', () => {
+    clearFieldError($('#import-text'), $('#import-text-error'));
+    lastInspectedKey = '';
+    lastInspectedData = null;
+    const host = $('#import-paste-preflight');
+    if (host) { host.hidden = true; host.innerHTML = ''; }
+    resetSubmitButton();
+  });
+  $('#import-title')?.addEventListener('input', () => resetSubmitButton());
 
   const dropzone = $('#import-dropzone');
   const fileInput = $('#import-file-input');
@@ -179,6 +451,8 @@ export async function openImport(prefill = '', titleHint = '') {
     if (!extractedDoc || !extractedDoc.chapters || !extractedDoc.chapters.length) return;
     const chapter = extractedDoc.chapters[idx] || extractedDoc.chapters[0];
     selectedChapterText = chapter.text || '';
+    const words = Number(chapter.words || 0);
+    chapterTooShort = words < MIN_SOURCE_WORDS;
     const titleInput = $('#import-title');
     if (titleInput) {
       titleInput.value = extractedDoc.chapters.length > 1
@@ -186,10 +460,15 @@ export async function openImport(prefill = '', titleHint = '') {
         : (chapter.title || extractedDoc.title || '');
     }
     if (chapterPreview) {
-      chapterPreview.textContent = chapter.preview
-        ? `${chapter.words.toLocaleString()} words — ${chapter.preview}`
-        : `${chapter.words.toLocaleString()} words`;
+      if (chapterTooShort) {
+        chapterPreview.innerHTML = `<span class="import-chapter-warn">Too short to weave (${words.toLocaleString()} words — minimum ${MIN_SOURCE_WORDS} words required). Pick another chapter.</span>`;
+      } else {
+        chapterPreview.textContent = chapter.preview
+          ? `${words.toLocaleString()} words — ${chapter.preview}`
+          : `${words.toLocaleString()} words`;
+      }
     }
+    resetSubmitButton();
   };
 
   const handleLocalFile = async (chosen) => {
@@ -198,6 +477,8 @@ export async function openImport(prefill = '', titleHint = '') {
     clearFieldError(dropzone, $('#import-file-error'));
     extractedDoc = null;
     selectedChapterText = '';
+    chapterTooShort = false;
+    resetSubmitButton();
     if (chapterField) chapterField.hidden = true;
     if (diglotCallout) { diglotCallout.hidden = true; diglotCallout.innerHTML = ''; }
     if (fileStatus) fileStatus.innerHTML = `<span class="spinner"></span> reading ${escapeHtml(chosen.name)}…`;
@@ -221,9 +502,11 @@ export async function openImport(prefill = '', titleHint = '') {
       }
 
       if (chapters.length > 1 && chapterSelect && chapterField) {
-        chapterSelect.innerHTML = chapters.map((ch, i) => `
-          <option value="${i}">Chapter ${i + 1}: ${escapeHtml(ch.title)} (${Number(ch.words || 0).toLocaleString()} words)</option>
-        `).join('');
+        chapterSelect.innerHTML = chapters.map((ch, i) => {
+          const w = Number(ch.words || 0);
+          const shortTag = w < MIN_SOURCE_WORDS ? ' — too short' : '';
+          return `<option value="${i}">Chapter ${i + 1}: ${escapeHtml(ch.title)} (${w.toLocaleString()} words${shortTag})</option>`;
+        }).join('');
         chapterField.hidden = false;
       } else if (chapterField) {
         chapterField.hidden = true;
@@ -235,33 +518,57 @@ export async function openImport(prefill = '', titleHint = '') {
       const looksDiglot = Boolean(data.is_diglot)
         || (data.kind === 'md' && (rawText.includes('diglot/1') || /^##\s+Read\b/m.test(rawText)));
       if (looksDiglot && diglotCallout) {
+        let inspectedShare = null;
+        try {
+          inspectedShare = await api('/api/transfer/inspect', { method: 'POST', body: { text: rawText } });
+        } catch {}
+        const lessonPairId = inspectedShare?.ok ? inspectedShare.language_pair : null;
+        const lessonPair = lessonPairId ? findPairById(lessonPairId) : null;
+        const activePairId = getLanguagePair().id;
+        const isCrossPair = Boolean(lessonPairId && lessonPairId !== activePairId);
+        const lessonPairName = lessonPair ? pairLabel(lessonPair) : (lessonPairId || '');
+
         diglotCallout.hidden = false;
         diglotCallout.innerHTML = `
           <div class="diglot-offline-banner">
             <div>
-              <strong>Ready-made lesson detected.</strong>
-              <span class="small muted">Import directly into your library with no AI model needed.</span>
+              <strong>Ready-made lesson detected${lessonPairName ? ` (${escapeHtml(lessonPairName)})` : ''}.</strong>
+              <span class="small muted">${isCrossPair
+                ? `This lesson uses ${escapeHtml(lessonPairName)}. Import and switch pairs so it appears in your library right away.`
+                : 'Import directly into your library with no AI model needed.'}</span>
             </div>
-            <button type="button" class="btn primary sm" id="import-diglot-direct">Import offline</button>
+            <div class="row" style="gap:6px">
+              ${isCrossPair
+                ? `<button type="button" class="btn primary sm" id="import-diglot-switch">Import &amp; switch to ${escapeHtml(lessonPairName)}</button>
+                   <button type="button" class="btn sm" id="import-diglot-direct">Import only</button>`
+                : '<button type="button" class="btn primary sm" id="import-diglot-direct">Import offline</button>'}
+            </div>
           </div>`;
-        const directBtn = $('#import-diglot-direct', diglotCallout);
-        if (directBtn) {
-          directBtn.addEventListener('click', async () => {
-            directBtn.disabled = true;
-            directBtn.innerHTML = '<span class="spinner"></span> importing';
-            try {
-              const res = await api('/api/share/import', { method: 'POST', body: { text: rawText } });
-              closeModal();
-              toast(`Added “${res.title}” to your library`, 'ok');
-              window.dispatchEvent(new CustomEvent('diglota:library-changed'));
-              location.hash = `#/read/${encodeURIComponent(res.slug)}`;
-            } catch (err) {
-              directBtn.disabled = false;
-              directBtn.textContent = 'Import offline';
-              toast(err.message, 'err');
+
+        const doOfflineImport = async (btn, { switchPair = false } = {}) => {
+          const orig = btn.textContent;
+          btn.disabled = true;
+          btn.innerHTML = '<span class="spinner"></span> importing';
+          try {
+            const res = await api('/api/share/import', { method: 'POST', body: { text: rawText } });
+            if (switchPair && lessonPairId) {
+              await switchLanguagePair(lessonPairId);
             }
-          });
-        }
+            closeModal();
+            toast(`Added “${res.title}” to your library`, 'ok');
+            window.dispatchEvent(new CustomEvent('diglota:library-changed'));
+            location.hash = `#/read/${encodeURIComponent(res.slug)}`;
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = orig;
+            toast(err.message, 'err');
+          }
+        };
+
+        const switchBtn = $('#import-diglot-switch', diglotCallout);
+        if (switchBtn) switchBtn.addEventListener('click', () => doOfflineImport(switchBtn, { switchPair: true }));
+        const directBtn = $('#import-diglot-direct', diglotCallout);
+        if (directBtn) directBtn.addEventListener('click', () => doOfflineImport(directBtn, { switchPair: false }));
       }
     } catch (err) {
       if (fileStatus) {
@@ -298,6 +605,9 @@ export async function openImport(prefill = '', titleHint = '') {
       });
       target.addEventListener('drop', (event) => {
         event.preventDefault();
+        if (target === dropzone) {
+          event.stopPropagation();
+        }
         toggleDrag(false);
         const dropped = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
         if (dropped) handleLocalFile(dropped);
@@ -320,13 +630,31 @@ export async function openImport(prefill = '', titleHint = '') {
       setFieldError(dropzone, $('#import-file-error'), 'Drop or choose an .epub, .txt, or .md file first.');
       return;
     }
+    if (file && chapterTooShort) {
+      setFieldError(dropzone, $('#import-file-error'), `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick a longer chapter.`);
+      return;
+    }
     if (!link && !file && !text) {
       setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
       return;
     }
+
     const button = $('#import-go');
     button.disabled = true;
     button.innerHTML = '<span class="spinner"></span> queueing';
+
+    if (link) {
+      const key = `link:${url}`;
+      if (lastInspectedKey !== key) {
+        button.innerHTML = '<span class="spinner"></span> checking…';
+        const inspected = await runPreflight('link');
+        if (!inspected) {
+          resetSubmitButton();
+          return;
+        }
+        button.innerHTML = '<span class="spinner"></span> queueing';
+      }
+    }
     try {
       const response = await api('/api/import', {
         method: 'POST',
@@ -348,8 +676,7 @@ export async function openImport(prefill = '', titleHint = '') {
       button.disabled = true;
     } catch (err) {
       toast(err.message, 'err');
-      button.disabled = false;
-      button.textContent = `Weave into ${langLabel}`;
+      resetSubmitButton();
     }
   });
 }
@@ -1026,8 +1353,17 @@ async function lookAtShared() {
   try {
     const report = await api('/api/transfer/inspect', { method: 'POST', body: { text } });
     host.innerHTML = shareReport(report);
+    const acceptSwitch = $('#share-accept-switch');
+    if (acceptSwitch) {
+      acceptSwitch.addEventListener('click', () => acceptShared(text, {
+        button: acceptSwitch,
+        switchToPair: report.language_pair || null,
+      }));
+    }
     const accept = $('#share-accept');
-    if (accept) accept.addEventListener('click', () => acceptShared(text));
+    if (accept) {
+      accept.addEventListener('click', () => acceptShared(text, { button: accept }));
+    }
   } catch (err) {
     host.innerHTML = `<div class="empty"><h3>Could not read that file</h3><p>${escapeHtml(err.message)}</p></div>`;
   }
@@ -1044,7 +1380,12 @@ function shareReport(report) {
   const share = report.share || {};
   const known = report.known || {};
   const percent = Math.round((stats.target_ratio ?? stats.spanish_ratio ?? 0) * 100);
-  const langLabel = targetName();
+  const lessonPairId = report.language_pair || null;
+  const lessonPair = lessonPairId ? findPairById(lessonPairId) : null;
+  const langLabel = lessonPair?.target?.name || targetName();
+  const lessonPairName = lessonPair ? pairLabel(lessonPair) : (lessonPairId || '');
+  const activePair = getLanguagePair();
+  const isCrossPair = Boolean(lessonPairId && lessonPairId !== activePair.id);
   const safeReportUrl = safeHttpUrl(report.url);
 
   const provenance = [];
@@ -1056,6 +1397,9 @@ function shareReport(report) {
     : 'Ready to add to your library.';
 
   const warnings = [];
+  if (isCrossPair) {
+    warnings.push(`<div class="import-lang-mismatch"><span>This lesson is for <strong>${escapeHtml(lessonPairName)}</strong>, while your active pair is <strong>${escapeHtml(pairLabel(activePair))}</strong>. Import &amp; switch so it appears in your library immediately.</span></div>`);
+  }
   if (report.intact === false) {
     warnings.push('<div class="share-warning">This lesson was edited after export. You can still read and import it normally.</div>');
   }
@@ -1072,10 +1416,16 @@ function shareReport(report) {
         (${Math.round((known.ratio || 0) * 100)}%).</p>`
     : '';
 
+  const actionsHtml = isCrossPair
+    ? `<button type="button" class="btn primary" id="share-accept-switch">Import &amp; switch to ${escapeHtml(lessonPairName)}</button>
+       <button type="button" class="btn" id="share-accept">Add without switching</button>`
+    : '<button type="button" class="btn primary" id="share-accept">Add to library</button>';
+
   return `<div class="panel share-panel">
     <h3>${escapeHtml(report.title || 'Untitled')}</h3>
     <p class="panel-sub">${provenanceLine}</p>
     <div class="share-facts">
+      ${lessonPairName ? `<span>${escapeHtml(lessonPairName)}</span>` : ''}
       <span>${stats.words || 0} words</span>
       <span>${percent}% ${escapeHtml(langLabel)}</span>
       <span>${stats.paragraphs || 0} paragraphs</span>
@@ -1090,22 +1440,25 @@ function shareReport(report) {
     ${taught}
     ${warnings.join('')}
     <div class="row share-actions">
-      <button type="button" class="btn primary" id="share-accept">Add to library</button>
+      ${actionsHtml}
     </div>
   </div>`;
 }
 
-async function acceptShared(text) {
-  const button = $('#share-accept');
-  button.disabled = true;
+async function acceptShared(text, { button = null, switchToPair = null } = {}) {
+  const btn = button || $('#share-accept');
+  if (btn) btn.disabled = true;
   try {
     const result = await api('/api/transfer/import', { method: 'POST', body: { text } });
+    if (switchToPair) {
+      await switchLanguagePair(switchToPair);
+    }
     closeModal();
     window.dispatchEvent(new CustomEvent('diglota:library-changed'));
     toast(`Added “${result.title}” to your library`, 'ok');
     location.hash = `#/read/${encodeURIComponent(result.slug)}`;
   } catch (err) {
-    button.disabled = false;
+    if (btn) btn.disabled = false;
     toast(err.message, 'err');
   }
 }

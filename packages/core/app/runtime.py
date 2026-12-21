@@ -546,18 +546,75 @@ class App:
             return result
 
         settings_note = f"{chosen.code}, {round(amount * 100)}% {target_name}"
+        retry_params: dict[str, Any] | None = None
         if source is not None:
             hint = title_hint or source.title_hint
             if isinstance(source, TextSource):
                 label = hint or _paste_title(source.text)
+                if len(source.text) <= 50_000:
+                    retry_params = {
+                        "text": source.text,
+                        "source_url": source.source_url,
+                        "title_hint": hint,
+                        "level": chosen.code,
+                        "ratio": amount,
+                        "weave": grain.code,
+                    }
             elif isinstance(source, HtmlSource):
                 label = hint or _job_title(source.source_url or "", None) or "Captured page"
+                if source.source_url:
+                    retry_params = {
+                        "source_url": source.source_url,
+                        "title_hint": hint,
+                        "level": chosen.code,
+                        "ratio": amount,
+                        "weave": grain.code,
+                    }
             else:
                 label = hint or _job_title(source.url or "", None)
+                if source.url:
+                    retry_params = {
+                        "url": source.url,
+                        "title_hint": hint,
+                        "level": chosen.code,
+                        "ratio": amount,
+                        "weave": grain.code,
+                    }
         elif (html or "").strip():
             label = title_hint or _job_title(source_url or url or "", None) or "Captured page"
+            if source_url or url:
+                retry_params = {
+                    "source_url": source_url or url,
+                    "title_hint": title_hint,
+                    "level": chosen.code,
+                    "ratio": amount,
+                    "weave": grain.code,
+                }
         elif (text or "").strip():
             label = title_hint or _paste_title(text or "")
+            if len(text or "") <= 50_000:
+                retry_params = {
+                    "text": text,
+                    "source_url": source_url,
+                    "title_hint": title_hint,
+                    "level": chosen.code,
+                    "ratio": amount,
+                    "weave": grain.code,
+                }
         else:
             label = title_hint or _job_title(url or "", None)
-        return self.jobs.submit(kind="import", title=f"{label}. {settings_note}", work=work)
+            if url:
+                retry_params = {
+                    "url": url,
+                    "title_hint": title_hint,
+                    "level": chosen.code,
+                    "ratio": amount,
+                    "weave": grain.code,
+                }
+        return self.jobs.submit(
+            kind="import",
+            title=f"{label}. {settings_note}",
+            work=work,
+            language_pair=pair.id,
+            retry_params=retry_params,
+        )
