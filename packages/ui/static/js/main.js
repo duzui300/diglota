@@ -1,11 +1,23 @@
-import { $, $$, escapeHtml, toast } from './lib/dom.js';
-import { baseName, dictionaryForm, pairLabel, syncLanguageLabels, targetName } from './lib/language.js';
+import { $, $$, escapeHtml, extractSelectionPlainText, toast } from './lib/dom.js';
+import {
+  activeReadingAids,
+  baseCode,
+  baseName,
+  dictionaryForm,
+  pairLabel,
+  syncLanguageLabels,
+  targetCode,
+  targetName,
+} from './lib/language.js';
 import {
   applyPrefs,
+  getReadingAidMode,
   prefs,
   refreshDuePill,
   runRouteCleanups,
   savePref,
+  setReadingAidMode,
+  statusInfo,
   switchLanguagePair,
 } from './lib/state.js';
 import { invalidateImportOptions } from './components/import-controls.js';
@@ -14,10 +26,19 @@ import {
   reader,
   refreshVoices,
   speak,
+  stepReadRate,
+  stepReading,
   stopReading,
+  syncTtsConfig,
   toggleReading,
 } from './lib/speech.js';
-import { closeModal, closePopover, initOverlays } from './components/overlays.js';
+import {
+  closeModal,
+  closePopover,
+  focusSelectionBar,
+  hideSelectionBar,
+  initOverlays,
+} from './components/overlays.js';
 import {
   closePalette,
   invalidatePaletteCache,
@@ -42,11 +63,38 @@ import { openImport, openSettings } from './modals/modals.js';
 
 window.dictionaryForm = dictionaryForm;
 
+function syncRouteTitleAndFocus(path, isReading) {
+  const view = $('#view');
+  const h1 = view ? $('h1', view) : null;
+  const headingText = h1 ? h1.textContent.trim() : '';
+
+  if (isReading) {
+    document.title = headingText ? `${headingText} — Diglota` : 'Reader — Diglota';
+  } else if (path === 'review') {
+    document.title = 'Review — Diglota';
+  } else if (path === 'cards') {
+    document.title = 'Saved words — Diglota';
+  } else if (path === 'stats') {
+    document.title = 'Progress — Diglota';
+  } else {
+    document.title = 'Library — Diglota';
+  }
+
+  if (!view) return;
+  if (h1) {
+    if (!h1.hasAttribute('tabindex')) h1.setAttribute('tabindex', '-1');
+    try { h1.focus({ preventScroll: true }); } catch { h1.focus(); }
+  } else if (!view.contains(document.activeElement)) {
+    try { view.focus({ preventScroll: true }); } catch { view.focus(); }
+  }
+}
+
 async function route() {
   runRouteCleanups();
-  if (isPaletteOpen()) closePalette();
-  closePopover();
-  closeActivity();
+  if (isPaletteOpen()) closePalette({ restore: false });
+  closePopover({ restore: false });
+  closeActivity({ restore: false });
+  hideSelectionBar();
   const hash = location.hash || '#/library';
   const [, path, param] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [, 'library', ''];
   const isReading = path === 'read' && Boolean(param);
@@ -54,13 +102,25 @@ async function route() {
   if (!isReading) stopReading();
   window.scrollTo({ top: 0 });
   try {
-    if (isReading) { await viewReader(decodeURIComponent(param)); return; }
-    if (path === 'review') { await viewReview(); return; }
-    if (path === 'cards') { await viewCards(); return; }
-    if (path === 'stats') { await viewStats(); return; }
-    await viewLibrary();
+    if (isReading) {
+      await viewReader(decodeURIComponent(param));
+    } else if (path === 'review') {
+      await viewReview();
+    } else if (path === 'cards') {
+      await viewCards();
+    } else if (path === 'stats') {
+      await viewStats();
+    } else {
+      await viewLibrary();
+    }
+    syncRouteTitleAndFocus(path, isReading);
   } catch (err) {
     $('#view').innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${escapeHtml(err.message)}</p></div>`;
+    document.title = 'Error — Diglota';
+    const view = $('#view');
+    if (view) {
+      try { view.focus({ preventScroll: true }); } catch { view.focus(); }
+    }
   }
 }
 
@@ -88,12 +148,35 @@ document.addEventListener('keydown', (event) => {
     if (isPaletteOpen()) { closePalette(); return; }
     if (!$('#modal').hidden) { closeModal(); return; }
     if (!$('#popover').hidden) { closePopover(); return; }
+    if (!$('#selection-bar').hidden) { hideSelectionBar(); return; }
     if (!$('#activity').hidden) { closeActivity(); return; }
     if (reader.active || reader.paused) { stopReading(); return; }
   }
-  if (typing || isPaletteOpen() || !$('#modal').hidden) return;
 
-  if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+  if ((event.shiftKey && event.key === 'F10')
+    || (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'a')) {
+    if (focusSelectionBar()) {
+      event.preventDefault();
+      return;
+    }
+  }
+
+  if (location.hash.startsWith('#/review')
+    && event.altKey && !event.ctrlKey && !event.metaKey
+    && (event.key.toLowerCase() === 's' || event.code === 'KeyS')
+    && !isPaletteOpen() && $('#modal').hidden && prefs.shortcutsEnabled) {
+    const card = currentReviewCard();
+    if (card) {
+      event.preventDefault();
+      speak(card.term, 'target');
+      return;
+    }
+  }
+
+  if (typing || isPaletteOpen() || !$('#modal').hidden) return;
+  if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
+
+  if (event.key === '?') {
     event.preventDefault();
     openShortcutsModal();
     return;
@@ -111,7 +194,7 @@ document.addEventListener('keydown', (event) => {
       if (card) speak(card.term);
       return;
     }
-    if (event.key.toLowerCase() === 'z' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (event.key.toLowerCase() === 'z') {
       event.preventDefault();
       undoLastReview();
       return;
@@ -124,6 +207,7 @@ document.addEventListener('keydown', (event) => {
     const key = event.key.toLowerCase();
     if (key === 'r') { toggleReading(); return; }
     if (key === 'g') {
+      if (prefs.readingMode === 'target') return;
       const order = ['adaptive', 'all', 'off'];
       const next = order[(order.indexOf(prefs.glossMode) + 1) % order.length];
       savePref('glossMode', next);
@@ -145,7 +229,32 @@ document.addEventListener('keydown', (event) => {
     }
     if (key === 's') {
       const selection = window.getSelection();
-      if (selection && selection.toString().trim()) speak(selection.toString().trim());
+      const plain = extractSelectionPlainText(selection);
+      if (plain) speak(plain, 'auto');
+      return;
+    }
+    if (reader.active || reader.paused) {
+      if (event.key === '[') {
+        event.preventDefault();
+        stepReading(-1);
+        return;
+      }
+      if (event.key === ']') {
+        event.preventDefault();
+        stepReading(1);
+        return;
+      }
+      if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        const next = stepReadRate(-1);
+        toast(`Speed: ${next}×`);
+        return;
+      }
+      if (event.key === '=' || event.key === '+') {
+        event.preventDefault();
+        const next = stepReadRate(1);
+        toast(`Speed: ${next}×`);
+      }
     }
   }
 });
@@ -159,6 +268,66 @@ $$('#seg-gloss-mode [data-gloss-mode]').forEach((button) => {
     savePref('glossMode', button.dataset.glossMode);
   });
 });
+
+const AID_MODE_LABELS = {
+  adaptive: 'Auto',
+  all: 'All',
+  off: 'Off',
+  on: 'On',
+};
+
+function renderReaderAids() {
+  const host = $('#reader-aids');
+  if (!host) return;
+  const aids = activeReadingAids();
+  if (!aids.length) {
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML = aids.map((aid) => {
+    const label = escapeHtml(aid.label);
+    const aidId = escapeHtml(aid.id);
+    const aidLang = escapeHtml(aid.lang || '');
+    if (aid.kind === 'phonetic') {
+      return `<button type="button" class="btn ghost sm reader-aid-toggle" data-aid-toggle="${aidId}" data-aid-lang="${aidLang}" aria-pressed="false" title="Toggle inline ${label} pronunciation cues">${label}</button>`;
+    }
+    const buttons = aid.modes.map((mode) => {
+      const m = escapeHtml(mode);
+      const text = escapeHtml(AID_MODE_LABELS[mode] || mode);
+      return `<button type="button" data-aid-id="${aidId}" data-aid-lang="${aidLang}" data-aid-mode="${m}">${text}</button>`;
+    }).join('');
+    return `<div class="reader-aid-group" data-aid-group="${aidId}">
+      <span class="reader-aid-label">${label}</span>
+      <div class="reader-seg" role="group" aria-label="${label} reading aid">${buttons}</div>
+    </div>`;
+  }).join('');
+}
+
+const readerAidsHost = $('#reader-aids');
+if (readerAidsHost) {
+  readerAidsHost.addEventListener('click', (event) => {
+    const segBtn = event.target.closest('[data-aid-mode]');
+    if (segBtn) {
+      const aid = activeReadingAids().find(
+        (item) => item.id === segBtn.dataset.aidId && (item.lang || '') === (segBtn.dataset.aidLang || ''),
+      );
+      if (aid) setReadingAidMode(aid, segBtn.dataset.aidMode);
+      return;
+    }
+    const toggleBtn = event.target.closest('[data-aid-toggle]');
+    if (toggleBtn) {
+      const aid = activeReadingAids().find(
+        (item) => item.id === toggleBtn.dataset.aidToggle && (item.lang || '') === (toggleBtn.dataset.aidLang || ''),
+      );
+      if (aid) {
+        const next = getReadingAidMode(aid) === 'on' ? 'off' : 'on';
+        setReadingAidMode(aid, next);
+      }
+    }
+  });
+}
 
 function syncTopbarHeight() {
   const topbar = $('.topbar');
@@ -176,20 +345,58 @@ $('#font-down').addEventListener('click', () => savePref('size', Math.max(prefs.
 $('#btn-import').addEventListener('click', () => openImport());
 $('#btn-settings').addEventListener('click', openSettings);
 
-const pairSwitcher = $('#pair-switcher');
-if (pairSwitcher) {
-  pairSwitcher.addEventListener('change', async (event) => {
-    const nextPair = event.target.value;
-    pairSwitcher.disabled = true;
-    try {
-      invalidateImportOptions();
-      await switchLanguagePair(nextPair);
-      toast(`Switched to ${pairLabel()}`);
-    } catch (err) {
-      toast(err.message, 'err');
-      syncLanguageLabels();
-    } finally {
-      pairSwitcher.disabled = false;
+const pairBase = $('#pair-base');
+const pairTarget = $('#pair-target');
+const pairSwap = $('#pair-swap');
+
+async function performPairSwitch(nextPair) {
+  const controls = [pairBase, pairTarget, pairSwap].filter(Boolean);
+  controls.forEach((el) => { el.disabled = true; });
+  try {
+    invalidateImportOptions();
+    await switchLanguagePair(nextPair);
+    toast(`Switched to ${pairLabel()}`);
+  } catch (err) {
+    toast(err.message, 'err');
+    syncLanguageLabels();
+  } finally {
+    controls.forEach((el) => { el.disabled = false; });
+  }
+}
+
+if (pairBase && pairTarget) {
+  pairBase.addEventListener('change', () => {
+    const prevBase = pairBase.dataset.current || baseCode();
+    const nextBase = pairBase.value;
+    let nextTarget = pairTarget.value;
+    if (nextBase === nextTarget) {
+      nextTarget = prevBase;
+      pairTarget.value = nextTarget;
+    }
+    if (nextBase && nextTarget && nextBase !== nextTarget) {
+      performPairSwitch(`${nextBase}-${nextTarget}`);
+    }
+  });
+  pairTarget.addEventListener('change', () => {
+    const prevTarget = pairTarget.dataset.current || targetCode();
+    const nextTarget = pairTarget.value;
+    let nextBase = pairBase.value;
+    if (nextTarget === nextBase) {
+      nextBase = prevTarget;
+      pairBase.value = nextBase;
+    }
+    if (nextBase && nextTarget && nextBase !== nextTarget) {
+      performPairSwitch(`${nextBase}-${nextTarget}`);
+    }
+  });
+}
+
+if (pairSwap) {
+  pairSwap.addEventListener('click', () => {
+    const curBase = pairBase ? pairBase.value : baseCode();
+    const curTarget = pairTarget ? pairTarget.value : targetCode();
+    if (curBase && curTarget && curBase !== curTarget) {
+      performPairSwitch(`${curTarget}-${curBase}`);
     }
   });
 }
@@ -199,6 +406,8 @@ window.addEventListener('diglota:pair-changed', () => {
   invalidateLibraryCache();
   invalidatePaletteCache();
   syncLanguageLabels();
+  renderReaderAids();
+  applyPrefs();
   refreshVoices();
   if (location.hash.startsWith('#/read/')) {
     location.hash = '#/library';
@@ -237,7 +446,10 @@ initOverlays();
 initJobs();
 applyPrefs();
 refreshDuePill().finally(() => {
+  if (statusInfo?.tts) syncTtsConfig(statusInfo.tts);
   syncLanguageLabels();
+  renderReaderAids();
+  applyPrefs();
   refreshVoices();
   route();
 });

@@ -41,7 +41,7 @@ _EXTENSION_GET_PATHS = frozenset(
     {"/api/status", "/api/languages", "/api/import/options", "/api/jobs"}
 )
 _EXTENSION_POST_PATHS = frozenset(
-    {"/api/import/preview", "/api/import/inspect", "/api/import"}
+    {"/api/import/preview", "/api/import/inspect", "/api/import", "/api/import/pair"}
 )
 _EXTENSION_JOB_GET_RE = re.compile(r"^/api/jobs/[^/]+$")
 _EXTENSION_JOB_CANCEL_RE = re.compile(r"^/api/jobs/[^/]+/cancel$")

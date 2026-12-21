@@ -7,7 +7,6 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ... import vocab
 from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
 from ..deps import get_app, require_article
@@ -22,12 +21,18 @@ def library() -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
     pair_id = pair.id
-    deck = application.store.list_words(
-        limit=DECK_PAGE_LIMIT, include_preview=False, language_pair=pair_id
-    )
+    deck_rev = application.store.deck_revision(pair_id)
+
+    def load_deck() -> list[dict[str, Any]]:
+        return application.store.list_words(
+            limit=DECK_PAGE_LIMIT, include_preview=False, language_pair=pair_id
+        )
+
     progress = application.store.all_progress(language_pair=pair_id)
     return {
-        "articles": application.library.catalogue(deck, progress, pair_id=pair_id),
+        "articles": application.library.catalogue(
+            None, progress, pair_id=pair_id, deck_rev=deck_rev, deck_provider=load_deck
+        ),
         "words": application.store.word_count(language_pair=pair_id),
         "due": application.store.due_count(language_pair=pair_id),
         "worth_saving": application.store.frequent_lookups(
@@ -36,21 +41,54 @@ def library() -> dict[str, Any]:
     }
 
 
+def _pick_next_lesson(
+    entries: list[Any],
+    progress_map: dict[str, dict[str, Any]],
+    current_slug: str,
+) -> dict[str, str] | None:
+    """Choose the next lesson using the exact precedence of reader.js pickNextLesson()."""
+    others = [entry for entry in entries if entry.article.slug != current_slug]
+    for entry in others:
+        state = progress_map.get(entry.article.slug) or {}
+        if float(state.get("position") or 0.0) > 0.02 and not state.get("completed_at"):
+            return {"slug": entry.article.slug, "title": entry.article.title}
+    for entry in others:
+        state = progress_map.get(entry.article.slug) or {}
+        if not state.get("completed_at"):
+            return {"slug": entry.article.slug, "title": entry.article.title}
+    return None
+
+
 @router.get("/api/article/{slug}")
 def article(slug: str) -> dict[str, Any]:
     application = get_app()
     entry = require_article(application, slug)
     art_pair_id = getattr(entry.article, "language_pair", application.active_pair.id)
-    deck = application.store.list_words(
-        limit=DECK_PAGE_LIMIT, include_preview=False, language_pair=art_pair_id
-    )
+    deck_rev = application.store.deck_revision(art_pair_id)
+    loaded_deck: list[dict[str, Any]] | None = None
+
+    def load_deck() -> list[dict[str, Any]]:
+        nonlocal loaded_deck
+        if loaded_deck is None:
+            loaded_deck = application.store.list_words(
+                limit=DECK_PAGE_LIMIT, include_preview=False, language_pair=art_pair_id
+            )
+        return loaded_deck
+
     data = entry.to_dict(with_blocks=True)
-    data["coverage"] = application.library.coverage(entry.article, deck)
+    data["coverage"] = application.library.coverage(
+        entry.article, deck_rev=deck_rev, deck_provider=load_deck
+    )
     data["progress"] = application.store.progress_for(slug, language_pair=art_pair_id)
     data["focus"] = [pair.to_dict() for pair in entry.article.focus_pairs()]
-    known = {w.get("lemma") or "" for w in deck} | {w.get("term") or "" for w in deck}
-    data["known"] = sorted(term for term in known if term)
-    data["known_stages"] = vocab.known_stage_map(deck, pair=get_pair_or_default(art_pair_id))
+    known, known_stages = application.article_deck_view(
+        art_pair_id, deck_rev=deck_rev, deck_provider=load_deck
+    )
+    data["known"] = known
+    data["known_stages"] = known_stages
+    entries = application.library.all(pair_id=art_pair_id)
+    progress_map = application.store.all_progress(language_pair=art_pair_id)
+    data["next_lesson"] = _pick_next_lesson(entries, progress_map, entry.article.slug)
     return data
 
 

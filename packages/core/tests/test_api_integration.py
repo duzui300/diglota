@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import sys
@@ -122,7 +123,11 @@ def test_core_endpoints_and_static_js_mime(isolated_env):
     assert art_data["blocks"]
     assert "coverage" in art_data
 
-    lookup = client.get("/api/word/lookup", params={"term": "cuestion", "slug": slug})
+    lookup = client.post(
+        "/api/word/lookup",
+        json={"term": "cuestion", "slug": slug},
+        headers={"X-Diglota-Request": "1"},
+    )
     assert lookup.status_code == 200
     lookup_data = lookup.json()
     assert lookup_data["gloss"] == "the question"
@@ -197,6 +202,102 @@ def test_csrf_guard_blocks_cross_origin_and_bare_null_origin(isolated_env):
         headers={"Origin": "http://127.0.0.1:8000"},
     )
     assert loopback.status_code == 200
+
+
+def test_word_lookup_requires_post_and_blocks_cross_origin_csrf(isolated_env):
+    application, client = isolated_env
+    llm_calls: list[str] = []
+
+    class _CountingTutor:
+        def gloss_word(self, word: str, sentence: str = "", article_title: str = "") -> dict:
+            llm_calls.append(word)
+            return {"term": word, "lemma": word.lower(), "gloss": "canary gloss", "pos": "noun"}
+
+    application.tutor = _CountingTutor()
+
+    def _counts() -> tuple[int, int]:
+        lookups_count = application.store.conn.execute("SELECT COUNT(*) FROM lookups").fetchone()[0]
+        cache_count = application.store.conn.execute("SELECT COUNT(*) FROM cache").fetchone()[0]
+        return int(lookups_count), int(cache_count)
+
+    # Cross-origin GET must be rejected with 405 and cause zero side effects.
+    get_resp = client.get(
+        "/api/word/lookup",
+        params={"term": "canaryterm", "sentence": "Canary context", "fresh": "true", "deep": "true"},
+        headers={
+            "Origin": "https://evil.example",
+            "Referer": "https://evil.example/",
+            "Sec-Fetch-Site": "cross-site",
+        },
+    )
+    assert get_resp.status_code == 405
+    assert _counts() == (0, 0)
+    assert llm_calls == []
+
+    # Cross-origin POST with non-loopback Origin must be blocked with 403 and zero side effects.
+    evil_origin = client.post(
+        "/api/word/lookup",
+        json={"term": "canaryterm", "sentence": "Canary context", "fresh": True, "deep": True},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert evil_origin.status_code == 403
+    assert _counts() == (0, 0)
+    assert llm_calls == []
+
+    # Cross-origin POST with non-loopback Referer must be blocked with 403 and zero side effects.
+    evil_referer = client.post(
+        "/api/word/lookup",
+        json={"term": "canaryterm", "sentence": "Canary context", "fresh": True, "deep": True},
+        headers={"Referer": "https://evil.example/phish"},
+    )
+    assert evil_referer.status_code == 403
+    assert _counts() == (0, 0)
+    assert llm_calls == []
+
+    # Empty/whitespace term returns 400 with zero side effects.
+    empty_term = client.post(
+        "/api/word/lookup",
+        json={"term": "   ", "sentence": "Canary context"},
+        headers={"Origin": "http://127.0.0.1:8000", "X-Diglota-Request": "1"},
+    )
+    assert empty_term.status_code == 400
+    assert _counts() == (0, 0)
+    assert llm_calls == []
+
+    # Same-origin loopback POST succeeds, calls the lookup tutor, and logs the lookup.
+    ok_resp = client.post(
+        "/api/word/lookup",
+        json={"term": "canaryterm", "sentence": "Canary context", "fresh": True, "deep": True},
+        headers={"Origin": "http://127.0.0.1:8000", "X-Diglota-Request": "1"},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["gloss"] == "canary gloss"
+    assert llm_calls == ["canaryterm"]
+    lookups_count, cache_count = _counts()
+    assert lookups_count == 1
+    assert cache_count >= 1
+
+
+def test_export_csv_neutralizes_leading_whitespace_and_newline_formulas(isolated_env):
+    _, client = isolated_env
+    saved = client.post(
+        "/api/word/save",
+        json={
+            "term": "canaryword",
+            "gloss": "\n=1+1",
+            "pos": "noun",
+            "context": " =1+1",
+        },
+        headers={"X-Diglota-Request": "1"},
+    )
+    assert saved.status_code == 200
+
+    export_resp = client.get("/api/export.csv")
+    assert export_resp.status_code == 200
+    rows = list(csv.reader(io.StringIO(export_resp.text)))
+    target_row = next(row for row in rows[1:] if row[0] == "canaryword")
+    assert target_row[1] == "'\n=1+1"
+    assert target_row[3] == "' =1+1"
 
 
 def test_settings_clears_api_key_when_endpoint_host_changes(isolated_env):
@@ -626,3 +727,77 @@ def test_lightweight_stats_endpoint_and_removed_routes(isolated_env):
         f"/api/article/{first_slug}/drills",
     ):
         assert client.get(removed_path).status_code == 404, removed_path
+
+
+def test_words_defers_previews_past_search_and_honors_include_preview(isolated_env, monkeypatch):
+    application, client = isolated_env
+    slug = application.library.all()[0].article.slug
+    application.store.add_word(term="idioma", lemma="idioma", gloss="language", article_slug=slug)
+    application.store.add_word(term="memoria", lemma="memoria", gloss="memory", article_slug=slug)
+    application.store.add_word(term="cuestión", lemma="cuestión", gloss="question", article_slug=slug)
+
+    preview_calls = 0
+    real_preview = srs.preview
+
+    def counting_preview(state):
+        nonlocal preview_calls
+        preview_calls += 1
+        return real_preview(state)
+
+    monkeypatch.setattr(srs, "preview", counting_preview)
+
+    # Default GET /api/words keeps the existing contract and computes previews for all returned rows.
+    resp_all = client.get("/api/words")
+    assert resp_all.status_code == 200
+    all_rows = resp_all.json()["words"]
+    assert len(all_rows) == 3
+    assert all("preview" in row and set(row["preview"]) == {"again", "hard", "good", "easy"} for row in all_rows)
+    assert preview_calls == 3
+
+    # Filtered GET /api/words?search=... computes previews only for matched rows.
+    preview_calls = 0
+    resp_search = client.get("/api/words", params={"search": "cuestion"})
+    assert resp_search.status_code == 200
+    search_data = resp_search.json()
+    assert search_data["matched"] == 1
+    assert [row["term"] for row in search_data["words"]] == ["cuestión"]
+    assert "preview" in search_data["words"][0]
+    assert preview_calls == 1
+
+    # Opting out via include_preview=false makes zero srs.preview calls.
+    preview_calls = 0
+    resp_no_preview = client.get("/api/words", params={"include_preview": "false"})
+    assert resp_no_preview.status_code == 200
+    no_preview_rows = resp_no_preview.json()["words"]
+    assert len(no_preview_rows) == 3
+    assert all("preview" not in row for row in no_preview_rows)
+    assert preview_calls == 0
+
+    # Combined search + include_preview=false filters normally with zero srs.preview calls.
+    preview_calls = 0
+    resp_search_no_preview = client.get(
+        "/api/words", params={"search": "memoria", "include_preview": "false"}
+    )
+    assert resp_search_no_preview.status_code == 200
+    search_no_preview_data = resp_search_no_preview.json()
+    assert search_no_preview_data["matched"] == 1
+    assert [row["term"] for row in search_no_preview_data["words"]] == ["memoria"]
+    assert "preview" not in search_no_preview_data["words"][0]
+    assert preview_calls == 0
+
+    # Whitespace-only search skips filtering while still honoring include_preview.
+    preview_calls = 0
+    resp_blank_no_preview = client.get(
+        "/api/words", params={"search": "   ", "include_preview": "false"}
+    )
+    assert resp_blank_no_preview.status_code == 200
+    assert resp_blank_no_preview.json()["matched"] == 3
+    assert preview_calls == 0
+
+    preview_calls = 0
+    resp_blank_default = client.get("/api/words", params={"search": "   "})
+    assert resp_blank_default.status_code == 200
+    assert resp_blank_default.json()["matched"] == 3
+    assert all("preview" in row for row in resp_blank_default.json()["words"])
+    assert preview_calls == 3
+

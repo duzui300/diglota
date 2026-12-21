@@ -43,9 +43,15 @@ PANEL_KEYS = (
     "weave_llm_api_key",
     "weave_llm_model",
     "active_pair",
+    "tts_provider",
+    "tts_base_url",
+    "tts_api_key",
+    "tts_model",
+    "tts_voices",
 )
 
 LLM_ROLES = ("default", "lookup", "weave")
+TTS_PROVIDERS = ("browser", "kokoro", "openedai", "openai", "openai_compat")
 
 def _workspace_root() -> Path:
     """Where the reader's own things live: ``data/``, ``corpus/``, ``.env``.
@@ -72,6 +78,7 @@ PROJECT_ROOT = _workspace_root()
 BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT))
 UI_DIR = BUNDLE_ROOT / "packages" / "ui" / "static"
 STATIC_DIR = UI_DIR
+LEXICONS_DIR = BUNDLE_ROOT / "lexicons"
 
 # Where the diglot articles live. ``corpus/`` beside the project by default, so a
 # fresh clone has somewhere obvious to put them, and ``DIGLOT_CORPUS`` moves it --
@@ -236,6 +243,46 @@ class LLMEndpoint:
     ready: bool
 
 
+@dataclass(frozen=True)
+class TTSEndpoint:
+    """Resolved connection parameters for the pluggable TTS provider."""
+
+    provider: str
+    base_url: str
+    api_key: str = field(repr=False)
+    model: str
+    source: str | None
+    local: bool
+    ready: bool
+
+
+def parse_tts_voices(raw: str | dict | None) -> dict[str, dict[str, str]]:
+    """Parse per-pair voice overrides from a JSON string or dict."""
+    if not raw:
+        return {}
+    data: object = raw
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except (ValueError, json.JSONDecodeError):
+            return {}
+    if not isinstance(data, dict):
+        return {}
+    cleaned: dict[str, dict[str, str]] = {}
+    for pair_key, entry in data.items():
+        if not isinstance(pair_key, str) or not pair_key.strip() or not isinstance(entry, dict):
+            continue
+        pair_norm = pair_key.strip().lower()
+        roles: dict[str, str] = {}
+        for role in ("target", "base"):
+            val = entry.get(role)
+            if isinstance(val, str) and val.strip():
+                roles[role] = val.strip()[:160]
+        if roles:
+            cleaned[pair_norm] = roles
+    return cleaned
+
+
 def corpus_dir() -> Path:
     """The corpus this machine is configured with.
 
@@ -269,6 +316,7 @@ def load_env() -> Path | None:
 class Settings:
     corpus_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_CORPUS", DEFAULT_CORPUS)))
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_DATA", DEFAULT_DATA)))
+    lexicons_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_LEXICONS", LEXICONS_DIR)))
     llm_base_url: str = field(default_factory=lambda: os.environ.get("LLM_BASE_URL", "").rstrip("/"))
     # repr=False on all keys: a dataclass printed in a traceback, a log line or a
     # failing test would otherwise put the credential in the output. Nothing should
@@ -288,6 +336,11 @@ class Settings:
     # until the reader worked out why.
     proxy: str = field(default_factory=lambda: os.environ.get("DIGLOT_PROXY", ""))
     active_pair: str = field(default_factory=lambda: os.environ.get("DIGLOT_PAIR", DEFAULT_PAIR_ID).strip().lower() or DEFAULT_PAIR_ID)
+    tts_provider: str = field(default_factory=lambda: (os.environ.get("TTS_PROVIDER", "browser").strip().lower() or "browser"))
+    tts_base_url: str = field(default_factory=lambda: os.environ.get("TTS_BASE_URL", "").rstrip("/"))
+    tts_api_key: str = field(default_factory=lambda: os.environ.get("TTS_API_KEY", ""), repr=False)
+    tts_model: str = field(default_factory=lambda: os.environ.get("TTS_MODEL", ""))
+    tts_voices: str = field(default_factory=lambda: os.environ.get("TTS_VOICES", ""))
     allowed_extension_ids: tuple[str, ...] = field(
         default_factory=lambda: _parse_allowed_extension_ids(
             os.environ.get("DIGLOT_ALLOWED_EXTENSION_IDS", "")
@@ -352,6 +405,7 @@ class Settings:
             ("llm_base_url", "llm_api_key"),
             ("lookup_llm_base_url", "lookup_llm_api_key"),
             ("weave_llm_base_url", "weave_llm_api_key"),
+            ("tts_base_url", "tts_api_key"),
         ):
             if url_key in saved and api_key not in saved:
                 env_origin = url_origin(self._env.get(url_key, ""))
@@ -529,6 +583,62 @@ class Settings:
         return self.data_dir / "library"
 
     @property
+    def user_lexicons_dir(self) -> Path:
+        """Optional user-supplied offline lexicon overrides beside the database."""
+        return self.data_dir / "lexicons"
+
+    @property
+    def tts_cache_dir(self) -> Path:
+        """Bounded LRU audio cache for neural TTS synthesis."""
+        return self.data_dir / "tts_cache"
+
+    @property
+    def tts_from(self) -> str | None:
+        if set(self.saved()) & {"tts_provider", "tts_base_url", "tts_api_key", "tts_model", "tts_voices"}:
+            return "app"
+        if self.tts_base_url or self.tts_api_key or self.tts_model or (self.tts_provider and self.tts_provider != "browser"):
+            return "env"
+        return None
+
+    def resolve_tts(self) -> TTSEndpoint:
+        """Resolve effective connection parameters for the TTS provider."""
+        provider = (self.tts_provider or "browser").strip().lower()
+        if provider not in TTS_PROVIDERS:
+            provider = "browser"
+        base_url = self.tts_base_url.rstrip("/")
+        api_key = self.tts_api_key
+        model = (self.tts_model or "").strip()
+        local = is_local_base_url(base_url)
+        if provider == "browser":
+            ready = True
+        else:
+            ready = bool(base_url and (api_key or local))
+        return TTSEndpoint(
+            provider=provider,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            source=self.tts_from,
+            local=local,
+            ready=ready,
+        )
+
+    def tts_settings(self) -> dict[str, object]:
+        """Safe, non-secret TTS settings view for ``GET /api/settings``."""
+        endpoint = self.resolve_tts()
+        return {
+            "provider": endpoint.provider,
+            "base_url": self.tts_base_url,
+            "model": self.tts_model,
+            "ready": endpoint.ready,
+            "local": endpoint.local,
+            "key_set": bool(self.tts_api_key),
+            "key_hint": key_hint_for(self.tts_api_key),
+            "voices": parse_tts_voices(self.tts_voices),
+            "from": endpoint.source,
+        }
+
+    @property
     def llm_ready(self) -> bool:
         return self.resolve_llm("default").ready
 
@@ -545,6 +655,7 @@ class Settings:
         default = self.resolve_llm("default")
         lookup = self.resolve_llm("lookup")
         weave = self.resolve_llm("weave")
+        tts = self.resolve_tts()
         return {
             "env_file": str(self.env_path) if self.env_path else None,
             "corpus_dir": str(self.corpus_dir),
@@ -564,6 +675,13 @@ class Settings:
                     "model": weave.model or None,
                     "override": not weave.inherited,
                 },
+            },
+            "tts": {
+                "provider": tts.provider,
+                "ready": tts.ready,
+                "model": tts.model or None,
+                "base_url": tts.base_url or None,
+                "voices": parse_tts_voices(self.tts_voices),
             },
             "language_pair": self.active_pair,
         }

@@ -1,11 +1,11 @@
-import { $, $$, escapeHtml, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   STAGE_ORDER,
   refreshDuePill,
   setActiveTab,
 } from '../lib/state.js';
-import { targetName } from '../lib/language.js';
+import { targetLangAttr, targetName } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 
 function activityChartHtml(series) {
@@ -21,10 +21,11 @@ function activityChartHtml(series) {
 
   const peak = Math.max(1, ...days.map((d) => Number(d.reads || 0) + Number(d.reviews || 0)));
   const firstDay = days[0]?.day ? days[0].day.slice(5) : '';
+  const chartSummary = `30-day activity chart: ${totalReads} reading session${totalReads === 1 ? '' : 's'} and ${totalReviews} card review${totalReviews === 1 ? '' : 's'}. Expand the activity table below for daily counts.`;
 
   return `
     <p class="panel-sub">${totalReads} reading session${totalReads === 1 ? '' : 's'} and ${totalReviews} card review${totalReviews === 1 ? '' : 's'} over the last 30 days.</p>
-    <div class="chart activity-chart" id="activity-chart">
+    <div class="chart activity-chart" id="activity-chart" role="img" aria-label="${escapeHtml(chartSummary)}">
       ${days.map((d) => {
         const reads = Number(d.reads || 0);
         const reviews = Number(d.reviews || 0);
@@ -33,7 +34,7 @@ function activityChartHtml(series) {
         const readPct = total ? Math.round((reads / total) * 100) : 0;
         const revPct = total ? 100 - readPct : 0;
         const tip = `${d.day}: ${reads} read${reads === 1 ? '' : 's'}, ${reviews} review${reviews === 1 ? '' : 's'}`;
-        return `<div class="col ${total ? '' : 'zero'}" title="${escapeHtml(tip)}">
+        return `<div class="col ${total ? '' : 'zero'}" title="${escapeHtml(tip)}" aria-hidden="true">
           ${total
             ? `<div class="bar-stack" style="height:${totalPct}%">
                 ${reads ? `<span class="seg-read" style="height:${readPct}%"></span>` : ''}
@@ -46,11 +47,39 @@ function activityChartHtml(series) {
     <div class="chart-axis">
       <span>${escapeHtml(firstDay)}</span>
       <span class="chart-legend">
-        <span class="legend-dot seg-read"></span>Reading
-        <span class="legend-dot seg-review"></span>Reviews
+        <span class="legend-dot seg-read" aria-hidden="true"></span>Reading
+        <span class="legend-dot seg-review" aria-hidden="true"></span>Reviews
       </span>
       <span>today</span>
-    </div>`;
+    </div>
+    <details class="chart-data-details">
+      <summary>View 30-day activity table</summary>
+      <div class="chart-data-wrap">
+        <table class="chart-data-table">
+          <caption>Daily reading sessions and card reviews over the last 30 days</caption>
+          <thead>
+            <tr>
+              <th scope="col">Date</th>
+              <th scope="col">Reading sessions</th>
+              <th scope="col">Card reviews</th>
+              <th scope="col">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${days.map((d) => {
+              const reads = Number(d.reads || 0);
+              const reviews = Number(d.reviews || 0);
+              return `<tr>
+                <th scope="row">${escapeHtml(d.day || '')}</th>
+                <td>${reads}</td>
+                <td>${reviews}</td>
+                <td>${reads + reviews}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </details>`;
 }
 
 function readingHistoryHtml(articles, langLabel) {
@@ -66,7 +95,7 @@ function readingHistoryHtml(articles, langLabel) {
         <span class="history-status">
           ${art.completed
             ? '<span class="chip ok">Finished</span>'
-            : `<span class="history-pct">${pct}%</span><span class="bar thin history-bar"><i style="width:${pct}%"></i></span>`}
+            : `<span class="history-pct">${pct}%</span><span class="bar thin history-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress for ${escapeHtml(art.title)}"><i style="width:${pct}%" aria-hidden="true"></i></span>`}
         </span>
       </a>`;
     }).join('')}
@@ -76,13 +105,13 @@ function readingHistoryHtml(articles, langLabel) {
 function lookupsHtml(lookups) {
   if (!lookups.length) return '';
   return `<section class="panel">
-    <h3>Words you keep looking up</h3>
+    <h2>Words you keep looking up</h2>
     <p class="panel-sub">Looked up more than once and not yet in your review deck.</p>
     <div class="lookup-list">
       ${lookups.map((item) => `
         <div class="lookup-row">
           <div class="lookup-main">
-            <span class="lookup-term">${escapeHtml(item.term || item.lemma)}</span>
+            <span class="lookup-term" ${targetLangAttr()}>${escapeHtml(item.term || item.lemma)}</span>
             ${item.gloss ? `<span class="lookup-gloss">${escapeHtml(item.gloss)}</span>` : ''}
             <span class="chip">${Number(item.times || 0)}×</span>
           </div>
@@ -133,9 +162,16 @@ export async function viewStats() {
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  view.setAttribute('aria-busy', 'true');
+  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading progress…</span></div>';
+  announce('Loading progress…');
 
-  const stats = await api('/api/stats');
+  let stats;
+  try {
+    stats = await api('/api/stats');
+  } finally {
+    view.setAttribute('aria-busy', 'false');
+  }
   const langLabel = targetName();
   const stages = stats.stages || { new: 0, learning: 0, young: 0, mature: 0 };
   const stageSum = STAGE_ORDER.reduce((sum, [key]) => sum + Number(stages[key] || 0), 0);
@@ -195,7 +231,7 @@ export async function viewStats() {
     <section class="panel">
       <div class="panel-head-row">
         <div>
-          <h3>Vocabulary mastery</h3>
+          <h2>Vocabulary mastery</h2>
           <p class="panel-sub">Words graduate to <em>Mature</em> once you remember them for three weeks or longer.</p>
         </div>
         <div class="row">
@@ -216,12 +252,12 @@ export async function viewStats() {
     </section>
 
     <section class="panel">
-      <h3>30-day activity</h3>
+      <h2>30-day activity</h2>
       ${activityChartHtml(activity)}
     </section>
 
     <section class="panel">
-      <h3>Reading history</h3>
+      <h2>Reading history</h2>
       <p class="panel-sub">Finished and in-progress lessons in ${escapeHtml(langLabel)}.</p>
       ${readingHistoryHtml(articles, langLabel)}
     </section>
@@ -229,7 +265,7 @@ export async function viewStats() {
     ${lookupsHtml(frequentLookups)}
 
     <section class="panel danger-zone">
-      <h3>Reset study data</h3>
+      <h2>Reset study data</h2>
       <p class="panel-sub">Clears saved words, review schedules, reading progress, and lookup history. <strong>Your lessons stay untouched.</strong></p>
       <div class="row">
         <button type="button" class="btn ghost sm danger-hover" id="btn-reset">Reset study data</button>

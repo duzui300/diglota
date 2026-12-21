@@ -17,29 +17,38 @@ LOCAL_GLOSS_TIMEOUT = 60
 EXPLAIN_TIMEOUT = 60
 BATCH_TIMEOUT = 150
 
+_DEFAULT_LEMMA_GUIDANCE = (
+    "dictionary/citation form (e.g. base or infinitive form for verbs, "
+    "uninflected base form for nouns and adjectives)"
+)
+
 _GLOSS_SYSTEM_TEMPLATE = """{system}
 
 You act as an inline dictionary for a reader who clicked a {target_name} word or phrase.
 Always respond with a single compact JSON object containing exactly these keys:
 {{
-  "lemma": "dictionary form (infinitive for verbs, singular masculine for nouns/adjectives)",
+  "lemma": "{lemma_guidance}",
   "display": "the form as it appears in the sentence",
   "pos": "one of: noun, verb, adjective, adverb, pronoun, preposition, conjunction, phrase, interjection",
   "gloss": "short {base_name} translation, 1-4 words",
+  "reading": "{reading_guidance}",
+  "hanja": "{hanja_guidance}",
+  "ipa": "{ipa_guidance}",
+  "pronunciation_note": "{pronunciation_note_guidance}",
   "sense": "which sense this is in {base_name}, at most 12 words",
   "note": "1-2 short {base_name} sentences on form/usage/pitfalls, or empty string",
   "example": "one short different {target_name} sentence using the same sense",
   "example_en": "its {base_name} translation",
-  "related": ["up to 3 useful related forms, e.g. infinitive or key conjugations"]
+  "related": ["up to 3 useful related forms, e.g. base form or key inflections"]
 }}
 Keep every field concise and accurate. Output JSON only."""
 
 PROMPT_VERSION = {
-    "gloss": 1,
+    "gloss": 2,
     "explain": 2,
     "translate": 1,
     "focus": 1,
-    "weave": 4,
+    "weave": 5,
     "anchors": 1,
     "cloze": 1,
 }
@@ -53,26 +62,44 @@ def cache_key(feature: str, *parts: str, pair: str | LanguagePair | None = None)
     return ":".join([feature, f"v{PROMPT_VERSION.get(feature, 1)}", *parts])
 
 
-def _trim_answer(text: str, *, max_words: int = 130) -> str:
+def _count_answer_units(text: str, pair: LanguagePair | None) -> int:
+    if not text:
+        return 0
+    if pair is not None and not pair.base.word_spaced:
+        return pair.base.count_units(text)
+    if pair is None:
+        cjk_chars = sum(
+            1 for ch in text
+            if ("\u3040" <= ch <= "\u30ff") or ("\u4e00" <= ch <= "\u9fff") or ("\u3400" <= ch <= "\u4dbf")
+        )
+        if cjk_chars > len(text) // 3:
+            return max(1, (cjk_chars + 1) // 2) + len(text.split()) - 1
+    return len(text.split())
+
+
+def _trim_answer(text: str, *, max_words: int = 130, pair: LanguagePair | None = None) -> str:
     """Backstop for an answer that ignores its length instruction."""
-    if not text or len(text.split()) <= max_words:
+    if not text or _count_answer_units(text, pair) <= max_words:
         return text
 
     kept: list[str] = []
     used = 0
     for line in text.splitlines():
-        words = len(line.split())
+        words = _count_answer_units(line, pair)
         if kept and used + words > max_words:
             break
         kept.append(line)
         used += words
 
     trimmed = "\n".join(kept).strip() or text
-    while len(trimmed.split()) > max_words:
-        head, sep, _ = trimmed.rpartition(". ")
-        if not sep or head == trimmed:
-            break
-        trimmed = head + "."
+    if _count_answer_units(trimmed, pair) > max_words:
+        splitter = pair.split_sentences if pair is not None else DEFAULT_PAIR.split_sentences
+        sentences = splitter(trimmed)
+        if len(sentences) > 1:
+            joiner = "" if (pair is not None and not pair.base.word_spaced) else " "
+            while len(sentences) > 1 and _count_answer_units(joiner.join(sentences), pair) > max_words:
+                sentences.pop()
+            trimmed = joiner.join(sentences)
     return trimmed
 
 
@@ -84,10 +111,33 @@ class Tutor:
     def gloss_word(self, *, word: str, sentence: str, article_title: str) -> dict[str, Any]:
         """The dictionary entry behind a click in the reader."""
         pair = self.pair
+        aid_map = {aid.id: aid for aid in pair.target.reading_aids}
+        if "furigana" in aid_map:
+            reading_guidance = "hiragana/kana reading for Japanese kanji terms, or empty string if already pure kana"
+        else:
+            reading_guidance = "phonetic or script reading if helpful, otherwise empty string"
+        if "hanja" in aid_map:
+            hanja_guidance = "Sino-Korean hanja characters (e.g. 經濟) for Sino-Korean words, or empty string"
+        else:
+            hanja_guidance = "empty string"
+        if "ipa" in aid_map:
+            hint = aid_map["ipa"].prompt_hint or f"broad {pair.target.name} IPA wrapped in slashes"
+            ipa_guidance = f"broad IPA wrapped in slashes like /.../ ({hint})"
+            pronunciation_note_guidance = (
+                f"at most 12 words in {pair.base.name} on silent letters, liaison, or stress, or empty string"
+            )
+        else:
+            ipa_guidance = "broad IPA wrapped in slashes if helpful, otherwise empty string"
+            pronunciation_note_guidance = "at most 12 words on pronunciation if notable, otherwise empty string"
         system = _GLOSS_SYSTEM_TEMPLATE.format(
             system=pair.system_prompt(),
             target_name=pair.target.name,
             base_name=pair.base.name,
+            lemma_guidance=pair.target.lemma_guidance or _DEFAULT_LEMMA_GUIDANCE,
+            reading_guidance=reading_guidance,
+            hanja_guidance=hanja_guidance,
+            ipa_guidance=ipa_guidance,
+            pronunciation_note_guidance=pronunciation_note_guidance,
         )
         title_line = f'Article: "{article_title}"\n' if article_title else ""
         prompt = f'{title_line}Word: "{word}"\nSentence: {sentence}'
@@ -130,7 +180,7 @@ Rules: no preamble, do not restate the question or the sentence, do not explain 
             prompt, system=self.pair.system_prompt(), max_tokens=700, effort="low",
             timeout=EXPLAIN_TIMEOUT, attempts=2,
         )
-        return _trim_answer(result.text.strip())
+        return _trim_answer(result.text.strip(), pair=self.pair)
 
     def stream_explain(self, *, text: str, sentence: str, question: str | None = None) -> Iterator[str]:
         """Stream a short grammar explanation delta by delta."""

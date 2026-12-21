@@ -1,73 +1,100 @@
-import { $, $$, escapeHtml } from './dom.js';
+import { $, $$, escapeHtml, syncToggleGroup } from './dom.js';
 
 /* The weave examples come from the tutor's own instructions, where a gloss is
    written (*like this*) so the model marks it in italics. That convention is
    useful in the prompt and not in the dialog, so it is rendered rather than
    shown as asterisks. */
-export function weaveExampleHtml(text) {
+export function weaveExampleHtml(text, targetLang = '') {
+  const langAttr = targetLang ? ` lang="${escapeHtml(targetLang)}"` : '';
   return escapeHtml(text)
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*\*(.+?)\*\*/g, `<strong${langAttr}>$1</strong>`)
     .replace(/\(\*(.+?)\*\)/g, '(<em>$1</em>)');
 }
 
-function weaveModeSectionHtml(options, choice) {
+function weaveModeSectionHtml(options, choice, targetLang = '') {
   const weaves = options.weaves || [];
   if (weaves.length < 2) return '';
   const chosen = weaves.find((w) => w.code === choice.weave) || weaves[0];
   return `
-    <div class="field">
-      <label>How should the two languages mix?</label>
-      <div class="chips" id="weave-chips">
-        ${weaves.map((weave) => `
-          <button type="button" class="choice ${weave.code === chosen.code ? 'active' : ''}"
-                  data-weave="${escapeHtml(weave.code)}" title="${escapeHtml(weave.blurb)}">
+    <fieldset class="field">
+      <legend>How should the two languages mix?</legend>
+      <div class="chips" id="weave-chips" role="group" aria-label="How the two languages mix">
+        ${weaves.map((weave) => {
+          const active = weave.code === chosen.code;
+          return `
+          <button type="button" class="choice ${active ? 'active' : ''}"
+                  data-weave="${escapeHtml(weave.code)}" aria-pressed="${active ? 'true' : 'false'}"
+                  title="${escapeHtml(weave.blurb)}">
             <span class="choice-name">${escapeHtml(weave.name)}</span>
-          </button>`).join('')}
+          </button>`;
+        }).join('')}
       </div>
       <p class="small muted" id="weave-blurb" style="margin:8px 0 6px">${escapeHtml(chosen.blurb)}</p>
-      <pre class="weave-example" id="weave-example">${weaveExampleHtml(chosen.example)}</pre>
-    </div>`;
+      <pre class="weave-example" id="weave-example">${weaveExampleHtml(chosen.example, targetLang)}</pre>
+    </fieldset>`;
 }
 
-export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target language' } = {}) {
+export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target language', targetLang = '' } = {}) {
   const selected = choice.level || options.default_level;
   const preset = (options.amounts || []).find((a) => Math.abs(a.ratio - (choice.ratio ?? -1)) < 0.001);
   const ratio = choice.ratio ?? ((options.levels || []).find((l) => l.code === selected) || {}).suggested_ratio
     ?? 0.38;
+  const pct = Math.round(ratio * 100);
   return `
-    <div class="field">
-      <label>What level should the ${escapeHtml(targetLabel)} be?</label>
-      <div class="chips" id="level-chips">
-        ${(options.levels || []).map((level) => `
-          <button type="button" class="choice ${level.code === selected ? 'active' : ''}"
-                  data-level="${escapeHtml(level.code)}" title="${escapeHtml(level.grammar)}">
+    <fieldset class="field">
+      <legend>What level should the ${escapeHtml(targetLabel)} be?</legend>
+      <div class="chips" id="level-chips" role="group" aria-label="${escapeHtml(targetLabel)} level">
+        ${(options.levels || []).map((level) => {
+          const active = level.code === selected;
+          return `
+          <button type="button" class="choice ${active ? 'active' : ''}"
+                  data-level="${escapeHtml(level.code)}" aria-pressed="${active ? 'true' : 'false'}"
+                  title="${escapeHtml(level.grammar)}">
             <span class="choice-code">${escapeHtml(level.code === 'auto' ? 'Auto' : level.code)}</span>
             <span class="choice-name">${escapeHtml(level.name)}</span>
-          </button>`).join('')}
+          </button>`;
+        }).join('')}
       </div>
-    </div>
+    </fieldset>
     <div class="field">
       <label for="import-ratio">How much ${escapeHtml(targetLabel)}?
-        <span class="ratio-value" id="ratio-value">${Math.round(ratio * 100)}%</span></label>
+        <span class="ratio-value" id="ratio-value">${pct}%</span></label>
       <input type="range" id="import-ratio" min="${Math.round((options.min_ratio ?? 0.15) * 100)}"
-             max="${Math.round((options.max_ratio ?? 0.75) * 100)}" step="1" value="${Math.round(ratio * 100)}">
-      <div class="chips tight" id="amount-chips">
-        ${(options.amounts || []).map((a) => `
-          <button type="button" class="choice sm ${preset && preset.label === a.label ? 'active' : ''}"
-                  data-amount="${escapeHtml(a.ratio)}" title="${escapeHtml(a.note)}">${escapeHtml(a.label)}</button>`).join('')}
+             max="${Math.round((options.max_ratio ?? 0.75) * 100)}" step="1" value="${pct}"
+             aria-valuetext="${pct}%">
+      <div class="chips tight" id="amount-chips" role="group" aria-label="${escapeHtml(targetLabel)} amount presets">
+        ${(options.amounts || []).map((a) => {
+          const active = Boolean(preset && preset.label === a.label);
+          return `
+          <button type="button" class="choice sm ${active ? 'active' : ''}"
+                  data-amount="${escapeHtml(a.ratio)}" aria-pressed="${active ? 'true' : 'false'}"
+                  title="${escapeHtml(a.note)}">${escapeHtml(a.label)}</button>`;
+        }).join('')}
       </div>
     </div>
-    ${weaveModeSectionHtml(options, choice)}
-    <p class="import-preview" id="import-preview"></p>`;
+    ${weaveModeSectionHtml(options, choice, targetLang)}
+    <p class="import-preview" id="import-preview" role="status" aria-live="polite"></p>`;
 }
 
-export function bindWeaveControls(root, options, choice, { fetchPreview, onChange, extraBody = {} } = {}) {
+export function bindWeaveControls(root, options, choice, { fetchPreview, onChange, extraBody = {}, targetLang = '' } = {}) {
   if (!root) return { refresh: async () => {} };
 
   let previewSeq = 0;
 
   const notifyChange = () => {
     if (typeof onChange === 'function') onChange(choice);
+  };
+
+  const syncRatioUi = (pct) => {
+    const label = $('#ratio-value', root);
+    if (label) label.textContent = `${pct}%`;
+    const slider = $('#import-ratio', root);
+    if (slider) {
+      slider.value = pct;
+      if (typeof slider.setAttribute === 'function') {
+        slider.setAttribute('aria-valuetext', `${pct}%`);
+      }
+    }
   };
 
   const refresh = async () => {
@@ -85,11 +112,7 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
           const box = $('#import-preview', root);
           if (box && preview.description !== undefined) box.textContent = preview.description;
           if (typeof preview.ratio === 'number') {
-            const pct = Math.round(preview.ratio * 100);
-            const label = $('#ratio-value', root);
-            if (label) label.textContent = `${pct}%`;
-            const slider = $('#import-ratio', root);
-            if (slider) slider.value = pct;
+            syncRatioUi(Math.round(preview.ratio * 100));
           }
         }
       } catch { /* preview is informational; weaving still proceeds */ }
@@ -101,26 +124,18 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
     const suggested = ((options.levels || []).find((l) => l.code === choice.level) || {}).suggested_ratio;
     if (suggested) {
       choice.ratio = suggested;
-      const pct = Math.round(suggested * 100);
-      const label = $('#ratio-value', root);
-      if (label) label.textContent = `${pct}%`;
-      const slider = $('#import-ratio', root);
-      if (slider) slider.value = pct;
+      syncRatioUi(Math.round(suggested * 100));
     }
-    $$('[data-level]', root).forEach((b) => b.classList.toggle('active', b.dataset.level === choice.level));
-    $$('[data-amount]', root).forEach((b) => b.classList.remove('active'));
+    syncToggleGroup($$('[data-level]', root), (b) => b.dataset.level === choice.level);
+    syncToggleGroup($$('[data-amount]', root), () => false);
     notifyChange();
     refresh();
   }));
 
   $$('[data-amount]', root).forEach((button) => button.addEventListener('click', () => {
     choice.ratio = parseFloat(button.dataset.amount);
-    const pct = Math.round(choice.ratio * 100);
-    const label = $('#ratio-value', root);
-    if (label) label.textContent = `${pct}%`;
-    const slider = $('#import-ratio', root);
-    if (slider) slider.value = pct;
-    $$('[data-amount]', root).forEach((b) => b.classList.toggle('active', b === button));
+    syncRatioUi(Math.round(choice.ratio * 100));
+    syncToggleGroup($$('[data-amount]', root), button);
     notifyChange();
     refresh();
   }));
@@ -128,11 +143,11 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
   $$('[data-weave]', root).forEach((button) => button.addEventListener('click', () => {
     choice.weave = button.dataset.weave;
     const chosen = (options.weaves || []).find((w) => w.code === choice.weave);
-    $$('[data-weave]', root).forEach((b) => b.classList.toggle('active', b === button));
+    syncToggleGroup($$('[data-weave]', root), button);
     const blurb = $('#weave-blurb', root);
     if (blurb && chosen) blurb.textContent = chosen.blurb;
     const example = $('#weave-example', root);
-    if (example && chosen) example.innerHTML = weaveExampleHtml(chosen.example);
+    if (example && chosen) example.innerHTML = weaveExampleHtml(chosen.example, targetLang);
     notifyChange();
     refresh();
   }));
@@ -142,13 +157,21 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
     slider.addEventListener('input', () => {
       previewSeq += 1;
       choice.ratio = Number(slider.value) / 100;
+      const pct = Math.round(Number(slider.value));
       const label = $('#ratio-value', root);
-      if (label) label.textContent = `${slider.value}%`;
-      $$('[data-amount]', root).forEach((b) => b.classList.remove('active'));
+      if (label) label.textContent = `${pct}%`;
+      if (typeof slider.setAttribute === 'function') {
+        slider.setAttribute('aria-valuetext', `${pct}%`);
+      }
+      syncToggleGroup($$('[data-amount]', root), () => false);
       notifyChange();
     });
     slider.addEventListener('change', () => {
       choice.ratio = Number(slider.value) / 100;
+      const pct = Math.round(Number(slider.value));
+      if (typeof slider.setAttribute === 'function') {
+        slider.setAttribute('aria-valuetext', `${pct}%`);
+      }
       notifyChange();
       refresh();
     });

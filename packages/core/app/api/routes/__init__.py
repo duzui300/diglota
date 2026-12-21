@@ -1,6 +1,6 @@
 """Grouped API routers for Diglota."""
 
-from . import exercises, imports, jobs, library, system, vocabulary
+from . import exercises, imports, jobs, library, system, tts, vocabulary
 
 ROUTERS = (
     system.router,
@@ -9,6 +9,7 @@ ROUTERS = (
     exercises.router,
     imports.router,
     jobs.router,
+    tts.router,
 )
 
 __all__ = [
@@ -18,5 +19,6 @@ __all__ = [
     "jobs",
     "library",
     "system",
+    "tts",
     "vocabulary",
 ]

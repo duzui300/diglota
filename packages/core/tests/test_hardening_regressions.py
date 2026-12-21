@@ -556,3 +556,143 @@ def test_fix13_review_offline_produce_guard_checks_nested_llm_ready():
     assert "statusInfo?.llm?.ready === false" in review_js
     assert "statusInfo.llm_ready" not in review_js
 
+
+def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
+    """Playwright browser regression test with stubbed window.speechSynthesis."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    import socket
+    import threading
+    import time
+    import uvicorn
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    settings = Settings(
+        corpus_dir=Path(__file__).resolve().parents[3] / "corpus",
+        data_dir=tmp_path / "data",
+        llm_base_url="",
+        llm_api_key="",
+        llm_model="",
+    )
+    application = App(settings)
+    application.library.refresh()
+    fastapi_app = create_app(application)
+
+    config = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    import urllib.request
+
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=1) as r:
+                if r.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
+
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.add_init_script("""
+              window.__spoken = [];
+              window.__cancels = 0;
+              window.__voices = [
+                { name: 'Spanish Compact', lang: 'es-ES', voiceURI: 'es-compact', localService: true },
+                { name: 'Microsoft Dalia Online (Natural)', lang: 'es-MX', voiceURI: 'es-mx-natural', localService: false },
+                { name: 'Microsoft Aria Online (Natural)', lang: 'en-US', voiceURI: 'en-us-natural', localService: false },
+              ];
+              window.SpeechSynthesisUtterance = class {
+                constructor(text) {
+                  this.text = text;
+                  this.lang = '';
+                  this.voice = null;
+                  this.rate = 1;
+                  this.onend = null;
+                  this.onerror = null;
+                  this.onboundary = null;
+                }
+              };
+              const listeners = {};
+              const synth = {
+                speaking: false,
+                pending: false,
+                paused: false,
+                getVoices() { return window.__voices; },
+                cancel() { window.__cancels += 1; this.speaking = false; this.pending = false; },
+                pause() {},
+                resume() {},
+                speak(u) {
+                  this.speaking = true;
+                  window.__spoken.push(u);
+                },
+                addEventListener(e, fn) { (listeners[e] = listeners[e] || []).push(fn); },
+                removeEventListener(e, fn) {
+                  const arr = listeners[e] || [];
+                  const i = arr.indexOf(fn);
+                  if (i >= 0) arr.splice(i, 1);
+                },
+              };
+              Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+            """)
+
+            page.goto(f"http://127.0.0.1:{port}/#/library", wait_until="networkidle")
+            page.wait_for_selector(".card .card-open")
+            page.click(".card .card-open")
+            page.wait_for_selector("#prose .sent")
+
+            # Start read-aloud
+            page.click("#btn-read-aloud")
+            page.wait_for_selector("#read-player:not([hidden])")
+            page.wait_for_function("window.__spoken.length >= 1")
+
+            # Verify #player-voice is populated and ranked natural voice was selected
+            voice_count = page.locator("#player-voice option").count()
+            assert voice_count >= 2
+
+            # Verify rate cycling hits 1.2× then 1.5× then 0.6×
+            page.click("#player-rate")
+            assert page.locator("#player-rate").text_content().strip() == "1.2×"
+            page.click("#player-rate")
+            assert page.locator("#player-rate").text_content().strip() == "1.5×"
+            page.click("#player-rate")
+            assert page.locator("#player-rate").text_content().strip() == "0.6×"
+            page.wait_for_function("window.__spoken.some(u => Math.abs(u.rate - 0.6) < 0.05)")
+
+            # Verify real synthesis error pauses playback and displays error toast
+            page.evaluate("""() => {
+              const u = window.__spoken[window.__spoken.length - 1];
+              if (u && u.onerror) u.onerror({ error: 'audio-busy' });
+            }""")
+            page.wait_for_selector("#toasts .toast.err")
+            assert page.locator("#player-toggle").text_content().strip() == "Play"
+            assert not page.locator("#read-player").is_hidden()
+
+            # Verify pagehide cancels speech
+            cancels_before = page.evaluate("window.__cancels")
+            page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+            cancels_after = page.evaluate("window.__cancels")
+            assert cancels_after > cancels_before
+
+            # Return to library where topbar #btn-settings is visible, and verify Voice & Audio presets
+            page.click("#reader-back")
+            page.wait_for_selector("#btn-settings", state="visible")
+            page.click("#btn-settings")
+            page.wait_for_selector("#settings-tts-presets")
+            presets = page.locator("#settings-tts-presets [data-tts-preset]").evaluate_all(
+                "els => els.map(e => e.dataset.ttsPreset)"
+            )
+            assert presets == ["browser", "kokoro", "openedai", "openai"]
+
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3)
+
+

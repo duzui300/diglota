@@ -1,7 +1,7 @@
 """Pluggable language-pair support for Diglota."""
 
 from .builder import build_pair, default_shelves
-from .pairs import BUILTIN_PAIRS, EN_ES_PAIR, EN_FR_PAIR, JA_KO_PAIR
+from .pairs import BUILTIN_PAIRS, EN_ES_PAIR, EN_FR_PAIR, EN_JA_PAIR, EN_KO_PAIR, JA_KO_PAIR
 from .profiles import (
     BUILTIN_PROFILES,
     EN_PROFILE,
@@ -10,6 +10,7 @@ from .profiles import (
     JA_PROFILE,
     KO_PROFILE,
     french_stem,
+    japanese_stem,
     japanese_tokenize,
     korean_stem,
     spanish_stem,
@@ -35,6 +36,7 @@ from .types import (
     DiglotSegmenter,
     LanguagePair,
     LanguageProfile,
+    ReadingAid,
     SameScriptHMMSegmenter,
     default_content_word,
     default_head_word,
@@ -51,6 +53,8 @@ __all__ = [
     "DiglotSegmenter",
     "EN_ES_PAIR",
     "EN_FR_PAIR",
+    "EN_JA_PAIR",
+    "EN_KO_PAIR",
     "EN_PROFILE",
     "ES_PROFILE",
     "FR_PROFILE",
@@ -60,6 +64,7 @@ __all__ = [
     "LanguagePair",
     "LanguageProfile",
     "LanguageRegistry",
+    "ReadingAid",
     "SameScriptHMMSegmenter",
     "build_pair",
     "canonical_pair_id",
@@ -73,6 +78,7 @@ __all__ = [
     "get_pair_or_default",
     "get_profile",
     "get_registry",
+    "japanese_stem",
     "japanese_tokenize",
     "korean_stem",
     "list_pairs",

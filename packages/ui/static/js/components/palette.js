@@ -1,10 +1,12 @@
 import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
-import { switchLanguagePair } from '../lib/state.js';
+import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetLangAttr, targetName } from '../lib/language.js';
+import { prefs, savePref, switchLanguagePair } from '../lib/state.js';
+import { restoreFocus, saveFocus, setBackgroundInert, trapTab } from '../lib/focus.js';
 import { openImport, openSettings } from '../modals/modals.js';
 import { closePopover, openModal } from './overlays.js';
 import { openCardsWithQuery } from '../views/review.js';
+import { cycleReadRate, reader, toggleReadTargetOnly, toggleReading } from '../lib/speech.js';
 
 const CATEGORY_ORDER = [
   ['actions', 'Actions'],
@@ -14,15 +16,6 @@ const CATEGORY_ORDER = [
 
 const EMPTY_LIMITS = { actions: 10, lessons: 6, words: 6 };
 const QUERY_LIMITS = { actions: 8, lessons: 8, words: 10 };
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
 const cache = {
   lessons: null,
@@ -66,6 +59,7 @@ function ensurePaletteEl() {
     <div class="palette-card">
       <div class="palette-head">
         <input type="search" id="palette-input" class="palette-input"
+               role="combobox" aria-expanded="false"
                placeholder="Jump to a lesson, word, or action…"
                aria-label="Jump to a lesson, word, or action"
                aria-autocomplete="list" aria-controls="palette-results"
@@ -203,11 +197,46 @@ function buildActions() {
       id: 'act-settings',
       category: 'actions',
       title: 'Open Settings',
-      sub: 'Default AI model and local word lookup model',
+      sub: 'AI models, Voice & Audio (TTS), and shortcuts',
       meta: '',
-      keywords: 'preferences config llm provider ollama lmstudio',
+      keywords: 'preferences config llm provider ollama lmstudio tts voice audio speech kokoro',
       run: () => { openSettings(); },
     },
+    ...(location.hash.startsWith('#/read/') ? [
+      {
+        id: 'act-read-aloud',
+        category: 'actions',
+        title: reader.active ? 'Pause read aloud' : 'Read article aloud',
+        sub: 'Toggle sentence-by-sentence audio playback',
+        meta: 'R',
+        keywords: 'audio speech listen tts play pause read aloud',
+        run: () => { toggleReading(); },
+      },
+      {
+        id: 'act-read-rate',
+        category: 'actions',
+        title: 'Cycle read-aloud speed',
+        sub: `Current speed: ${reader.rate}×`,
+        meta: '- / +',
+        keywords: 'audio speech speed rate tempo slower faster',
+        run: () => {
+          cycleReadRate();
+          toast(`Speed: ${reader.rate}×`);
+        },
+      },
+      {
+        id: 'act-read-target-only',
+        category: 'actions',
+        title: `Read aloud: ${reader.targetOnly ? 'include both languages' : `${targetName()} only`}`,
+        sub: 'Switch between bilingual and target-only audio',
+        meta: '',
+        keywords: 'audio speech target only bilingual',
+        run: () => {
+          toggleReadTargetOnly();
+          toast(reader.targetOnly ? `Read aloud: ${targetName()} only` : 'Read aloud: both languages');
+        },
+      },
+    ] : []),
     {
       id: 'act-pair',
       category: 'actions',
@@ -279,7 +308,7 @@ function ensureCategoryData() {
       });
   }
   if (!cache.words && !cache.inflight.words) {
-    cache.inflight.words = api('/api/words?limit=500')
+    cache.inflight.words = api('/api/words?limit=500&include_preview=false')
       .then((data) => {
         cache.words = mapWords(data.words);
       })
@@ -337,11 +366,15 @@ function renderResults() {
     host.innerHTML = stillLoading
       ? '<div class="palette-empty"><span class="spinner"></span> Loading library…</div>'
       : `<div class="palette-empty">Nothing matches “${escapeHtml(query)}”.</div>`;
-    if (input) input.removeAttribute('aria-activedescendant');
+    if (input) {
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
     return;
   }
 
   activeIndex = Math.max(0, Math.min(activeIndex, flat.length - 1));
+  if (input) input.setAttribute('aria-expanded', 'true');
   host.innerHTML = sections.map((section) => `
     <div class="palette-group" data-group="${escapeHtml(section.key)}">
       <div class="palette-group-title">${escapeHtml(section.label)}</div>
@@ -352,7 +385,7 @@ function renderResults() {
           id="palette-opt-${idx}" role="option" aria-selected="${selected ? 'true' : 'false'}"
           data-palette-idx="${idx}">
           <span class="palette-item-main">
-            <span class="palette-item-title${section.key === 'words' ? ' is-term' : ''}">${escapeHtml(item.title)}</span>
+            <span class="palette-item-title${section.key === 'words' ? ' is-term' : ''}"${section.key === 'words' ? ` ${targetLangAttr()}` : ''}>${escapeHtml(item.title)}</span>
             ${item.sub ? `<span class="palette-item-sub">${escapeHtml(item.sub)}</span>` : ''}
           </span>
           ${item.meta ? `<span class="palette-item-meta">${escapeHtml(item.meta)}</span>` : ''}
@@ -442,20 +475,7 @@ function bindPaletteEvents(el) {
       return;
     }
     if (event.key === 'Tab') {
-      const focusables = $$(FOCUSABLE_SELECTOR, el).filter((node) => !node.closest('[hidden]'));
-      if (!focusables.length) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey && (document.activeElement === first || !el.contains(document.activeElement))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || !el.contains(document.activeElement))) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTab(event, el);
     }
   });
 
@@ -478,14 +498,15 @@ export function openPalette() {
   const el = ensurePaletteEl();
   if (!el) return;
   bindPaletteEvents(el);
-  if (el.hidden && typeof document !== 'undefined') {
-    previousFocus = document.activeElement;
+  if (el.hidden) {
+    previousFocus = saveFocus();
   }
-  closePopover();
+  closePopover({ restore: false });
   const input = $('#palette-input', el);
   if (input) input.value = '';
   activeIndex = 0;
   el.hidden = false;
+  setBackgroundInert(el, true);
   renderResults();
   ensureCategoryData();
   if (input && typeof input.focus === 'function') {
@@ -493,14 +514,23 @@ export function openPalette() {
   }
 }
 
-export function closePalette() {
+export function closePalette({ restore = true } = {}) {
   if (typeof document === 'undefined') return;
   const el = $('#palette');
-  if (el) el.hidden = true;
+  const wasOpen = Boolean(el && !el.hidden);
+  if (el) {
+    const input = $('#palette-input', el);
+    if (input) {
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
+    el.hidden = true;
+    setBackgroundInert(el, false);
+  }
   const prev = previousFocus;
   previousFocus = null;
-  if (prev && prev.isConnected && typeof prev.focus === 'function') {
-    prev.focus();
+  if (wasOpen && restore) {
+    restoreFocus(prev);
   }
 }
 
@@ -515,9 +545,17 @@ export function openShortcutsModal() {
   const mod = isMacPlatform() ? '⌘' : 'Ctrl';
   const langLabel = targetName();
   const baseLabel = baseName();
+  const enabled = prefs.shortcutsEnabled !== false;
 
   openModal('Keyboard shortcuts', `
-    <div class="shortcuts-grid">
+    <div class="shortcuts-toggle-bar">
+      <label class="toggle" for="shortcuts-enabled-toggle">
+        <input type="checkbox" id="shortcuts-enabled-toggle" ${enabled ? 'checked' : ''}>
+        <span>Enable single-key shortcuts (<code>?</code>, reader, and review keys)</span>
+      </label>
+      <p class="small muted" style="margin:6px 0 0">${mod}+K and Esc always remain active.</p>
+    </div>
+    <div class="shortcuts-grid${enabled ? '' : ' is-muted'}" id="shortcuts-grid">
       <section class="shortcuts-group">
         <h3>Global</h3>
         <table class="shortcuts-table">
@@ -536,6 +574,8 @@ export function openShortcutsModal() {
             ${shortcutRow('<kbd class="kbd">F</kbd>', `Fade ${baseLabel} text`)}
             ${shortcutRow('<kbd class="kbd">E</kbd>', `Toggle ${langLabel} only`)}
             ${shortcutRow('<kbd class="kbd">R</kbd>', 'Play or pause read aloud')}
+            ${shortcutRow('<kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd>', 'Previous / next sentence while reading aloud')}
+            ${shortcutRow('<kbd class="kbd">-</kbd> / <kbd class="kbd">+</kbd>', 'Slower / faster read-aloud speed')}
             ${shortcutRow('<kbd class="kbd">S</kbd>', 'Speak selected text')}
             ${shortcutRow('<kbd class="kbd">Shift</kbd> + Click', 'Quick-save a word to your deck')}
             ${shortcutRow('<kbd class="kbd">Alt</kbd> + Click', 'Read aloud from that sentence')}
@@ -554,4 +594,14 @@ export function openShortcutsModal() {
         </table>
       </section>
     </div>`);
+
+  const toggle = $('#shortcuts-enabled-toggle');
+  const grid = $('#shortcuts-grid');
+  if (toggle) {
+    toggle.addEventListener('change', () => {
+      savePref('shortcutsEnabled', toggle.checked);
+      if (grid) grid.classList.toggle('is-muted', !toggle.checked);
+      toast(toggle.checked ? 'Single-key shortcuts enabled' : 'Single-key shortcuts disabled');
+    });
+  }
 }

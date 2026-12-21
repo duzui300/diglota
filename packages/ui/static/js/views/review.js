@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   STAGE_ORDER,
@@ -16,6 +16,9 @@ import {
   dictionaryForm,
   foldForCompare,
   highlightIn,
+  setTargetLang,
+  targetDirAttr,
+  targetLangAttr,
   targetName,
 } from '../lib/language.js';
 
@@ -25,10 +28,25 @@ let renderGeneration = 0;
 
 let session = createSession([]);
 
-let cardsState = { query: '', stage: 'all', sort: 'recent', rows: [], total: 0, limit: 0 };
+const DECK_PAGE_SIZE = 100;
+let cardsState = {
+  query: '',
+  stage: 'all',
+  sort: 'recent',
+  rows: [],
+  stages: null,
+  total: 0,
+  matched: 0,
+  limit: DECK_PAGE_SIZE,
+  offset: 0,
+  editingId: null,
+};
+let cardsFetchGen = 0;
+let cardsAbortController = null;
+let requeueTimer = null;
 const cardArmTimers = new Set();
 
-function createSession(cards) {
+function createSession(cards, { practice = false } = {}) {
   return {
     queue: cards.map((card) => ({ ...card })),
     index: 0,
@@ -40,7 +58,15 @@ function createSession(cards) {
     missedMap: new Map(),
     lastAction: null,
     busy: false,
+    practice: Boolean(practice),
   };
+}
+
+function clearRequeueTimer() {
+  if (requeueTimer !== null) {
+    clearTimeout(requeueTimer);
+    requeueTimer = null;
+  }
 }
 
 function clearCardArmTimers() {
@@ -53,15 +79,15 @@ export const currentReviewCard = () => session.queue[session.index] || null;
 
 function subTabsHtml(active, { dueCount, savedCount } = {}) {
   const dueBadge = Number(dueCount || 0) > 0
-    ? ` <span class="sub-tab-count">${Number(dueCount)}</span>`
+    ? ` <span class="sub-tab-count" id="sub-tab-due-count">${Number(dueCount)}</span>`
     : '';
   const savedBadge = savedCount != null
-    ? ` <span class="sub-tab-count">${Number(savedCount)}</span>`
+    ? ` <span class="sub-tab-count" id="sub-tab-saved-count">${Number(savedCount)}</span>`
     : '';
-  return `<nav class="sub-tabs" role="tablist" aria-label="Study views">
-    <a href="#/review" role="tab" aria-selected="${active === 'review' ? 'true' : 'false'}"
+  return `<nav class="sub-tabs" aria-label="Study views">
+    <a href="#/review"${active === 'review' ? ' aria-current="page"' : ''}
        class="sub-tab ${active === 'review' ? 'active' : ''}">Review${dueBadge}</a>
-    <a href="#/cards" role="tab" aria-selected="${active === 'cards' ? 'true' : 'false'}"
+    <a href="#/cards"${active === 'cards' ? ' aria-current="page"' : ''}
        class="sub-tab ${active === 'cards' ? 'active' : ''}">Saved words${savedBadge}</a>
   </nav>`;
 }
@@ -82,13 +108,14 @@ function daysUntil(iso) {
 }
 
 function dueText(iso, stage) {
+  if (stage === 'new') return { text: 'new', late: false };
   const days = daysUntil(iso);
-  if (days === null) return { text: stage === 'new' ? 'new' : 'never reviewed', late: false };
+  if (days === null) return { text: 'never reviewed', late: false };
   if (days < 0) return { text: days > -1 ? 'due now' : `${Math.round(-days)} days overdue`, late: true };
   if (days < 1) return { text: 'due today', late: false };
-  if (days < 14) return { text: `in ${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'}` };
-  if (days < 60) return { text: `in ${Math.round(days / 7)} weeks` };
-  return { text: `in ${Math.round(days / 30)} months` };
+  if (days < 14) return { text: `in ${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'}`, late: false };
+  if (days < 60) return { text: `in ${Math.round(days / 7)} weeks`, late: false };
+  return { text: `in ${Math.round(days / 30)} months`, late: false };
 }
 
 function visibleCards() {
@@ -96,10 +123,13 @@ function visibleCards() {
     ? [...cardsState.rows]
     : cardsState.rows.filter((row) => row.stage === cardsState.stage);
   if (cardsState.sort === 'alpha') {
-    return rows.sort((a, b) => fold(a.term).localeCompare(fold(b.term)));
+    return rows.sort((a, b) => foldForCompare(a.term).localeCompare(foldForCompare(b.term)));
   }
   if (cardsState.sort === 'due') {
     return rows.sort((a, b) => {
+      const aNew = a.stage === 'new' ? 1 : 0;
+      const bNew = b.stage === 'new' ? 1 : 0;
+      if (aNew !== bNew) return aNew - bNew;
       const da = fold(a.due_at || '9999');
       const db = fold(b.due_at || '9999');
       return da < db ? -1 : da > db ? 1 : 0;
@@ -111,7 +141,49 @@ function visibleCards() {
   return rows;
 }
 
+function cardEditRowHtml(card) {
+  const id = escapeHtml(card.id);
+  const reviews = card.reps ? `${card.reps} review${card.reps === 1 ? '' : 's'}` : 'not reviewed';
+  const metaParts = [card.pos || '', reviews].filter(Boolean).join(' · ');
+  return `<div class="deck-row is-editing" data-word-id="${id}">
+    <div class="deck-edit-head">
+      <div class="deck-edit-title">
+        <span class="es" ${targetLangAttr()}${targetDirAttr()}>${escapeHtml(card.term)}</span>
+        <span class="small muted">${escapeHtml(metaParts)}</span>
+      </div>
+      <span class="deck-edit-badge">Editing</span>
+    </div>
+    <form class="deck-edit-form" data-edit-form="${id}">
+      <div class="deck-edit-grid">
+        <div class="deck-edit-field">
+          <label for="edit-gloss-${id}">Gloss</label>
+          <input type="text" id="edit-gloss-${id}" name="gloss" value="${escapeHtml(card.gloss || '')}" placeholder="Meaning in ${escapeHtml(baseName())}">
+        </div>
+        <div class="deck-edit-field">
+          <label for="edit-pos-${id}">Part of speech</label>
+          <input type="text" id="edit-pos-${id}" name="pos" value="${escapeHtml(card.pos || '')}" placeholder="noun, verb, phrase…">
+        </div>
+      </div>
+      <div class="deck-edit-field">
+        <label for="edit-context-${id}">Context sentence</label>
+        <input type="text" id="edit-context-${id}" name="context" ${targetLangAttr()} value="${escapeHtml(card.context || '')}" placeholder="Example sentence">
+      </div>
+      <div class="deck-edit-field">
+        <label for="edit-note-${id}">Note</label>
+        <input type="text" id="edit-note-${id}" name="note" value="${escapeHtml(card.note || '')}" placeholder="Grammar or study note">
+      </div>
+      <div class="deck-edit-actions">
+        <button type="button" class="btn ghost sm" data-edit-cancel="${id}">Cancel</button>
+        <button type="submit" class="btn primary sm" data-edit-save="${id}">Save</button>
+      </div>
+    </form>
+  </div>`;
+}
+
 function cardRowHtml(card) {
+  if (cardsState.editingId !== null && String(cardsState.editingId) === String(card.id)) {
+    return cardEditRowHtml(card);
+  }
   const due = dueText(card.due_at, card.stage);
   const lemma = String(card.lemma || '').trim();
   const showsForm = lemma && foldForCompare(lemma) !== foldForCompare(card.term);
@@ -120,16 +192,23 @@ function cardRowHtml(card) {
   const needsPractice = card.leech
     ? `<span class="chip leech" title="Missed ${escapeHtml(card.lapses)} times — re-read it in context">Needs practice</span>`
     : '';
-  return `<div class="deck-row">
+  const aidTags = [
+    card.reading ? `<span class="deck-aid" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>` : '',
+    card.hanja ? `<span class="deck-aid" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
+    card.ipa ? `<span class="deck-aid deck-aid-ipa">${escapeHtml(card.ipa)}</span>` : '',
+  ].filter(Boolean).join('');
+  return `<div class="deck-row" data-word-id="${escapeHtml(card.id)}">
     <div class="deck-word">
-      <div class="deck-word-head">
-        <button type="button" class="btn-link es" data-hear="${escapeHtml(card.term)}"
+      <div class="deck-word-head"${targetDirAttr()}>
+        <button type="button" class="btn-link es" ${targetLangAttr()}${targetDirAttr()} data-hear="${escapeHtml(card.term)}"
                 title="Hear it">${escapeHtml(card.term)}</button>
+        ${aidTags}
         ${needsPractice}
       </div>
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
-        ${escapeHtml(lemma)}</div>` : ''}
-      ${card.context ? `<div class="deck-context">${escapeHtml(card.context)}</div>` : ''}
+        <span ${targetLangAttr()}>${escapeHtml(lemma)}</span></div>` : ''}
+      ${card.context ? `<div class="deck-context" ${targetLangAttr()}>${escapeHtml(card.context)}</div>` : ''}
+      ${card.note ? `<div class="deck-note">Note: ${escapeHtml(card.note)}</div>` : ''}
     </div>
     <div class="deck-gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
     <div class="deck-when" title="${escapeHtml(card.due_at || '')}">
@@ -140,8 +219,68 @@ function cardRowHtml(card) {
       ? `<a class="deck-source" href="#/read/${encodeURIComponent(card.article_slug)}"
             title="${escapeHtml(card.article_title || '')}">${escapeHtml(card.article_title || card.article_slug)}</a>`
       : '<span class="muted small">no article</span>'}</div>
-    <button type="button" class="icon-btn" data-drop-card="${escapeHtml(card.id)}" title="Remove" aria-label="Remove ${escapeHtml(card.term)} from the deck">✕</button>
+    <div class="deck-actions">
+      <button type="button" class="icon-btn" data-edit-card="${escapeHtml(card.id)}" title="Edit" aria-label="Edit ${escapeHtml(card.term)}">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"></path>
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+        </svg>
+      </button>
+      <button type="button" class="icon-btn" data-drop-card="${escapeHtml(card.id)}" title="Remove" aria-label="Remove ${escapeHtml(card.term)} from the deck">✕</button>
+    </div>
   </div>`;
+}
+
+function renderStageChips() {
+  const host = $('#cards-stages');
+  if (!host) return;
+  const stages = Object.fromEntries(STAGE_ORDER.map(([key]) => [key, 0]));
+  if (cardsState.stages) {
+    STAGE_ORDER.forEach(([key]) => {
+      stages[key] = Number(cardsState.stages[key] || 0);
+    });
+  } else {
+    cardsState.rows.forEach((row) => { if (row.stage in stages) stages[row.stage] += 1; });
+  }
+  const allCount = cardsState.stages
+    ? Object.values(stages).reduce((sum, n) => sum + n, 0)
+    : cardsState.rows.length;
+  host.innerHTML = `
+    <button type="button" class="choice sm ${cardsState.stage === 'all' ? 'active' : ''}" data-stage="all" aria-pressed="${cardsState.stage === 'all' ? 'true' : 'false'}">
+      All <span class="muted">${allCount}</span></button>
+    ${STAGE_ORDER.filter(([key]) => stages[key] || cardsState.stage === key).map(([key, label]) => {
+      const active = cardsState.stage === key;
+      return `
+      <button type="button" class="choice sm ${active ? 'active' : ''}" data-stage="${escapeHtml(key)}" aria-pressed="${active ? 'true' : 'false'}">
+        ${escapeHtml(label)} <span class="muted">${stages[key]}</span></button>`;
+    }).join('')}`;
+  $$('[data-stage]', host).forEach((button) => button.addEventListener('click', () => {
+    const nextStage = button.dataset.stage;
+    if (nextStage === cardsState.stage) return;
+    cardsState.stage = nextStage;
+    cardsState.editingId = null;
+    syncToggleGroup($$('[data-stage]', host), button);
+    fetchCardsPage({ resetOffset: true });
+  }));
+}
+
+function wirePagination(host) {
+  const prevBtn = $('#cards-prev', host);
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      cardsState.offset = Math.max(0, cardsState.offset - cardsState.limit);
+      cardsState.editingId = null;
+      fetchCardsPage();
+    });
+  }
+  const nextBtn = $('#cards-next', host);
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => {
+      cardsState.offset = cardsState.offset + cardsState.limit;
+      cardsState.editingId = null;
+      fetchCardsPage();
+    });
+  }
 }
 
 function renderCardList() {
@@ -150,25 +289,118 @@ function renderCardList() {
   clearCardArmTimers();
   const rows = visibleCards();
   const summary = $('#cards-summary');
+  const savedBadge = $('#sub-tab-saved-count');
+  if (savedBadge) savedBadge.textContent = String(cardsState.total);
+
   const langLabel = targetName();
   const shape = [];
   shape.push(`<strong>${cardsState.total}</strong> saved`);
-  if (cardsState.query) shape.push(`${rows.length} matching “${escapeHtml(cardsState.query)}”`);
-  if (cardsState.total > cardsState.limit) {
-    shape.push(`showing the ${cardsState.limit} most recent`);
+  if (cardsState.query) shape.push(`<strong>${cardsState.matched}</strong> matching “${escapeHtml(cardsState.query)}”`);
+  if (cardsState.stage !== 'all') {
+    const stageEntry = STAGE_ORDER.find(([key]) => key === cardsState.stage);
+    const stageLabel = stageEntry ? stageEntry[1].toLowerCase() : cardsState.stage;
+    if (!cardsState.query) shape.push(`<strong>${cardsState.matched}</strong> ${escapeHtml(stageLabel)}`);
+  }
+  if (cardsState.matched > cardsState.limit || cardsState.offset > 0) {
+    const start = cardsState.rows.length ? cardsState.offset + 1 : 0;
+    const end = cardsState.offset + cardsState.rows.length;
+    shape.push(`showing ${start}–${end} of ${cardsState.matched}`);
   }
   if (summary) summary.innerHTML = shape.join(', ');
+
+  const showPagination = cardsState.matched > cardsState.limit || cardsState.offset > 0;
+  const pageStart = cardsState.rows.length ? cardsState.offset + 1 : 0;
+  const pageEnd = cardsState.offset + cardsState.rows.length;
+  const hasPrev = cardsState.offset > 0;
+  const hasNext = pageEnd < cardsState.matched;
+  const paginationLabel = cardsState.rows.length
+    ? `Showing ${pageStart}–${pageEnd} of ${cardsState.matched} ${cardsState.query ? 'matches' : 'words'}`
+    : `${cardsState.matched} ${cardsState.query ? 'matches' : 'words'} total`;
+  const paginationHtml = showPagination ? `
+    <div class="deck-pagination" aria-label="Saved words pagination">
+      <span class="small muted">${paginationLabel}</span>
+      <div class="row">
+        <button type="button" class="btn ghost sm" id="cards-prev" ${hasPrev ? '' : 'disabled'}>Previous</button>
+        <button type="button" class="btn ghost sm" id="cards-next" ${hasNext ? '' : 'disabled'}>Next</button>
+      </div>
+    </div>` : '';
 
   if (!rows.length) {
     host.innerHTML = `<div class="empty"><p>${cardsState.query
       ? 'No saved word matches that.'
-      : `Nothing saved yet. Click any ${escapeHtml(langLabel)} word while reading.`}</p></div>`;
+      : (cardsState.stage !== 'all'
+        ? 'No saved words in this stage.'
+        : (cardsState.offset > 0
+          ? 'No saved words on this page.'
+          : `Nothing saved yet. Click any ${escapeHtml(langLabel)} word while reading.`))}</p></div>${paginationHtml}`;
+    wirePagination(host);
     return;
   }
 
-  host.innerHTML = `<div class="deck">${rows.map(cardRowHtml).join('')}</div>`;
+  host.innerHTML = `<div class="deck">${rows.map(cardRowHtml).join('')}</div>${paginationHtml}`;
+
   $$('[data-hear]', host).forEach((button) => button.addEventListener('click',
     () => speak(button.dataset.hear)));
+
+  $$('[data-edit-card]', host).forEach((button) => {
+    button.addEventListener('click', () => {
+      cardsState.editingId = button.dataset.editCard;
+      renderCardList();
+      const glossInput = $(`#edit-gloss-${CSS.escape(String(cardsState.editingId))}`, host);
+      if (glossInput) glossInput.focus();
+    });
+  });
+
+  $$('[data-edit-form]', host).forEach((form) => {
+    const id = form.dataset.editForm;
+    const cancel = () => {
+      cardsState.editingId = null;
+      renderCardList();
+      const editBtn = $(`[data-edit-card="${CSS.escape(String(id))}"]`, host);
+      if (editBtn) editBtn.focus();
+    };
+    const cancelBtn = $('[data-edit-cancel]', form);
+    if (cancelBtn) cancelBtn.addEventListener('click', cancel);
+    form.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        cancel();
+      }
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const saveBtn = $('[data-edit-save]', form);
+      if (saveBtn) saveBtn.disabled = true;
+      const fd = new FormData(form);
+      const payload = {
+        gloss: String(fd.get('gloss') || ''),
+        pos: String(fd.get('pos') || ''),
+        context: String(fd.get('context') || ''),
+        note: String(fd.get('note') || ''),
+      };
+      try {
+        const res = await api(`/api/word/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        const updated = res && res.word ? res.word : null;
+        if (updated) {
+          cardsState.rows = cardsState.rows.map((row) =>
+            String(row.id) === String(id) ? { ...row, ...updated } : row);
+        }
+        cardsState.editingId = null;
+        renderCardList();
+        toast('Saved changes');
+        const editBtn = $(`[data-edit-card="${CSS.escape(String(id))}"]`, host);
+        if (editBtn) editBtn.focus();
+      } catch (err) {
+        if (saveBtn) saveBtn.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
+  });
+
   $$('[data-drop-card]', host).forEach((button) => {
     let armTimer = null;
     button.addEventListener('click', async () => {
@@ -196,10 +428,17 @@ function renderCardList() {
       button.disabled = true;
       try {
         const id = button.dataset.dropCard;
+        const removed = cardsState.rows.find((row) => String(row.id) === id);
         await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
         cardsState.rows = cardsState.rows.filter((row) => String(row.id) !== id);
         cardsState.total = Math.max(0, cardsState.total - 1);
+        cardsState.matched = Math.max(0, cardsState.matched - 1);
+        if (removed && cardsState.stages && removed.stage in cardsState.stages) {
+          cardsState.stages[removed.stage] = Math.max(0, Number(cardsState.stages[removed.stage] || 0) - 1);
+        }
+        if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
         toast('Removed from your saved words');
+        renderStageChips();
         renderCardList();
         refreshDuePill();
       } catch (err) {
@@ -208,15 +447,74 @@ function renderCardList() {
       }
     });
   });
+
+  wirePagination(host);
+}
+
+async function fetchCardsPage({ resetOffset = false } = {}) {
+  if (resetOffset) cardsState.offset = 0;
+  if (cardsAbortController) {
+    cardsAbortController.abort();
+  }
+  const controller = new AbortController();
+  cardsAbortController = controller;
+  const gen = ++cardsFetchGen;
+
+  const listHost = $('#cards-list');
+  if (listHost) listHost.setAttribute('aria-busy', 'true');
+
+  const params = new URLSearchParams({
+    search: cardsState.query,
+    limit: String(cardsState.limit || DECK_PAGE_SIZE),
+    offset: String(cardsState.offset || 0),
+    include_preview: 'false',
+  });
+  if (cardsState.stage && cardsState.stage !== 'all') {
+    params.set('stage', cardsState.stage);
+  }
+  let data;
+  try {
+    data = await api(`/api/words?${params.toString()}`, { signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (gen !== cardsFetchGen) return;
+    if (listHost) {
+      listHost.setAttribute('aria-busy', 'false');
+      listHost.innerHTML = `<div class="empty"><p>${escapeHtml(err.message || 'Could not load saved words.')}</p></div>`;
+    }
+    return;
+  }
+  if (gen !== cardsFetchGen) return;
+  if (cardsAbortController === controller) cardsAbortController = null;
+  if (listHost) listHost.setAttribute('aria-busy', 'false');
+
+  cardsState.rows = data.words || [];
+  cardsState.stages = data.stages && typeof data.stages === 'object' ? data.stages : null;
+  cardsState.total = data.total || 0;
+  cardsState.matched = data.matched ?? cardsState.rows.length;
+  cardsState.limit = data.limit || DECK_PAGE_SIZE;
+  cardsState.offset = data.offset || 0;
+
+  renderStageChips();
+  renderCardList();
 }
 
 export function openCardsWithQuery(query) {
   cardsState.query = String(query || '').trim();
   cardsState.stage = 'all';
+  cardsState.offset = 0;
+  cardsState.editingId = null;
   if (location.hash === '#/cards') {
+    const box = $('#cards-search');
+    if (box) {
+      box.value = cardsState.query;
+      box.focus();
+      fetchCardsPage({ resetOffset: true });
+      return;
+    }
     viewCards().then(() => {
-      const box = $('#cards-search');
-      if (box) box.focus();
+      const searchBox = $('#cards-search');
+      if (searchBox) searchBox.focus();
     });
   } else {
     location.hash = '#/cards';
@@ -228,39 +526,29 @@ export async function viewCards() {
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  cardsState.editingId = null;
+  cardsState.limit = DECK_PAGE_SIZE;
 
-  const data = await api(`/api/words?search=${encodeURIComponent(cardsState.query)}`);
-  cardsState.rows = data.words || [];
-  cardsState.total = data.total || 0;
-  cardsState.limit = data.limit || 0;
-
-  const stages = Object.fromEntries(STAGE_ORDER.map(([key]) => [key, 0]));
-  cardsState.rows.forEach((row) => { if (row.stage in stages) stages[row.stage] += 1; });
   const langLabel = targetName();
-  const dueCount = statusInfo?.due || 0;
+  const dueCount = Number(statusInfo?.due || 0) + Number(statusInfo?.new_ready || 0);
+  const initialTotal = statusInfo?.words ?? cardsState.total;
 
   view.innerHTML = `
-    ${subTabsHtml('cards', { dueCount, savedCount: cardsState.total })}
+    ${subTabsHtml('cards', { dueCount, savedCount: initialTotal })}
     <div class="page-head cards-head">
       <div>
         <h1>Saved words</h1>
-        <p class="muted" id="cards-summary"></p>
+        <p class="muted" id="cards-summary" role="status" aria-live="polite"></p>
       </div>
       <div class="row">
         <a class="btn ghost sm" href="/api/export.csv">Export for Anki</a>
       </div>
     </div>
     <div class="cards-tools">
+      <label class="sr-only" for="cards-search">Search saved words</label>
       <input type="search" id="cards-search" placeholder="Search ${escapeHtml(langLabel)}, ${escapeHtml(baseName())}, context sentence, or article"
              value="${escapeHtml(cardsState.query)}">
-      <div class="chips" id="cards-stages">
-        <button type="button" class="choice sm ${cardsState.stage === 'all' ? 'active' : ''}" data-stage="all">
-          All <span class="muted">${cardsState.rows.length}</span></button>
-        ${STAGE_ORDER.filter(([key]) => stages[key]).map(([key, label]) => `
-          <button type="button" class="choice sm ${cardsState.stage === key ? 'active' : ''}" data-stage="${escapeHtml(key)}">
-            ${escapeHtml(label)} <span class="muted">${stages[key]}</span></button>`).join('')}
-      </div>
+      <div class="chips" id="cards-stages" role="group" aria-label="Filter by stage"></div>
       <label class="cards-sort">Order
         <select id="cards-sort">
           <option value="recent">recently saved</option>
@@ -270,28 +558,19 @@ export async function viewCards() {
         </select>
       </label>
     </div>
-    <div id="cards-list"></div>`;
+    <div id="cards-list"><div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading saved words…</span></div></div>`;
 
   $('#cards-sort').value = cardsState.sort;
-  renderCardList();
 
   let timer = null;
   $('#cards-search').addEventListener('input', (event) => {
     cardsState.query = event.target.value;
+    cardsState.editingId = null;
     clearTimeout(timer);
     timer = setTimeout(() => {
-      const caret = event.target.selectionStart;
-      viewCards().then(() => {
-        const box = $('#cards-search');
-        if (box) { box.focus(); box.setSelectionRange(caret, caret); }
-      });
-    }, 320);
+      fetchCardsPage({ resetOffset: true });
+    }, 240);
   });
-  $$('[data-stage]', view).forEach((button) => button.addEventListener('click', () => {
-    cardsState.stage = button.dataset.stage;
-    $$('[data-stage]', view).forEach((b) => b.classList.toggle('active', b === button));
-    renderCardList();
-  }));
   $('#cards-sort').addEventListener('change', (event) => {
     cardsState.sort = event.target.value;
     renderCardList();
@@ -299,8 +578,15 @@ export async function viewCards() {
 
   registerRouteCleanup(() => {
     clearTimeout(timer);
+    if (cardsAbortController) {
+      cardsAbortController.abort();
+      cardsAbortController = null;
+    }
+    cardsFetchGen += 1;
     clearCardArmTimers();
   });
+
+  await fetchCardsPage();
 }
 
 function updateHeaderControls() {
@@ -308,6 +594,10 @@ function updateHeaderControls() {
   if (undoBtn) {
     undoBtn.hidden = !session.lastAction;
     undoBtn.disabled = session.busy;
+  }
+  const practiceBadge = $('#review-practice-badge');
+  if (practiceBadge) {
+    practiceBadge.hidden = !session.practice;
   }
   const countEl = $('#review-count');
   if (countEl) {
@@ -321,16 +611,23 @@ export async function viewReview() {
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  view.setAttribute('aria-busy', 'true');
+  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading review…</span></div>';
+  announce('Loading review…');
 
-  const data = await api('/api/review');
+  let data;
+  try {
+    data = await api('/api/review');
+  } finally {
+    view.setAttribute('aria-busy', 'false');
+  }
   session = createSession(data.cards || []);
   const langLabel = targetName();
-  const savedCount = statusInfo?.words ?? null;
-  const dueCount = data.due ?? session.queue.length;
+  const savedCount = data.total_words ?? statusInfo?.words ?? null;
+  const dueCount = Number(data.due || 0) + Number(data.new_ready || 0);
 
   if (!session.queue.length) {
-    const hasWords = savedCount !== 0 && (savedCount > 0 || Boolean(data.due));
+    const hasWords = savedCount !== 0 && (savedCount > 0 || dueCount > 0);
     const emptyTitle = hasWords ? 'All caught up' : 'No words saved yet';
     const emptyBody = hasWords
       ? 'Every saved word is scheduled for later. Come back when cards are due, or keep reading to add new ones.'
@@ -338,7 +635,7 @@ export async function viewReview() {
     view.innerHTML = `
       ${subTabsHtml('review', { dueCount, savedCount })}
       <div class="empty">
-        <h3>${emptyTitle}</h3>
+        <h1>${emptyTitle}</h1>
         <p>${emptyBody}</p>
         <p style="margin-top:16px">
           <a class="btn primary" href="#/library">Read a lesson</a>
@@ -350,18 +647,22 @@ export async function viewReview() {
 
   view.innerHTML = `
     ${subTabsHtml('review', { dueCount, savedCount })}
+    <h1 class="sr-only">Review</h1>
     <div class="review-stage">
       <div class="row review-header" style="margin-bottom:14px">
         <div class="segmented" role="group" aria-label="Review mode">
           <button type="button" data-mode="recognise" class="${reviewMode === 'recognise' ? 'active' : ''}"
+            aria-pressed="${reviewMode === 'recognise' ? 'true' : 'false'}"
             title="See the ${escapeHtml(langLabel)}, recall the meaning">Recognise</button>
           <button type="button" data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
+            aria-pressed="${reviewMode === 'produce' ? 'true' : 'false'}"
             title="Recall and type the ${escapeHtml(langLabel)} word">Produce</button>
         </div>
         <label class="toggle review-auto-audio" title="Speak each word automatically">
           <input type="checkbox" id="review-auto-audio" ${reviewAutoAudio ? 'checked' : ''}>
           <span>Auto-play</span>
         </label>
+        <span class="chip practice-mode" id="review-practice-badge" hidden title="Practice ratings do not affect your spaced repetition schedule">Practice mode</span>
         <span class="spacer"></span>
         <button type="button" class="btn ghost sm" id="review-undo" hidden title="Undo last rating (Z)">
           Undo <kbd class="kbd">Z</kbd>
@@ -387,8 +688,8 @@ export async function viewReview() {
   $$('[data-mode]', view).forEach((button) => button.addEventListener('click', () => {
     reviewMode = button.dataset.mode;
     store.set('reviewMode', reviewMode);
-    $$('[data-mode]', view).forEach((b) => b.classList.toggle('active', b.dataset.mode === reviewMode));
-    renderCard();
+    syncToggleGroup($$('[data-mode]', view), (b) => b.dataset.mode === reviewMode);
+    renderCard({ focusPrimary: true });
   }));
 
   $('#review-auto-audio').addEventListener('change', (event) => {
@@ -400,6 +701,7 @@ export async function viewReview() {
 
   registerRouteCleanup(() => {
     renderGeneration += 1;
+    clearRequeueTimer();
   });
 
   renderCard();
@@ -412,9 +714,11 @@ function renderSummary(stage) {
     : 100;
   const elapsed = formatDuration(Date.now() - session.startedAt);
   const missed = [...session.missedMap.values()];
+  const heading = session.practice ? 'Practice complete' : 'Session complete';
 
   stage.innerHTML = `<div class="review-summary">
-    <h3>Session complete</h3>
+    <h2>${heading}</h2>
+    ${session.practice ? '<p class="small muted" style="margin:-10px 0 16px">Practice drill only — your spaced repetition schedule was not changed.</p>' : ''}
     <div class="review-summary-stats">
       <div class="summary-stat">
         <span class="k">Reviewed</span>
@@ -432,12 +736,12 @@ function renderSummary(stage) {
     ${missed.length ? `
       <div class="review-missed">
         <div class="review-missed-head">
-          <h4>Missed words (${missed.length})</h4>
+          <h3>Missed words (${missed.length})</h3>
           <button type="button" class="btn primary sm" id="review-practice-missed">Practice missed words</button>
         </div>
         <ul class="review-missed-list">
           ${missed.map((card) => `<li>
-            <button type="button" class="btn-link es" data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
+            <button type="button" class="btn-link es" ${targetLangAttr()} data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
             <span class="muted">${escapeHtml(card.gloss || 'no gloss')}</span>
           </li>`).join('')}
         </ul>
@@ -455,13 +759,13 @@ function renderSummary(stage) {
   const practiceBtn = $('#review-practice-missed', stage);
   if (practiceBtn) {
     practiceBtn.addEventListener('click', () => {
-      session = createSession(missed.map((card) => ({ ...card, _relearning: true })));
-      renderCard();
+      session = createSession(missed.map((card) => ({ ...card, _relearning: true })), { practice: true });
+      renderCard({ focusPrimary: true });
     });
   }
 
   updateHeaderControls();
-  refreshDuePill();
+  if (!session.practice) refreshDuePill();
 }
 
 function insertAtCursor(input, text) {
@@ -495,11 +799,12 @@ function upgradeClozeFromTutor(card, generation) {
     const host = $('#produce-prompt');
     if (!host) return;
     host.className = 'cloze-sentence';
+    setTargetLang(host);
     host.innerHTML = escapeHtml(res.sentence).replace('_____', '<span class="blank">_____</span>');
   }).catch(() => {});
 }
 
-function renderCard() {
+function renderCard({ focusPrimary = false } = {}) {
   const stage = $('#review-stage');
   if (!stage) return;
   renderGeneration += 1;
@@ -508,6 +813,10 @@ function renderCard() {
   if (session.index >= session.queue.length) {
     session.revealed = false;
     renderSummary(stage);
+    if (focusPrimary) {
+      const nextAction = $('#review-practice-missed', stage) || $('.review-summary a, .review-summary button', stage);
+      if (nextAction && typeof nextAction.focus === 'function') nextAction.focus();
+    }
     return;
   }
 
@@ -526,19 +835,31 @@ function renderCard() {
     if (blank) {
       const wanted = blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`;
       promptHtml = `
-        <div class="cloze-sentence" id="produce-prompt">${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
+        <div class="cloze-sentence" id="produce-prompt" ${targetLangAttr()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
         <div class="small muted" style="margin-top:10px">Type ${escapeHtml(wanted)}</div>`;
     } else {
-      const meaning = card.gloss ? `“${escapeHtml(card.gloss)}”` : 'this card';
       promptHtml = `
-        <div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')} for <strong>${meaning}</strong></div>
+        <div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')}${card.gloss ? '' : ' for <strong>this card</strong>'}</div>
         ${card.note ? '<div class="small muted" style="margin-top:6px">Hint available after checking</div>' : ''}`;
     }
   } else {
+    const hintBits = [
+      card.reading ? `<span class="card-aid-chip" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>` : '',
+      card.hanja ? `<span class="card-aid-chip" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
+    ].filter(Boolean).join('');
     promptHtml = `
-      <div class="prompt">${escapeHtml(card.term)}</div>
+      <div class="prompt" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
+      ${card.ipa ? `<div class="card-ipa">${escapeHtml(card.ipa)}</div>` : ''}
+      ${hintBits ? `
+        <div class="card-aid-hint-wrap">
+          <button type="button" class="btn ghost xs card-aid-hint-btn" id="card-aid-hint-btn" aria-expanded="false">Show reading hint</button>
+          <div class="card-aid-hint" id="card-aid-hint" hidden>${hintBits}</div>
+        </div>` : ''}
       ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
-      ${context ? `<div class="context">${context}</div>` : ''}`;
+      ${context ? `<div class="context-row">
+        <div class="context" ${targetLangAttr()}>${context}</div>
+        <button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" aria-label="Hear context sentence" title="Hear context sentence">Hear</button>
+      </div>` : ''}`;
   }
 
   const practiceBadge = card.leech
@@ -551,6 +872,23 @@ function renderCard() {
     ? `<a class="card-source" href="#/read/${encodeURIComponent(card.article_slug)}" title="Re-read in source article">From article ↗</a>`
     : '';
 
+  const meaningHintHtml = isProduce && card.gloss
+    ? `<div class="produce-meaning-hint" id="produce-meaning-hint">
+        <span class="produce-meaning-label">Meaning</span>
+        <span class="produce-meaning-text">${escapeHtml(card.gloss)}</span>
+      </div>`
+    : '';
+  const hearShortcut = isProduce ? 'Alt+S' : 'S';
+  const shortcutLineHtml = isProduce
+    ? `<span><kbd class="kbd">Enter</kbd> check</span>
+      <span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> rate</span>
+      <span><kbd class="kbd">Alt+S</kbd> hear</span>
+      <span><kbd class="kbd">Z</kbd> undo</span>`
+    : `<span><kbd class="kbd">Space</kbd> reveal</span>
+      <span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> rate</span>
+      <span><kbd class="kbd">S</kbd> hear</span>
+      <span><kbd class="kbd">Z</kbd> undo</span>`;
+
   stage.innerHTML = `
     <div class="row card-meta-row" style="margin-bottom:12px">
       <span class="small muted">${session.index + 1} of ${session.queue.length}</span>
@@ -560,18 +898,20 @@ function renderCard() {
       ${practiceBadge}
       <span class="chip">${escapeHtml(card.stage)}</span>
     </div>
-    <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face">
+    <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face"${targetDirAttr()}>
       <div class="card-face-tools">
         <button type="button" class="btn ghost sm card-hear" id="card-hear"
-                title="${isProduce ? 'Hear pronunciation hint (S)' : 'Hear pronunciation (S)'}">
-          Hear <kbd class="kbd">S</kbd>
+                title="${isProduce ? 'Hear pronunciation hint (Alt+S)' : 'Hear pronunciation (S)'}">
+          Hear <kbd class="kbd">${hearShortcut}</kbd>
         </button>
       </div>
       ${promptHtml}
+      ${meaningHintHtml}
       ${isProduce ? `
         <div class="cloze-input">
-          <input type="text" id="cloze-answer" autocomplete="off" autocapitalize="off" spellcheck="false"
-                 placeholder="${escapeHtml(blank ? (card.gloss || 'Type the missing word') : `Type in ${langLabel}`)}">
+          <label class="sr-only" for="cloze-answer">Type your answer in ${escapeHtml(langLabel)}</label>
+          <input type="text" id="cloze-answer" ${targetLangAttr()} autocomplete="off" autocapitalize="off" spellcheck="false"
+                 placeholder="Type in ${escapeHtml(langLabel)}">
           <button type="button" class="btn primary sm" id="cloze-check">Check</button>
         </div>
         ${renderDiacriticBar()}
@@ -583,20 +923,37 @@ function renderCard() {
             Show answer <kbd class="kbd">Space</kbd>
           </button>
         </div>`}
-      <div id="card-answer"></div>
+      <div id="card-answer" role="status" aria-live="polite"></div>
     </div>
     <div id="card-grades"></div>
     <p class="shortcut-line small muted">
-      <span><kbd class="kbd">Space</kbd> reveal</span>
-      <span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> rate</span>
-      <span><kbd class="kbd">S</kbd> hear</span>
-      <span><kbd class="kbd">Z</kbd> undo</span>
+      ${shortcutLineHtml}
     </p>`;
 
   $('#card-hear').addEventListener('click', (event) => {
     event.stopPropagation();
-    speak(card.term);
+    speak(card.term, 'target');
   });
+
+  const contextHearBtn = $('#card-context-hear');
+  if (contextHearBtn && card.context) {
+    contextHearBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      speak(card.context, 'target');
+    });
+  }
+
+  const hintBtn = $('#card-aid-hint-btn');
+  const hintBox = $('#card-aid-hint');
+  if (hintBtn && hintBox) {
+    hintBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const showing = hintBox.hidden;
+      hintBox.hidden = !showing;
+      hintBtn.setAttribute('aria-expanded', String(showing));
+      hintBtn.textContent = showing ? 'Hide reading hint' : 'Show reading hint';
+    });
+  }
 
   const revealBtn = $('#review-reveal');
   if (revealBtn) {
@@ -639,10 +996,31 @@ function renderCard() {
       if (event.target.closest('button, a, input, textarea, select, label')) return;
       revealCard();
     });
+    if (focusPrimary && revealBtn && typeof revealBtn.focus === 'function') {
+      revealBtn.focus();
+    }
     if (reviewAutoAudio) {
       speak(card.term);
     }
   }
+}
+
+function renderCardAidsAnswer(card) {
+  const chips = [];
+  if (card.reading) {
+    chips.push(`<span class="card-aid-chip" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>`);
+  }
+  if (card.hanja) {
+    chips.push(`<span class="card-aid-chip" lang="zh-Hant">${escapeHtml(card.hanja)}</span>`);
+  }
+  if (card.ipa) {
+    chips.push(`<span class="card-aid-chip card-aid-ipa">${escapeHtml(card.ipa)}</span>`);
+  }
+  const row = chips.length ? `<div class="card-aids">${chips.join('')}</div>` : '';
+  const pronNote = card.pronunciation_note
+    ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>`
+    : '';
+  return `${row}${pronNote}`;
 }
 
 function revealProduceDirectly(card) {
@@ -650,13 +1028,17 @@ function revealProduceDirectly(card) {
   const input = $('#cloze-answer');
   const checkBtn = $('#cloze-check');
   const revealWrap = $('.card-reveal-wrap');
-  if (input) input.disabled = true;
+  if (input) {
+    input.blur();
+    input.disabled = true;
+  }
   if (checkBtn) checkBtn.disabled = true;
   if (revealWrap) revealWrap.remove();
 
   session.revealed = true;
   $('#card-answer').innerHTML = `<div class="answer">
-    <div class="gloss">${escapeHtml(card.term)}</div>
+    <div class="gloss" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
+    ${renderCardAidsAnswer(card)}
     ${dictionaryForm(card)}
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
   </div>`;
@@ -670,6 +1052,7 @@ function checkCloze(card) {
   const answer = input.value.trim();
   if (!answer) { toast('Write something first'); return; }
 
+  input.blur();
   input.disabled = true;
   const checkBtn = $('#cloze-check');
   if (checkBtn) checkBtn.disabled = true;
@@ -693,9 +1076,10 @@ function checkCloze(card) {
 
   $('#card-answer').innerHTML = `<div class="answer">
     ${matchHtml}
-    <div class="gloss">${escapeHtml(card.term)}</div>
+    <div class="gloss" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
+    ${renderCardAidsAnswer(card)}
     ${dictionaryForm(card)}
-    <div class="review-typed small muted">You typed: <strong>${escapeHtml(answer)}</strong></div>
+    <div class="review-typed small muted">You typed: <strong ${targetLangAttr()}>${escapeHtml(answer)}</strong></div>
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
   </div>`;
   session.revealed = true;
@@ -710,14 +1094,18 @@ function renderGrades(card) {
     ['good', 'Good', '3'],
     ['easy', 'Easy', '4'],
   ];
-  const preview = card.preview || {};
+  const preview = session.practice ? {} : (card.preview || {});
   $('#card-grades').innerHTML = `<div class="grades">${order.map(([key, label, num]) => `
     <button type="button" data-rating="${escapeHtml(key)}">
       <span class="grade-top"><kbd class="kbd">${num}</kbd><span class="label">${escapeHtml(label)}</span></span>
-      <span class="when">${escapeHtml(preview[key] || preview[num] || '')}</span>
+      ${session.practice ? '' : `<span class="when">${escapeHtml(preview[key] || preview[num] || '')}</span>`}
     </button>`).join('')}</div>`;
   $$('#card-grades button').forEach((button) =>
     button.addEventListener('click', () => gradeCard(button.dataset.rating)));
+  const firstGrade = $('#card-grades button');
+  if (firstGrade && typeof firstGrade.focus === 'function') {
+    firstGrade.focus();
+  }
 }
 
 export function revealCard() {
@@ -743,6 +1131,7 @@ export function revealCard() {
 
   $('#card-answer').innerHTML = `<div class="answer">
     <div class="gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
+    ${renderCardAidsAnswer(card)}
     ${dictionaryForm(card)}
     ${card.note ? `<div class="note">${escapeHtml(card.note)}</div>` : ''}
   </div>`;
@@ -760,21 +1149,25 @@ export async function gradeCard(rating) {
   updateHeaderControls();
 
   let response = null;
-  try {
-    response = await api(`/api/review/${encodeURIComponent(card.card_id)}`, {
-      method: 'POST',
-      body: { rating, elapsed_ms: Date.now() - session.shownAt },
-    });
-  } catch (err) {
-    session.busy = false;
-    $$('#card-grades button').forEach((btn) => { btn.disabled = false; });
-    updateHeaderControls();
-    toast(err.message, 'err');
-    return;
+  if (!session.practice) {
+    try {
+      response = await api(`/api/review/${encodeURIComponent(card.card_id)}`, {
+        method: 'POST',
+        body: { rating, elapsed_ms: Date.now() - session.shownAt },
+      });
+    } catch (err) {
+      session.busy = false;
+      $$('#card-grades button').forEach((btn) => { btn.disabled = false; });
+      updateHeaderControls();
+      toast(err.message, 'err');
+      return;
+    }
+    refreshDuePill();
   }
 
   const queueIndex = session.index;
   const prevMissedHadCard = session.missedMap.has(card.card_id);
+  const remainingBeforeRequeue = session.queue.length - (queueIndex + 1);
   let wasRequeued = false;
   let requeuedAt = -1;
 
@@ -784,54 +1177,89 @@ export async function gradeCard(rating) {
     if (!prevMissedHadCard) {
       session.missedMap.set(card.card_id, { ...card });
     }
-    const remaining = session.queue.length - (queueIndex + 1);
-    const offset = remaining < 3 ? remaining : Math.min(remaining, 4);
+    const offset = remainingBeforeRequeue < 3 ? remainingBeforeRequeue : Math.min(remainingBeforeRequeue, 4);
     requeuedAt = queueIndex + 1 + offset;
-    const requeuedCard = {
-      ...card,
-      _relearning: true,
-      stage: (response && response.stage) || 'learning',
-      lapses: (response && response.lapses != null) ? response.lapses : ((card.lapses || 0) + 1),
-      leech: (response && response.leech != null) ? response.leech : Boolean(card.leech),
-      preview: (response && response.preview) || card.preview,
-    };
+    const requeuedCard = session.practice
+      ? { ...card, _relearning: true }
+      : {
+        ...card,
+        _relearning: true,
+        stage: (response && response.stage) || 'learning',
+        lapses: (response && response.lapses != null) ? response.lapses : ((card.lapses || 0) + 1),
+        leech: (response && response.leech != null) ? response.leech : Boolean(card.leech),
+        preview: (response && response.preview) || card.preview,
+      };
     session.queue.splice(requeuedAt, 0, requeuedCard);
     wasRequeued = true;
   }
 
-  session.lastAction = response && response.review_id ? {
-    reviewId: response.review_id,
-    card: { ...card },
-    queueIndex,
-    wasRequeued,
-    requeuedAt,
-    rating,
-    prevMissedHadCard,
-  } : null;
+  if (session.practice) {
+    session.lastAction = {
+      practice: true,
+      card: { ...card },
+      queueIndex,
+      wasRequeued,
+      requeuedAt,
+      rating,
+      prevMissedHadCard,
+    };
+  } else {
+    session.lastAction = response && response.review_id ? {
+      practice: false,
+      reviewId: response.review_id,
+      card: { ...card },
+      queueIndex,
+      wasRequeued,
+      requeuedAt,
+      rating,
+      prevMissedHadCard,
+    } : null;
+  }
+
+  if (rating === 'again' && remainingBeforeRequeue === 0) {
+    const gradesHost = $('#card-grades');
+    if (gradesHost) {
+      gradesHost.innerHTML = '<div class="review-requeue-notice" role="status">Missed — bringing this card back in a moment…</div>';
+    }
+    announce('Missed — bringing this card back in a moment.');
+    const pauseGen = renderGeneration;
+    clearRequeueTimer();
+    requeueTimer = setTimeout(() => {
+      requeueTimer = null;
+      if (pauseGen !== renderGeneration) return;
+      session.busy = false;
+      session.index += 1;
+      renderCard({ focusPrimary: true });
+    }, 750);
+    return;
+  }
 
   session.busy = false;
   session.index += 1;
-  renderCard();
+  renderCard({ focusPrimary: true });
 }
 
 export async function undoLastReview() {
   if (!session.lastAction || session.busy) return;
   const action = session.lastAction;
+  clearRequeueTimer();
   session.busy = true;
   updateHeaderControls();
 
   let restored = null;
-  try {
-    const res = await api('/api/review/undo', {
-      method: 'POST',
-      body: { review_id: action.reviewId },
-    });
-    restored = res && res.card ? res.card : null;
-  } catch (err) {
-    session.busy = false;
-    updateHeaderControls();
-    toast(err.message, 'err');
-    return;
+  if (!action.practice) {
+    try {
+      const res = await api('/api/review/undo', {
+        method: 'POST',
+        body: { review_id: action.reviewId },
+      });
+      restored = res && res.card ? res.card : null;
+    } catch (err) {
+      session.busy = false;
+      updateHeaderControls();
+      toast(err.message, 'err');
+      return;
+    }
   }
 
   if (action.wasRequeued && action.requeuedAt >= 0 && action.requeuedAt < session.queue.length) {
@@ -855,7 +1283,7 @@ export async function undoLastReview() {
 
   session.lastAction = null;
   session.busy = false;
-  renderCard();
-  refreshDuePill();
-  toast('Undid last rating');
+  renderCard({ focusPrimary: true });
+  if (!action.practice) refreshDuePill();
+  toast(action.practice ? 'Undid last practice rating' : 'Undid last rating');
 }

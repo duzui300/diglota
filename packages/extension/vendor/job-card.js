@@ -26,18 +26,34 @@ export function formatTokens(n) {
   return String(value);
 }
 
+const PASTE_RECOVERY_CODES = new Set([
+  'blocked_bot',
+  'paywall',
+  'http_401',
+  'http_403',
+  'http_429',
+  'spa_shell',
+  'too_short',
+  'empty_body',
+  'not_html',
+]);
+
 export function renderJobCardHtml(
   job,
-  { targetLabel = 'target language', openLabel = 'Read it', showDismiss = true } = {},
+  { targetLabel = 'target language', openLabel = 'Read it', showDismiss = true, showRecovery = true } = {},
 ) {
   const pct = Math.round((job.fraction || 0) * 100);
   const running = job.status === 'running' || job.status === 'queued';
   const slug = job.result && job.result.slug;
+  const cleanedTitle = cleanJobTitle(job.title).trim();
+  const ariaTitle = cleanedTitle || 'this job';
 
   let body = '';
+  let recoveryHtml = '';
   if (job.status === 'running') {
+    const progressLabel = `${cleanedTitle || 'Weaving job'} progress`;
     body = `<div class="job-step">${escapeHtml(job.step || 'Weaving…')}${job.detail ? `. ${escapeHtml(job.detail)}` : ''}</div>
-      <div class="bar thin"><i style="width:${pct}%"></i></div>`;
+      <div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${escapeHtml(progressLabel)}"><i style="width:${pct}%" aria-hidden="true"></i></div>`;
   } else if (job.status === 'queued') {
     body = '<div class="job-step muted">Waiting to start</div>';
   } else if (job.status === 'done' && job.result) {
@@ -74,27 +90,47 @@ export function renderJobCardHtml(
       ${(r.focus || []).length ? `<span>${r.focus.length} focus phrases</span>` : ''}
     </div>${detailsHtml}`;
   } else if (job.status === 'failed') {
-    body = `<div class="job-step" style="color:var(--bad)">${escapeHtml((job.error || 'Failed').slice(0, 200))}</div>`;
+    body = `<div class="job-step job-error-detail" style="color:var(--bad)">${escapeHtml(job.error || 'Failed')}</div>`;
+    if (showRecovery) {
+      const rp = job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
+      const canRetry = Boolean(job.retryable && rp && (rp.url || rp.text));
+      const canPaste = Boolean(
+        job.suggest_extension
+        || (job.error_code && PASTE_RECOVERY_CODES.has(String(job.error_code)))
+        || (rp && (rp.url || rp.source_url)),
+      );
+      const btns = [];
+      if (canPaste) {
+        btns.push(`<button type="button" class="btn sm" data-job-paste="${escapeHtml(job.id)}" aria-label="Switch to Paste: ${escapeHtml(ariaTitle)}">Switch to Paste</button>`);
+      }
+      if (canRetry) {
+        btns.push(`<button type="button" class="btn ghost sm" data-job-retry="${escapeHtml(job.id)}" aria-label="Retry: ${escapeHtml(ariaTitle)}">Retry</button>`);
+      }
+      if (btns.length) {
+        recoveryHtml = `<div class="row job-recovery-actions" style="margin-top:8px">${btns.join('')}</div>`;
+      }
+    }
   } else {
     body = '<div class="job-step muted">Cancelled</div>';
   }
 
   const actionButton = running
-    ? `<button type="button" class="icon-btn" data-job-cancel="${escapeHtml(job.id)}" title="Stop this job" aria-label="Stop this job">×</button>`
+    ? `<button type="button" class="icon-btn" data-job-cancel="${escapeHtml(job.id)}" title="Stop ${escapeHtml(ariaTitle)}" aria-label="Stop ${escapeHtml(ariaTitle)}">×</button>`
     : (showDismiss
-      ? `<button type="button" class="icon-btn" data-job-dismiss="${escapeHtml(job.id)}" title="Dismiss" aria-label="Dismiss this job">×</button>`
+      ? `<button type="button" class="icon-btn" data-job-dismiss="${escapeHtml(job.id)}" title="Dismiss ${escapeHtml(ariaTitle)}" aria-label="Dismiss ${escapeHtml(ariaTitle)}">×</button>`
       : '');
 
   return `<div class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}" data-job-status="${escapeHtml(job.status)}">
     <div class="job-head">
-      <span class="job-title" title="${escapeHtml(cleanJobTitle(job.title))}">${escapeHtml(cleanJobTitle(job.title).slice(0, 90))}</span>
+      <span class="job-title" title="${escapeHtml(cleanedTitle)}">${escapeHtml(cleanedTitle.slice(0, 90))}</span>
       <span class="spacer"></span>
       <span class="job-kind ${escapeHtml(job.status)}">${escapeHtml(JOB_STATUS[job.status] || job.status)}</span>
       ${actionButton}
     </div>
     ${body}
+    ${recoveryHtml}
     ${slug ? `<div class="row" style="margin-top:8px">
-      <button type="button" class="btn primary sm" data-job-open="${escapeHtml(slug)}">${escapeHtml(openLabel)}</button>
+      <button type="button" class="btn primary sm" data-job-open="${escapeHtml(slug)}" aria-label="${escapeHtml(openLabel)}: ${escapeHtml(ariaTitle)}">${escapeHtml(openLabel)}</button>
       <span class="small muted">${elapsedText(job.elapsed)}</span></div>`
       : `<div class="small muted" style="margin-top:4px">${elapsedText(job.elapsed)}</div>`}
   </div>`;

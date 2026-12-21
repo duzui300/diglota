@@ -10,6 +10,7 @@ from .types import (
     LanguagePair,
     LanguageProfile,
     SameScriptHMMSegmenter,
+    union_word_patterns,
 )
 
 
@@ -80,9 +81,10 @@ def build_pair(
                 target_words=target.hmm_words or target.stopwords,
                 ambiguous_words=ambiguous_words,
                 target_accents=target.accent_chars,
+                base_accents=base.accent_chars,
                 target_suffixes=target.hmm_suffixes if target_suffixes is None else target_suffixes,
                 base_suffixes=base.hmm_suffixes if base_suffixes is None else base_suffixes,
-                word_re=target.word_re,
+                word_re=union_word_patterns(base.word_pattern, target.word_pattern),
             )
 
     return LanguagePair(

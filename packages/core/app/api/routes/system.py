@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -9,7 +10,13 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ...config import is_local_base_url, url_origin, validate_base_url
+from ...config import (
+    TTS_PROVIDERS,
+    is_local_base_url,
+    parse_tts_voices,
+    url_origin,
+    validate_base_url,
+)
 from ...languages import get_registry, list_pairs, list_profiles
 from ...llm import LLMClient, LLMError
 from ..deps import get_app
@@ -45,9 +52,11 @@ def status() -> dict[str, Any]:
     describe["articles"] = len(application.library.all(pair_id=pair_id))
     describe["words"] = application.store.word_count(language_pair=pair_id)
     describe["due"] = application.store.due_count(language_pair=pair_id)
+    describe["new_ready"] = application.store.new_ready_count(language_pair=pair_id)
     describe["language"] = pair.to_dict()
     describe["active_pair"] = pair_id
     describe["languages"] = [p.to_dict() for p in list_pairs()]
+    describe["profiles"] = [p.to_dict() for p in list_profiles()]
     return describe
 
 
@@ -72,6 +81,7 @@ def get_settings() -> dict[str, Any]:
         "llm": settings.role_settings("default"),
         "lookup_llm": settings.role_settings("lookup"),
         "weave_llm": settings.role_settings("weave"),
+        "tts": settings.tts_settings(),
         "env_file": str(settings.env_path) if settings.env_path else None,
         "settings_file": str(settings.settings_file),
     }
@@ -100,15 +110,46 @@ def save_settings(body: SettingsBody) -> dict[str, Any]:
             active_origin = url_origin(active_url)
             if new_origin and active_origin and new_origin != active_origin and key_field not in changes:
                 changes[key_field] = ""
+    if "tts_provider" in changes:
+        provider = str(changes["tts_provider"] or "").strip().lower()
+        if provider and provider not in TTS_PROVIDERS:
+            raise HTTPException(
+                400,
+                f"unknown TTS provider {provider!r} (expected one of: {', '.join(TTS_PROVIDERS)})",
+            )
+        changes["tts_provider"] = provider
+    if "tts_base_url" in changes and str(changes["tts_base_url"]).strip():
+        try:
+            changes["tts_base_url"] = validate_base_url(str(changes["tts_base_url"]))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        new_origin = url_origin(changes["tts_base_url"])
+        active_origin = url_origin(application.settings.resolve_tts().base_url)
+        if new_origin and active_origin and new_origin != active_origin and "tts_api_key" not in changes:
+            changes["tts_api_key"] = ""
+    if "tts_voices" in changes:
+        parsed_voices = parse_tts_voices(changes["tts_voices"])
+        changes["tts_voices"] = json.dumps(parsed_voices, sort_keys=True) if parsed_voices else ""
     if "active_pair" in changes:
         pair_id = changes["active_pair"].strip().lower()
         registry = get_registry()
-        if pair_id and not registry.has(pair_id):
-            supported = ", ".join(p.id for p in list_pairs())
-            raise HTTPException(
-                400, f"unknown language pair {pair_id!r} (supported: {supported})"
-            )
-        changes["active_pair"] = registry.canonical_pair_id(pair_id) if pair_id else ""
+        if pair_id:
+            parts = pair_id.split("-")
+            if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
+                raise HTTPException(
+                    400,
+                    f"invalid language pair {pair_id!r}: base and target language must differ",
+                )
+            if not registry.has(pair_id):
+                profiles = ", ".join(p.code for p in list_profiles())
+                raise HTTPException(
+                    400,
+                    f"unknown language pair {pair_id!r} (available languages: {profiles})",
+                )
+            resolved = registry.get(pair_id)
+            changes["active_pair"] = resolved.id
+        else:
+            changes["active_pair"] = ""
     application.settings.update_saved(changes)
     application.reload_models()
     return get_settings()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
@@ -25,9 +26,31 @@ class Store:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.db = Database(self.path)
-        self.vocab = VocabularyRepo(self.db)
+        self._rev_lock = threading.Lock()
+        self._deck_rev_seq = 0
+        self._deck_global_rev = 0
+        self._deck_revisions: dict[str, int] = {}
+        self.vocab = VocabularyRepo(self.db, on_change=self._bump_deck_revision)
         self.reading = ReadingRepo(self.db)
         self.ops = OpsRepo(self.db)
+
+    def _bump_deck_revision(self, language_pair: str | None = None) -> int:
+        with self._rev_lock:
+            self._deck_rev_seq += 1
+            rev = self._deck_rev_seq
+            if language_pair:
+                self._deck_revisions[language_pair] = rev
+            else:
+                self._deck_global_rev = rev
+                self._deck_revisions.clear()
+            return rev
+
+    def deck_revision(self, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        """Return the monotonic in-process deck revision for ``language_pair``."""
+        with self._rev_lock:
+            if language_pair:
+                return max(self._deck_revisions.get(language_pair, 0), self._deck_global_rev)
+            return self._deck_rev_seq
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -42,21 +65,48 @@ class Store:
     def add_word(
         self, *, term: str, gloss: str | None = None, lemma: str | None = None,
         pos: str | None = None, note: str | None = None,
+        reading: str | None = None, hanja: str | None = None,
+        ipa: str | None = None, pronunciation_note: str | None = None,
         article_slug: str | None = None, context: str | None = None,
         language_pair: str = DEFAULT_PAIR_ID,
     ) -> dict[str, Any]:
         return self.vocab.add_word(
             term=term, gloss=gloss, lemma=lemma, pos=pos, note=note,
+            reading=reading, hanja=hanja, ipa=ipa, pronunciation_note=pronunciation_note,
             article_slug=article_slug, context=context, language_pair=language_pair,
         )
 
     def list_words(
-        self, *, limit: int = 500, search: str | None = None,
+        self, *, limit: int = 500, offset: int = 0, search: str | None = None,
+        article_slugs: Sequence[str] | None = None, stage: str | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
         return self.vocab.list_words(
-            limit=limit, search=search, language_pair=language_pair, include_preview=include_preview
+            limit=limit, offset=offset, search=search, article_slugs=article_slugs,
+            stage=stage, language_pair=language_pair, include_preview=include_preview,
         )
+
+    def count_words(
+        self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
+        stage: str | None = None, language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> int:
+        return self.vocab.count_words(
+            search=search, article_slugs=article_slugs, stage=stage, language_pair=language_pair
+        )
+
+    def stage_counts(
+        self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> dict[str, int]:
+        return self.vocab.stage_counts(
+            search=search, article_slugs=article_slugs, language_pair=language_pair
+        )
+
+    def get_word(self, word_id: int, *, include_preview: bool = False) -> dict[str, Any] | None:
+        return self.vocab.get_word(word_id, include_preview=include_preview)
+
+    def attach_previews(self, rows: Sequence[dict[str, Any]]) -> Sequence[dict[str, Any]]:
+        return self.vocab.attach_previews(rows)
 
     def word_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         return self.vocab.word_count(language_pair=language_pair)
@@ -67,8 +117,8 @@ class Store:
     def delete_word(self, word_id: int) -> bool:
         return self.vocab.delete_word(word_id)
 
-    def update_word(self, word_id: int, **fields: Any) -> None:
-        self.vocab.update_word(word_id, **fields)
+    def update_word(self, word_id: int, **fields: Any) -> bool:
+        return self.vocab.update_word(word_id, **fields)
 
     def due_cards(
         self, *, limit: int = 40, include_new: int = 12,
@@ -87,6 +137,9 @@ class Store:
 
     def due_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         return self.vocab.due_count(language_pair=language_pair)
+
+    def new_ready_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        return self.vocab.new_ready_count(language_pair=language_pair)
 
     def export_rows(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> Sequence[sqlite3.Row]:
         return self.vocab.export_rows(language_pair=language_pair)
@@ -171,6 +224,7 @@ class Store:
 
     def reset(self, keep_words: bool = False) -> None:
         self.db.reset(keep_words=keep_words)
+        self._bump_deck_revision(None)
 
     def backup(self, folder: Path) -> Path:
         return self.db.backup(folder)

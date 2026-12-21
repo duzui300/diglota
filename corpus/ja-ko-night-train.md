@@ -5,6 +5,7 @@
 - **Source:** curated starter lesson for Diglota
 - **Preview:** 夜の十時すぎ、港町へ向かう最終列車が静かにホームを離れる。窓の外を流れる町の灯りと、向かいの席の旅人との穏やかな会話を通して、日本語と韓国語が半々に行き交う中級ウェーブを体験する短編。
 - **Language Pair:** ja-ko
+- **Register:** fiction
 - **Level:** A2
 - **Korean:** about 50% (Elementary)
 - **Weave:** Mixed, as it reads best

@@ -192,6 +192,31 @@ class _UsageCounter:
 class ImportError_(RuntimeError):
     """The article could not be fetched, woven, or validated."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        status_code: int | None = None,
+        retryable: bool = False,
+        suggest_extension: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+        self.retryable = bool(retryable)
+        self.suggest_extension = bool(suggest_extension)
+
+    @classmethod
+    def from_fetch_error(cls, exc: FetchError) -> "ImportError_":
+        return cls(
+            str(exc),
+            code=getattr(exc, "code", None),
+            status_code=getattr(exc, "status_code", None),
+            retryable=bool(getattr(exc, "retryable", False)),
+            suggest_extension=bool(getattr(exc, "suggest_extension", False)),
+        )
+
 
 @dataclass(frozen=True)
 class UrlSource:
@@ -380,19 +405,26 @@ adds something rather than teaching the same few phrases for the tenth time.
 {listed}{more}
 """
     sample = _sample_text(text, 5000)
+    focus_guidance = (
+        resolved.target.focus_guidance
+        or "include at least two multi-word constructions (for example a compound verb, "
+        "a discourse connector, or an idiomatic phrase) rather than only single nouns."
+    )
+    scale = resolved.target.proficiency_scale or "CEFR"
+    levels = resolved.target.proficiency_levels or ("A1", "A2", "B1", "B2", "C1")
+    level_range = f"{levels[0]}-{levels[-1]}" if len(levels) >= 2 else levels[0]
     prompt = f"""You are choosing the vocabulary to teach in a diglot lesson built from this article.
 
 Choose exactly {count} {target_name} words or short phrases that:
 - recur naturally in a text like this, so they can appear several times;
-- are useful to an {base_name} speaker who reads but does not yet write {target_name};
-- include at least two multi-word constructions (a periphrastic verb, a
-  conjunctive phrase, a reflexive verb) rather than only single nouns.
+- are useful to a {base_name} speaker who reads but does not yet write {target_name};
+- {focus_guidance}
 - appear in the text below: pick what this passage actually says, not what a text
   like it might say.
 
 {level_rules}
 Do not repeat what is essentially the same item twice (for example, do not return
-both a masculine and feminine inflection, or both a bare phrase and its verb-wrapped form).
+two inflected variants of the same lemma, or both a bare phrase and its verb-wrapped form).
 {avoid_block}
 Return JSON:
 {{
@@ -404,7 +436,7 @@ Return JSON:
       "why": "why this is worth teaching here, at most 12 words"
     }}
   ],
-  "level": "the CEFR level of the {target_name} you actually chose, A1-C1"
+  "level": "the {scale} level of the {target_name} you actually chose, {level_range}"
 }}
 
 Title: {title}
@@ -553,6 +585,23 @@ def _weave_prompt(
             f"most paragraphs should contain at least one {target_name} sentence and one {base_name} "
             "one, unless the amount is high enough that a paragraph has no room for both."
         )
+    aid_rules: list[str] = []
+    for aid in resolved.active_reading_aids():
+        if aid.get("kind") != "ruby":
+            continue
+        aid_id = aid.get("id")
+        if aid_id == "furigana":
+            aid_rules.append(
+                "- For Japanese kanji words (in either base or target text), attach inline hiragana "
+                "furigana using {kanji|kana} syntax (e.g. {市場|いちば}, {商店街|しょうてんがい}). "
+                "Do not annotate pure kana or Latin words."
+            )
+        elif aid_id == "hanja":
+            aid_rules.append(
+                "- For notable Sino-Korean compounds, you may attach inline hanja using {hangul|hanja} "
+                "syntax (e.g. {경제|經濟}). Keep native Korean words plain."
+            )
+    aid_rules_block = ("\n" + "\n".join(aid_rules)) if aid_rules else ""
     return f"""Rewrite the {base_name} passage below, weaving {target_name} into it for a {base_name} speaker learning {target_name}.
 
 {grain.instruction}
@@ -570,7 +619,7 @@ Rules:
 {distribution}
 - Straight after a {target_name} phrase whose meaning is not obvious from the {base_name} around it, add the {base_name} in italics in parentheses: (*like this*). Do this for {localized_level.gloss_rate}.
 - Bold a focus phrase the first two times it appears: **like this**.
-- Leave proper nouns, work titles and quoted speech alone. Captions and photo credits are not prose: leave them in {base_name} and do not weave them.
+- Leave proper nouns, work titles and quoted speech alone. Captions and photo credits are not prose: leave them in {base_name} and do not weave them.{aid_rules_block}
 
 Use these focus phrases repeatedly, and bold them:
 {vocab}{deck_block}
@@ -1287,7 +1336,7 @@ def import_article(
             except TypeError:
                 extracted = blocks_from_text(resolved_source.text, min_words=min_words, pair=resolved_pair)
         except FetchError as exc:
-            raise ImportError_(str(exc)) from None
+            raise ImportError_.from_fetch_error(exc) from None
         final_url = (resolved_source.source_url or "").strip()
         default_source_note = "pasted text"
         hash_payload = resolved_source.text
@@ -1303,7 +1352,7 @@ def import_article(
                 except TypeError:
                     extracted = extract_article(resolved_source.html)
         except FetchError as exc:
-            raise ImportError_(str(exc)) from None
+            raise ImportError_.from_fetch_error(exc) from None
         final_url = (resolved_source.source_url or extracted.get("canonical_url") or "").strip()
         default_source_note = "browser capture"
         hash_payload = resolved_source.html
@@ -1316,7 +1365,7 @@ def import_article(
                 resolved_source.url, proxy=settings.proxy, accept_language=resolved_pair.accept_language
             )
         except FetchError as exc:
-            raise ImportError_(str(exc)) from None
+            raise ImportError_.from_fetch_error(exc) from None
 
         progress.check()
         progress.step("Reading the article", done=1)
@@ -1326,7 +1375,7 @@ def import_article(
             except TypeError:
                 extracted = extract_article(html_text)
         except FetchError as exc:
-            raise ImportError_(str(exc)) from None
+            raise ImportError_.from_fetch_error(exc) from None
 
     title = (effective_title_hint or extracted["title"] or final_url or "Pasted text").strip()
     blocks = extracted["blocks"]
@@ -1631,8 +1680,10 @@ def import_article(
         "level": article.level,
         "weave": grain.code,
         "weave_name": grain.name,
+        "language_pair": pair.id,
         "focus": [_focus_target(f) for f in focus if _focus_target(f)],
         "spanish_ratio": stats["spanish_ratio"],
+        "target_ratio": stats["spanish_ratio"],
         "spread": round(spread, 3),
         "retained": retained,
         "words": stats["words"],

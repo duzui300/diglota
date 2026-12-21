@@ -192,7 +192,7 @@ def test_store_schema_v5_and_language_pair_column(tmp_path):
     store = Store(tmp_path / "test.db")
     try:
         ver = store.conn.execute("PRAGMA user_version").fetchone()[0]
-        assert ver == 5
+        assert ver == 6
         cols = {row[1] for row in store.conn.execute("PRAGMA table_info(words)")}
         assert "language_pair" in cols
     finally:
@@ -321,7 +321,15 @@ def test_security_helpers_base_url_csv_and_js_mime():
 
     assert _csv_safe("=CMD|' /C calc'!A0").startswith("'")
     assert _csv_safe("+1+1").startswith("'")
+    assert _csv_safe("\n=1+1") == "'\n=1+1"
+    assert _csv_safe(" =1+1") == "' =1+1"
+    assert _csv_safe(" \n+1+1") == "' \n+1+1"
+    assert _csv_safe("  -2+3") == "'  -2+3"
+    assert _csv_safe("  @SUM(1,2)") == "'  @SUM(1,2)"
+    assert _csv_safe("") == ""
+    assert _csv_safe("   ") == "   "
     assert _csv_safe("hola") == "hola"
+    assert _csv_safe(" hola") == " hola"
 
     mime, _ = mimetypes.guess_type("main.js")
     assert mime in ("text/javascript", "application/javascript")

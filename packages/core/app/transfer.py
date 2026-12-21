@@ -146,9 +146,39 @@ def verify(text: str) -> tuple[Article | None, Share, bool | None]:
 # --------------------------------------------------------------------------- #
 
 
+def _apply_annotations_markup(span: Span) -> str:
+    """Re-embed ``{base|aid}`` inline annotations into ``span.text`` losslessly."""
+    text = span.text
+    annotations = getattr(span, "annotations", None)
+    if not annotations:
+        return text
+    ordered = sorted(annotations, key=lambda a: int(a.get("start", 0)))
+    parts: list[str] = []
+    cursor = 0
+    for ann in ordered:
+        base = str(ann.get("base") or "")
+        aid = str(ann.get("aid") or "")
+        if not base or not aid:
+            continue
+        start = int(ann.get("start", -1))
+        end = int(ann.get("end", -1))
+        if start < cursor or end > len(text) or text[start:end] != base:
+            idx = text.find(base, cursor)
+            if idx < 0:
+                continue
+            start, end = idx, idx + len(base)
+        if start > cursor:
+            parts.append(text[cursor:start])
+        parts.append(f"{{{base}|{aid}}}")
+        cursor = end
+    if cursor < len(text):
+        parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def _span_markup(span: Span, *, target_lang: str = "es") -> str:
     """One span back into the format's inline markup."""
-    text = span.text
+    text = _apply_annotations_markup(span)
     if span.lang == target_lang and span.bold and text.strip():
         lead = text[: len(text) - len(text.lstrip())]
         trail = text[len(text.rstrip()):]
@@ -432,6 +462,7 @@ def inspect(text: str, *, library: Any = None, deck: list[dict[str, Any]] | None
         "url": article.url,
         "preview": article.preview,
         "level": article.level,
+        "language_pair": getattr(article, "language_pair", None),
         "stats": stats,
         "suggested_filename": filename(article),
         "teaches": [p.to_dict() for p in article.focus_pairs()[:24]],

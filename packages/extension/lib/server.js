@@ -46,6 +46,24 @@ export async function probeServer(baseUrl, { timeoutMs = 800, fetchImpl } = {}) 
       signal: controller ? controller.signal : undefined,
     });
     if (!response.ok) {
+      if (response.status === 403) {
+        let detail = '';
+        try {
+          const payload = await response.json();
+          detail = String(payload?.detail || payload?.error || '');
+        } catch {
+          // Ignore non-JSON 403 bodies.
+        }
+        if (detail.toLowerCase().includes('extension origin refused')) {
+          return {
+            ok: false,
+            code: 'origin_refused',
+            baseUrl: normalized,
+            httpStatus: 403,
+            error: 'Diglota refused this extension origin. Add your extension ID to DIGLOT_ALLOWED_EXTENSION_IDS.',
+          };
+        }
+      }
       return { ok: false, baseUrl: normalized, httpStatus: response.status, error: `HTTP ${response.status}` };
     }
     const data = await response.json();
@@ -61,10 +79,12 @@ export async function probeServer(baseUrl, { timeoutMs = 800, fetchImpl } = {}) 
 }
 
 export async function discoverServer({ savedUrl = '', timeoutMs = 800, fetchImpl } = {}) {
+  let refused = null;
   const normalizedSaved = normalizeServerUrl(savedUrl);
   if (normalizedSaved) {
     const savedResult = await probeServer(normalizedSaved, { timeoutMs, fetchImpl });
     if (savedResult.ok) return savedResult;
+    if (savedResult.code === 'origin_refused') refused = savedResult;
   }
 
   const candidates = DEFAULT_CANDIDATE_URLS.filter((url) => url !== normalizedSaved);
@@ -73,6 +93,11 @@ export async function discoverServer({ savedUrl = '', timeoutMs = 800, fetchImpl
   );
   const found = results.find((item) => item.ok);
   if (found) return found;
+
+  const candidateRefused = results.find((item) => item.code === 'origin_refused');
+  if (refused || candidateRefused) {
+    return refused || candidateRefused;
+  }
 
   return {
     ok: false,

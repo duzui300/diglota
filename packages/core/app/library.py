@@ -20,7 +20,7 @@ import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .diglot import Article, parse_file
 from .languages import DEFAULT_PAIR, LanguagePair, get_pair_or_default
@@ -79,6 +79,7 @@ class Library:
         self.corpus_dir = corpus_dir
         self.library_dir = library_dir
         self.pair_id = pair_id
+        self._refresh_lock = threading.Lock()
         self._lock = threading.Lock()
         self._entries: dict[str, LibraryEntry] = {}
         # Incremental parse cache keyed by path -> ((mtime_ns, size, pair_id), articles).
@@ -91,15 +92,23 @@ class Library:
         # the shelf asks for it for all of them on every visit. Cached against
         # the two things that can change it -- which articles exist, and what is
         # in the deck -- like the corpus graph, for the same reason.
-        self._coverage: dict[tuple[int, int, str], dict[str, Any]] = {}
+        self._coverage: dict[tuple[int, tuple[Any, ...], str], dict[str, Any]] = {}
 
     # -- loading ---------------------------------------------------------- #
 
     def refresh(self) -> None:
-        with self._lock:
+        with self._refresh_lock:
+            with self._lock:
+                prev_file_cache = dict(self._file_cache)
+                prev_entries = dict(self._entries)
+                prev_loaded = self._loaded
+                pair_id = self.pair_id
+                start_revision = self.revision
+
             entries: dict[str, LibraryEntry] = {}
+            new_file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]] = {}
             seen_paths: set[Path] = set()
-            changed = not self._loaded
+            changed = not prev_loaded
 
             def load_dir(directory: Path, *, imported: bool) -> None:
                 nonlocal changed
@@ -109,18 +118,18 @@ class Library:
                     except OSError:
                         continue
                     seen_paths.add(path)
-                    file_key = (st.st_mtime_ns, st.st_size, self.pair_id)
-                    cached = self._file_cache.get(path)
+                    file_key = (st.st_mtime_ns, st.st_size, pair_id)
+                    cached = prev_file_cache.get(path)
                     if cached is not None and cached[0] == file_key:
                         articles = cached[1]
                     else:
                         articles = list(_safe_parse(path))
-                        self._file_cache[path] = (file_key, articles)
                         changed = True
+                    new_file_cache[path] = (file_key, articles)
                     for article in articles:
                         if not imported and article.slug in entries:
                             continue
-                        prev = self._entries.get(article.slug)
+                        prev = prev_entries.get(article.slug)
                         if (
                             prev is not None
                             and prev.article is article
@@ -137,19 +146,18 @@ class Library:
             load_dir(self.corpus_dir, imported=False)
             load_dir(self.library_dir, imported=True)
 
-            stale_paths = [p for p in self._file_cache if p not in seen_paths]
-            for stale in stale_paths:
-                del self._file_cache[stale]
+            if any(p not in seen_paths for p in prev_file_cache):
                 changed = True
 
-            if set(entries) != set(self._entries):
-                changed = True
-
-            self._entries = entries
-            self._loaded = True
-            if changed:
-                self._coverage.clear()
-                self.revision += 1
+            with self._lock:
+                if set(entries) != set(self._entries) or self.revision != start_revision:
+                    changed = True
+                self._entries = entries
+                self._file_cache = new_file_cache
+                self._loaded = True
+                if changed:
+                    self._coverage.clear()
+                    self.revision += 1
 
     def _ensure(self) -> None:
         if not self._loaded:
@@ -186,41 +194,67 @@ class Library:
     def add_article(self, slug: str, article: Article, *, imported: bool = True,
                     path: Path | None = None) -> None:
         """Register an article that was just written to disk."""
-        with self._lock:
-            self._entries[slug] = LibraryEntry(article, imported=imported, path=path)
-            self._loaded = True
-            self._coverage.clear()
-            self.revision += 1
+        with self._refresh_lock:
+            with self._lock:
+                self._entries[slug] = LibraryEntry(article, imported=imported, path=path)
+                self._loaded = True
+                self._coverage.clear()
+                self.revision += 1
 
     # -- derived views ---------------------------------------------------- #
 
     def coverage(
         self,
         article: Article,
-        deck: list[dict[str, Any]],
+        deck: list[dict[str, Any]] | None = None,
         *,
         sig: int | None = None,
+        deck_rev: int | None = None,
+        deck_provider: Callable[[], list[dict[str, Any]]] | None = None,
         known_stems: set[str] | None = None,
         known_norm: set[str] | None = None,
     ) -> dict[str, Any]:
         """How much of an article the learner already has."""
-        deck_sig = deck_signature(deck) if sig is None else sig
+        art_pair_id = getattr(article, "language_pair", None) or self.pair_id
+        resolved_deck = deck
+        if deck_rev is not None:
+            deck_key: tuple[Any, ...] = ("rev", art_pair_id, deck_rev)
+        elif sig is not None:
+            deck_key = ("sig", sig)
+        else:
+            if resolved_deck is None:
+                resolved_deck = deck_provider() if deck_provider is not None else []
+            deck_key = ("sig", deck_signature(resolved_deck))
+
         with self._lock:
             rev = self.revision
-            key = (rev, deck_sig, article.slug)
+            key = (rev, deck_key, article.slug)
             hit = self._coverage.get(key)
         if hit is not None:
             return hit
+
+        if resolved_deck is None:
+            resolved_deck = deck_provider() if deck_provider is not None else []
         result = self._measure_coverage(
-            article, deck, known_stems=known_stems, known_norm=known_norm
+            article, resolved_deck, known_stems=known_stems, known_norm=known_norm
         )
         with self._lock:
+            if deck_rev is not None:
+                self._coverage = {
+                    k: v for k, v in self._coverage.items()
+                    if not (
+                        len(k[1]) == 3
+                        and k[1][0] == "rev"
+                        and k[1][1] == art_pair_id
+                        and k[1][2] != deck_rev
+                    )
+                }
             # Evict stale revisions/deck signatures so the cache stays bounded.
             if len(self._coverage) >= 512:
                 self._coverage = {
-                    k: v for k, v in self._coverage.items() if k[0] == self.revision and k[1] == deck_sig
+                    k: v for k, v in self._coverage.items() if k[0] == self.revision and k[1] == deck_key
                 }
-            self._coverage[(rev, deck_sig, article.slug)] = result
+            self._coverage[(rev, deck_key, article.slug)] = result
         return result
 
     def _measure_coverage(
@@ -256,10 +290,21 @@ class Library:
         }
 
     def coverage_ratios(
-        self, entries: Iterable[LibraryEntry], deck: list[dict[str, Any]], *, sig: int | None = None
+        self,
+        entries: Iterable[LibraryEntry],
+        deck: list[dict[str, Any]] | None = None,
+        *,
+        sig: int | None = None,
+        deck_rev: int | None = None,
+        deck_provider: Callable[[], list[dict[str, Any]]] | None = None,
     ) -> dict[str, float]:
         """Compute token coverage ratios for multiple entries, reusing stems once per pair."""
-        deck_sig = deck_signature(deck) if sig is None else sig
+        resolved_deck = deck
+        fallback_sig: int | None = sig
+        if deck_rev is None and fallback_sig is None:
+            if resolved_deck is None:
+                resolved_deck = deck_provider() if deck_provider is not None else []
+            fallback_sig = deck_signature(resolved_deck)
         stems_by_pair: dict[str, set[str]] = {}
         known_norm: set[str] | None = None
         ratios: dict[str, float] = {}
@@ -267,18 +312,29 @@ class Library:
             rev = self.revision
         for entry in entries:
             art = entry.article
+            art_pair_id = getattr(art, "language_pair", None) or self.pair_id
+            deck_key: tuple[Any, ...] = (
+                ("rev", art_pair_id, deck_rev) if deck_rev is not None else ("sig", fallback_sig)
+            )
             with self._lock:
-                hit = self._coverage.get((rev, deck_sig, art.slug))
+                hit = self._coverage.get((rev, deck_key, art.slug))
             if hit is not None:
                 ratios[art.slug] = hit["text"]["token_ratio"]
                 continue
+            if resolved_deck is None:
+                resolved_deck = deck_provider() if deck_provider is not None else []
             pair = get_pair_or_default(getattr(art, "language_pair", None))
             if pair.id not in stems_by_pair:
-                stems_by_pair[pair.id] = vocab.known_stems(deck, pair=pair)
+                stems_by_pair[pair.id] = vocab.known_stems(resolved_deck, pair=pair)
             if known_norm is None:
-                known_norm = _normalise_deck(deck)
+                known_norm = _normalise_deck(resolved_deck)
             cov = self.coverage(
-                art, deck, sig=deck_sig, known_stems=stems_by_pair[pair.id], known_norm=known_norm
+                art,
+                resolved_deck,
+                sig=fallback_sig if deck_rev is None else None,
+                deck_rev=deck_rev,
+                known_stems=stems_by_pair[pair.id],
+                known_norm=known_norm,
             )
             ratios[art.slug] = cov["text"]["token_ratio"]
         return ratios
@@ -295,12 +351,22 @@ class Library:
         return counts
 
     def catalogue(
-        self, deck: list[dict[str, Any]], progress: dict[str, dict[str, Any]],
-        *, pair_id: str | None = None,
+        self,
+        deck: list[dict[str, Any]] | None,
+        progress: dict[str, dict[str, Any]],
+        *,
+        pair_id: str | None = None,
+        deck_rev: int | None = None,
+        deck_provider: Callable[[], list[dict[str, Any]]] | None = None,
     ) -> list[dict[str, Any]]:
         self._ensure()
         entries = self.all(pair_id=pair_id)
-        sig = deck_signature(deck)
+        resolved_deck = deck
+        fallback_sig: int | None = None
+        if deck_rev is None:
+            if resolved_deck is None:
+                resolved_deck = deck_provider() if deck_provider is not None else []
+            fallback_sig = deck_signature(resolved_deck)
         stems_by_pair: dict[str, set[str]] = {}
         known_norm: set[str] | None = None
         with self._lock:
@@ -309,16 +375,27 @@ class Library:
         for entry in entries:
             data = entry.to_dict()
             art = entry.article
+            art_pair_id = getattr(art, "language_pair", None) or pair_id or self.pair_id
+            deck_key: tuple[Any, ...] = (
+                ("rev", art_pair_id, deck_rev) if deck_rev is not None else ("sig", fallback_sig)
+            )
             with self._lock:
-                cov = self._coverage.get((rev, sig, art.slug))
+                cov = self._coverage.get((rev, deck_key, art.slug))
             if cov is None:
+                if resolved_deck is None:
+                    resolved_deck = deck_provider() if deck_provider is not None else []
                 pair = get_pair_or_default(getattr(art, "language_pair", None))
                 if pair.id not in stems_by_pair:
-                    stems_by_pair[pair.id] = vocab.known_stems(deck, pair=pair)
+                    stems_by_pair[pair.id] = vocab.known_stems(resolved_deck, pair=pair)
                 if known_norm is None:
-                    known_norm = _normalise_deck(deck)
+                    known_norm = _normalise_deck(resolved_deck)
                 cov = self.coverage(
-                    art, deck, sig=sig, known_stems=stems_by_pair[pair.id], known_norm=known_norm
+                    art,
+                    resolved_deck,
+                    sig=fallback_sig if deck_rev is None else None,
+                    deck_rev=deck_rev,
+                    known_stems=stems_by_pair[pair.id],
+                    known_norm=known_norm,
                 )
             data["coverage"] = cov
             state = progress.get(art.slug) or {}

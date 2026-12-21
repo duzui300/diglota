@@ -40,8 +40,9 @@ STOPWORDS = DEFAULT_PAIR.combined_stopwords
 _MIN_WORD = 2
 
 # Where an entry came from, in the order we prefer to show it. A curated phrase
-# beats an inline gloss, which beats the learner's own note.
-_SOURCE_RANK = {"focus": 0, "vocabulary box": 1, "article": 2, "your deck": 3}
+# beats an inline gloss, which beats the learner's own note, which beats the
+# bundled offline lexicon.
+_SOURCE_RANK = {"focus": 0, "vocabulary box": 1, "article": 2, "your deck": 3, "lexicon": 4}
 
 
 @dataclass
@@ -53,10 +54,17 @@ class Entry:
     article_title: str | None = None
     lemma: str | None = None
     pos: str | None = None
+    reading: str | None = None
+    hanja: str | None = None
+    ipa: str | None = None
+    pronunciation_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = {"term": self.term, "gloss": self.gloss, "source": self.source}
-        for key in ("article", "article_title", "lemma", "pos"):
+        for key in (
+            "article", "article_title", "lemma", "pos",
+            "reading", "hanja", "ipa", "pronunciation_note",
+        ):
             value = getattr(self, key)
             if value:
                 data[key] = value
@@ -107,65 +115,112 @@ class Glossary:
     def _add(self, entry: Entry, *, pair: LanguagePair | None = None) -> None:
         if not entry.gloss or not entry.term:
             return
+        dedup_key = (entry.term, entry.gloss, entry.article)
+        build_seen = getattr(self, "_build_seen", None)
         for key in self.keys_for(entry.term, pair=pair or self.pair):
             bucket = self.entries.setdefault(key, [])
-            if any(same.term == entry.term and same.gloss == entry.gloss
-                   and same.article == entry.article for same in bucket):
-                continue
-            bucket.append(entry)
-            bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
+            if build_seen is not None:
+                seen = build_seen.setdefault(key, set())
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+                bucket.append(entry)
+            else:
+                if any(same.term == entry.term and same.gloss == entry.gloss
+                       and same.article == entry.article for same in bucket):
+                    continue
+                bucket.append(entry)
+                bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
 
     # -- building --------------------------------------------------------- #
 
     def build(self, articles: Iterable[Article], deck: Iterable[dict]) -> "Glossary":
         fresh = Glossary(pair=self.pair)
+        fresh._build_seen: dict[str, set[tuple[str, str, str | None]]] = {}
         for article in articles:
             fresh._absorb_article(article)
         for word in deck:
             fresh._absorb_deck_word(word)
+        for bucket in fresh.entries.values():
+            if len(bucket) > 1:
+                bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
+                for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
+                    donor = next((getattr(item, field_name) for item in bucket if getattr(item, field_name)), None)
+                    if donor:
+                        for item in bucket:
+                            if not getattr(item, field_name):
+                                setattr(item, field_name, donor)
+        fresh._build_seen = None
         with self._lock:
             self.entries = fresh.entries
         return self
 
     def _absorb_article(self, article: Article) -> None:
-        pair = get_pair_or_default(getattr(article, "language_pair", None))
+        article_pair_id = getattr(article, "language_pair", None)
+        if article_pair_id and article_pair_id == self.pair.id:
+            pair = self.pair
+        else:
+            pair = get_pair_or_default(article_pair_id)
         target = pair.target
         target_code = getattr(article, "target_lang", target.code)
         # 1. Bold focus phrases with their gloss.
         for item in article.focus_pairs():
             if item.en:
                 self._add(Entry(term=item.es, gloss=item.en, source="focus",
-                                article=article.slug, article_title=article.title), pair=pair)
+                                article=article.slug, article_title=article.title,
+                                reading=item.reading), pair=pair)
 
         # 2. The post-reading vocabulary box.
+        min_word_len = target.min_word_length
         for anchor in article.vocab:
             if not anchor.gloss:
                 continue
             for form in re.split(r"[/,;]", anchor.term):
                 form = form.strip().strip("*").strip()
-                if len(form) < _MIN_WORD:
+                if len(form) < min_word_len:
                     continue
                 self._add(Entry(term=form, gloss=anchor.gloss, source="vocabulary box",
                                 article=article.slug, article_title=article.title), pair=pair)
 
         # 3. Inline glosses.
+        joiner = " " if target.word_spaced else ""
         for block in article.blocks:
             for span in block.spans:
-                if span.lang != target_code or not span.gloss:
+                if span.lang != target_code or not span.gloss or span.target:
                     continue
                 words = target.tokenize(span.text)
                 if not words:
                     continue
-                last = words[-1]
-                if len(last) < _MIN_WORD or target.fold(last) in target.folded_function_words:
+                gloss_units = pair.base.count_units(span.gloss)
+                if gloss_units <= 0:
                     continue
-                gloss_words = len(span.gloss.split())
-                if gloss_words <= 2:
-                    self._add(Entry(term=last, gloss=span.gloss, source="article",
-                                    article=article.slug, article_title=article.title), pair=pair)
-                elif gloss_words <= 4 and len(words) >= gloss_words:
-                    joiner = " " if target.word_spaced else ""
-                    phrase = joiner.join(words[-gloss_words:])
+                if len(words) == 1:
+                    if gloss_units <= 2:
+                        word = words[0]
+                        if len(word) >= min_word_len and target.fold(word) not in target.folded_function_words:
+                            self._add(Entry(term=word, gloss=span.gloss, source="article",
+                                            article=article.slug, article_title=article.title), pair=pair)
+                    continue
+
+                if not pair.base.word_spaced:
+                    if len(words) <= 4 and gloss_units <= 4:
+                        phrase = joiner.join(words)
+                        self._add(Entry(term=phrase, gloss=span.gloss, source="article",
+                                        article=article.slug, article_title=article.title), pair=pair)
+                    continue
+
+                gloss_tokens = pair.base.tokenize(span.gloss)
+                bind_last = (
+                    gloss_units == 1
+                    or (gloss_units == 2 and bool(gloss_tokens) and pair.base.is_function_word(gloss_tokens[0]))
+                )
+                if bind_last:
+                    last = words[-1]
+                    if len(last) >= min_word_len and target.fold(last) not in target.folded_function_words:
+                        self._add(Entry(term=last, gloss=span.gloss, source="article",
+                                        article=article.slug, article_title=article.title), pair=pair)
+                elif 2 <= gloss_units <= 4 and len(words) >= gloss_units:
+                    phrase = joiner.join(words[-gloss_units:])
                     self._add(Entry(term=phrase, gloss=span.gloss, source="article",
                                     article=article.slug, article_title=article.title), pair=pair)
 
@@ -177,14 +232,27 @@ class Glossary:
         if not term:
             return
         pair = get_pair_or_default(word.get("language_pair"))
+        reading = (word.get("reading") or None)
+        hanja = (word.get("hanja") or None)
+        ipa = (word.get("ipa") or None)
+        pronunciation_note = (word.get("pronunciation_note") or None)
         entry = Entry(
             term=term, gloss=gloss, source="your deck",
             lemma=(word.get("lemma") or None), pos=(word.get("pos") or None),
+            reading=reading, hanja=hanja, ipa=ipa,
+            pronunciation_note=pronunciation_note,
         )
         self._add(entry, pair=pair)
         lemma = (word.get("lemma") or "").strip()
         if lemma and pair.target.fold(lemma) != pair.target.fold(term):
-            self._add(Entry(term=lemma, gloss=gloss, source="your deck", pos=entry.pos), pair=pair)
+            self._add(
+                Entry(
+                    term=lemma, gloss=gloss, source="your deck", pos=entry.pos,
+                    reading=reading, hanja=hanja, ipa=ipa,
+                    pronunciation_note=pronunciation_note,
+                ),
+                pair=pair,
+            )
 
     # -- lookup ----------------------------------------------------------- #
 

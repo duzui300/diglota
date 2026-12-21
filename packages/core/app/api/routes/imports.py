@@ -17,12 +17,12 @@ from ... import ingest, levels, transfer
 from ...diglot import Article, content_fingerprint
 from ...fetch import FetchError, blocks_from_text, extract_article, extract_local_document, fetch_url
 from ...ingest import HtmlSource, ImportSource, TextSource, UrlSource
-from ...languages import slugify_text
+from ...languages import get_registry, list_profiles, slugify_text
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
 from ...runtime import App
 from ..deps import get_app, require_article, require_weave_tutor
-from ..schemas import ExtractFileBody, ImportBody, InspectBody, PreviewBody, ShareBody
+from ..schemas import ExtractFileBody, ImportBody, ImportPairBody, InspectBody, PreviewBody, ShareBody
 
 log = logging.getLogger("diglot")
 router = APIRouter()
@@ -170,6 +170,7 @@ def import_inspect(body: InspectBody) -> Any:
         "ok": True,
         "title": title,
         "byline": extracted.get("byline"),
+        "lang": extracted.get("lang"),
         "canonical_url": extracted.get("canonical_url"),
         "source_url": final_url,
         "words": extracted["words"],
@@ -206,6 +207,34 @@ def import_extract(body: ExtractFileBody) -> dict[str, Any]:
 @router.get("/api/import/options")
 def import_options() -> dict[str, Any]:
     return levels.options(pair=get_app().active_pair)
+
+
+@router.post("/api/import/pair")
+def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
+    """Switch the active language pair (narrow route also allowed for Clipper)."""
+    application = get_app()
+    pair_id = body.active_pair.strip().lower()
+    registry = get_registry()
+    parts = pair_id.split("-")
+    if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
+        raise HTTPException(
+            400,
+            f"invalid language pair {pair_id!r}: base and target language must differ",
+        )
+    if not registry.has(pair_id):
+        profiles = ", ".join(p.code for p in list_profiles())
+        raise HTTPException(
+            400,
+            f"unknown language pair {pair_id!r} (available languages: {profiles})",
+        )
+    resolved = registry.get(pair_id)
+    application.settings.update_saved({"active_pair": resolved.id})
+    application.reload_models()
+    return {
+        "ok": True,
+        "active_pair": application.active_pair.id,
+        "language": application.active_pair.to_dict(),
+    }
 
 
 @router.post("/api/import/preview")

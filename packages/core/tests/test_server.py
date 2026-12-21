@@ -547,3 +547,58 @@ def test_a_reset_copies_the_database_first(server, monkeypatch, tmp_path):
         assert saved.execute("SELECT COUNT(*) FROM words").fetchone()[0] == 5
     finally:
         saved.close()
+
+
+def test_ensure_glossary_builds_outside_lock_and_drops_stale_swap(server, monkeypatch):
+    """Rebuilding the glossary must not block readers or publish an empty index mid-build,
+    and must drop a stale build if invalidate_pair_caches() ran concurrently."""
+    import threading
+    from app.glossary import Glossary
+
+    # Warm initial glossary so readers have a populated index before the rebuild.
+    initial = server.ensure_glossary()
+    assert initial.lookup("anales") is not None
+
+    # Trigger a deck mutation so the next ensure_glossary() has to rebuild.
+    server.store.add_word(term="el genoma", lemma="genoma", gloss="the genome")
+
+    build_started = threading.Event()
+    allow_finish = threading.Event()
+    orig_build = Glossary.build
+
+    def slow_build(self, articles, deck):
+        build_started.set()
+        assert allow_finish.wait(timeout=5), "timed out waiting to release slow_build"
+        return orig_build(self, articles, deck)
+
+    monkeypatch.setattr(Glossary, "build", slow_build)
+
+    result_holder: list[Glossary] = []
+    t = threading.Thread(target=lambda: result_holder.append(server.ensure_glossary()))
+    t.start()
+    assert build_started.wait(timeout=5), "slow_build never started"
+
+    # While build is running, _glossary_lock is NOT held and self.glossary is still populated.
+    acquired = server._glossary_lock.acquire(timeout=0.5)
+    assert acquired, "_glossary_lock was held during Glossary.build()"
+    server._glossary_lock.release()
+    assert len(server.glossary) > 0
+    assert server.glossary.lookup("anales") is not None
+
+    # Invalidate pair caches while the rebuild is in flight: the stale swap must be dropped.
+    server.invalidate_pair_caches()
+    allow_finish.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+
+    # The stale build must not have overwritten the invalidated state.
+    assert server._glossary_pair == ""
+    assert server._glossary_revision == -1
+    assert server._glossary_deck == -1
+
+    # Restoring normal build allows the next ensure_glossary() to build fresh with the new word.
+    monkeypatch.setattr(Glossary, "build", orig_build)
+    fresh = server.ensure_glossary()
+    assert fresh.lookup("genoma") is not None
+    assert fresh.lookup("genoma").gloss == "the genome"
+

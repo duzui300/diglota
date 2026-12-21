@@ -64,6 +64,8 @@ log = logging.getLogger("diglot.parser")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.S)
 _ITALIC_GLOSS_RE = re.compile(r"\(\*(.+?)\*\)")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)")
+_RUBY_RE = re.compile(r"\{([^{}|\n]+)\|([^{}|\n]+)\}")
+_MALFORMED_RUBY_RE = re.compile(r"\{([^{}|\n]+)\|\}|\{\|([^{}|\n]+)\}")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _SUP_RE = re.compile(r"<sup>(.*?)</sup>", re.S)
 _HR_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
@@ -82,10 +84,10 @@ _FRONT_MATTER_HEADINGS = (
 _ANCHOR_HEADINGS = ("post-reading anchors", "post reading anchors", "anchors")
 
 # A placeholder is smuggled through word segmentation as a single opaque token.
-_PLACEHOLDER_RE = re.compile("\x00([BG])(\\d+)\x00")
+_PLACEHOLDER_RE = re.compile("\x00([BGA])(\\d+)\x00")
 # ...and it is also a unit boundary, so a placeholder glued to punctuation is
 # still recognised as one. See the split in :func:`parse_spans`.
-_UNIT_SPLIT = re.compile("(\\s+|\x00[BG]\\d+\x00)")
+_UNIT_SPLIT = re.compile("(\\s+|\x00[BGA]\\d+\x00)")
 
 
 # --------------------------------------------------------------------------- #
@@ -138,7 +140,7 @@ def segment(
 
 @dataclass
 class Span:
-    """A run of text in one language, with optional gloss and emphasis."""
+    """A run of text in one language, with optional gloss, emphasis, and reading aids."""
 
     lang: str
     text: str
@@ -147,6 +149,7 @@ class Span:
     # True when the span was bolded in the source, i.e. it is a focus word of
     # the lesson rather than incidental target-language prose.
     target: bool = False
+    annotations: list[dict[str, Any]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"lang": self.lang, "text": self.text}
@@ -156,6 +159,8 @@ class Span:
             out["bold"] = True
         if self.target:
             out["target"] = True
+        if self.annotations:
+            out["annotations"] = [dict(a) for a in self.annotations]
         return out
 
 
@@ -209,9 +214,13 @@ class VocabPair:
     es: str
     en: str | None = None
     count: int = 1
+    reading: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"es": self.es, "en": self.en, "count": self.count}
+        out: dict[str, Any] = {"es": self.es, "en": self.en, "count": self.count}
+        if self.reading:
+            out["reading"] = self.reading
+        return out
 
 
 @dataclass
@@ -229,6 +238,7 @@ class Article:
     source: str
     level: str | None = None
     weave: str | None = None
+    register: str | None = None
     language_pair: str = DEFAULT_PAIR_ID
     base_lang: str = DEFAULT_PAIR.base.code
     target_lang: str = DEFAULT_PAIR.target.code
@@ -248,6 +258,7 @@ class Article:
             "day": self.day,
             "level": self.level,
             "weave": self.weave,
+            "register": self.register,
             "language_pair": self.language_pair,
             "base_lang": self.base_lang,
             "target_lang": self.target_lang,
@@ -279,8 +290,14 @@ class Article:
                     found[key].count += 1
                     if found[key].en is None and span.gloss:
                         found[key].en = span.gloss
+                    if found[key].reading is None and span.annotations:
+                        found[key].reading = _reading_from_span(span)
                 else:
-                    found[key] = VocabPair(es=span.text.strip(), en=span.gloss)
+                    found[key] = VocabPair(
+                        es=span.text.strip(),
+                        en=span.gloss,
+                        reading=_reading_from_span(span) if span.annotations else None,
+                    )
         self._focus_pairs_cache = tuple(found.values())
         return list(self._focus_pairs_cache)
 
@@ -358,6 +375,59 @@ def _clean(text: str) -> str:
     return _strip_links(text)
 
 
+def _extract_annotations(text: str) -> tuple[str, list[dict[str, Any]] | None]:
+    """Parse ``{base|aid}`` inline ruby pairs into plain text plus offset annotations."""
+    cleaned = _MALFORMED_RUBY_RE.sub(lambda m: (m.group(1) or "").strip(), text)
+    if "{" not in cleaned or "|" not in cleaned:
+        return cleaned, None
+    out_parts: list[str] = []
+    annotations: list[dict[str, Any]] = []
+    cursor = 0
+    plain_len = 0
+    for match in _RUBY_RE.finditer(cleaned):
+        prefix = cleaned[cursor : match.start()]
+        if prefix:
+            out_parts.append(prefix)
+            plain_len += len(prefix)
+        base = match.group(1).strip()
+        aid = match.group(2).strip()
+        if base and aid:
+            start = plain_len
+            out_parts.append(base)
+            plain_len += len(base)
+            annotations.append({"base": base, "aid": aid, "start": start, "end": plain_len})
+        elif base:
+            out_parts.append(base)
+            plain_len += len(base)
+        cursor = match.end()
+    tail = cleaned[cursor:]
+    if tail:
+        out_parts.append(tail)
+    return "".join(out_parts), (annotations or None)
+
+
+def _reading_from_span(span: Span) -> str | None:
+    """Build a compact reading string from a span's inline annotations."""
+    if not span.annotations:
+        return None
+    parts: list[str] = []
+    cursor = 0
+    text = span.text
+    for ann in sorted(span.annotations, key=lambda a: int(a.get("start", 0))):
+        start = int(ann.get("start", 0))
+        end = int(ann.get("end", start))
+        if start < cursor or end > len(text):
+            continue
+        if start > cursor:
+            parts.append(text[cursor:start])
+        parts.append(str(ann.get("aid") or ""))
+        cursor = end
+    if cursor < len(text):
+        parts.append(text[cursor:])
+    reading = "".join(parts).strip()
+    return reading if reading and reading != text.strip() else None
+
+
 def _soft_breaks(units: Sequence[str]) -> list[bool]:
     """Mark token positions where a language switch is expected to be cheap.
 
@@ -397,7 +467,14 @@ def _split_units(text: str, pair: LanguagePair) -> list[str]:
         buf: list[str] = []
         cur_kind: str | None = None
         for ch in unit:
-            kind = "t" if is_target(ch) else ("b" if is_base(ch) else "n")
+            in_t = is_target(ch)
+            in_b = is_base(ch)
+            if in_t and not in_b:
+                kind = "t"
+            elif in_b and not in_t:
+                kind = "b"
+            else:
+                kind = "n"
             if cur_kind is not None and kind != "n" and cur_kind != "n" and kind != cur_kind:
                 out.append("".join(buf))
                 buf = [ch]
@@ -417,12 +494,13 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
     seg = resolved.segmenter
     base_code = resolved.base.code
     target_code = resolved.target.code
-    token_re = resolved.target.word_re if resolved.base.script == resolved.target.script else None
+    token_re = resolved.same_script_word_re if resolved.base.script == resolved.target.script else None
 
     text = _clean(raw)
 
     bold_spans: list[str] = []
     gloss_spans: list[str] = []
+    ruby_spans: list[tuple[str, str]] = []
 
     def _take_bold(match: re.Match[str]) -> str:
         bold_spans.append(match.group(1).strip())
@@ -432,8 +510,20 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
         gloss_spans.append(_clean_gloss(match.group(1)))
         return f"\x00G{len(gloss_spans) - 1}\x00"
 
+    def _take_ruby(match: re.Match[str]) -> str:
+        base = match.group(1).strip()
+        aid = match.group(2).strip()
+        if not base:
+            return ""
+        if not aid:
+            return base
+        ruby_spans.append((base, aid))
+        return f"\x00A{len(ruby_spans) - 1}\x00"
+
     text = _ITALIC_GLOSS_RE.sub(_take_gloss, text)
     text = _BOLD_RE.sub(_take_bold, text)
+    text = _MALFORMED_RUBY_RE.sub(lambda m: (m.group(1) or "").strip(), text)
+    text = _RUBY_RE.sub(_take_ruby, text)
     text = _ITALIC_RE.sub(r"\1", text)
 
     units = _split_units(text, resolved)
@@ -443,8 +533,6 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
 
     def _score_text_unit(chunk: str) -> tuple[float, float]:
         if token_re is not None:
-            if any(ch in resolved.target.accent_chars for ch in chunk):
-                return 2.5, 1.0
             words = token_re.findall(chunk)
             if not words:
                 return 0.0, 0.0
@@ -462,18 +550,22 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
         if match:
             kind, index = match.group(1), int(match.group(2))
             if kind == "B":
-                inner_text = bold_spans[index]  # type: ignore[index]
+                inner_text, _ = _extract_annotations(bold_spans[index])  # type: ignore[index]
                 if token_re is not None:
                     inner = token_re.findall(inner_text)
                     own = sum(seg.word_score(w) for w in inner)
-                    if any(ch in resolved.target.accent_chars for ch in inner_text):
-                        own = max(own, 2.5)
                 else:
                     own = seg.word_score(inner_text)
                 scores.append(3.0 if own >= 0 else max(own, -_MAX_SPAN_EVIDENCE))
+                weights.append(1.0)
+            elif kind == "A":
+                base_text, _aid = ruby_spans[index]
+                score, weight = _score_text_unit(base_text)
+                scores.append(score)
+                weights.append(weight)
             else:
                 scores.append(0.0)
-            weights.append(1.0)
+                weights.append(1.0)
             meta.append((kind, index))
             continue
         score, weight = _score_text_unit(unit)
@@ -493,8 +585,28 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
 
         lang = target_code if label == 1 else base_code
         if kind == "B":
-            inner = bold_spans[index]  # type: ignore[index]
-            spans.append(Span(lang=lang, text=inner, bold=True, target=lang == target_code))
+            inner, anns = _extract_annotations(bold_spans[index])  # type: ignore[index]
+            spans.append(
+                Span(
+                    lang=lang,
+                    text=inner,
+                    bold=True,
+                    target=lang == target_code,
+                    annotations=anns,
+                )
+            )
+            pending_break = False
+            continue
+        if kind == "A":
+            base_text, aid_text = ruby_spans[index]
+            spans.append(
+                Span(
+                    lang=lang,
+                    text=base_text,
+                    annotations=[{"base": base_text, "aid": aid_text, "start": 0, "end": len(base_text)}],
+                )
+            )
+            pending_break = False
             continue
         if kind == "G":
             gloss = gloss_spans[index]  # type: ignore[index]
@@ -507,7 +619,13 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
                 spans.append(Span(lang=base_code, text=f"({gloss})"))
             continue
 
-        if spans and spans[-1].lang == lang and not spans[-1].target and not pending_break:
+        if (
+            spans
+            and spans[-1].lang == lang
+            and not spans[-1].target
+            and not spans[-1].annotations
+            and not pending_break
+        ):
             spans[-1].text += unit
         else:
             spans.append(Span(lang=lang, text=unit))
@@ -551,12 +669,11 @@ def _tidy(spans: list[Span]) -> list[Span]:
             if merged:
                 merged[-1].text += span.text
             continue
-        # A span carrying a gloss must not be merged into the next one: the
-        # gloss belongs where the source put it, and merging would push it to
-        # the end of the merged run. That is what put "(*by becoming*)" six
-        # words downstream of "al volverse".
+        # A span carrying a gloss or reading-aid annotations must not be merged
+        # into the next one: glosses and ruby offsets belong where the source put them.
         if (merged and merged[-1].lang == span.lang and merged[-1].bold == span.bold
-                and merged[-1].gloss is None):
+                and merged[-1].gloss is None
+                and not merged[-1].annotations and not span.annotations):
             merged[-1].text += span.text
             if merged[-1].gloss is None:
                 merged[-1].gloss = span.gloss
@@ -567,8 +684,15 @@ def _tidy(spans: list[Span]) -> list[Span]:
     # doubled spaces at the seams.
     for idx, span in enumerate(merged):
         if idx == 0:
-            span.text = span.text.lstrip()
-        span.text = re.sub(r"[ \t]{2,}", " ", span.text)
+            lstrip_text = span.text.lstrip()
+            delta = len(span.text) - len(lstrip_text)
+            if delta and span.annotations:
+                for ann in span.annotations:
+                    ann["start"] = max(0, int(ann.get("start", 0)) - delta)
+                    ann["end"] = max(ann["start"], int(ann.get("end", 0)) - delta)
+            span.text = lstrip_text
+        if not span.annotations:
+            span.text = re.sub(r"[ \t]{2,}", " ", span.text)
     return [s for s in merged if s.text.strip() or s.text == " "]
 
 
@@ -805,7 +929,7 @@ def parse_article(
     resolved_pair: LanguagePair = pair if isinstance(pair, LanguagePair) else get_pair_or_default(pair)
     lines = source.splitlines()
 
-    title = author = url = preview = date = level = weave = None
+    title = author = url = preview = date = level = weave = register = None
     body: list[Block] = []
     vocab_lines: list[str] = []
     grammar_lines: list[str] = []
@@ -904,6 +1028,8 @@ def parse_article(
                     level = value
                 elif "weave" in key or "grain" in key:
                     weave = value.strip().lower()
+                elif "register" in key:
+                    register = value.strip().lower() or None
                 elif "language pair" in key or key == "languages":
                     raw_pair = value.strip().lower()
                     registry = get_registry()
@@ -1005,6 +1131,7 @@ def parse_article(
         source=fallback_slug,
         level=level,
         weave=weave,
+        register=register,
         language_pair=resolved_pair.id,
         base_lang=resolved_pair.base.code,
         target_lang=resolved_pair.target.code,

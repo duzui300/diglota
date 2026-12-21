@@ -171,33 +171,83 @@ async function runSuite(cdp, baseUrl) {
   );
   check('top bar has focused tabs (library, review, stats)', JSON.stringify(navTabs) === JSON.stringify(['library', 'review', 'stats']), JSON.stringify(navTabs));
 
-  const pairOptions = await cdp.evalJson(
-    `Array.from(document.querySelectorAll('#pair-switcher option')).map(o => o.value)`
-  );
-  check('pair switcher includes en-es, en-fr, and ja-ko',
-    pairOptions.includes('en-es') && pairOptions.includes('en-fr') && pairOptions.includes('ja-ko'),
-    JSON.stringify(pairOptions));
+  const pairControl = await cdp.evalJson(`({
+    baseOptions: Array.from(document.querySelectorAll('#pair-base option')).map(o => o.value),
+    targetOptions: Array.from(document.querySelectorAll('#pair-target option')).map(o => o.value),
+    baseValue: document.getElementById('pair-base')?.value || '',
+    targetValue: document.getElementById('pair-target')?.value || '',
+    hasSwap: Boolean(document.getElementById('pair-swap')),
+  })`);
+  check('pair controls expose built-in profiles and swap button',
+    pairControl.hasSwap
+      && ['en', 'es', 'fr', 'ja', 'ko'].every((c) => pairControl.baseOptions.includes(c) && pairControl.targetOptions.includes(c))
+      && pairControl.baseValue === 'en' && pairControl.targetValue === 'es',
+    JSON.stringify(pairControl));
+
+  async function selectPair(baseCode, targetCode) {
+    const current = await cdp.evalJson(`({
+      base: document.getElementById('pair-base')?.value || '',
+      target: document.getElementById('pair-target')?.value || '',
+    })`);
+    if (current.base === baseCode && current.target === targetCode) return;
+    if (current.base === targetCode && current.target === baseCode) {
+      await cdp.evalJson(`document.getElementById('pair-swap').click()`);
+      await cdp.waitFor(
+        `document.getElementById('pair-base')?.value === ${JSON.stringify(baseCode)} && document.getElementById('pair-target')?.value === ${JSON.stringify(targetCode)} && !document.getElementById('pair-base')?.disabled`,
+        10000,
+        `swap pair to ${baseCode}-${targetCode}`,
+      );
+      return;
+    }
+    if (current.base !== baseCode) {
+      await cdp.evalJson(`(() => {
+        const sel = document.getElementById('pair-base');
+        sel.value = ${JSON.stringify(baseCode)};
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        `document.getElementById('pair-base')?.value === ${JSON.stringify(baseCode)} && !document.getElementById('pair-base')?.disabled`,
+        10000,
+        `switch base to ${baseCode}`,
+      );
+    }
+    const afterBase = await cdp.evalJson(`document.getElementById('pair-target')?.value || ''`);
+    if (afterBase !== targetCode) {
+      await cdp.evalJson(`(() => {
+        const sel = document.getElementById('pair-target');
+        sel.value = ${JSON.stringify(targetCode)};
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        `document.getElementById('pair-target')?.value === ${JSON.stringify(targetCode)} && !document.getElementById('pair-target')?.disabled`,
+        10000,
+        `switch target to ${targetCode}`,
+      );
+    }
+  }
 
   const esCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('en-es library renders 7 starter lessons', esCount === 7, `got ${esCount}`);
+  check('en-es library renders 8 starter lessons', esCount === 8, `got ${esCount}`);
 
-  await cdp.evalJson(`(() => {
-    const sel = document.getElementById('pair-switcher');
-    sel.value = 'en-fr';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 4`, 10000, 'en-fr library cards');
+  await selectPair('en', 'fr');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 6`, 10000, 'en-fr library cards');
   const frCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('en-fr library renders 4 starter lessons', frCount === 4, `got ${frCount}`);
+  check('en-fr library renders 6 starter lessons', frCount === 6, `got ${frCount}`);
 
-  await cdp.evalJson(`(() => {
-    const sel = document.getElementById('pair-switcher');
-    sel.value = 'ja-ko';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 2`, 10000, 'ja-ko library cards');
+  await selectPair('en', 'ja');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 3`, 10000, 'en-ja library cards');
+  const enjaCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
+  check('en-ja library renders 3 starter lessons', enjaCount === 3, `got ${enjaCount}`);
+
+  await selectPair('en', 'ko');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 3`, 10000, 'en-ko library cards');
+  const enkoCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
+  check('en-ko library renders 3 starter lessons', enkoCount === 3, `got ${enkoCount}`);
+
+  await selectPair('ja', 'ko');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 5`, 10000, 'ja-ko library cards');
   const jakoCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('ja-ko library renders 2 starter lessons', jakoCount === 2, `got ${jakoCount}`);
+  check('ja-ko library renders 5 starter lessons', jakoCount === 5, `got ${jakoCount}`);
 
   await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
   await cdp.waitFor(`document.querySelectorAll('#prose .es .w').length > 0`, 10000, 'ja-ko reader prose');
@@ -211,12 +261,8 @@ async function runSuite(cdp, baseUrl) {
     jakoSample.targetWords > 10 && jakoSample.glosses > 5 && jakoSample.hasHangul && jakoSample.hasKana,
     JSON.stringify(jakoSample));
 
-  await cdp.evalJson(`(() => {
-    const sel = document.getElementById('pair-switcher');
-    sel.value = 'en-es';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 7`, 10000, 'return to en-es library');
+  await selectPair('en', 'es');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 8`, 10000, 'return to en-es library');
 
   await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
   await cdp.waitFor(`document.querySelectorAll('#prose .es .w').length > 0`, 10000, 'en-es reader prose');
@@ -272,11 +318,13 @@ async function runSuite(cdp, baseUrl) {
   const settingsUi = await cdp.evalJson(`({
     hasDefault: Boolean(document.getElementById('set-base-url') && document.getElementById('set-model') && document.getElementById('settings-test')),
     hasLookup: Boolean(document.getElementById('set-lookup-base-url') && document.getElementById('set-lookup-model') && document.getElementById('settings-lookup-test')),
+    hasTts: Boolean(document.getElementById('settings-tts-presets') && document.getElementById('set-tts-target-voice') && document.getElementById('settings-tts-test') && document.getElementById('settings-tts-cache-clear')),
+    hasPlayerVoice: Boolean(document.getElementById('player-voice')),
     hasRemovedJev: /typesafe|jev/i.test(document.getElementById('modal-body').textContent || ''),
     hasRemovedWarm: /warm_glosses|pre-warm/i.test(document.getElementById('modal-body').textContent || ''),
   })`);
-  check('Settings modal exposes Default AI + Local Word Lookup without removed Jev/warm controls',
-    settingsUi.hasDefault && settingsUi.hasLookup && !settingsUi.hasRemovedJev && !settingsUi.hasRemovedWarm,
+  check('Settings modal exposes Default AI + Local Word Lookup + Voice & Audio TTS without removed Jev/warm controls',
+    settingsUi.hasDefault && settingsUi.hasLookup && settingsUi.hasTts && settingsUi.hasPlayerVoice && !settingsUi.hasRemovedJev && !settingsUi.hasRemovedWarm,
     JSON.stringify(settingsUi));
 
   await cdp.evalJson(`document.querySelector('#settings-lookup-presets [data-lookup-preset="ollama"]').click()`);
@@ -301,6 +349,40 @@ async function runSuite(cdp, baseUrl) {
     JSON.stringify(subTabs));
 
   await cdp.waitFor(`Boolean(document.getElementById('review-reveal'))`, 10000, 'review reveal button');
+
+  // Switch to Produce mode and verify persistent meaning hint, neutral placeholder, and Produce shortcut footer.
+  await cdp.evalJson(`document.querySelector('[data-mode="produce"]').click()`);
+  await cdp.waitFor(`Boolean(document.getElementById('cloze-answer'))`, 10000, 'produce input');
+  const produceUi = await cdp.evalJson(`({
+    hasMeaningHint: Boolean(document.getElementById('produce-meaning-hint')),
+    meaningOutsidePrompt: Boolean(document.getElementById('produce-meaning-hint') && !document.getElementById('produce-prompt')?.contains(document.getElementById('produce-meaning-hint'))),
+    placeholder: document.getElementById('cloze-answer')?.getAttribute('placeholder') || '',
+    shortcutText: document.querySelector('.shortcut-line')?.textContent || '',
+    hearText: document.getElementById('card-hear')?.textContent || '',
+  })`);
+  check('Produce review renders persistent meaning hint and Produce-specific shortcuts',
+    produceUi.hasMeaningHint
+      && produceUi.meaningOutsidePrompt
+      && /Type in /i.test(produceUi.placeholder)
+      && /Enter\s*check/i.test(produceUi.shortcutText)
+      && /Alt\+S\s*hear/i.test(produceUi.shortcutText)
+      && /Alt\+S/i.test(produceUi.hearText),
+    JSON.stringify(produceUi));
+
+  // Verify reveal blurs #cloze-answer so keyboard grading works immediately.
+  await cdp.evalJson(`(() => {
+    const input = document.getElementById('cloze-answer');
+    input.focus();
+    input.value = 'wrong-guess';
+    document.getElementById('cloze-check').click();
+  })()`);
+  await cdp.waitFor(`document.querySelectorAll('#card-grades button').length === 4`, 10000, 'produce grade buttons');
+  const blurredAfterCheck = await cdp.evalJson(`document.activeElement?.id !== 'cloze-answer'`);
+  check('Produce checkCloze blurs #cloze-answer so keyboard shortcuts are unlocked', blurredAfterCheck);
+
+  // Switch back to Recognise mode and grade via FSRS-4.5 (rate Good to verify Undo).
+  await cdp.evalJson(`document.querySelector('[data-mode="recognise"]').click()`);
+  await cdp.waitFor(`Boolean(document.getElementById('review-reveal'))`, 10000, 'recognise reveal button');
   await cdp.evalJson(`document.getElementById('review-reveal').click()`);
   await cdp.waitFor(`document.querySelectorAll('#card-grades button').length === 4`, 10000, 'FSRS grade buttons');
   await cdp.evalJson(`document.querySelector('#card-grades button[data-rating="good"]').click()`);
@@ -312,10 +394,41 @@ async function runSuite(cdp, baseUrl) {
   const cardsInfo = await cdp.evalJson(`({
     rows: document.querySelectorAll('.deck-row').length,
     hasExport: Boolean(document.querySelector('a[href="/api/export.csv"]')),
+    hasEditBtn: Boolean(document.querySelector('[data-edit-card]')),
   })`);
-  check('Saved words tab lists deck rows and Anki CSV export',
-    cardsInfo.rows >= 1 && cardsInfo.hasExport,
+  check('Saved words tab lists deck rows, Edit action, and Anki CSV export',
+    cardsInfo.rows >= 1 && cardsInfo.hasExport && cardsInfo.hasEditBtn,
     JSON.stringify(cardsInfo));
+
+  // Verify inline edit saves gloss + note via PATCH /api/word/{id} without reloading #view.
+  await cdp.evalJson(`document.querySelector('[data-edit-card]').click()`);
+  await cdp.waitFor(`Boolean(document.querySelector('[data-edit-form]'))`, 10000, 'inline edit form');
+  await cdp.evalJson(`(() => {
+    const form = document.querySelector('[data-edit-form]');
+    form.querySelector('input[name="gloss"]').value = 'edited gloss';
+    form.querySelector('input[name="note"]').value = 'custom grammar note';
+    form.requestSubmit();
+  })()`);
+  await cdp.waitFor(`!document.querySelector('[data-edit-form]') && document.querySelector('.deck-note')?.textContent?.includes('custom grammar note')`, 10000, 'inline edit saved');
+  check('Saved words inline edit persists gloss and displays note in place', true);
+
+  // Verify #cards-search keeps DOM identity and focus while searching.
+  await cdp.evalJson(`(() => {
+    const input = document.getElementById('cards-search');
+    window.__cardsSearchEl = input;
+    input.focus();
+    input.value = 'custom grammar';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await new Promise((r) => setTimeout(r, 450));
+  const searchStable = await cdp.evalJson(`({
+    sameNode: document.getElementById('cards-search') === window.__cardsSearchEl,
+    stillFocused: document.activeElement === window.__cardsSearchEl,
+    rows: document.querySelectorAll('.deck-row').length,
+  })`);
+  check('Saved words search preserves input focus and matches note via SQL',
+    searchStable.sameNode && searchStable.stillFocused && searchStable.rows >= 1,
+    JSON.stringify(searchStable));
 
   await cdp.goto(`${baseUrl}/#/stats`);
   await cdp.waitFor(`document.querySelectorAll('.progress-hero .tile').length === 4`, 10000, 'progress hero tiles');

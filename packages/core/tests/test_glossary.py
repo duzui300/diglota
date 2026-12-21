@@ -215,3 +215,210 @@ def test_the_lesson_being_read_wins_over_another_lesson():
     assert glossary.lookup("se vuelve") is not None
     # And the browser is sent both, so it can make the same choice the server would.
     assert len(glossary.compact()["w:se vuelve"]) == 2
+
+
+def test_batch_build_deduplicates_ranks_and_preserves_tie_breaking():
+    from app.glossary import Entry
+
+    art1 = parse_article(
+        ARTICLE.replace("A Test Article", "First Lesson")
+        .replace("**pintan** (*they paint*)", "**pintan** (*first inline*)"),
+        fallback_slug="first-lesson",
+    )
+    art2 = parse_article(
+        ARTICLE.replace("A Test Article", "Second Lesson")
+        .replace("**pintan** (*they paint*)", "**pintan** (*second inline*)"),
+        fallback_slug="second-lesson",
+    )
+    deck = [
+        {"term": "pintan", "lemma": "pintar", "gloss": "deck paint"},
+        {"term": "pintan", "lemma": "pintar", "gloss": "deck paint"},  # duplicate
+        {"term": "anales", "lemma": "anales", "gloss": "deck annals"},
+    ]
+    glossary = Glossary().build([art1, art2, art1], deck)
+
+    # Deduplicated: art1 passed twice does not create duplicate entries.
+    bucket = glossary.entries["w:pintan"]
+    assert [(e.term, e.gloss, e.source, e.article) for e in bucket] == [
+        ("pintan", "first inline", "focus", "first-lesson"),
+        ("pintan", "second inline", "focus", "second-lesson"),
+        ("pintan", "deck paint", "your deck", None),
+    ]
+    # First-seen tie-breaking among equal _SOURCE_RANK entries.
+    assert glossary.lookup("pintan").gloss == "first inline"
+    assert glossary.lookup("pintan", article="second-lesson").gloss == "second inline"
+
+    # Direct _add() outside build() still deduplicates and sorts by _SOURCE_RANK.
+    standalone = Glossary()
+    standalone._add(Entry(term="prueba", gloss="deck gloss", source="your deck"))
+    standalone._add(Entry(term="prueba", gloss="deck gloss", source="your deck"))
+    standalone._add(Entry(term="prueba", gloss="focus gloss", source="focus", article="a1"))
+    assert [(e.gloss, e.source) for e in standalone.entries["w:prueba"]] == [
+        ("focus gloss", "focus"),
+        ("deck gloss", "your deck"),
+    ]
+
+
+# ----------------------------------------- unit-aware inline gloss guards --
+
+
+def test_source_rank_places_lexicon_below_deck():
+    from app.glossary import _SOURCE_RANK
+
+    assert _SOURCE_RANK["focus"] < _SOURCE_RANK["vocabulary box"]
+    assert _SOURCE_RANK["vocabulary box"] < _SOURCE_RANK["article"]
+    assert _SOURCE_RANK["article"] < _SOURCE_RANK["your deck"]
+    assert _SOURCE_RANK["your deck"] < _SOURCE_RANK["lexicon"]
+
+
+def test_ja_ko_multi_word_clauses_do_not_collapse_onto_last_word():
+    """Unspaced base languages like Japanese must never bind a full-clause gloss
+    onto the final Korean word."""
+    from app.languages import JA_KO_PAIR
+
+    doc = """### Article Identification & Preview
+
+- **Article Title:** 市場の朝
+- **Language Pair:** ja-ko
+
+# 市場の朝
+
+土曜日の朝、광장 쪽으로 천천히 걸어가 (*広場の方へゆっくり歩いて*)角で止まった。
+店主は「아저씨 (*おじさん*)」と笑い、따뜻한 커피 (*温かいコーヒー*)を注いだ。
+"""
+    art = parse_article(doc, fallback_slug="ja-ko-guards")
+    assert art is not None
+    glossary = Glossary(pair=JA_KO_PAIR).build([art], [])
+
+    # Long clause (>4 Japanese units) must not bind onto the final verb 걸어가.
+    assert glossary.lookup("걸어가", pair=JA_KO_PAIR) is None
+    # Single-word inline gloss (<=2 units) is preserved.
+    uncle = glossary.lookup("아저씨", pair=JA_KO_PAIR)
+    assert uncle is not None
+    assert uncle.gloss == "おじさん"
+    assert uncle.source == "article"
+    # Short unbolded phrase (len(words) <= 4 and gloss_units <= 4) indexes the full phrase, not words[-1].
+    coffee_phrase = glossary.lookup("따뜻한 커피", pair=JA_KO_PAIR)
+    assert coffee_phrase is not None
+    assert coffee_phrase.gloss == "温かいコーヒー"
+    assert "w:커피" not in glossary.entries
+
+
+def test_bold_multi_word_focus_idioms_do_not_collapse_onto_final_word():
+    """Step 1 already indexes bold focus spans; Step 3 must skip span.target == True."""
+    from app.languages import EN_FR_PAIR, JA_KO_PAIR
+
+    es_doc = """### Article Identification & Preview
+
+- **Article Title:** Idiom ES
+- **Language Pair:** en-es
+
+# Idiom ES
+
+El cambio **sin embargo** (*however*) llega pronto, y **a menudo** (*often*) pasa.
+"""
+    es_art = parse_article(es_doc, fallback_slug="idiom-es")
+    es_g = Glossary().build([es_art], [])
+    assert es_g.lookup("sin embargo").source == "focus"
+    assert "w:embargo" not in es_g.entries
+    assert "w:menudo" not in es_g.entries
+
+    fr_doc = """### Article Identification & Preview
+
+- **Article Title:** Idiom FR
+- **Language Pair:** en-fr
+
+# Idiom FR
+
+Nous lisons **tout à coup** (*suddenly*) dans le jardin.
+"""
+    fr_art = parse_article(fr_doc, fallback_slug="idiom-fr")
+    fr_g = Glossary(pair=EN_FR_PAIR).build([fr_art], [])
+    assert fr_g.lookup("tout à coup", pair=EN_FR_PAIR).source == "focus"
+    assert "w:coup" not in fr_g.entries
+
+    ko_doc = """### Article Identification & Preview
+
+- **Article Title:** Idiom KO
+- **Language Pair:** ja-ko
+
+# Idiom KO
+
+今日は **아침 시장** (*朝市*)へ行きました。
+"""
+    ko_art = parse_article(ko_doc, fallback_slug="idiom-ko")
+    ko_g = Glossary(pair=JA_KO_PAIR).build([ko_art], [])
+    assert ko_g.lookup("아침 시장", pair=JA_KO_PAIR).source == "focus"
+    assert "w:시장" not in ko_g.entries
+
+
+def test_spaced_base_inline_gloss_guards_function_words_phrases_and_drops():
+    doc = """### Article Identification & Preview
+
+- **Article Title:** Spaced Guards
+- **Language Pair:** en-es
+
+# Spaced Guards
+
+Vimos el puente (*the bridge*), bebimos café oscuro (*dark roast*),
+y caminamos por la ciudad antigua (*walking through the old sunlit city at dawn*).
+También hubo un gesto (*...*).
+"""
+    art = parse_article(doc, fallback_slug="spaced-guards")
+    glossary = Glossary().build([art], [])
+
+    # 2-unit gloss starting with a base function word ("the") binds to words[-1].
+    bridge = glossary.lookup("puente")
+    assert bridge is not None
+    assert bridge.gloss == "the bridge"
+    assert bridge.source == "article"
+
+    # 2-unit gloss NOT starting with a function word binds to the 2-word phrase, not words[-1].
+    roast = glossary.lookup("café oscuro")
+    assert roast is not None
+    assert roast.gloss == "dark roast"
+    assert "w:oscuro" not in glossary.entries
+
+    # >4 gloss units is dropped completely.
+    assert "w:antigua" not in glossary.entries
+    assert "w:ciudad antigua" not in glossary.entries
+
+    # Punctuation-only gloss (0 units) is skipped safely.
+    assert "w:gesto" not in glossary.entries
+
+
+def test_single_character_kanji_retained_via_target_min_word_length():
+    """Replacing hardcoded _MIN_WORD = 2 with target.min_word_length retains 1-char kanji."""
+    from app.languages import EN_PROFILE, JA_PROFILE, build_pair
+
+    en_ja = build_pair(EN_PROFILE, JA_PROFILE)
+    doc = """### Article Identification & Preview
+
+- **Article Title:** Mountain Stream
+
+# Mountain Stream
+
+We walked near 山 (*mountain*) and rested beside the water.
+
+---
+
+### POST-READING ANCHORS
+
+**Recycled Vocabulary Box**
+
+- **川** (*river*)
+"""
+    art = parse_article(doc, fallback_slug="en-ja-kanji", pair=en_ja)
+    assert art is not None
+    glossary = Glossary(pair=en_ja).build([art], [])
+
+    mountain = glossary.lookup("山", pair=en_ja)
+    assert mountain is not None
+    assert mountain.gloss == "mountain"
+
+    river = glossary.lookup("川", pair=en_ja)
+    assert river is not None
+    assert river.gloss == "river"
+    assert river.source == "vocabulary box"
+
+

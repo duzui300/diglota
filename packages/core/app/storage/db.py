@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
+from ..languages import fold_text
 from .schema import migrate
 
 
@@ -59,6 +60,12 @@ class Database:
         # handle during shutdown while normal access stays thread-local.
         conn = sqlite3.connect(self.path, timeout=15, isolation_level=None, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.create_function(
+            "diglot_fold",
+            1,
+            lambda value: fold_text(str(value)) if value is not None else "",
+            deterministic=True,
+        )
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=15000")
         return conn

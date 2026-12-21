@@ -11,53 +11,114 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
+from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
 from ...tutor import cache_key
 from ..deps import get_app
-from ..schemas import ClozeBody, ReviewBody, SaveWordBody, UndoReviewBody
+from ..schemas import (
+    ClozeBody,
+    LookupWordBody,
+    ReviewBody,
+    SaveWordBody,
+    UndoReviewBody,
+    UpdateWordBody,
+)
 
 router = APIRouter()
 
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
 
 
 def _csv_safe(value: Any) -> str:
     """Neutralize spreadsheet formula prefixes (CSV injection defense)."""
     text = str(value or "")
-    if text and text[0] in _CSV_FORMULA_PREFIXES:
+    if text and (
+        text[0] in _CSV_FORMULA_PREFIXES
+        or text.lstrip().startswith(_CSV_FORMULA_TRIGGERS)
+    ):
         return "'" + text
     return text
 
 
-@router.get("/api/word/lookup")
-def lookup(
-    term: str,
-    sentence: str = "",
-    slug: str | None = None,
-    deep: bool = False,
-    fresh: bool = False,
-) -> dict[str, Any]:
+@router.post("/api/word/lookup")
+def lookup(body: LookupWordBody) -> dict[str, Any]:
     application = get_app()
-    term = term.strip()
+    term = body.term.strip()
     if not term:
         raise HTTPException(400, "term is required")
 
     pair_id = application.active_pair.id
-    data = application.resolve_word(term, sentence, slug, deep=deep, fresh=fresh)
+    data = application.resolve_word(
+        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh
+    )
     lemma = str(data.get("lemma") or term)
     application.store.log_lookup(
         term=term, lemma=lemma, gloss=data.get("gloss"),
-        article_slug=slug, context=sentence or None, language_pair=pair_id,
+        article_slug=body.slug, context=body.sentence or None, language_pair=pair_id,
     )
     data["looked_up_before"] = application.store.lookup_count(lemma, language_pair=pair_id)
     return data
 
 
+def _article_lexicon_entries(
+    application: Any,
+    slug: str,
+    *,
+    exclude_keys: set[str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Resolve uncovered target-language words in ``slug`` via the offline SQLite lexicon."""
+    lib_entry = application.library.get(slug)
+    if lib_entry is None:
+        return {}
+    article = lib_entry.article
+    pair = get_pair_or_default(getattr(article, "language_pair", application.active_pair.id))
+    target = pair.target
+    target_code = getattr(article, "target_lang", target.code)
+
+    tokens: list[str] = []
+    seen_folded: set[str] = set()
+    for block in article.blocks:
+        for span in block.spans:
+            if span.lang != target_code:
+                continue
+            for token in target.tokenize(span.text):
+                folded = target.fold(token)
+                if not folded or len(folded) < target.min_word_length or folded in seen_folded:
+                    continue
+                if exclude_keys and f"w:{folded}" in exclude_keys:
+                    continue
+                seen_folded.add(folded)
+                tokens.append(token)
+
+    if not tokens:
+        return {}
+    hits = application.lexicons.lookup_many(tokens, pair=pair)
+    return {key: [entry.to_dict()] for key, entry in hits.items()}
+
+
 @router.get("/api/glossary")
-def glossary() -> dict[str, Any]:
+def glossary(slug: str | None = None) -> dict[str, Any]:
     application = get_app()
     index = application.ensure_glossary()
-    return {"entries": index.compact(), "count": len(index)}
+    entries = index.compact()
+    if slug:
+        lex_entries = _article_lexicon_entries(
+            application, slug, exclude_keys=set(entries.keys())
+        )
+        entries.update(lex_entries)
+        return {"entries": entries, "count": len(index), "lexicon_count": len(lex_entries)}
+    return {"entries": entries, "count": len(index)}
+
+
+@router.get("/api/glossary/article/{slug}")
+def article_glossary(slug: str) -> dict[str, Any]:
+    """Return article-scoped offline lexicon entries for uncovered words in ``slug``."""
+    application = get_app()
+    index = application.ensure_glossary()
+    compact_keys = set(index.compact().keys())
+    lex_entries = _article_lexicon_entries(application, slug, exclude_keys=compact_keys)
+    return {"slug": slug, "entries": lex_entries, "count": len(lex_entries)}
 
 
 @router.get("/api/lookups")
@@ -77,34 +138,92 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
     pair_id = application.active_pair.id
     word = application.store.add_word(
         term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
-        note=body.note, article_slug=body.article_slug, context=body.context,
+        note=body.note, reading=body.reading, hanja=body.hanja,
+        ipa=body.ipa, pronunciation_note=body.pronunciation_note,
+        article_slug=body.article_slug, context=body.context,
         language_pair=pair_id,
     )
     return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
 
 
 @router.get("/api/words")
-def words(search: str | None = None) -> dict[str, Any]:
+def words(
+    search: str | None = None,
+    stage: str | None = None,
+    limit: int = DECK_PAGE_LIMIT,
+    offset: int = 0,
+    include_preview: bool = True,
+) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
-    rows = application.store.list_words(limit=DECK_PAGE_LIMIT, language_pair=pair_id)
-    titles = {entry.article.slug: entry.article.title for entry in application.library.all(pair_id=pair_id)}
+    page_limit = max(1, min(int(limit), DECK_PAGE_LIMIT))
+    page_offset = max(0, int(offset))
+    stage_filter = (stage or "").strip().lower() or None
+    if stage_filter == "all":
+        stage_filter = None
+    titles = {
+        entry.article.slug: entry.article.title
+        for entry in application.library.all(pair_id=pair_id)
+    }
+    query = vocab.fold((search or "").strip())
+    matching_slugs = (
+        [slug for slug, title in titles.items() if query in vocab.fold(title)]
+        if query
+        else None
+    )
+    rows = application.store.list_words(
+        limit=page_limit,
+        offset=page_offset,
+        search=query or None,
+        article_slugs=matching_slugs,
+        stage=stage_filter,
+        language_pair=pair_id,
+        include_preview=False,
+    )
     for row in rows:
         row["article_title"] = titles.get(row.get("article_slug") or "", "")
+    if include_preview:
+        application.store.attach_previews(rows)
 
-    query = vocab.fold((search or "").strip())
-    if query:
-        fields = ("term", "gloss", "lemma", "pos", "context", "article_title")
-        rows = [
-            row for row in rows
-            if query in vocab.fold(" ".join(str(row.get(f) or "") for f in fields))
-        ]
+    total = application.store.word_count(language_pair=pair_id)
+    stages = application.store.stage_counts(
+        search=query or None, article_slugs=matching_slugs, language_pair=pair_id
+    )
+    matched = (
+        stages.get(stage_filter, 0)
+        if stage_filter
+        else sum(stages.values())
+    )
     return {
         "words": rows,
-        "total": application.store.word_count(language_pair=pair_id),
-        "limit": DECK_PAGE_LIMIT,
-        "matched": len(rows),
+        "total": total,
+        "limit": page_limit,
+        "offset": page_offset,
+        "matched": matched,
+        "stages": stages,
     }
+
+
+@router.patch("/api/word/{word_id}")
+def update_word(word_id: int, body: UpdateWordBody) -> dict[str, Any]:
+    application = get_app()
+    existing = application.store.get_word(word_id, include_preview=False)
+    if existing is None:
+        raise HTTPException(404, f"no word {word_id}")
+    raw_changes = body.model_dump(exclude_unset=True)
+    changes = {
+        key: (value.strip() or None) if isinstance(value, str) else value
+        for key, value in raw_changes.items()
+    }
+    if changes:
+        application.store.update_word(word_id, **changes)
+    updated = application.store.get_word(word_id, include_preview=False)
+    if updated is None:
+        raise HTTPException(404, f"no word {word_id}")
+    slug = updated.get("article_slug") or ""
+    entry = application.library.get(slug) if slug else None
+    updated["article_title"] = entry.article.title if entry is not None else ""
+    return {"word": updated}
 
 
 @router.delete("/api/word/{word_id}")
@@ -123,6 +242,7 @@ def export_csv() -> StreamingResponse:
     writer.writerow([
         pair.target.name, pair.base.name, "Part of speech",
         "Context", "Article", "Interval (days)", "Stability", "Difficulty",
+        "IPA", "Pronunciation note", "Reading", "Hanja",
     ])
     for row in rows:
         writer.writerow([
@@ -134,6 +254,10 @@ def export_csv() -> StreamingResponse:
             f"{row['interval_days'] or 0:.1f}",
             f"{row['stability'] or 0:.2f}",
             f"{row['difficulty'] or 0:.2f}",
+            _csv_safe(row["ipa"] or ""),
+            _csv_safe(row["pronunciation_note"] or ""),
+            _csv_safe(row["reading"] or ""),
+            _csv_safe(row["hanja"] or ""),
         ])
     buffer.seek(0)
     return StreamingResponse(
@@ -171,7 +295,12 @@ def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
         entry = application.library.get(card.get("article_slug") or "")
         if entry is not None:
             card["context"] = entry.article.context_for(card["term"])
-    return {"cards": cards, "due": application.store.due_count(language_pair=pair_id)}
+    return {
+        "cards": cards,
+        "due": application.store.due_count(language_pair=pair_id),
+        "new_ready": application.store.new_ready_count(language_pair=pair_id),
+        "total_words": application.store.word_count(language_pair=pair_id),
+    }
 
 
 @router.post("/api/review/undo")

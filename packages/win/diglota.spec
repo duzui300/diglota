@@ -16,6 +16,7 @@ HERE = Path(SPECPATH).resolve()          # packages/win
 ROOT = HERE.parents[1]                   # repository root
 CORE = ROOT / "packages" / "core"
 UI = ROOT / "packages" / "ui" / "static"
+LEXICONS = ROOT / "lexicons"
 
 # Uvicorn picks its loop, its HTTP implementation and its lifespan manager by
 # import at runtime, so none of them appear in a static import graph.
@@ -40,6 +41,7 @@ a = Analysis(
         (str(HERE / "diglota_win" / "splash.html"), "diglota_win"),
         (str(HERE / "assets" / "diglota.ico"), "assets"),
         (str(UI), "packages/ui/static"),
+        *([(str(LEXICONS), "lexicons")] if LEXICONS.is_dir() else []),
     ],
     hiddenimports=UVICORN,
     hookspath=[],
