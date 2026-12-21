@@ -108,6 +108,69 @@ const TRIM_PUNCT_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 let activePair = clonePair(DEFAULT_PAIR);
 let availablePairs = [clonePair(DEFAULT_PAIR)];
 let availableProfiles = [cloneProfile(DEFAULT_PAIR.base), cloneProfile(DEFAULT_PAIR.target)];
+let voiceOverrides = readLocalVoiceOverrides();
+
+function readLocalVoiceOverrides() {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('diglot.ttsVoices') : null;
+    const parsed = raw ? JSON.parse(raw) : {};
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalVoiceOverrides(map) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('diglot.ttsVoices', JSON.stringify(map || {}));
+    }
+  } catch { /* private mode */ }
+}
+
+export function getVoiceOverrides() {
+  const out = {};
+  for (const [pairId, roles] of Object.entries(voiceOverrides || {})) {
+    if (roles && typeof roles === 'object') out[pairId] = { ...roles };
+  }
+  return out;
+}
+
+export function setVoiceOverrides(map, { persist = true } = {}) {
+  const next = {};
+  if (map && typeof map === 'object') {
+    for (const [pairId, roles] of Object.entries(map)) {
+      if (!pairId || !roles || typeof roles !== 'object') continue;
+      const clean = {};
+      if (typeof roles.target === 'string' && roles.target.trim()) clean.target = roles.target.trim();
+      if (typeof roles.base === 'string' && roles.base.trim()) clean.base = roles.base.trim();
+      if (clean.target || clean.base) next[String(pairId).toLowerCase()] = clean;
+    }
+  }
+  voiceOverrides = next;
+  if (persist) writeLocalVoiceOverrides(voiceOverrides);
+  return getVoiceOverrides();
+}
+
+export function getVoiceOverride(role = 'target', pairId = activePair.id) {
+  const key = String(pairId || activePair.id || '').toLowerCase();
+  const roleKey = (role === 'base' || role === baseCode()) ? 'base' : 'target';
+  return (voiceOverrides[key] && voiceOverrides[key][roleKey]) || '';
+}
+
+export function setVoiceOverride(role = 'target', voiceId = '', pairId = activePair.id) {
+  const key = String(pairId || activePair.id || '').toLowerCase();
+  if (!key) return getVoiceOverrides();
+  const roleKey = (role === 'base' || role === baseCode()) ? 'base' : 'target';
+  const next = getVoiceOverrides();
+  const entry = { ...(next[key] || {}) };
+  const cleaned = String(voiceId || '').trim();
+  if (cleaned) entry[roleKey] = cleaned;
+  else delete entry[roleKey];
+  if (entry.target || entry.base) next[key] = entry;
+  else delete next[key];
+  return setVoiceOverrides(next, { persist: true });
+}
 
 function cloneReadingAid(aid) {
   if (!aid || typeof aid !== 'object') return null;
@@ -566,42 +629,90 @@ function ttsProfile(role) {
   return (role === 'base' || role === baseCode()) ? activePair.base : activePair.target;
 }
 
-export function pickVoiceFor(voices, role) {
-  const list = Array.isArray(voices) ? voices : [];
-  if (!list.length) return null;
-  const profile = ttsProfile(role);
+const VOICE_NATURAL_RE = /\b(neural|natural)\b/i;
+const VOICE_ENHANCED_RE = /\b(online|premium|enhanced|siri|wavenet|studio|hd)\b/i;
+const VOICE_PROVIDER_RE = /\b(google|microsoft|apple|aria|jenny|guy|dalia|elena|alvaro|nanami|keita|sunhi|injoon)\b/i;
+const VOICE_COMPACT_RE = /\b(compact|espeak|festival|mbrola|flite|pico|eloquence)\b/i;
+
+export function scoreVoice(voice, roleOrProfile = 'target') {
+  if (!voice || !voice.lang) return -1;
+  const profile = (roleOrProfile && typeof roleOrProfile === 'object')
+    ? roleOrProfile
+    : ttsProfile(roleOrProfile);
   const locales = profile.tts_locales && profile.tts_locales.length
     ? profile.tts_locales
     : [profile.code].filter(Boolean);
 
   const normalize = (tag) => String(tag || '').replace(/_/g, '-').toLowerCase();
-  const specific = locales.filter((loc) => loc.includes('-') || loc.includes('_'));
-
-  for (const loc of specific) {
-    const want = normalize(loc);
-    const hit = list.find((v) => normalize(v.lang) === want);
-    if (hit) return hit;
-  }
-
+  const vLang = normalize(voice.lang);
   const code = normalize(profile.code || '');
-  if (code) {
+  const specific = locales.filter((loc) => loc.includes('-') || loc.includes('_')).map(normalize);
+
+  let localeScore = -1;
+  const exactIdx = specific.indexOf(vLang);
+  if (exactIdx >= 0) {
+    localeScore = 100 - Math.min(exactIdx * 6, 30);
+  } else if (code) {
     const prefixRe = new RegExp(`^${escapeRegExp(code)}(?:$|-)`, 'i');
-    const regionalHit = specific.length
-      ? list.find((v) => prefixRe.test(normalize(v.lang))
-          && specific.some((loc) => normalize(v.lang).includes(normalize(loc).split('-')[1])))
-      : null;
-    if (regionalHit) return regionalHit;
-    const anyHit = list.find((v) => prefixRe.test(normalize(v.lang)));
-    if (anyHit) return anyHit;
+    if (prefixRe.test(vLang)) {
+      const regionMatch = specific.some((loc) => {
+        const region = loc.split('-')[1];
+        return region && vLang.includes(`-${region}`);
+      });
+      localeScore = regionMatch ? 75 : 60;
+    }
+  }
+  if (localeScore < 0) {
+    for (let i = 0; i < locales.length; i += 1) {
+      const want = normalize(locales[i]);
+      const re = new RegExp(`^${escapeRegExp(want)}(?:$|-)`, 'i');
+      if (re.test(vLang)) {
+        localeScore = 55 - Math.min(i * 4, 20);
+        break;
+      }
+    }
+  }
+  if (localeScore < 0) return -1;
+
+  const label = `${voice.name || ''} ${voice.voiceURI || ''}`;
+  let quality = 0;
+  if (VOICE_NATURAL_RE.test(label)) quality += 40;
+  if (VOICE_ENHANCED_RE.test(label)) quality += 28;
+  if (VOICE_PROVIDER_RE.test(label)) quality += 16;
+  if (VOICE_COMPACT_RE.test(label)) quality -= 35;
+  if (voice.localService === false) quality += 4;
+
+  return localeScore + quality;
+}
+
+export function listVoicesFor(voices, role = 'target') {
+  const list = Array.isArray(voices) ? voices : [];
+  if (!list.length) return [];
+  const profile = ttsProfile(role);
+  return list
+    .map((voice, index) => ({ voice, score: scoreVoice(voice, profile), index }))
+    .filter((item) => item.score >= 0)
+    .sort((a, b) => (b.score - a.score) || (a.index - b.index))
+    .map((item) => item.voice);
+}
+
+export function pickVoiceFor(voices, role, preferredName = '') {
+  const list = Array.isArray(voices) ? voices : [];
+  if (!list.length) return null;
+
+  const override = String(preferredName || getVoiceOverride(role) || '').trim();
+  if (override) {
+    const lower = override.toLowerCase();
+    const byUri = list.find((v) => v && v.voiceURI && String(v.voiceURI).toLowerCase() === lower);
+    if (byUri) return byUri;
+    const byName = list.find((v) => v && v.name && String(v.name).toLowerCase() === lower);
+    if (byName) return byName;
+    const byLang = list.find((v) => v && v.lang && String(v.lang).replace(/_/g, '-').toLowerCase() === lower);
+    if (byLang) return byLang;
   }
 
-  for (const loc of locales) {
-    const want = normalize(loc);
-    const re = new RegExp(`^${escapeRegExp(want)}(?:$|-)`, 'i');
-    const hit = list.find((v) => re.test(normalize(v.lang)));
-    if (hit) return hit;
-  }
-  return null;
+  const ranked = listVoicesFor(list, role);
+  return ranked.length ? ranked[0] : null;
 }
 
 export function ttsLangFor(role, voice) {
@@ -624,10 +735,14 @@ export function splitSentencePieces(text) {
   return String(text ?? '').split(SENTENCE_SPLIT_RE).filter((piece) => piece.length);
 }
 
-function isNonSpacedProfile(profile, text = '') {
+export function isNonSpacedProfile(profile, text = '') {
   if (profile && profile.word_spaced === false) return true;
   if (profile && (profile.script === 'cjk' || profile.script === 'kana')) return true;
   return profile?.script !== 'hangul' && NON_SPACED_CHAR_RE.test(text);
+}
+
+export function isNonSpacedRole(role = 'target', text = '') {
+  return isNonSpacedProfile(ttsProfile(role), text);
 }
 
 export function splitTargetTokens(text) {

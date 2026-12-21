@@ -91,6 +91,8 @@ export const STAGE_ORDER = [
   ['mature', 'Mature', 'var(--stage-4)'],
 ];
 
+let lastAppliedReadingMode = null;
+
 export function applyPrefs() {
   if (typeof document === 'undefined') return;
   const theme = VALID_THEMES.has(prefs.theme) ? prefs.theme : 'paper';
@@ -103,6 +105,12 @@ export function applyPrefs() {
   document.body.classList.toggle('gloss-adaptive', glossMode === 'adaptive');
   document.body.classList.toggle('gloss-all', glossMode === 'all');
   document.body.classList.toggle('hide-gloss', glossMode === 'off');
+  if (readingMode !== lastAppliedReadingMode) {
+    lastAppliedReadingMode = readingMode;
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('diglota:reading-mode-changed', { detail: { readingMode } }));
+    }
+  }
   syncToggleGroup($$('.theme-switch button'), (b) => b.dataset.themeSet === theme);
   syncToggleGroup($$('#seg-reading-mode [data-reading-mode]'), (btn) => btn.dataset.readingMode === readingMode);
   const glossSeg = $('#seg-gloss-mode');

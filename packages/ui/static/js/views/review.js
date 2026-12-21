@@ -583,7 +583,10 @@ function renderCard({ focusPrimary = false } = {}) {
           <div class="card-aid-hint" id="card-aid-hint" hidden>${hintBits}</div>
         </div>` : ''}
       ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
-      ${context ? `<div class="context" ${targetLangAttr()}>${context}</div>` : ''}`;
+      ${context ? `<div class="context-row">
+        <div class="context" ${targetLangAttr()}>${context}</div>
+        <button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" aria-label="Hear context sentence" title="Hear context sentence">Hear</button>
+      </div>` : ''}`;
   }
 
   const practiceBadge = card.leech
@@ -641,8 +644,16 @@ function renderCard({ focusPrimary = false } = {}) {
 
   $('#card-hear').addEventListener('click', (event) => {
     event.stopPropagation();
-    speak(card.term);
+    speak(card.term, 'target');
   });
+
+  const contextHearBtn = $('#card-context-hear');
+  if (contextHearBtn && card.context) {
+    contextHearBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      speak(card.context, 'target');
+    });
+  }
 
   const hintBtn = $('#card-aid-hint-btn');
   const hintBox = $('#card-aid-hint');

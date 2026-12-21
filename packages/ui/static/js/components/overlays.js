@@ -498,8 +498,11 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
   if (data.sense) bits.push(`<div class="small muted">${escapeHtml(data.sense)}</div>`);
   if (data.note) bits.push(`<div style="margin-top:8px">${escapeHtml(data.note)}</div>`);
   if (data.example) {
-    bits.push(`<div style="margin-top:10px">
-      <div class="ex" ${targetLangAttr()}>${escapeHtml(data.example)}</div>
+    bits.push(`<div class="popover-example-block" style="margin-top:10px">
+      <div class="popover-example-row">
+        <div class="ex" ${targetLangAttr()}>${escapeHtml(data.example)}</div>
+        <button type="button" class="btn ghost xs pop-ex-hear" id="pop-ex-say" aria-label="Hear example sentence" title="Hear example sentence">Hear</button>
+      </div>
       <div class="ex-en">${escapeHtml(data.example_en || '')}</div></div>`);
   }
   if (data.related && data.related.length) {
@@ -510,6 +513,10 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
   }
   $('#pop-body').innerHTML = bits.join('') || '<div class="muted small">No entry.</div>';
   setPopoverBusy(Boolean(provisional));
+  const exSayBtn = $('#pop-ex-say');
+  if (exSayBtn && data.example) {
+    exSayBtn.addEventListener('click', () => speak(data.example, 'target'));
+  }
 
   const lemmaKey = String(data.lemma || '').toLowerCase();
   const displayKey = String(data.display || data.term || word || '').toLowerCase();
@@ -825,7 +832,7 @@ export function wireSelectionBar() {
     hideSelectionBar();
     if (!text) return;
 
-    if (button.dataset.sel === 'speak') { speak(text); return; }
+    if (button.dataset.sel === 'speak') { speak(text, 'auto'); return; }
 
     const anchor = anchorRect || $('#prose');
     if (button.dataset.sel === 'translate') {

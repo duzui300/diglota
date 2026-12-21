@@ -318,11 +318,13 @@ async function runSuite(cdp, baseUrl) {
   const settingsUi = await cdp.evalJson(`({
     hasDefault: Boolean(document.getElementById('set-base-url') && document.getElementById('set-model') && document.getElementById('settings-test')),
     hasLookup: Boolean(document.getElementById('set-lookup-base-url') && document.getElementById('set-lookup-model') && document.getElementById('settings-lookup-test')),
+    hasTts: Boolean(document.getElementById('settings-tts-presets') && document.getElementById('set-tts-target-voice') && document.getElementById('settings-tts-test') && document.getElementById('settings-tts-cache-clear')),
+    hasPlayerVoice: Boolean(document.getElementById('player-voice')),
     hasRemovedJev: /typesafe|jev/i.test(document.getElementById('modal-body').textContent || ''),
     hasRemovedWarm: /warm_glosses|pre-warm/i.test(document.getElementById('modal-body').textContent || ''),
   })`);
-  check('Settings modal exposes Default AI + Local Word Lookup without removed Jev/warm controls',
-    settingsUi.hasDefault && settingsUi.hasLookup && !settingsUi.hasRemovedJev && !settingsUi.hasRemovedWarm,
+  check('Settings modal exposes Default AI + Local Word Lookup + Voice & Audio TTS without removed Jev/warm controls',
+    settingsUi.hasDefault && settingsUi.hasLookup && settingsUi.hasTts && settingsUi.hasPlayerVoice && !settingsUi.hasRemovedJev && !settingsUi.hasRemovedWarm,
     JSON.stringify(settingsUi));
 
   await cdp.evalJson(`document.querySelector('#settings-lookup-presets [data-lookup-preset="ollama"]').click()`);
