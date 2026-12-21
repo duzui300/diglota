@@ -250,7 +250,7 @@ h1, h2, h3, h4 { margin: 0 0 .4em; line-height: 1.25; font-weight: 650; letter-s
 .band-comfortable > i { background: var(--stage-3); }
 .band-stretch     > i { background: var(--stage-2); }
 .band-demanding   > i { background: var(--stage-1); }
-.band-immersion   > i { background: var(--stage-1); opacity: .65; }
+.band-immersion   > i { background: var(--stage-1); }
 
 .coverage-line {
   margin-top: 14px; padding: 11px 13px; font-size: 13.5px; line-height: 1.55;
@@ -1028,9 +1028,9 @@ input:focus, textarea:focus, select:focus {
 .es .w.saved { border-bottom: 1.5px dotted var(--stage-1); }
 .es .w.stage-new { border-bottom: 1.5px dotted var(--stage-1); }
 .es .w.stage-learning { border-bottom: 1.5px dashed var(--stage-2); }
-.es .w.stage-young { border-bottom: 1.5px solid color-mix(in oklab, var(--stage-3) 55%, transparent); }
+.es .w.stage-young { border-bottom: 1.5px solid var(--stage-3); }
 .es .w.stage-mature { border-bottom: 1px solid transparent; }
-.es .w.stage-mature:hover { border-bottom-color: color-mix(in oklab, var(--stage-4) 45%, transparent); }
+.es .w.stage-mature:hover { border-bottom-color: var(--stage-4); }
 .es .w.stage-due {
   border-bottom: 2px solid var(--warn);
   background: color-mix(in oklab, var(--warn) 10%, transparent);
@@ -1040,9 +1040,9 @@ input:focus, textarea:focus, select:focus {
 body.hide-gloss .prose .gloss { display: none; }
 body.gloss-adaptive .prose .gloss.gloss-known {
   display: inline-flex; align-items: baseline; cursor: pointer;
-  color: var(--ink-3); opacity: .48; padding: 0 4px; margin-right: .22em;
+  color: var(--ink-3); opacity: 1; padding: 0 4px; margin-right: .22em;
   border-radius: var(--radius-sm);
-  transition: opacity .15s ease, background-color .15s ease;
+  transition: color .15s ease, background-color .15s ease;
 }
 body.gloss-adaptive .prose .gloss.gloss-known::before { content: "·"; }
 body.gloss-adaptive .prose .gloss.gloss-known::after { content: ""; }
@@ -1050,7 +1050,7 @@ body.gloss-adaptive .prose .gloss.gloss-known .gloss-text { display: none; }
 body.gloss-adaptive .prose .gloss.gloss-known:hover,
 body.gloss-adaptive .prose .gloss.gloss-known:focus-visible,
 body.gloss-adaptive .prose .gloss.gloss-known.gloss-peek {
-  display: inline; opacity: .94; color: var(--ink-2);
+  display: inline; opacity: 1; color: var(--ink-2);
   background: var(--surface-2); padding: 0 4px;
 }
 body.gloss-adaptive .prose .gloss.gloss-known:hover::before,
@@ -1063,8 +1063,8 @@ body.gloss-adaptive .prose .gloss.gloss-known:hover .gloss-text,
 body.gloss-adaptive .prose .gloss.gloss-known:focus-visible .gloss-text,
 body.gloss-adaptive .prose .gloss.gloss-known.gloss-peek .gloss-text { display: inline; }
 
-body.dim-english .prose .en { opacity: .30; transition: opacity .15s ease; }
-body.dim-english .prose .en:hover { opacity: .85; }
+body.dim-english .prose .en { color: var(--ink-3); opacity: 1; transition: color .15s ease; }
+body.dim-english .prose .en:hover { color: var(--ink); }
 body.es-only .prose .en, body.es-only .prose .gloss { display: none; }
 
 .sent-play {
