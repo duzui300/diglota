@@ -6,19 +6,80 @@ import re
 
 from ..types import LanguageProfile, default_content_word, fold_text
 
-_ES_REFLEXIVE = re.compile(r"(?:se|me|te|nos|os|lo|la|le|los|las|les)$")
-_ES_ENDING = re.compile(r"(?:ando|iendo|ado|ido|ar|er|ir|es|os|as|o|a|e|s)$")
+_ES_CLITICS = ("se", "me", "te", "nos", "os", "lo", "la", "le", "los", "las", "les")
+_ES_REFLEXIVE = re.compile(r"(?:" + "|".join(_ES_CLITICS) + r")$")
+
+# High-frequency Spanish irregular forms -> canonical stem (matching folded infinitive stems).
+_ES_IRREGULARS: dict[str, str] = {
+    "tuvo": "ten", "tuve": "ten", "tuviste": "ten", "tuvieron": "ten", "tuvimos": "ten", "tengo": "ten", "tenga": "ten", "tendre": "ten", "tendra": "ten",
+    "hizo": "hac", "hice": "hac", "hiciste": "hac", "hicieron": "hac", "hicimos": "hac", "hago": "hac", "haga": "hac", "hecho": "hac", "hecha": "hac", "hare": "hac", "hara": "hac",
+    "dijo": "dec", "dije": "dec", "dijiste": "dec", "dijeron": "dec", "dijimos": "dec", "digo": "dec", "diga": "dec", "dicho": "dec", "dicha": "dec", "dice": "dec", "dicen": "dec", "dire": "dec", "dira": "dec",
+    "estuvo": "est", "estuve": "est", "estuviste": "est", "estuvieron": "est", "estuvimos": "est", "estoy": "est",
+    "puso": "pon", "puse": "pon", "pusiste": "pon", "pusieron": "pon", "pusimos": "pon", "pongo": "pon", "ponga": "pon", "puesto": "pon", "puesta": "pon", "pondre": "pon", "pondra": "pon",
+    "pudo": "pod", "pude": "pod", "pudiste": "pod", "pudieron": "pod", "pudimos": "pod", "puedo": "pod", "puede": "pod", "pueden": "pod", "pueda": "pod", "podre": "pod", "podra": "pod",
+    "querer": "quer", "quiso": "quer", "quise": "quer", "quisiste": "quer", "quisieron": "quer", "quisimos": "quer", "quiero": "quer", "quiere": "quer", "quieren": "quer", "quiera": "quer", "querre": "quer", "querra": "quer",
+    "supo": "sab", "supe": "sab", "supiste": "sab", "supieron": "sab", "supimos": "sab", "sepa": "sab", "sabre": "sab", "sabra": "sab",
+    "vino": "ven", "vine": "ven", "viniste": "ven", "vinieron": "ven", "vinimos": "ven", "vengo": "ven", "venga": "ven", "viene": "ven", "vienen": "ven", "vendre": "ven", "vendra": "ven",
+    "trajo": "tra", "traje": "tra", "trajiste": "tra", "trajeron": "tra", "trajimos": "tra", "traigo": "tra", "traiga": "tra",
+    "condujo": "conduc", "conduje": "conduc", "condujeron": "conduc",
+    "produjo": "produc", "produje": "produc", "produjeron": "produc",
+    "pide": "ped", "pido": "ped", "piden": "ped", "pidio": "ped", "pidieron": "ped",
+    "sirve": "serv", "sirvo": "serv", "sirven": "serv", "sirvio": "serv", "sirvieron": "serv",
+    "sigue": "seg", "sigo": "seg", "siguen": "seg", "siguio": "seg", "siguieron": "seg",
+    "hubo": "hab", "haya": "hab", "hayan": "hab", "habra": "hab", "habre": "hab",
+    "fue": "ser", "fui": "ser", "fuiste": "ser", "fueron": "ser", "fuimos": "ser", "era": "ser", "eran": "ser", "soy": "ser", "eres": "ser", "somos": "ser",
+    "dio": "dar", "di": "dar", "diste": "dar", "dieron": "dar", "dimos": "dar", "doy": "dar",
+    "vio": "ver", "vi": "ver", "viste": "ver", "vieron": "ver", "vimos": "ver", "veo": "ver", "visto": "ver", "vista": "ver",
+    "escrito": "escrib", "escrita": "escrib", "escritos": "escrib", "escritas": "escrib",
+    "abierto": "abr", "abierta": "abr", "abiertos": "abr", "abiertas": "abr",
+    "vuelto": "volv", "vuelta": "volv", "vueltos": "volv", "vueltas": "volv",
+    "muerto": "mor", "muerta": "mor", "muertos": "mor", "muertas": "mor",
+    "roto": "romp", "rota": "romp", "rotos": "romp", "rotas": "romp",
+    "cubierto": "cubr", "cubierta": "cubr",
+    "descubierto": "descub", "descubierta": "descub",
+}
+
+_ES_SUFFIXES = (
+    "abamos", "iamos", "arian", "erian", "irian", "arias", "erias", "irias",
+    "ieron", "ieran", "iesen", "aremos", "eremos", "iremos",
+    "aria", "eria", "iria", "aron", "aran", "eran", "iran", "aban", "abas",
+    "ando", "iendo", "aste", "iste", "amos", "emos", "imos", "ados", "adas", "idos", "idas",
+    "aba", "ian", "ias", "ado", "ada", "ido", "ida", "are", "ere", "ire", "ara", "era", "ira",
+    "ia", "ar", "er", "ir", "es", "os", "as", "an", "en", "o", "a", "e", "s",
+)
+_ES_ENDING = re.compile(r"(?:" + "|".join(_ES_SUFFIXES) + r")$")
 _ES_MIN_STEM = 3
 
 
 def spanish_stem(word: str) -> str:
-    """Crude Spanish stemmer matching inflections, clitics, and o->ue / e->ie stems."""
+    """Spanish stemmer matching irregulars, tenses, clitics, orthographic shifts, and o->ue/e->ie."""
     text = fold_text(default_content_word(word))
     if len(text) > 6:
         text = _ES_REFLEXIVE.sub("", text)
-    text = text.replace("ue", "o").replace("ie", "e")
+    if text in _ES_IRREGULARS:
+        return _ES_IRREGULARS[text]
     trimmed = _ES_ENDING.sub("", text)
-    return (trimmed if len(trimmed) >= _ES_MIN_STEM else text)[:6]
+    # Orthographic normalizations for preterite/subjunctive shifts (busqué -> busqu -> busc, llegué -> lleg).
+    if trimmed.endswith("qu") and len(trimmed) >= _ES_MIN_STEM + 1:
+        trimmed = trimmed[:-2] + "c"
+    elif trimmed.endswith("gu") and len(trimmed) >= _ES_MIN_STEM + 1:
+        trimmed = trimmed[:-1]
+    stem = trimmed if len(trimmed) >= _ES_MIN_STEM else text
+    stem = stem.replace("ue", "o").replace("ie", "e")
+    return stem[:6]
+
+
+_ES_STEM_RULES = {
+    "normalize": "fold",
+    "pre_suffixes": list(_ES_CLITICS),
+    "pre_suffix_min_len": 7,
+    "irregulars": dict(_ES_IRREGULARS),
+    "replacements": [["ue", "o"], ["ie", "e"]],
+    "suffixes": list(_ES_SUFFIXES),
+    "post_suffix_replacements": [["qu", "c"], ["gu", "g"]],
+    "min_stem": _ES_MIN_STEM,
+    "max_len": 6,
+}
 
 
 _ES_CORE_STOP = frozenset(
@@ -123,4 +184,5 @@ ES_PROFILE = LanguageProfile(
     tts_locales=("es-ES", "es-MX", "es-US", "es-AR", "es-CO", "es"),
     tts_rate=0.92,
     stemmer=spanish_stem,
+    stem_rules=_ES_STEM_RULES,
 )

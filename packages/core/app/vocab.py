@@ -237,14 +237,31 @@ def _article_vocab_profile(
     for block in article.blocks:
         if block.kind not in ("p", "h"):
             continue
+        at_sentence_start = True
         for span in block.spans:
             if span.lang != target_code:
+                stripped = span.text.rstrip()
+                if stripped:
+                    at_sentence_start = bool(resolved.base.sentence_end_re.search(stripped))
                 continue
-            for word in target.tokenize(span.text):
+            prev_end = 0
+            for match in target.word_matches(span.text):
+                gap = span.text[prev_end:match.start()]
+                if gap and target.sentence_end_re.search(gap):
+                    at_sentence_start = True
+                word = match.group(0)
+                prev_end = match.end()
+                if target.is_proper_noun(word, at_sentence_start=at_sentence_start):
+                    at_sentence_start = False
+                    continue
+                at_sentence_start = False
                 folded = target.fold(word)
                 if len(folded) < target.min_word_length or folded in target.folded_function_words:
                     continue
                 counts[folded] += 1
+            tail = span.text[prev_end:].rstrip()
+            if tail:
+                at_sentence_start = bool(target.sentence_end_re.search(tail))
 
     # Store sorted by frequency descending so unknown[:14] requires no sort.
     stemmed = tuple(

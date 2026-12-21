@@ -8,27 +8,123 @@ from ..types import LanguageProfile, default_content_word
 
 KO_WORD_PATTERN = r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+"
 
+# High-frequency irregular conjugated forms -> canonical stem.
+_KO_IRREGULARS: dict[str, str] = {
+    "걸었다": "걷", "걸었어요": "걷", "걸어": "걷", "걸어요": "걷", "걸으면": "걷",
+    "들었다": "듣", "들었어요": "듣", "들어": "듣", "들어요": "듣", "들으면": "듣",
+    "물었다": "묻", "물었어요": "묻", "물어": "묻", "물어요": "묻",
+    "실었다": "싣", "실었어요": "싣",
+    "마셨다": "마시", "마셨어요": "마시", "마셔요": "마시", "마셔": "마시",
+    "가르쳤다": "가르치", "가르쳤어요": "가르치",
+    "기다렸다": "기다리", "기다렸어요": "기다리",
+    "보였다": "보이", "보였어요": "보이",
+    "모였다": "모이", "모였어요": "모이",
+    "됐다": "되", "됐어요": "되", "돼요": "되",
+    "갔다": "가", "갔어요": "가", "가요": "가",
+    "왔다": "오", "왔어요": "오", "와요": "오",
+    "봤다": "보", "봤어요": "보", "봐요": "보",
+    "했다": "하", "했어요": "하", "해요": "하",
+    "썼다": "쓰", "썼어요": "쓰", "써요": "쓰",
+    "불렀다": "부르", "불렀어요": "부르",
+    "몰랐다": "모르", "몰랐어요": "모르",
+    "빨랐다": "빠르", "빨랐어요": "빠르",
+    "달랐다": "다르", "달랐어요": "다르",
+    "추웠다": "춥", "추웠어요": "춥", "추워요": "춥",
+    "더웠다": "덥", "더웠어요": "덥", "더워요": "덥",
+    "어려웠다": "어렵", "어려웠어요": "어렵", "어려워요": "어렵",
+    "쉬웠다": "쉽", "쉬웠어요": "쉽", "쉬워요": "쉽",
+    "도웠다": "돕", "도웠어요": "돕", "도와요": "돕",
+    "지었다": "짓", "지었어요": "짓",
+    "나았다": "낫", "나았어요": "낫",
+}
+
+# Verb/adjective endings ordered longest-first. Checked BEFORE noun particles
+# so verb roots like 바라보다 strip -다 -> 바라보 instead of particle 보다 -> 바라.
+_KO_VERB_ENDINGS = (
+    "었습니다", "았습니다", "였습니다", "했습니다", "셨습니다",
+    "었어요", "았어요", "였어요", "했어요", "셨어요", "겠어요",
+    "습니다", "ㅂ니다", "세요", "으세요",
+    "었다", "았다", "였다", "했다", "셨다", "겠다",
+    "는다", "는데", "지만", "면서", "으면서", "어서", "아서", "해서",
+    "니까", "으니까", "려고", "으려고", "거나", "도록",
+    "어요", "아요", "해요", "네요", "군요", "까요",
+    "고", "면", "으면",
+)
+
 # Ordered longest-first so compound particles strip cleanly before 1-char ones.
-_KO_PARTICLES = (
+_KO_COMPOUND_PARTICLES = (
     "에서는", "으로는", "에게는", "한테서", "에서도", "으로도",
     "부터", "까지", "에서", "에게", "으로", "에는", "에도", "한테",
     "처럼", "보다", "마저", "조차", "밖에", "이나", "이랑",
+)
+
+# Unambiguous 1-char case/topic particles allowed to leave a 1-char noun stem (e.g. 집에 -> 집).
+_KO_SINGLE_PARTICLES = (
     "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "도", "만", "의",
 )
 
 
+def _has_jongseong(ch: str) -> bool:
+    code = ord(ch)
+    return 0xAC00 <= code <= 0xD7A3 and ((code - 0xAC00) % 28) != 0
+
+
 def korean_stem(word: str) -> str:
-    """Strip common Korean case/topic particles when a >= 2-char Hangul stem remains."""
+    """Strip Korean verb/adjective endings and case/topic particles safely."""
     text = unicodedata.normalize("NFKC", default_content_word(word)).strip()
-    if len(text) <= 2:
+    if not text or len(text) <= 1:
         return text
-    for particle in _KO_PARTICLES:
+    if text in _KO_IRREGULARS:
+        return _KO_IRREGULARS[text]
+
+    # 1. Verb/adjective endings (handles multi-char endings like -었다, -었어요, -고, -지만).
+    for ending in _KO_VERB_ENDINGS:
+        if text.endswith(ending):
+            candidate = text[: -len(ending)]
+            if len(candidate) >= 1 and (len(ending) >= 2 or len(candidate) >= 2):
+                # Restore contracted vowel stem for -셨다/-셨어요 (e.g. 마셨다 -> 마시).
+                if ending in ("셨다", "셨어요", "셨습니다") and not _has_jongseong(candidate[-1]):
+                    return candidate + "시"
+                return candidate
+
+    # Plain verb/adjective dictionary ending -다:
+    # - Always strip for 3+ char words (바라보다 -> 바라보, 마시다 -> 마시, 이야기하다 -> 이야기하).
+    # - For 2-char words, strip only when first syllable has a final consonant (걷다 -> 걷, 먹다 -> 먹)
+    #   so 2-char nouns like 바다 ("sea") remain intact.
+    if text.endswith("다"):
+        candidate = text[:-1]
+        if len(candidate) >= 2 or (len(candidate) == 1 and _has_jongseong(candidate[0])):
+            return candidate
+
+    # 2. Compound particles (require >= 2-char stem).
+    if len(text) >= 3:
+        for particle in _KO_COMPOUND_PARTICLES:
+            if text.endswith(particle):
+                candidate = text[: -len(particle)]
+                if len(candidate) >= 2:
+                    return candidate
+
+    # 3. 1-char noun particles (allow 1-char noun stems like 집에 -> 집, 책이 -> 책,
+    #    while preserving 2-char words that do not end in a particle).
+    for particle in _KO_SINGLE_PARTICLES:
         if text.endswith(particle):
             candidate = text[: -len(particle)]
-            if len(candidate) >= 2:
+            if len(candidate) >= 1:
                 return candidate
+
     return text
 
+
+_KO_STEM_RULES = {
+    "normalize": "nfkc",
+    "irregulars": dict(_KO_IRREGULARS),
+    "suffixes": list(_KO_VERB_ENDINGS) + ["다"] + list(_KO_COMPOUND_PARTICLES),
+    "single_char_suffixes": list(_KO_SINGLE_PARTICLES),
+    "preserve_words": ["바다"],
+    "min_stem": 2,
+    "min_single_char_stem": 1,
+    "max_len": 0,
+}
 
 KO_FUNCTION_WORDS = frozenset(
     """그 이 저 것 수 등 및 더 또 그냥 매우 정말 아주 조금 많이 그리고 그러나 하지만
@@ -42,9 +138,13 @@ KO_PROFILE = LanguageProfile(
     name="Korean",
     native_name="한국어",
     script="hangul",
+    direction="ltr",
     word_spaced=True,
     cased=False,
-    proficiency_scale="CEFR",
+    proficiency_scale="TOPIK",
+    proficiency_levels=("TOPIK I-1", "TOPIK I-2", "TOPIK II-3", "TOPIK II-4", "TOPIK II-5", "TOPIK II-6"),
+    lemma_guidance="dictionary form (-다 form for verbs and adjectives, bare noun without particles)",
+    focus_guidance="include at least two multi-word expressions (such as noun+verb collocations, connective patterns, or idiomatic phrases) rather than only single nouns.",
     word_pattern=KO_WORD_PATTERN,
     stopwords=KO_FUNCTION_WORDS,
     function_words=KO_FUNCTION_WORDS,
@@ -56,4 +156,5 @@ KO_PROFILE = LanguageProfile(
     tts_locales=("ko-KR", "ko"),
     tts_rate=0.92,
     stemmer=korean_stem,
+    stem_rules=_KO_STEM_RULES,
 )

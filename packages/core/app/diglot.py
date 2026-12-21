@@ -397,7 +397,14 @@ def _split_units(text: str, pair: LanguagePair) -> list[str]:
         buf: list[str] = []
         cur_kind: str | None = None
         for ch in unit:
-            kind = "t" if is_target(ch) else ("b" if is_base(ch) else "n")
+            in_t = is_target(ch)
+            in_b = is_base(ch)
+            if in_t and not in_b:
+                kind = "t"
+            elif in_b and not in_t:
+                kind = "b"
+            else:
+                kind = "n"
             if cur_kind is not None and kind != "n" and cur_kind != "n" and kind != cur_kind:
                 out.append("".join(buf))
                 buf = [ch]
@@ -417,7 +424,7 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
     seg = resolved.segmenter
     base_code = resolved.base.code
     target_code = resolved.target.code
-    token_re = resolved.target.word_re if resolved.base.script == resolved.target.script else None
+    token_re = resolved.same_script_word_re if resolved.base.script == resolved.target.script else None
 
     text = _clean(raw)
 
@@ -443,8 +450,6 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
 
     def _score_text_unit(chunk: str) -> tuple[float, float]:
         if token_re is not None:
-            if any(ch in resolved.target.accent_chars for ch in chunk):
-                return 2.5, 1.0
             words = token_re.findall(chunk)
             if not words:
                 return 0.0, 0.0
@@ -466,8 +471,6 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
                 if token_re is not None:
                     inner = token_re.findall(inner_text)
                     own = sum(seg.word_score(w) for w in inner)
-                    if any(ch in resolved.target.accent_chars for ch in inner_text):
-                        own = max(own, 2.5)
                 else:
                     own = seg.word_score(inner_text)
                 scores.append(3.0 if own >= 0 else max(own, -_MAX_SPAN_EVIDENCE))

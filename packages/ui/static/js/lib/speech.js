@@ -3,7 +3,7 @@
  */
 
 import { $, $$, toast } from './dom.js';
-import { pickVoiceFor, targetName, ttsLangFor, ttsRateFor } from './language.js';
+import { isWordSpaced, pickVoiceFor, targetName, ttsLangFor, ttsRateFor } from './language.js';
 
 const RATE_STEPS = [0.8, 1.0, 1.2];
 
@@ -161,7 +161,7 @@ function sentenceRuns(sentence, { targetOnly = false } = {}) {
     const text = child.textContent.replace(/\s+/g, ' ').trim();
     if (!text) continue;
     const last = runs[runs.length - 1];
-    if (last && last.role === role) last.text += ` ${text}`;
+    if (last && last.role === role) last.text += isWordSpaced(role) ? ` ${text}` : text;
     else runs.push({ role, text });
   }
   return runs;

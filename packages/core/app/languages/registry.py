@@ -69,6 +69,10 @@ class LanguageRegistry:
         with self._lock:
             base = self.get_profile(base_code)
             target = self.get_profile(target_code)
+            if base.code.strip().lower() == target.code.strip().lower():
+                raise ValueError(
+                    f"base and target language must differ (got {base.code!r})"
+                )
             pair = build_pair(base, target, **kwargs)
             if register:
                 self.register(pair)
@@ -82,6 +86,19 @@ class LanguageRegistry:
             return raw
         return self._aliases.get(raw, raw)
 
+    def _parse_composable(self, key: str) -> tuple[str, str] | None:
+        if not key or "-" not in key:
+            return None
+        parts = key.split("-")
+        if len(parts) != 2:
+            return None
+        base_code, target_code = parts[0].strip().lower(), parts[1].strip().lower()
+        if not base_code or not target_code or base_code == target_code:
+            return None
+        if base_code in self._profiles and target_code in self._profiles:
+            return base_code, target_code
+        return None
+
     def canonical_pair_id(self, pair_id: str | None) -> str:
         """Return the canonical pair id for an id or alias (e.g. ``jp-kr`` -> ``ja-ko``)."""
         with self._lock:
@@ -91,23 +108,32 @@ class LanguageRegistry:
         if not pair_id:
             return False
         with self._lock:
-            return self._resolve_key(pair_id) in self._pairs
+            key = self._resolve_key(pair_id)
+            return key in self._pairs or self._parse_composable(key) is not None
 
     def get(self, pair_id: str | None = None) -> LanguagePair:
-        """Resolve ``pair_id`` (or an alias), falling back to :data:`DEFAULT_PAIR` when omitted."""
+        """Resolve ``pair_id`` (or an alias), composing lazily from registered profiles if needed."""
         with self._lock:
             key = self._resolve_key(pair_id)
             if key in self._pairs:
                 return self._pairs[key]
+            composable = self._parse_composable(key)
+            if composable is not None:
+                return self.create_pair(composable[0], composable[1], register=True)
             raise KeyError(f"unsupported language pair: {pair_id!r}")
 
     def get_or_default(self, pair_id: str | None = None) -> LanguagePair:
-        """Resolve ``pair_id`` (or an alias), falling back safely to :data:`DEFAULT_PAIR` if unknown."""
+        """Resolve ``pair_id`` (or an alias), composing lazily before falling back to :data:`DEFAULT_PAIR`."""
         if not pair_id:
             return DEFAULT_PAIR
         with self._lock:
             key = self._resolve_key(pair_id)
-            return self._pairs.get(key, DEFAULT_PAIR)
+            if key in self._pairs:
+                return self._pairs[key]
+            composable = self._parse_composable(key)
+            if composable is not None:
+                return self.create_pair(composable[0], composable[1], register=True)
+            return DEFAULT_PAIR
 
     def list_pairs(self) -> list[LanguagePair]:
         with self._lock:
