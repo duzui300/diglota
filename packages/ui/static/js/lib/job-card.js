@@ -93,7 +93,7 @@ export function renderJobCardHtml(
     body = `<div class="job-step job-error-detail" style="color:var(--bad)">${escapeHtml(job.error || 'Failed')}</div>`;
     if (showRecovery) {
       const rp = job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
-      const canRetry = Boolean(job.retryable || (rp && (rp.url || rp.text)));
+      const canRetry = Boolean(job.retryable && rp && (rp.url || rp.text));
       const canPaste = Boolean(
         job.suggest_extension
         || (job.error_code && PASTE_RECOVERY_CODES.has(String(job.error_code)))

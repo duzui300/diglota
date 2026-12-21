@@ -94,7 +94,7 @@ export function jobCard(job) {
 async function retryJobById(jobId, host = null) {
   const job = jobState.get(jobId);
   const rp = job && job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
-  if (!rp || (!rp.url && !rp.text)) {
+  if (!job?.retryable || !rp || (!rp.url && !rp.text)) {
     toast('This job cannot be retried automatically. Switch to Paste instead.', 'err');
     return;
   }
@@ -214,6 +214,8 @@ export function openActivity() {
     activityPreviousFocus = saveFocus();
   }
   panel.hidden = false;
+  const scrim = $('#activity-scrim');
+  if (scrim) scrim.hidden = false;
   renderActivity();
   if (typeof panel.focus === 'function') {
     try {
@@ -228,6 +230,8 @@ export function closeActivity({ restore = true } = {}) {
   const panel = $('#activity');
   const wasOpen = Boolean(panel && !panel.hidden);
   if (panel) panel.hidden = true;
+  const scrim = $('#activity-scrim');
+  if (scrim) scrim.hidden = true;
   const prev = activityPreviousFocus;
   activityPreviousFocus = null;
   if (wasOpen && restore) {
@@ -244,6 +248,7 @@ export function initJobs() {
     if ($('#activity').hidden) openActivity(); else closeActivity();
   });
   $('#activity-close')?.addEventListener('click', () => closeActivity());
+  $('#activity-scrim')?.addEventListener('click', () => closeActivity({ restore: false }));
 
   // Exclude #btn-activity so clicking the toggle button does not close then immediately reopen.
   document.addEventListener('mousedown', (event) => {

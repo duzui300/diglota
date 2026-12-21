@@ -1259,7 +1259,16 @@ body.read-player-open .toasts { bottom: 72px; }
 .modal-body { padding: 20px; }
 .panel-inset { background: transparent; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--ink); }
 .settings-quit { border-top: 1px solid var(--line); }
-.activity { top: var(--topbar-h); background: var(--page); border-left: 1px solid var(--line); box-shadow: none; }
+.activity-scrim {
+  position: fixed;
+  top: var(--topbar-h);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 74;
+  background: var(--scrim);
+}
+.activity { top: var(--topbar-h); background: var(--page); border-left: 1px solid var(--line); box-shadow: var(--popover-shadow); }
 .activity-head { border-bottom: 1px solid var(--line); }
 .activity-head h2 { font-family: var(--serif); font-size: 22px; font-weight: 500; }
 .job { background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 14px 0; }
@@ -1819,6 +1828,7 @@ input[type="range"] { accent-color: var(--accent); }
 body.is-reading .topbar { display: none; }
 body.is-reading .reader-bar { top: 0; }
 body.is-reading .rail { top: 64px; max-height: calc(100vh - 88px); }
+body.is-reading .activity-scrim { top: 0; }
 body.is-reading .activity { top: 0; }
 
 .topbar-actions .btn.primary.sm {

@@ -56,7 +56,7 @@ function findPairById(pairId) {
 }
 
 function bindSwitchToPasteEvent() {
-  if (switchToPasteBound || typeof window === 'undefined') return;
+  if (switchToPasteBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   switchToPasteBound = true;
   window.addEventListener('diglota:switch-to-paste', (event) => {
     const detail = event?.detail || {};
@@ -76,6 +76,8 @@ function bindSwitchToPasteEvent() {
     openImport('', title, { mode: 'paste', sourceUrl: url });
   });
 }
+
+bindSwitchToPasteEvent();
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);

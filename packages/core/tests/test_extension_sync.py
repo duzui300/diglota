@@ -1134,6 +1134,30 @@ assert.ok(fallbackHtml.includes('E'.repeat(260)), 'failed error text must not be
 assert.match(fallbackHtml, /data-job-retry="j2"/);
 assert.match(fallbackHtml, /data-job-paste="j2"/);
 
+const blocked403Html = renderJobCardHtml({
+  id: 'j2b',
+  status: 'failed',
+  title: 'Paywalled Post',
+  error: 'HTTP 403 Forbidden',
+  error_code: 'http_403',
+  status_code: 403,
+  retryable: false,
+  suggest_extension: true,
+  retry_params: { url: 'https://example.com/blocked' },
+}, { showDismiss: true, showRecovery: true });
+assert.doesNotMatch(blocked403Html, /data-job-retry=/, 'non-retryable 403 job must not offer Retry');
+assert.match(blocked403Html, /data-job-paste="j2b"/, 'blocked 403 job must offer Switch to Paste');
+
+const retryNoParamsHtml = renderJobCardHtml({
+  id: 'j2c',
+  status: 'failed',
+  title: 'Missing params',
+  error: 'Transient failure',
+  retryable: true,
+  retry_params: null,
+}, { showDismiss: true, showRecovery: true });
+assert.doesNotMatch(retryNoParamsHtml, /data-job-retry=/, 'retryable job without retry_params must not offer Retry');
+
 const popupHtml = renderJobCardHtml({
   id: 'j3',
   status: 'done',
