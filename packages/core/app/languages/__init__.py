@@ -1,7 +1,7 @@
 """Pluggable language-pair support for Diglota."""
 
 from .builder import build_pair, default_shelves
-from .pairs import BUILTIN_PAIRS, EN_ES_PAIR, EN_FR_PAIR, JA_KO_PAIR
+from .pairs import BUILTIN_PAIRS, EN_ES_PAIR, EN_FR_PAIR, EN_JA_PAIR, EN_KO_PAIR, JA_KO_PAIR
 from .profiles import (
     BUILTIN_PROFILES,
     EN_PROFILE,
@@ -52,6 +52,8 @@ __all__ = [
     "DiglotSegmenter",
     "EN_ES_PAIR",
     "EN_FR_PAIR",
+    "EN_JA_PAIR",
+    "EN_KO_PAIR",
     "EN_PROFILE",
     "ES_PROFILE",
     "FR_PROFILE",

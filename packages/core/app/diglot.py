@@ -229,6 +229,7 @@ class Article:
     source: str
     level: str | None = None
     weave: str | None = None
+    register: str | None = None
     language_pair: str = DEFAULT_PAIR_ID
     base_lang: str = DEFAULT_PAIR.base.code
     target_lang: str = DEFAULT_PAIR.target.code
@@ -248,6 +249,7 @@ class Article:
             "day": self.day,
             "level": self.level,
             "weave": self.weave,
+            "register": self.register,
             "language_pair": self.language_pair,
             "base_lang": self.base_lang,
             "target_lang": self.target_lang,
@@ -808,7 +810,7 @@ def parse_article(
     resolved_pair: LanguagePair = pair if isinstance(pair, LanguagePair) else get_pair_or_default(pair)
     lines = source.splitlines()
 
-    title = author = url = preview = date = level = weave = None
+    title = author = url = preview = date = level = weave = register = None
     body: list[Block] = []
     vocab_lines: list[str] = []
     grammar_lines: list[str] = []
@@ -907,6 +909,8 @@ def parse_article(
                     level = value
                 elif "weave" in key or "grain" in key:
                     weave = value.strip().lower()
+                elif "register" in key:
+                    register = value.strip().lower() or None
                 elif "language pair" in key or key == "languages":
                     raw_pair = value.strip().lower()
                     registry = get_registry()
@@ -1008,6 +1012,7 @@ def parse_article(
         source=fallback_slug,
         level=level,
         weave=weave,
+        register=register,
         language_pair=resolved_pair.id,
         base_lang=resolved_pair.base.code,
         target_lang=resolved_pair.target.code,
