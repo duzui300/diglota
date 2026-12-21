@@ -74,7 +74,7 @@
   </div>
 </div>
 
-<main id="view" class="view"></main>
+<main id="view" class="view" tabindex="-1"></main>
 
 <div id="read-player" class="read-player" hidden role="region" aria-label="Read aloud player">
   <div class="read-player-inner">
@@ -89,13 +89,13 @@
   </div>
 </div>
 
-<div id="selection-bar" class="selection-bar" hidden>
+<div id="selection-bar" class="selection-bar" hidden role="toolbar" aria-label="Selection actions">
   <button type="button" data-sel="speak" title="Hear it read aloud">Hear</button>
   <button type="button" data-sel="translate" title="Translate the selection">Translate</button>
   <button type="button" data-sel="explain" title="Explain the grammar">Explain</button>
 </div>
 
-<div id="popover" class="popover" hidden>
+<div id="popover" class="popover" hidden tabindex="-1">
   <div class="popover-head">
     <div>
       <div class="popover-term" id="pop-term"></div>
@@ -136,16 +136,18 @@
   </div>
 </div>
 
-<aside id="activity" class="activity" hidden aria-label="Background activity">
+<aside id="activity" class="activity" hidden aria-label="Background activity" tabindex="-1">
   <div class="activity-head">
     <h2>Activity</h2>
     <button type="button" class="btn ghost xs" id="activity-clear" title="Clear finished jobs">Clear</button>
     <button type="button" class="btn ghost xs" id="activity-close" title="Close (Esc)" aria-label="Close activity (Esc)">Close</button>
   </div>
-  <div class="activity-list" id="activity-list"></div>
+  <div class="activity-list" id="activity-list" role="status" aria-live="polite"></div>
 </aside>
 
 <div id="toasts" class="toasts"></div>
+<div id="live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-live-announcer="polite"></div>
+<div id="live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-live-announcer="assertive"></div>
 
 <script type="module" src="/static/js/main.js"></script>
 </body>

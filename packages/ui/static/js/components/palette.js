@@ -1,7 +1,8 @@
 import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetLangAttr, targetName } from '../lib/language.js';
-import { switchLanguagePair } from '../lib/state.js';
+import { prefs, savePref, switchLanguagePair } from '../lib/state.js';
+import { restoreFocus, saveFocus, setBackgroundInert, trapTab } from '../lib/focus.js';
 import { openImport, openSettings } from '../modals/modals.js';
 import { closePopover, openModal } from './overlays.js';
 import { openCardsWithQuery } from '../views/review.js';
@@ -14,15 +15,6 @@ const CATEGORY_ORDER = [
 
 const EMPTY_LIMITS = { actions: 10, lessons: 6, words: 6 };
 const QUERY_LIMITS = { actions: 8, lessons: 8, words: 10 };
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 
 const cache = {
   lessons: null,
@@ -442,20 +434,7 @@ function bindPaletteEvents(el) {
       return;
     }
     if (event.key === 'Tab') {
-      const focusables = $$(FOCUSABLE_SELECTOR, el).filter((node) => !node.closest('[hidden]'));
-      if (!focusables.length) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey && (document.activeElement === first || !el.contains(document.activeElement))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || !el.contains(document.activeElement))) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTab(event, el);
     }
   });
 
@@ -478,14 +457,15 @@ export function openPalette() {
   const el = ensurePaletteEl();
   if (!el) return;
   bindPaletteEvents(el);
-  if (el.hidden && typeof document !== 'undefined') {
-    previousFocus = document.activeElement;
+  if (el.hidden) {
+    previousFocus = saveFocus();
   }
-  closePopover();
+  closePopover({ restore: false });
   const input = $('#palette-input', el);
   if (input) input.value = '';
   activeIndex = 0;
   el.hidden = false;
+  setBackgroundInert(el, true);
   renderResults();
   ensureCategoryData();
   if (input && typeof input.focus === 'function') {
@@ -493,14 +473,18 @@ export function openPalette() {
   }
 }
 
-export function closePalette() {
+export function closePalette({ restore = true } = {}) {
   if (typeof document === 'undefined') return;
   const el = $('#palette');
-  if (el) el.hidden = true;
+  const wasOpen = Boolean(el && !el.hidden);
+  if (el) {
+    el.hidden = true;
+    setBackgroundInert(el, false);
+  }
   const prev = previousFocus;
   previousFocus = null;
-  if (prev && prev.isConnected && typeof prev.focus === 'function') {
-    prev.focus();
+  if (wasOpen && restore) {
+    restoreFocus(prev);
   }
 }
 
@@ -515,9 +499,17 @@ export function openShortcutsModal() {
   const mod = isMacPlatform() ? '⌘' : 'Ctrl';
   const langLabel = targetName();
   const baseLabel = baseName();
+  const enabled = prefs.shortcutsEnabled !== false;
 
   openModal('Keyboard shortcuts', `
-    <div class="shortcuts-grid">
+    <div class="shortcuts-toggle-bar">
+      <label class="toggle" for="shortcuts-enabled-toggle">
+        <input type="checkbox" id="shortcuts-enabled-toggle" ${enabled ? 'checked' : ''}>
+        <span>Enable single-key shortcuts (<code>?</code>, reader, and review keys)</span>
+      </label>
+      <p class="small muted" style="margin:6px 0 0">${mod}+K and Esc always remain active.</p>
+    </div>
+    <div class="shortcuts-grid${enabled ? '' : ' is-muted'}" id="shortcuts-grid">
       <section class="shortcuts-group">
         <h3>Global</h3>
         <table class="shortcuts-table">
@@ -554,4 +546,14 @@ export function openShortcutsModal() {
         </table>
       </section>
     </div>`);
+
+  const toggle = $('#shortcuts-enabled-toggle');
+  const grid = $('#shortcuts-grid');
+  if (toggle) {
+    toggle.addEventListener('change', () => {
+      savePref('shortcutsEnabled', toggle.checked);
+      if (grid) grid.classList.toggle('is-muted', !toggle.checked);
+      toast(toggle.checked ? 'Single-key shortcuts enabled' : 'Single-key shortcuts disabled');
+    });
+  }
 }

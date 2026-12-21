@@ -1,81 +1,60 @@
-import { $, $$, escapeHtml, mdBlock, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, mdBlock, toast } from '../lib/dom.js';
 import { api, localEntry } from '../lib/api.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
 import { baseName, selectionTarget, setTargetLang, targetLangAttr, targetName } from '../lib/language.js';
+import {
+  focusFirst,
+  restoreFocus,
+  saveFocus,
+  setBackgroundInert,
+  trapTab,
+} from '../lib/focus.js';
 
 let popoverAnchor = null;
+let popoverPreviousFocus = null;
 let lookupController = null;
 let selectionBarBound = false;
 let overlaysInitialized = false;
 let interactingWithSelectionBar = false;
 let selectionBarTimer = null;
 let modalPreviousFocus = null;
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-function getFocusable(root) {
-  if (!root) return [];
-  return $$(FOCUSABLE_SELECTOR, root).filter((el) => !el.closest('[hidden]') && el.getAttribute('aria-hidden') !== 'true');
-}
+let cachedSelectionText = '';
+let cachedSelectionRect = null;
 
 function trapModalTab(event) {
-  if (event.key !== 'Tab') return;
   const modal = $('#modal');
   if (!modal || modal.hidden) return;
   const card = $('.modal-card', modal);
   if (!card) return;
-  const focusables = getFocusable(card);
-  if (!focusables.length) {
-    event.preventDefault();
-    card.focus();
-    return;
-  }
-  const first = focusables[0];
-  const last = focusables[focusables.length - 1];
-  const active = document.activeElement;
-  if (event.shiftKey) {
-    if (active === first || active === card || !card.contains(active)) {
-      event.preventDefault();
-      last.focus();
-    }
-  } else if (active === last || !card.contains(active)) {
-    event.preventDefault();
-    first.focus();
-  }
+  trapTab(event, card);
 }
 
 export function openModal(title, bodyHtml) {
   const modal = $('#modal');
   if (!modal) return;
-  if (modal.hidden && typeof document !== 'undefined') {
-    modalPreviousFocus = document.activeElement;
+  if (modal.hidden) {
+    modalPreviousFocus = saveFocus();
   }
   $('#modal-title').textContent = title;
   $('#modal-body').innerHTML = bodyHtml;
   modal.hidden = false;
+  setBackgroundInert(modal, true);
   const card = $('.modal-card', modal);
-  if (card) {
-    const focusables = getFocusable(card);
-    const target = focusables[0] || card;
-    if (typeof target.focus === 'function') target.focus();
-  }
+  if (card) focusFirst(card);
 }
 
-export function closeModal() {
+export function closeModal({ restore = true } = {}) {
   const modal = $('#modal');
-  if (modal) modal.hidden = true;
+  const wasOpen = Boolean(modal && !modal.hidden);
+  if (modal) {
+    modal.hidden = true;
+    setBackgroundInert(modal, false);
+  }
   const prev = modalPreviousFocus;
   modalPreviousFocus = null;
-  if (prev && prev.isConnected && typeof prev.focus === 'function') {
-    prev.focus();
+  if (wasOpen && restore) {
+    restoreFocus(prev);
   }
 }
 
@@ -245,11 +224,34 @@ export function placePopover(elOrAnchor, maybeAnchor) {
   pop.style.top = `${Math.round(top)}px`;
 }
 
-export function closePopover() {
+function focusPopover(pop) {
+  if (!pop || typeof pop.focus !== 'function') return;
+  try {
+    pop.focus({ preventScroll: true });
+  } catch {
+    pop.focus();
+  }
+}
+
+function setPopoverBusy(busy) {
+  const body = $('#pop-body');
+  if (body) body.setAttribute('aria-busy', busy ? 'true' : 'false');
+}
+
+export function closePopover({ restore = true } = {}) {
   const pop = $('#popover');
+  const wasOpen = Boolean(pop && !pop.hidden);
+  const anchor = popoverAnchor;
+  const prev = popoverPreviousFocus;
   if (pop) pop.hidden = true;
+  setPopoverBusy(false);
   abortActiveStream();
   popoverAnchor = null;
+  popoverPreviousFocus = null;
+  if (wasOpen && restore) {
+    const target = anchor && typeof anchor.focus === 'function' ? anchor : prev;
+    restoreFocus(target);
+  }
 }
 
 export function initOverlays() {
@@ -259,7 +261,7 @@ export function initOverlays() {
   $('#modal-close')?.addEventListener('click', closeModal);
   $('#modal')?.addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
   $('#modal')?.addEventListener('keydown', trapModalTab);
-  $('#pop-close')?.addEventListener('click', closePopover);
+  $('#pop-close')?.addEventListener('click', () => closePopover());
 
   // Capture-phase mousedown closes before a click on another word reopens.
   document.addEventListener('mousedown', (event) => {
@@ -267,7 +269,7 @@ export function initOverlays() {
     if (!pop || pop.hidden) return;
     const target = event.target;
     if (target.closest && (target.closest('#popover') || target.closest('#selection-bar'))) return;
-    closePopover();
+    closePopover({ restore: false });
   }, true);
 
   window.addEventListener('resize', () => {
@@ -278,24 +280,31 @@ export function initOverlays() {
   });
 }
 
-export function showLookupPanel(term, anchor) {
+export function showLookupPanel(term, anchor, statusMessage = 'Asking the tutor…') {
   abortActiveStream();
   const pop = $('#popover');
+  if (pop && pop.hidden) {
+    popoverPreviousFocus = saveFocus();
+  }
   popoverAnchor = anchor;
   const popTerm = $('#pop-term');
   popTerm.removeAttribute('lang');
   popTerm.textContent = term.length > 60 ? `${term.slice(0, 60)}…` : term;
   $('#pop-sub').textContent = 'working…';
-  $('#pop-body').innerHTML = '<div class="loading"><span class="spinner"></span> asking the tutor</div>';
+  $('#pop-body').innerHTML = '<div class="loading"><span class="spinner" aria-hidden="true"></span> asking the tutor</div>';
+  setPopoverBusy(true);
   $('#pop-actions').innerHTML = '';
   pop.hidden = false;
   placePopover(pop, anchor);
+  focusPopover(pop);
+  if (statusMessage) announce(statusMessage);
 }
 
 export function setLookupPanel(term, sub, bodyHtml) {
   $('#pop-term').textContent = term.length > 60 ? `${term.slice(0, 60)}…` : term;
   $('#pop-sub').textContent = sub;
   $('#pop-body').innerHTML = bodyHtml;
+  setPopoverBusy(false);
   const pop = $('#popover');
   if (pop && !pop.hidden && popoverAnchor) placePopover(pop, popoverAnchor);
 }
@@ -311,16 +320,22 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   lookupController = controller;
 
   const pop = $('#popover');
+  if (pop && pop.hidden) {
+    popoverPreviousFocus = saveFocus();
+  }
   popoverAnchor = anchor;
   const popTerm = $('#pop-term');
   popTerm.textContent = word;
   setTargetLang(popTerm);
   $('#pop-sub').textContent = deep ? 'asking the tutor…' : 'looking up…';
-  $('#pop-body').innerHTML = `<div class="loading"><span class="spinner"></span>
+  $('#pop-body').innerHTML = `<div class="loading"><span class="spinner" aria-hidden="true"></span>
     ${deep ? 'asking the tutor for the full entry' : 'looking up'}</div>`;
+  setPopoverBusy(true);
   $('#pop-actions').innerHTML = '';
   pop.hidden = false;
   placePopover(pop, anchor);
+  focusPopover(pop);
+  announce(deep ? `Asking the tutor for ${word}…` : `Looking up ${word}…`);
 
   const local = (deep || fresh) ? null : localEntry(word, slug);
   if (local) {
@@ -348,12 +363,14 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
       paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: false, onSaved });
       return;
     }
+    setPopoverBusy(false);
     $('#pop-sub').textContent = '';
     $('#pop-body').innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
     $('#pop-actions').innerHTML = '<button type="button" class="btn sm ghost" id="pop-retry">Retry</button>';
     $('#pop-retry')?.addEventListener('click', () =>
       lookupWord(word, sentence, slug, anchor, savedTerm, { deep, fresh: true, onSaved }));
     placePopover(pop, anchor);
+    announce(`Lookup failed: ${err.message}`, { politeness: 'assertive' });
     return;
   }
   if (popoverAnchor !== anchor) return;
@@ -363,6 +380,7 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
       paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: false, onSaved });
       return;
     }
+    setPopoverBusy(false);
     $('#pop-sub').textContent = '';
     const detail = data.detail
       ? `<div class="muted small" style="margin-top:4px;opacity:.8">${escapeHtml(data.detail)}</div>`
@@ -374,6 +392,7 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
         lookupWord(word, sentence, slug, anchor, savedTerm, { deep, fresh: true, onSaved }));
     }
     placePopover(pop, anchor);
+    announce(`Lookup failed: ${data.error}`, { politeness: 'assertive' });
     return;
   }
   paintEntry(data, { word, sentence, slug, anchor, savedTerm, provisional: false, onSaved });
@@ -467,9 +486,10 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
     bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map((term) => `<span ${targetLangAttr()}>${escapeHtml(term)}</span>`).join(', ')}</div>`);
   }
   if (provisional) {
-    bits.push('<div class="loading" style="margin-top:8px"><span class="spinner"></span> full entry</div>');
+    bits.push('<div class="loading" style="margin-top:8px"><span class="spinner" aria-hidden="true"></span> full entry</div>');
   }
   $('#pop-body').innerHTML = bits.join('') || '<div class="muted small">No entry.</div>';
+  setPopoverBusy(Boolean(provisional));
 
   const lemmaKey = String(data.lemma || '').toLowerCase();
   const displayKey = String(data.display || data.term || word || '').toLowerCase();
@@ -513,6 +533,8 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
   wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved });
 
   placePopover($('#popover'), anchor);
+  const summary = data.gloss ? `${data.lemma || word}: ${data.gloss}` : `Lookup ready for ${data.lemma || word}`;
+  announce(summary);
 }
 
 export async function explainPassage(text, sentence, anchor) {
@@ -521,9 +543,11 @@ export async function explainPassage(text, sentence, anchor) {
   const controller = startStreamController();
   const existing = $('#pop-explain-out', body);
   if (existing) existing.remove();
+  setPopoverBusy(true);
+  announce('Working out the grammar…');
   body.insertAdjacentHTML('beforeend',
     '<div class="explanation" id="pop-explain-out"><div class="loading">'
-    + '<span class="spinner"></span> working out the grammar</div></div>');
+    + '<span class="spinner" aria-hidden="true"></span> working out the grammar</div></div>');
   placePopover($('#popover'), anchor);
 
   let acc = '';
@@ -542,20 +566,24 @@ export async function explainPassage(text, sentence, anchor) {
         const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
         const out = $('#pop-explain-out');
         if (out) out.innerHTML = mdBlock(finalText);
+        setPopoverBusy(false);
         placePopover($('#popover'), anchor);
+        announce('Grammar explanation ready.');
       },
     });
   } catch (err) {
     if (err && err.name === 'AbortError') return;
     if (popoverAnchor !== anchor) return;
+    setPopoverBusy(false);
     const out = $('#pop-explain-out');
     if (out) out.outerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
     placePopover($('#popover'), anchor);
+    announce(`Explanation failed: ${err.message}`, { politeness: 'assertive' });
   }
 }
 
 async function streamSelectionExplain(text, anchor) {
-  showLookupPanel(text, anchor);
+  showLookupPanel(text, anchor, 'Explaining grammar…');
   const controller = startStreamController();
   let acc = '';
   let rendered = false;
@@ -578,12 +606,14 @@ async function streamSelectionExplain(text, anchor) {
         if (popoverAnchor !== anchor) return;
         const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
         setLookupPanel(text, 'grammar', `<div class="explanation">${mdBlock(finalText)}</div>`);
+        announce('Grammar explanation ready.');
       },
     });
   } catch (err) {
     if (err && err.name === 'AbortError') return;
     if (popoverAnchor !== anchor) return;
     setLookupPanel(text, '', `<div class="muted small">${escapeHtml(err.message)}</div>`);
+    announce(`Explanation failed: ${err.message}`, { politeness: 'assertive' });
   }
 }
 
@@ -592,7 +622,7 @@ async function streamSelectionTranslate(text, target, anchor) {
   const targetLang = targetName();
   const otherLang = target.toLowerCase() === base.toLowerCase() ? targetLang : base;
 
-  showLookupPanel(text, anchor);
+  showLookupPanel(text, anchor, `Translating into ${target}…`);
   $('#pop-sub').textContent = `into ${target}`;
   const actions = $('#pop-actions');
   if (actions) {
@@ -630,18 +660,33 @@ async function streamSelectionTranslate(text, target, anchor) {
           `<div class="gloss-big">${escapeHtml(finalText)}</div>
            <div class="small muted" style="margin-top:6px">translated into ${escapeHtml(target)}</div>`,
         );
+        announce(`Translation into ${target} ready.`);
       },
     });
   } catch (err) {
     if (err && err.name === 'AbortError') return;
     if (popoverAnchor !== anchor) return;
     setLookupPanel(text, '', `<div class="muted small">${escapeHtml(err.message)}</div>`);
+    announce(`Translation failed: ${err.message}`, { politeness: 'assertive' });
   }
 }
 
 export function hideSelectionBar() {
   const bar = $('#selection-bar');
   if (bar) bar.hidden = true;
+  cachedSelectionText = '';
+  cachedSelectionRect = null;
+  interactingWithSelectionBar = false;
+}
+
+export function focusSelectionBar() {
+  const bar = $('#selection-bar');
+  if (!bar || bar.hidden) return false;
+  const firstBtn = $('button:not([disabled])', bar);
+  if (!firstBtn) return false;
+  interactingWithSelectionBar = true;
+  firstBtn.focus();
+  return true;
 }
 
 function captureSelectionRect() {
@@ -663,16 +708,27 @@ function showSelectionBar() {
   const bar = $('#selection-bar');
   if (!bar) return;
   const selection = window.getSelection();
-  if (!selection || selection.isCollapsed) { hideSelectionBar(); return; }
+  if (!selection || selection.isCollapsed) {
+    if (!bar.hidden && bar.contains(document.activeElement)) return;
+    hideSelectionBar();
+    return;
+  }
   const text = selection.toString().trim();
   const prose = $('#prose');
   if (!text || text.length < 2 || !prose || !prose.contains(selection.anchorNode)) {
+    if (!bar.hidden && bar.contains(document.activeElement)) return;
     hideSelectionBar();
     return;
   }
   const rect = captureSelectionRect();
-  if (!rect) { hideSelectionBar(); return; }
+  if (!rect) {
+    if (!bar.hidden && bar.contains(document.activeElement)) return;
+    hideSelectionBar();
+    return;
+  }
 
+  cachedSelectionText = text;
+  cachedSelectionRect = rect;
   bar.hidden = false;
   const width = bar.offsetWidth || 220;
   const topbarH = currentHeaderHeight();
@@ -704,6 +760,27 @@ export function wireSelectionBar() {
   const bar = $('#selection-bar');
   if (bar) {
     bar.addEventListener('mousedown', () => { interactingWithSelectionBar = true; });
+    bar.addEventListener('focusin', () => { interactingWithSelectionBar = true; });
+    bar.addEventListener('focusout', (event) => {
+      const next = event.relatedTarget;
+      if (next && bar.contains(next)) return;
+      interactingWithSelectionBar = false;
+      setTimeout(() => {
+        if (bar.contains(document.activeElement)) return;
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) hideSelectionBar();
+      }, 0);
+    });
+    bar.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+      const buttons = $$('button:not([disabled])', bar);
+      if (!buttons.length) return;
+      const idx = buttons.indexOf(document.activeElement);
+      if (idx < 0) return;
+      event.preventDefault();
+      const delta = event.key === 'ArrowRight' ? 1 : -1;
+      buttons[(idx + delta + buttons.length) % buttons.length].focus();
+    });
   }
 
   $$('#selection-bar button').forEach((button) => button.addEventListener('mousedown', (event) => {
@@ -713,8 +790,9 @@ export function wireSelectionBar() {
 
   $$('#selection-bar button').forEach((button) => button.addEventListener('click', async () => {
     const selection = window.getSelection();
-    const text = (selection ? selection.toString() : '').trim();
-    const anchorRect = captureSelectionRect();
+    const liveText = (selection ? selection.toString() : '').trim();
+    const text = liveText || cachedSelectionText;
+    const anchorRect = captureSelectionRect() || cachedSelectionRect;
     interactingWithSelectionBar = false;
     hideSelectionBar();
     if (!text) return;

@@ -2,6 +2,7 @@ import { $, $$, toast } from '../lib/dom.js';
 import { api, invalidateGlossary } from '../lib/api.js';
 import { targetName } from '../lib/language.js';
 import { cleanJobTitle, renderJobCardHtml } from '../lib/job-card.js';
+import { restoreFocus, saveFocus } from '../lib/focus.js';
 import { closeModal } from './overlays.js';
 
 export const jobState = new Map();
@@ -11,6 +12,7 @@ let eventSource = null;
 let pollTimer = null;
 let reconnectTimer = null;
 let jobsInitialized = false;
+let activityPreviousFocus = null;
 
 export function onJobUpdate(fn) {
   if (typeof fn !== 'function') return () => {};
@@ -96,7 +98,7 @@ export function renderActivity() {
   }));
   $$('[data-job-open]', list).forEach((button) => button.addEventListener('click', () => {
     const slug = button.dataset.jobOpen;
-    closeActivity();
+    closeActivity({ restore: false });
     location.hash = `#/read/${encodeURIComponent(slug)}`;
   }));
 }
@@ -122,13 +124,31 @@ export function renderJobDetail(jobId) {
 
 export function openActivity() {
   const panel = $('#activity');
-  if (panel) panel.hidden = false;
+  if (!panel) return;
+  if (panel.hidden) {
+    activityPreviousFocus = saveFocus();
+  }
+  panel.hidden = false;
   renderActivity();
+  if (typeof panel.focus === 'function') {
+    try {
+      panel.focus({ preventScroll: true });
+    } catch {
+      panel.focus();
+    }
+  }
 }
 
-export function closeActivity() {
+export function closeActivity({ restore = true } = {}) {
   const panel = $('#activity');
+  const wasOpen = Boolean(panel && !panel.hidden);
   if (panel) panel.hidden = true;
+  const prev = activityPreviousFocus;
+  activityPreviousFocus = null;
+  if (wasOpen && restore) {
+    const trigger = $('#btn-activity');
+    restoreFocus(prev || trigger, trigger && !trigger.hidden ? trigger : null);
+  }
 }
 
 export function initJobs() {
@@ -138,7 +158,7 @@ export function initJobs() {
   $('#btn-activity')?.addEventListener('click', () => {
     if ($('#activity').hidden) openActivity(); else closeActivity();
   });
-  $('#activity-close')?.addEventListener('click', closeActivity);
+  $('#activity-close')?.addEventListener('click', () => closeActivity());
 
   // Exclude #btn-activity so clicking the toggle button does not close then immediately reopen.
   document.addEventListener('mousedown', (event) => {
@@ -146,7 +166,7 @@ export function initJobs() {
     if (!panel || panel.hidden) return;
     const target = event.target;
     if (target && target.closest && (target.closest('#activity') || target.closest('#btn-activity'))) return;
-    closeActivity();
+    closeActivity({ restore: false });
   }, true);
   $('#activity-clear')?.addEventListener('click', async () => {
     try {

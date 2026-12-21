@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   STAGE_ORDER,
@@ -230,9 +230,16 @@ export async function viewCards() {
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  view.setAttribute('aria-busy', 'true');
+  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading saved words…</span></div>';
+  announce('Loading saved words…');
 
-  const data = await api(`/api/words?search=${encodeURIComponent(cardsState.query)}&include_preview=false`);
+  let data;
+  try {
+    data = await api(`/api/words?search=${encodeURIComponent(cardsState.query)}&include_preview=false`);
+  } finally {
+    view.setAttribute('aria-busy', 'false');
+  }
   cardsState.rows = data.words || [];
   cardsState.total = data.total || 0;
   cardsState.limit = data.limit || 0;
@@ -247,7 +254,7 @@ export async function viewCards() {
     <div class="page-head cards-head">
       <div>
         <h1>Saved words</h1>
-        <p class="muted" id="cards-summary"></p>
+        <p class="muted" id="cards-summary" role="status" aria-live="polite"></p>
       </div>
       <div class="row">
         <a class="btn ghost sm" href="/api/export.csv">Export for Anki</a>
@@ -323,9 +330,16 @@ export async function viewReview() {
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  view.setAttribute('aria-busy', 'true');
+  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading review…</span></div>';
+  announce('Loading review…');
 
-  const data = await api('/api/review');
+  let data;
+  try {
+    data = await api('/api/review');
+  } finally {
+    view.setAttribute('aria-busy', 'false');
+  }
   session = createSession(data.cards || []);
   const langLabel = targetName();
   const savedCount = statusInfo?.words ?? null;
@@ -390,7 +404,7 @@ export async function viewReview() {
     reviewMode = button.dataset.mode;
     store.set('reviewMode', reviewMode);
     $$('[data-mode]', view).forEach((b) => b.classList.toggle('active', b.dataset.mode === reviewMode));
-    renderCard();
+    renderCard({ focusPrimary: true });
   }));
 
   $('#review-auto-audio').addEventListener('change', (event) => {
@@ -458,7 +472,7 @@ function renderSummary(stage) {
   if (practiceBtn) {
     practiceBtn.addEventListener('click', () => {
       session = createSession(missed.map((card) => ({ ...card, _relearning: true })));
-      renderCard();
+      renderCard({ focusPrimary: true });
     });
   }
 
@@ -502,7 +516,7 @@ function upgradeClozeFromTutor(card, generation) {
   }).catch(() => {});
 }
 
-function renderCard() {
+function renderCard({ focusPrimary = false } = {}) {
   const stage = $('#review-stage');
   if (!stage) return;
   renderGeneration += 1;
@@ -511,6 +525,10 @@ function renderCard() {
   if (session.index >= session.queue.length) {
     session.revealed = false;
     renderSummary(stage);
+    if (focusPrimary) {
+      const nextAction = $('#review-practice-missed', stage) || $('.review-summary a, .review-summary button', stage);
+      if (nextAction && typeof nextAction.focus === 'function') nextAction.focus();
+    }
     return;
   }
 
@@ -586,7 +604,7 @@ function renderCard() {
             Show answer <kbd class="kbd">Space</kbd>
           </button>
         </div>`}
-      <div id="card-answer"></div>
+      <div id="card-answer" role="status" aria-live="polite"></div>
     </div>
     <div id="card-grades"></div>
     <p class="shortcut-line small muted">
@@ -642,6 +660,9 @@ function renderCard() {
       if (event.target.closest('button, a, input, textarea, select, label')) return;
       revealCard();
     });
+    if (focusPrimary && revealBtn && typeof revealBtn.focus === 'function') {
+      revealBtn.focus();
+    }
     if (reviewAutoAudio) {
       speak(card.term);
     }
@@ -721,6 +742,10 @@ function renderGrades(card) {
     </button>`).join('')}</div>`;
   $$('#card-grades button').forEach((button) =>
     button.addEventListener('click', () => gradeCard(button.dataset.rating)));
+  const firstGrade = $('#card-grades button');
+  if (firstGrade && typeof firstGrade.focus === 'function') {
+    firstGrade.focus();
+  }
 }
 
 export function revealCard() {
@@ -814,7 +839,7 @@ export async function gradeCard(rating) {
 
   session.busy = false;
   session.index += 1;
-  renderCard();
+  renderCard({ focusPrimary: true });
 }
 
 export async function undoLastReview() {
@@ -858,7 +883,7 @@ export async function undoLastReview() {
 
   session.lastAction = null;
   session.busy = false;
-  renderCard();
+  renderCard({ focusPrimary: true });
   refreshDuePill();
   toast('Undid last rating');
 }

@@ -1,7 +1,9 @@
 import { $, $$, escapeHtml, safeHttpUrl, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
+  prefs,
   refreshDuePill,
+  savePref,
   statusInfo,
   store,
 } from '../lib/state.js';
@@ -437,6 +439,17 @@ export async function openSettings() {
       </div>
     </section>
 
+    <section class="settings-section settings-shortcuts-card">
+      <div class="settings-section-head">
+        <h3>Keyboard shortcuts</h3>
+      </div>
+      <p class="small muted" style="margin:4px 0 10px">Disable single-key shortcuts if you use voice dictation or prefer not to trigger actions from unmodified letter keys. Quick switcher (Ctrl/Cmd+K) and Esc stay active.</p>
+      <label class="toggle" for="set-shortcuts-enabled">
+        <input type="checkbox" id="set-shortcuts-enabled" ${prefs.shortcutsEnabled !== false ? 'checked' : ''}>
+        <span>Enable single-key shortcuts</span>
+      </label>
+    </section>
+
     <div class="row settings-footer">
       <button type="button" class="btn primary" id="settings-save">Save settings</button>
       <span class="spacer"></span>
@@ -473,6 +486,14 @@ export async function openSettings() {
       toast(err.message, 'err');
     }
   };
+
+  const shortcutsToggle = $('#set-shortcuts-enabled');
+  if (shortcutsToggle) {
+    shortcutsToggle.addEventListener('change', () => {
+      savePref('shortcutsEnabled', shortcutsToggle.checked);
+      toast(shortcutsToggle.checked ? 'Single-key shortcuts enabled' : 'Single-key shortcuts disabled');
+    });
+  }
 
   $('#settings-save').addEventListener('click', () => {
     const body = {

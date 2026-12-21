@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, fold, hostOf, mdInline, safeHttpUrl, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold, hostOf, mdInline, safeHttpUrl, toast } from '../lib/dom.js';
 import { api, ensureGlossary, localEntry } from '../lib/api.js';
 import {
   applyPrefs,
@@ -126,7 +126,10 @@ function renderSentence(runs, knownStages, savedSet) {
     if (run.endsSpan && span.gloss) {
       const known = isSpanMature(span.text, knownStages, savedSet);
       const glossClass = known ? 'gloss gloss-known' : 'gloss';
-      const glossExtra = known ? ' tabindex="0" title="Known word — hover or tap to peek"' : '';
+      const wordLabel = String(span.text || '').trim();
+      const glossExtra = known
+        ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle gloss for ${escapeHtml(wordLabel)}" title="Known word — hover or tap to peek"`
+        : '';
       gloss = `<span class="${glossClass}"${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
     }
     return `<span class="${classes}" ${targetLangAttr()}>${targetWordsHtml(run.text, knownStages, savedSet)}</span>${gloss}`;
@@ -361,10 +364,17 @@ function refreshAdaptiveGlosses() {
     const known = isSpanMature(prev.textContent || '', readerState.knownStages, readerState.saved);
     glossEl.classList.toggle('gloss-known', known);
     if (known) {
+      const wordLabel = (prev.textContent || '').trim();
       glossEl.setAttribute('tabindex', '0');
+      glossEl.setAttribute('role', 'button');
+      glossEl.setAttribute('aria-expanded', String(glossEl.classList.contains('gloss-peek')));
+      glossEl.setAttribute('aria-label', `Toggle gloss for ${wordLabel}`);
       glossEl.title = 'Known word — hover or tap to peek';
     } else {
       glossEl.removeAttribute('tabindex');
+      glossEl.removeAttribute('role');
+      glossEl.removeAttribute('aria-expanded');
+      glossEl.removeAttribute('aria-label');
       glossEl.removeAttribute('title');
       glossEl.classList.remove('gloss-peek');
     }
@@ -509,7 +519,8 @@ function wireReader(article) {
     const glossEl = event.target.closest('.gloss.gloss-known');
     if (glossEl) {
       event.preventDefault();
-      glossEl.classList.toggle('gloss-peek');
+      const expanded = glossEl.classList.toggle('gloss-peek');
+      glossEl.setAttribute('aria-expanded', String(expanded));
       return;
     }
 
@@ -543,7 +554,8 @@ function wireReader(article) {
     const glossEl = event.target.closest('.gloss.gloss-known');
     if (glossEl) {
       event.preventDefault();
-      glossEl.classList.toggle('gloss-peek');
+      const expanded = glossEl.classList.toggle('gloss-peek');
+      glossEl.setAttribute('aria-expanded', String(expanded));
       return;
     }
     const wordEl = event.target.closest('.w');
@@ -656,7 +668,9 @@ export async function viewReader(slug) {
   setActiveTab('library');
   const view = $('#view');
   view.className = 'view';
-  view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  view.setAttribute('aria-busy', 'true');
+  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading article…</span></div>';
+  announce('Loading article…');
 
   let article;
   try {
@@ -664,6 +678,8 @@ export async function viewReader(slug) {
   } catch (err) {
     view.innerHTML = `<div class="empty"><h3>Could not open that article</h3><p>${escapeHtml(err.message)}</p></div>`;
     return;
+  } finally {
+    view.setAttribute('aria-busy', 'false');
   }
 
   const progress = article.progress || {};
@@ -708,7 +724,7 @@ export async function viewReader(slug) {
             <strong>${knownPct}%</strong> of the ${escapeHtml(langLabel)} words here are already in your deck.
             ${escapeHtml(coverage.advice || '')}
             ${(text.unknown || []).length ? `<div class="unknown-words"><span class="muted">New to you</span>
-              ${text.unknown.slice(0, 10).map((word) => `<span class="chip" ${targetLangAttr()} data-look="${escapeHtml(word)}">${escapeHtml(word)}</span>`).join('')}
+              ${text.unknown.slice(0, 10).map((word) => `<button type="button" class="chip" ${targetLangAttr()} data-look="${escapeHtml(word)}">${escapeHtml(word)}</button>`).join('')}
             </div>` : ''}
           </div>` : ''}
         </div>
