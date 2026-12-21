@@ -1,0 +1,216 @@
+"""Unit and DOM tests for centralized BCP 47 HTML lang helpers across Latin and CJK pairs."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def _require_node() -> str:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node executable not available on PATH")
+    return node
+
+
+def test_html_lang_helpers_and_weave_examples_across_latin_and_cjk_pairs() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const elements = new Map();
+const makeEl = (id = '') => {
+  const attrs = new Map();
+  const el = {
+    id,
+    textContent: '',
+    title: '',
+    innerHTML: '',
+    value: '',
+    dataset: {},
+    setAttribute(name, value) { attrs.set(name, String(value)); },
+    getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+    removeAttribute(name) { attrs.delete(name); },
+  };
+  if (id) elements.set(id, el);
+  return el;
+};
+
+makeEl('btn-mode-fade');
+makeEl('btn-mode-target');
+makeEl('player-target-only');
+makeEl('pair-switcher');
+
+globalThis.document = {
+  title: '',
+  documentElement: { lang: 'en' },
+  getElementById: (id) => elements.get(id) || null,
+};
+
+const {
+  baseCode,
+  baseLangAttr,
+  dictionaryForm,
+  setLanguagePair,
+  setTargetLang,
+  syncLanguageLabels,
+  targetCode,
+  targetLangAttr,
+} = await importLocal('packages/ui/static/js/lib/language.js');
+
+const {
+  renderWeaveControlsHtml,
+  weaveExampleHtml,
+} = await importLocal('packages/ui/static/js/lib/weave-controls.js');
+
+const PAIRS = [
+  {
+    id: 'en-es',
+    label: 'English → Spanish',
+    base: { code: 'en', name: 'English', script: 'latin' },
+    target: { code: 'es', name: 'Spanish', script: 'latin' },
+    card: { term: 'hablando', lemma: 'hablar', pos: 'verb' },
+    labelText: 'infinitive',
+    example: 'I saw **la casa** (*the house*) today.',
+    expectedTarget: 'la casa',
+    expectedGloss: 'the house',
+  },
+  {
+    id: 'en-fr',
+    label: 'English → French',
+    base: { code: 'en', name: 'English', script: 'latin' },
+    target: { code: 'fr', name: 'French', script: 'latin' },
+    card: { term: 'parlons', lemma: 'parler', pos: 'verb' },
+    labelText: 'infinitive',
+    example: 'We walked to **la gare** (*the station*).',
+    expectedTarget: 'la gare',
+    expectedGloss: 'the station',
+  },
+  {
+    id: 'en-ja',
+    label: 'English → Japanese',
+    base: { code: 'en', name: 'English', script: 'latin' },
+    target: { code: 'ja', name: 'Japanese', script: 'kana', word_spaced: false },
+    card: { term: '食べました', lemma: '食べる', pos: 'verb' },
+    labelText: 'infinitive',
+    example: 'She drank **お茶** (*tea*) slowly.',
+    expectedTarget: 'お茶',
+    expectedGloss: 'tea',
+  },
+  {
+    id: 'en-ko',
+    label: 'English → Korean',
+    base: { code: 'en', name: 'English', script: 'latin' },
+    target: { code: 'ko', name: 'Korean', script: 'hangul' },
+    card: { term: '먹었어요', lemma: '먹다', pos: 'noun' },
+    labelText: 'dictionary form',
+    example: 'He read **책** (*book*) at home.',
+    expectedTarget: '책',
+    expectedGloss: 'book',
+  },
+  {
+    id: 'ja-ko',
+    label: 'Japanese → Korean',
+    base: { code: 'ja', name: 'Japanese', script: 'kana', word_spaced: false },
+    target: { code: 'ko', name: 'Korean', script: 'hangul' },
+    card: { term: '갔어요', lemma: '가다', pos: 'verb' },
+    labelText: 'infinitive',
+    example: '駅で **친구** (*友達*) に会った。',
+    expectedTarget: '친구',
+    expectedGloss: '友達',
+  },
+];
+
+for (const pair of PAIRS) {
+  setLanguagePair(pair);
+  syncLanguageLabels();
+
+  assert.equal(document.documentElement.lang, pair.base.code);
+  assert.equal(baseCode(), pair.base.code);
+  assert.equal(targetCode(), pair.target.code);
+  assert.equal(targetLangAttr(), `lang="${pair.target.code}"`);
+  assert.equal(baseLangAttr(), `lang="${pair.base.code}"`);
+
+  const targetEl = makeEl();
+  assert.equal(setTargetLang(targetEl), targetEl);
+  assert.equal(targetEl.getAttribute('lang'), pair.target.code);
+  assert.equal(setTargetLang(null), null);
+
+  const formHtml = dictionaryForm(pair.card);
+  assert.equal(
+    formHtml,
+    `<div class="form-of">${pair.labelText} <b lang="${pair.target.code}">${pair.card.lemma}</b></div>`,
+  );
+
+  const exampleHtml = weaveExampleHtml(pair.example, targetCode());
+  assert.ok(
+    exampleHtml.includes(`<strong lang="${pair.target.code}">${pair.expectedTarget}</strong>`),
+    `expected target strong with lang in ${exampleHtml}`,
+  );
+  assert.ok(
+    exampleHtml.includes(`(<em>${pair.expectedGloss}</em>)`),
+    `expected gloss outside lang scope in ${exampleHtml}`,
+  );
+  assert.ok(
+    !exampleHtml.includes(`<em lang=`),
+    `gloss <em> must not carry target lang in ${exampleHtml}`,
+  );
+
+  const controlsHtml = renderWeaveControlsHtml(
+    {
+      default_level: 'B1',
+      levels: [{ code: 'B1', name: 'Intermediate', grammar: 'Core', suggested_ratio: 0.4 }],
+      amounts: [{ label: 'Balanced', ratio: 0.4, note: 'Default' }],
+      weaves: [
+        { code: 'chunk', name: 'Mixed', blurb: 'Phrases', example: pair.example },
+        { code: 'sentence', name: 'Whole', blurb: 'Sentences', example: `**${pair.expectedTarget}**` },
+      ],
+    },
+    { level: 'B1', ratio: 0.4, weave: 'chunk' },
+    { targetLabel: pair.target.name, targetLang: targetCode() },
+  );
+  assert.ok(
+    controlsHtml.includes(`<strong lang="${pair.target.code}">${pair.expectedTarget}</strong>`),
+    `expected renderWeaveControlsHtml to tag example for ${pair.id}`,
+  );
+}
+
+// Verify HTML escaping of language codes in helpers and weaveExampleHtml.
+setLanguagePair({
+  id: 'custom',
+  base: { code: 'en"x', name: 'Base' },
+  target: { code: 'es"><script>', name: 'Target' },
+});
+assert.equal(targetLangAttr(), 'lang="es&quot;&gt;&lt;script&gt;"');
+assert.equal(baseLangAttr(), 'lang="en&quot;x"');
+assert.equal(
+  weaveExampleHtml('**hola** (*hello*)', 'es"><img src=x>'),
+  '<strong lang="es&quot;&gt;&lt;img src=x&gt;">hola</strong> (<em>hello</em>)',
+);
+
+// Verify default weaveExampleHtml behavior when targetLang is omitted.
+assert.equal(
+  weaveExampleHtml('**hola** (*hello*)'),
+  '<strong>hola</strong> (<em>hello</em>)',
+);
+
+console.log('html lang a11y unit checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "html lang a11y unit checks passed" in proc.stdout

@@ -1,6 +1,6 @@
 import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
+import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetLangAttr, targetName } from '../lib/language.js';
 import { switchLanguagePair } from '../lib/state.js';
 import { openImport, openSettings } from '../modals/modals.js';
 import { closePopover, openModal } from './overlays.js';
@@ -352,7 +352,7 @@ function renderResults() {
           id="palette-opt-${idx}" role="option" aria-selected="${selected ? 'true' : 'false'}"
           data-palette-idx="${idx}">
           <span class="palette-item-main">
-            <span class="palette-item-title${section.key === 'words' ? ' is-term' : ''}">${escapeHtml(item.title)}</span>
+            <span class="palette-item-title${section.key === 'words' ? ' is-term' : ''}"${section.key === 'words' ? ` ${targetLangAttr()}` : ''}>${escapeHtml(item.title)}</span>
             ${item.sub ? `<span class="palette-item-sub">${escapeHtml(item.sub)}</span>` : ''}
           </span>
           ${item.meta ? `<span class="palette-item-meta">${escapeHtml(item.meta)}</span>` : ''}

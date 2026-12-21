@@ -5,7 +5,7 @@ import {
   refreshDuePill,
   setActiveTab,
 } from '../lib/state.js';
-import { targetName } from '../lib/language.js';
+import { targetLangAttr, targetName } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 
 function activityChartHtml(series) {
@@ -82,7 +82,7 @@ function lookupsHtml(lookups) {
       ${lookups.map((item) => `
         <div class="lookup-row">
           <div class="lookup-main">
-            <span class="lookup-term">${escapeHtml(item.term || item.lemma)}</span>
+            <span class="lookup-term" ${targetLangAttr()}>${escapeHtml(item.term || item.lemma)}</span>
             ${item.gloss ? `<span class="lookup-gloss">${escapeHtml(item.gloss)}</span>` : ''}
             <span class="chip">${Number(item.times || 0)}×</span>
           </div>

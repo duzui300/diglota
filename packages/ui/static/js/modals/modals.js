@@ -5,7 +5,7 @@ import {
   statusInfo,
   store,
 } from '../lib/state.js';
-import { syncLanguageLabels, targetName } from '../lib/language.js';
+import { syncLanguageLabels, targetLangAttr, targetName } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 import { updateJob } from '../components/jobs.js';
 import {
@@ -729,7 +729,7 @@ function shareReport(report) {
     ${report.author ? `<p class="small muted">By ${escapeHtml(report.author)}${safeReportUrl ? `, <a href="${escapeHtml(safeReportUrl)}" target="_blank" rel="noopener">original</a>` : ''}</p>` : ''}
     ${report.preview ? `<p class="share-preview">${escapeHtml(report.preview)}</p>` : ''}
     ${(report.teaches || []).length ? `<div class="share-teaches"><div class="small muted">Focus vocabulary</div>
-      <div class="row">${report.teaches.slice(0, 14).map((t) => `<span class="chip">${escapeHtml(t.es)}${t.en ? ` <span class="muted">${escapeHtml(t.en)}</span>` : ''}</span>`).join('')}</div></div>` : ''}
+      <div class="row">${report.teaches.slice(0, 14).map((t) => `<span class="chip"><span ${targetLangAttr()}>${escapeHtml(t.es)}</span>${t.en ? ` <span class="muted">${escapeHtml(t.en)}</span>` : ''}</span>`).join('')}</div></div>` : ''}
     ${taught}
     ${warnings.join('')}
     <div class="row share-actions">
