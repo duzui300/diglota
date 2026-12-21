@@ -58,6 +58,9 @@ class Store:
             limit=limit, search=search, language_pair=language_pair, include_preview=include_preview
         )
 
+    def attach_previews(self, rows: Sequence[dict[str, Any]]) -> Sequence[dict[str, Any]]:
+        return self.vocab.attach_previews(rows)
+
     def word_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         return self.vocab.word_count(language_pair=language_pair)
 

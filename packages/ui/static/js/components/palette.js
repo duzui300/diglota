@@ -279,7 +279,7 @@ function ensureCategoryData() {
       });
   }
   if (!cache.words && !cache.inflight.words) {
-    cache.inflight.words = api('/api/words?limit=500')
+    cache.inflight.words = api('/api/words?limit=500&include_preview=false')
       .then((data) => {
         cache.words = mapWords(data.words);
       })

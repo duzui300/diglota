@@ -626,3 +626,77 @@ def test_lightweight_stats_endpoint_and_removed_routes(isolated_env):
         f"/api/article/{first_slug}/drills",
     ):
         assert client.get(removed_path).status_code == 404, removed_path
+
+
+def test_words_defers_previews_past_search_and_honors_include_preview(isolated_env, monkeypatch):
+    application, client = isolated_env
+    slug = application.library.all()[0].article.slug
+    application.store.add_word(term="idioma", lemma="idioma", gloss="language", article_slug=slug)
+    application.store.add_word(term="memoria", lemma="memoria", gloss="memory", article_slug=slug)
+    application.store.add_word(term="cuestión", lemma="cuestión", gloss="question", article_slug=slug)
+
+    preview_calls = 0
+    real_preview = srs.preview
+
+    def counting_preview(state):
+        nonlocal preview_calls
+        preview_calls += 1
+        return real_preview(state)
+
+    monkeypatch.setattr(srs, "preview", counting_preview)
+
+    # Default GET /api/words keeps the existing contract and computes previews for all returned rows.
+    resp_all = client.get("/api/words")
+    assert resp_all.status_code == 200
+    all_rows = resp_all.json()["words"]
+    assert len(all_rows) == 3
+    assert all("preview" in row and set(row["preview"]) == {"again", "hard", "good", "easy"} for row in all_rows)
+    assert preview_calls == 3
+
+    # Filtered GET /api/words?search=... computes previews only for matched rows.
+    preview_calls = 0
+    resp_search = client.get("/api/words", params={"search": "cuestion"})
+    assert resp_search.status_code == 200
+    search_data = resp_search.json()
+    assert search_data["matched"] == 1
+    assert [row["term"] for row in search_data["words"]] == ["cuestión"]
+    assert "preview" in search_data["words"][0]
+    assert preview_calls == 1
+
+    # Opting out via include_preview=false makes zero srs.preview calls.
+    preview_calls = 0
+    resp_no_preview = client.get("/api/words", params={"include_preview": "false"})
+    assert resp_no_preview.status_code == 200
+    no_preview_rows = resp_no_preview.json()["words"]
+    assert len(no_preview_rows) == 3
+    assert all("preview" not in row for row in no_preview_rows)
+    assert preview_calls == 0
+
+    # Combined search + include_preview=false filters normally with zero srs.preview calls.
+    preview_calls = 0
+    resp_search_no_preview = client.get(
+        "/api/words", params={"search": "memoria", "include_preview": "false"}
+    )
+    assert resp_search_no_preview.status_code == 200
+    search_no_preview_data = resp_search_no_preview.json()
+    assert search_no_preview_data["matched"] == 1
+    assert [row["term"] for row in search_no_preview_data["words"]] == ["memoria"]
+    assert "preview" not in search_no_preview_data["words"][0]
+    assert preview_calls == 0
+
+    # Whitespace-only search skips filtering while still honoring include_preview.
+    preview_calls = 0
+    resp_blank_no_preview = client.get(
+        "/api/words", params={"search": "   ", "include_preview": "false"}
+    )
+    assert resp_blank_no_preview.status_code == 200
+    assert resp_blank_no_preview.json()["matched"] == 3
+    assert preview_calls == 0
+
+    preview_calls = 0
+    resp_blank_default = client.get("/api/words", params={"search": "   "})
+    assert resp_blank_default.status_code == 200
+    assert resp_blank_default.json()["matched"] == 3
+    assert all("preview" in row for row in resp_blank_default.json()["words"])
+    assert preview_calls == 3
+
