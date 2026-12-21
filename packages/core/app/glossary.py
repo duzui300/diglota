@@ -107,22 +107,36 @@ class Glossary:
     def _add(self, entry: Entry, *, pair: LanguagePair | None = None) -> None:
         if not entry.gloss or not entry.term:
             return
+        dedup_key = (entry.term, entry.gloss, entry.article)
+        build_seen = getattr(self, "_build_seen", None)
         for key in self.keys_for(entry.term, pair=pair or self.pair):
             bucket = self.entries.setdefault(key, [])
-            if any(same.term == entry.term and same.gloss == entry.gloss
-                   and same.article == entry.article for same in bucket):
-                continue
-            bucket.append(entry)
-            bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
+            if build_seen is not None:
+                seen = build_seen.setdefault(key, set())
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+                bucket.append(entry)
+            else:
+                if any(same.term == entry.term and same.gloss == entry.gloss
+                       and same.article == entry.article for same in bucket):
+                    continue
+                bucket.append(entry)
+                bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
 
     # -- building --------------------------------------------------------- #
 
     def build(self, articles: Iterable[Article], deck: Iterable[dict]) -> "Glossary":
         fresh = Glossary(pair=self.pair)
+        fresh._build_seen: dict[str, set[tuple[str, str, str | None]]] = {}
         for article in articles:
             fresh._absorb_article(article)
         for word in deck:
             fresh._absorb_deck_word(word)
+        for bucket in fresh.entries.values():
+            if len(bucket) > 1:
+                bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
+        fresh._build_seen = None
         with self._lock:
             self.entries = fresh.entries
         return self

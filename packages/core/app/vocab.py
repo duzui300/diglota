@@ -58,23 +58,35 @@ _STAGE_RANK: dict[str, int] = {
 }
 
 
-def _is_card_due(word: dict[str, Any], now: datetime) -> bool:
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _card_due_info(word: dict[str, Any], now: datetime) -> tuple[bool, datetime | None]:
+    """Return ``(is_due, next_future_due_at)`` for a deck word."""
     if "due" in word and word["due"] is not None:
-        return bool(word["due"])
+        return bool(word["due"]), None
     reps = word.get("reps") or 0
     lapses = word.get("lapses") or 0
     if reps == 0 and lapses == 0:
-        return False
+        return False, None
     due_at = word.get("due_at")
     if not due_at:
-        return False
+        return False, None
     try:
         parsed = datetime.fromisoformat(str(due_at))
     except ValueError:
-        return False
+        return False, None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed <= now
+    if parsed <= now:
+        return True, None
+    return False, parsed
+
+
+def _is_card_due(word: dict[str, Any], now: datetime) -> bool:
+    due, _ = _card_due_info(word, now)
+    return due
 
 
 def _promote_stage(mapping: dict[str, str], key: str, stage: str) -> None:
@@ -129,31 +141,29 @@ def known_stems(deck: Iterable[dict], *, pair: LanguagePair | None = None) -> se
     return out
 
 
-def known_stage_map(
+def known_stage_map_with_next_due(
     deck: Iterable[dict[str, Any]],
     pair: LanguagePair | None = None,
     *,
     now: datetime | None = None,
-) -> dict[str, Any]:
-    """Map deck forms and stems to SRS mastery stage, plus separate due sets.
-
-    Mastery stages keep strict precedence ``mature > young > learning > new``.
-    Due status is returned separately so gloss fading and review cues never
-    conflate mastery with scheduling.
-    """
+) -> tuple[dict[str, Any], datetime | None]:
+    """Build ``known_stage_map()`` and return the earliest future ``due_at`` across non-new cards."""
     resolved = pair or DEFAULT_PAIR
     target = resolved.target
-    ref_now = now or datetime.now(timezone.utc)
+    ref_now = now or _utcnow()
 
     lemmas: dict[str, str] = {}
     stems: dict[str, str] = {}
     due_lemmas: set[str] = set()
     due_stems: set[str] = set()
+    next_due_at: datetime | None = None
 
     for word in deck:
         raw_stage = str(word.get("stage") or "new").lower()
         stage = raw_stage if raw_stage in _STAGE_RANK else "new"
-        due = _is_card_due(word, ref_now)
+        due, future_due = _card_due_info(word, ref_now)
+        if future_due is not None and (next_due_at is None or future_due < next_due_at):
+            next_due_at = future_due
 
         for field in ("term", "lemma"):
             value = (word.get(field) or "").strip()
@@ -182,12 +192,31 @@ def known_stage_map(
                     if due:
                         due_stems.add(candidate)
 
-    return {
-        "lemmas": lemmas,
-        "stems": stems,
-        "due_lemmas": sorted(due_lemmas),
-        "due_stems": sorted(due_stems),
-    }
+    return (
+        {
+            "lemmas": lemmas,
+            "stems": stems,
+            "due_lemmas": sorted(due_lemmas),
+            "due_stems": sorted(due_stems),
+        },
+        next_due_at,
+    )
+
+
+def known_stage_map(
+    deck: Iterable[dict[str, Any]],
+    pair: LanguagePair | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Map deck forms and stems to SRS mastery stage, plus separate due sets.
+
+    Mastery stages keep strict precedence ``mature > young > learning > new``.
+    Due status is returned separately so gloss fading and review cues never
+    conflate mastery with scheduling.
+    """
+    stage_map, _ = known_stage_map_with_next_due(deck, pair=pair, now=now)
+    return stage_map
 
 
 def _article_vocab_profile(

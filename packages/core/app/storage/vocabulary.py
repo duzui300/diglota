@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from .. import srs
 from ..languages import DEFAULT_PAIR_ID
@@ -38,8 +38,18 @@ def _preview_names(state: srs.CardState) -> dict[str, str]:
 
 
 class VocabularyRepo:
-    def __init__(self, db: Database) -> None:
+    def __init__(
+        self,
+        db: Database,
+        *,
+        on_change: Callable[[str | None], Any] | None = None,
+    ) -> None:
         self._db = db
+        self._on_change = on_change
+
+    def _notify_change(self, language_pair: str | None = None) -> None:
+        if self._on_change is not None:
+            self._on_change(language_pair)
 
     def add_word(
         self,
@@ -74,6 +84,7 @@ class VocabularyRepo:
                 (word_id, stamp),
             )
             row = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
+        self._notify_change(language_pair)
         return dict(row)
 
     def list_words(
@@ -122,9 +133,19 @@ class VocabularyRepo:
         return {row[0] for row in self._db.conn.execute("SELECT lemma FROM words")}
 
     def delete_word(self, word_id: int) -> bool:
+        pair_id: str | None = None
+        deleted = False
         with self._db.write() as conn:
+            row = conn.execute(
+                "SELECT language_pair FROM words WHERE id = ?", (word_id,)
+            ).fetchone()
+            if row is not None:
+                pair_id = row["language_pair"]
             cursor = conn.execute("DELETE FROM words WHERE id = ?", (word_id,))
-            return cursor.rowcount > 0
+            deleted = cursor.rowcount > 0
+        if deleted:
+            self._notify_change(pair_id)
+        return deleted
 
     def update_word(self, word_id: int, **fields: Any) -> None:
         allowed = {"gloss", "pos", "note"}
@@ -132,8 +153,20 @@ class VocabularyRepo:
         if not updates:
             return
         clause = ", ".join(f"{k} = ?" for k in updates)
+        pair_id: str | None = None
+        updated = False
         with self._db.write() as conn:
-            conn.execute(f"UPDATE words SET {clause} WHERE id = ?", (*updates.values(), word_id))
+            row = conn.execute(
+                "SELECT language_pair FROM words WHERE id = ?", (word_id,)
+            ).fetchone()
+            if row is not None:
+                pair_id = row["language_pair"]
+            cursor = conn.execute(
+                f"UPDATE words SET {clause} WHERE id = ?", (*updates.values(), word_id)
+            )
+            updated = cursor.rowcount > 0
+        if updated:
+            self._notify_change(pair_id)
 
     @staticmethod
     def _word_row(row: sqlite3.Row, *, include_preview: bool = True) -> dict[str, Any]:
@@ -253,7 +286,9 @@ class VocabularyRepo:
                 (card_id, rating_name, stamp, elapsed_ms, snapshot),
             )
             review_id = int(rev_cur.lastrowid)
+            pair_id = row["language_pair"]
 
+        self._notify_change(pair_id)
         return {
             "review_id": review_id,
             "card_id": card_id,
@@ -331,7 +366,10 @@ class VocabularyRepo:
                 f"{_CARD_SELECT} WHERE c.id = ?",
                 (card_id,),
             ).fetchone()
-        return self._card_row(restored) if restored is not None else None
+        if restored is None:
+            return None
+        self._notify_change(restored["language_pair"])
+        return self._card_row(restored)
 
     def due_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         if language_pair:
