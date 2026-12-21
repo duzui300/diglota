@@ -1,11 +1,22 @@
-import { $, $$, escapeHtml, toast } from './lib/dom.js';
-import { baseCode, baseName, dictionaryForm, pairLabel, syncLanguageLabels, targetCode, targetName } from './lib/language.js';
+import { $, $$, escapeHtml, extractSelectionPlainText, toast } from './lib/dom.js';
+import {
+  activeReadingAids,
+  baseCode,
+  baseName,
+  dictionaryForm,
+  pairLabel,
+  syncLanguageLabels,
+  targetCode,
+  targetName,
+} from './lib/language.js';
 import {
   applyPrefs,
+  getReadingAidMode,
   prefs,
   refreshDuePill,
   runRouteCleanups,
   savePref,
+  setReadingAidMode,
   switchLanguagePair,
 } from './lib/state.js';
 import { invalidateImportOptions } from './components/import-controls.js';
@@ -201,7 +212,8 @@ document.addEventListener('keydown', (event) => {
     }
     if (key === 's') {
       const selection = window.getSelection();
-      if (selection && selection.toString().trim()) speak(selection.toString().trim());
+      const plain = extractSelectionPlainText(selection);
+      if (plain) speak(plain);
     }
   }
 });
@@ -215,6 +227,66 @@ $$('#seg-gloss-mode [data-gloss-mode]').forEach((button) => {
     savePref('glossMode', button.dataset.glossMode);
   });
 });
+
+const AID_MODE_LABELS = {
+  adaptive: 'Auto',
+  all: 'All',
+  off: 'Off',
+  on: 'On',
+};
+
+function renderReaderAids() {
+  const host = $('#reader-aids');
+  if (!host) return;
+  const aids = activeReadingAids();
+  if (!aids.length) {
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML = aids.map((aid) => {
+    const label = escapeHtml(aid.label);
+    const aidId = escapeHtml(aid.id);
+    const aidLang = escapeHtml(aid.lang || '');
+    if (aid.kind === 'phonetic') {
+      return `<button type="button" class="btn ghost sm reader-aid-toggle" data-aid-toggle="${aidId}" data-aid-lang="${aidLang}" aria-pressed="false" title="Toggle inline ${label} pronunciation cues">${label}</button>`;
+    }
+    const buttons = aid.modes.map((mode) => {
+      const m = escapeHtml(mode);
+      const text = escapeHtml(AID_MODE_LABELS[mode] || mode);
+      return `<button type="button" data-aid-id="${aidId}" data-aid-lang="${aidLang}" data-aid-mode="${m}">${text}</button>`;
+    }).join('');
+    return `<div class="reader-aid-group" data-aid-group="${aidId}">
+      <span class="reader-aid-label">${label}</span>
+      <div class="reader-seg" role="group" aria-label="${label} reading aid">${buttons}</div>
+    </div>`;
+  }).join('');
+}
+
+const readerAidsHost = $('#reader-aids');
+if (readerAidsHost) {
+  readerAidsHost.addEventListener('click', (event) => {
+    const segBtn = event.target.closest('[data-aid-mode]');
+    if (segBtn) {
+      const aid = activeReadingAids().find(
+        (item) => item.id === segBtn.dataset.aidId && (item.lang || '') === (segBtn.dataset.aidLang || ''),
+      );
+      if (aid) setReadingAidMode(aid, segBtn.dataset.aidMode);
+      return;
+    }
+    const toggleBtn = event.target.closest('[data-aid-toggle]');
+    if (toggleBtn) {
+      const aid = activeReadingAids().find(
+        (item) => item.id === toggleBtn.dataset.aidToggle && (item.lang || '') === (toggleBtn.dataset.aidLang || ''),
+      );
+      if (aid) {
+        const next = getReadingAidMode(aid) === 'on' ? 'off' : 'on';
+        setReadingAidMode(aid, next);
+      }
+    }
+  });
+}
 
 function syncTopbarHeight() {
   const topbar = $('.topbar');
@@ -293,6 +365,8 @@ window.addEventListener('diglota:pair-changed', () => {
   invalidateLibraryCache();
   invalidatePaletteCache();
   syncLanguageLabels();
+  renderReaderAids();
+  applyPrefs();
   refreshVoices();
   if (location.hash.startsWith('#/read/')) {
     location.hash = '#/library';
@@ -332,6 +406,8 @@ initJobs();
 applyPrefs();
 refreshDuePill().finally(() => {
   syncLanguageLabels();
+  renderReaderAids();
+  applyPrefs();
   refreshVoices();
   route();
 });

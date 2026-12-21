@@ -1,4 +1,16 @@
-import { $, $$, announce, escapeHtml, fold, hostOf, mdInline, safeHttpUrl, toast } from '../lib/dom.js';
+import {
+  $,
+  $$,
+  STRIP_AID_SELECTOR,
+  announce,
+  escapeHtml,
+  extractPlainText,
+  fold,
+  hostOf,
+  mdInline,
+  safeHttpUrl,
+  toast,
+} from '../lib/dom.js';
 import { api, ensureGlossary, localEntry } from '../lib/api.js';
 import {
   applyPrefs,
@@ -9,6 +21,7 @@ import {
 import { pauseReading, readAloud, reader as speechReader, stopReading } from '../lib/speech.js';
 import {
   SENTENCE_END,
+  activeReadingAids,
   foldForCompare,
   isTargetLang,
   isTargetStopword,
@@ -36,8 +49,12 @@ function splitIntoRuns(spans) {
   const runs = [];
   for (const span of spans) {
     const pieces = splitSentencePieces(span.text);
+    let cursor = 0;
     pieces.forEach((piece, index) => {
-      runs.push({ span, text: piece, endsSpan: index === pieces.length - 1 });
+      const idx = span.text.indexOf(piece, cursor);
+      const offset = idx >= 0 ? idx : cursor;
+      cursor = offset + piece.length;
+      runs.push({ span, text: piece, offset, endsSpan: index === pieces.length - 1 });
     });
   }
   return runs;
@@ -115,10 +132,73 @@ function targetWordsHtml(text, knownStages, savedSet) {
   }).join('');
 }
 
+function aidClassForLang(lang) {
+  const rubyAid = activeReadingAids().find((aid) => aid.kind === 'ruby' && aid.lang === lang);
+  return rubyAid ? rubyAid.id : 'ruby';
+}
+
+function sliceRunAnnotations(span, runOffset, runLength) {
+  if (!Array.isArray(span.annotations) || !span.annotations.length) return [];
+  const out = [];
+  for (const ann of span.annotations) {
+    const aid = String(ann?.aid || '').trim();
+    if (!aid) continue;
+    const relStart = Number(ann.start) - runOffset;
+    const relEnd = Number(ann.end) - runOffset;
+    if (relEnd <= 0 || relStart >= runLength) continue;
+    const start = Math.max(0, relStart);
+    const end = Math.min(runLength, relEnd);
+    if (end > start) out.push({ start, end, aid });
+  }
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
+function renderAnnotatedText(text, annotations, { isTarget, lang, knownStages, savedSet }) {
+  if (!annotations.length) {
+    return isTarget ? targetWordsHtml(text, knownStages, savedSet) : escapeHtml(text);
+  }
+  const aidKind = aidClassForLang(lang);
+  const parts = [];
+  let cursor = 0;
+  for (const ann of annotations) {
+    if (ann.start < cursor) continue;
+    if (ann.start > cursor) {
+      const plain = text.slice(cursor, ann.start);
+      parts.push(isTarget ? targetWordsHtml(plain, knownStages, savedSet) : escapeHtml(plain));
+    }
+    const baseText = text.slice(ann.start, ann.end);
+    const rubyHtml = `<ruby class="aid-${aidKind}">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`;
+    if (isTarget) {
+      const cleanWord = baseText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || baseText.trim();
+      const { stage, due } = wordMastery(cleanWord, knownStages, savedSet);
+      const classes = ['w'];
+      if (stage) classes.push('saved', `stage-${stage}`);
+      if (due) classes.push('stage-due');
+      const stageAttr = stage ? ` data-stage="${escapeHtml(stage)}"` : '';
+      parts.push(`<span class="${classes.join(' ')}" data-word="${escapeHtml(cleanWord)}"${stageAttr} tabindex="0" role="button">${rubyHtml}</span>`);
+    } else {
+      parts.push(rubyHtml);
+    }
+    cursor = ann.end;
+  }
+  if (cursor < text.length) {
+    const tail = text.slice(cursor);
+    parts.push(isTarget ? targetWordsHtml(tail, knownStages, savedSet) : escapeHtml(tail));
+  }
+  return parts.join('');
+}
+
 function renderSentence(runs, knownStages, savedSet) {
   const html = runs.map((run) => {
     const span = run.span;
-    if (!isTargetLang(span.lang)) return `<span class="en">${escapeHtml(run.text)}</span>`;
+    const runAnnotations = sliceRunAnnotations(span, run.offset, run.text.length);
+    if (!isTargetLang(span.lang)) {
+      const body = renderAnnotatedText(run.text, runAnnotations, {
+        isTarget: false, lang: span.lang, knownStages, savedSet,
+      });
+      return `<span class="en">${body}</span>`;
+    }
     const classes = `es${span.target ? ' target' : ''}${span.bold ? ' bold' : ''}`;
     let gloss = '';
     if (run.endsSpan && span.gloss) {
@@ -130,7 +210,10 @@ function renderSentence(runs, knownStages, savedSet) {
         : '';
       gloss = `<span class="${glossClass}"${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
     }
-    return `<span class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${targetWordsHtml(run.text, knownStages, savedSet)}</span>${gloss}`;
+    const body = renderAnnotatedText(run.text, runAnnotations, {
+      isTarget: true, lang: span.lang, knownStages, savedSet,
+    });
+    return `<span class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</span>${gloss}`;
   }).join('');
   return `<span class="sent"><button type="button" class="sent-play" aria-label="Read aloud from this sentence" title="Read aloud from here (or Alt+Click)">▸</button>${html}</span>`;
 }
@@ -216,9 +299,9 @@ function renderRail(article) {
     ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(f.es)}</span> <span class="g">${escapeHtml(f.en || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
-        <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}">Save</button>
+        <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}>Save</button>
       </div>`).join('')}</section>` : ''}
     ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => `
       <div class="vocab-item">
@@ -253,7 +336,7 @@ function sentenceAround(node) {
   node.setAttribute(marker, '1');
   const clone = paragraph.cloneNode(true);
   node.removeAttribute(marker);
-  clone.querySelectorAll('.gloss, .sent-play').forEach((n) => n.remove());
+  clone.querySelectorAll(STRIP_AID_SELECTOR).forEach((n) => n.remove());
   const clonedNode = clone.hasAttribute(marker) ? clone : clone.querySelector(`[${marker}]`);
   const text = clone.textContent;
   const offset = clonedNode ? textOffsetWithin(clone, clonedNode) : -1;
@@ -362,10 +445,11 @@ function refreshAdaptiveGlosses() {
   $$('.gloss', prose).forEach((glossEl) => {
     const prev = glossEl.previousElementSibling;
     if (!prev || !prev.classList.contains('es')) return;
-    const known = isSpanMature(prev.textContent || '', readerState.knownStages, readerState.saved);
+    const plainPrev = extractPlainText(prev);
+    const known = isSpanMature(plainPrev, readerState.knownStages, readerState.saved);
     glossEl.classList.toggle('gloss-known', known);
     if (known) {
-      const wordLabel = (prev.textContent || '').trim();
+      const wordLabel = plainPrev.trim();
       glossEl.setAttribute('tabindex', '0');
       glossEl.setAttribute('role', 'button');
       glossEl.setAttribute('aria-expanded', String(glossEl.classList.contains('gloss-peek')));
@@ -460,6 +544,10 @@ async function quickSaveWord(wordEl, slug) {
         gloss: (entry && entry.gloss) || null,
         pos: (entry && entry.pos) || null,
         note: entry ? ([entry.sense, entry.note].filter(Boolean).join('. ') || null) : null,
+        reading: (entry && entry.reading) || null,
+        hanja: (entry && entry.hanja) || null,
+        ipa: (entry && entry.ipa) || null,
+        pronunciation_note: (entry && entry.pronunciation_note) || null,
         article_slug: slug,
         context: sentence,
       },
@@ -582,6 +670,7 @@ function wireReader(article) {
         body: {
           term,
           gloss: button.dataset.saveGloss || null,
+          reading: button.dataset.saveReading || null,
           article_slug: slug,
         },
       });
@@ -749,6 +838,24 @@ export async function viewReader(slug) {
     </div>`;
 
   wireReader(article);
+  ensureGlossary().then(() => hydrateInlineIpaCues(slug)).catch(() => {});
   restoreScroll(progress.position);
   updateProgressBar();
+}
+
+function hydrateInlineIpaCues(slug) {
+  if (!activeReadingAids().some((aid) => aid.id === 'ipa')) return;
+  const prose = $('#prose');
+  if (!prose || !readerState || readerState.article?.slug !== slug) return;
+  $$('.w', prose).forEach((el) => {
+    if (el.nextElementSibling && el.nextElementSibling.classList.contains('ipa-cue')) return;
+    const word = el.dataset.word;
+    if (!word) return;
+    const entry = localEntry(word, slug);
+    if (!entry || !entry.ipa) return;
+    const cue = document.createElement('span');
+    cue.className = 'ipa-cue';
+    cue.textContent = String(entry.ipa);
+    el.insertAdjacentElement('afterend', cue);
+  });
 }

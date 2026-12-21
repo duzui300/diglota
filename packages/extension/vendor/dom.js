@@ -25,6 +25,45 @@ export function safeHttpUrl(url) {
   }
 }
 
+export const STRIP_AID_SELECTOR = '.gloss, .sent-play, rt, rp, .reading-aid, .ipa-cue';
+
+/**
+ * Extract plain readable text from a DOM node while stripping inline glosses,
+ * sentence play buttons, ruby readings (<rt>/<rp>), and reading/IPA aids.
+ */
+export function extractPlainText(node) {
+  if (!node) return '';
+  if (typeof node === 'string') return node.replace(/\s+/g, ' ').trim();
+  if (node.nodeType === 3) return String(node.textContent || '').replace(/\s+/g, ' ').trim();
+  if (typeof node.cloneNode !== 'function') {
+    return String(node.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+  const clone = node.cloneNode(true);
+  if (typeof clone.querySelectorAll === 'function') {
+    clone.querySelectorAll(STRIP_AID_SELECTOR).forEach((el) => el.remove());
+  }
+  return String(clone.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Extract plain text from a browser Selection, stripping ruby annotations and aids.
+ */
+export function extractSelectionPlainText(selection) {
+  if (!selection) return '';
+  if (typeof selection.rangeCount === 'number' && selection.rangeCount > 0 && typeof document !== 'undefined') {
+    try {
+      const container = document.createElement('div');
+      for (let i = 0; i < selection.rangeCount; i += 1) {
+        container.appendChild(selection.getRangeAt(i).cloneContents());
+      }
+      return extractPlainText(container);
+    } catch {
+      // Fall through to selection.toString()
+    }
+  }
+  return String(selection.toString ? selection.toString() : '').replace(/\s+/g, ' ').trim();
+}
+
 export const fold = (text) => String(text ?? '').toLowerCase()
   .normalize('NFD').replace(/\p{M}/gu, '');
 

@@ -140,6 +140,32 @@ def union_word_patterns(pattern_a: str, pattern_b: str) -> re.Pattern[str]:
 
 
 @dataclass(frozen=True)
+class ReadingAid:
+    """Declarative script or phonetic reading-aid capability for a language."""
+
+    id: str
+    label: str
+    kind: str  # "ruby" | "inline" | "phonetic"
+    default_mode: str = "off"  # "adaptive" | "all" | "off" | "on"
+    applies_to: str = "target"  # "base" | "target" | "both"
+    modes: tuple[str, ...] = ("adaptive", "all", "off")
+    prompt_hint: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "label": self.label,
+            "kind": self.kind,
+            "default_mode": self.default_mode,
+            "applies_to": self.applies_to,
+            "modes": list(self.modes),
+        }
+        if self.prompt_hint:
+            out["prompt_hint"] = self.prompt_hint
+        return out
+
+
+@dataclass(frozen=True)
 class LanguageProfile:
     """Linguistic and pedagogical profile for a single language."""
 
@@ -175,6 +201,7 @@ class LanguageProfile:
 
     tts_locales: tuple[str, ...] = ()
     tts_rate: float = 1.0
+    reading_aids: tuple[ReadingAid, ...] = ()
 
     # Optional pluggable callables for language-specific NLP.
     stemmer: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
@@ -328,6 +355,7 @@ class LanguageProfile:
             "stem_rules": dict(self.stem_rules),
             "tts_locales": list(self.tts_locales),
             "tts_rate": self.tts_rate,
+            "reading_aids": [aid.to_dict() for aid in self.reading_aids],
             "accent_chars": "".join(
                 sorted(self.accent_chars, key=lambda ch: (not ch.islower(), not ch.isalpha(), ch))
             ),
@@ -634,6 +662,24 @@ class LanguagePair:
             f"with no commentary or extra markup."
         )
 
+    def active_reading_aids(self) -> list[dict[str, Any]]:
+        """Reading aids applicable to this pair across base and target roles."""
+        aids: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for role, profile in (("base", self.base), ("target", self.target)):
+            for aid in profile.reading_aids:
+                if aid.applies_to not in (role, "both"):
+                    continue
+                key = (profile.code, aid.id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                entry = aid.to_dict()
+                entry["lang"] = profile.code
+                entry["role"] = role
+                aids.append(entry)
+        return aids
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -641,6 +687,7 @@ class LanguagePair:
             "aliases": list(self.aliases),
             "base": self.base.to_dict(),
             "target": self.target.to_dict(),
+            "reading_aids": self.active_reading_aids(),
             "shelves": [
                 {"id": name, "min": low, "max": high, "description": desc}
                 for name, low, high, desc in self.shelves

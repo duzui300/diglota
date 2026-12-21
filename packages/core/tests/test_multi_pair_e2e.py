@@ -240,7 +240,7 @@ def test_legacy_v2_db_is_backed_up_and_recreated_with_v5_indexes(tmp_path):
 
     store = Store(db_path)
     try:
-        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert store.conn.execute("PRAGMA user_version").fetchone()[0] == 6
         backups = list((tmp_path / "backups").glob("legacy-legacy-v2-*.db"))
         assert len(backups) == 1
 

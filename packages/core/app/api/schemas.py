@@ -33,6 +33,10 @@ class SaveWordBody(BaseModel):
     lemma: str | None = None
     pos: str | None = None
     note: str | None = None
+    reading: str | None = None
+    hanja: str | None = None
+    ipa: str | None = None
+    pronunciation_note: str | None = None
     article_slug: str | None = None
     context: str | None = None
 

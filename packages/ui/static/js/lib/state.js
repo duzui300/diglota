@@ -1,6 +1,6 @@
 import { $, $$, syncToggleGroup } from './dom.js';
 import { api, invalidateGlossary } from './api.js';
-import { hydrateLanguage, syncLanguageLabels } from './language.js';
+import { activeReadingAids, hydrateLanguage, syncLanguageLabels } from './language.js';
 
 export const store = {
   get(key, fallback) {
@@ -45,13 +45,44 @@ function initialShortcutsEnabled() {
   return typeof saved === 'boolean' ? saved : true;
 }
 
+function initialReadingAids() {
+  const saved = store.get('readingAids', {});
+  return (saved && typeof saved === 'object' && !Array.isArray(saved)) ? { ...saved } : {};
+}
+
 export const prefs = {
   theme: initialTheme(),
   readingMode: initialReadingMode(),
   glossMode: initialGlossMode(),
   size: store.get('size', 19.5),
   shortcutsEnabled: initialShortcutsEnabled(),
+  readingAids: initialReadingAids(),
 };
+
+function readingAidKey(aid) {
+  return aid && aid.lang ? `${aid.lang}:${aid.id}` : String(aid?.id || '');
+}
+
+export function getReadingAidMode(aid) {
+  if (!aid || !aid.id) return 'off';
+  const modes = Array.isArray(aid.modes) && aid.modes.length ? aid.modes : ['off'];
+  const key = readingAidKey(aid);
+  const saved = prefs.readingAids[key] ?? prefs.readingAids[aid.id];
+  if (typeof saved === 'string' && modes.includes(saved)) return saved;
+  return modes.includes(aid.default_mode) ? aid.default_mode : modes[0];
+}
+
+export function setReadingAidMode(aid, mode) {
+  if (!aid || !aid.id) return;
+  const modes = Array.isArray(aid.modes) && aid.modes.length ? aid.modes : ['off'];
+  if (!modes.includes(mode)) return;
+  prefs.readingAids = {
+    ...prefs.readingAids,
+    [readingAidKey(aid)]: mode,
+  };
+  store.set('readingAids', prefs.readingAids);
+  applyPrefs();
+}
 
 export const STAGE_ORDER = [
   ['new', 'New', 'var(--stage-1)'],
@@ -85,6 +116,37 @@ export function applyPrefs() {
   glossBtns.forEach((btn) => {
     btn.disabled = glossDisabled;
   });
+
+  // Reading aids (capability-driven per language)
+  document.body.classList.remove(
+    'aid-furigana-adaptive', 'aid-furigana-all', 'aid-furigana-off',
+    'aid-hanja-all', 'aid-hanja-off',
+    'aid-ipa-on', 'has-ruby-active',
+  );
+  let rubyActive = false;
+  for (const aid of activeReadingAids()) {
+    const mode = getReadingAidMode(aid);
+    if (aid.id === 'furigana') {
+      document.body.classList.add(`aid-furigana-${mode}`);
+      if (mode !== 'off') rubyActive = true;
+    } else if (aid.id === 'hanja') {
+      document.body.classList.add(`aid-hanja-${mode}`);
+      if (mode !== 'off') rubyActive = true;
+    } else if (aid.id === 'ipa') {
+      document.body.classList.toggle('aid-ipa-on', mode === 'on');
+    }
+    const segBtns = $$(`#reader-aids [data-aid-id="${aid.id}"][data-aid-lang="${aid.lang}"][data-aid-mode]`);
+    if (segBtns.length) {
+      syncToggleGroup(segBtns, (btn) => btn.dataset.aidMode === mode);
+    }
+    const toggleBtn = $(`#reader-aids [data-aid-toggle="${aid.id}"][data-aid-lang="${aid.lang}"]`);
+    if (toggleBtn) {
+      const on = mode === 'on';
+      toggleBtn.classList.toggle('active', on);
+      toggleBtn.setAttribute('aria-pressed', String(on));
+    }
+  }
+  document.body.classList.toggle('has-ruby-active', rubyActive);
 }
 
 export function savePref(key, value) {

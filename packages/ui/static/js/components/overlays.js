@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, mdBlock, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, extractSelectionPlainText, mdBlock, toast } from '../lib/dom.js';
 import { api, localEntry } from '../lib/api.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
@@ -424,6 +424,10 @@ function wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved }) {
           gloss: data.gloss || null,
           pos: data.pos || null,
           note: [data.sense, data.note].filter(Boolean).join('. ') || null,
+          reading: data.reading || null,
+          hanja: data.hanja || null,
+          ipa: data.ipa || null,
+          pronunciation_note: data.pronunciation_note || null,
           article_slug: slug,
           context: sentence,
         },
@@ -473,6 +477,22 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
   if (data.looked_up_before > 1) {
     bits.push(`<div class="nudge">You have looked this up ${data.looked_up_before} times.
       It is probably worth saving.</div>`);
+  }
+  const aidBits = [];
+  if (data.reading) {
+    aidBits.push(`<span class="popover-aid popover-reading" ${targetLangAttr()}>${escapeHtml(data.reading)}</span>`);
+  }
+  if (data.hanja) {
+    aidBits.push(`<span class="popover-aid popover-hanja" lang="zh-Hant">${escapeHtml(data.hanja)}</span>`);
+  }
+  if (data.ipa) {
+    aidBits.push(`<span class="popover-aid popover-ipa">${escapeHtml(data.ipa)}</span>`);
+  }
+  if (aidBits.length) {
+    bits.push(`<div class="popover-aids">${aidBits.join('')}</div>`);
+  }
+  if (data.pronunciation_note) {
+    bits.push(`<div class="popover-pron-note">${escapeHtml(data.pronunciation_note)}</div>`);
   }
   if (data.gloss) bits.push(`<div class="gloss-big">${escapeHtml(data.gloss)}</div>`);
   if (data.sense) bits.push(`<div class="small muted">${escapeHtml(data.sense)}</div>`);
@@ -713,7 +733,7 @@ function showSelectionBar() {
     hideSelectionBar();
     return;
   }
-  const text = selection.toString().trim();
+  const text = extractSelectionPlainText(selection);
   const prose = $('#prose');
   if (!text || text.length < minWordLength() || !prose || !prose.contains(selection.anchorNode)) {
     if (!bar.hidden && bar.contains(document.activeElement)) return;
@@ -790,7 +810,7 @@ export function wireSelectionBar() {
 
   $$('#selection-bar button').forEach((button) => button.addEventListener('click', async () => {
     const selection = window.getSelection();
-    const liveText = (selection ? selection.toString() : '').trim();
+    const liveText = extractSelectionPlainText(selection);
     const text = liveText || cachedSelectionText;
     const anchorRect = captureSelectionRect() || cachedSelectionRect;
     interactingWithSelectionBar = false;

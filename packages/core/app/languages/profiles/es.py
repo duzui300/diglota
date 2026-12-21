@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..types import LanguageProfile, default_content_word, fold_text
+from ..types import LanguageProfile, ReadingAid, default_content_word, fold_text
 
 _ES_CLITICS = ("se", "me", "te", "nos", "os", "lo", "la", "le", "los", "las", "les")
 _ES_REFLEXIVE = re.compile(r"(?:" + "|".join(_ES_CLITICS) + r")$")
@@ -183,6 +183,17 @@ ES_PROFILE = LanguageProfile(
     abbreviations=("Sr", "Sra", "Dr", "Dra", "EE", "UU", "etc", "p. ej", "aprox", "núm"),
     tts_locales=("es-ES", "es-MX", "es-US", "es-AR", "es-CO", "es"),
     tts_rate=0.92,
+    reading_aids=(
+        ReadingAid(
+            id="ipa",
+            label="IPA",
+            kind="phonetic",
+            default_mode="off",
+            applies_to="target",
+            modes=("off", "on"),
+            prompt_hint="Spanish broad IPA in slashes; note stressed syllable, silent h, or ll/ñ/rr",
+        ),
+    ),
     stemmer=spanish_stem,
     stem_rules=_ES_STEM_RULES,
 )

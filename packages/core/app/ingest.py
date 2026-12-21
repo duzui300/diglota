@@ -560,6 +560,23 @@ def _weave_prompt(
             f"most paragraphs should contain at least one {target_name} sentence and one {base_name} "
             "one, unless the amount is high enough that a paragraph has no room for both."
         )
+    aid_rules: list[str] = []
+    for aid in resolved.active_reading_aids():
+        if aid.get("kind") != "ruby":
+            continue
+        aid_id = aid.get("id")
+        if aid_id == "furigana":
+            aid_rules.append(
+                "- For Japanese kanji words (in either base or target text), attach inline hiragana "
+                "furigana using {kanji|kana} syntax (e.g. {市場|いちば}, {商店街|しょうてんがい}). "
+                "Do not annotate pure kana or Latin words."
+            )
+        elif aid_id == "hanja":
+            aid_rules.append(
+                "- For notable Sino-Korean compounds, you may attach inline hanja using {hangul|hanja} "
+                "syntax (e.g. {경제|經濟}). Keep native Korean words plain."
+            )
+    aid_rules_block = ("\n" + "\n".join(aid_rules)) if aid_rules else ""
     return f"""Rewrite the {base_name} passage below, weaving {target_name} into it for a {base_name} speaker learning {target_name}.
 
 {grain.instruction}
@@ -577,7 +594,7 @@ Rules:
 {distribution}
 - Straight after a {target_name} phrase whose meaning is not obvious from the {base_name} around it, add the {base_name} in italics in parentheses: (*like this*). Do this for {localized_level.gloss_rate}.
 - Bold a focus phrase the first two times it appears: **like this**.
-- Leave proper nouns, work titles and quoted speech alone. Captions and photo credits are not prose: leave them in {base_name} and do not weave them.
+- Leave proper nouns, work titles and quoted speech alone. Captions and photo credits are not prose: leave them in {base_name} and do not weave them.{aid_rules_block}
 
 Use these focus phrases repeatedly, and bold them:
 {vocab}{deck_block}
