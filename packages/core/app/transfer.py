@@ -462,6 +462,7 @@ def inspect(text: str, *, library: Any = None, deck: list[dict[str, Any]] | None
         "url": article.url,
         "preview": article.preview,
         "level": article.level,
+        "language_pair": getattr(article, "language_pair", None),
         "stats": stats,
         "suggested_filename": filename(article),
         "teaches": [p.to_dict() for p in article.focus_pairs()[:24]],

@@ -192,6 +192,31 @@ class _UsageCounter:
 class ImportError_(RuntimeError):
     """The article could not be fetched, woven, or validated."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        status_code: int | None = None,
+        retryable: bool = False,
+        suggest_extension: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+        self.retryable = bool(retryable)
+        self.suggest_extension = bool(suggest_extension)
+
+    @classmethod
+    def from_fetch_error(cls, exc: FetchError) -> "ImportError_":
+        return cls(
+            str(exc),
+            code=getattr(exc, "code", None),
+            status_code=getattr(exc, "status_code", None),
+            retryable=bool(getattr(exc, "retryable", False)),
+            suggest_extension=bool(getattr(exc, "suggest_extension", False)),
+        )
+
 
 @dataclass(frozen=True)
 class UrlSource:
@@ -1311,7 +1336,7 @@ def import_article(
             except TypeError:
                 extracted = blocks_from_text(resolved_source.text, min_words=min_words, pair=resolved_pair)
         except FetchError as exc:
-            raise ImportError_(str(exc)) from None
+            raise ImportError_.from_fetch_error(exc) from None
         final_url = (resolved_source.source_url or "").strip()
         default_source_note = "pasted text"
         hash_payload = resolved_source.text
@@ -1327,7 +1352,7 @@ def import_article(
                 except TypeError:
                     extracted = extract_article(resolved_source.html)
         except FetchError as exc:
-            raise ImportError_(str(exc)) from None
+            raise ImportError_.from_fetch_error(exc) from None
         final_url = (resolved_source.source_url or extracted.get("canonical_url") or "").strip()
         default_source_note = "browser capture"
         hash_payload = resolved_source.html
@@ -1340,7 +1365,7 @@ def import_article(
                 resolved_source.url, proxy=settings.proxy, accept_language=resolved_pair.accept_language
             )
         except FetchError as exc:
-            raise ImportError_(str(exc)) from None
+            raise ImportError_.from_fetch_error(exc) from None
 
         progress.check()
         progress.step("Reading the article", done=1)
@@ -1350,7 +1375,7 @@ def import_article(
             except TypeError:
                 extracted = extract_article(html_text)
         except FetchError as exc:
-            raise ImportError_(str(exc)) from None
+            raise ImportError_.from_fetch_error(exc) from None
 
     title = (effective_title_hint or extracted["title"] or final_url or "Pasted text").strip()
     blocks = extracted["blocks"]
@@ -1655,8 +1680,10 @@ def import_article(
         "level": article.level,
         "weave": grain.code,
         "weave_name": grain.name,
+        "language_pair": pair.id,
         "focus": [_focus_target(f) for f in focus if _focus_target(f)],
         "spanish_ratio": stats["spanish_ratio"],
+        "target_ratio": stats["spanish_ratio"],
         "spread": round(spread, 3),
         "retained": retained,
         "words": stats["words"],

@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     result        TEXT,
     created_at    TEXT NOT NULL,
     finished_at   TEXT,
-    language_pair TEXT NOT NULL DEFAULT 'en-es'
+    language_pair TEXT NOT NULL DEFAULT 'en-es',
+    meta          TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_due ON cards (due_at);
@@ -157,6 +158,15 @@ def _ensure_v6_word_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f'ALTER TABLE words ADD COLUMN "{column}" TEXT')
 
 
+def _ensure_v6_job_columns(conn: sqlite3.Connection) -> None:
+    """Add nullable ``meta`` column to an existing ``jobs`` table."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+    if not existing:
+        return
+    if "meta" not in existing:
+        conn.execute('ALTER TABLE jobs ADD COLUMN "meta" TEXT')
+
+
 def _user_tables(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
@@ -193,6 +203,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
         for statement in _V5_COMPOSITE_INDEXES:
             conn.execute(statement)
         _ensure_v6_word_columns(conn)
+        _ensure_v6_job_columns(conn)
         return None
     if version > SCHEMA_VERSION:
         raise RuntimeError(
@@ -206,6 +217,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
     if version == 5:
         conn.executescript(SCHEMA)
         _ensure_v6_word_columns(conn)
+        _ensure_v6_job_columns(conn)
         for statement in _V5_COMPOSITE_INDEXES:
             conn.execute(statement)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -244,5 +256,6 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
 
     conn.executescript(SCHEMA)
     _ensure_v6_word_columns(conn)
+    _ensure_v6_job_columns(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return backup_path

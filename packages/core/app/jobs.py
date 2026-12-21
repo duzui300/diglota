@@ -67,6 +67,12 @@ class Job:
     total: int = 0
     detail: str = ""
     error: str | None = None
+    error_code: str | None = None
+    status_code: int | None = None
+    retryable: bool = False
+    suggest_extension: bool = False
+    retry_params: dict[str, Any] | None = None
+    language_pair: str | None = None
     result: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
@@ -97,6 +103,12 @@ class Job:
             "detail": self.detail,
             "fraction": round(self.fraction, 3),
             "error": self.error,
+            "error_code": self.error_code,
+            "status_code": self.status_code,
+            "retryable": self.retryable,
+            "suggest_extension": self.suggest_extension,
+            "retry_params": self.retry_params,
+            "language_pair": self.language_pair,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "elapsed": round((self.finished_at or time.time()) - self.created_at, 1),
@@ -177,7 +189,14 @@ class JobManager:
                     id=record["id"], kind=record["kind"], title=record["title"],
                     status=record["status"], step=record["step"],
                     done=record["done"], total=record["total"], detail=record["detail"],
-                    error=record["error"], result=record.get("result"),
+                    error=record["error"],
+                    error_code=record.get("error_code"),
+                    status_code=record.get("status_code"),
+                    retryable=bool(record.get("retryable", False)),
+                    suggest_extension=bool(record.get("suggest_extension", False)),
+                    retry_params=record.get("retry_params") if isinstance(record.get("retry_params"), dict) else None,
+                    language_pair=record.get("language_pair"),
+                    result=record.get("result"),
                     created_at=created if created is not None else time.time(),
                     finished_at=finished,
                 )
@@ -212,8 +231,22 @@ class JobManager:
 
     # -- submission ------------------------------------------------------- #
 
-    def submit(self, *, kind: str, title: str, work: Callable[[JobContext], Any]) -> Job:
-        job = Job(id=uuid.uuid4().hex[:12], kind=kind, title=title)
+    def submit(
+        self,
+        *,
+        kind: str,
+        title: str,
+        work: Callable[[JobContext], Any],
+        language_pair: str | None = None,
+        retry_params: dict[str, Any] | None = None,
+    ) -> Job:
+        job = Job(
+            id=uuid.uuid4().hex[:12],
+            kind=kind,
+            title=title,
+            language_pair=language_pair,
+            retry_params=dict(retry_params) if isinstance(retry_params, dict) else None,
+        )
         with self._lock:
             self._jobs[job.id] = job
             self._order.insert(0, job.id)
@@ -281,10 +314,28 @@ class JobManager:
             except JobCancelled:
                 self._finish(job, CANCELLED, error="cancelled")
             except Exception as exc:
-                self._finish(job, FAILED, error=f"{type(exc).__name__}: {exc}")
+                self._finish(
+                    job,
+                    FAILED,
+                    error=f"{type(exc).__name__}: {exc}",
+                    error_code=getattr(exc, "code", None),
+                    status_code=getattr(exc, "status_code", None),
+                    retryable=bool(getattr(exc, "retryable", False)),
+                    suggest_extension=bool(getattr(exc, "suggest_extension", False)),
+                )
 
-    def _finish(self, job: Job, status: str, *, result: dict | None = None,
-                error: str | None = None) -> None:
+    def _finish(
+        self,
+        job: Job,
+        status: str,
+        *,
+        result: dict | None = None,
+        error: str | None = None,
+        error_code: str | None = None,
+        status_code: int | None = None,
+        retryable: bool = False,
+        suggest_extension: bool = False,
+    ) -> None:
         """Move a job to a terminal state.
 
         The order matters. The database is written first and the shared object
@@ -297,13 +348,28 @@ class JobManager:
         step = "Cancelled" if status == CANCELLED else job.step
         done = max(job.done, job.total) if status == DONE else job.done
 
-        self._persist(job, status=status, result=result, error=error,
-                      finished_at=finished, step=step, done=done)
+        self._persist(
+            job,
+            status=status,
+            result=result,
+            error=error,
+            error_code=error_code,
+            status_code=status_code,
+            retryable=retryable,
+            suggest_extension=suggest_extension,
+            finished_at=finished,
+            step=step,
+            done=done,
+        )
 
         with self._lock:
             job.status = status
             job.result = result
             job.error = error
+            job.error_code = error_code
+            job.status_code = status_code
+            job.retryable = retryable
+            job.suggest_extension = suggest_extension
             job.finished_at = finished
             job.step = step
             job.done = done

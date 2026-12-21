@@ -1071,3 +1071,317 @@ def test_build_extension_module_importable(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, f"python -m tools.build_extension import failed:\n{proc.stdout}\n{proc.stderr}"
     assert "diglota-extension-" in proc.stdout
+
+
+def test_manifest_has_firefox_background_scripts_and_browser_builds(tmp_path: Path) -> None:
+    import zipfile
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tools.build_extension import build_extension_zip
+
+    manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+    bg = manifest["background"]
+    assert bg["service_worker"] == "service-worker.js"
+    assert bg["scripts"] == ["service-worker.js"]
+
+    chrome_zip = build_extension_zip(tmp_path, browser="chrome")
+    firefox_zip = build_extension_zip(tmp_path, browser="firefox")
+    assert chrome_zip.name.endswith("-chrome.zip")
+    assert firefox_zip.name.endswith("-firefox.zip")
+
+    with zipfile.ZipFile(chrome_zip, "r") as zf:
+        chrome_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert chrome_manifest["background"]["service_worker"] == "service-worker.js"
+        assert "scripts" not in chrome_manifest["background"]
+
+    with zipfile.ZipFile(firefox_zip, "r") as zf:
+        ff_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert ff_manifest["background"]["scripts"] == ["service-worker.js"]
+        assert "service_worker" not in ff_manifest["background"]
+
+
+def test_wave5b_job_card_and_server_origin_refused_in_node() -> None:
+    node = _require_node()
+    script = """
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const importLocal = (rel) => import(pathToFileURL(path.resolve(rel)).href);
+const { renderJobCardHtml } = await importLocal('packages/ui/static/js/lib/job-card.js');
+const { probeServer, discoverServer } = await importLocal('packages/extension/lib/server.js');
+
+// 1. Job card title-qualified aria-labels (HTML escaped) + fallback
+const runningHtml = renderJobCardHtml({
+  id: 'j1',
+  status: 'running',
+  title: 'Reading "A & B"',
+  step: 'Weaving',
+});
+assert.match(runningHtml, /aria-label="Stop Reading &quot;A &amp; B&quot;"/);
+
+const fallbackHtml = renderJobCardHtml({
+  id: 'j2',
+  status: 'failed',
+  title: '   ',
+  error: 'E'.repeat(260),
+  retryable: true,
+  retry_params: { url: 'https://example.com/a' },
+}, { showDismiss: true, showRecovery: true });
+assert.match(fallbackHtml, /aria-label="Dismiss this job"/);
+assert.ok(fallbackHtml.includes('E'.repeat(260)), 'failed error text must not be truncated at 200 chars');
+assert.match(fallbackHtml, /data-job-retry="j2"/);
+assert.match(fallbackHtml, /data-job-paste="j2"/);
+
+const popupHtml = renderJobCardHtml({
+  id: 'j3',
+  status: 'done',
+  title: 'Le Monde',
+  result: { slug: 'le-monde', words: 450, target_ratio: 0.25 },
+}, { openLabel: 'Read it', targetLabel: 'French', showDismiss: true, showRecovery: false });
+assert.match(popupHtml, /aria-label="Read it: Le Monde"/);
+assert.match(popupHtml, /aria-label="Dismiss Le Monde"/);
+assert.match(popupHtml, /25% French/);
+assert.doesNotMatch(popupHtml, /data-job-retry/);
+
+// 2. probeServer + discoverServer propagate HTTP 403 extension origin refused
+const fakeFetch = async (url) => {
+  if (url.startsWith('http://127.0.0.1:8787')) {
+    return {
+      ok: false,
+      status: 403,
+      json: async () => ({ detail: 'Extension origin refused. Set DIGLOT_ALLOWED_EXTENSION_IDS.' }),
+    };
+  }
+  throw new Error('ECONNREFUSED');
+};
+const probed = await probeServer('http://127.0.0.1:8787', { fetchImpl: fakeFetch });
+assert.equal(probed.ok, false);
+assert.equal(probed.code, 'origin_refused');
+assert.equal(probed.httpStatus, 403);
+assert.match(probed.error, /DIGLOT_ALLOWED_EXTENSION_IDS/);
+
+const discovered = await discoverServer({ fetchImpl: fakeFetch });
+assert.equal(discovered.ok, false);
+assert.equal(discovered.code, 'origin_refused');
+assert.match(discovered.error, /DIGLOT_ALLOWED_EXTENSION_IDS/);
+
+console.log('wave5b job-card + server checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 5B node checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave5b job-card + server checks passed" in proc.stdout
+
+
+def test_wave5b_popup_selection_threshold_fallback_and_a11y_in_node() -> None:
+    node = _require_node()
+    css_text = (EXT_DIR / "popup.css").read_text(encoding="utf-8")
+    assert ":focus-visible" in css_text
+    assert "min-height: 24px" in css_text
+
+    script = """
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const importLocal = (rel) => import(pathToFileURL(path.resolve(rel)).href);
+
+function makeEl(id = '', dataset = {}) {
+  const listeners = new Map();
+  const classes = new Set();
+  const attrs = new Map();
+  return {
+    id,
+    dataset: { ...dataset },
+    hidden: false,
+    disabled: false,
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    title: '',
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    async trigger(type, event = {}) {
+      for (const fn of listeners.get(type) || []) {
+        await fn({ target: this, ...event });
+      }
+    },
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    scrollIntoView: () => {},
+  };
+}
+
+const byId = new Map();
+for (const id of [
+  'status-pill', 'status-text', 'btn-theme', 'btn-options', 'btn-offline-options',
+  'btn-retry', 'btn-open-app-settings', 'btn-open-library', 'btn-switch-edit',
+  'btn-submit', 'offline-panel', 'offline-title', 'offline-desc', 'llm-warning',
+  'capture-section', 'weave-section', 'jobs-section', 'jobs-list', 'jobs-error',
+  'capture-loading', 'capture-error', 'capture-error-text', 'capture-ready',
+  'clip-title', 'clip-meta', 'clip-warnings', 'clip-lang-mismatch', 'excerpt-box',
+  'clip-excerpt', 'edit-text-field', 'clip-text', 'weave-controls-host',
+  'submit-error', 'mode-chips', 'clip-pair-row', 'clip-pair-select',
+]) {
+  byId.set(id, makeEl(id));
+}
+const modePage = makeEl('', { mode: 'page' });
+const modeSel = makeEl('', { mode: 'selection' });
+const modeEdit = makeEl('', { mode: 'edit' });
+byId.get('mode-chips').querySelectorAll = (sel) => (sel === '[data-mode]' ? [modePage, modeSel, modeEdit] : []);
+byId.get('mode-chips').querySelector = (sel) => (sel === '[data-mode="selection"]' ? modeSel : null);
+
+globalThis.document = {
+  documentElement: { dataset: {} },
+  querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+  querySelectorAll: () => [],
+};
+const windowListeners = new Map();
+globalThis.window = {
+  matchMedia: () => ({ matches: false }),
+  addEventListener: (type, fn) => {
+    if (!windowListeners.has(type)) windowListeners.set(type, []);
+    windowListeners.get(type).push(fn);
+  },
+};
+
+const importPayloads = [];
+globalThis.chrome = {
+  storage: {
+    local: {
+      get: async () => ({}),
+      set: async () => {},
+    },
+  },
+  tabs: {
+    query: async () => [{ id: 1, url: 'https://example.com/fallback', title: 'Fallback Page' }],
+  },
+  scripting: {
+    executeScript: async () => [{
+      result: {
+        ok: true,
+        url: 'https://example.com/fallback',
+        title: 'Fallback Page',
+        html: null,
+        fallbackText: 'Word '.repeat(160).trim(),
+        selectionText: 'Too short selection with ten words only right here now.',
+      },
+    }],
+  },
+  runtime: {
+    openOptionsPage: () => {},
+    sendMessage: async (msg) => {
+      if (msg.action === 'getState') return { ok: true, jobs: [], choice: {} };
+      if (msg.action === 'discover') {
+        return {
+          ok: true,
+          baseUrl: 'http://127.0.0.1:8787',
+          status: {
+            app: 'diglota',
+            mode: 'web',
+            weave_ready: true,
+            active_pair: 'en-es',
+            language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+            languages: [
+              { id: 'en-es', label: 'English -> Spanish', base: { code: 'en' }, target: { code: 'es', name: 'Spanish' } },
+              { id: 'en-fr', label: 'English -> French', base: { code: 'en' }, target: { code: 'fr', name: 'French' } },
+            ],
+          },
+        };
+      }
+      if (msg.action === 'pollNow') return { ok: true, jobs: [] };
+      if (msg.action === 'trackJob') return { ok: true, jobs: [msg.job] };
+      return { ok: true };
+    },
+  },
+};
+
+globalThis.fetch = async (url, init) => {
+  if (url.endsWith('/api/import/options')) {
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        default_level: 'B1',
+        levels: [{ code: 'auto', name: 'Auto', grammar: '', suggested_ratio: 0.35 }],
+        amounts: [],
+        weaves: [],
+      }),
+    };
+  }
+  if (url.endsWith('/api/import/inspect')) {
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        ok: true,
+        title: 'Fallback Page',
+        words: 160,
+        paragraphs: 1,
+        lang: 'fr',
+        plain_text: 'Word '.repeat(160).trim(),
+        excerpt: 'Word Word Word',
+      }),
+    };
+  }
+  if (url.endsWith('/api/import') && init?.method === 'POST') {
+    importPayloads.push(JSON.parse(init.body));
+    return { ok: true, status: 200, text: async () => JSON.stringify({ job_id: 'fb-1', status: 'queued' }) };
+  }
+  if (url.endsWith('/api/jobs/fb-1')) {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'fb-1', status: 'running', title: 'Fallback Page' }) };
+  }
+  throw new Error(`Unexpected fetch: ${url}`);
+};
+
+await importLocal('packages/extension/popup.js');
+await new Promise((r) => setTimeout(r, 40));
+
+// Short selection (<120 words) must disable Selection mode and stay on Page mode
+assert.equal(modeSel.disabled, true);
+assert.equal(modePage.classList.contains('active'), true);
+
+// Theme button aria-label must match visible theme label
+assert.equal(byId.get('btn-theme').getAttribute('aria-label'), 'Paper, cycle theme');
+await byId.get('btn-theme').trigger('click');
+assert.equal(byId.get('btn-theme').getAttribute('aria-label'), 'Sepia, cycle theme');
+
+// Language mismatch banner must show non-blocking warning (fr vs en)
+assert.equal(byId.get('clip-lang-mismatch').hidden, false);
+assert.equal(byId.get('btn-submit').disabled, false);
+
+// Submitting page mode with html: null & fallbackText must submit text: fallbackText
+await byId.get('btn-submit').trigger('click');
+await new Promise((r) => setTimeout(r, 30));
+assert.equal(importPayloads.length, 1);
+assert.ok(importPayloads[0].text && importPayloads[0].text.startsWith('Word Word'));
+assert.equal(importPayloads[0].html, undefined);
+
+for (const fn of windowListeners.get('unload') || []) fn();
+console.log('wave5b popup checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 5B popup node checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave5b popup checks passed" in proc.stdout
+

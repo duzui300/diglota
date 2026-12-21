@@ -40,23 +40,30 @@ class OpsRepo:
             conn.execute("DELETE FROM cache WHERE key = ?", (key,))
 
     def save_job(self, job: dict[str, Any]) -> None:
+        meta_fields: dict[str, Any] = {}
+        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params"):
+            val = job.get(key)
+            if val is not None and val is not False:
+                meta_fields[key] = val
         payload = {
-            "language_pair": DEFAULT_PAIR_ID,
             **job,
+            "language_pair": job.get("language_pair") or DEFAULT_PAIR_ID,
             "result": json.dumps(job.get("result"), ensure_ascii=False)
             if job.get("result") is not None else None,
+            "meta": json.dumps(meta_fields, ensure_ascii=False) if meta_fields else None,
         }
         with self._db.write() as conn:
             conn.execute(
                 """INSERT INTO jobs (id, kind, title, status, step, done, total, detail,
-                                     error, result, created_at, finished_at, language_pair)
+                                     error, result, created_at, finished_at, language_pair, meta)
                    VALUES (:id, :kind, :title, :status, :step, :done, :total, :detail,
-                           :error, :result, :created_at, :finished_at, :language_pair)
+                           :error, :result, :created_at, :finished_at, :language_pair, :meta)
                    ON CONFLICT(id) DO UPDATE SET
                        status = excluded.status, step = excluded.step,
                        done = excluded.done, total = excluded.total,
                        detail = excluded.detail, error = excluded.error,
-                       result = excluded.result, finished_at = excluded.finished_at""",
+                       result = excluded.result, finished_at = excluded.finished_at,
+                       meta = excluded.meta""",
                 payload,
             )
 
@@ -78,6 +85,16 @@ class OpsRepo:
                     data["result"] = json.loads(data["result"])
                 except json.JSONDecodeError:
                     data["result"] = None
+            raw_meta = data.pop("meta", None)
+            if raw_meta:
+                try:
+                    parsed_meta = json.loads(raw_meta)
+                    if isinstance(parsed_meta, dict):
+                        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params"):
+                            if key in parsed_meta:
+                                data[key] = parsed_meta[key]
+                except json.JSONDecodeError:
+                    pass
             out.append(data)
         return out
 

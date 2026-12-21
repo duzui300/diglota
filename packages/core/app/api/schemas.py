@@ -148,3 +148,7 @@ class PreviewBody(BaseModel):
     ratio: float | None = None
     weave: str | None = None
     subject: str | None = None
+
+
+class ImportPairBody(BaseModel):
+    active_pair: str = Field(min_length=3, max_length=32)
