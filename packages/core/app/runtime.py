@@ -16,6 +16,7 @@ from .ingest import HtmlSource, ImportSource, TextSource, UrlSource, import_arti
 from .jobs import Job, JobManager
 from .languages import LanguagePair, get_pair_or_default
 from .levels import clamp_ratio, resolve_level, resolve_weave
+from .lexicon import LexiconManager
 from .library import Library
 from .llm import LLMClient, LLMError
 from .store import Store
@@ -75,6 +76,7 @@ class App:
         )
         self.jobs = JobManager(store=self.store)
         self.glossary = Glossary(pair=self.active_pair)
+        self.lexicons = LexiconManager(settings.lexicons_dir, settings.user_lexicons_dir)
         self.weave_cache = _WeaveCache(self.store)
 
         self._model_lock = threading.RLock()
@@ -322,6 +324,10 @@ class App:
         entry = glossary.lookup(term, article=slug)
         if entry is not None:
             return {"term": term, **entry.to_dict(), "instant": True, "model": False}
+
+        lex_entry = self.lexicons.lookup(term, pair=pair)
+        if lex_entry is not None:
+            return {"term": term, **lex_entry.to_dict(), "instant": True, "model": False}
 
         for candidate in Glossary.keys_for(term, pair=pair):
             if not candidate.startswith("s:"):

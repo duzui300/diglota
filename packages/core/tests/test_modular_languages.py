@@ -262,9 +262,11 @@ def test_ja_ko_starter_corpus_lessons_parse_shelf_and_isolate(tmp_path):
 
     glossary = Glossary(pair=JA_KO_PAIR).build([market, train], [])
     hit_exact = glossary.lookup("아침 시장", article=market.slug, pair=JA_KO_PAIR)
-    hit_stemmed = glossary.lookup("시장에서", article=market.slug, pair=JA_KO_PAIR)
+    hit_stemmed = glossary.lookup("시간에서", article=market.slug, pair=JA_KO_PAIR)
     assert hit_exact is not None and "朝市" in hit_exact.gloss
-    assert hit_stemmed is not None and "朝市" in hit_stemmed.gloss
+    assert hit_stemmed is not None and "時間" in hit_stemmed.gloss
+    # Bold multi-word focus phrase must not collapse onto its final word.
+    assert glossary.lookup("시장", article=market.slug, pair=JA_KO_PAIR) is None
 
     ctx = market.context_for("아침 시장")
     assert ctx is not None and "아침 시장" in ctx and ctx.endswith("。")

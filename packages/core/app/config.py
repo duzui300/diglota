@@ -72,6 +72,7 @@ PROJECT_ROOT = _workspace_root()
 BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT))
 UI_DIR = BUNDLE_ROOT / "packages" / "ui" / "static"
 STATIC_DIR = UI_DIR
+LEXICONS_DIR = BUNDLE_ROOT / "lexicons"
 
 # Where the diglot articles live. ``corpus/`` beside the project by default, so a
 # fresh clone has somewhere obvious to put them, and ``DIGLOT_CORPUS`` moves it --
@@ -269,6 +270,7 @@ def load_env() -> Path | None:
 class Settings:
     corpus_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_CORPUS", DEFAULT_CORPUS)))
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_DATA", DEFAULT_DATA)))
+    lexicons_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_LEXICONS", LEXICONS_DIR)))
     llm_base_url: str = field(default_factory=lambda: os.environ.get("LLM_BASE_URL", "").rstrip("/"))
     # repr=False on all keys: a dataclass printed in a traceback, a log line or a
     # failing test would otherwise put the credential in the output. Nothing should
@@ -527,6 +529,11 @@ class Settings:
         the one that reads everything the app generates.
         """
         return self.data_dir / "library"
+
+    @property
+    def user_lexicons_dir(self) -> Path:
+        """Optional user-supplied offline lexicon overrides beside the database."""
+        return self.data_dir / "lexicons"
 
     @property
     def llm_ready(self) -> bool:
