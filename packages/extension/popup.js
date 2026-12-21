@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, hostOf } from './vendor/dom.js';
+import { $, $$, clearFieldError, escapeHtml, hostOf, setFieldError, syncToggleGroup } from './vendor/dom.js';
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
 import { renderJobCardHtml } from './vendor/job-card.js';
@@ -244,9 +244,8 @@ async function inspectCurrentMode() {
 
 function setMode(mode) {
   state.mode = mode;
-  $$('[data-mode]', $('#mode-chips')).forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.mode === mode);
-  });
+  syncToggleGroup($$('[data-mode]', $('#mode-chips')), (btn) => btn.dataset.mode === mode);
+  clearFieldError($('#clip-text'), $('#submit-error'));
   const submitBtn = $('#btn-submit');
   if (submitBtn && !state.submitting) {
     submitBtn.textContent = DEFAULT_SUBMIT_LABEL;
@@ -422,12 +421,13 @@ async function handleSubmit() {
       weave: state.choice.weave,
     };
   } else {
-    const edited = capText($('#clip-text')?.value);
+    const clipText = $('#clip-text');
+    const edited = capText(clipText?.value);
     if (!edited) {
-      errEl.textContent = 'Enter or paste article text before weaving.';
-      errEl.hidden = false;
+      setFieldError(clipText, errEl, 'Enter or paste article text before weaving.');
       return;
     }
+    clearFieldError(clipText, errEl);
     body = {
       text: edited,
       source_url: sourceUrl,

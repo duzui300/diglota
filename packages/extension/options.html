@@ -45,7 +45,8 @@
     margin-bottom: 14px;
   }
   .field { margin-bottom: 12px; }
-  .field label {
+  .field label,
+  .field .field-label {
     display: block;
     font-size: 12.5px;
     font-weight: 600;
@@ -65,6 +66,9 @@
     outline: 2px solid var(--focus-line);
     outline-offset: 2px;
     border-color: var(--accent);
+  }
+  .field input[aria-invalid="true"] {
+    border-color: var(--bad);
   }
   .small { font-size: 12.5px; }
   .muted { color: var(--ink-2); }
@@ -133,9 +137,9 @@
 
     <section class="card">
       <div class="field" style="margin-bottom:8px">
-        <label>Extension ID</label>
+        <div class="field-label" id="ext-id-label">Extension ID</div>
         <div class="row">
-          <code class="id-box" id="ext-id">Loading…</code>
+          <code class="id-box" id="ext-id" aria-labelledby="ext-id-label">Loading…</code>
           <button type="button" class="btn" id="btn-copy-id">Copy</button>
         </div>
       </div>

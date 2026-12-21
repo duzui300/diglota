@@ -58,6 +58,7 @@ function ensurePaletteEl() {
     <div class="palette-card">
       <div class="palette-head">
         <input type="search" id="palette-input" class="palette-input"
+               role="combobox" aria-expanded="false"
                placeholder="Jump to a lesson, word, or action…"
                aria-label="Jump to a lesson, word, or action"
                aria-autocomplete="list" aria-controls="palette-results"
@@ -329,11 +330,15 @@ function renderResults() {
     host.innerHTML = stillLoading
       ? '<div class="palette-empty"><span class="spinner"></span> Loading library…</div>'
       : `<div class="palette-empty">Nothing matches “${escapeHtml(query)}”.</div>`;
-    if (input) input.removeAttribute('aria-activedescendant');
+    if (input) {
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
     return;
   }
 
   activeIndex = Math.max(0, Math.min(activeIndex, flat.length - 1));
+  if (input) input.setAttribute('aria-expanded', 'true');
   host.innerHTML = sections.map((section) => `
     <div class="palette-group" data-group="${escapeHtml(section.key)}">
       <div class="palette-group-title">${escapeHtml(section.label)}</div>
@@ -478,6 +483,11 @@ export function closePalette({ restore = true } = {}) {
   const el = $('#palette');
   const wasOpen = Boolean(el && !el.hidden);
   if (el) {
+    const input = $('#palette-input', el);
+    if (input) {
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+    }
     el.hidden = true;
     setBackgroundInert(el, false);
   }

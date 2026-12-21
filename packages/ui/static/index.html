@@ -23,10 +23,10 @@
     <img class="brand-word brand-for-dark" src="/static/brand/diglota-wordmark-night.svg" alt="" aria-hidden="true">
   </a>
 
-  <nav class="tabs" role="tablist">
-    <a href="#/library" data-tab="library" role="tab">Library</a>
-    <a href="#/review" data-tab="review" role="tab">Review <span class="pill" id="due-pill" hidden>0</span></a>
-    <a href="#/stats" data-tab="stats" role="tab">Progress</a>
+  <nav class="tabs" aria-label="Primary">
+    <a href="#/library" data-tab="library">Library</a>
+    <a href="#/review" data-tab="review">Review <span class="pill" id="due-pill" hidden>0</span></a>
+    <a href="#/stats" data-tab="stats">Progress</a>
   </nav>
 
   <div class="topbar-actions">
@@ -39,9 +39,9 @@
     </button>
     <button type="button" class="btn ghost" id="btn-settings" title="AI model and local word lookup settings">Settings</button>
     <div class="theme-switch" role="group" aria-label="Theme">
-      <button type="button" data-theme-set="paper" title="Paper">Paper</button>
-      <button type="button" data-theme-set="sepia" title="Sepia">Sepia</button>
-      <button type="button" data-theme-set="night" title="Night">Night</button>
+      <button type="button" data-theme-set="paper" aria-pressed="false" title="Paper">Paper</button>
+      <button type="button" data-theme-set="sepia" aria-pressed="false" title="Sepia">Sepia</button>
+      <button type="button" data-theme-set="night" aria-pressed="false" title="Night">Night</button>
     </div>
   </div>
 </header>
@@ -49,8 +49,8 @@
 <div id="reader-bar" class="reader-bar" hidden>
   <div class="reader-bar-inner">
     <button type="button" class="btn ghost" id="reader-back" title="Back to library">Back to library</button>
-    <div class="reader-progress" title="How far through the article you are">
-      <div class="reader-progress-fill" id="reader-progress-fill"></div>
+    <div class="reader-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Article reading progress" title="How far through the article you are">
+      <div class="reader-progress-fill" id="reader-progress-fill" aria-hidden="true"></div>
     </div>
     <div class="reader-controls">
       <div class="reader-seg" id="seg-reading-mode" role="group" aria-label="Reading mode">
@@ -121,6 +121,7 @@
   <div class="palette-card">
     <div class="palette-head">
       <input type="search" id="palette-input" class="palette-input"
+             role="combobox" aria-expanded="false"
              placeholder="Jump to a lesson, word, or action…"
              aria-label="Jump to a lesson, word, or action"
              aria-autocomplete="list" aria-controls="palette-results"

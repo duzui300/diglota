@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, fold, hostOf, shortenText, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold, hostOf, shortenText, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   refreshDuePill,
@@ -114,12 +114,12 @@ function sortLabelFor(sortKey) {
 function libraryShelvesHtml(articles, query, sortKey) {
   if (!articles.length) {
     if (query) {
-      return `<div class="empty"><h3>Nothing matches “${escapeHtml(query)}”</h3>
+      return `<div class="empty"><h2>Nothing matches “${escapeHtml(query)}”</h2>
         <p>Searched titles, authors, sources, and levels.</p>
         <p style="margin-top:14px"><button type="button" class="btn ghost sm" id="library-search-clear">
           Clear the search</button></p></div>`;
     }
-    return `<div class="empty"><h3>Nothing ${libraryFilter === 'finished' ? 'finished' : 'matches this filter'}</h3>
+    return `<div class="empty"><h2>Nothing ${libraryFilter === 'finished' ? 'finished' : 'matches this filter'}</h2>
       <p>${libraryFilter === 'finished'
         ? 'Articles you mark as finished will collect here.'
         : 'Try switching back to All.'}</p></div>`;
@@ -229,7 +229,7 @@ function featuredLessonHtml(article, allRead) {
         ${progress.completed
           ? '<span class="complete-tick">Read</span>'
           : started
-            ? `<span class="bar" title="Where you left off"><i style="width:${Math.round(progress.position * 100)}%"></i></span>`
+            ? `<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress.position * 100)}" aria-label="Reading progress for ${escapeHtml(article.title)}" title="Where you left off"><i style="width:${Math.round(progress.position * 100)}%" aria-hidden="true"></i></span>`
             : ''}
       </div>
     </a>
@@ -238,7 +238,7 @@ function featuredLessonHtml(article, allRead) {
       <p>${escapeHtml(note)}${advice ? ` ${escapeHtml(advice)}` : ''}</p>
       ${hasDeck ? `<div class="read-line">
         <span class="read-label">${known}% of the ${escapeHtml(langLabel)} known</span>
-        <span class="bar band-${escapeHtml(band)}" title="${escapeHtml(advice)}"><i style="width:${Math.min(known, 100)}%"></i></span>
+        <span class="bar band-${escapeHtml(band)}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(known, 100)}" aria-label="${escapeHtml(langLabel)} vocabulary known for ${escapeHtml(article.title)}" title="${escapeHtml(advice)}"><i style="width:${Math.min(known, 100)}%" aria-hidden="true"></i></span>
       </div>` : ''}
       <a class="btn primary" href="#/read/${encodeURIComponent(article.slug)}">${allRead ? 'Read it again' : 'Open the next lesson'}</a>
     </div>
@@ -269,10 +269,12 @@ function articleCard(article) {
         ${progress.completed ? '<span class="complete-tick">Read</span>' : ''}
       </div>
       ${hasDeck ? `<div class="bar thin band-${escapeHtml(band)}"
+          role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(known, 100)}"
+          aria-label="${escapeHtml(langLabel)} vocabulary known for ${escapeHtml(article.title)}"
           title="${known}% of the ${escapeHtml(langLabel)} words in this article are already in your deck">
-        <i style="width:${Math.min(known, 100)}%"></i></div>` : ''}
+        <i style="width:${Math.min(known, 100)}%" aria-hidden="true"></i></div>` : ''}
       ${!progress.completed && progress.position > 0.02
-        ? `<div class="bar thin" title="Where you left off"><i style="width:${Math.round(progress.position * 100)}%"></i></div>` : ''}
+        ? `<div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress.position * 100)}" aria-label="Reading progress for ${escapeHtml(article.title)}" title="Where you left off"><i style="width:${Math.round(progress.position * 100)}%" aria-hidden="true"></i></div>` : ''}
     </a>
     ${article.imported ? `<div class="card-foot">
       <button type="button" class="btn ghost xs danger-hover" data-remove-lesson="${escapeHtml(article.slug)}"
@@ -304,7 +306,7 @@ export async function viewLibrary() {
     view.innerHTML = `
       ${data.words === 0 ? onboardingStripHtml(null) : ''}
       <div class="empty empty-library">
-        <h3>Your ${escapeHtml(langLabel)} shelf is empty</h3>
+        <h1>Your ${escapeHtml(langLabel)} shelf is empty</h1>
         <p>Weave any web article, <code>.epub</code> chapter, or pasted text into a bilingual lesson,
         or open a shared lesson file offline.</p>
         <div class="row empty-ctas">
@@ -362,10 +364,13 @@ export async function viewLibrary() {
 
   parts.push(`<div class="library-toolbar">
     <div class="row filter-row" role="group" aria-label="Filter articles">
-      ${SHELF_FILTERS.map(([key, label]) => `
-        <button type="button" class="choice sm ${key === libraryFilter ? 'active' : ''}" data-filter="${escapeHtml(key)}">
+      ${SHELF_FILTERS.map(([key, label]) => {
+        const active = key === libraryFilter;
+        return `
+        <button type="button" class="choice sm ${active ? 'active' : ''}" data-filter="${escapeHtml(key)}" aria-pressed="${active ? 'true' : 'false'}">
           ${escapeHtml(label)} <span class="muted">${counts[key]}</span>
-        </button>`).join('')}
+        </button>`;
+      }).join('')}
     </div>
     <div class="library-tools">
       <span class="small muted" id="library-match" aria-live="polite"></span>
@@ -384,7 +389,7 @@ export async function viewLibrary() {
 
   if ((data.worth_saving || []).length) {
     parts.push(`<div id="library-worth-wrap" ${libraryFilter === 'all' ? '' : 'hidden'}><div class="panel worth">
-      <h3>Words you keep looking up</h3>
+      <h2>Words you keep looking up</h2>
       <p class="panel-sub">You have looked these up more than once and not saved them yet.
         That usually means they have not stuck.</p>
       <div class="row">
@@ -475,7 +480,7 @@ export async function viewLibrary() {
     if (featureWrap) featureWrap.hidden = active;
     if (worthWrap) worthWrap.hidden = libraryFilter !== 'all';
 
-    $$('[data-filter]', view).forEach((b) => b.classList.toggle('active', b.dataset.filter === libraryFilter));
+    syncToggleGroup($$('[data-filter]', view), (b) => b.dataset.filter === libraryFilter);
 
     const rows = filtered();
     host.innerHTML = libraryShelvesHtml(rows, q, librarySort);

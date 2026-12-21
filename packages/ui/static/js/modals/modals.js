@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, safeHttpUrl, toast } from '../lib/dom.js';
+import { $, $$, clearFieldError, escapeHtml, safeHttpUrl, setFieldError, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   prefs,
@@ -35,14 +35,15 @@ function importSourceHtml(prefill, titleHint) {
   const paste = importMode === 'paste';
   return `
     <p class="small muted" style="margin-top:0" id="import-lede"></p>
-    <div class="chips" id="import-modes">
-      <button type="button" class="choice sm ${link ? 'active' : ''}" data-way="link">From a link</button>
-      <button type="button" class="choice sm ${file ? 'active' : ''}" data-way="file">From a file</button>
-      <button type="button" class="choice sm ${paste ? 'active' : ''}" data-way="paste">Paste the text</button>
+    <div class="chips" id="import-modes" role="group" aria-label="Import source">
+      <button type="button" class="choice sm ${link ? 'active' : ''}" data-way="link" aria-pressed="${link ? 'true' : 'false'}">From a link</button>
+      <button type="button" class="choice sm ${file ? 'active' : ''}" data-way="file" aria-pressed="${file ? 'true' : 'false'}">From a file</button>
+      <button type="button" class="choice sm ${paste ? 'active' : ''}" data-way="paste" aria-pressed="${paste ? 'true' : 'false'}">Paste the text</button>
     </div>
     <div class="field" id="import-link-fields" ${link ? '' : 'hidden'}>
       <label for="import-url">Article URL</label>
       <input type="url" id="import-url" placeholder="https://…" value="${escapeHtml(prefill)}">
+      <p class="field-error" id="import-url-error" role="alert" hidden></p>
     </div>
     <div class="field" id="import-file-fields" ${file ? '' : 'hidden'}>
       <label for="import-file-input">Local file <span class="muted">(.epub, .txt, .md)</span></label>
@@ -51,6 +52,7 @@ function importSourceHtml(prefill, titleHint) {
         <div class="dropzone-title">Drop or choose a file (<code>.epub</code>, <code>.txt</code>, <code>.md</code>)</div>
         <div class="small muted" id="import-file-status">Pick a book chapter, plain text, or a ready-made lesson file.</div>
       </div>
+      <p class="field-error" id="import-file-error" role="alert" hidden></p>
       <div id="import-diglot-callout" hidden></div>
       <div class="field" id="import-chapter-field" hidden style="margin-top:12px">
         <label for="import-chapter">Chapter</label>
@@ -62,6 +64,7 @@ function importSourceHtml(prefill, titleHint) {
       <label for="import-text">Article text</label>
       <textarea id="import-text" rows="9"
                 placeholder="Copy an article from your browser and paste it here, headline and all."></textarea>
+      <p class="field-error" id="import-text-error" role="alert" hidden></p>
       <p class="small muted" style="margin:6px 0 0">Keep blank lines between paragraphs so each paragraph weaves cleanly.</p>
     </div>
     <div class="field">
@@ -78,7 +81,10 @@ function applyImportMode(mode) {
   const valid = mode === 'link' || mode === 'file' || mode === 'paste' ? mode : 'link';
   importMode = valid;
   store.set('importMode', valid);
-  $$('[data-way]').forEach((b) => b.classList.toggle('active', b.dataset.way === valid));
+  syncToggleGroup($$('[data-way]'), (b) => b.dataset.way === valid);
+  clearFieldError($('#import-url'), $('#import-url-error'));
+  clearFieldError($('#import-dropzone'), $('#import-file-error'));
+  clearFieldError($('#import-text'), $('#import-text-error'));
   const link = valid === 'link';
   const file = valid === 'file';
   const paste = valid === 'paste';
@@ -177,6 +183,7 @@ export async function openImport(prefill = '', titleHint = '') {
   const handleLocalFile = async (chosen) => {
     if (!chosen) return;
     applyImportMode('file');
+    clearFieldError(dropzone, $('#import-file-error'));
     extractedDoc = null;
     selectedChapterText = '';
     if (chapterField) chapterField.hidden = true;
@@ -289,11 +296,22 @@ export async function openImport(prefill = '', titleHint = '') {
   $('#import-go').addEventListener('click', async () => {
     const link = importMode === 'link';
     const file = importMode === 'file';
-    const url = link ? $('#import-url').value.trim() : '';
-    const text = link ? '' : (file ? selectedChapterText.trim() : $('#import-text').value.trim());
-    if (link && !url) { toast('Paste a URL first, or switch to a file or pasted text'); return; }
-    if (file && !text) { toast('Drop or choose an .epub, .txt, or .md file first'); return; }
-    if (!link && !file && !text) { toast('Paste the article text first'); return; }
+    const urlInput = $('#import-url');
+    const textInput = $('#import-text');
+    const url = link ? urlInput.value.trim() : '';
+    const text = link ? '' : (file ? selectedChapterText.trim() : textInput.value.trim());
+    if (link && !url) {
+      setFieldError(urlInput, $('#import-url-error'), 'Paste a URL first, or switch to a file or pasted text.');
+      return;
+    }
+    if (file && !text) {
+      setFieldError(dropzone, $('#import-file-error'), 'Drop or choose an .epub, .txt, or .md file first.');
+      return;
+    }
+    if (!link && !file && !text) {
+      setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
+      return;
+    }
     const button = $('#import-go');
     button.disabled = true;
     button.innerHTML = '<span class="spinner"></span> queueing';
@@ -369,14 +387,14 @@ export async function openSettings() {
         <div class="settings-state">${defaultStatus}</div>
       </div>
       <p class="small muted" style="margin:4px 0 12px">Used for weaving new lessons, grammar explanations, and sentence translations.</p>
-      <div class="field">
-        <label>Quick presets</label>
-        <div class="chips provider-presets" id="settings-presets">
+      <fieldset class="field">
+        <legend>Quick presets</legend>
+        <div class="chips provider-presets" id="settings-presets" role="group" aria-label="Quick presets">
           ${PROVIDER_PRESETS.map((p) => `
-            <button type="button" class="choice sm" data-preset="${escapeHtml(p.id)}"
+            <button type="button" class="choice sm" data-preset="${escapeHtml(p.id)}" aria-pressed="false"
                     title="${escapeHtml(p.base_url)}">${escapeHtml(p.label)}</button>`).join('')}
         </div>
-      </div>
+      </fieldset>
       <div class="field">
         <label for="set-base-url">API base URL</label>
         <input type="text" id="set-base-url" autocapitalize="off" autocorrect="off" spellcheck="false"
@@ -409,14 +427,14 @@ export async function openSettings() {
         <div class="settings-state">${lookupStatus}</div>
       </div>
       <p class="small muted" style="margin:4px 0 12px">Route quick word lookups to a fast local model (like Ollama or LM Studio) while keeping your default model for weaving full lessons.</p>
-      <div class="field">
-        <label>Local server presets</label>
-        <div class="chips provider-presets" id="settings-lookup-presets">
+      <fieldset class="field">
+        <legend>Local server presets</legend>
+        <div class="chips provider-presets" id="settings-lookup-presets" role="group" aria-label="Local server presets">
           ${LOCAL_LOOKUP_PRESETS.map((p) => `
-            <button type="button" class="choice sm" data-lookup-preset="${escapeHtml(p.id)}"
+            <button type="button" class="choice sm" data-lookup-preset="${escapeHtml(p.id)}" aria-pressed="false"
                     title="${escapeHtml(p.base_url)}">${escapeHtml(p.label)}</button>`).join('')}
         </div>
-      </div>
+      </fieldset>
       <div class="field">
         <label for="set-lookup-base-url">API base URL <span class="muted">(leave blank to use default)</span></label>
         <input type="text" id="set-lookup-base-url" autocapitalize="off" autocorrect="off" spellcheck="false"
@@ -552,7 +570,7 @@ export async function openSettings() {
     button.addEventListener('click', () => {
       const preset = PROVIDER_PRESETS.find((p) => p.id === button.dataset.preset);
       if (!preset) return;
-      $$('#settings-presets [data-preset]').forEach((b) => b.classList.toggle('active', b === button));
+      syncToggleGroup($$('#settings-presets [data-preset]'), button);
       const urlInput = $('#set-base-url');
       const modelInput = $('#set-model');
       const keyInput = $('#set-key');
@@ -576,7 +594,7 @@ export async function openSettings() {
     button.addEventListener('click', () => {
       const preset = LOCAL_LOOKUP_PRESETS.find((p) => p.id === button.dataset.lookupPreset);
       if (!preset) return;
-      $$('#settings-lookup-presets [data-lookup-preset]').forEach((b) => b.classList.toggle('active', b === button));
+      syncToggleGroup($$('#settings-lookup-presets [data-lookup-preset]'), button);
       const urlInput = $('#set-lookup-base-url');
       const modelInput = $('#set-lookup-model');
       if (urlInput) urlInput.value = preset.base_url;
@@ -666,6 +684,7 @@ export function openSharedLesson() {
     <div class="field">
       <label for="share-paste">…or paste the lesson text</label>
       <textarea id="share-paste" rows="5" placeholder="Paste the shared lesson Markdown here…"></textarea>
+      <p class="field-error" id="share-paste-error" role="alert" hidden></p>
     </div>
     <div class="row"><button type="button" class="btn primary" id="share-look">Preview lesson</button>
       <span class="small muted">Works completely offline.</span></div>
@@ -675,7 +694,11 @@ export function openSharedLesson() {
     const chosen = event.target.files && event.target.files[0];
     if (!chosen) return;
     const reader = new FileReader();
-    reader.onload = () => { $('#share-paste').value = String(reader.result || ''); };
+    reader.onload = () => {
+      const pasteInput = $('#share-paste');
+      if (pasteInput) pasteInput.value = String(reader.result || '');
+      clearFieldError(pasteInput, $('#share-paste-error'));
+    };
     reader.onerror = () => toast('Could not read that file', 'err');
     reader.readAsText(chosen);
   });
@@ -683,9 +706,14 @@ export function openSharedLesson() {
 }
 
 async function lookAtShared() {
-  const text = $('#share-paste').value;
+  const pasteInput = $('#share-paste');
+  const text = pasteInput ? pasteInput.value : '';
   const host = $('#share-report');
-  if (!text.trim()) { toast('Choose a file or paste a lesson first'); return; }
+  if (!text.trim()) {
+    setFieldError(pasteInput, $('#share-paste-error'), 'Choose a file or paste a lesson first.');
+    return;
+  }
+  clearFieldError(pasteInput, $('#share-paste-error'));
   host.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
   try {
     const report = await api('/api/transfer/inspect', { method: 'POST', body: { text } });

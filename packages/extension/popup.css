@@ -52,10 +52,12 @@ body {
 :root[data-theme="night"] .mark-dark { display: block; }
 
 .brand-name {
+  margin: 0;
   font-family: var(--serif);
   font-size: 16.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  line-height: 1.25;
 }
 
 .head-right {
@@ -187,11 +189,20 @@ body {
 .spacer { flex: 1; }
 
 .field { margin-bottom: 12px; }
+fieldset.field {
+  border: 0;
+  padding: 0;
+  margin: 0 0 12px;
+  min-width: 0;
+}
 .field:last-child { margin-bottom: 0; }
-.field label {
+.field label,
+fieldset.field > legend {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  width: 100%;
+  padding: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-2);
@@ -222,6 +233,11 @@ body {
   outline: 2px solid var(--focus-line);
   outline-offset: 2px;
   border-color: var(--accent);
+}
+
+.field input[aria-invalid="true"],
+.field textarea[aria-invalid="true"] {
+  border-color: var(--bad);
 }
 
 .field input[type="range"] {
