@@ -878,6 +878,7 @@ _STALE_SOCKET_ERRORS = (
     http.client.RemoteDisconnected,
     http.client.BadStatusLine,
     http.client.ImproperConnectionState,
+    ConnectionAbortedError,
     ConnectionResetError,
     BrokenPipeError,
 )

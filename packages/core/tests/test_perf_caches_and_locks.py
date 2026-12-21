@@ -157,7 +157,11 @@ def test_warm_routes_trigger_zero_list_words_and_zero_deck_signature(tmp_path, m
         r_art = client.get("/api/article/cached-reading-article")
         assert r_art.status_code == 200
         assert "anales" in r_art.json()["known"]
-        r_lookup = client.get("/api/word/lookup", params={"term": "genoma"})
+        r_lookup = client.post(
+            "/api/word/lookup",
+            json={"term": "genoma"},
+            headers={"X-Diglota-Request": "1"},
+        )
         assert r_lookup.status_code == 200
         assert r_lookup.json()["gloss"] == "the genome"
 
@@ -185,7 +189,11 @@ def test_warm_routes_trigger_zero_list_words_and_zero_deck_signature(tmp_path, m
         assert client.get("/api/library").status_code == 200
         assert client.get("/api/article/cached-reading-article").status_code == 200
         # Uncached lookup term that misses SQLite cache and resolves via glossary.
-        r_miss = client.get("/api/word/lookup", params={"term": "pintan"})
+        r_miss = client.post(
+            "/api/word/lookup",
+            json={"term": "pintan"},
+            headers={"X-Diglota-Request": "1"},
+        )
         assert r_miss.status_code == 200
         assert r_miss.json()["gloss"] == "they paint"
 
@@ -194,7 +202,11 @@ def test_warm_routes_trigger_zero_list_words_and_zero_deck_signature(tmp_path, m
 
         # Mutations must bump deck_revision and refresh derived views on the next read.
         application.store.update_word(w_deck["id"], gloss="human genome")
-        r_lookup2 = client.get("/api/word/lookup", params={"term": "genoma"})
+        r_lookup2 = client.post(
+            "/api/word/lookup",
+            json={"term": "genoma"},
+            headers={"X-Diglota-Request": "1"},
+        )
         assert r_lookup2.status_code == 200
         assert r_lookup2.json()["gloss"] == "human genome"
 
