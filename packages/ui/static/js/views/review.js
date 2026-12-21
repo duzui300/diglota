@@ -34,6 +34,7 @@ let cardsState = {
   stage: 'all',
   sort: 'recent',
   rows: [],
+  stages: null,
   total: 0,
   matched: 0,
   limit: DECK_PAGE_SIZE,
@@ -234,10 +235,19 @@ function renderStageChips() {
   const host = $('#cards-stages');
   if (!host) return;
   const stages = Object.fromEntries(STAGE_ORDER.map(([key]) => [key, 0]));
-  cardsState.rows.forEach((row) => { if (row.stage in stages) stages[row.stage] += 1; });
+  if (cardsState.stages) {
+    STAGE_ORDER.forEach(([key]) => {
+      stages[key] = Number(cardsState.stages[key] || 0);
+    });
+  } else {
+    cardsState.rows.forEach((row) => { if (row.stage in stages) stages[row.stage] += 1; });
+  }
+  const allCount = cardsState.stages
+    ? Object.values(stages).reduce((sum, n) => sum + n, 0)
+    : cardsState.rows.length;
   host.innerHTML = `
     <button type="button" class="choice sm ${cardsState.stage === 'all' ? 'active' : ''}" data-stage="all" aria-pressed="${cardsState.stage === 'all' ? 'true' : 'false'}">
-      All <span class="muted">${cardsState.rows.length}</span></button>
+      All <span class="muted">${allCount}</span></button>
     ${STAGE_ORDER.filter(([key]) => stages[key] || cardsState.stage === key).map(([key, label]) => {
       const active = cardsState.stage === key;
       return `
@@ -245,10 +255,32 @@ function renderStageChips() {
         ${escapeHtml(label)} <span class="muted">${stages[key]}</span></button>`;
     }).join('')}`;
   $$('[data-stage]', host).forEach((button) => button.addEventListener('click', () => {
-    cardsState.stage = button.dataset.stage;
+    const nextStage = button.dataset.stage;
+    if (nextStage === cardsState.stage) return;
+    cardsState.stage = nextStage;
+    cardsState.editingId = null;
     syncToggleGroup($$('[data-stage]', host), button);
-    renderCardList();
+    fetchCardsPage({ resetOffset: true });
   }));
+}
+
+function wirePagination(host) {
+  const prevBtn = $('#cards-prev', host);
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      cardsState.offset = Math.max(0, cardsState.offset - cardsState.limit);
+      cardsState.editingId = null;
+      fetchCardsPage();
+    });
+  }
+  const nextBtn = $('#cards-next', host);
+  if (nextBtn) {
+    nextBtn.addEventListener('click', () => {
+      cardsState.offset = cardsState.offset + cardsState.limit;
+      cardsState.editingId = null;
+      fetchCardsPage();
+    });
+  }
 }
 
 function renderCardList() {
@@ -264,6 +296,11 @@ function renderCardList() {
   const shape = [];
   shape.push(`<strong>${cardsState.total}</strong> saved`);
   if (cardsState.query) shape.push(`<strong>${cardsState.matched}</strong> matching “${escapeHtml(cardsState.query)}”`);
+  if (cardsState.stage !== 'all') {
+    const stageEntry = STAGE_ORDER.find(([key]) => key === cardsState.stage);
+    const stageLabel = stageEntry ? stageEntry[1].toLowerCase() : cardsState.stage;
+    if (!cardsState.query) shape.push(`<strong>${cardsState.matched}</strong> ${escapeHtml(stageLabel)}`);
+  }
   if (cardsState.matched > cardsState.limit || cardsState.offset > 0) {
     const start = cardsState.rows.length ? cardsState.offset + 1 : 0;
     const end = cardsState.offset + cardsState.rows.length;
@@ -271,28 +308,34 @@ function renderCardList() {
   }
   if (summary) summary.innerHTML = shape.join(', ');
 
-  if (!rows.length) {
-    host.innerHTML = `<div class="empty"><p>${cardsState.query
-      ? 'No saved word matches that.'
-      : (cardsState.stage !== 'all'
-        ? 'No saved words in this stage on the current page.'
-        : `Nothing saved yet. Click any ${escapeHtml(langLabel)} word while reading.`)}</p></div>`;
-    return;
-  }
-
   const showPagination = cardsState.matched > cardsState.limit || cardsState.offset > 0;
-  const pageStart = cardsState.offset + 1;
+  const pageStart = cardsState.rows.length ? cardsState.offset + 1 : 0;
   const pageEnd = cardsState.offset + cardsState.rows.length;
   const hasPrev = cardsState.offset > 0;
   const hasNext = pageEnd < cardsState.matched;
+  const paginationLabel = cardsState.rows.length
+    ? `Showing ${pageStart}–${pageEnd} of ${cardsState.matched} ${cardsState.query ? 'matches' : 'words'}`
+    : `${cardsState.matched} ${cardsState.query ? 'matches' : 'words'} total`;
   const paginationHtml = showPagination ? `
     <div class="deck-pagination" aria-label="Saved words pagination">
-      <span class="small muted">Showing ${pageStart}–${pageEnd} of ${cardsState.matched} ${cardsState.query ? 'matches' : 'words'}</span>
+      <span class="small muted">${paginationLabel}</span>
       <div class="row">
         <button type="button" class="btn ghost sm" id="cards-prev" ${hasPrev ? '' : 'disabled'}>Previous</button>
         <button type="button" class="btn ghost sm" id="cards-next" ${hasNext ? '' : 'disabled'}>Next</button>
       </div>
     </div>` : '';
+
+  if (!rows.length) {
+    host.innerHTML = `<div class="empty"><p>${cardsState.query
+      ? 'No saved word matches that.'
+      : (cardsState.stage !== 'all'
+        ? 'No saved words in this stage.'
+        : (cardsState.offset > 0
+          ? 'No saved words on this page.'
+          : `Nothing saved yet. Click any ${escapeHtml(langLabel)} word while reading.`))}</p></div>${paginationHtml}`;
+    wirePagination(host);
+    return;
+  }
 
   host.innerHTML = `<div class="deck">${rows.map(cardRowHtml).join('')}</div>${paginationHtml}`;
 
@@ -385,10 +428,14 @@ function renderCardList() {
       button.disabled = true;
       try {
         const id = button.dataset.dropCard;
+        const removed = cardsState.rows.find((row) => String(row.id) === id);
         await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
         cardsState.rows = cardsState.rows.filter((row) => String(row.id) !== id);
         cardsState.total = Math.max(0, cardsState.total - 1);
         cardsState.matched = Math.max(0, cardsState.matched - 1);
+        if (removed && cardsState.stages && removed.stage in cardsState.stages) {
+          cardsState.stages[removed.stage] = Math.max(0, Number(cardsState.stages[removed.stage] || 0) - 1);
+        }
         if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
         toast('Removed from your saved words');
         renderStageChips();
@@ -401,22 +448,7 @@ function renderCardList() {
     });
   });
 
-  const prevBtn = $('#cards-prev', host);
-  if (prevBtn) {
-    prevBtn.addEventListener('click', () => {
-      cardsState.offset = Math.max(0, cardsState.offset - cardsState.limit);
-      cardsState.editingId = null;
-      fetchCardsPage();
-    });
-  }
-  const nextBtn = $('#cards-next', host);
-  if (nextBtn) {
-    nextBtn.addEventListener('click', () => {
-      cardsState.offset = cardsState.offset + cardsState.limit;
-      cardsState.editingId = null;
-      fetchCardsPage();
-    });
-  }
+  wirePagination(host);
 }
 
 async function fetchCardsPage({ resetOffset = false } = {}) {
@@ -437,6 +469,9 @@ async function fetchCardsPage({ resetOffset = false } = {}) {
     offset: String(cardsState.offset || 0),
     include_preview: 'false',
   });
+  if (cardsState.stage && cardsState.stage !== 'all') {
+    params.set('stage', cardsState.stage);
+  }
   let data;
   try {
     data = await api(`/api/words?${params.toString()}`, { signal: controller.signal });
@@ -454,6 +489,7 @@ async function fetchCardsPage({ resetOffset = false } = {}) {
   if (listHost) listHost.setAttribute('aria-busy', 'false');
 
   cardsState.rows = data.words || [];
+  cardsState.stages = data.stages && typeof data.stages === 'object' ? data.stages : null;
   cardsState.total = data.total || 0;
   cardsState.matched = data.matched ?? cardsState.rows.length;
   cardsState.limit = data.limit || DECK_PAGE_SIZE;

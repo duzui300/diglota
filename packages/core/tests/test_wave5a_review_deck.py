@@ -213,3 +213,79 @@ def test_review_and_status_expose_new_ready_and_total_words(wave5a_client):
     assert status["words"] == 3
     assert status["due"] == 1
     assert status["new_ready"] == 1
+
+
+def test_words_server_side_stage_filtering_and_full_deck_stage_counts(wave5a_client):
+    application, client = wave5a_client
+
+    old_ts = "2025-01-01T00:00:00+00:00"
+    new_ts = "2026-01-01T00:00:00+00:00"
+    with application.store.write() as conn:
+        # Insert 3 older words in mature, young, and learning stages so they fall past page 1.
+        stage_specs = [
+            ("maduro", "mature word", "review", 30.0, 6),
+            ("joven", "young word", "review", 5.0, 2),
+            ("aprendiz", "learning word", "learning", 0.5, 1),
+        ]
+        stage_ids = {}
+        for lemma, gloss, state, interval_days, reps in stage_specs:
+            cur = conn.execute(
+                """INSERT INTO words (lemma, term, gloss, pos, created_at, language_pair)
+                   VALUES (?, ?, ?, 'noun', ?, 'en-es')""",
+                (lemma, lemma, gloss, old_ts),
+            )
+            wid = cur.lastrowid
+            stage_ids[lemma] = wid
+            conn.execute(
+                """INSERT INTO cards (word_id, kind, state, interval_days, reps, due_at)
+                   VALUES (?, 'recall', ?, ?, ?, ?)""",
+                (wid, state, interval_days, reps, old_ts),
+            )
+
+        # Insert 120 newer 'new' words so page 1 (limit=50) contains only 'new' words.
+        for i in range(120):
+            cur = conn.execute(
+                """INSERT INTO words (lemma, term, gloss, pos, created_at, language_pair)
+                   VALUES (?, ?, ?, 'noun', ?, 'en-es')""",
+                (f"nuevo-{i}", f"nuevo-{i}", f"new word {i}", new_ts),
+            )
+            conn.execute(
+                "INSERT INTO cards (word_id, kind, state, due_at) VALUES (?, 'recall', 'new', ?)",
+                (cur.lastrowid, new_ts),
+            )
+
+    # Page 1 without stage filter still reports full-deck stage counts across all 123 words.
+    page1 = client.get("/api/words", params={"limit": 50, "offset": 0, "include_preview": "false"}).json()
+    assert page1["total"] == 123
+    assert page1["matched"] == 123
+    assert len(page1["words"]) == 50
+    assert all(w["stage"] == "new" for w in page1["words"])
+    assert page1["stages"] == {"new": 120, "learning": 1, "young": 1, "mature": 1}
+
+    # Filtering by a stage absent from page 1 returns the matching rows directly on page 1.
+    mature = client.get(
+        "/api/words", params={"stage": "mature", "limit": 50, "offset": 0, "include_preview": "false"}
+    ).json()
+    assert mature["matched"] == 1
+    assert [w["id"] for w in mature["words"]] == [stage_ids["maduro"]]
+    assert mature["stages"] == {"new": 120, "learning": 1, "young": 1, "mature": 1}
+
+    young = client.get(
+        "/api/words", params={"stage": "young", "limit": 50, "offset": 0, "include_preview": "false"}
+    ).json()
+    assert young["matched"] == 1
+    assert [w["id"] for w in young["words"]] == [stage_ids["joven"]]
+
+    learning = client.get(
+        "/api/words", params={"stage": "learning", "limit": 50, "offset": 0, "include_preview": "false"}
+    ).json()
+    assert learning["matched"] == 1
+    assert [w["id"] for w in learning["words"]] == [stage_ids["aprendiz"]]
+
+    # Combining search and stage keeps stage counts scoped to the search query.
+    combo = client.get(
+        "/api/words", params={"search": "word", "stage": "young", "limit": 50, "offset": 0, "include_preview": "false"}
+    ).json()
+    assert combo["matched"] == 1
+    assert combo["stages"] == {"new": 120, "learning": 1, "young": 1, "mature": 1}
+

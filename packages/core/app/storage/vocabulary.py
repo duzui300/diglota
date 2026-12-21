@@ -19,6 +19,14 @@ _CARD_SELECT = """
       FROM cards c JOIN words w ON w.id = c.word_id
 """
 
+_VALID_STAGES = frozenset({srs.NEW, srs.LEARNING, srs.YOUNG, srs.MATURE})
+_STAGE_CASE_SQL = f"""CASE
+    WHEN COALESCE(c.interval_days, 0.0) >= 21.0 THEN '{srs.MATURE}'
+    WHEN COALESCE(c.reps, 0) >= 1 AND COALESCE(c.interval_days, 0.0) >= 1.0 THEN '{srs.YOUNG}'
+    WHEN COALESCE(c.reps, 0) >= 1 OR COALESCE(c.state, '{srs.STATE_NEW}') IN ('{srs.STATE_LEARNING}', '{srs.STATE_RELEARNING}') THEN '{srs.LEARNING}'
+    ELSE '{srs.NEW}'
+END"""
+
 
 def _state_from_dict(data: dict[str, Any]) -> srs.CardState:
     return srs.CardState(
@@ -110,12 +118,20 @@ class VocabularyRepo:
         language_pair: str | None = DEFAULT_PAIR_ID,
         search: str | None = None,
         article_slugs: Sequence[str] | None = None,
+        stage: str | None = None,
     ) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if language_pair:
             clauses.append("w.language_pair = ?")
             params.append(language_pair)
+        stage_key = (stage or "").strip().lower()
+        if stage_key and stage_key != "all":
+            if stage_key not in _VALID_STAGES:
+                clauses.append("1 = 0")
+            else:
+                clauses.append(f"({_STAGE_CASE_SQL}) = ?")
+                params.append(stage_key)
         query = fold_text((search or "").strip())
         if query:
             pattern = f"%{self._escape_like(query)}%"
@@ -136,11 +152,11 @@ class VocabularyRepo:
 
     def list_words(
         self, *, limit: int = 500, offset: int = 0, search: str | None = None,
-        article_slugs: Sequence[str] | None = None,
+        article_slugs: Sequence[str] | None = None, stage: str | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
         where_sql, params = self._word_filter_clause(
-            language_pair=language_pair, search=search, article_slugs=article_slugs
+            language_pair=language_pair, search=search, article_slugs=article_slugs, stage=stage
         )
         sql = f"""
             SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
@@ -157,14 +173,41 @@ class VocabularyRepo:
 
     def count_words(
         self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
-        language_pair: str | None = DEFAULT_PAIR_ID,
+        stage: str | None = None, language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> int:
+        where_sql, params = self._word_filter_clause(
+            language_pair=language_pair, search=search, article_slugs=article_slugs, stage=stage
+        )
+        stage_key = (stage or "").strip().lower()
+        join_sql = (
+            " LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'"
+            if stage_key and stage_key != "all"
+            else ""
+        )
+        return int(
+            self._db.conn.execute(
+                f"SELECT COUNT(*) FROM words w{join_sql}{where_sql}", params
+            ).fetchone()[0]
+        )
+
+    def stage_counts(
+        self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> dict[str, int]:
         where_sql, params = self._word_filter_clause(
             language_pair=language_pair, search=search, article_slugs=article_slugs
         )
-        return int(
-            self._db.conn.execute(f"SELECT COUNT(*) FROM words w{where_sql}", params).fetchone()[0]
-        )
+        counts = {srs.NEW: 0, srs.LEARNING: 0, srs.YOUNG: 0, srs.MATURE: 0}
+        sql = f"""
+            SELECT ({_STAGE_CASE_SQL}) AS stage, COUNT(*)
+              FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'
+            {where_sql}
+             GROUP BY stage
+        """
+        for stage_name, count in self._db.conn.execute(sql, params):
+            if stage_name in counts:
+                counts[stage_name] = int(count)
+        return counts
 
     def get_word(self, word_id: int, *, include_preview: bool = False) -> dict[str, Any] | None:
         row = self._db.conn.execute(

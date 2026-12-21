@@ -78,19 +78,27 @@ class Store:
 
     def list_words(
         self, *, limit: int = 500, offset: int = 0, search: str | None = None,
-        article_slugs: Sequence[str] | None = None,
+        article_slugs: Sequence[str] | None = None, stage: str | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
         return self.vocab.list_words(
             limit=limit, offset=offset, search=search, article_slugs=article_slugs,
-            language_pair=language_pair, include_preview=include_preview,
+            stage=stage, language_pair=language_pair, include_preview=include_preview,
         )
 
     def count_words(
         self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
-        language_pair: str | None = DEFAULT_PAIR_ID,
+        stage: str | None = None, language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> int:
         return self.vocab.count_words(
+            search=search, article_slugs=article_slugs, stage=stage, language_pair=language_pair
+        )
+
+    def stage_counts(
+        self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> dict[str, int]:
+        return self.vocab.stage_counts(
             search=search, article_slugs=article_slugs, language_pair=language_pair
         )
 

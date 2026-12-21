@@ -2220,8 +2220,10 @@ body.aid-ipa-on .ipa-cue {
 
 /* -- Wave 5A: Saved words inline edit, notes, pagination, Produce hint & practice mode -- */
 
-.deck-row {
-  grid-template-columns: minmax(170px, 1.15fr) minmax(110px, .85fr) 128px minmax(140px, 1fr) 70px;
+@media (min-width: 821px) {
+  .deck-row {
+    grid-template-columns: minmax(170px, 1.15fr) minmax(110px, .85fr) 128px minmax(140px, 1fr) 70px;
+  }
 }
 .deck-actions {
   display: inline-flex;

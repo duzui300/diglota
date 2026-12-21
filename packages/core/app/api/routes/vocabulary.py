@@ -149,6 +149,7 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
 @router.get("/api/words")
 def words(
     search: str | None = None,
+    stage: str | None = None,
     limit: int = DECK_PAGE_LIMIT,
     offset: int = 0,
     include_preview: bool = True,
@@ -157,6 +158,9 @@ def words(
     pair_id = application.active_pair.id
     page_limit = max(1, min(int(limit), DECK_PAGE_LIMIT))
     page_offset = max(0, int(offset))
+    stage_filter = (stage or "").strip().lower() or None
+    if stage_filter == "all":
+        stage_filter = None
     titles = {
         entry.article.slug: entry.article.title
         for entry in application.library.all(pair_id=pair_id)
@@ -172,6 +176,7 @@ def words(
         offset=page_offset,
         search=query or None,
         article_slugs=matching_slugs,
+        stage=stage_filter,
         language_pair=pair_id,
         include_preview=False,
     )
@@ -181,12 +186,13 @@ def words(
         application.store.attach_previews(rows)
 
     total = application.store.word_count(language_pair=pair_id)
+    stages = application.store.stage_counts(
+        search=query or None, article_slugs=matching_slugs, language_pair=pair_id
+    )
     matched = (
-        application.store.count_words(
-            search=query, article_slugs=matching_slugs, language_pair=pair_id
-        )
-        if query
-        else total
+        stages.get(stage_filter, 0)
+        if stage_filter
+        else sum(stages.values())
     )
     return {
         "words": rows,
@@ -194,6 +200,7 @@ def words(
         "limit": page_limit,
         "offset": page_offset,
         "matched": matched,
+        "stages": stages,
     }
 
 
