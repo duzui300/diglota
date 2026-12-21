@@ -349,6 +349,40 @@ async function runSuite(cdp, baseUrl) {
     JSON.stringify(subTabs));
 
   await cdp.waitFor(`Boolean(document.getElementById('review-reveal'))`, 10000, 'review reveal button');
+
+  // Switch to Produce mode and verify persistent meaning hint, neutral placeholder, and Produce shortcut footer.
+  await cdp.evalJson(`document.querySelector('[data-mode="produce"]').click()`);
+  await cdp.waitFor(`Boolean(document.getElementById('cloze-answer'))`, 10000, 'produce input');
+  const produceUi = await cdp.evalJson(`({
+    hasMeaningHint: Boolean(document.getElementById('produce-meaning-hint')),
+    meaningOutsidePrompt: Boolean(document.getElementById('produce-meaning-hint') && !document.getElementById('produce-prompt')?.contains(document.getElementById('produce-meaning-hint'))),
+    placeholder: document.getElementById('cloze-answer')?.getAttribute('placeholder') || '',
+    shortcutText: document.querySelector('.shortcut-line')?.textContent || '',
+    hearText: document.getElementById('card-hear')?.textContent || '',
+  })`);
+  check('Produce review renders persistent meaning hint and Produce-specific shortcuts',
+    produceUi.hasMeaningHint
+      && produceUi.meaningOutsidePrompt
+      && /Type in /i.test(produceUi.placeholder)
+      && /Enter\s*check/i.test(produceUi.shortcutText)
+      && /Alt\+S\s*hear/i.test(produceUi.shortcutText)
+      && /Alt\+S/i.test(produceUi.hearText),
+    JSON.stringify(produceUi));
+
+  // Verify reveal blurs #cloze-answer so keyboard grading works immediately.
+  await cdp.evalJson(`(() => {
+    const input = document.getElementById('cloze-answer');
+    input.focus();
+    input.value = 'wrong-guess';
+    document.getElementById('cloze-check').click();
+  })()`);
+  await cdp.waitFor(`document.querySelectorAll('#card-grades button').length === 4`, 10000, 'produce grade buttons');
+  const blurredAfterCheck = await cdp.evalJson(`document.activeElement?.id !== 'cloze-answer'`);
+  check('Produce checkCloze blurs #cloze-answer so keyboard shortcuts are unlocked', blurredAfterCheck);
+
+  // Switch back to Recognise mode and grade via FSRS-4.5 (rate Good to verify Undo).
+  await cdp.evalJson(`document.querySelector('[data-mode="recognise"]').click()`);
+  await cdp.waitFor(`Boolean(document.getElementById('review-reveal'))`, 10000, 'recognise reveal button');
   await cdp.evalJson(`document.getElementById('review-reveal').click()`);
   await cdp.waitFor(`document.querySelectorAll('#card-grades button').length === 4`, 10000, 'FSRS grade buttons');
   await cdp.evalJson(`document.querySelector('#card-grades button[data-rating="good"]').click()`);
@@ -360,10 +394,41 @@ async function runSuite(cdp, baseUrl) {
   const cardsInfo = await cdp.evalJson(`({
     rows: document.querySelectorAll('.deck-row').length,
     hasExport: Boolean(document.querySelector('a[href="/api/export.csv"]')),
+    hasEditBtn: Boolean(document.querySelector('[data-edit-card]')),
   })`);
-  check('Saved words tab lists deck rows and Anki CSV export',
-    cardsInfo.rows >= 1 && cardsInfo.hasExport,
+  check('Saved words tab lists deck rows, Edit action, and Anki CSV export',
+    cardsInfo.rows >= 1 && cardsInfo.hasExport && cardsInfo.hasEditBtn,
     JSON.stringify(cardsInfo));
+
+  // Verify inline edit saves gloss + note via PATCH /api/word/{id} without reloading #view.
+  await cdp.evalJson(`document.querySelector('[data-edit-card]').click()`);
+  await cdp.waitFor(`Boolean(document.querySelector('[data-edit-form]'))`, 10000, 'inline edit form');
+  await cdp.evalJson(`(() => {
+    const form = document.querySelector('[data-edit-form]');
+    form.querySelector('input[name="gloss"]').value = 'edited gloss';
+    form.querySelector('input[name="note"]').value = 'custom grammar note';
+    form.requestSubmit();
+  })()`);
+  await cdp.waitFor(`!document.querySelector('[data-edit-form]') && document.querySelector('.deck-note')?.textContent?.includes('custom grammar note')`, 10000, 'inline edit saved');
+  check('Saved words inline edit persists gloss and displays note in place', true);
+
+  // Verify #cards-search keeps DOM identity and focus while searching.
+  await cdp.evalJson(`(() => {
+    const input = document.getElementById('cards-search');
+    window.__cardsSearchEl = input;
+    input.focus();
+    input.value = 'custom grammar';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await new Promise((r) => setTimeout(r, 450));
+  const searchStable = await cdp.evalJson(`({
+    sameNode: document.getElementById('cards-search') === window.__cardsSearchEl,
+    stillFocused: document.activeElement === window.__cardsSearchEl,
+    rows: document.querySelectorAll('.deck-row').length,
+  })`);
+  check('Saved words search preserves input focus and matches note via SQL',
+    searchStable.sameNode && searchStable.stillFocused && searchStable.rows >= 1,
+    JSON.stringify(searchStable));
 
   await cdp.goto(`${baseUrl}/#/stats`);
   await cdp.waitFor(`document.querySelectorAll('.progress-hero .tile').length === 4`, 10000, 'progress hero tiles');

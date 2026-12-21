@@ -52,6 +52,7 @@ def status() -> dict[str, Any]:
     describe["articles"] = len(application.library.all(pair_id=pair_id))
     describe["words"] = application.store.word_count(language_pair=pair_id)
     describe["due"] = application.store.due_count(language_pair=pair_id)
+    describe["new_ready"] = application.store.new_ready_count(language_pair=pair_id)
     describe["language"] = pair.to_dict()
     describe["active_pair"] = pair_id
     describe["languages"] = [p.to_dict() for p in list_pairs()]

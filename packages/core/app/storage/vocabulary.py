@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any, Callable, Sequence
 
 from .. import srs
-from ..languages import DEFAULT_PAIR_ID
+from ..languages import DEFAULT_PAIR_ID, fold_text
 from .db import Database, now_iso
 
 _CARD_SELECT = """
@@ -100,31 +100,83 @@ class VocabularyRepo:
         self._notify_change(language_pair)
         return dict(row)
 
-    def list_words(
-        self, *, limit: int = 500, search: str | None = None,
-        language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
-    ) -> list[dict[str, Any]]:
-        sql = """
-            SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
-                   c.reps, c.lapses, c.last_review, c.due_at
-              FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'
-        """
+    @staticmethod
+    def _escape_like(text: str) -> str:
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    def _word_filter_clause(
+        self,
+        *,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+        search: str | None = None,
+        article_slugs: Sequence[str] | None = None,
+    ) -> tuple[str, list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if language_pair:
             clauses.append("w.language_pair = ?")
             params.append(language_pair)
-        if search:
-            clauses.append("(w.term LIKE ? OR w.gloss LIKE ?)")
-            params += [f"%{search}%", f"%{search}%"]
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY w.created_at DESC LIMIT ?"
-        params.append(limit)
+        query = fold_text((search or "").strip())
+        if query:
+            pattern = f"%{self._escape_like(query)}%"
+            search_cols = (
+                "w.term", "w.lemma", "w.gloss", "w.pos", "w.note",
+                "w.reading", "w.hanja", "w.ipa", "w.context", "w.article_slug",
+            )
+            or_parts = [f"diglot_fold(COALESCE({col}, '')) LIKE ? ESCAPE '\\'" for col in search_cols]
+            params.extend([pattern] * len(search_cols))
+            slugs = [s for s in (article_slugs or ()) if s]
+            if slugs:
+                placeholders = ", ".join("?" for _ in slugs)
+                or_parts.append(f"w.article_slug IN ({placeholders})")
+                params.extend(slugs)
+            clauses.append("(" + " OR ".join(or_parts) + ")")
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        return where_sql, params
+
+    def list_words(
+        self, *, limit: int = 500, offset: int = 0, search: str | None = None,
+        article_slugs: Sequence[str] | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
+    ) -> list[dict[str, Any]]:
+        where_sql, params = self._word_filter_clause(
+            language_pair=language_pair, search=search, article_slugs=article_slugs
+        )
+        sql = f"""
+            SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
+                   c.reps, c.lapses, c.last_review, c.due_at
+              FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'
+            {where_sql}
+             ORDER BY w.created_at DESC, w.id DESC LIMIT ? OFFSET ?
+        """
+        params.extend([max(1, int(limit)), max(0, int(offset))])
         return [
             self._word_row(row, include_preview=include_preview)
             for row in self._db.conn.execute(sql, params)
         ]
+
+    def count_words(
+        self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> int:
+        where_sql, params = self._word_filter_clause(
+            language_pair=language_pair, search=search, article_slugs=article_slugs
+        )
+        return int(
+            self._db.conn.execute(f"SELECT COUNT(*) FROM words w{where_sql}", params).fetchone()[0]
+        )
+
+    def get_word(self, word_id: int, *, include_preview: bool = False) -> dict[str, Any] | None:
+        row = self._db.conn.execute(
+            """SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
+                      c.reps, c.lapses, c.last_review, c.due_at
+                 FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'
+                WHERE w.id = ?""",
+            (word_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return self._word_row(row, include_preview=include_preview)
 
     def word_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         if language_pair:
@@ -160,11 +212,11 @@ class VocabularyRepo:
             self._notify_change(pair_id)
         return deleted
 
-    def update_word(self, word_id: int, **fields: Any) -> None:
-        allowed = {"gloss", "pos", "note", "reading", "hanja", "ipa", "pronunciation_note"}
+    def update_word(self, word_id: int, **fields: Any) -> bool:
+        allowed = {"gloss", "pos", "context", "note", "reading", "hanja", "ipa", "pronunciation_note"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
-            return
+            return False
         clause = ", ".join(f"{k} = ?" for k in updates)
         pair_id: str | None = None
         updated = False
@@ -180,6 +232,7 @@ class VocabularyRepo:
             updated = cursor.rowcount > 0
         if updated:
             self._notify_change(pair_id)
+        return updated
 
     @staticmethod
     def attach_previews(rows: Sequence[dict[str, Any]]) -> Sequence[dict[str, Any]]:
@@ -407,6 +460,21 @@ class VocabularyRepo:
                     WHERE due_at IS NOT NULL AND due_at <= ?
                       AND NOT (reps = 0 AND lapses = 0)""",
                 (now_iso(),),
+            ).fetchone()[0]
+        )
+
+    def new_ready_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        if language_pair:
+            return int(
+                self._db.conn.execute(
+                    """SELECT COUNT(*) FROM cards c JOIN words w ON w.id = c.word_id
+                        WHERE c.reps = 0 AND c.lapses = 0 AND w.language_pair = ?""",
+                    (language_pair,),
+                ).fetchone()[0]
+            )
+        return int(
+            self._db.conn.execute(
+                "SELECT COUNT(*) FROM cards WHERE reps = 0 AND lapses = 0"
             ).fetchone()[0]
         )
 

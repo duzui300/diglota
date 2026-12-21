@@ -41,6 +41,17 @@ class SaveWordBody(BaseModel):
     context: str | None = None
 
 
+class UpdateWordBody(BaseModel):
+    gloss: str | None = None
+    pos: str | None = None
+    context: str | None = None
+    note: str | None = None
+    reading: str | None = None
+    hanja: str | None = None
+    ipa: str | None = None
+    pronunciation_note: str | None = None
+
+
 class ReviewBody(BaseModel):
     rating: str | int
     elapsed_ms: int = 0

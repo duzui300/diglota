@@ -161,6 +161,18 @@ document.addEventListener('keydown', (event) => {
     }
   }
 
+  if (location.hash.startsWith('#/review')
+    && event.altKey && !event.ctrlKey && !event.metaKey
+    && (event.key.toLowerCase() === 's' || event.code === 'KeyS')
+    && !isPaletteOpen() && $('#modal').hidden && prefs.shortcutsEnabled) {
+    const card = currentReviewCard();
+    if (card) {
+      event.preventDefault();
+      speak(card.term, 'target');
+      return;
+    }
+  }
+
   if (typing || isPaletteOpen() || !$('#modal').hidden) return;
   if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
 

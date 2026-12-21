@@ -171,8 +171,25 @@ export async function refreshDuePill() {
     statusInfo = status;
     const pill = $('#due-pill');
     if (pill) {
-      pill.hidden = !status.due;
-      pill.textContent = status.due;
+      const due = Number(status.due || 0);
+      const newReady = Number(status.new_ready || 0);
+      const reviewable = due + newReady;
+      pill.hidden = !reviewable;
+      pill.textContent = reviewable;
+      if (due && newReady) {
+        pill.title = `${due} due, ${newReady} new`;
+      } else if (newReady) {
+        pill.title = `${newReady} new ready to review`;
+      } else if (due) {
+        pill.title = `${due} due for review`;
+      } else {
+        pill.title = '';
+      }
+    }
+    const subDue = $('#sub-tab-due-count');
+    if (subDue) {
+      subDue.hidden = !reviewable;
+      subDue.textContent = reviewable;
     }
     hydrateLanguage(status);
     syncLanguageLabels();
