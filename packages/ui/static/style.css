@@ -1544,7 +1544,6 @@ input[type="range"] { accent-color: var(--accent); }
   .read-player { bottom: 10px; padding: 6px 8px; }
   .read-player-inner { gap: 4px; }
   .article-head h1 { font-size: 30px; }
-  .prose { font-size: 18px; }
   .article-foot .row { gap: 8px; }
   .grades { grid-template-columns: repeat(2, 1fr); }
   .grades button:nth-child(odd) { border-left: 0; }

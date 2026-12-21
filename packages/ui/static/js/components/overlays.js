@@ -735,7 +735,15 @@ function showSelectionBar() {
   }
   const text = extractSelectionPlainText(selection);
   const prose = $('#prose');
-  if (!text || text.length < minWordLength() || !prose || !prose.contains(selection.anchorNode)) {
+  if (
+    !text
+    || text.length < minWordLength()
+    || !prose
+    || !selection.anchorNode
+    || !selection.focusNode
+    || !prose.contains(selection.anchorNode)
+    || !prose.contains(selection.focusNode)
+  ) {
     if (!bar.hidden && bar.contains(document.activeElement)) return;
     hideSelectionBar();
     return;
