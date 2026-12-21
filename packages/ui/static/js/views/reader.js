@@ -12,10 +12,12 @@ import {
   foldForCompare,
   isTargetLang,
   isTargetStopword,
+  minStemLength,
+  minWordLength,
   splitSentencePieces,
   splitTargetTokens,
   stemWord,
-  targetCode,
+  targetDirAttr,
   targetLangAttr,
   targetName,
 } from '../lib/language.js';
@@ -67,10 +69,6 @@ function normalizeKnownStages(raw) {
   };
 }
 
-function minStemLength() {
-  return targetCode() === 'ko' ? 2 : 3;
-}
-
 function wordMastery(word, knownStages, savedSet) {
   const folded = foldForCompare(word);
   if (!folded) return { stage: null, due: false };
@@ -94,7 +92,7 @@ function wordMastery(word, knownStages, savedSet) {
 }
 
 function isSpanMature(spanText, knownStages, savedSet) {
-  const minLen = targetCode() === 'ko' ? 2 : 3;
+  const minLen = minWordLength();
   const words = splitTargetTokens(spanText)
     .filter((seg) => seg.isWord && seg.word)
     .map((seg) => seg.word)
@@ -132,7 +130,7 @@ function renderSentence(runs, knownStages, savedSet) {
         : '';
       gloss = `<span class="${glossClass}"${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
     }
-    return `<span class="${classes}" ${targetLangAttr()}>${targetWordsHtml(run.text, knownStages, savedSet)}</span>${gloss}`;
+    return `<span class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${targetWordsHtml(run.text, knownStages, savedSet)}</span>${gloss}`;
   }).join('');
   return `<span class="sent"><button type="button" class="sent-play" aria-label="Read aloud from this sentence" title="Read aloud from here (or Alt+Click)">▸</button>${html}</span>`;
 }
@@ -731,7 +729,7 @@ export async function viewReader(slug) {
             </div>` : ''}
           </div>` : ''}
         </div>
-        <div class="prose" id="prose">${blocks}</div>
+        <div class="prose" id="prose"${targetDirAttr()}>${blocks}</div>
 
         <div class="article-foot">
           <div class="row article-foot-actions">

@@ -17,6 +17,7 @@ import {
   foldForCompare,
   highlightIn,
   setTargetLang,
+  targetDirAttr,
   targetLangAttr,
   targetName,
 } from '../lib/language.js';
@@ -98,7 +99,7 @@ function visibleCards() {
     ? [...cardsState.rows]
     : cardsState.rows.filter((row) => row.stage === cardsState.stage);
   if (cardsState.sort === 'alpha') {
-    return rows.sort((a, b) => fold(a.term).localeCompare(fold(b.term)));
+    return rows.sort((a, b) => foldForCompare(a.term).localeCompare(foldForCompare(b.term)));
   }
   if (cardsState.sort === 'due') {
     return rows.sort((a, b) => {
@@ -124,8 +125,8 @@ function cardRowHtml(card) {
     : '';
   return `<div class="deck-row">
     <div class="deck-word">
-      <div class="deck-word-head">
-        <button type="button" class="btn-link es" ${targetLangAttr()} data-hear="${escapeHtml(card.term)}"
+      <div class="deck-word-head"${targetDirAttr()}>
+        <button type="button" class="btn-link es" ${targetLangAttr()}${targetDirAttr()} data-hear="${escapeHtml(card.term)}"
                 title="Hear it">${escapeHtml(card.term)}</button>
         ${needsPractice}
       </div>
@@ -588,7 +589,7 @@ function renderCard({ focusPrimary = false } = {}) {
       ${practiceBadge}
       <span class="chip">${escapeHtml(card.stage)}</span>
     </div>
-    <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face">
+    <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face"${targetDirAttr()}>
       <div class="card-face-tools">
         <button type="button" class="btn ghost sm card-hear" id="card-hear"
                 title="${isProduce ? 'Hear pronunciation hint (S)' : 'Hear pronunciation (S)'}">

@@ -380,19 +380,26 @@ adds something rather than teaching the same few phrases for the tenth time.
 {listed}{more}
 """
     sample = _sample_text(text, 5000)
+    focus_guidance = (
+        resolved.target.focus_guidance
+        or "include at least two multi-word constructions (for example a compound verb, "
+        "a discourse connector, or an idiomatic phrase) rather than only single nouns."
+    )
+    scale = resolved.target.proficiency_scale or "CEFR"
+    levels = resolved.target.proficiency_levels or ("A1", "A2", "B1", "B2", "C1")
+    level_range = f"{levels[0]}-{levels[-1]}" if len(levels) >= 2 else levels[0]
     prompt = f"""You are choosing the vocabulary to teach in a diglot lesson built from this article.
 
 Choose exactly {count} {target_name} words or short phrases that:
 - recur naturally in a text like this, so they can appear several times;
-- are useful to an {base_name} speaker who reads but does not yet write {target_name};
-- include at least two multi-word constructions (a periphrastic verb, a
-  conjunctive phrase, a reflexive verb) rather than only single nouns.
+- are useful to a {base_name} speaker who reads but does not yet write {target_name};
+- {focus_guidance}
 - appear in the text below: pick what this passage actually says, not what a text
   like it might say.
 
 {level_rules}
 Do not repeat what is essentially the same item twice (for example, do not return
-both a masculine and feminine inflection, or both a bare phrase and its verb-wrapped form).
+two inflected variants of the same lemma, or both a bare phrase and its verb-wrapped form).
 {avoid_block}
 Return JSON:
 {{
@@ -404,7 +411,7 @@ Return JSON:
       "why": "why this is worth teaching here, at most 12 words"
     }}
   ],
-  "level": "the CEFR level of the {target_name} you actually chose, A1-C1"
+  "level": "the {scale} level of the {target_name} you actually chose, {level_range}"
 }}
 
 Title: {title}

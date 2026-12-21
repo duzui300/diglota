@@ -2,7 +2,7 @@ import { $, $$, announce, escapeHtml, mdBlock, toast } from '../lib/dom.js';
 import { api, localEntry } from '../lib/api.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { baseName, selectionTarget, setTargetLang, targetLangAttr, targetName } from '../lib/language.js';
+import { baseName, minWordLength, selectionTarget, setTargetLang, targetLangAttr, targetName } from '../lib/language.js';
 import {
   focusFirst,
   restoreFocus,
@@ -715,7 +715,7 @@ function showSelectionBar() {
   }
   const text = selection.toString().trim();
   const prose = $('#prose');
-  if (!text || text.length < 2 || !prose || !prose.contains(selection.anchorNode)) {
+  if (!text || text.length < minWordLength() || !prose || !prose.contains(selection.anchorNode)) {
     if (!bar.hidden && bar.contains(document.activeElement)) return;
     hideSelectionBar();
     return;

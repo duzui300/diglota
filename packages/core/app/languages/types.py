@@ -117,6 +117,28 @@ def _split_sentences_impl(text: str, abbrev_re: re.Pattern[str] | None) -> list[
 # --------------------------------------------------------------------------- #
 
 
+_KANJI_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3005]")
+_SIMPLE_WORD_CLASS_RE = re.compile(
+    r"^\[([^\]]+)\]\+(?:\(\?:\['’\]\[[^\]]+\]\+\)\*)?$"
+)
+
+
+def union_word_patterns(pattern_a: str, pattern_b: str) -> re.Pattern[str]:
+    """Build a combined word regex for same-script pairs without splitting accented words."""
+    if pattern_a == pattern_b:
+        return re.compile(pattern_a)
+    match_a = _SIMPLE_WORD_CLASS_RE.fullmatch(pattern_a)
+    match_b = _SIMPLE_WORD_CLASS_RE.fullmatch(pattern_b)
+    if match_a and match_b:
+        chars = match_a.group(1) + match_b.group(1)
+        has_apos = "['’]" in pattern_a or "['’]" in pattern_b
+        if has_apos:
+            return re.compile(rf"[{chars}]+(?:['’][{chars}]+)*")
+        return re.compile(rf"[{chars}]+")
+    first, second = (pattern_a, pattern_b) if len(pattern_a) >= len(pattern_b) else (pattern_b, pattern_a)
+    return re.compile(rf"(?:{first})|(?:{second})")
+
+
 @dataclass(frozen=True)
 class LanguageProfile:
     """Linguistic and pedagogical profile for a single language."""
@@ -124,11 +146,16 @@ class LanguageProfile:
     code: str
     name: str
     native_name: str
-    script: str = "latin"  # latin | cjk | kana | hangul | cyrillic | arabic | ...
+    script: str = "latin"  # latin | cjk | kana | hangul | cyrillic | arabic | devanagari | thai | hebrew | ...
+    direction: str = "ltr"  # ltr | rtl
     word_spaced: bool = True
     cased: bool = True
     nouns_capitalized: bool = False
     proficiency_scale: str = "CEFR"
+    proficiency_levels: tuple[str, ...] = ("A1", "A2", "B1", "B2", "C1")
+    lemma_guidance: str = ""
+    focus_guidance: str = ""
+    stem_rules: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     word_pattern: str = r"[A-Za-z]+"
     accent_chars: frozenset[str] = frozenset()
@@ -237,7 +264,12 @@ class LanguageProfile:
     def content_word(self, term: str) -> str:
         if not self.word_spaced:
             tokens = self.tokenize(term)
-            return max(tokens, key=len) if tokens else (term or "").strip()
+            if not tokens:
+                return (term or "").strip()
+            kanji_tokens = [tok for tok in tokens if _KANJI_CHAR_RE.search(tok)]
+            if kanji_tokens:
+                return max(kanji_tokens, key=len)
+            return max(tokens, key=len)
         return default_content_word(term)
 
     def stem(self, word: str) -> str:
@@ -283,9 +315,17 @@ class LanguageProfile:
             "name": self.name,
             "native_name": self.native_name,
             "script": self.script,
+            "direction": self.direction,
             "word_spaced": self.word_spaced,
             "cased": self.cased,
+            "nouns_capitalized": self.nouns_capitalized,
             "proficiency_scale": self.proficiency_scale,
+            "proficiency_levels": list(self.proficiency_levels),
+            "min_word_length": self.min_word_length,
+            "min_stem_length": self.min_stem_length,
+            "min_source_length": self.min_source_length,
+            "derived_suffixes": list(self.derived_suffixes),
+            "stem_rules": dict(self.stem_rules),
             "tts_locales": list(self.tts_locales),
             "tts_rate": self.tts_rate,
             "accent_chars": "".join(
@@ -337,12 +377,15 @@ class SameScriptHMMSegmenter:
     target_suffixes: tuple[str, ...]
     base_suffixes: tuple[str, ...]
     word_re: re.Pattern[str]
+    base_accents: frozenset[str] = frozenset()
     switch_penalty: float = 1.8
     punctuated_switch: float = 0.40
 
     _all_ambiguous: frozenset[str] = field(init=False, repr=False, compare=False)
     _folded_base: frozenset[str] = field(init=False, repr=False, compare=False)
     _folded_target: frozenset[str] = field(init=False, repr=False, compare=False)
+    _target_only_accents: frozenset[str] = field(init=False, repr=False, compare=False)
+    _base_only_accents: frozenset[str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         folded_base = frozenset(fold_text(w) for w in self.base_words if w)
@@ -351,12 +394,18 @@ class SameScriptHMMSegmenter:
         object.__setattr__(self, "_folded_base", folded_base)
         object.__setattr__(self, "_folded_target", folded_target)
         object.__setattr__(self, "_all_ambiguous", folded_ambig | (folded_base & folded_target))
+        object.__setattr__(self, "_target_only_accents", self.target_accents - self.base_accents)
+        object.__setattr__(self, "_base_only_accents", self.base_accents - self.target_accents)
 
     def word_score(self, word: str) -> float:
         if not word:
             return 0.0
-        if any(ch in self.target_accents for ch in word):
+        has_target_accent = any(ch in self._target_only_accents for ch in word)
+        has_base_accent = any(ch in self._base_only_accents for ch in word)
+        if has_target_accent and not has_base_accent:
             return 2.5
+        if has_base_accent and not has_target_accent:
+            return -2.5
         folded = fold_text(word)
         if not folded or folded in self._all_ambiguous:
             return 0.0
@@ -410,7 +459,7 @@ class SameScriptHMMSegmenter:
         return labels
 
     def has_target_language(self, text: str) -> bool:
-        if any(ch in self.target_accents for ch in text):
+        if any(ch in self._target_only_accents for ch in text):
             return True
         return any(self.word_score(w) > 0 for w in self.word_re.findall(text))
 
@@ -438,6 +487,12 @@ def _script_predicate(script: str) -> Callable[[str], bool]:
         return lambda ch: "\u0600" <= ch <= "\u06ff"
     if script == "greek":
         return lambda ch: "\u0370" <= ch <= "\u03ff"
+    if script == "devanagari":
+        return lambda ch: "\u0900" <= ch <= "\u097f"
+    if script == "thai":
+        return lambda ch: "\u0e00" <= ch <= "\u0e7f"
+    if script == "hebrew":
+        return lambda ch: "\u0590" <= ch <= "\u05ff"
     return lambda ch: ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("\u00c0" <= ch <= "\u024f")
 
 
@@ -456,12 +511,14 @@ class CrossScriptSegmenter:
             return 0.0
         is_target = _script_predicate(self.target_script)
         is_base = _script_predicate(self.base_script)
-        t_count = sum(1 for ch in word if is_target(ch))
-        b_count = sum(1 for ch in word if is_base(ch))
+        t_count = sum(1 for ch in word if is_target(ch) and not is_base(ch))
+        b_count = sum(1 for ch in word if is_base(ch) and not is_target(ch))
         if t_count > b_count:
             return 2.5
         if b_count > t_count:
             return -2.5
+        if self.base_script == "cjk" and self.target_script == "kana" and any(is_base(ch) for ch in word):
+            return -0.5
         return 0.0
 
     def decode(
@@ -493,7 +550,8 @@ class CrossScriptSegmenter:
 
     def has_target_language(self, text: str) -> bool:
         is_target = _script_predicate(self.target_script)
-        return any(is_target(ch) for ch in (text or ""))
+        is_base = _script_predicate(self.base_script)
+        return any(is_target(ch) and not is_base(ch) for ch in (text or ""))
 
 
 # --------------------------------------------------------------------------- #
@@ -517,6 +575,7 @@ class LanguagePair:
 
     _combined_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
     _combined_abbrev_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
+    _same_script_word_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -529,10 +588,20 @@ class LanguagePair:
             "_combined_abbrev_re",
             _build_abbrev_re((*self.base.abbreviations, *self.target.abbreviations)),
         )
+        same_script_re = (
+            union_word_patterns(self.base.word_pattern, self.target.word_pattern)
+            if self.base.script == self.target.script
+            else None
+        )
+        object.__setattr__(self, "_same_script_word_re", same_script_re)
 
     @property
     def combined_stopwords(self) -> frozenset[str]:
         return self._combined_stopwords
+
+    @property
+    def same_script_word_re(self) -> re.Pattern[str] | None:
+        return self._same_script_word_re
 
     def split_sentences(self, text: str) -> list[str]:
         """Split mixed base/target prose into sentences."""

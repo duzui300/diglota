@@ -6,19 +6,82 @@ import re
 
 from ..types import LanguageProfile, default_content_word, fold_text
 
-_FR_ENDING = re.compile(
-    r"(?:aient|erait|irait|ions|iez|ons|ez|ent|ant|ais|ait|er|ir|re|es|s|e)$"
+_FR_PROCLITICS = (
+    "jusqu'", "lorsqu'", "puisqu'", "quoiqu'", "qu'",
+    "l'", "d'", "j'", "n'", "s'", "t'", "c'", "m'",
+)
+
+# High-frequency French irregular forms -> canonical stem (matching folded infinitive stems).
+_FR_IRREGULARS: dict[str, str] = {
+    "prendre": "prend", "pris": "prend", "prise": "prend", "prises": "prend", "prend": "prend", "prends": "prend", "prennent": "prend", "prenait": "prend",
+    "faire": "fai", "fait": "fai", "faite": "fai", "faites": "fai", "faits": "fai", "font": "fai", "fais": "fai", "faisait": "fai", "fera": "fai", "ferai": "fai",
+    "dire": "dir", "dit": "dir", "dite": "dir", "dites": "dir", "dis": "dir", "disent": "dir", "disait": "dir",
+    "voir": "voi", "vu": "voi", "vue": "voi", "vues": "voi", "vus": "voi", "voit": "voi", "vois": "voi", "voient": "voi", "verra": "voi",
+    "savoir": "savo", "su": "savo", "sait": "savo", "sais": "savo", "savent": "savo", "saura": "savo",
+    "pouvoir": "pouvo", "pu": "pouvo", "peut": "pouvo", "peux": "pouvo", "peuvent": "pouvo", "pourra": "pouvo",
+    "devoir": "devo", "du": "devo", "due": "devo", "doit": "devo", "dois": "devo", "doivent": "devo", "devra": "devo",
+    "vouloir": "voulo", "voulu": "voulo", "veut": "voulo", "veux": "voulo", "veulent": "voulo", "voudra": "voulo",
+    "venir": "ven", "venu": "ven", "venue": "ven", "venues": "ven", "venus": "ven", "vient": "ven", "viens": "ven", "viennent": "ven", "viendra": "ven",
+    "tenir": "ten", "tenu": "ten", "tenue": "ten", "tient": "ten", "tiens": "ten", "tiennent": "ten", "tiendra": "ten",
+    "aller": "all", "alle": "all", "allee": "all", "allees": "all", "alles": "all", "vais": "all", "vas": "all", "vont": "all", "irai": "all", "ira": "all", "iront": "all",
+    "etre": "etr", "ete": "etr", "suis": "etr", "sommes": "etr", "etes": "etr", "sont": "etr", "etait": "etr", "etaient": "etr", "serai": "etr", "sera": "etr", "seront": "etr", "fut": "etr", "furent": "etr",
+    "avoir": "avo", "eu": "avo", "eue": "avo", "avons": "avo", "avez": "avo", "ont": "avo", "avait": "avo", "avaient": "avo", "aurai": "avo", "aura": "avo", "auront": "avo",
+    "mettre": "mett", "mis": "mett", "mise": "mett", "mises": "mett", "met": "mett", "mets": "mett", "mettent": "mett",
+    "ecrire": "ecri", "ecrit": "ecri", "ecrite": "ecri", "ecrites": "ecri", "ecrits": "ecri", "ecrivent": "ecri",
+    "lire": "lir", "lu": "lir", "lue": "lir", "lues": "lir", "lus": "lir", "lit": "lir", "lis": "lir", "lisent": "lir",
+    "boire": "boi", "bu": "boi", "bue": "boi", "boit": "boi", "bois": "boi", "boivent": "boi",
+    "suivre": "suiv", "suivi": "suiv", "suivie": "suiv", "suit": "suiv", "suivent": "suiv",
+    "vivre": "viv", "vecu": "viv", "vecue": "viv", "vit": "viv", "vivent": "viv",
+    "ouvrir": "ouvr", "ouvert": "ouvr", "ouverte": "ouvr", "ouvertes": "ouvr", "ouverts": "ouvr",
+    "offrir": "offr", "offert": "offr", "offerte": "offr",
+    "mourir": "mour", "mort": "mour", "morte": "mour", "mortes": "mour", "morts": "mour", "meurt": "mour",
+    "connaitre": "connai", "connu": "connai", "connue": "connai", "connait": "connai",
+    "croire": "croi", "cru": "croi", "crue": "croi", "croit": "croi", "croient": "croi",
+    "recevoir": "recevo", "recu": "recevo", "recue": "recevo", "recoit": "recevo",
+    "comprendre": "compre", "compris": "compre", "comprise": "compre", "comprend": "compre",
+    "apprendre": "appren", "appris": "appren", "apprise": "appren", "apprend": "appren",
+}
+
+_FR_SUFFIXES = (
+    "eraient", "iraient", "erions", "irions", "eriez", "iriez",
+    "erons", "irons", "eront", "iront", "erait", "irait", "erais", "irais",
+    "aient", "asses", "issent", "issait", "issais", "issons", "issez",
+    "antes", "ants", "ante",
+    "erai", "irai", "eras", "iras", "erez", "irez", "ions", "iez",
+    "iers", "ier",
+    "era", "ira", "ons", "ez", "ent", "ant", "ais", "ait",
+    "ees", "ies", "ues", "ee", "es", "ie", "ue", "er", "ir", "re", "is", "it", "s", "e",
 )
 _FR_MIN_STEM = 3
 
 
 def french_stem(word: str) -> str:
-    """Lightweight French stemmer for vocabulary coverage and glossary matching."""
-    text = fold_text(default_content_word(word))
-    if "'" in text or "’" in text:
-        text = re.split(r"['’]", text)[-1]
-    trimmed = _FR_ENDING.sub("", text)
-    return (trimmed if len(trimmed) >= _FR_MIN_STEM else text)[:6]
+    """French stemmer handling proclitic elisions, irregulars, and tense/participle endings."""
+    text = fold_text(default_content_word(word)).replace("’", "'")
+    for proclitic in _FR_PROCLITICS:
+        if text.startswith(proclitic) and len(text) > len(proclitic):
+            text = text[len(proclitic):]
+            break
+    if text in _FR_IRREGULARS:
+        return _FR_IRREGULARS[text]
+    trimmed = text
+    for suffix in _FR_SUFFIXES:
+        if text.endswith(suffix):
+            candidate = text[: -len(suffix)]
+            if len(candidate) >= _FR_MIN_STEM:
+                trimmed = candidate
+                break
+    return trimmed[:6]
+
+
+_FR_STEM_RULES = {
+    "normalize": "fold",
+    "strip_proclitics": list(_FR_PROCLITICS),
+    "irregulars": dict(_FR_IRREGULARS),
+    "suffixes": list(_FR_SUFFIXES),
+    "min_stem": _FR_MIN_STEM,
+    "max_len": 6,
+}
 
 
 _FR_CORE_STOP = frozenset(
@@ -79,13 +142,14 @@ FR_ACCENTS = frozenset("àâäæçéèêëîïôœùûüÿÀÂÄÆÇÉÈÊËÎÏ
 FR_HMM_SUFFIXES = (
     "tion", "tions", "ment", "ments", "ique", "iques", "eur", "euse", "aient", "ité", "ités"
 )
-FR_WORD_PATTERN = r"[A-Za-zÀÂÄÆÇÉÈÊËÎÏÔŒÙÛÜŸàâäæçéèêëîïôœùûüÿ]+"
+FR_WORD_PATTERN = r"[A-Za-zÀÂÄÆÇÉÈÊËÎÏÔŒÙÛÜŸàâäæçéèêëîïôœùûüÿ]+(?:['’][A-Za-zÀÂÄÆÇÉÈÊËÎÏÔŒÙÛÜŸàâäæçéèêëîïôœùûüÿ]+)*"
 
 FR_PROFILE = LanguageProfile(
     code="fr",
     name="French",
     native_name="Français",
     script="latin",
+    direction="ltr",
     word_spaced=True,
     cased=True,
     proficiency_scale="CEFR",
@@ -101,4 +165,5 @@ FR_PROFILE = LanguageProfile(
     tts_locales=("fr-FR", "fr-CA", "fr-BE", "fr-CH", "fr"),
     tts_rate=0.94,
     stemmer=french_stem,
+    stem_rules=_FR_STEM_RULES,
 )

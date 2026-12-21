@@ -1,5 +1,5 @@
 import { $, $$, escapeHtml, toast } from './lib/dom.js';
-import { baseName, dictionaryForm, pairLabel, syncLanguageLabels, targetName } from './lib/language.js';
+import { baseCode, baseName, dictionaryForm, pairLabel, syncLanguageLabels, targetCode, targetName } from './lib/language.js';
 import {
   applyPrefs,
   prefs,
@@ -232,20 +232,58 @@ $('#font-down').addEventListener('click', () => savePref('size', Math.max(prefs.
 $('#btn-import').addEventListener('click', () => openImport());
 $('#btn-settings').addEventListener('click', openSettings);
 
-const pairSwitcher = $('#pair-switcher');
-if (pairSwitcher) {
-  pairSwitcher.addEventListener('change', async (event) => {
-    const nextPair = event.target.value;
-    pairSwitcher.disabled = true;
-    try {
-      invalidateImportOptions();
-      await switchLanguagePair(nextPair);
-      toast(`Switched to ${pairLabel()}`);
-    } catch (err) {
-      toast(err.message, 'err');
-      syncLanguageLabels();
-    } finally {
-      pairSwitcher.disabled = false;
+const pairBase = $('#pair-base');
+const pairTarget = $('#pair-target');
+const pairSwap = $('#pair-swap');
+
+async function performPairSwitch(nextPair) {
+  const controls = [pairBase, pairTarget, pairSwap].filter(Boolean);
+  controls.forEach((el) => { el.disabled = true; });
+  try {
+    invalidateImportOptions();
+    await switchLanguagePair(nextPair);
+    toast(`Switched to ${pairLabel()}`);
+  } catch (err) {
+    toast(err.message, 'err');
+    syncLanguageLabels();
+  } finally {
+    controls.forEach((el) => { el.disabled = false; });
+  }
+}
+
+if (pairBase && pairTarget) {
+  pairBase.addEventListener('change', () => {
+    const prevBase = pairBase.dataset.current || baseCode();
+    const nextBase = pairBase.value;
+    let nextTarget = pairTarget.value;
+    if (nextBase === nextTarget) {
+      nextTarget = prevBase;
+      pairTarget.value = nextTarget;
+    }
+    if (nextBase && nextTarget && nextBase !== nextTarget) {
+      performPairSwitch(`${nextBase}-${nextTarget}`);
+    }
+  });
+  pairTarget.addEventListener('change', () => {
+    const prevTarget = pairTarget.dataset.current || targetCode();
+    const nextTarget = pairTarget.value;
+    let nextBase = pairBase.value;
+    if (nextTarget === nextBase) {
+      nextBase = prevTarget;
+      pairBase.value = nextBase;
+    }
+    if (nextBase && nextTarget && nextBase !== nextTarget) {
+      performPairSwitch(`${nextBase}-${nextTarget}`);
+    }
+  });
+}
+
+if (pairSwap) {
+  pairSwap.addEventListener('click', () => {
+    const curBase = pairBase ? pairBase.value : baseCode();
+    const curTarget = pairTarget ? pairTarget.value : targetCode();
+    if (curBase && curTarget && curBase !== curTarget) {
+      performPairSwitch(`${curTarget}-${curBase}`);
     }
   });
 }

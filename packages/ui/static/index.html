@@ -31,9 +31,15 @@
 
   <div class="topbar-actions">
     <button type="button" class="btn primary sm" id="btn-import" title="Weave a link, file, or pasted text into a lesson">+ Weave</button>
-    <select id="pair-switcher" class="pair-switcher" aria-label="Language pair" title="Switch language pair">
-      <option value="en-es">English → Spanish</option>
-    </select>
+    <div class="pair-control" id="pair-control" role="group" aria-label="Language pair">
+      <select id="pair-base" class="pair-select" aria-label="Base language" title="Base language">
+        <option value="en">English</option>
+      </select>
+      <button type="button" id="pair-swap" class="pair-swap" aria-label="Swap base and target languages" title="Swap base and target languages">⇄</button>
+      <select id="pair-target" class="pair-select" aria-label="Target language" title="Target language">
+        <option value="es">Spanish</option>
+      </select>
+    </div>
     <button type="button" class="btn ghost" id="btn-activity" title="Background weaving jobs" hidden>
       Activity <span class="pill" id="job-pill" hidden>0</span>
     </button>

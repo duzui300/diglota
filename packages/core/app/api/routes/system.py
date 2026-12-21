@@ -48,6 +48,7 @@ def status() -> dict[str, Any]:
     describe["language"] = pair.to_dict()
     describe["active_pair"] = pair_id
     describe["languages"] = [p.to_dict() for p in list_pairs()]
+    describe["profiles"] = [p.to_dict() for p in list_profiles()]
     return describe
 
 
@@ -103,12 +104,23 @@ def save_settings(body: SettingsBody) -> dict[str, Any]:
     if "active_pair" in changes:
         pair_id = changes["active_pair"].strip().lower()
         registry = get_registry()
-        if pair_id and not registry.has(pair_id):
-            supported = ", ".join(p.id for p in list_pairs())
-            raise HTTPException(
-                400, f"unknown language pair {pair_id!r} (supported: {supported})"
-            )
-        changes["active_pair"] = registry.canonical_pair_id(pair_id) if pair_id else ""
+        if pair_id:
+            parts = pair_id.split("-")
+            if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
+                raise HTTPException(
+                    400,
+                    f"invalid language pair {pair_id!r}: base and target language must differ",
+                )
+            if not registry.has(pair_id):
+                profiles = ", ".join(p.code for p in list_profiles())
+                raise HTTPException(
+                    400,
+                    f"unknown language pair {pair_id!r} (available languages: {profiles})",
+                )
+            resolved = registry.get(pair_id)
+            changes["active_pair"] = resolved.id
+        else:
+            changes["active_pair"] = ""
     application.settings.update_saved(changes)
     application.reload_models()
     return get_settings()
