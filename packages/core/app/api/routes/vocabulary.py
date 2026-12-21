@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
+from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
 from ...tutor import cache_key
 from ..deps import get_app
@@ -53,11 +54,64 @@ def lookup(body: LookupWordBody) -> dict[str, Any]:
     return data
 
 
+def _article_lexicon_entries(
+    application: Any,
+    slug: str,
+    *,
+    exclude_keys: set[str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Resolve uncovered target-language words in ``slug`` via the offline SQLite lexicon."""
+    lib_entry = application.library.get(slug)
+    if lib_entry is None:
+        return {}
+    article = lib_entry.article
+    pair = get_pair_or_default(getattr(article, "language_pair", application.active_pair.id))
+    target = pair.target
+    target_code = getattr(article, "target_lang", target.code)
+
+    tokens: list[str] = []
+    seen_folded: set[str] = set()
+    for block in article.blocks:
+        for span in block.spans:
+            if span.lang != target_code:
+                continue
+            for token in target.tokenize(span.text):
+                folded = target.fold(token)
+                if not folded or len(folded) < target.min_word_length or folded in seen_folded:
+                    continue
+                if exclude_keys and f"w:{folded}" in exclude_keys:
+                    continue
+                seen_folded.add(folded)
+                tokens.append(token)
+
+    if not tokens:
+        return {}
+    hits = application.lexicons.lookup_many(tokens, pair=pair)
+    return {key: [entry.to_dict()] for key, entry in hits.items()}
+
+
 @router.get("/api/glossary")
-def glossary() -> dict[str, Any]:
+def glossary(slug: str | None = None) -> dict[str, Any]:
     application = get_app()
     index = application.ensure_glossary()
-    return {"entries": index.compact(), "count": len(index)}
+    entries = index.compact()
+    if slug:
+        lex_entries = _article_lexicon_entries(
+            application, slug, exclude_keys=set(entries.keys())
+        )
+        entries.update(lex_entries)
+        return {"entries": entries, "count": len(index), "lexicon_count": len(lex_entries)}
+    return {"entries": entries, "count": len(index)}
+
+
+@router.get("/api/glossary/article/{slug}")
+def article_glossary(slug: str) -> dict[str, Any]:
+    """Return article-scoped offline lexicon entries for uncovered words in ``slug``."""
+    application = get_app()
+    index = application.ensure_glossary()
+    compact_keys = set(index.compact().keys())
+    lex_entries = _article_lexicon_entries(application, slug, exclude_keys=compact_keys)
+    return {"slug": slug, "entries": lex_entries, "count": len(lex_entries)}
 
 
 @router.get("/api/lookups")
