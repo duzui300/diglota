@@ -77,12 +77,33 @@ class Store:
         )
 
     def list_words(
-        self, *, limit: int = 500, search: str | None = None,
+        self, *, limit: int = 500, offset: int = 0, search: str | None = None,
+        article_slugs: Sequence[str] | None = None, stage: str | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
         return self.vocab.list_words(
-            limit=limit, search=search, language_pair=language_pair, include_preview=include_preview
+            limit=limit, offset=offset, search=search, article_slugs=article_slugs,
+            stage=stage, language_pair=language_pair, include_preview=include_preview,
         )
+
+    def count_words(
+        self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
+        stage: str | None = None, language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> int:
+        return self.vocab.count_words(
+            search=search, article_slugs=article_slugs, stage=stage, language_pair=language_pair
+        )
+
+    def stage_counts(
+        self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> dict[str, int]:
+        return self.vocab.stage_counts(
+            search=search, article_slugs=article_slugs, language_pair=language_pair
+        )
+
+    def get_word(self, word_id: int, *, include_preview: bool = False) -> dict[str, Any] | None:
+        return self.vocab.get_word(word_id, include_preview=include_preview)
 
     def attach_previews(self, rows: Sequence[dict[str, Any]]) -> Sequence[dict[str, Any]]:
         return self.vocab.attach_previews(rows)
@@ -96,8 +117,8 @@ class Store:
     def delete_word(self, word_id: int) -> bool:
         return self.vocab.delete_word(word_id)
 
-    def update_word(self, word_id: int, **fields: Any) -> None:
-        self.vocab.update_word(word_id, **fields)
+    def update_word(self, word_id: int, **fields: Any) -> bool:
+        return self.vocab.update_word(word_id, **fields)
 
     def due_cards(
         self, *, limit: int = 40, include_new: int = 12,
@@ -116,6 +137,9 @@ class Store:
 
     def due_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         return self.vocab.due_count(language_pair=language_pair)
+
+    def new_ready_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        return self.vocab.new_ready_count(language_pair=language_pair)
 
     def export_rows(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> Sequence[sqlite3.Row]:
         return self.vocab.export_rows(language_pair=language_pair)

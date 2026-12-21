@@ -15,7 +15,14 @@ from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
 from ...tutor import cache_key
 from ..deps import get_app
-from ..schemas import ClozeBody, LookupWordBody, ReviewBody, SaveWordBody, UndoReviewBody
+from ..schemas import (
+    ClozeBody,
+    LookupWordBody,
+    ReviewBody,
+    SaveWordBody,
+    UndoReviewBody,
+    UpdateWordBody,
+)
 
 router = APIRouter()
 
@@ -140,31 +147,83 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
 
 
 @router.get("/api/words")
-def words(search: str | None = None, include_preview: bool = True) -> dict[str, Any]:
+def words(
+    search: str | None = None,
+    stage: str | None = None,
+    limit: int = DECK_PAGE_LIMIT,
+    offset: int = 0,
+    include_preview: bool = True,
+) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
-    rows = application.store.list_words(
-        limit=DECK_PAGE_LIMIT, language_pair=pair_id, include_preview=False
+    page_limit = max(1, min(int(limit), DECK_PAGE_LIMIT))
+    page_offset = max(0, int(offset))
+    stage_filter = (stage or "").strip().lower() or None
+    if stage_filter == "all":
+        stage_filter = None
+    titles = {
+        entry.article.slug: entry.article.title
+        for entry in application.library.all(pair_id=pair_id)
+    }
+    query = vocab.fold((search or "").strip())
+    matching_slugs = (
+        [slug for slug, title in titles.items() if query in vocab.fold(title)]
+        if query
+        else None
     )
-    titles = {entry.article.slug: entry.article.title for entry in application.library.all(pair_id=pair_id)}
+    rows = application.store.list_words(
+        limit=page_limit,
+        offset=page_offset,
+        search=query or None,
+        article_slugs=matching_slugs,
+        stage=stage_filter,
+        language_pair=pair_id,
+        include_preview=False,
+    )
     for row in rows:
         row["article_title"] = titles.get(row.get("article_slug") or "", "")
-
-    query = vocab.fold((search or "").strip())
-    if query:
-        fields = ("term", "gloss", "lemma", "pos", "reading", "hanja", "ipa", "context", "article_title")
-        rows = [
-            row for row in rows
-            if query in vocab.fold(" ".join(str(row.get(f) or "") for f in fields))
-        ]
     if include_preview:
         application.store.attach_previews(rows)
+
+    total = application.store.word_count(language_pair=pair_id)
+    stages = application.store.stage_counts(
+        search=query or None, article_slugs=matching_slugs, language_pair=pair_id
+    )
+    matched = (
+        stages.get(stage_filter, 0)
+        if stage_filter
+        else sum(stages.values())
+    )
     return {
         "words": rows,
-        "total": application.store.word_count(language_pair=pair_id),
-        "limit": DECK_PAGE_LIMIT,
-        "matched": len(rows),
+        "total": total,
+        "limit": page_limit,
+        "offset": page_offset,
+        "matched": matched,
+        "stages": stages,
     }
+
+
+@router.patch("/api/word/{word_id}")
+def update_word(word_id: int, body: UpdateWordBody) -> dict[str, Any]:
+    application = get_app()
+    existing = application.store.get_word(word_id, include_preview=False)
+    if existing is None:
+        raise HTTPException(404, f"no word {word_id}")
+    raw_changes = body.model_dump(exclude_unset=True)
+    changes = {
+        key: (value.strip() or None) if isinstance(value, str) else value
+        for key, value in raw_changes.items()
+    }
+    if changes:
+        application.store.update_word(word_id, **changes)
+    updated = application.store.get_word(word_id, include_preview=False)
+    if updated is None:
+        raise HTTPException(404, f"no word {word_id}")
+    slug = updated.get("article_slug") or ""
+    entry = application.library.get(slug) if slug else None
+    updated["article_title"] = entry.article.title if entry is not None else ""
+    return {"word": updated}
 
 
 @router.delete("/api/word/{word_id}")
@@ -236,7 +295,12 @@ def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
         entry = application.library.get(card.get("article_slug") or "")
         if entry is not None:
             card["context"] = entry.article.context_for(card["term"])
-    return {"cards": cards, "due": application.store.due_count(language_pair=pair_id)}
+    return {
+        "cards": cards,
+        "due": application.store.due_count(language_pair=pair_id),
+        "new_ready": application.store.new_ready_count(language_pair=pair_id),
+        "total_words": application.store.word_count(language_pair=pair_id),
+    }
 
 
 @router.post("/api/review/undo")
