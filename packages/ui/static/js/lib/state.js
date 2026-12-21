@@ -40,11 +40,17 @@ function initialGlossMode() {
   return 'adaptive';
 }
 
+function initialShortcutsEnabled() {
+  const saved = store.get('shortcutsEnabled', true);
+  return typeof saved === 'boolean' ? saved : true;
+}
+
 export const prefs = {
   theme: initialTheme(),
   readingMode: initialReadingMode(),
   glossMode: initialGlossMode(),
   size: store.get('size', 19.5),
+  shortcutsEnabled: initialShortcutsEnabled(),
 };
 
 export const STAGE_ORDER = [

@@ -59,7 +59,7 @@ export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target
       </div>
     </div>
     ${weaveModeSectionHtml(options, choice, targetLang)}
-    <p class="import-preview" id="import-preview"></p>`;
+    <p class="import-preview" id="import-preview" role="status" aria-live="polite"></p>`;
 }
 
 export function bindWeaveControls(root, options, choice, { fetchPreview, onChange, extraBody = {}, targetLang = '' } = {}) {

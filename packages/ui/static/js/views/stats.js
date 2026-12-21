@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   STAGE_ORDER,
@@ -133,9 +133,16 @@ export async function viewStats() {
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  view.setAttribute('aria-busy', 'true');
+  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading progress…</span></div>';
+  announce('Loading progress…');
 
-  const stats = await api('/api/stats');
+  let stats;
+  try {
+    stats = await api('/api/stats');
+  } finally {
+    view.setAttribute('aria-busy', 'false');
+  }
   const langLabel = targetName();
   const stages = stats.stages || { new: 0, learning: 0, young: 0, mature: 0 };
   const stageSum = STAGE_ORDER.reduce((sum, [key]) => sum + Number(stages[key] || 0), 0);

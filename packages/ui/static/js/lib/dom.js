@@ -61,7 +61,52 @@ export function hostOf(url) {
   try { return new URL(url).host.replace(/^www\./, ''); } catch { return url; }
 }
 
+const announceTimers = { polite: null, assertive: null };
+
+function ensureLiveRegion(politeness) {
+  if (typeof document === 'undefined' || !document.body) return null;
+  const isAssertive = politeness === 'assertive';
+  const id = isAssertive ? 'live-assertive' : 'live-polite';
+  let region = document.getElementById(id);
+  if (region) return region;
+  region = document.createElement('div');
+  region.id = id;
+  region.className = 'sr-only';
+  region.setAttribute('role', isAssertive ? 'alert' : 'status');
+  region.setAttribute('aria-live', isAssertive ? 'assertive' : 'polite');
+  region.setAttribute('aria-atomic', 'true');
+  region.setAttribute('data-live-announcer', isAssertive ? 'assertive' : 'polite');
+  document.body.appendChild(region);
+  return region;
+}
+
+export function announce(message, { politeness = 'polite' } = {}) {
+  const text = String(message ?? '').trim();
+  if (!text) return;
+  const level = politeness === 'assertive' ? 'assertive' : 'polite';
+  const region = ensureLiveRegion(level);
+  if (!region) return;
+  if (announceTimers[level] !== null) {
+    clearTimeout(announceTimers[level]);
+    announceTimers[level] = null;
+  }
+  // Clear first and reinsert asynchronously so repeated identical messages still announce.
+  region.textContent = '';
+  const commit = () => {
+    announceTimers[level] = null;
+    region.textContent = text;
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    announceTimers[level] = setTimeout(() => {
+      requestAnimationFrame(commit);
+    }, 16);
+  } else {
+    announceTimers[level] = setTimeout(commit, 16);
+  }
+}
+
 export function toast(message, kind = '') {
+  announce(message, { politeness: kind === 'err' ? 'assertive' : 'polite' });
   const container = $('#toasts');
   if (!container) return;
   const el = document.createElement('div');

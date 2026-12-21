@@ -17,7 +17,13 @@ import {
   stopReading,
   toggleReading,
 } from './lib/speech.js';
-import { closeModal, closePopover, initOverlays } from './components/overlays.js';
+import {
+  closeModal,
+  closePopover,
+  focusSelectionBar,
+  hideSelectionBar,
+  initOverlays,
+} from './components/overlays.js';
 import {
   closePalette,
   invalidatePaletteCache,
@@ -42,11 +48,38 @@ import { openImport, openSettings } from './modals/modals.js';
 
 window.dictionaryForm = dictionaryForm;
 
+function syncRouteTitleAndFocus(path, isReading) {
+  const view = $('#view');
+  const h1 = view ? $('h1', view) : null;
+  const headingText = h1 ? h1.textContent.trim() : '';
+
+  if (isReading) {
+    document.title = headingText ? `${headingText} — Diglota` : 'Reader — Diglota';
+  } else if (path === 'review') {
+    document.title = 'Review — Diglota';
+  } else if (path === 'cards') {
+    document.title = 'Saved words — Diglota';
+  } else if (path === 'stats') {
+    document.title = 'Progress — Diglota';
+  } else {
+    document.title = 'Library — Diglota';
+  }
+
+  if (!view) return;
+  if (h1) {
+    if (!h1.hasAttribute('tabindex')) h1.setAttribute('tabindex', '-1');
+    try { h1.focus({ preventScroll: true }); } catch { h1.focus(); }
+  } else if (!view.contains(document.activeElement)) {
+    try { view.focus({ preventScroll: true }); } catch { view.focus(); }
+  }
+}
+
 async function route() {
   runRouteCleanups();
-  if (isPaletteOpen()) closePalette();
-  closePopover();
-  closeActivity();
+  if (isPaletteOpen()) closePalette({ restore: false });
+  closePopover({ restore: false });
+  closeActivity({ restore: false });
+  hideSelectionBar();
   const hash = location.hash || '#/library';
   const [, path, param] = hash.match(/^#\/([^/]*)\/?(.*)$/) || [, 'library', ''];
   const isReading = path === 'read' && Boolean(param);
@@ -54,13 +87,25 @@ async function route() {
   if (!isReading) stopReading();
   window.scrollTo({ top: 0 });
   try {
-    if (isReading) { await viewReader(decodeURIComponent(param)); return; }
-    if (path === 'review') { await viewReview(); return; }
-    if (path === 'cards') { await viewCards(); return; }
-    if (path === 'stats') { await viewStats(); return; }
-    await viewLibrary();
+    if (isReading) {
+      await viewReader(decodeURIComponent(param));
+    } else if (path === 'review') {
+      await viewReview();
+    } else if (path === 'cards') {
+      await viewCards();
+    } else if (path === 'stats') {
+      await viewStats();
+    } else {
+      await viewLibrary();
+    }
+    syncRouteTitleAndFocus(path, isReading);
   } catch (err) {
     $('#view').innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${escapeHtml(err.message)}</p></div>`;
+    document.title = 'Error — Diglota';
+    const view = $('#view');
+    if (view) {
+      try { view.focus({ preventScroll: true }); } catch { view.focus(); }
+    }
   }
 }
 
@@ -88,12 +133,23 @@ document.addEventListener('keydown', (event) => {
     if (isPaletteOpen()) { closePalette(); return; }
     if (!$('#modal').hidden) { closeModal(); return; }
     if (!$('#popover').hidden) { closePopover(); return; }
+    if (!$('#selection-bar').hidden) { hideSelectionBar(); return; }
     if (!$('#activity').hidden) { closeActivity(); return; }
     if (reader.active || reader.paused) { stopReading(); return; }
   }
-  if (typing || isPaletteOpen() || !$('#modal').hidden) return;
 
-  if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+  if ((event.shiftKey && event.key === 'F10')
+    || (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'a')) {
+    if (focusSelectionBar()) {
+      event.preventDefault();
+      return;
+    }
+  }
+
+  if (typing || isPaletteOpen() || !$('#modal').hidden) return;
+  if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
+
+  if (event.key === '?') {
     event.preventDefault();
     openShortcutsModal();
     return;
@@ -111,7 +167,7 @@ document.addEventListener('keydown', (event) => {
       if (card) speak(card.term);
       return;
     }
-    if (event.key.toLowerCase() === 'z' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (event.key.toLowerCase() === 'z') {
       event.preventDefault();
       undoLastReview();
       return;

@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, fold, hostOf, shortenText, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold, hostOf, shortenText, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   refreshDuePill,
@@ -287,9 +287,16 @@ export async function viewLibrary() {
   document.body.classList.remove('dim-english', 'es-only');
   const view = $('#view');
   view.className = 'view';
-  view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  view.setAttribute('aria-busy', 'true');
+  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading library…</span></div>';
+  announce('Loading library…');
 
-  const data = await api('/api/library');
+  let data;
+  try {
+    data = await api('/api/library');
+  } finally {
+    view.setAttribute('aria-busy', 'false');
+  }
   cachedData = data;
 
   if (!data.articles.length) {
