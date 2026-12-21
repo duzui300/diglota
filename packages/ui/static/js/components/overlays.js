@@ -326,11 +326,17 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
 
   let data;
   try {
-    data = await api(`/api/word/lookup?term=${encodeURIComponent(word)}`
-      + `&sentence=${encodeURIComponent(sentence)}`
-      + `&slug=${encodeURIComponent(slug)}`
-      + `${deep ? '&deep=true' : ''}${fresh ? '&fresh=true' : ''}`,
-    controller ? { signal: controller.signal } : {});
+    data = await api('/api/word/lookup', {
+      method: 'POST',
+      body: {
+        term: word,
+        sentence: sentence || '',
+        slug: slug || null,
+        deep,
+        fresh,
+      },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
   } catch (err) {
     if (err && err.name === 'AbortError') return;
     if (popoverAnchor !== anchor) return;

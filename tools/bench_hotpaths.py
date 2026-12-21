@@ -81,7 +81,11 @@ def main() -> None:
                 assert resp.status_code == 200, resp.text
 
             def word_lookup() -> None:
-                resp = client.get("/api/word/lookup", params={"term": "idioma", "slug": "lesson-00"})
+                resp = client.post(
+                    "/api/word/lookup",
+                    json={"term": "idioma", "slug": "lesson-00"},
+                    headers={"X-Diglota-Request": "1"},
+                )
                 assert resp.status_code == 200, resp.text
 
             def get_stats() -> None:

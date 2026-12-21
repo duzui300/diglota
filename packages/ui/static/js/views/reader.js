@@ -426,9 +426,14 @@ async function quickSaveWord(wordEl, slug) {
   let entry = localEntry(word, slug);
   if (!entry) {
     try {
-      const looked = await api(`/api/word/lookup?term=${encodeURIComponent(word)}`
-        + `&sentence=${encodeURIComponent(sentence)}`
-        + `&slug=${encodeURIComponent(slug)}`);
+      const looked = await api('/api/word/lookup', {
+        method: 'POST',
+        body: {
+          term: word,
+          sentence: sentence || '',
+          slug: slug || null,
+        },
+      });
       if (looked && !looked.error) entry = looked;
     } catch {}
   }

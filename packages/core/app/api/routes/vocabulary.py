@@ -14,40 +14,40 @@ from ... import vocab
 from ...runtime import DECK_PAGE_LIMIT
 from ...tutor import cache_key
 from ..deps import get_app
-from ..schemas import ClozeBody, ReviewBody, SaveWordBody, UndoReviewBody
+from ..schemas import ClozeBody, LookupWordBody, ReviewBody, SaveWordBody, UndoReviewBody
 
 router = APIRouter()
 
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
 
 
 def _csv_safe(value: Any) -> str:
     """Neutralize spreadsheet formula prefixes (CSV injection defense)."""
     text = str(value or "")
-    if text and text[0] in _CSV_FORMULA_PREFIXES:
+    if text and (
+        text[0] in _CSV_FORMULA_PREFIXES
+        or text.lstrip().startswith(_CSV_FORMULA_TRIGGERS)
+    ):
         return "'" + text
     return text
 
 
-@router.get("/api/word/lookup")
-def lookup(
-    term: str,
-    sentence: str = "",
-    slug: str | None = None,
-    deep: bool = False,
-    fresh: bool = False,
-) -> dict[str, Any]:
+@router.post("/api/word/lookup")
+def lookup(body: LookupWordBody) -> dict[str, Any]:
     application = get_app()
-    term = term.strip()
+    term = body.term.strip()
     if not term:
         raise HTTPException(400, "term is required")
 
     pair_id = application.active_pair.id
-    data = application.resolve_word(term, sentence, slug, deep=deep, fresh=fresh)
+    data = application.resolve_word(
+        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh
+    )
     lemma = str(data.get("lemma") or term)
     application.store.log_lookup(
         term=term, lemma=lemma, gloss=data.get("gloss"),
-        article_slug=slug, context=sentence or None, language_pair=pair_id,
+        article_slug=body.slug, context=body.sentence or None, language_pair=pair_id,
     )
     data["looked_up_before"] = application.store.lookup_count(lemma, language_pair=pair_id)
     return data

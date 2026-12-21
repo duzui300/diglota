@@ -19,6 +19,14 @@ class ProgressBody(BaseModel):
     completed: bool = False
 
 
+class LookupWordBody(BaseModel):
+    term: str
+    sentence: str = ""
+    slug: str | None = None
+    deep: bool = False
+    fresh: bool = False
+
+
 class SaveWordBody(BaseModel):
     term: str
     gloss: str | None = None

@@ -43,7 +43,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
-| `GET` | `/api/word/lookup?term=...&sentence=...&slug=...&deep=false&fresh=false` | Offline (glossary/cache) or Lookup AI model on miss / `deep=true` | Resolves a word cheapest-source-first (exact, fold, or lemma cache, then offline glossary, then stem cache, then Lookup LLM with singleflight coalescing) and logs the lookup. `fresh=true` bypasses cached failures. |
+| `POST` | `/api/word/lookup` | Offline (glossary/cache) or Lookup AI model on miss / `deep=true` | Resolves a word cheapest-source-first (exact, fold, or lemma cache, then offline glossary, then stem cache, then Lookup LLM with singleflight coalescing) and logs the lookup. Accepts JSON `{term, sentence, slug, deep, fresh}`; `fresh=true` bypasses cached failures. |
 | `GET` | `/api/glossary` | Offline | Compact whole-word local glossary index for zero-latency clicks in the reader. |
 | `GET` | `/api/lookups?minimum=2` | Offline | Frequently looked-up unsaved words for the active pair (stopword-filtered). |
 | `POST` | `/api/word/save` | Offline | Idempotently saves a word for the active language pair and creates its FSRS-4.5 recall card. |

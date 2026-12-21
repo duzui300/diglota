@@ -321,7 +321,15 @@ def test_security_helpers_base_url_csv_and_js_mime():
 
     assert _csv_safe("=CMD|' /C calc'!A0").startswith("'")
     assert _csv_safe("+1+1").startswith("'")
+    assert _csv_safe("\n=1+1") == "'\n=1+1"
+    assert _csv_safe(" =1+1") == "' =1+1"
+    assert _csv_safe(" \n+1+1") == "' \n+1+1"
+    assert _csv_safe("  -2+3") == "'  -2+3"
+    assert _csv_safe("  @SUM(1,2)") == "'  @SUM(1,2)"
+    assert _csv_safe("") == ""
+    assert _csv_safe("   ") == "   "
     assert _csv_safe("hola") == "hola"
+    assert _csv_safe(" hola") == " hola"
 
     mime, _ = mimetypes.guess_type("main.js")
     assert mime in ("text/javascript", "application/javascript")
