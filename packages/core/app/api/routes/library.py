@@ -41,6 +41,24 @@ def library() -> dict[str, Any]:
     }
 
 
+def _pick_next_lesson(
+    entries: list[Any],
+    progress_map: dict[str, dict[str, Any]],
+    current_slug: str,
+) -> dict[str, str] | None:
+    """Choose the next lesson using the exact precedence of reader.js pickNextLesson()."""
+    others = [entry for entry in entries if entry.article.slug != current_slug]
+    for entry in others:
+        state = progress_map.get(entry.article.slug) or {}
+        if float(state.get("position") or 0.0) > 0.02 and not state.get("completed_at"):
+            return {"slug": entry.article.slug, "title": entry.article.title}
+    for entry in others:
+        state = progress_map.get(entry.article.slug) or {}
+        if not state.get("completed_at"):
+            return {"slug": entry.article.slug, "title": entry.article.title}
+    return None
+
+
 @router.get("/api/article/{slug}")
 def article(slug: str) -> dict[str, Any]:
     application = get_app()
@@ -68,6 +86,9 @@ def article(slug: str) -> dict[str, Any]:
     )
     data["known"] = known
     data["known_stages"] = known_stages
+    entries = application.library.all(pair_id=art_pair_id)
+    progress_map = application.store.all_progress(language_pair=art_pair_id)
+    data["next_lesson"] = _pick_next_lesson(entries, progress_map, entry.article.slug)
     return data
 
 

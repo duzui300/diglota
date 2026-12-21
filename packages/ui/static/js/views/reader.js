@@ -658,12 +658,8 @@ export async function viewReader(slug) {
   view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
 
   let article;
-  let libraryData = null;
   try {
-    [article, libraryData] = await Promise.all([
-      api(`/api/article/${encodeURIComponent(slug)}`),
-      api('/api/library').catch(() => null),
-    ]);
+    article = await api(`/api/article/${encodeURIComponent(slug)}`);
   } catch (err) {
     view.innerHTML = `<div class="empty"><h3>Could not open that article</h3><p>${escapeHtml(err.message)}</p></div>`;
     return;
@@ -693,7 +689,7 @@ export async function viewReader(slug) {
   const langLabel = targetName();
   const safeArticleUrl = safeHttpUrl(article.url);
   const ratio = Math.round((article.stats?.target_ratio ?? article.stats?.spanish_ratio ?? 0) * 100);
-  const next = pickNextLesson(libraryData?.articles, article.slug);
+  const next = article.next_lesson || null;
   const isFinished = Boolean(progress.completed_at);
 
   view.innerHTML = `

@@ -1,6 +1,6 @@
 import { $, $$ } from './dom.js';
 import { api, invalidateGlossary } from './api.js';
-import { hydrateLanguage, loadLanguagePair, syncLanguageLabels } from './language.js';
+import { hydrateLanguage, syncLanguageLabels } from './language.js';
 
 export const store = {
   get(key, fallback) {
@@ -104,7 +104,6 @@ export async function refreshDuePill() {
       pill.textContent = status.due;
     }
     hydrateLanguage(status);
-    await loadLanguagePair(api, '/api/languages');
     syncLanguageLabels();
   } catch {}
 }
@@ -112,7 +111,6 @@ export async function refreshDuePill() {
 export async function switchLanguagePair(pairId) {
   await api('/api/settings', { method: 'POST', body: { active_pair: pairId } });
   invalidateGlossary();
-  await loadLanguagePair(api, '/api/languages');
   await refreshDuePill();
   syncLanguageLabels();
   if (typeof window !== 'undefined') {
