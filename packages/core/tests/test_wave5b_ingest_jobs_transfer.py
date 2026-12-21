@@ -14,7 +14,7 @@ from app import ingest, transfer
 from app.api import create_app
 from app.config import Settings
 from app.fetch import FetchError
-from app.jobs import FAILED, JobManager
+from app.jobs import CANCELLED, DONE, FAILED, JobCancelled, JobManager
 from app.runtime import App
 from app.store import Store
 
@@ -241,3 +241,40 @@ def test_ingest_import_article_returns_language_pair_and_target_ratio(tmp_path: 
     assert "target_ratio" in result
     assert "spanish_ratio" in result
     assert result["target_ratio"] == result["spanish_ratio"]
+
+
+def test_job_retry_params_cleared_on_done_and_cancelled(tmp_path: Path):
+    store = Store(tmp_path / "jobs_clear.db")
+    mgr = JobManager(workers=1, store=store)
+    try:
+        done_job = mgr.submit(
+            kind="import",
+            title="Completed paste",
+            work=lambda _ctx: {"slug": "completed-paste"},
+            language_pair="en-es",
+            retry_params={"text": "x" * 1000, "level": "B1"},
+        )
+        assert _wait_for(lambda: mgr.get(done_job.id).status == DONE)
+        assert mgr.get(done_job.id).retry_params is None
+        assert mgr.get(done_job.id).to_dict()["retry_params"] is None
+
+        cancel_job = mgr.submit(
+            kind="import",
+            title="Cancelled paste",
+            work=lambda _ctx: (_ for _ in ()).throw(JobCancelled("cancelled")),
+            language_pair="en-es",
+            retry_params={"text": "y" * 1000, "level": "B1"},
+        )
+        assert _wait_for(lambda: mgr.get(cancel_job.id).status == CANCELLED)
+        assert mgr.get(cancel_job.id).retry_params is None
+        assert mgr.get(cancel_job.id).to_dict()["retry_params"] is None
+    finally:
+        mgr.stop()
+
+    reloaded_mgr = JobManager(workers=1, store=store)
+    try:
+        assert reloaded_mgr.get(done_job.id).retry_params is None
+        assert reloaded_mgr.get(cancel_job.id).retry_params is None
+    finally:
+        reloaded_mgr.stop()
+        store.close()

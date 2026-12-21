@@ -62,8 +62,9 @@ function bindSwitchToPasteEvent() {
     const detail = event?.detail || {};
     const url = detail.url || '';
     const title = detail.title || '';
+    const modal = $('#modal');
     const form = $('#import-form');
-    if (form && $('#import-text')) {
+    if (modal && !modal.hidden && form && $('#import-text')) {
       applyImportMode('paste');
       const srcInput = $('#import-source-url');
       if (srcInput && url) srcInput.value = url;
@@ -432,6 +433,8 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     clearFieldError($('#import-text'), $('#import-text-error'));
     lastInspectedKey = '';
     lastInspectedData = null;
+    const host = $('#import-paste-preflight');
+    if (host) { host.hidden = true; host.innerHTML = ''; }
     resetSubmitButton();
   });
   $('#import-title')?.addEventListener('input', () => resetSubmitButton());
@@ -636,17 +639,22 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
       return;
     }
 
-    if (link) {
-      const key = `link:${url}`;
-      if (lastInspectedKey !== key) {
-        const inspected = await runPreflight('link');
-        if (!inspected) return;
-      }
-    }
-
     const button = $('#import-go');
     button.disabled = true;
     button.innerHTML = '<span class="spinner"></span> queueing';
+
+    if (link) {
+      const key = `link:${url}`;
+      if (lastInspectedKey !== key) {
+        button.innerHTML = '<span class="spinner"></span> checking…';
+        const inspected = await runPreflight('link');
+        if (!inspected) {
+          resetSubmitButton();
+          return;
+        }
+        button.innerHTML = '<span class="spinner"></span> queueing';
+      }
+    }
     try {
       const response = await api('/api/import', {
         method: 'POST',

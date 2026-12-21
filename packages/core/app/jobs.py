@@ -347,6 +347,7 @@ class JobManager:
         finished = time.time()
         step = "Cancelled" if status == CANCELLED else job.step
         done = max(job.done, job.total) if status == DONE else job.done
+        retry_params = job.retry_params if status == FAILED else None
 
         self._persist(
             job,
@@ -357,6 +358,7 @@ class JobManager:
             status_code=status_code,
             retryable=retryable,
             suggest_extension=suggest_extension,
+            retry_params=retry_params,
             finished_at=finished,
             step=step,
             done=done,
@@ -370,6 +372,7 @@ class JobManager:
             job.status_code = status_code
             job.retryable = retryable
             job.suggest_extension = suggest_extension
+            job.retry_params = retry_params
             job.finished_at = finished
             job.step = step
             job.done = done
