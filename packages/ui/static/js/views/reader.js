@@ -428,6 +428,22 @@ export async function saveProgress(slug, completed) {
       method: 'POST',
       body: { position, seconds, completed: finished },
     });
+    if (finished) {
+      if (readerState && readerState.article?.slug === slug) {
+        readerState.article.progress = {
+          ...(readerState.article.progress || {}),
+          completed_at: readerState.article.progress?.completed_at || new Date().toISOString(),
+          position,
+        };
+        const btn = $('#btn-done');
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Finished';
+          btn.classList.remove('primary');
+        }
+      }
+      invalidateLibraryCache();
+    }
   } catch {}
 }
 
@@ -633,6 +649,8 @@ function wireReader(article) {
       return;
     }
 
+    if (window.getSelection()?.toString().trim()) return;
+
     if (speechReader.active) pauseReading();
     const sentence = sentenceAround(wordEl);
     lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse });
@@ -736,13 +754,14 @@ function wireReader(article) {
     updateProgressBar();
     markCurrentSection();
     const now = Date.now();
-    if (now - lastSaved > 6000) {
+    if (now - lastSaved > 6000 && readerState && Math.round((now - readerState.startedAt) / 1000) >= 3) {
       lastSaved = now;
       saveProgress(slug, false);
     }
   };
   window.addEventListener('scroll', onScroll, { passive: true });
   const unregister = registerRouteCleanup(() => {
+    saveProgress(slug, false);
     window.removeEventListener('scroll', onScroll);
     stopReading();
     hideSelectionBar();

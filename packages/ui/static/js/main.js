@@ -191,6 +191,7 @@ document.addEventListener('keydown', (event) => {
     const key = event.key.toLowerCase();
     if (key === 'r') { toggleReading(); return; }
     if (key === 'g') {
+      if (prefs.readingMode === 'target') return;
       const order = ['adaptive', 'all', 'off'];
       const next = order[(order.indexOf(prefs.glossMode) + 1) % order.length];
       savePref('glossMode', next);
