@@ -227,17 +227,27 @@ async function runSuite(cdp, baseUrl) {
   }
 
   const esCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('en-es library renders 7 starter lessons', esCount === 7, `got ${esCount}`);
+  check('en-es library renders 8 starter lessons', esCount === 8, `got ${esCount}`);
 
   await selectPair('en', 'fr');
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 4`, 10000, 'en-fr library cards');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 6`, 10000, 'en-fr library cards');
   const frCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('en-fr library renders 4 starter lessons', frCount === 4, `got ${frCount}`);
+  check('en-fr library renders 6 starter lessons', frCount === 6, `got ${frCount}`);
+
+  await selectPair('en', 'ja');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 3`, 10000, 'en-ja library cards');
+  const enjaCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
+  check('en-ja library renders 3 starter lessons', enjaCount === 3, `got ${enjaCount}`);
+
+  await selectPair('en', 'ko');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 3`, 10000, 'en-ko library cards');
+  const enkoCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
+  check('en-ko library renders 3 starter lessons', enkoCount === 3, `got ${enkoCount}`);
 
   await selectPair('ja', 'ko');
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 2`, 10000, 'ja-ko library cards');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 5`, 10000, 'ja-ko library cards');
   const jakoCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('ja-ko library renders 2 starter lessons', jakoCount === 2, `got ${jakoCount}`);
+  check('ja-ko library renders 5 starter lessons', jakoCount === 5, `got ${jakoCount}`);
 
   await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
   await cdp.waitFor(`document.querySelectorAll('#prose .es .w').length > 0`, 10000, 'ja-ko reader prose');
@@ -252,7 +262,7 @@ async function runSuite(cdp, baseUrl) {
     JSON.stringify(jakoSample));
 
   await selectPair('en', 'es');
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 7`, 10000, 'return to en-es library');
+  await cdp.waitFor(`document.querySelectorAll('.card').length === 8`, 10000, 'return to en-es library');
 
   await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
   await cdp.waitFor(`document.querySelectorAll('#prose .es .w').length > 0`, 10000, 'en-es reader prose');

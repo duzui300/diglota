@@ -5,6 +5,7 @@
 - **Source:** curated starter lesson for Diglota
 - **Preview:** 土曜日の朝、バスが通りを走り始める前に、近所の小さな市場が目を覚ます。果物屋とコーヒー屋台で交わされる何気ない会話を通して、日常でよく使う韓国語の表現にゆっくり触れる入門レッスン。
 - **Language Pair:** ja-ko
+- **Register:** conversation
 - **Level:** A1
 - **Korean:** about 30% (Beginner)
 - **Weave:** Mixed, as it reads best

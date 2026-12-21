@@ -4,6 +4,8 @@
 - **Source:** a sample passage, written for this repository
 - **Preview:** Most people who learn a language as an adult begin with lists. They memorise a hundred words, then two hundred, and find that the lists do not survive contact with a real sentence. A word learned in isolation has no company. It arrives without a voice, a rhythm, or a reason, and the memory of it fades the way a ...
 - **Imported:** 2026-09-24
+- **Language Pair:** en-es
+- **Register:** essay
 - **Level:** B1
 - **Spanish:** about 38% (Intermediate)
 - **Weave:** Mixed, as it reads best
