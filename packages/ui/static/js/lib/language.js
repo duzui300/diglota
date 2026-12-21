@@ -184,6 +184,9 @@ export async function loadLanguagePair(fetcher, url = '/api/languages') {
 
 export function syncLanguageLabels() {
   if (typeof document === 'undefined') return;
+  if (document.documentElement) {
+    document.documentElement.lang = baseCode();
+  }
   const tName = targetName();
   const bName = baseName();
   document.title = `Diglota: ${pairLabel(activePair)}`;
@@ -222,6 +225,21 @@ export const targetCode = () => activePair.target.code || 'es';
 export const baseCode = () => activePair.base.code || 'en';
 export const targetName = () => activePair.target.name || 'Spanish';
 export const baseName = () => activePair.base.name || 'English';
+
+export function targetLangAttr() {
+  return `lang="${escapeHtml(targetCode())}"`;
+}
+
+export function baseLangAttr() {
+  return `lang="${escapeHtml(baseCode())}"`;
+}
+
+export function setTargetLang(el) {
+  if (el && typeof el.setAttribute === 'function') {
+    el.setAttribute('lang', targetCode());
+  }
+  return el;
+}
 
 export function accentChars() {
   const raw = String((activePair && activePair.target && activePair.target.accent_chars) || '');
@@ -572,7 +590,7 @@ export function dictionaryForm(card) {
   const term = String((card && card.term) || '').trim();
   if (!lemma || !term || foldForCompare(lemma) === foldForCompare(term)) return '';
   const label = String((card && card.pos) || '').toLowerCase() === 'verb' ? 'infinitive' : 'dictionary form';
-  return `<div class="form-of">${escapeHtml(label)} <b>${escapeHtml(lemma)}</b></div>`;
+  return `<div class="form-of">${escapeHtml(label)} <b ${targetLangAttr()}>${escapeHtml(lemma)}</b></div>`;
 }
 
 export function highlightIn(sentence, term) {

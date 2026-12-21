@@ -6,7 +6,7 @@ import {
   statusInfo,
   store,
 } from '../lib/state.js';
-import { baseName, targetName } from '../lib/language.js';
+import { baseName, targetLangAttr, targetName } from '../lib/language.js';
 import { openImport, openSettings, openSharedLesson } from '../modals/modals.js';
 
 const SHELF_FILTERS = [
@@ -385,7 +385,7 @@ export async function viewLibrary() {
             data-gloss="${escapeHtml(word.gloss || '')}" data-term="${escapeHtml(word.term)}"
             data-context="${escapeHtml(word.context || '')}" data-slug="${escapeHtml(word.article_slug || '')}"
             title="Looked up ${word.times} times">
-          ${escapeHtml(word.term)} <span class="muted">${word.times}×</span></button>`).join('')}
+          <span ${targetLangAttr()}>${escapeHtml(word.term)}</span> <span class="muted">${word.times}×</span></button>`).join('')}
       </div>
     </div></div>`);
   }

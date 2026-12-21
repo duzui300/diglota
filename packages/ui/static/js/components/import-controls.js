@@ -1,7 +1,7 @@
 import { $ } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { store } from '../lib/state.js';
-import { targetName } from '../lib/language.js';
+import { targetCode, targetName } from '../lib/language.js';
 import {
   bindWeaveControls,
   renderWeaveControlsHtml,
@@ -29,13 +29,14 @@ export async function loadImportOptions() {
 }
 
 export function importControlsHtml(options) {
-  return renderWeaveControlsHtml(options, importChoice, { targetLabel: targetName() });
+  return renderWeaveControlsHtml(options, importChoice, { targetLabel: targetName(), targetLang: targetCode() });
 }
 
 export function wireImportControls(onChange, extraBody = {}) {
   const host = $('#modal-body');
   bindWeaveControls(host, importOptions || {}, importChoice, {
     extraBody,
+    targetLang: targetCode(),
     fetchPreview: (body) => api('/api/import/preview', { method: 'POST', body }),
     onChange: () => {
       store.set('importLevel', importChoice.level);

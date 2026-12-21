@@ -16,6 +16,7 @@ import {
   splitTargetTokens,
   stemWord,
   targetCode,
+  targetLangAttr,
   targetName,
 } from '../lib/language.js';
 import {
@@ -128,7 +129,7 @@ function renderSentence(runs, knownStages, savedSet) {
       const glossExtra = known ? ' tabindex="0" title="Known word — hover or tap to peek"' : '';
       gloss = `<span class="${glossClass}"${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
     }
-    return `<span class="${classes}">${targetWordsHtml(run.text, knownStages, savedSet)}</span>${gloss}`;
+    return `<span class="${classes}" ${targetLangAttr()}>${targetWordsHtml(run.text, knownStages, savedSet)}</span>${gloss}`;
   }).join('');
   return `<span class="sent"><button type="button" class="sent-play" aria-label="Read aloud from this sentence" title="Read aloud from here (or Alt+Click)">▸</button>${html}</span>`;
 }
@@ -214,20 +215,20 @@ function renderRail(article) {
     ${focus.length ? `<section><h4>Focus vocabulary</h4>${focus.map((f) => `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t">${escapeHtml(f.es)}</span> <span class="g">${escapeHtml(f.en || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(f.es)}</span> <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
         <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}">Save</button>
       </div>`).join('')}</section>` : ''}
     ${vocab.length ? `<section><h4>Recycled vocabulary</h4>${vocab.map((v) => `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t">${escapeHtml(v.term)}</span> <span class="g">${escapeHtml(v.gloss || '')}</span></div>
-          ${(v.examples || []).length ? `<div class="g vocab-example">${mdInline(v.examples[0])}</div>` : ''}
+          <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(v.term)}</span> <span class="g">${escapeHtml(v.gloss || '')}</span></div>
+          ${(v.examples || []).length ? `<div class="g vocab-example" ${targetLangAttr()}>${mdInline(v.examples[0])}</div>` : ''}
         </div>
       </div>`).join('')}</section>` : ''}
     ${grammar.length ? `<section><h4>Grammar</h4>${grammar.map((g) => `
       <div class="grammar-note"><strong>${mdInline(g.title)}</strong>
-        ${g.example ? `<p style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example)}</p>` : ''}
+        ${g.example ? `<p ${targetLangAttr()} style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example)}</p>` : ''}
         ${g.explanation ? `<p>${mdInline(g.explanation)}</p>` : ''}
       </div>`).join('')}</section>` : ''}
   </aside>`;
@@ -707,7 +708,7 @@ export async function viewReader(slug) {
             <strong>${knownPct}%</strong> of the ${escapeHtml(langLabel)} words here are already in your deck.
             ${escapeHtml(coverage.advice || '')}
             ${(text.unknown || []).length ? `<div class="unknown-words"><span class="muted">New to you</span>
-              ${text.unknown.slice(0, 10).map((word) => `<span class="chip" data-look="${escapeHtml(word)}">${escapeHtml(word)}</span>`).join('')}
+              ${text.unknown.slice(0, 10).map((word) => `<span class="chip" ${targetLangAttr()} data-look="${escapeHtml(word)}">${escapeHtml(word)}</span>`).join('')}
             </div>` : ''}
           </div>` : ''}
         </div>

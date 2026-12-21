@@ -16,6 +16,8 @@ import {
   dictionaryForm,
   foldForCompare,
   highlightIn,
+  setTargetLang,
+  targetLangAttr,
   targetName,
 } from '../lib/language.js';
 
@@ -123,13 +125,13 @@ function cardRowHtml(card) {
   return `<div class="deck-row">
     <div class="deck-word">
       <div class="deck-word-head">
-        <button type="button" class="btn-link es" data-hear="${escapeHtml(card.term)}"
+        <button type="button" class="btn-link es" ${targetLangAttr()} data-hear="${escapeHtml(card.term)}"
                 title="Hear it">${escapeHtml(card.term)}</button>
         ${needsPractice}
       </div>
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
-        ${escapeHtml(lemma)}</div>` : ''}
-      ${card.context ? `<div class="deck-context">${escapeHtml(card.context)}</div>` : ''}
+        <span ${targetLangAttr()}>${escapeHtml(lemma)}</span></div>` : ''}
+      ${card.context ? `<div class="deck-context" ${targetLangAttr()}>${escapeHtml(card.context)}</div>` : ''}
     </div>
     <div class="deck-gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
     <div class="deck-when" title="${escapeHtml(card.due_at || '')}">
@@ -437,7 +439,7 @@ function renderSummary(stage) {
         </div>
         <ul class="review-missed-list">
           ${missed.map((card) => `<li>
-            <button type="button" class="btn-link es" data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
+            <button type="button" class="btn-link es" ${targetLangAttr()} data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
             <span class="muted">${escapeHtml(card.gloss || 'no gloss')}</span>
           </li>`).join('')}
         </ul>
@@ -495,6 +497,7 @@ function upgradeClozeFromTutor(card, generation) {
     const host = $('#produce-prompt');
     if (!host) return;
     host.className = 'cloze-sentence';
+    setTargetLang(host);
     host.innerHTML = escapeHtml(res.sentence).replace('_____', '<span class="blank">_____</span>');
   }).catch(() => {});
 }
@@ -526,7 +529,7 @@ function renderCard() {
     if (blank) {
       const wanted = blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`;
       promptHtml = `
-        <div class="cloze-sentence" id="produce-prompt">${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
+        <div class="cloze-sentence" id="produce-prompt" ${targetLangAttr()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
         <div class="small muted" style="margin-top:10px">Type ${escapeHtml(wanted)}</div>`;
     } else {
       const meaning = card.gloss ? `“${escapeHtml(card.gloss)}”` : 'this card';
@@ -536,9 +539,9 @@ function renderCard() {
     }
   } else {
     promptHtml = `
-      <div class="prompt">${escapeHtml(card.term)}</div>
+      <div class="prompt" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
       ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
-      ${context ? `<div class="context">${context}</div>` : ''}`;
+      ${context ? `<div class="context" ${targetLangAttr()}>${context}</div>` : ''}`;
   }
 
   const practiceBadge = card.leech
@@ -570,7 +573,7 @@ function renderCard() {
       ${promptHtml}
       ${isProduce ? `
         <div class="cloze-input">
-          <input type="text" id="cloze-answer" autocomplete="off" autocapitalize="off" spellcheck="false"
+          <input type="text" id="cloze-answer" ${targetLangAttr()} autocomplete="off" autocapitalize="off" spellcheck="false"
                  placeholder="${escapeHtml(blank ? (card.gloss || 'Type the missing word') : `Type in ${langLabel}`)}">
           <button type="button" class="btn primary sm" id="cloze-check">Check</button>
         </div>
@@ -656,7 +659,7 @@ function revealProduceDirectly(card) {
 
   session.revealed = true;
   $('#card-answer').innerHTML = `<div class="answer">
-    <div class="gloss">${escapeHtml(card.term)}</div>
+    <div class="gloss" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
     ${dictionaryForm(card)}
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
   </div>`;
@@ -693,9 +696,9 @@ function checkCloze(card) {
 
   $('#card-answer').innerHTML = `<div class="answer">
     ${matchHtml}
-    <div class="gloss">${escapeHtml(card.term)}</div>
+    <div class="gloss" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
     ${dictionaryForm(card)}
-    <div class="review-typed small muted">You typed: <strong>${escapeHtml(answer)}</strong></div>
+    <div class="review-typed small muted">You typed: <strong ${targetLangAttr()}>${escapeHtml(answer)}</strong></div>
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
   </div>`;
   session.revealed = true;

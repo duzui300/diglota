@@ -4,13 +4,14 @@ import { $, $$, escapeHtml } from './dom.js';
    written (*like this*) so the model marks it in italics. That convention is
    useful in the prompt and not in the dialog, so it is rendered rather than
    shown as asterisks. */
-export function weaveExampleHtml(text) {
+export function weaveExampleHtml(text, targetLang = '') {
+  const langAttr = targetLang ? ` lang="${escapeHtml(targetLang)}"` : '';
   return escapeHtml(text)
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*\*(.+?)\*\*/g, `<strong${langAttr}>$1</strong>`)
     .replace(/\(\*(.+?)\*\)/g, '(<em>$1</em>)');
 }
 
-function weaveModeSectionHtml(options, choice) {
+function weaveModeSectionHtml(options, choice, targetLang = '') {
   const weaves = options.weaves || [];
   if (weaves.length < 2) return '';
   const chosen = weaves.find((w) => w.code === choice.weave) || weaves[0];
@@ -25,11 +26,11 @@ function weaveModeSectionHtml(options, choice) {
           </button>`).join('')}
       </div>
       <p class="small muted" id="weave-blurb" style="margin:8px 0 6px">${escapeHtml(chosen.blurb)}</p>
-      <pre class="weave-example" id="weave-example">${weaveExampleHtml(chosen.example)}</pre>
+      <pre class="weave-example" id="weave-example">${weaveExampleHtml(chosen.example, targetLang)}</pre>
     </div>`;
 }
 
-export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target language' } = {}) {
+export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target language', targetLang = '' } = {}) {
   const selected = choice.level || options.default_level;
   const preset = (options.amounts || []).find((a) => Math.abs(a.ratio - (choice.ratio ?? -1)) < 0.001);
   const ratio = choice.ratio ?? ((options.levels || []).find((l) => l.code === selected) || {}).suggested_ratio
@@ -57,11 +58,11 @@ export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target
                   data-amount="${escapeHtml(a.ratio)}" title="${escapeHtml(a.note)}">${escapeHtml(a.label)}</button>`).join('')}
       </div>
     </div>
-    ${weaveModeSectionHtml(options, choice)}
+    ${weaveModeSectionHtml(options, choice, targetLang)}
     <p class="import-preview" id="import-preview"></p>`;
 }
 
-export function bindWeaveControls(root, options, choice, { fetchPreview, onChange, extraBody = {} } = {}) {
+export function bindWeaveControls(root, options, choice, { fetchPreview, onChange, extraBody = {}, targetLang = '' } = {}) {
   if (!root) return { refresh: async () => {} };
 
   let previewSeq = 0;
@@ -132,7 +133,7 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
     const blurb = $('#weave-blurb', root);
     if (blurb && chosen) blurb.textContent = chosen.blurb;
     const example = $('#weave-example', root);
-    if (example && chosen) example.innerHTML = weaveExampleHtml(chosen.example);
+    if (example && chosen) example.innerHTML = weaveExampleHtml(chosen.example, targetLang);
     notifyChange();
     refresh();
   }));

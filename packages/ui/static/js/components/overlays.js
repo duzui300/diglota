@@ -2,7 +2,7 @@ import { $, $$, escapeHtml, mdBlock, toast } from '../lib/dom.js';
 import { api, localEntry } from '../lib/api.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { baseName, selectionTarget, targetName } from '../lib/language.js';
+import { baseName, selectionTarget, setTargetLang, targetLangAttr, targetName } from '../lib/language.js';
 
 let popoverAnchor = null;
 let lookupController = null;
@@ -282,7 +282,9 @@ export function showLookupPanel(term, anchor) {
   abortActiveStream();
   const pop = $('#popover');
   popoverAnchor = anchor;
-  $('#pop-term').textContent = term.length > 60 ? `${term.slice(0, 60)}…` : term;
+  const popTerm = $('#pop-term');
+  popTerm.removeAttribute('lang');
+  popTerm.textContent = term.length > 60 ? `${term.slice(0, 60)}…` : term;
   $('#pop-sub').textContent = 'working…';
   $('#pop-body').innerHTML = '<div class="loading"><span class="spinner"></span> asking the tutor</div>';
   $('#pop-actions').innerHTML = '';
@@ -310,7 +312,9 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
 
   const pop = $('#popover');
   popoverAnchor = anchor;
-  $('#pop-term').textContent = word;
+  const popTerm = $('#pop-term');
+  popTerm.textContent = word;
+  setTargetLang(popTerm);
   $('#pop-sub').textContent = deep ? 'asking the tutor…' : 'looking up…';
   $('#pop-body').innerHTML = `<div class="loading"><span class="spinner"></span>
     ${deep ? 'asking the tutor for the full entry' : 'looking up'}</div>`;
@@ -434,7 +438,9 @@ function wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved }) {
 }
 
 export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, provisional, onSaved }) {
-  $('#pop-term').textContent = data.lemma || word;
+  const popTerm = $('#pop-term');
+  popTerm.textContent = data.lemma || word;
+  setTargetLang(popTerm);
   const source = data.source && data.source !== 'your deck'
     ? (data.source === 'focus' ? 'from this lesson' : `from ${data.source}`)
     : (data.source === 'your deck' ? 'from your deck' : '');
@@ -454,11 +460,11 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
   if (data.note) bits.push(`<div style="margin-top:8px">${escapeHtml(data.note)}</div>`);
   if (data.example) {
     bits.push(`<div style="margin-top:10px">
-      <div class="ex">${escapeHtml(data.example)}</div>
+      <div class="ex" ${targetLangAttr()}>${escapeHtml(data.example)}</div>
       <div class="ex-en">${escapeHtml(data.example_en || '')}</div></div>`);
   }
   if (data.related && data.related.length) {
-    bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map(escapeHtml).join(', ')}</div>`);
+    bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map((term) => `<span ${targetLangAttr()}>${escapeHtml(term)}</span>`).join(', ')}</div>`);
   }
   if (provisional) {
     bits.push('<div class="loading" style="margin-top:8px"><span class="spinner"></span> full entry</div>');
