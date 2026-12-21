@@ -215,3 +215,46 @@ def test_the_lesson_being_read_wins_over_another_lesson():
     assert glossary.lookup("se vuelve") is not None
     # And the browser is sent both, so it can make the same choice the server would.
     assert len(glossary.compact()["w:se vuelve"]) == 2
+
+
+def test_batch_build_deduplicates_ranks_and_preserves_tie_breaking():
+    from app.glossary import Entry
+
+    art1 = parse_article(
+        ARTICLE.replace("A Test Article", "First Lesson")
+        .replace("**pintan** (*they paint*)", "**pintan** (*first inline*)"),
+        fallback_slug="first-lesson",
+    )
+    art2 = parse_article(
+        ARTICLE.replace("A Test Article", "Second Lesson")
+        .replace("**pintan** (*they paint*)", "**pintan** (*second inline*)"),
+        fallback_slug="second-lesson",
+    )
+    deck = [
+        {"term": "pintan", "lemma": "pintar", "gloss": "deck paint"},
+        {"term": "pintan", "lemma": "pintar", "gloss": "deck paint"},  # duplicate
+        {"term": "anales", "lemma": "anales", "gloss": "deck annals"},
+    ]
+    glossary = Glossary().build([art1, art2, art1], deck)
+
+    # Deduplicated: art1 passed twice does not create duplicate entries.
+    bucket = glossary.entries["w:pintan"]
+    assert [(e.term, e.gloss, e.source, e.article) for e in bucket] == [
+        ("pintan", "first inline", "focus", "first-lesson"),
+        ("pintan", "second inline", "focus", "second-lesson"),
+        ("pintan", "deck paint", "your deck", None),
+    ]
+    # First-seen tie-breaking among equal _SOURCE_RANK entries.
+    assert glossary.lookup("pintan").gloss == "first inline"
+    assert glossary.lookup("pintan", article="second-lesson").gloss == "second inline"
+
+    # Direct _add() outside build() still deduplicates and sorts by _SOURCE_RANK.
+    standalone = Glossary()
+    standalone._add(Entry(term="prueba", gloss="deck gloss", source="your deck"))
+    standalone._add(Entry(term="prueba", gloss="deck gloss", source="your deck"))
+    standalone._add(Entry(term="prueba", gloss="focus gloss", source="focus", article="a1"))
+    assert [(e.gloss, e.source) for e in standalone.entries["w:prueba"]] == [
+        ("focus gloss", "focus"),
+        ("deck gloss", "your deck"),
+    ]
+

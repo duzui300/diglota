@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
@@ -25,9 +26,31 @@ class Store:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.db = Database(self.path)
-        self.vocab = VocabularyRepo(self.db)
+        self._rev_lock = threading.Lock()
+        self._deck_rev_seq = 0
+        self._deck_global_rev = 0
+        self._deck_revisions: dict[str, int] = {}
+        self.vocab = VocabularyRepo(self.db, on_change=self._bump_deck_revision)
         self.reading = ReadingRepo(self.db)
         self.ops = OpsRepo(self.db)
+
+    def _bump_deck_revision(self, language_pair: str | None = None) -> int:
+        with self._rev_lock:
+            self._deck_rev_seq += 1
+            rev = self._deck_rev_seq
+            if language_pair:
+                self._deck_revisions[language_pair] = rev
+            else:
+                self._deck_global_rev = rev
+                self._deck_revisions.clear()
+            return rev
+
+    def deck_revision(self, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        """Return the monotonic in-process deck revision for ``language_pair``."""
+        with self._rev_lock:
+            if language_pair:
+                return max(self._deck_revisions.get(language_pair, 0), self._deck_global_rev)
+            return self._deck_rev_seq
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -174,6 +197,7 @@ class Store:
 
     def reset(self, keep_words: bool = False) -> None:
         self.db.reset(keep_words=keep_words)
+        self._bump_deck_revision(None)
 
     def backup(self, folder: Path) -> Path:
         return self.db.backup(folder)

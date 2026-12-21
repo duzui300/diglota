@@ -7,15 +7,16 @@ import re
 import threading
 import urllib.parse
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
+from . import vocab
 from .config import Settings
 from .glossary import Glossary
 from .ingest import HtmlSource, ImportSource, TextSource, UrlSource, import_article
 from .jobs import Job, JobManager
 from .languages import LanguagePair, get_pair_or_default
 from .levels import clamp_ratio, resolve_level, resolve_weave
-from .library import Library, deck_signature
+from .library import Library
 from .llm import LLMClient, LLMError
 from .store import Store
 from .tutor import Tutor, cache_key
@@ -78,12 +79,18 @@ class App:
 
         self._model_lock = threading.RLock()
         self._glossary_lock = threading.Lock()
+        self._deck_view_lock = threading.Lock()
         self._inflight_lock = threading.Lock()
         self._inflight_lookups: dict[str, tuple[threading.Event, list[dict[str, Any]]]] = {}
 
         self._glossary_revision = -1
-        self._glossary_deck = 0
+        self._glossary_deck = -1
         self._glossary_pair = ""
+        self._glossary_epoch = 0
+        # Bounded per-pair cache: pair_id -> (deck_rev, known_terms, stage_map, next_due_at).
+        self._deck_view_cache: dict[
+            str, tuple[int, list[str], dict[str, Any], datetime | None]
+        ] = {}
 
         self.llm: LLMClient | None = None
         self.tutor: Tutor | None = None
@@ -149,12 +156,15 @@ class App:
             self._weave_override = new_weave_override
 
     def invalidate_pair_caches(self) -> None:
-        """Clear glossary caches after switching the active language pair."""
+        """Clear glossary and deck-view caches after switching the active language pair."""
         with self._glossary_lock:
+            self._glossary_epoch += 1
             self._glossary_revision = -1
-            self._glossary_deck = 0
+            self._glossary_deck = -1
             self._glossary_pair = ""
             self.glossary = Glossary(pair=self.active_pair)
+        with self._deck_view_lock:
+            self._deck_view_cache.clear()
 
     def reload_models(self) -> None:
         """Re-read the settings file, rebuild AI clients, and sync active-pair caches."""
@@ -177,23 +187,81 @@ class App:
         """Rebuild the local glossary if the pair, shelves, or deck have changed."""
         pair = self.active_pair
         pair_id = pair.id
-        deck = self.store.list_words(limit=5000, include_preview=False, language_pair=pair_id)
-        signature = deck_signature(deck)
+        deck_rev = self.store.deck_revision(pair_id)
+        lib_rev = self.library.revision
         with self._glossary_lock:
             if (
-                pair_id != self._glossary_pair
-                or self.library.revision != self._glossary_revision
-                or signature != self._glossary_deck
+                pair_id == self._glossary_pair
+                and lib_rev == self._glossary_revision
+                and deck_rev == self._glossary_deck
             ):
-                self.glossary = Glossary(pair=pair)
-                self.glossary.build(
-                    (entry.article for entry in self.library.all(pair_id=pair_id)), deck
+                return self.glossary
+            epoch = self._glossary_epoch
+
+        # Snapshot library and deck revisions before reading articles and rows so
+        # any concurrent mutation triggers a refresh on the next call.
+        snapshot_lib_rev = self.library.revision
+        snapshot_deck_rev = self.store.deck_revision(pair_id)
+        articles = [entry.article for entry in self.library.all(pair_id=pair_id)]
+        deck = self.store.list_words(limit=5000, include_preview=False, language_pair=pair_id)
+        rebuilt = Glossary(pair=pair).build(articles, deck)
+
+        with self._glossary_lock:
+            if self.active_pair.id != pair_id or self._glossary_epoch != epoch:
+                return self.glossary
+            if self._glossary_pair == pair_id and (
+                snapshot_lib_rev < self._glossary_revision
+                or snapshot_deck_rev < self._glossary_deck
+                or (
+                    snapshot_lib_rev == self._glossary_revision
+                    and snapshot_deck_rev == self._glossary_deck
                 )
-                self._glossary_pair = pair_id
-                self._glossary_revision = self.library.revision
-                self._glossary_deck = signature
-                log.info("glossary rebuilt (%s): %d entries", pair_id, len(self.glossary))
-        return self.glossary
+            ):
+                return self.glossary
+            self.glossary = rebuilt
+            self._glossary_pair = pair_id
+            self._glossary_revision = snapshot_lib_rev
+            self._glossary_deck = snapshot_deck_rev
+            log.info("glossary rebuilt (%s): %d entries", pair_id, len(self.glossary))
+            return self.glossary
+
+    def article_deck_view(
+        self,
+        pair_id: str,
+        *,
+        deck_rev: int | None = None,
+        deck_provider: Callable[[], list[dict[str, Any]]] | None = None,
+        now: datetime | None = None,
+    ) -> tuple[list[str], dict[str, Any]]:
+        """Return cached ``(known, known_stages)`` for ``pair_id`` keyed by deck revision."""
+        ref_now = now or vocab._utcnow()
+        rev = self.store.deck_revision(pair_id) if deck_rev is None else deck_rev
+        with self._deck_view_lock:
+            cached = self._deck_view_cache.get(pair_id)
+            if (
+                cached is not None
+                and cached[0] == rev
+                and (cached[3] is None or ref_now < cached[3])
+            ):
+                return cached[1], cached[2]
+
+        deck = (
+            deck_provider()
+            if deck_provider is not None
+            else self.store.list_words(
+                limit=DECK_PAGE_LIMIT, include_preview=False, language_pair=pair_id
+            )
+        )
+        known_set = {w.get("lemma") or "" for w in deck} | {w.get("term") or "" for w in deck}
+        known = sorted(term for term in known_set if term)
+        stage_map, next_due_at = vocab.known_stage_map_with_next_due(
+            deck, pair=get_pair_or_default(pair_id), now=ref_now
+        )
+
+        with self._deck_view_lock:
+            if self.store.deck_revision(pair_id) == rev:
+                self._deck_view_cache[pair_id] = (rev, known, stage_map, next_due_at)
+        return known, stage_map
 
     def _cached_lookup(self, key: str, *, allow_failed: bool = True) -> dict[str, Any] | None:
         hit = self.store.cache_get(key)
