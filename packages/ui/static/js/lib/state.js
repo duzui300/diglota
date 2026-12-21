@@ -169,11 +169,11 @@ export async function refreshDuePill() {
   try {
     const status = await api('/api/status');
     statusInfo = status;
+    const due = Number(status.due || 0);
+    const newReady = Number(status.new_ready || 0);
+    const reviewable = due + newReady;
     const pill = $('#due-pill');
     if (pill) {
-      const due = Number(status.due || 0);
-      const newReady = Number(status.new_ready || 0);
-      const reviewable = due + newReady;
       pill.hidden = !reviewable;
       pill.textContent = reviewable;
       if (due && newReady) {
