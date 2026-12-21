@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, fold, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   STAGE_ORDER,
@@ -60,10 +60,10 @@ function subTabsHtml(active, { dueCount, savedCount } = {}) {
   const savedBadge = savedCount != null
     ? ` <span class="sub-tab-count">${Number(savedCount)}</span>`
     : '';
-  return `<nav class="sub-tabs" role="tablist" aria-label="Study views">
-    <a href="#/review" role="tab" aria-selected="${active === 'review' ? 'true' : 'false'}"
+  return `<nav class="sub-tabs" aria-label="Study views">
+    <a href="#/review"${active === 'review' ? ' aria-current="page"' : ''}
        class="sub-tab ${active === 'review' ? 'active' : ''}">Review${dueBadge}</a>
-    <a href="#/cards" role="tab" aria-selected="${active === 'cards' ? 'true' : 'false'}"
+    <a href="#/cards"${active === 'cards' ? ' aria-current="page"' : ''}
        class="sub-tab ${active === 'cards' ? 'active' : ''}">Saved words${savedBadge}</a>
   </nav>`;
 }
@@ -261,14 +261,18 @@ export async function viewCards() {
       </div>
     </div>
     <div class="cards-tools">
+      <label class="sr-only" for="cards-search">Search saved words</label>
       <input type="search" id="cards-search" placeholder="Search ${escapeHtml(langLabel)}, ${escapeHtml(baseName())}, context sentence, or article"
              value="${escapeHtml(cardsState.query)}">
-      <div class="chips" id="cards-stages">
-        <button type="button" class="choice sm ${cardsState.stage === 'all' ? 'active' : ''}" data-stage="all">
+      <div class="chips" id="cards-stages" role="group" aria-label="Filter by stage">
+        <button type="button" class="choice sm ${cardsState.stage === 'all' ? 'active' : ''}" data-stage="all" aria-pressed="${cardsState.stage === 'all' ? 'true' : 'false'}">
           All <span class="muted">${cardsState.rows.length}</span></button>
-        ${STAGE_ORDER.filter(([key]) => stages[key]).map(([key, label]) => `
-          <button type="button" class="choice sm ${cardsState.stage === key ? 'active' : ''}" data-stage="${escapeHtml(key)}">
-            ${escapeHtml(label)} <span class="muted">${stages[key]}</span></button>`).join('')}
+        ${STAGE_ORDER.filter(([key]) => stages[key]).map(([key, label]) => {
+          const active = cardsState.stage === key;
+          return `
+          <button type="button" class="choice sm ${active ? 'active' : ''}" data-stage="${escapeHtml(key)}" aria-pressed="${active ? 'true' : 'false'}">
+            ${escapeHtml(label)} <span class="muted">${stages[key]}</span></button>`;
+        }).join('')}
       </div>
       <label class="cards-sort">Order
         <select id="cards-sort">
@@ -298,7 +302,7 @@ export async function viewCards() {
   });
   $$('[data-stage]', view).forEach((button) => button.addEventListener('click', () => {
     cardsState.stage = button.dataset.stage;
-    $$('[data-stage]', view).forEach((b) => b.classList.toggle('active', b === button));
+    syncToggleGroup($$('[data-stage]', view), button);
     renderCardList();
   }));
   $('#cards-sort').addEventListener('change', (event) => {
@@ -354,7 +358,7 @@ export async function viewReview() {
     view.innerHTML = `
       ${subTabsHtml('review', { dueCount, savedCount })}
       <div class="empty">
-        <h3>${emptyTitle}</h3>
+        <h1>${emptyTitle}</h1>
         <p>${emptyBody}</p>
         <p style="margin-top:16px">
           <a class="btn primary" href="#/library">Read a lesson</a>
@@ -366,12 +370,15 @@ export async function viewReview() {
 
   view.innerHTML = `
     ${subTabsHtml('review', { dueCount, savedCount })}
+    <h1 class="sr-only">Review</h1>
     <div class="review-stage">
       <div class="row review-header" style="margin-bottom:14px">
         <div class="segmented" role="group" aria-label="Review mode">
           <button type="button" data-mode="recognise" class="${reviewMode === 'recognise' ? 'active' : ''}"
+            aria-pressed="${reviewMode === 'recognise' ? 'true' : 'false'}"
             title="See the ${escapeHtml(langLabel)}, recall the meaning">Recognise</button>
           <button type="button" data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
+            aria-pressed="${reviewMode === 'produce' ? 'true' : 'false'}"
             title="Recall and type the ${escapeHtml(langLabel)} word">Produce</button>
         </div>
         <label class="toggle review-auto-audio" title="Speak each word automatically">
@@ -403,7 +410,7 @@ export async function viewReview() {
   $$('[data-mode]', view).forEach((button) => button.addEventListener('click', () => {
     reviewMode = button.dataset.mode;
     store.set('reviewMode', reviewMode);
-    $$('[data-mode]', view).forEach((b) => b.classList.toggle('active', b.dataset.mode === reviewMode));
+    syncToggleGroup($$('[data-mode]', view), (b) => b.dataset.mode === reviewMode);
     renderCard({ focusPrimary: true });
   }));
 
@@ -430,7 +437,7 @@ function renderSummary(stage) {
   const missed = [...session.missedMap.values()];
 
   stage.innerHTML = `<div class="review-summary">
-    <h3>Session complete</h3>
+    <h2>Session complete</h2>
     <div class="review-summary-stats">
       <div class="summary-stat">
         <span class="k">Reviewed</span>
@@ -448,7 +455,7 @@ function renderSummary(stage) {
     ${missed.length ? `
       <div class="review-missed">
         <div class="review-missed-head">
-          <h4>Missed words (${missed.length})</h4>
+          <h3>Missed words (${missed.length})</h3>
           <button type="button" class="btn primary sm" id="review-practice-missed">Practice missed words</button>
         </div>
         <ul class="review-missed-list">
@@ -591,6 +598,7 @@ function renderCard({ focusPrimary = false } = {}) {
       ${promptHtml}
       ${isProduce ? `
         <div class="cloze-input">
+          <label class="sr-only" for="cloze-answer">Type your answer in ${escapeHtml(langLabel)}</label>
           <input type="text" id="cloze-answer" ${targetLangAttr()} autocomplete="off" autocapitalize="off" spellcheck="false"
                  placeholder="${escapeHtml(blank ? (card.gloss || 'Type the missing word') : `Type in ${langLabel}`)}">
           <button type="button" class="btn primary sm" id="cloze-check">Check</button>

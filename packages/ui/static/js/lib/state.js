@@ -1,4 +1,4 @@
-import { $, $$ } from './dom.js';
+import { $, $$, syncToggleGroup } from './dom.js';
 import { api, invalidateGlossary } from './api.js';
 import { hydrateLanguage, syncLanguageLabels } from './language.js';
 
@@ -72,22 +72,17 @@ export function applyPrefs() {
   document.body.classList.toggle('gloss-adaptive', glossMode === 'adaptive');
   document.body.classList.toggle('gloss-all', glossMode === 'all');
   document.body.classList.toggle('hide-gloss', glossMode === 'off');
-  $$('.theme-switch button').forEach((b) => b.classList.toggle('active', b.dataset.themeSet === theme));
-  $$('#seg-reading-mode [data-reading-mode]').forEach((btn) => {
-    const active = btn.dataset.readingMode === readingMode;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  });
+  syncToggleGroup($$('.theme-switch button'), (b) => b.dataset.themeSet === theme);
+  syncToggleGroup($$('#seg-reading-mode [data-reading-mode]'), (btn) => btn.dataset.readingMode === readingMode);
   const glossSeg = $('#seg-gloss-mode');
   const glossDisabled = readingMode === 'target';
   if (glossSeg) {
     glossSeg.classList.toggle('is-disabled', glossDisabled);
     glossSeg.setAttribute('aria-disabled', String(glossDisabled));
   }
-  $$('#seg-gloss-mode [data-gloss-mode]').forEach((btn) => {
-    const active = btn.dataset.glossMode === glossMode;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
+  const glossBtns = $$('#seg-gloss-mode [data-gloss-mode]');
+  syncToggleGroup(glossBtns, (btn) => btn.dataset.glossMode === glossMode);
+  glossBtns.forEach((btn) => {
     btn.disabled = glossDisabled;
   });
 }
@@ -125,7 +120,12 @@ export async function switchLanguagePair(pairId) {
 }
 
 export function setActiveTab(name) {
-  $$('.tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
+  $$('.tabs a').forEach((a) => {
+    const active = a.dataset.tab === name;
+    a.classList.toggle('active', active);
+    if (active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
 }
 
 const routeCleanups = new Set();

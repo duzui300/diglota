@@ -12,7 +12,7 @@
     <div class="brand">
       <img class="brand-mark mark-light" src="vendor/brand/diglota-mark.svg" alt="" aria-hidden="true">
       <img class="brand-mark mark-dark" src="vendor/brand/diglota-mark-night.svg" alt="" aria-hidden="true">
-      <span class="brand-name">Diglota</span>
+      <h1 class="brand-name">Diglota</h1>
     </div>
     <div class="head-right">
       <span class="status-pill" id="status-pill" role="status" title="Connection status">
@@ -44,10 +44,10 @@
 
     <section class="card" id="capture-section" hidden>
       <div class="section-head">
-        <div class="chips" id="mode-chips" role="tablist" aria-label="Capture mode">
-          <button type="button" class="choice sm active" data-mode="page" role="tab">Whole page</button>
-          <button type="button" class="choice sm" data-mode="selection" role="tab" disabled>Selection</button>
-          <button type="button" class="choice sm" data-mode="edit" role="tab">Edit text</button>
+        <div class="chips" id="mode-chips" role="group" aria-label="Capture mode">
+          <button type="button" class="choice sm active" data-mode="page" aria-pressed="true">Whole page</button>
+          <button type="button" class="choice sm" data-mode="selection" aria-pressed="false" disabled>Selection</button>
+          <button type="button" class="choice sm" data-mode="edit" aria-pressed="false">Edit text</button>
         </div>
       </div>
 

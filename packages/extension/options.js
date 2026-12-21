@@ -1,4 +1,4 @@
-import { $ } from './vendor/dom.js';
+import { $, clearFieldError, setFieldError } from './vendor/dom.js';
 import { discoverServer, normalizeServerUrl, probeServer } from './lib/server.js';
 
 const STORAGE_SERVER_KEY = 'diglota.serverUrl';
@@ -7,6 +7,7 @@ const STORAGE_THEME_KEY = 'diglota.theme';
 function setStatus(message, kind = '') {
   const el = $('#status-msg');
   if (!el) return;
+  el.hidden = false;
   el.textContent = message;
   el.className = `status ${kind}`.trim();
 }
@@ -25,24 +26,37 @@ async function init() {
 }
 
 $('#btn-save')?.addEventListener('click', async () => {
-  const raw = ($('#server-url')?.value || '').trim();
+  const input = $('#server-url');
+  const statusEl = $('#status-msg');
+  const raw = (input?.value || '').trim();
   if (raw) {
     const normalized = normalizeServerUrl(raw);
     if (!normalized) {
-      setStatus('Enter a valid local loopback URL such as http://127.0.0.1:8787.', 'err');
+      if (statusEl) statusEl.className = 'status err';
+      setFieldError(
+        input,
+        statusEl,
+        'Enter a valid local loopback URL such as http://127.0.0.1:8787.',
+        { hideOnClear: false },
+      );
       return;
     }
-    $('#server-url').value = normalized;
+    clearFieldError(input, statusEl, { hide: false, clearText: false });
+    input.value = normalized;
     await chrome.storage.local.set({ [STORAGE_SERVER_KEY]: normalized });
     setStatus(`Saved custom server: ${normalized}`, 'ok');
     return;
   }
+  clearFieldError(input, statusEl, { hide: false, clearText: false });
   await chrome.storage.local.set({ [STORAGE_SERVER_KEY]: '' });
   setStatus('Saved. Using automatic local server discovery.', 'ok');
 });
 
 $('#btn-test')?.addEventListener('click', async () => {
-  const raw = ($('#server-url')?.value || '').trim();
+  const input = $('#server-url');
+  const statusEl = $('#status-msg');
+  clearFieldError(input, statusEl, { hide: false, clearText: false });
+  const raw = (input?.value || '').trim();
   setStatus('Checking connection…');
   if (raw) {
     const res = await probeServer(raw, { timeoutMs: 2000 });
@@ -66,7 +80,9 @@ $('#btn-test')?.addEventListener('click', async () => {
 });
 
 $('#btn-reset')?.addEventListener('click', async () => {
-  $('#server-url').value = '';
+  const input = $('#server-url');
+  if (input) input.value = '';
+  clearFieldError(input, $('#status-msg'), { hide: false, clearText: false });
   await chrome.storage.local.set({ [STORAGE_SERVER_KEY]: '' });
   setStatus('Reset to automatic discovery.', 'ok');
 });

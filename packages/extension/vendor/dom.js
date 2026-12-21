@@ -118,3 +118,106 @@ export function toast(message, kind = '') {
     setTimeout(() => el.remove(), 250);
   }, kind === 'err' ? 5200 : 2600);
 }
+
+/**
+ * Synchronize `.active` class and `aria-pressed` state across a group of toggle buttons.
+ */
+export function syncToggleGroup(buttons, isActive) {
+  const list = Array.isArray(buttons) ? buttons : [...(buttons || [])];
+  list.forEach((btn, index) => {
+    if (!btn) return;
+    const active = typeof isActive === 'function' ? Boolean(isActive(btn, index)) : btn === isActive;
+    if (btn.classList && typeof btn.classList.toggle === 'function') {
+      btn.classList.toggle('active', active);
+    }
+    if (typeof btn.setAttribute === 'function') {
+      btn.setAttribute('aria-pressed', String(active));
+    }
+  });
+}
+
+const fieldErrorClearers = new WeakMap();
+
+function mergeDescribedBy(field, errorId) {
+  if (!field || !errorId || typeof field.getAttribute !== 'function' || typeof field.setAttribute !== 'function') return;
+  const existing = String(field.getAttribute('aria-describedby') || '').trim();
+  const tokens = existing ? existing.split(/\s+/).filter(Boolean) : [];
+  if (!tokens.includes(errorId)) {
+    tokens.push(errorId);
+    field.setAttribute('aria-describedby', tokens.join(' '));
+  }
+}
+
+function removeDescribedBy(field, errorId) {
+  if (!field || !errorId || typeof field.getAttribute !== 'function') return;
+  const existing = String(field.getAttribute('aria-describedby') || '').trim();
+  if (!existing) return;
+  const tokens = existing.split(/\s+/).filter((token) => token && token !== errorId);
+  if (tokens.length && typeof field.setAttribute === 'function') {
+    field.setAttribute('aria-describedby', tokens.join(' '));
+  } else if (typeof field.removeAttribute === 'function') {
+    field.removeAttribute('aria-describedby');
+  }
+}
+
+/**
+ * Clear inline validation error state from a form field and its associated error element.
+ */
+export function clearFieldError(field, errorEl, { hide = true, clearText = true } = {}) {
+  const errorId = errorEl && errorEl.id ? String(errorEl.id) : '';
+  if (field) {
+    if (typeof field.removeAttribute === 'function') {
+      field.removeAttribute('aria-invalid');
+    }
+    if (errorId) {
+      removeDescribedBy(field, errorId);
+    }
+    const prev = fieldErrorClearers.get(field);
+    if (prev && typeof field.removeEventListener === 'function') {
+      field.removeEventListener('input', prev);
+      field.removeEventListener('change', prev);
+    }
+    fieldErrorClearers.delete(field);
+  }
+  if (errorEl) {
+    if (clearText) errorEl.textContent = '';
+    if (hide) errorEl.hidden = true;
+  }
+}
+
+/**
+ * Mark a form field invalid, link its inline error message via `aria-describedby`,
+ * optionally focus the field, and automatically clear the invalid state on user input.
+ */
+export function setFieldError(field, errorEl, message, { focus = true, hideOnClear = true, clearTextOnClear = true } = {}) {
+  const text = String(message ?? '').trim();
+  if (errorEl) {
+    errorEl.textContent = text;
+    errorEl.hidden = false;
+  }
+  if (field) {
+    if (typeof field.setAttribute === 'function') {
+      field.setAttribute('aria-invalid', 'true');
+    }
+    if (errorEl && errorEl.id) {
+      mergeDescribedBy(field, String(errorEl.id));
+    }
+    const prev = fieldErrorClearers.get(field);
+    if (prev && typeof field.removeEventListener === 'function') {
+      field.removeEventListener('input', prev);
+      field.removeEventListener('change', prev);
+    }
+    if (typeof field.addEventListener === 'function') {
+      const onEdit = () => {
+        clearFieldError(field, errorEl, { hide: hideOnClear, clearText: clearTextOnClear });
+      };
+      fieldErrorClearers.set(field, onEdit);
+      field.addEventListener('input', onEdit);
+      field.addEventListener('change', onEdit);
+    }
+    if (focus && typeof field.focus === 'function') {
+      field.focus();
+    }
+  }
+}
+

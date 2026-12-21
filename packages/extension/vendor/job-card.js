@@ -36,8 +36,9 @@ export function renderJobCardHtml(
 
   let body = '';
   if (job.status === 'running') {
+    const progressLabel = `${cleanJobTitle(job.title) || 'Weaving job'} progress`;
     body = `<div class="job-step">${escapeHtml(job.step || 'Weaving…')}${job.detail ? `. ${escapeHtml(job.detail)}` : ''}</div>
-      <div class="bar thin"><i style="width:${pct}%"></i></div>`;
+      <div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${escapeHtml(progressLabel)}"><i style="width:${pct}%" aria-hidden="true"></i></div>`;
   } else if (job.status === 'queued') {
     body = '<div class="job-step muted">Waiting to start</div>';
   } else if (job.status === 'done' && job.result) {

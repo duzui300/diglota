@@ -169,8 +169,8 @@ function articleSections(article) {
 function renderToc(article) {
   const sections = articleSections(article);
   if (sections.length < 2) return '';
-  return `<section class="toc-section"><h4>Contents</h4>
-    <nav class="toc" id="toc">
+  return `<section class="toc-section"><h2>Contents</h2>
+    <nav class="toc" id="toc" aria-label="Article contents">
       ${sections.map((section) => `
         <a href="#/read/${encodeURIComponent(article.slug)}"
            data-goto="${escapeHtml(section.index)}" class="toc-link lvl-${section.level}"
@@ -215,21 +215,21 @@ function renderRail(article) {
   if (!vocab.length && !grammar.length && !focus.length && !toc) return '';
   return `<aside class="rail">
     ${toc}
-    ${focus.length ? `<section><h4>Focus vocabulary</h4>${focus.map((f) => `
+    ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => `
       <div class="vocab-item">
         <div class="vocab-body">
           <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(f.es)}</span> <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
         <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}">Save</button>
       </div>`).join('')}</section>` : ''}
-    ${vocab.length ? `<section><h4>Recycled vocabulary</h4>${vocab.map((v) => `
+    ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => `
       <div class="vocab-item">
         <div class="vocab-body">
           <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(v.term)}</span> <span class="g">${escapeHtml(v.gloss || '')}</span></div>
           ${(v.examples || []).length ? `<div class="g vocab-example" ${targetLangAttr()}>${mdInline(v.examples[0])}</div>` : ''}
         </div>
       </div>`).join('')}</section>` : ''}
-    ${grammar.length ? `<section><h4>Grammar</h4>${grammar.map((g) => `
+    ${grammar.length ? `<section><h2>Grammar</h2>${grammar.map((g) => `
       <div class="grammar-note"><strong>${mdInline(g.title)}</strong>
         ${g.example ? `<p ${targetLangAttr()} style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example)}</p>` : ''}
         ${g.explanation ? `<p>${mdInline(g.explanation)}</p>` : ''}
@@ -291,8 +291,11 @@ function updateProgressBar() {
   const rect = prose.getBoundingClientRect();
   const total = prose.offsetHeight - window.innerHeight * 0.5;
   const seen = Math.min(Math.max(-rect.top + window.innerHeight * 0.4, 0), Math.max(total, 1));
+  const pct = Math.max(0, Math.min(100, Math.round((seen / Math.max(total, 1)) * 100)));
   const fill = $('#reader-progress-fill');
-  if (fill) fill.style.width = `${Math.round((seen / Math.max(total, 1)) * 100)}%`;
+  if (fill) fill.style.width = `${pct}%`;
+  const bar = $('.reader-progress');
+  if (bar) bar.setAttribute('aria-valuenow', String(pct));
   const pos = computeScrollPosition();
   if (readerState && pos !== null && readerState.scrollRestored) {
     readerState.lastPosition = pos;
@@ -676,7 +679,7 @@ export async function viewReader(slug) {
   try {
     article = await api(`/api/article/${encodeURIComponent(slug)}`);
   } catch (err) {
-    view.innerHTML = `<div class="empty"><h3>Could not open that article</h3><p>${escapeHtml(err.message)}</p></div>`;
+    view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
     return;
   } finally {
     view.setAttribute('aria-busy', 'false');
