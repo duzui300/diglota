@@ -123,11 +123,17 @@ function cardRowHtml(card) {
   const needsPractice = card.leech
     ? `<span class="chip leech" title="Missed ${escapeHtml(card.lapses)} times — re-read it in context">Needs practice</span>`
     : '';
+  const aidTags = [
+    card.reading ? `<span class="deck-aid" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>` : '',
+    card.hanja ? `<span class="deck-aid" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
+    card.ipa ? `<span class="deck-aid deck-aid-ipa">${escapeHtml(card.ipa)}</span>` : '',
+  ].filter(Boolean).join('');
   return `<div class="deck-row">
     <div class="deck-word">
       <div class="deck-word-head"${targetDirAttr()}>
         <button type="button" class="btn-link es" ${targetLangAttr()}${targetDirAttr()} data-hear="${escapeHtml(card.term)}"
                 title="Hear it">${escapeHtml(card.term)}</button>
+        ${aidTags}
         ${needsPractice}
       </div>
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
@@ -564,8 +570,18 @@ function renderCard({ focusPrimary = false } = {}) {
         ${card.note ? '<div class="small muted" style="margin-top:6px">Hint available after checking</div>' : ''}`;
     }
   } else {
+    const hintBits = [
+      card.reading ? `<span class="card-aid-chip" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>` : '',
+      card.hanja ? `<span class="card-aid-chip" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
+    ].filter(Boolean).join('');
     promptHtml = `
       <div class="prompt" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
+      ${card.ipa ? `<div class="card-ipa">${escapeHtml(card.ipa)}</div>` : ''}
+      ${hintBits ? `
+        <div class="card-aid-hint-wrap">
+          <button type="button" class="btn ghost xs card-aid-hint-btn" id="card-aid-hint-btn" aria-expanded="false">Show reading hint</button>
+          <div class="card-aid-hint" id="card-aid-hint" hidden>${hintBits}</div>
+        </div>` : ''}
       ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
       ${context ? `<div class="context" ${targetLangAttr()}>${context}</div>` : ''}`;
   }
@@ -628,6 +644,18 @@ function renderCard({ focusPrimary = false } = {}) {
     speak(card.term);
   });
 
+  const hintBtn = $('#card-aid-hint-btn');
+  const hintBox = $('#card-aid-hint');
+  if (hintBtn && hintBox) {
+    hintBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const showing = hintBox.hidden;
+      hintBox.hidden = !showing;
+      hintBtn.setAttribute('aria-expanded', String(showing));
+      hintBtn.textContent = showing ? 'Hide reading hint' : 'Show reading hint';
+    });
+  }
+
   const revealBtn = $('#review-reveal');
   if (revealBtn) {
     revealBtn.addEventListener('click', (event) => {
@@ -678,6 +706,24 @@ function renderCard({ focusPrimary = false } = {}) {
   }
 }
 
+function renderCardAidsAnswer(card) {
+  const chips = [];
+  if (card.reading) {
+    chips.push(`<span class="card-aid-chip" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>`);
+  }
+  if (card.hanja) {
+    chips.push(`<span class="card-aid-chip" lang="zh-Hant">${escapeHtml(card.hanja)}</span>`);
+  }
+  if (card.ipa) {
+    chips.push(`<span class="card-aid-chip card-aid-ipa">${escapeHtml(card.ipa)}</span>`);
+  }
+  const row = chips.length ? `<div class="card-aids">${chips.join('')}</div>` : '';
+  const pronNote = card.pronunciation_note
+    ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>`
+    : '';
+  return `${row}${pronNote}`;
+}
+
 function revealProduceDirectly(card) {
   if (session.revealed) return;
   const input = $('#cloze-answer');
@@ -690,6 +736,7 @@ function revealProduceDirectly(card) {
   session.revealed = true;
   $('#card-answer').innerHTML = `<div class="answer">
     <div class="gloss" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
+    ${renderCardAidsAnswer(card)}
     ${dictionaryForm(card)}
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
   </div>`;
@@ -727,6 +774,7 @@ function checkCloze(card) {
   $('#card-answer').innerHTML = `<div class="answer">
     ${matchHtml}
     <div class="gloss" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
+    ${renderCardAidsAnswer(card)}
     ${dictionaryForm(card)}
     <div class="review-typed small muted">You typed: <strong ${targetLangAttr()}>${escapeHtml(answer)}</strong></div>
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
@@ -780,6 +828,7 @@ export function revealCard() {
 
   $('#card-answer').innerHTML = `<div class="answer">
     <div class="gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
+    ${renderCardAidsAnswer(card)}
     ${dictionaryForm(card)}
     ${card.note ? `<div class="note">${escapeHtml(card.note)}</div>` : ''}
   </div>`;

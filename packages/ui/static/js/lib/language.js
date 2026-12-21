@@ -43,6 +43,7 @@ const DEFAULT_PAIR = {
     tts_rate: 1.0,
     accent_chars: '',
     stopwords: DEFAULT_BASE_STOPWORDS,
+    reading_aids: [],
   },
   target: {
     code: 'es',
@@ -73,6 +74,16 @@ const DEFAULT_PAIR = {
     tts_rate: 0.92,
     accent_chars: 'áéíóúñü¿¡ÁÉÍÓÚÑÜ',
     stopwords: DEFAULT_SPANISH_STOPWORDS,
+    reading_aids: [
+      {
+        id: 'ipa',
+        kind: 'phonetic',
+        label: 'IPA',
+        default_mode: 'off',
+        applies_to: 'target',
+        modes: ['off', 'on'],
+      },
+    ],
   },
 };
 
@@ -98,6 +109,14 @@ let activePair = clonePair(DEFAULT_PAIR);
 let availablePairs = [clonePair(DEFAULT_PAIR)];
 let availableProfiles = [cloneProfile(DEFAULT_PAIR.base), cloneProfile(DEFAULT_PAIR.target)];
 
+function cloneReadingAid(aid) {
+  if (!aid || typeof aid !== 'object') return null;
+  return {
+    ...aid,
+    modes: Array.isArray(aid.modes) ? [...aid.modes] : ['off'],
+  };
+}
+
 function cloneProfile(profile) {
   return {
     ...profile,
@@ -105,6 +124,9 @@ function cloneProfile(profile) {
     stopwords: [...(profile.stopwords || [])],
     derived_suffixes: [...(profile.derived_suffixes || [])],
     proficiency_levels: [...(profile.proficiency_levels || [])],
+    reading_aids: Array.isArray(profile.reading_aids)
+      ? profile.reading_aids.map(cloneReadingAid).filter(Boolean)
+      : [],
     stem_rules: profile.stem_rules && typeof profile.stem_rules === 'object'
       ? { ...profile.stem_rules }
       : {},
@@ -116,6 +138,9 @@ function clonePair(pair) {
     ...pair,
     base: cloneProfile(pair.base),
     target: cloneProfile(pair.target),
+    reading_aids: Array.isArray(pair.reading_aids)
+      ? pair.reading_aids.map(cloneReadingAid).filter(Boolean)
+      : undefined,
   };
 }
 
@@ -144,6 +169,11 @@ function mergeProfile(fallback, incoming) {
     proficiency_levels: Array.isArray(incoming.proficiency_levels)
       ? [...incoming.proficiency_levels]
       : [...(fallback.proficiency_levels || [])],
+    reading_aids: Array.isArray(incoming.reading_aids)
+      ? incoming.reading_aids.map(cloneReadingAid).filter(Boolean)
+      : (Array.isArray(fallback.reading_aids)
+        ? fallback.reading_aids.map(cloneReadingAid).filter(Boolean)
+        : []),
     stem_rules: incoming.stem_rules && typeof incoming.stem_rules === 'object'
       ? { ...incoming.stem_rules }
       : { ...(fallback.stem_rules || {}) },
@@ -161,14 +191,14 @@ export function setLanguagePair(pair) {
     word_spaced: true, cased: true, nouns_capitalized: false,
     min_word_length: 3, min_stem_length: 3, min_source_length: 4,
     derived_suffixes: [], stem_rules: {}, tts_locales: [], tts_rate: 1.0,
-    accent_chars: '', stopwords: [],
+    accent_chars: '', stopwords: [], reading_aids: [],
   };
   const emptyTarget = {
     code: 'es', name: 'Spanish', native_name: 'Español', script: 'latin', direction: 'ltr',
     word_spaced: true, cased: true, nouns_capitalized: false,
     min_word_length: 3, min_stem_length: 3, min_source_length: 4,
     derived_suffixes: [], stem_rules: {}, tts_locales: [], tts_rate: 0.92,
-    accent_chars: '', stopwords: [],
+    accent_chars: '', stopwords: [], reading_aids: [],
   };
   const baseDefaults = pair.base && pair.base.code && pair.base.code !== DEFAULT_PAIR.base.code
     ? emptyBase
@@ -182,8 +212,52 @@ export function setLanguagePair(pair) {
     ...pair,
     base: mergeProfile(baseDefaults, pair.base),
     target: mergeProfile(targetDefaults, pair.target),
+    reading_aids: Array.isArray(pair.reading_aids)
+      ? pair.reading_aids.map(cloneReadingAid).filter(Boolean)
+      : undefined,
   };
   return activePair;
+}
+
+export function activeReadingAids(pair = activePair) {
+  if (!pair || typeof pair !== 'object') return [];
+  const out = [];
+  const seen = new Set();
+  const pushAid = (aid, role, langCode) => {
+    if (!aid || !aid.id) return;
+    const key = `${aid.id}:${langCode || ''}:${role || ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      id: String(aid.id),
+      kind: String(aid.kind || 'ruby'),
+      label: String(aid.label || aid.id),
+      default_mode: String(aid.default_mode || 'off'),
+      applies_to: String(aid.applies_to || 'target'),
+      modes: Array.isArray(aid.modes) && aid.modes.length ? [...aid.modes] : ['off'],
+      lang: String(aid.lang || langCode || ''),
+      role: String(aid.role || role || 'target'),
+    });
+  };
+
+  if (Array.isArray(pair.reading_aids)) {
+    for (const aid of pair.reading_aids) {
+      pushAid(aid, aid.role || 'target', aid.lang || (aid.role === 'base' ? pair.base?.code : pair.target?.code));
+    }
+    return out;
+  }
+
+  for (const aid of (pair.target?.reading_aids || [])) {
+    if (aid.applies_to === 'target' || aid.applies_to === 'both') {
+      pushAid(aid, 'target', pair.target?.code);
+    }
+  }
+  for (const aid of (pair.base?.reading_aids || [])) {
+    if (aid.applies_to === 'base' || aid.applies_to === 'both') {
+      pushAid(aid, 'base', pair.base?.code);
+    }
+  }
+  return out;
 }
 
 export function pairLabel(pair = activePair) {

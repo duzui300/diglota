@@ -131,7 +131,9 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
     pair_id = application.active_pair.id
     word = application.store.add_word(
         term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
-        note=body.note, article_slug=body.article_slug, context=body.context,
+        note=body.note, reading=body.reading, hanja=body.hanja,
+        ipa=body.ipa, pronunciation_note=body.pronunciation_note,
+        article_slug=body.article_slug, context=body.context,
         language_pair=pair_id,
     )
     return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
@@ -150,7 +152,7 @@ def words(search: str | None = None, include_preview: bool = True) -> dict[str, 
 
     query = vocab.fold((search or "").strip())
     if query:
-        fields = ("term", "gloss", "lemma", "pos", "context", "article_title")
+        fields = ("term", "gloss", "lemma", "pos", "reading", "hanja", "ipa", "context", "article_title")
         rows = [
             row for row in rows
             if query in vocab.fold(" ".join(str(row.get(f) or "") for f in fields))
@@ -181,6 +183,7 @@ def export_csv() -> StreamingResponse:
     writer.writerow([
         pair.target.name, pair.base.name, "Part of speech",
         "Context", "Article", "Interval (days)", "Stability", "Difficulty",
+        "IPA", "Pronunciation note", "Reading", "Hanja",
     ])
     for row in rows:
         writer.writerow([
@@ -192,6 +195,10 @@ def export_csv() -> StreamingResponse:
             f"{row['interval_days'] or 0:.1f}",
             f"{row['stability'] or 0:.2f}",
             f"{row['difficulty'] or 0:.2f}",
+            _csv_safe(row["ipa"] or ""),
+            _csv_safe(row["pronunciation_note"] or ""),
+            _csv_safe(row["reading"] or ""),
+            _csv_safe(row["hanja"] or ""),
         ])
     buffer.seek(0)
     return StreamingResponse(

@@ -10,7 +10,7 @@ from pathlib import Path
 
 log = logging.getLogger("diglot.store")
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 DEAD_V4_TABLES = (
     "quiz_attempts",
@@ -27,16 +27,20 @@ PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
 CREATE TABLE IF NOT EXISTS words (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    lemma         TEXT NOT NULL,
-    term          TEXT NOT NULL,
-    gloss         TEXT,
-    pos           TEXT,
-    note          TEXT,
-    article_slug  TEXT,
-    context       TEXT,
-    created_at    TEXT NOT NULL,
-    language_pair TEXT NOT NULL DEFAULT 'en-es',
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    lemma              TEXT NOT NULL,
+    term               TEXT NOT NULL,
+    gloss              TEXT,
+    pos                TEXT,
+    note               TEXT,
+    reading            TEXT,
+    hanja              TEXT,
+    ipa                TEXT,
+    pronunciation_note TEXT,
+    article_slug       TEXT,
+    context            TEXT,
+    created_at         TEXT NOT NULL,
+    language_pair      TEXT NOT NULL DEFAULT 'en-es',
     UNIQUE (language_pair, lemma)
 );
 
@@ -135,6 +139,23 @@ _V5_COMPOSITE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_lookups_pair_lemma ON lookups (language_pair, lemma)",
 )
 
+_V6_WORD_COLUMNS = (
+    "reading",
+    "hanja",
+    "ipa",
+    "pronunciation_note",
+)
+
+
+def _ensure_v6_word_columns(conn: sqlite3.Connection) -> None:
+    """Add nullable v6 reading-aid columns to an existing ``words`` table."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(words)").fetchall()}
+    if not existing:
+        return
+    for column in _V6_WORD_COLUMNS:
+        if column not in existing:
+            conn.execute(f'ALTER TABLE words ADD COLUMN "{column}" TEXT')
+
 
 def _user_tables(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
@@ -160,14 +181,18 @@ def _backup_legacy(conn: sqlite3.Connection, db_path: Path, version: int) -> Pat
 def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | None:
     """Ensure the database matches :data:`SCHEMA_VERSION`.
 
+    v5 databases are migrated in place by adding nullable reading-aid columns
+    to ``words`` while preserving all existing rows.
     v4 databases are backed up into ``backups/`` and migrated in place by
-    dropping removed peripheral tables while preserving all 8 core tables.
+    dropping removed peripheral tables, preserving all 8 core tables, and
+    adding the v6 reading-aid columns.
     Incompatible pre-v4 databases are backed up and recreated cleanly.
     """
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if version == SCHEMA_VERSION:
         for statement in _V5_COMPOSITE_INDEXES:
             conn.execute(statement)
+        _ensure_v6_word_columns(conn)
         return None
     if version > SCHEMA_VERSION:
         raise RuntimeError(
@@ -177,6 +202,14 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
     tables = _user_tables(conn)
     backup_path: Path | None = None
     has_disk_file = db_path is not None and str(db_path) != ":memory:" and db_path.exists()
+
+    if version == 5:
+        conn.executescript(SCHEMA)
+        _ensure_v6_word_columns(conn)
+        for statement in _V5_COMPOSITE_INDEXES:
+            conn.execute(statement)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        return None
 
     if version == 4:
         if has_disk_file:
@@ -192,6 +225,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
                 conn.execute(f'DROP TABLE IF EXISTS "{table}"')
         finally:
             conn.execute("PRAGMA foreign_keys=ON")
+        _ensure_v6_word_columns(conn)
     elif (0 < version < 4) or (version == 0 and bool(tables)):
         if has_disk_file:
             backup_path = _backup_legacy(conn, db_path, version)
@@ -209,5 +243,6 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
             conn.execute("PRAGMA foreign_keys=ON")
 
     conn.executescript(SCHEMA)
+    _ensure_v6_word_columns(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return backup_path

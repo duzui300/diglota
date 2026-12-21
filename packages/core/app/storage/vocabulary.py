@@ -14,6 +14,7 @@ _CARD_SELECT = """
     SELECT c.id AS card_id, c.due_at, c.stability, c.difficulty, c.state,
            c.interval_days, c.reps, c.lapses, c.last_review,
            w.id AS word_id, w.term, w.lemma, w.gloss, w.pos, w.note,
+           w.reading, w.hanja, w.ipa, w.pronunciation_note,
            w.context, w.article_slug, w.language_pair
       FROM cards c JOIN words w ON w.id = c.word_id
 """
@@ -59,6 +60,10 @@ class VocabularyRepo:
         lemma: str | None = None,
         pos: str | None = None,
         note: str | None = None,
+        reading: str | None = None,
+        hanja: str | None = None,
+        ipa: str | None = None,
+        pronunciation_note: str | None = None,
         article_slug: str | None = None,
         context: str | None = None,
         language_pair: str = DEFAULT_PAIR_ID,
@@ -74,9 +79,17 @@ class VocabularyRepo:
             if existing:
                 return dict(existing)
             cursor = conn.execute(
-                """INSERT INTO words (lemma, term, gloss, pos, note, article_slug, context, created_at, language_pair)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (key, term.strip(), gloss, pos, note, article_slug, context, stamp, language_pair),
+                """INSERT INTO words (
+                       lemma, term, gloss, pos, note,
+                       reading, hanja, ipa, pronunciation_note,
+                       article_slug, context, created_at, language_pair
+                   )
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    key, term.strip(), gloss, pos, note,
+                    reading, hanja, ipa, pronunciation_note,
+                    article_slug, context, stamp, language_pair,
+                ),
             )
             word_id = cursor.lastrowid
             conn.execute(
@@ -148,7 +161,7 @@ class VocabularyRepo:
         return deleted
 
     def update_word(self, word_id: int, **fields: Any) -> None:
-        allowed = {"gloss", "pos", "note"}
+        allowed = {"gloss", "pos", "note", "reading", "hanja", "ipa", "pronunciation_note"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return
@@ -400,7 +413,8 @@ class VocabularyRepo:
     def export_rows(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> Sequence[sqlite3.Row]:
         sql = """SELECT w.term, w.gloss, w.pos, w.context, w.article_slug,
                         c.interval_days, c.stability, c.difficulty, c.state,
-                        w.created_at, c.due_at
+                        w.created_at, c.due_at,
+                        w.ipa, w.pronunciation_note, w.reading, w.hanja
                    FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'"""
         params: list[Any] = []
         if language_pair:

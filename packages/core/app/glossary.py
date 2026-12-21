@@ -54,10 +54,17 @@ class Entry:
     article_title: str | None = None
     lemma: str | None = None
     pos: str | None = None
+    reading: str | None = None
+    hanja: str | None = None
+    ipa: str | None = None
+    pronunciation_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = {"term": self.term, "gloss": self.gloss, "source": self.source}
-        for key in ("article", "article_title", "lemma", "pos"):
+        for key in (
+            "article", "article_title", "lemma", "pos",
+            "reading", "hanja", "ipa", "pronunciation_note",
+        ):
             value = getattr(self, key)
             if value:
                 data[key] = value
@@ -137,6 +144,12 @@ class Glossary:
         for bucket in fresh.entries.values():
             if len(bucket) > 1:
                 bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
+                for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
+                    donor = next((getattr(item, field_name) for item in bucket if getattr(item, field_name)), None)
+                    if donor:
+                        for item in bucket:
+                            if not getattr(item, field_name):
+                                setattr(item, field_name, donor)
         fresh._build_seen = None
         with self._lock:
             self.entries = fresh.entries
@@ -154,7 +167,8 @@ class Glossary:
         for item in article.focus_pairs():
             if item.en:
                 self._add(Entry(term=item.es, gloss=item.en, source="focus",
-                                article=article.slug, article_title=article.title), pair=pair)
+                                article=article.slug, article_title=article.title,
+                                reading=item.reading), pair=pair)
 
         # 2. The post-reading vocabulary box.
         min_word_len = target.min_word_length
@@ -218,14 +232,27 @@ class Glossary:
         if not term:
             return
         pair = get_pair_or_default(word.get("language_pair"))
+        reading = (word.get("reading") or None)
+        hanja = (word.get("hanja") or None)
+        ipa = (word.get("ipa") or None)
+        pronunciation_note = (word.get("pronunciation_note") or None)
         entry = Entry(
             term=term, gloss=gloss, source="your deck",
             lemma=(word.get("lemma") or None), pos=(word.get("pos") or None),
+            reading=reading, hanja=hanja, ipa=ipa,
+            pronunciation_note=pronunciation_note,
         )
         self._add(entry, pair=pair)
         lemma = (word.get("lemma") or "").strip()
         if lemma and pair.target.fold(lemma) != pair.target.fold(term):
-            self._add(Entry(term=lemma, gloss=gloss, source="your deck", pos=entry.pos), pair=pair)
+            self._add(
+                Entry(
+                    term=lemma, gloss=gloss, source="your deck", pos=entry.pos,
+                    reading=reading, hanja=hanja, ipa=ipa,
+                    pronunciation_note=pronunciation_note,
+                ),
+                pair=pair,
+            )
 
     # -- lookup ----------------------------------------------------------- #
 

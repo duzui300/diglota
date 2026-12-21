@@ -2,7 +2,7 @@
  * Speech synthesis and interactive sentence-by-sentence read-along player.
  */
 
-import { $, $$, toast } from './dom.js';
+import { $, $$, extractPlainText, toast } from './dom.js';
 import { isWordSpaced, pickVoiceFor, targetName, ttsLangFor, ttsRateFor } from './language.js';
 
 const RATE_STEPS = [0.8, 1.0, 1.2];
@@ -155,10 +155,15 @@ function speakAsync(text, role, token) {
 function sentenceRuns(sentence, { targetOnly = false } = {}) {
   const runs = [];
   for (const child of sentence.children) {
-    if (child.classList.contains('gloss') || child.classList.contains('sent-play')) continue;
+    if (
+      child.classList.contains('gloss')
+      || child.classList.contains('sent-play')
+      || child.classList.contains('reading-aid')
+      || child.classList.contains('ipa-cue')
+    ) continue;
     const role = child.classList.contains('es') ? 'target' : 'base';
     if (targetOnly && role !== 'target') continue;
-    const text = child.textContent.replace(/\s+/g, ' ').trim();
+    const text = extractPlainText(child);
     if (!text) continue;
     const last = runs[runs.length - 1];
     if (last && last.role === role) last.text += isWordSpaced(role) ? ` ${text}` : text;

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from ..types import LanguageProfile
+from ..types import LanguageProfile, ReadingAid
 
 # Kanji stem + okurigana (breaking at standalone particles so nouns and particles
 # stay separate), Katakana runs, and short Hiragana runs for unspaced prose.
@@ -146,6 +146,17 @@ JA_PROFILE = LanguageProfile(
     min_source_length=1,
     tts_locales=("ja-JP", "ja"),
     tts_rate=0.95,
+    reading_aids=(
+        ReadingAid(
+            id="furigana",
+            label="Furigana",
+            kind="ruby",
+            default_mode="adaptive",
+            applies_to="both",
+            modes=("adaptive", "all", "off"),
+            prompt_hint="hiragana reading for kanji words (e.g. {市場|いちば})",
+        ),
+    ),
     tokenizer=japanese_tokenize,
     stemmer=japanese_stem,
     stem_rules=_JA_STEM_RULES,

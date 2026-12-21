@@ -192,7 +192,7 @@ def test_store_schema_v5_and_language_pair_column(tmp_path):
     store = Store(tmp_path / "test.db")
     try:
         ver = store.conn.execute("PRAGMA user_version").fetchone()[0]
-        assert ver == 5
+        assert ver == 6
         cols = {row[1] for row in store.conn.execute("PRAGMA table_info(words)")}
         assert "language_pair" in cols
     finally:

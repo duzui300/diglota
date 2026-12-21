@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 
-from ..types import LanguageProfile, default_content_word
+from ..types import LanguageProfile, ReadingAid, default_content_word
 
 KO_WORD_PATTERN = r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+"
 
@@ -155,6 +155,17 @@ KO_PROFILE = LanguageProfile(
     min_source_length=2,
     tts_locales=("ko-KR", "ko"),
     tts_rate=0.92,
+    reading_aids=(
+        ReadingAid(
+            id="hanja",
+            label="Hanja",
+            kind="ruby",
+            default_mode="off",
+            applies_to="both",
+            modes=("all", "off"),
+            prompt_hint="Sino-Korean hanja characters for Sino-Korean compounds (e.g. {경제|經濟})",
+        ),
+    ),
     stemmer=korean_stem,
     stem_rules=_KO_STEM_RULES,
 )

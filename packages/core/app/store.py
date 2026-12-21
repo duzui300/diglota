@@ -65,11 +65,14 @@ class Store:
     def add_word(
         self, *, term: str, gloss: str | None = None, lemma: str | None = None,
         pos: str | None = None, note: str | None = None,
+        reading: str | None = None, hanja: str | None = None,
+        ipa: str | None = None, pronunciation_note: str | None = None,
         article_slug: str | None = None, context: str | None = None,
         language_pair: str = DEFAULT_PAIR_ID,
     ) -> dict[str, Any]:
         return self.vocab.add_word(
             term=term, gloss=gloss, lemma=lemma, pos=pos, note=note,
+            reading=reading, hanja=hanja, ipa=ipa, pronunciation_note=pronunciation_note,
             article_slug=article_slug, context=context, language_pair=language_pair,
         )
 

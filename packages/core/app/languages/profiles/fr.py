@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..types import LanguageProfile, default_content_word, fold_text
+from ..types import LanguageProfile, ReadingAid, default_content_word, fold_text
 
 _FR_PROCLITICS = (
     "jusqu'", "lorsqu'", "puisqu'", "quoiqu'", "qu'",
@@ -164,6 +164,17 @@ FR_PROFILE = LanguageProfile(
     abbreviations=("M", "Mme", "Mlle", "Dr", "Pr", "St", "Ste", "etc", "env", "ex", "cf"),
     tts_locales=("fr-FR", "fr-CA", "fr-BE", "fr-CH", "fr"),
     tts_rate=0.94,
+    reading_aids=(
+        ReadingAid(
+            id="ipa",
+            label="IPA",
+            kind="phonetic",
+            default_mode="off",
+            applies_to="target",
+            modes=("off", "on"),
+            prompt_hint="French broad IPA in slashes; note silent final letters, nasal vowels, or liaison",
+        ),
+    ),
     stemmer=french_stem,
     stem_rules=_FR_STEM_RULES,
 )

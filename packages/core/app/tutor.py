@@ -31,6 +31,10 @@ Always respond with a single compact JSON object containing exactly these keys:
   "display": "the form as it appears in the sentence",
   "pos": "one of: noun, verb, adjective, adverb, pronoun, preposition, conjunction, phrase, interjection",
   "gloss": "short {base_name} translation, 1-4 words",
+  "reading": "{reading_guidance}",
+  "hanja": "{hanja_guidance}",
+  "ipa": "{ipa_guidance}",
+  "pronunciation_note": "{pronunciation_note_guidance}",
   "sense": "which sense this is in {base_name}, at most 12 words",
   "note": "1-2 short {base_name} sentences on form/usage/pitfalls, or empty string",
   "example": "one short different {target_name} sentence using the same sense",
@@ -40,11 +44,11 @@ Always respond with a single compact JSON object containing exactly these keys:
 Keep every field concise and accurate. Output JSON only."""
 
 PROMPT_VERSION = {
-    "gloss": 1,
+    "gloss": 2,
     "explain": 2,
     "translate": 1,
     "focus": 1,
-    "weave": 4,
+    "weave": 5,
     "anchors": 1,
     "cloze": 1,
 }
@@ -107,11 +111,33 @@ class Tutor:
     def gloss_word(self, *, word: str, sentence: str, article_title: str) -> dict[str, Any]:
         """The dictionary entry behind a click in the reader."""
         pair = self.pair
+        aid_map = {aid.id: aid for aid in pair.target.reading_aids}
+        if "furigana" in aid_map:
+            reading_guidance = "hiragana/kana reading for Japanese kanji terms, or empty string if already pure kana"
+        else:
+            reading_guidance = "phonetic or script reading if helpful, otherwise empty string"
+        if "hanja" in aid_map:
+            hanja_guidance = "Sino-Korean hanja characters (e.g. 經濟) for Sino-Korean words, or empty string"
+        else:
+            hanja_guidance = "empty string"
+        if "ipa" in aid_map:
+            hint = aid_map["ipa"].prompt_hint or f"broad {pair.target.name} IPA wrapped in slashes"
+            ipa_guidance = f"broad IPA wrapped in slashes like /.../ ({hint})"
+            pronunciation_note_guidance = (
+                f"at most 12 words in {pair.base.name} on silent letters, liaison, or stress, or empty string"
+            )
+        else:
+            ipa_guidance = "broad IPA wrapped in slashes if helpful, otherwise empty string"
+            pronunciation_note_guidance = "at most 12 words on pronunciation if notable, otherwise empty string"
         system = _GLOSS_SYSTEM_TEMPLATE.format(
             system=pair.system_prompt(),
             target_name=pair.target.name,
             base_name=pair.base.name,
             lemma_guidance=pair.target.lemma_guidance or _DEFAULT_LEMMA_GUIDANCE,
+            reading_guidance=reading_guidance,
+            hanja_guidance=hanja_guidance,
+            ipa_guidance=ipa_guidance,
+            pronunciation_note_guidance=pronunciation_note_guidance,
         )
         title_line = f'Article: "{article_title}"\n' if article_title else ""
         prompt = f'{title_line}Word: "{word}"\nSentence: {sentence}'
