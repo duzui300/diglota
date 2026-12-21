@@ -136,6 +136,12 @@ class VocabularyRepo:
             conn.execute(f"UPDATE words SET {clause} WHERE id = ?", (*updates.values(), word_id))
 
     @staticmethod
+    def attach_previews(rows: Sequence[dict[str, Any]]) -> Sequence[dict[str, Any]]:
+        for row in rows:
+            row["preview"] = _preview_names(_state_from_dict(row))
+        return rows
+
+    @staticmethod
     def _word_row(row: sqlite3.Row, *, include_preview: bool = True) -> dict[str, Any]:
         data = dict(row)
         state = _state_from_dict(data)

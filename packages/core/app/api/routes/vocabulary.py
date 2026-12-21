@@ -84,10 +84,12 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
 
 
 @router.get("/api/words")
-def words(search: str | None = None) -> dict[str, Any]:
+def words(search: str | None = None, include_preview: bool = True) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
-    rows = application.store.list_words(limit=DECK_PAGE_LIMIT, language_pair=pair_id)
+    rows = application.store.list_words(
+        limit=DECK_PAGE_LIMIT, language_pair=pair_id, include_preview=False
+    )
     titles = {entry.article.slug: entry.article.title for entry in application.library.all(pair_id=pair_id)}
     for row in rows:
         row["article_title"] = titles.get(row.get("article_slug") or "", "")
@@ -99,6 +101,8 @@ def words(search: str | None = None) -> dict[str, Any]:
             row for row in rows
             if query in vocab.fold(" ".join(str(row.get(f) or "") for f in fields))
         ]
+    if include_preview:
+        application.store.attach_previews(rows)
     return {
         "words": rows,
         "total": application.store.word_count(language_pair=pair_id),

@@ -230,7 +230,7 @@ export async function viewCards() {
   view.className = 'view';
   view.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
 
-  const data = await api(`/api/words?search=${encodeURIComponent(cardsState.query)}`);
+  const data = await api(`/api/words?search=${encodeURIComponent(cardsState.query)}&include_preview=false`);
   cardsState.rows = data.words || [];
   cardsState.total = data.total || 0;
   cardsState.limit = data.limit || 0;
