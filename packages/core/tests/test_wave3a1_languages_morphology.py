@@ -177,6 +177,23 @@ def test_japanese_korean_french_spanish_morphological_probes() -> None:
     assert french_stem("aujourd'hui") != "hui"
     assert french_stem("pris") == french_stem("prendre")
     assert french_stem("parlée") == french_stem("parler")
+    assert french_stem("sûre") == french_stem("sûr")
+    assert french_stem("habitants") == french_stem("habitant")
+    assert french_stem("relie") == french_stem("relier")
+
+    # Proclitic tokens resolve directly in bundled SQLite lexicon (single & batch lookup).
+    from app.languages import EN_FR_PAIR
+    from app.lexicon import LexiconManager
+
+    lex_mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        assert lex_mgr.lookup("l'atelier", pair=EN_FR_PAIR) is not None
+        ete_entry = lex_mgr.lookup("d'été", pair=EN_FR_PAIR)
+        assert ete_entry is not None and ete_entry.term == "été"
+        batch = lex_mgr.lookup_many(["l'atelier", "d'été"], pair=EN_FR_PAIR)
+        assert "w:l'atelier" in batch and "w:d'ete" in batch
+    finally:
+        lex_mgr.close()
 
     # Spanish: imperfect, preterite, irregulars, orthographic qu->c.
     assert spanish_stem("hablaba") == spanish_stem("hablar")

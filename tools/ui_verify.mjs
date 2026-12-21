@@ -171,30 +171,70 @@ async function runSuite(cdp, baseUrl) {
   );
   check('top bar has focused tabs (library, review, stats)', JSON.stringify(navTabs) === JSON.stringify(['library', 'review', 'stats']), JSON.stringify(navTabs));
 
-  const pairOptions = await cdp.evalJson(
-    `Array.from(document.querySelectorAll('#pair-switcher option')).map(o => o.value)`
-  );
-  check('pair switcher includes en-es, en-fr, and ja-ko',
-    pairOptions.includes('en-es') && pairOptions.includes('en-fr') && pairOptions.includes('ja-ko'),
-    JSON.stringify(pairOptions));
+  const pairControl = await cdp.evalJson(`({
+    baseOptions: Array.from(document.querySelectorAll('#pair-base option')).map(o => o.value),
+    targetOptions: Array.from(document.querySelectorAll('#pair-target option')).map(o => o.value),
+    baseValue: document.getElementById('pair-base')?.value || '',
+    targetValue: document.getElementById('pair-target')?.value || '',
+    hasSwap: Boolean(document.getElementById('pair-swap')),
+  })`);
+  check('pair controls expose built-in profiles and swap button',
+    pairControl.hasSwap
+      && ['en', 'es', 'fr', 'ja', 'ko'].every((c) => pairControl.baseOptions.includes(c) && pairControl.targetOptions.includes(c))
+      && pairControl.baseValue === 'en' && pairControl.targetValue === 'es',
+    JSON.stringify(pairControl));
+
+  async function selectPair(baseCode, targetCode) {
+    const current = await cdp.evalJson(`({
+      base: document.getElementById('pair-base')?.value || '',
+      target: document.getElementById('pair-target')?.value || '',
+    })`);
+    if (current.base === baseCode && current.target === targetCode) return;
+    if (current.base === targetCode && current.target === baseCode) {
+      await cdp.evalJson(`document.getElementById('pair-swap').click()`);
+      await cdp.waitFor(
+        `document.getElementById('pair-base')?.value === ${JSON.stringify(baseCode)} && document.getElementById('pair-target')?.value === ${JSON.stringify(targetCode)} && !document.getElementById('pair-base')?.disabled`,
+        10000,
+        `swap pair to ${baseCode}-${targetCode}`,
+      );
+      return;
+    }
+    if (current.base !== baseCode) {
+      await cdp.evalJson(`(() => {
+        const sel = document.getElementById('pair-base');
+        sel.value = ${JSON.stringify(baseCode)};
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        `document.getElementById('pair-base')?.value === ${JSON.stringify(baseCode)} && !document.getElementById('pair-base')?.disabled`,
+        10000,
+        `switch base to ${baseCode}`,
+      );
+    }
+    const afterBase = await cdp.evalJson(`document.getElementById('pair-target')?.value || ''`);
+    if (afterBase !== targetCode) {
+      await cdp.evalJson(`(() => {
+        const sel = document.getElementById('pair-target');
+        sel.value = ${JSON.stringify(targetCode)};
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        `document.getElementById('pair-target')?.value === ${JSON.stringify(targetCode)} && !document.getElementById('pair-target')?.disabled`,
+        10000,
+        `switch target to ${targetCode}`,
+      );
+    }
+  }
 
   const esCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
   check('en-es library renders 7 starter lessons', esCount === 7, `got ${esCount}`);
 
-  await cdp.evalJson(`(() => {
-    const sel = document.getElementById('pair-switcher');
-    sel.value = 'en-fr';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
+  await selectPair('en', 'fr');
   await cdp.waitFor(`document.querySelectorAll('.card').length === 4`, 10000, 'en-fr library cards');
   const frCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
   check('en-fr library renders 4 starter lessons', frCount === 4, `got ${frCount}`);
 
-  await cdp.evalJson(`(() => {
-    const sel = document.getElementById('pair-switcher');
-    sel.value = 'ja-ko';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
+  await selectPair('ja', 'ko');
   await cdp.waitFor(`document.querySelectorAll('.card').length === 2`, 10000, 'ja-ko library cards');
   const jakoCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
   check('ja-ko library renders 2 starter lessons', jakoCount === 2, `got ${jakoCount}`);
@@ -211,11 +251,7 @@ async function runSuite(cdp, baseUrl) {
     jakoSample.targetWords > 10 && jakoSample.glosses > 5 && jakoSample.hasHangul && jakoSample.hasKana,
     JSON.stringify(jakoSample));
 
-  await cdp.evalJson(`(() => {
-    const sel = document.getElementById('pair-switcher');
-    sel.value = 'en-es';
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
+  await selectPair('en', 'es');
   await cdp.waitFor(`document.querySelectorAll('.card').length === 7`, 10000, 'return to en-es library');
 
   await cdp.evalJson(`document.querySelector('.card .card-open').click()`);

@@ -46,11 +46,12 @@ _FR_SUFFIXES = (
     "eraient", "iraient", "erions", "irions", "eriez", "iriez",
     "erons", "irons", "eront", "iront", "erait", "irait", "erais", "irais",
     "aient", "asses", "issent", "issait", "issais", "issons", "issez",
+    "antes", "ants", "ante",
     "erai", "irai", "eras", "iras", "erez", "irez", "ions", "iez",
+    "iers", "ier",
     "era", "ira", "ons", "ez", "ent", "ant", "ais", "ait",
     "ees", "ies", "ues", "ee", "es", "ie", "ue", "er", "ir", "re", "is", "it", "s", "e",
 )
-_FR_ENDING = re.compile(r"(?:" + "|".join(_FR_SUFFIXES) + r")$")
 _FR_MIN_STEM = 3
 
 
@@ -63,8 +64,14 @@ def french_stem(word: str) -> str:
             break
     if text in _FR_IRREGULARS:
         return _FR_IRREGULARS[text]
-    trimmed = _FR_ENDING.sub("", text)
-    return (trimmed if len(trimmed) >= _FR_MIN_STEM else text)[:6]
+    trimmed = text
+    for suffix in _FR_SUFFIXES:
+        if text.endswith(suffix):
+            candidate = text[: -len(suffix)]
+            if len(candidate) >= _FR_MIN_STEM:
+                trimmed = candidate
+                break
+    return trimmed[:6]
 
 
 _FR_STEM_RULES = {

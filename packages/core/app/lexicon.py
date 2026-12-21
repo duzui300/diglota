@@ -38,6 +38,18 @@ def _clean_term(term: str) -> str:
     return cleaned or stripped
 
 
+def _strip_proclitic(folded: str, target) -> str | None:
+    """Strip a profile-configured leading proclitic (e.g. French ``l'``, ``d'``)."""
+    proclitics = (getattr(target, "stem_rules", None) or {}).get("strip_proclitics")
+    if not proclitics:
+        return None
+    normalized = folded.replace("’", "'")
+    for prefix in proclitics:
+        if prefix and normalized.startswith(prefix) and len(normalized) > len(prefix):
+            return normalized[len(prefix) :]
+    return None
+
+
 def _row_to_entry(row: sqlite3.Row) -> Entry:
     return Entry(
         term=str(row["term"]),
@@ -76,22 +88,26 @@ class PairLexicon:
         if not folded:
             return None
 
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT term, gloss, lemma, pos FROM entries "
-                "WHERE folded = ? ORDER BY freq_rank ASC, id ASC LIMIT 1",
-                (folded,),
-            ).fetchone()
-            if row is not None:
-                return _row_to_entry(row)
+        bare = _strip_proclitic(folded, target)
 
-            row = self._conn.execute(
-                "SELECT term, gloss, lemma, pos FROM entries "
-                "WHERE lemma_folded = ? ORDER BY freq_rank ASC, id ASC LIMIT 1",
-                (folded,),
-            ).fetchone()
-            if row is not None:
-                return _row_to_entry(row)
+        with self._lock:
+            for candidate_key in (folded, bare) if bare else (folded,):
+                row = self._conn.execute(
+                    "SELECT term, gloss, lemma, pos FROM entries "
+                    "WHERE folded = ? ORDER BY freq_rank ASC, id ASC LIMIT 1",
+                    (candidate_key,),
+                ).fetchone()
+                if row is not None:
+                    return _row_to_entry(row)
+
+            for candidate_key in (folded, bare) if bare else (folded,):
+                row = self._conn.execute(
+                    "SELECT term, gloss, lemma, pos FROM entries "
+                    "WHERE lemma_folded = ? ORDER BY freq_rank ASC, id ASC LIMIT 1",
+                    (candidate_key,),
+                ).fetchone()
+                if row is not None:
+                    return _row_to_entry(row)
 
             stem = target.stem(cleaned)
             if len(stem) >= target.min_stem_length:
@@ -135,6 +151,25 @@ class PairLexicon:
             # 2. Exact folded lemma
             if remaining:
                 self._batch_query_column("lemma_folded", remaining, hits)
+            # 2b. Proclitic-stripped folded surface/lemma (e.g. French l'eau, d'été)
+            if remaining:
+                bare_to_originals: dict[str, list[str]] = {}
+                for folded in remaining:
+                    bare = _strip_proclitic(folded, target)
+                    if bare:
+                        bare_to_originals.setdefault(bare, []).append(folded)
+                if bare_to_originals:
+                    bare_remaining = {bare: bare for bare in bare_to_originals}
+                    bare_hits: dict[str, Entry] = {}
+                    self._batch_query_column("folded", bare_remaining, bare_hits)
+                    if bare_remaining:
+                        self._batch_query_column("lemma_folded", bare_remaining, bare_hits)
+                    for bare_key, entry in bare_hits.items():
+                        bare = bare_key[2:]
+                        for orig_folded in bare_to_originals.get(bare, ()):
+                            if orig_folded in remaining:
+                                hits[f"w:{orig_folded}"] = entry
+                                remaining.pop(orig_folded, None)
             # 3. Inflection-guarded stem matches
             if remaining:
                 stem_map: dict[str, list[tuple[str, str]]] = {}
