@@ -17,6 +17,7 @@ import {
   runRouteCleanups,
   savePref,
   setReadingAidMode,
+  statusInfo,
   switchLanguagePair,
 } from './lib/state.js';
 import { invalidateImportOptions } from './components/import-controls.js';
@@ -25,7 +26,10 @@ import {
   reader,
   refreshVoices,
   speak,
+  stepReadRate,
+  stepReading,
   stopReading,
+  syncTtsConfig,
   toggleReading,
 } from './lib/speech.js';
 import {
@@ -213,7 +217,31 @@ document.addEventListener('keydown', (event) => {
     if (key === 's') {
       const selection = window.getSelection();
       const plain = extractSelectionPlainText(selection);
-      if (plain) speak(plain);
+      if (plain) speak(plain, 'auto');
+      return;
+    }
+    if (reader.active || reader.paused) {
+      if (event.key === '[') {
+        event.preventDefault();
+        stepReading(-1);
+        return;
+      }
+      if (event.key === ']') {
+        event.preventDefault();
+        stepReading(1);
+        return;
+      }
+      if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        const next = stepReadRate(-1);
+        toast(`Speed: ${next}×`);
+        return;
+      }
+      if (event.key === '=' || event.key === '+') {
+        event.preventDefault();
+        const next = stepReadRate(1);
+        toast(`Speed: ${next}×`);
+      }
     }
   }
 });
@@ -405,6 +433,7 @@ initOverlays();
 initJobs();
 applyPrefs();
 refreshDuePill().finally(() => {
+  if (statusInfo?.tts) syncTtsConfig(statusInfo.tts);
   syncLanguageLabels();
   renderReaderAids();
   applyPrefs();

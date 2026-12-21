@@ -6,6 +6,7 @@ import { restoreFocus, saveFocus, setBackgroundInert, trapTab } from '../lib/foc
 import { openImport, openSettings } from '../modals/modals.js';
 import { closePopover, openModal } from './overlays.js';
 import { openCardsWithQuery } from '../views/review.js';
+import { cycleReadRate, reader, toggleReadTargetOnly, toggleReading } from '../lib/speech.js';
 
 const CATEGORY_ORDER = [
   ['actions', 'Actions'],
@@ -196,11 +197,46 @@ function buildActions() {
       id: 'act-settings',
       category: 'actions',
       title: 'Open Settings',
-      sub: 'Default AI model and local word lookup model',
+      sub: 'AI models, Voice & Audio (TTS), and shortcuts',
       meta: '',
-      keywords: 'preferences config llm provider ollama lmstudio',
+      keywords: 'preferences config llm provider ollama lmstudio tts voice audio speech kokoro',
       run: () => { openSettings(); },
     },
+    ...(location.hash.startsWith('#/read/') ? [
+      {
+        id: 'act-read-aloud',
+        category: 'actions',
+        title: reader.active ? 'Pause read aloud' : 'Read article aloud',
+        sub: 'Toggle sentence-by-sentence audio playback',
+        meta: 'R',
+        keywords: 'audio speech listen tts play pause read aloud',
+        run: () => { toggleReading(); },
+      },
+      {
+        id: 'act-read-rate',
+        category: 'actions',
+        title: 'Cycle read-aloud speed',
+        sub: `Current speed: ${reader.rate}×`,
+        meta: '- / +',
+        keywords: 'audio speech speed rate tempo slower faster',
+        run: () => {
+          cycleReadRate();
+          toast(`Speed: ${reader.rate}×`);
+        },
+      },
+      {
+        id: 'act-read-target-only',
+        category: 'actions',
+        title: `Read aloud: ${reader.targetOnly ? 'include both languages' : `${targetName()} only`}`,
+        sub: 'Switch between bilingual and target-only audio',
+        meta: '',
+        keywords: 'audio speech target only bilingual',
+        run: () => {
+          toggleReadTargetOnly();
+          toast(reader.targetOnly ? `Read aloud: ${targetName()} only` : 'Read aloud: both languages');
+        },
+      },
+    ] : []),
     {
       id: 'act-pair',
       category: 'actions',
@@ -538,6 +574,8 @@ export function openShortcutsModal() {
             ${shortcutRow('<kbd class="kbd">F</kbd>', `Fade ${baseLabel} text`)}
             ${shortcutRow('<kbd class="kbd">E</kbd>', `Toggle ${langLabel} only`)}
             ${shortcutRow('<kbd class="kbd">R</kbd>', 'Play or pause read aloud')}
+            ${shortcutRow('<kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd>', 'Previous / next sentence while reading aloud')}
+            ${shortcutRow('<kbd class="kbd">-</kbd> / <kbd class="kbd">+</kbd>', 'Slower / faster read-aloud speed')}
             ${shortcutRow('<kbd class="kbd">S</kbd>', 'Speak selected text')}
             ${shortcutRow('<kbd class="kbd">Shift</kbd> + Click', 'Quick-save a word to your deck')}
             ${shortcutRow('<kbd class="kbd">Alt</kbd> + Click', 'Read aloud from that sentence')}
