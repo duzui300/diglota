@@ -2,6 +2,7 @@
 
 from .builder import build_pair, default_shelves
 from .pairs import BUILTIN_PAIRS, EN_ES_PAIR, EN_FR_PAIR, EN_JA_PAIR, EN_KO_PAIR, JA_KO_PAIR
+from .phonetics import normalize_ipa, spanish_to_ipa
 from .profiles import (
     BUILTIN_PROFILES,
     EN_PROFILE,
@@ -84,10 +85,12 @@ __all__ = [
     "korean_stem",
     "list_pairs",
     "list_profiles",
+    "normalize_ipa",
     "register_pair",
     "register_profile",
     "resolve_language_name",
     "script_predicate",
     "slugify_text",
     "spanish_stem",
+    "spanish_to_ipa",
 ]
