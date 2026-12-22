@@ -932,3 +932,129 @@ def test_canonical_url_sanitization_and_jsonld_whitespace_body_ranking():
     safe_res = extract_article(unsafe_only)
     assert safe_res["canonical_url"] is None
 
+
+def test_dom_metrics_exact_equivalence_on_nested_inline_br_break_and_links():
+    from app.fetch import _TreeBuilder, _compute_dom_metrics, _link_density
+
+    html = """
+    <html><body>
+      <div class="wrap">
+        <span>Hello</span><span>world</span>
+        <p>First<br>Second <em>italic   text</em> <a href="/1">outer <a href="/2">inner</a></a></p>
+        <div>   </div>
+        <div></div>
+        <p>Before<div>BlockInside</div>After</p>
+        <span><br></span>
+        <p>Trailing   <span>  space  </span>  check</p>
+      </div>
+    </body></html>
+    """
+    builder = _TreeBuilder()
+    builder.feed(html)
+    builder.close()
+    preorder = _compute_dom_metrics(builder.root)
+
+    for node in preorder:
+        metrics = node._metrics
+        assert metrics is not None
+        assert metrics.trimmed_len == len(node.all_text()), (node.tag, node.all_text())
+        assert metrics.child_count == len(node.children), node.tag
+        indexed_density = _link_density(node)
+        node._metrics = None
+        ref_density = _link_density(node)
+        node._metrics = metrics
+        assert indexed_density == pytest.approx(ref_density), node.tag
+
+
+def test_extract_article_tokenizes_each_paragraph_once_and_bounds_byline_scan(monkeypatch):
+    from app import fetch as fetch_module
+    from app.fetch import _Node, _TreeBuilder, _compute_dom_metrics, _find_byline
+
+    # Build a deeply nested div document with 10 paragraphs and no meta author.
+    paragraphs = "\n".join(f"<p>{filler(f'topic-{i}', 2)}</p>" for i in range(10))
+    depth = 40
+    html = (
+        "<html><head><title>Nested Article</title></head><body>"
+        + "".join(f"<div class='layer-{i}'>" for i in range(depth))
+        + "<span class='author'>By Jane Doe</span>"
+        + f"<article>{paragraphs}</article>"
+        + "</div>" * depth
+        + "</body></html>"
+    )
+
+    # 1. Verify _find_byline never calls all_text() on full-page wrappers (trimmed_len > 240).
+    builder = _TreeBuilder()
+    builder.feed(html)
+    builder.close()
+    _compute_dom_metrics(builder.root)
+
+    wrapper_all_text_calls = 0
+    orig_all_text = _Node.all_text
+
+    def guarded_all_text(self: _Node) -> str:
+        nonlocal wrapper_all_text_calls
+        if self._metrics is not None and self._metrics.trimmed_len > 240:
+            wrapper_all_text_calls += 1
+        return orig_all_text(self)
+
+    monkeypatch.setattr(_Node, "all_text", guarded_all_text)
+    assert _find_byline(builder.root) == "Jane Doe"
+    assert wrapper_all_text_calls == 0
+
+    # 2. Verify candidate scoring tokenizes each <p> at most once (instead of O(depth * num_p)).
+    monkeypatch.setattr(_Node, "all_text", orig_all_text)
+    count_calls = 0
+    orig_count = fetch_module.count_source_units
+
+    def counting_units(text: str, pair=None) -> int:
+        nonlocal count_calls
+        count_calls += 1
+        return orig_count(text, pair=pair)
+
+    monkeypatch.setattr(fetch_module, "count_source_units", counting_units)
+    result = extract_article(html)
+    assert result["byline"] == "Jane Doe"
+    assert len(result["blocks"]) == 10
+    # 10 in _compute_dom_metrics + 10 in _extract_candidate + 10 in normalize_blocks = 30.
+    # Quadratic scoring would have called count_source_units > 800 times for depth=40.
+    assert count_calls <= 35, f"expected linear count_source_units calls, got {count_calls}"
+
+
+def test_extract_article_linear_scaling_nested_divs_and_div_br_fallback():
+    import time
+
+    depth = 120
+    # 1. Deeply nested <p> document.
+    p_body = "\n".join(f"<p>{filler(f'section-{i}', 2)}</p>" for i in range(12))
+    nested_p_html = (
+        "<html><head><title>Deep P</title></head><body>"
+        + "".join(f"<div class='wrap-{i}'>" for i in range(depth))
+        + f"<div class='article-body'>{p_body}</div>"
+        + "</div>" * depth
+        + "</body></html>"
+    )
+    t0 = time.perf_counter()
+    p_res = extract_article(nested_p_html)
+    p_elapsed = time.perf_counter() - t0
+    assert len(p_res["blocks"]) == 12
+    assert p_res["words"] >= 120
+    assert p_elapsed < 1.0, f"nested <p> extraction too slow: {p_elapsed:.3f}s"
+
+    # 2. Deeply nested <div>/<br> fallback document (no <p> tags).
+    br_body = "<br><br>".join(filler(f"br-chunk-{i}", 2) for i in range(8))
+    leaf_divs = "\n".join(f"<div class='line'>{filler(f'leaf-{i}', 2)}</div>" for i in range(6))
+    nested_br_html = (
+        "<html><head><title>Deep BR</title></head><body>"
+        + "".join(f"<div class='shell-{i}'>" for i in range(depth))
+        + f"<div class='story-content'>{br_body}{leaf_divs}</div>"
+        + "</div>" * depth
+        + "</body></html>"
+    )
+    t1 = time.perf_counter()
+    br_res = extract_article(nested_br_html)
+    br_elapsed = time.perf_counter() - t1
+    assert br_res["words"] >= 120
+    assert len(br_res["blocks"]) >= 10
+    assert br_elapsed < 1.0, f"nested div/br extraction too slow: {br_elapsed:.3f}s"
+
+

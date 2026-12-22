@@ -289,3 +289,184 @@ def test_words_server_side_stage_filtering_and_full_deck_stage_counts(wave5a_cli
     assert combo["matched"] == 1
     assert combo["stages"] == {"new": 120, "learning": 1, "young": 1, "mature": 1}
 
+
+def test_search_text_migration_backfill_write_sync_boundaries_and_fallback(tmp_path: Path):
+    import sqlite3
+
+    from app.storage.schema import SCHEMA_VERSION
+    from app.store import Store
+
+    # 1. Create a legacy v6 database missing the words.search_text column.
+    db_path = tmp_path / "legacy_v6.db"
+    raw = sqlite3.connect(db_path)
+    raw.executescript(
+        """
+        CREATE TABLE words (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            lemma              TEXT NOT NULL,
+            term               TEXT NOT NULL,
+            gloss              TEXT,
+            pos                TEXT,
+            note               TEXT,
+            reading            TEXT,
+            hanja              TEXT,
+            ipa                TEXT,
+            pronunciation_note TEXT,
+            article_slug       TEXT,
+            context            TEXT,
+            created_at         TEXT NOT NULL,
+            language_pair      TEXT NOT NULL DEFAULT 'en-es',
+            UNIQUE (language_pair, lemma)
+        );
+        CREATE TABLE cards (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            word_id       INTEGER NOT NULL REFERENCES words(id) ON DELETE CASCADE,
+            kind          TEXT NOT NULL DEFAULT 'recall',
+            stability     REAL NOT NULL DEFAULT 0.0,
+            difficulty    REAL NOT NULL DEFAULT 0.0,
+            state         TEXT NOT NULL DEFAULT 'new',
+            interval_days REAL NOT NULL DEFAULT 0.0,
+            reps          INTEGER NOT NULL DEFAULT 0,
+            lapses        INTEGER NOT NULL DEFAULT 0,
+            last_review   TEXT,
+            due_at        TEXT NOT NULL,
+            UNIQUE (word_id, kind)
+        );
+        CREATE TABLE reviews (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            card_id     INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+            rating      TEXT NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            elapsed_ms  INTEGER DEFAULT 0,
+            prev_state  TEXT
+        );
+        CREATE TABLE article_progress (
+            language_pair  TEXT NOT NULL DEFAULT 'en-es',
+            slug           TEXT NOT NULL,
+            position       REAL NOT NULL DEFAULT 0,
+            completed_at   TEXT,
+            last_opened_at TEXT,
+            seconds_spent  INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (language_pair, slug)
+        );
+        CREATE TABLE events (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            at            TEXT NOT NULL,
+            kind          TEXT NOT NULL,
+            slug          TEXT,
+            amount        REAL NOT NULL DEFAULT 0,
+            language_pair TEXT NOT NULL DEFAULT 'en-es'
+        );
+        CREATE TABLE cache (
+            key        TEXT PRIMARY KEY,
+            value      TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE lookups (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            term          TEXT NOT NULL,
+            lemma         TEXT,
+            gloss         TEXT,
+            article_slug  TEXT,
+            context       TEXT,
+            at            TEXT NOT NULL,
+            language_pair TEXT NOT NULL DEFAULT 'en-es'
+        );
+        CREATE TABLE jobs (
+            id            TEXT PRIMARY KEY,
+            kind          TEXT NOT NULL,
+            title         TEXT NOT NULL,
+            status        TEXT NOT NULL,
+            step          TEXT NOT NULL DEFAULT '',
+            done          INTEGER NOT NULL DEFAULT 0,
+            total         INTEGER NOT NULL DEFAULT 0,
+            detail        TEXT NOT NULL DEFAULT '',
+            error         TEXT,
+            result        TEXT,
+            created_at    TEXT NOT NULL,
+            finished_at   TEXT,
+            language_pair TEXT NOT NULL DEFAULT 'en-es',
+            meta          TEXT
+        );
+        PRAGMA user_version = 6;
+        """
+    )
+    raw.execute(
+        """INSERT INTO words (lemma, term, gloss, pos, note, created_at, language_pair)
+           VALUES ('canción', 'canción', '100% pure_song', 'noun', 'de corazón', '2026-01-01T00:00:00+00:00', 'en-es')"""
+    )
+    raw.commit()
+    raw.close()
+
+    store = Store(db_path)
+    try:
+        assert int(store.conn.execute("PRAGMA user_version").fetchone()[0]) == SCHEMA_VERSION
+        cols = {row[1] for row in store.conn.execute("PRAGMA table_info(words)").fetchall()}
+        assert "search_text" in cols
+        backfilled = store.conn.execute("SELECT search_text FROM words WHERE lemma = 'canción'").fetchone()[0]
+        assert backfilled is not None
+        assert "cancion" in backfilled
+        assert "corazon" in backfilled
+
+        # Accent-insensitive and literal wildcard matching via instr().
+        assert len(store.list_words(search="CANCION", include_preview=False)) == 1
+        assert len(store.list_words(search="100% pure_song", include_preview=False)) == 1
+        assert len(store.list_words(search="100x pureysong", include_preview=False)) == 0
+
+        # add_word populates search_text and strips it from the returned dict.
+        added = store.add_word(term="alpha", lemma="alpha", gloss="beta", note="initial")
+        assert "search_text" not in added
+        fetched = store.get_word(added["id"])
+        assert fetched is not None and "search_text" not in fetched
+
+        # Substrings must not match across column boundaries or match delimiter.
+        assert store.list_words(search="alphabeta", include_preview=False) == []
+        assert store.list_words(search="alpha\x1fbeta", include_preview=False) == []
+
+        # update_word refreshes search_text atomically.
+        assert store.update_word(added["id"], gloss="gamma", note="árbol") is True
+        assert [w["id"] for w in store.list_words(search="arbol", include_preview=False)] == [added["id"]]
+        assert store.list_words(search="beta", include_preview=False) == []
+
+        # Raw SQL row with NULL search_text falls back to diglot_fold LIKE.
+        with store.write() as conn:
+            conn.execute(
+                """INSERT INTO words (lemma, term, gloss, created_at, language_pair, search_text)
+                   VALUES ('sueño', 'sueño', 'dream', '2026-01-02T00:00:00+00:00', 'en-es', NULL)"""
+            )
+        fallback_hits = store.list_words(search="sueno", include_preview=False)
+        assert [w["lemma"] for w in fallback_hits] == ["sueño"]
+    finally:
+        store.close()
+
+
+def test_migrated_words_search_triggers_zero_diglot_fold_udf_calls(wave5a_client):
+    from app.languages import fold_text
+
+    application, client = wave5a_client
+    for idx in range(30):
+        application.store.add_word(
+            term=f"palabra-{idx}",
+            lemma=f"palabra-{idx}",
+            gloss=f"meaning {idx}",
+            note="corazón especial" if idx == 17 else f"note {idx}",
+        )
+
+    udf_calls = 0
+
+    def counting_fold(value):
+        nonlocal udf_calls
+        udf_calls += 1
+        return fold_text(str(value)) if value is not None else ""
+
+    application.store.conn.create_function("diglot_fold", 1, counting_fold, deterministic=True)
+
+    resp = client.get("/api/words", params={"search": "corazon", "include_preview": "false"})
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["matched"] == 1
+    assert payload["words"][0]["lemma"] == "palabra-17"
+    assert "search_text" not in payload["words"][0]
+    assert udf_calls == 0, f"expected 0 diglot_fold UDF calls, got {udf_calls}"
+
+

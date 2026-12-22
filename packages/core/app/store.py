@@ -86,6 +86,14 @@ class Store:
             stage=stage, language_pair=language_pair, include_preview=include_preview,
         )
 
+    def list_glossary_words(
+        self,
+        *,
+        limit: int = 5000,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
+        return self.vocab.list_glossary_words(limit=limit, language_pair=language_pair)
+
     def count_words(
         self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
         stage: str | None = None, language_pair: str | None = DEFAULT_PAIR_ID,

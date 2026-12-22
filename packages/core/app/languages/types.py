@@ -24,6 +24,8 @@ from typing import Any, Callable, Protocol, Sequence
 # --------------------------------------------------------------------------- #
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+_HEAD_WORD_SPLIT_RE = re.compile(r"[\s/,(]")
+_CONTENT_WORD_SPLIT_RE = re.compile(r"[\s/,(]+")
 
 _SENTENCE_BOUNDARY_RE = re.compile(
     r"(?P<cjk>[。！？]+[」』\"”'’)\]]*)"
@@ -38,7 +40,10 @@ def fold_text(text: str) -> str:
     characters semantically (such as Hangul), callers can supply a custom
     ``folder`` on :class:`LanguageProfile`.
     """
-    decomposed = unicodedata.normalize("NFD", (text or "").lower())
+    raw = text or ""
+    if raw.isascii():
+        return raw.lower()
+    decomposed = unicodedata.normalize("NFD", raw.lower())
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
@@ -64,14 +69,15 @@ def slugify_text(text: str, fallback: str = "article", *, max_length: int = 80) 
 
 def default_head_word(term: str) -> str:
     """The first word of a possibly multi-word entry."""
-    return re.split(r"[\s/,(]", (term or "").strip(), maxsplit=1)[0]
+    return _HEAD_WORD_SPLIT_RE.split((term or "").strip(), maxsplit=1)[0]
 
 
 def default_content_word(term: str) -> str:
     """The longest token in a phrase, used as a heuristic content head."""
-    pieces = [p for p in re.split(r"[\s/,(]+", (term or "").strip()) if p]
+    raw = (term or "").strip()
+    pieces = [p for p in _CONTENT_WORD_SPLIT_RE.split(raw) if p]
     if not pieces:
-        return (term or "").strip()
+        return raw
     if len(pieces) == 1:
         return pieces[0]
     return max(pieces, key=len)

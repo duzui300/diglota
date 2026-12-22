@@ -70,6 +70,9 @@ _NEGATIVE_HINT = re.compile(
     re.I,
 )
 _BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre", "figcaption"}
+_BLOCK_OR_CONTAINER_TAGS = _BLOCK_TAGS | {"div", "article", "main", "section"}
+_CANDIDATE_TAGS = {"article", "main", "section", "div", "td", "form"}
+_WS_RE = re.compile(r"\s+")
 _BREAK_TAGS = _BLOCK_TAGS | {
     "div", "section", "article", "main", "header", "footer",
     "tr", "td", "th", "dt", "dd", "br", "hr", "ul", "ol", "dl", "table",
@@ -430,12 +433,27 @@ def fetch_json(url: str, *, proxy: str | None = None, timeout: int = 20) -> Any:
 # --------------------------------------------------------------------------- #
 
 
+@dataclass(slots=True)
+class _DomMetrics:
+    trimmed_len: int
+    starts_ws: bool
+    ends_ws: bool
+    raw_non_empty: bool
+    desc_link_len: int
+    child_count: int
+    has_block_or_container_desc: bool
+    desc_qual_p_count: int
+    desc_qual_p_units: int
+    direct_br_count: int
+
+
 @dataclass
 class _Node:
     tag: str
     attrs: dict[str, str]
     parent: "_Node | None" = None
     content: list["_Node | str"] = field(default_factory=list)
+    _metrics: "_DomMetrics | None" = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def classes(self) -> str:
@@ -466,13 +484,130 @@ class _Node:
         return "".join(parts)
 
     def all_text(self) -> str:
-        return re.sub(r"\s+", " ", self._raw_text()).strip()
+        return _WS_RE.sub(" ", self._raw_text()).strip()
 
     def find_all(self, tags: set[str]) -> Iterable["_Node"]:
         for child in self.children:
             if child.tag in tags:
                 yield child
             yield from child.find_all(tags)
+
+
+def _compute_dom_metrics(root: _Node, *, pair: LanguagePair | None = None) -> list[_Node]:
+    """Compute exact subtree metrics in one iterative bottom-up pass and return preorder nodes."""
+    preorder: list[_Node] = []
+    stack: list[_Node] = [root]
+    while stack:
+        curr = stack.pop()
+        preorder.append(curr)
+        children = [item for item in curr.content if isinstance(item, _Node)]
+        for child in reversed(children):
+            stack.append(child)
+
+    for node in reversed(preorder):
+        trimmed_len = 0
+        starts_ws = False
+        ends_ws = False
+        raw_non_empty = False
+        desc_link_len = 0
+        child_count = 0
+        has_block_or_container_desc = False
+        desc_qual_p_count = 0
+        desc_qual_p_units = 0
+        direct_br_count = 0
+
+        for item in node.content:
+            if isinstance(item, _Node):
+                child_count += 1
+                tag = item.tag
+                cm = item._metrics
+                assert cm is not None
+                desc_link_len += cm.desc_link_len
+                if tag == "a":
+                    desc_link_len += cm.trimmed_len
+                if tag in _BLOCK_OR_CONTAINER_TAGS or cm.has_block_or_container_desc:
+                    has_block_or_container_desc = True
+                desc_qual_p_count += cm.desc_qual_p_count
+                desc_qual_p_units += cm.desc_qual_p_units
+                if tag == "p" and cm.trimmed_len > 0:
+                    units = count_source_units(item.all_text(), pair=pair)
+                    if units >= 8:
+                        desc_qual_p_count += 1
+                        desc_qual_p_units += units
+
+                if tag == "br":
+                    direct_br_count += 1
+                    if not raw_non_empty:
+                        raw_non_empty = True
+                        starts_ws = True
+                        ends_ws = True
+                    else:
+                        ends_ws = True
+                    continue
+
+                if not cm.raw_non_empty:
+                    continue
+
+                if tag in _BREAK_TAGS:
+                    c_len = cm.trimmed_len
+                    c_starts_ws = True
+                    c_ends_ws = True
+                else:
+                    c_len = cm.trimmed_len
+                    c_starts_ws = cm.starts_ws
+                    c_ends_ws = cm.ends_ws
+
+                if not raw_non_empty:
+                    raw_non_empty = True
+                    trimmed_len = c_len
+                    starts_ws = c_starts_ws
+                    ends_ws = c_ends_ws
+                else:
+                    if trimmed_len == 0:
+                        trimmed_len = c_len
+                    elif c_len > 0:
+                        trimmed_len += c_len + (1 if (ends_ws or c_starts_ws) else 0)
+                    ends_ws = c_ends_ws
+            else:
+                if not item:
+                    continue
+                if (
+                    item.isascii()
+                    and "  " not in item
+                    and "\n" not in item
+                    and "\t" not in item
+                    and "\r" not in item
+                ):
+                    s_len = len(item.strip())
+                else:
+                    s_len = len(_WS_RE.sub(" ", item).strip())
+                s_starts_ws = item[0].isspace()
+                s_ends_ws = item[-1].isspace()
+                if not raw_non_empty:
+                    raw_non_empty = True
+                    trimmed_len = s_len
+                    starts_ws = s_starts_ws
+                    ends_ws = s_ends_ws
+                else:
+                    if trimmed_len == 0:
+                        trimmed_len = s_len
+                    elif s_len > 0:
+                        trimmed_len += s_len + (1 if (ends_ws or s_starts_ws) else 0)
+                    ends_ws = s_ends_ws
+
+        node._metrics = _DomMetrics(
+            trimmed_len=trimmed_len,
+            starts_ws=starts_ws,
+            ends_ws=ends_ws,
+            raw_non_empty=raw_non_empty,
+            desc_link_len=desc_link_len,
+            child_count=child_count,
+            has_block_or_container_desc=has_block_or_container_desc,
+            desc_qual_p_count=desc_qual_p_count,
+            desc_qual_p_units=desc_qual_p_units,
+            direct_br_count=direct_br_count,
+        )
+    return preorder
 
 
 def _is_hidden_element(attrs: dict[str, str]) -> bool:
@@ -599,6 +734,12 @@ class _TreeBuilder(HTMLParser):
 
 
 def _link_density(node: _Node) -> float:
+    metrics = node._metrics
+    if metrics is not None:
+        total = metrics.trimmed_len
+        if not total:
+            return 1.0
+        return min(metrics.desc_link_len / total, 1.0)
     total = len(node.all_text())
     if not total:
         return 1.0
@@ -788,16 +929,29 @@ def _extract_br_segments(node: _Node) -> list[str]:
 
 def _extract_div_br_prose(node: _Node, *, pair: LanguagePair | None = None) -> list[str]:
     out: list[str] = []
-    direct_br = sum(1 for item in node.content if isinstance(item, _Node) and item.tag == "br")
+    node_metrics = node._metrics
+    direct_br = (
+        node_metrics.direct_br_count
+        if node_metrics is not None
+        else sum(1 for item in node.content if isinstance(item, _Node) and item.tag == "br")
+    )
     if direct_br >= 2:
         out.extend(seg for seg in _extract_br_segments(node) if count_source_units(seg, pair=pair) >= 5)
 
     for div in node.find_all({"div"}):
-        if any(True for _ in div.find_all(_BLOCK_TAGS | {"div", "article", "main", "section"})):
+        div_metrics = div._metrics
+        if div_metrics is not None:
+            if div_metrics.has_block_or_container_desc:
+                continue
+        elif any(True for _ in div.find_all(_BLOCK_OR_CONTAINER_TAGS)):
             continue
         if _link_density(div) > 0.55:
             continue
-        div_br = sum(1 for item in div.content if isinstance(item, _Node) and item.tag == "br")
+        div_br = (
+            div_metrics.direct_br_count
+            if div_metrics is not None
+            else sum(1 for item in div.content if isinstance(item, _Node) and item.tag == "br")
+        )
         if div_br >= 2:
             out.extend(seg for seg in _extract_br_segments(div) if count_source_units(seg, pair=pair) >= 5)
         else:
@@ -932,6 +1086,7 @@ def extract_article(
         raise FetchError(f"could not parse the page: {exc}", code="parse_error") from None
 
     root = builder.root
+    preorder = _compute_dom_metrics(root, pair=pair)
     json_ld = _parse_json_ld(builder.json_ld_blocks)
 
     title = _page_title(root, builder.title_text) or json_ld.get("headline")
@@ -941,14 +1096,14 @@ def extract_article(
     warnings: list[str] = []
 
     candidates: list[tuple[float, _Node]] = []
-    for node in [root, *root.find_all({"article", "main", "section", "div", "td", "form"})]:
-        paragraphs = [
-            p for p in node.find_all({"p"})
-            if count_source_units(p.all_text(), pair=pair) >= 8
-        ]
-        if len(paragraphs) < 2:
+    for node in preorder:
+        if node is not root and node.tag not in _CANDIDATE_TAGS:
             continue
-        score = float(sum(count_source_units(p.all_text(), pair=pair) * 5 for p in paragraphs))
+        metrics = node._metrics
+        assert metrics is not None
+        if metrics.desc_qual_p_count < 2:
+            continue
+        score = float(metrics.desc_qual_p_units * 5)
         score += _POSITIVE.get(node.tag, 0)
         score *= 1.0 - _link_density(node)
         hint = node.classes
@@ -956,7 +1111,7 @@ def extract_article(
             score *= 1.35
         if _NEGATIVE_HINT.search(hint):
             score *= 0.25
-        score -= len(node.children) * 2
+        score -= metrics.child_count * 2
         candidates.append((score, node))
 
     def _extract_candidate(best: _Node) -> dict[str, Any]:
@@ -1010,15 +1165,55 @@ def extract_article(
         normalized = _extract_candidate(best)
 
     if normalized is None or not normalized["meets_min_words"]:
+        desc_leaf_counts: dict[int, int] = {}
+        desc_leaf_units: dict[int, int] = {}
+        for node in reversed(preorder):
+            c_count = 0
+            c_units = 0
+            for item in node.content:
+                if not isinstance(item, _Node):
+                    continue
+                cid = id(item)
+                c_count += desc_leaf_counts.get(cid, 0)
+                c_units += desc_leaf_units.get(cid, 0)
+                cm = item._metrics
+                assert cm is not None
+                if item.tag == "div" and not cm.has_block_or_container_desc and _link_density(item) <= 0.55:
+                    if cm.direct_br_count >= 2:
+                        for seg in _extract_br_segments(item):
+                            units = count_source_units(seg, pair=pair)
+                            if units >= 8:
+                                c_count += 1
+                                c_units += units
+                    elif cm.trimmed_len > 0:
+                        text = _clean_text(item.all_text())
+                        units = count_source_units(text, pair=pair)
+                        if units >= 8:
+                            c_count += 1
+                            c_units += units
+            if c_count:
+                nid = id(node)
+                desc_leaf_counts[nid] = c_count
+                desc_leaf_units[nid] = c_units
+
         br_candidates: list[tuple[float, _Node]] = []
-        for node in [root, *root.find_all({"article", "main", "section", "div", "td", "form"})]:
-            segs = [
-                seg for seg in _extract_div_br_prose(node, pair=pair)
-                if count_source_units(seg, pair=pair) >= 8
-            ]
-            if len(segs) < 2:
+        for node in preorder:
+            if node is not root and node.tag not in _CANDIDATE_TAGS:
                 continue
-            score = float(sum(count_source_units(seg, pair=pair) * 5 for seg in segs))
+            metrics = node._metrics
+            assert metrics is not None
+            nid = id(node)
+            seg_count = desc_leaf_counts.get(nid, 0)
+            seg_units = desc_leaf_units.get(nid, 0)
+            if metrics.direct_br_count >= 2:
+                for seg in _extract_br_segments(node):
+                    units = count_source_units(seg, pair=pair)
+                    if units >= 8:
+                        seg_count += 1
+                        seg_units += units
+            if seg_count < 2:
+                continue
+            score = float(seg_units * 5)
             score += _POSITIVE.get(node.tag, 0)
             score *= 1.0 - _link_density(node)
             hint = node.classes
@@ -1026,7 +1221,7 @@ def extract_article(
                 score *= 1.35
             if _NEGATIVE_HINT.search(hint):
                 score *= 0.25
-            score -= len(node.children) * 2
+            score -= metrics.child_count * 2
             br_candidates.append((score, node))
         if br_candidates:
             best_br = max(br_candidates, key=lambda item: item[0])[1]
@@ -1161,7 +1356,9 @@ def _looks_like_headline(line: str) -> bool:
 def _walk_blocks(node: _Node, *, inside_main: bool = False) -> Iterable[_Node]:
     """Yield block elements in document order without descending into inline spans."""
     in_main = inside_main or (node.tag in {"article", "main"})
-    for child in node.children:
+    for child in node.content:
+        if not isinstance(child, _Node):
+            continue
         if child.tag in {"header", "footer"}:
             if not in_main or _link_density(child) > 0.35:
                 continue
@@ -1249,6 +1446,9 @@ def _find_byline(root: _Node) -> str | None:
                 if cleaned:
                     return cleaned
     for node in root.find_all({"p", "span", "div", "a", "address"}):
+        metrics = node._metrics
+        if metrics is not None and (metrics.trimmed_len == 0 or metrics.trimmed_len > 240):
+            continue
         text = _clean_text(node.all_text())
         if len(text) > 120:
             continue

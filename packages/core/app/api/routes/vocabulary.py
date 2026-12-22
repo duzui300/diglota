@@ -65,7 +65,7 @@ def _article_lexicon_entries(
     application: Any,
     slug: str,
     *,
-    exclude_keys: set[str] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Resolve uncovered target-language words in ``slug`` via the offline SQLite lexicon."""
     lib_entry = application.library.get(slug)
@@ -116,7 +116,7 @@ def article_glossary(slug: str) -> dict[str, Any]:
     """Return article-scoped offline lexicon entries for uncovered words in ``slug``."""
     application = get_app()
     index = application.ensure_glossary()
-    compact_keys = set(index.compact().keys())
+    compact_keys = index.compact_keys()
     lex_entries = _article_lexicon_entries(application, slug, exclude_keys=compact_keys)
     return {"slug": slug, "entries": lex_entries, "count": len(lex_entries)}
 
