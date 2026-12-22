@@ -213,12 +213,16 @@ export function syncTtsConfig(config) {
   if (config.saved_voices && typeof config.saved_voices === 'object') {
     setVoiceOverrides(config.saved_voices, { persist: true });
   }
-  if (prevProvider !== provider) {
+  const providerChanged = prevProvider !== provider;
+  if (providerChanged) {
     fallbackWarned = false;
     clearPrefetchCache();
   }
   pickVoice();
   syncPlayerVoiceOptions();
+  if (providerChanged && reader.state === 'playing' && reader.node) {
+    readAloud(reader.node, { startRun: reader.runIndex });
+  }
   return getTtsConfig();
 }
 

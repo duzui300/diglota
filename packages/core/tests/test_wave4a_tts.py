@@ -1284,7 +1284,49 @@ assert.equal(audioInstances.length, audioStartStopSnippet, 'late stopped snippet
 assert.equal(spoken.length, spokenBeforeNeural);
 assert.equal(toasts.length, toastsBeforeNeural);
 
-// 10f. Real non-abort HTTP error still falls back to Web Speech and emits fallback toast
+// 10f. syncTtsConfig() provider switch mid-playback aborts old fetch and restarts readAloud at current runIndex
+fetchMode = 'respect-abort';
+proseSentences.length = 0;
+const switchSent = new FakeEl('span', ['sent'], '', [
+  new FakeEl('span', ['es'], 'uno'),
+  new FakeEl('span', ['en'], 'two'),
+]);
+proseSentences.push(switchSent);
+
+const fetchStartSwitch = fetchLog.length;
+const audioStartSwitch = audioInstances.length;
+const switchReadPromise = readAloud(switchSent, { startRun: 1 });
+await flushMicrotasks();
+
+assert.equal(reader.state, 'playing');
+assert.equal(reader.runIndex, 1);
+assert.equal(fetchLog.length, fetchStartSwitch + 1);
+const oldProviderReq = fetchLog[fetchStartSwitch];
+assert.equal(oldProviderReq.text, 'two');
+assert.equal(oldProviderReq.signal.aborted, false);
+
+syncTtsConfig({ provider: 'kokoro', ready: true, model: 'kokoro', base_url: 'http://localhost:8880/v1' });
+await flushMicrotasks();
+await switchReadPromise;
+
+assert.equal(oldProviderReq.signal.aborted, true, 'provider switch must abort in-flight active fetch');
+assert.equal(reader.state, 'playing', 'provider switch mid-playback must restart playback');
+assert.equal(reader.runIndex, 1, 'restarted playback must preserve current runIndex');
+assert.equal(fetchLog.length, fetchStartSwitch + 2, 'restarted playback must issue a fresh fetch under new provider');
+const newProviderReq = fetchLog[fetchStartSwitch + 1];
+assert.equal(newProviderReq.text, 'two');
+assert.equal(newProviderReq.signal.aborted, false);
+
+newProviderReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartSwitch + 1);
+audioInstances[audioInstances.length - 1].onended();
+await new Promise((r) => setTimeout(r, 150));
+assert.equal(reader.state, 'idle', 'restarted playback must finish cleanly to idle');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10g. Real non-abort HTTP error still falls back to Web Speech and emits fallback toast
 fetchMode = 'respect-abort';
 const fetchStartErr = fetchLog.length;
 speak('error real');
