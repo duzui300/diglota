@@ -21,6 +21,7 @@ import {
   getFallbackWarned,
   getMissingVoiceWarned,
   getSpeakSeq,
+  getSpeechPair,
   getTargetVoice,
   isAbortError,
   markFallbackWarned,
@@ -182,7 +183,8 @@ function highlight(node, { paused = false } = {}) {
 function joinRunText(existing, addition, role) {
   if (!existing) return addition;
   if (!addition) return existing;
-  const nonSpaced = !isWordSpaced(role) || isNonSpacedRole(role, `${existing}${addition}`);
+  const pair = getSpeechPair();
+  const nonSpaced = !isWordSpaced(role, pair) || isNonSpacedRole(role, `${existing}${addition}`, pair);
   if (nonSpaced) return `${existing}${addition}`;
   if (CLOSING_PUNCT_RE.test(addition) || OPENING_PUNCT_RE.test(existing)) {
     return `${existing}${addition}`;
@@ -445,7 +447,7 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
     }
     if (!getTargetVoice() && !getMissingVoiceWarned()) {
       markMissingVoiceWarned();
-      toast(`No ${targetName()} voice is installed. Using the default.`);
+      toast(`No ${targetName(getSpeechPair())} voice is installed. Using the default.`);
     }
   }
 
@@ -502,7 +504,7 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
 
   if (reader.token !== myToken) return;
   if (!spokeAnyRun && reader.targetOnly) {
-    toast(`No ${targetName()} phrases to read here`);
+    toast(`No ${targetName(getSpeechPair())} phrases to read here`);
   }
   stopReading();
 }
@@ -520,7 +522,8 @@ export function speak(text, roleOrOptions = 'target') {
   const opts = typeof roleOrOptions === 'string'
     ? { role: roleOrOptions }
     : (roleOrOptions && typeof roleOrOptions === 'object' ? roleOrOptions : {});
-  const role = resolveSpeakRole(cleaned, opts.role || 'target');
+  const pair = opts.pair || getSpeechPair();
+  const role = resolveSpeakRole(cleaned, opts.role || 'target', pair);
   const rate = Number.isFinite(Number(opts.rate)) ? Number(opts.rate) : reader.rate;
 
   if (reader.state === 'playing') {
@@ -532,6 +535,7 @@ export function speak(text, roleOrOptions = 'target') {
 
   const webSpeechOpts = {
     voiceOverride: opts.voiceOverride,
+    pair,
     onStart: opts.onStart,
     onEnd: opts.onEnd,
     onError: opts.onError,
@@ -540,7 +544,7 @@ export function speak(text, roleOrOptions = 'target') {
 
   if (opts.provider !== 'browser' && useNeuralTts()) {
     cancelActiveSpeech();
-    fetchTtsAudioUrl(cleaned, role, rate, { slot: 'snippet' })
+    fetchTtsAudioUrl(cleaned, role, rate, { slot: 'snippet', pair })
       .then((url) => {
         if (!isValid()) return null;
         return playAudioUrl(url, isValid);

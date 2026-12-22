@@ -28,15 +28,40 @@ from ..schemas import (
 router = APIRouter()
 
 
-def _resolve_voice(application: Any, role: str, requested_voice: str | None) -> str:
+def _resolve_voice(
+    application: Any,
+    role: str,
+    requested_voice: str | None,
+    *,
+    pair: str | None = None,
+    lang: str | None = None,
+) -> str:
     if requested_voice and requested_voice.strip():
         return requested_voice.strip()
     voices_map = parse_tts_voices(application.settings.tts_voices)
-    pair_id = application.active_pair.id.lower()
-    pair_entry = voices_map.get(pair_id) or {}
     role_key = "base" if role == "base" else "target"
-    if pair_entry.get(role_key):
-        return pair_entry[role_key]
+    pair_id: str | None = None
+    if pair and pair.strip():
+        pair_id = pair.strip().lower()
+    elif lang and lang.strip():
+        lang_code = lang.strip().lower().split("-")[0]
+        active_pair = application.active_pair
+        active_lang = (
+            active_pair.base.code if role_key == "base" else active_pair.target.code
+        ).lower()
+        if lang_code == active_lang:
+            pair_id = active_pair.id.lower()
+        elif role_key == "target":
+            candidate = f"{active_pair.base.code.lower()}-{lang_code}"
+            if candidate in voices_map:
+                pair_id = candidate
+    else:
+        pair_id = application.active_pair.id.lower()
+
+    if pair_id:
+        pair_entry = voices_map.get(pair_id) or {}
+        if pair_entry.get(role_key):
+            return pair_entry[role_key]
     endpoint = application.settings.resolve_tts()
     for preset in TTS_PRESETS:
         if preset["id"] == endpoint.provider and preset.get("default_voice"):
@@ -80,7 +105,13 @@ def tts_speak(body: TTSSpeakBody) -> Response:
     if not endpoint.ready:
         raise HTTPException(400, "TTS endpoint is not configured.")
 
-    voice = _resolve_voice(application, body.role, body.voice)
+    voice = _resolve_voice(
+        application,
+        body.role,
+        body.voice,
+        pair=body.pair,
+        lang=body.lang,
+    )
     cache = application.tts_cache
     try:
         result = synthesize_speech(
@@ -145,7 +176,7 @@ def tts_test(body: TTSTestBody) -> Response:
         )
 
     model = (body.model or "").strip() or saved.model
-    voice = _resolve_voice(application, "target", body.voice)
+    voice = _resolve_voice(application, "target", body.voice, lang=body.lang)
     lang = (body.lang or application.active_pair.target.code or "en").strip()
     text = (body.text or "").strip() or sample_sentence_for(lang)
 

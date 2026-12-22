@@ -488,7 +488,7 @@ def _duplicate(article: Article, library: Any) -> dict[str, Any] | None:
     likeliest duplicate of all and its shake can differ by a paragraph.
     """
     fingerprint = content_fingerprint(article)
-    for entry in library.all():
+    for entry in library.all(pair_id=article.language_pair):
         other = entry.article
         if content_fingerprint(other) == fingerprint:
             return {"slug": other.slug, "title": other.title, "match": "same text"}

@@ -55,6 +55,16 @@ def _csv_safe(value: Any) -> str:
     return text
 
 
+def _pair_id_for_slug(application: Any, slug: str | None) -> str:
+    if slug:
+        entry = application.library.get(slug)
+        if entry is not None:
+            art_pair = getattr(entry.article, "language_pair", None)
+            if art_pair:
+                return get_pair_or_default(art_pair).id
+    return application.active_pair.id
+
+
 @router.post("/api/word/lookup", response_model=WordLookupResponse)
 def lookup(body: LookupWordBody) -> dict[str, Any]:
     application = get_app()
@@ -62,9 +72,10 @@ def lookup(body: LookupWordBody) -> dict[str, Any]:
     if not term:
         raise HTTPException(400, "term is required")
 
-    pair_id = application.active_pair.id
+    pair = application.pair_for_slug(body.slug, pair=body.pair)
+    pair_id = pair.id
     data = application.resolve_word(
-        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh
+        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh, pair=pair
     )
     lemma = str(data.get("lemma") or term)
     application.store.log_lookup(
@@ -129,7 +140,8 @@ def glossary(slug: str | None = None) -> dict[str, Any]:
 def article_glossary(slug: str) -> dict[str, Any]:
     """Return article-scoped offline lexicon entries for uncovered words in ``slug``."""
     application = get_app()
-    index = application.ensure_glossary()
+    pair = application.pair_for_slug(slug)
+    index = application.ensure_glossary(pair=pair)
     compact_keys = index.compact_keys()
     lex_entries = _article_lexicon_entries(application, slug, exclude_keys=compact_keys)
     return {"slug": slug, "entries": lex_entries, "count": len(lex_entries)}
@@ -149,7 +161,7 @@ def lookups(minimum: int = 2) -> dict[str, Any]:
 @router.post("/api/word/save", response_model=SaveWordResponse)
 def save_word(body: SaveWordBody) -> dict[str, Any]:
     application = get_app()
-    pair_id = application.active_pair.id
+    pair_id = _pair_id_for_slug(application, body.article_slug)
     word = application.store.add_word(
         term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
         note=body.note, reading=body.reading, hanja=body.hanja,

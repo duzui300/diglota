@@ -17,9 +17,21 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function doOfflineDiglotImport(btn, rawText, { switchPair = false, lessonPairId = null } = {}) {
+export async function doOfflineDiglotImport(
+  btn,
+  rawText,
+  { switchPair = false, lessonPairId = null, siblingButtons = null } = {},
+) {
   const orig = btn.textContent;
-  btn.disabled = true;
+  const containerButtons = btn?.closest?.('.diglot-offline-banner')?.querySelectorAll?.('button');
+  const buttons = Array.from(new Set([
+    ...(Array.isArray(siblingButtons) ? siblingButtons : []),
+    ...(containerButtons ? Array.from(containerButtons) : []),
+    btn,
+    $('#import-diglot-switch'),
+    $('#import-diglot-direct'),
+  ].filter(Boolean)));
+  for (const item of buttons) item.disabled = true;
   btn.innerHTML = '<span class="spinner"></span> importing';
   try {
     const res = await api('/api/share/import', { method: 'POST', body: { text: rawText } });
@@ -31,7 +43,7 @@ async function doOfflineDiglotImport(btn, rawText, { switchPair = false, lessonP
     emitLibraryChanged();
     location.hash = `#/read/${encodeURIComponent(res.slug)}`;
   } catch (err) {
-    btn.disabled = false;
+    for (const item of buttons) item.disabled = false;
     btn.textContent = orig;
     toast(err.message, 'err');
   }

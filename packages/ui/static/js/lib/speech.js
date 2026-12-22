@@ -11,9 +11,11 @@ export {
   ensureVoicesLoaded,
   formatSpeechErrorMessage,
   getActiveUtterance,
+  getSpeechPair,
   getTtsConfig,
   pickVoice,
   resolveSpeakRole,
+  setSpeechPair,
   startupTimeoutForVoice,
   subscribeVoicesChanged,
 } from './speech-engine.js';

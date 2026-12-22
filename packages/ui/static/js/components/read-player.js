@@ -8,7 +8,6 @@ import { logWarn } from '../lib/diag.js';
 import { onReadingModeChanged } from '../lib/events.js';
 import {
   buildBrowserVoiceGroups,
-  getLanguagePair,
   getVoiceOverride,
   isOnlineBrowserVoice,
   partitionVoicesFor,
@@ -18,6 +17,7 @@ import {
 import {
   clearPrefetchCache,
   formatRateLabel,
+  getSpeechPair,
   getTargetVoice,
   getTtsConfig,
   notifyVoicesSynced,
@@ -57,7 +57,7 @@ export function syncPlayerVoiceOptions() {
   if (!select) return;
 
   const ttsConfig = getTtsConfig();
-  const pair = getLanguagePair();
+  const pair = getSpeechPair();
   const savedTarget = getVoiceOverride('target', pair.id);
   const flatValues = [];
   const htmlParts = [];
@@ -101,14 +101,14 @@ export function syncPlayerVoiceOptions() {
   } else {
     const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
     const allVoices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-    const partitioned = partitionVoicesFor(allVoices, 'target');
+    const partitioned = partitionVoicesFor(allVoices, 'target', { pair });
     const targetVoice = getTargetVoice();
     const autoLabel = targetVoice
       ? `Auto (${targetVoice.name}${isOnlineBrowserVoice(targetVoice) ? ' · Online' : ''})`
       : 'Auto (Browser)';
     pushOption('', autoLabel);
 
-    for (const group of buildBrowserVoiceGroups(partitioned, targetName())) {
+    for (const group of buildBrowserVoiceGroups(partitioned, targetName(pair))) {
       pushGroup(group.label, group.options);
     }
 
@@ -170,6 +170,9 @@ export function syncPlayerUi() {
 
   const targetBtn = $('#player-target-only');
   if (targetBtn) {
+    const tName = targetName(getSpeechPair());
+    targetBtn.textContent = `${tName} only`;
+    targetBtn.title = `Read only ${tName} phrases aloud`;
     targetBtn.classList.toggle('active', reader.targetOnly);
     targetBtn.setAttribute('aria-pressed', String(reader.targetOnly));
   }
@@ -191,7 +194,7 @@ export function wirePlayerControls() {
   if (voiceSel) {
     voiceSel.addEventListener('change', async () => {
       const nextVoice = voiceSel.value || '';
-      const updated = setVoiceOverride('target', nextVoice);
+      const updated = setVoiceOverride('target', nextVoice, getSpeechPair().id);
       pickVoice();
       clearPrefetchCache();
       try {

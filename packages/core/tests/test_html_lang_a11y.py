@@ -241,8 +241,8 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     assert "formatPlaybackSpeedAriaLabel" in speech_js
 
     # <bdi> isolation and reading-mode-scoped #prose dir in reader.js.
-    assert '<bdi class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</bdi>' in reader_js
-    assert 'id="prose" dir="${proseDirection(prefs.readingMode)}"' in reader_js
+    assert '<bdi class="${classes}" ${targetLangAttr(p)}${targetDirAttr(p)}>${body}</bdi>' in reader_js
+    assert 'id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}"' in reader_js
     assert "diglota:reading-mode-changed" in reader_js
 
     script = r"""
