@@ -124,12 +124,16 @@ DIGLOT_LEXICONS=./lexicons
 DIGLOT_PROXY=
 DIGLOT_PAIR=en-es
 
-# Optional: pluggable TTS provider (browser, kokoro, openedai, openai, openai_compat)
+# Optional: pluggable TTS provider (browser, browser_neural, kokoro, openedai, openai, openai_compat)
 TTS_PROVIDER=browser
 TTS_BASE_URL=http://localhost:8880/v1
 TTS_API_KEY=
 TTS_MODEL=kokoro
 TTS_VOICES=
+
+# Optional: run a local neural TTS server (or select "Browser Neural (Kokoro)" in Settings for zero-setup in-browser ONNX)
+# Kokoro-FastAPI: docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
+# OpenedAI Speech: docker run -p 8000:8000 ghcr.io/matatonic/openedai-speech-min:latest
 
 # Optional: restrict local extension API access to specific Chrome/Firefox extension IDs
 DIGLOT_ALLOWED_EXTENSION_IDS=

@@ -1117,41 +1117,33 @@ audioInstances[audioInstances.length - 1].onended();
 
 // 10c. Late-resolving fetch (ignoring AbortSignal) after stepReadRate & syncTtsConfig revokes stale blob URL and does not repopulate prefetchCache
 fetchMode = 'ignore-abort';
+// Wave 12A: stepReadRate adjusts playbackRate in place without clearing prefetchCache or aborting in-flight fetches
 const fetchStartRate = fetchLog.length;
-const createdBeforeLate = createdBlobUrls.length;
-const revokedBeforeLate = revokedBlobUrls.length;
 
 speak('cambio velocidad');
 await flushMicrotasks();
 const lateRateReq = fetchLog[fetchStartRate];
 assert.equal(lateRateReq.text, 'cambio velocidad');
+assert.equal(lateRateReq.speed, 1.0);
 
-// stepReadRate triggers clearPrefetchCache() -> bumps cacheGeneration & aborts controllers
 const prevRate = reader.rate;
 stepReadRate(1);
 assert.notEqual(reader.rate, prevRate);
-assert.equal(lateRateReq.signal.aborted, true);
+assert.equal(lateRateReq.signal.aborted, false, 'stepReadRate must not abort in-flight fixed-1.0x neural fetch');
 
-// Resolve stale fetch late despite abort
 lateRateReq.resolve({ ok: true, blob: async () => ({ size: 32 }) });
 await flushMicrotasks();
+assert.ok(audioInstances[audioInstances.length - 1].playbackRate > 0);
+audioInstances[audioInstances.length - 1].onended();
 
-assert.equal(createdBlobUrls.length, createdBeforeLate + 1);
-const staleRateUrl = createdBlobUrls[createdBlobUrls.length - 1];
-assert.ok(revokedBlobUrls.slice(revokedBeforeLate).includes(staleRateUrl), 'stale blob URL after stepReadRate must be revoked');
-assert.equal(spoken.length, spokenBeforeNeural);
-assert.equal(toasts.length, toastsBeforeNeural);
-
-// Switch back to original rate and request same text -> must issue a fresh fetch (not served from stale cache)
+// Switch back to original rate and request same text -> served from speed-independent prefetchCache
 fetchMode = 'respect-abort';
 stepReadRate(-1);
 assert.equal(reader.rate, prevRate);
 const fetchCountBeforeRecheck = fetchLog.length;
 speak('cambio velocidad');
 await flushMicrotasks();
-assert.equal(fetchLog.length, fetchCountBeforeRecheck + 1, 'prefetchCache must not contain stale entry');
-fetchLog[fetchLog.length - 1].resolve({ ok: true, blob: async () => ({ size: 32 }) });
-await flushMicrotasks();
+assert.equal(fetchLog.length, fetchCountBeforeRecheck, 'speed-independent prefetchCache must reuse cached 1.0x audio');
 audioInstances[audioInstances.length - 1].onended();
 
 // Late-resolving fetch after syncTtsConfig provider change also revokes orphaned blob URL without caching
@@ -1350,3 +1342,203 @@ spoken[spoken.length - 1].onend();
 """
     proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_wave12a_language_aware_voice_routing_and_base_role_test(tmp_path: Path):
+    client, _app = _make_client(tmp_path)
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "kokoro",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+            "tts_voices": {},
+        },
+    )
+
+    captured_voices: list[tuple[str, str]] = []
+
+    def fake_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        import json as _json
+
+        payload = _json.loads((body or b"{}").decode("utf-8"))
+        captured_voices.append((url, payload.get("voice", "")))
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-lang-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_http_request):
+        for lang_code, expected_prefix in [("es", "ef_"), ("fr", "ff_"), ("ja", "jf_"), ("ko", "kf_")]:
+            res = client.post(
+                "/api/tts/speak",
+                json={"text": f"sample {lang_code}", "role": "target", "lang": lang_code, "speed": 1.0},
+            )
+            assert res.status_code == 200
+            assert captured_voices[-1][1].startswith(expected_prefix), f"{lang_code} got {captured_voices[-1][1]}"
+
+        # Base role preview in /api/tts/test honors saved base override
+        client.post(
+            "/api/settings",
+            json={
+                "tts_voices": {"en-es": {"target": "ef_dora", "base": "bm_george"}},
+            },
+        )
+        test_res = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "kokoro",
+                "base_url": "http://localhost:8880/v1",
+                "model": "kokoro",
+                "role": "base",
+                "lang": "en",
+            },
+        )
+        assert test_res.status_code == 200
+        assert captured_voices[-1][1] == "bm_george"
+
+
+def test_wave12a_voices_probe_diagnostics_candidate_lookup_and_browser_neural(tmp_path: Path):
+    client, _app = _make_client(tmp_path)
+
+    # 1. browser_neural resolves ready=True, local=True and rejects /api/tts/speak + /api/tts/test
+    save_res = client.post("/api/settings", json={"tts_provider": "browser_neural"})
+    assert save_res.status_code == 200
+    assert save_res.json()["tts"]["provider"] == "browser_neural"
+    assert save_res.json()["tts"]["ready"] is True
+    assert save_res.json()["tts"]["local"] is True
+
+    speak_res = client.post("/api/tts/speak", json={"text": "Hola", "role": "target"})
+    assert speak_res.status_code == 400
+    test_res = client.post("/api/tts/test", json={"provider": "browser_neural"})
+    assert test_res.status_code == 400
+
+    # 2. Candidate preset discovery rejects invalid URL schemes
+    bad_res = client.get("/api/tts/voices", params={"provider": "kokoro", "base_url": "file:///etc/passwd"})
+    assert bad_res.status_code == 400
+
+    # 3. Unreachable local server reports reachable=False, fallback_used=True, and non-empty error
+    def fail_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        raise net.NetError("Connection refused on 127.0.0.1:8880", status_code=None)
+
+    with mock.patch("app.tts.net.http_request", side_effect=fail_http_request):
+        probe_fail = client.get(
+            "/api/tts/voices",
+            params={"provider": "kokoro", "base_url": "http://localhost:8880/v1", "refresh": "true"},
+        )
+        assert probe_fail.status_code == 200
+        data = probe_fail.json()
+        assert data["reachable"] is False
+        assert data["fallback_used"] is True
+        assert data["error"] and "Connection refused" in data["error"]
+        assert isinstance(data["latency_ms"], int)
+
+    # 4. Reachable server reports reachable=True, fallback_used=False, and live voices
+    def ok_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "application/json"},
+            body=b'{"voices": ["ef_dora", "af_heart"]}',
+            content_type="application/json",
+            charset_hint="utf-8",
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=ok_http_request):
+        probe_ok = client.get(
+            "/api/tts/voices",
+            params={"provider": "kokoro", "base_url": "http://localhost:8880/v1", "refresh": "true"},
+        )
+        assert probe_ok.status_code == 200
+        ok_data = probe_ok.json()
+        assert ok_data["reachable"] is True
+        assert ok_data["fallback_used"] is False
+        assert ok_data["error"] is None
+        assert [v["id"] for v in ok_data["voices"]] == ["ef_dora", "af_heart"]
+
+
+def test_wave12a_tts_disk_cache_lock_free_concurrency(tmp_path: Path):
+    cache = TTSDiskCache(tmp_path / "concurrent_cache", max_bytes=256 * 1024)
+    cache.put("hot_key", b"H" * 1024, "audio/mpeg")
+
+    write_entered = threading.Event()
+    release_write = threading.Event()
+    orig_write_bytes = Path.write_bytes
+
+    def slow_write_bytes(self: Path, data: bytes) -> int:
+        if "slow_key" in self.name:
+            write_entered.set()
+            release_write.wait(timeout=5.0)
+        return orig_write_bytes(self, data)
+
+    writer_errors: list[BaseException] = []
+
+    def do_slow_put():
+        try:
+            cache.put("slow_key", b"S" * 2048, "audio/mpeg")
+        except BaseException as exc:
+            writer_errors.append(exc)
+
+    with mock.patch.object(Path, "write_bytes", slow_write_bytes):
+        writer = threading.Thread(target=do_slow_put)
+        writer.start()
+        assert write_entered.wait(timeout=3.0)
+
+        # While writer is paused inside write_bytes(), get() and stats() must NOT block
+        t0 = time.perf_counter()
+        hit = cache.get("hot_key")
+        st = cache.stats()
+        elapsed = time.perf_counter() - t0
+        assert hit == (b"H" * 1024, "audio/mpeg")
+        assert st["files"] == 1
+        assert elapsed < 0.5, f"get/stats blocked during concurrent write_bytes ({elapsed:.3f}s)"
+
+        release_write.set()
+        writer.join(timeout=5.0)
+
+    assert not writer_errors
+    assert cache.stats()["files"] == 2
+
+
+def test_wave12a_tts_disk_cache_windows_edge_cases(tmp_path: Path):
+    cache = TTSDiskCache(tmp_path / "win_cache", max_bytes=64 * 1024)
+
+    # 1. Transient PermissionError on os.replace retries and succeeds
+    replace_attempts = [0]
+    real_replace = os.replace
+
+    def flaky_replace(src, dst):
+        replace_attempts[0] += 1
+        if replace_attempts[0] < 3:
+            raise PermissionError("Windows file sharing violation")
+        return real_replace(src, dst)
+
+    with mock.patch("app.tts.os.replace", side_effect=flaky_replace):
+        cache.put("retry_key", b"R" * (30 * 1024), "audio/mpeg")
+    assert replace_attempts[0] == 3
+    assert cache.get("retry_key") == (b"R" * (30 * 1024), "audio/mpeg")
+
+    # 2. PermissionError on eviction unlink re-accounts still-existing file
+    cache.put("second_key", b"B" * (30 * 1024), "audio/mpeg")
+    real_unlink = Path.unlink
+
+    def locked_unlink(self: Path, missing_ok: bool = False):
+        if self.name == "retry_key.mp3":
+            raise PermissionError("Locked by reader")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    with mock.patch.object(Path, "unlink", locked_unlink):
+        cache.put("third_key", b"C" * (30 * 1024), "audio/mpeg")
+    # retry_key.mp3 could not be unlinked so it was re-accounted
+    assert cache.stats()["files"] >= 2
+    assert (tmp_path / "win_cache" / "retry_key.mp3").is_file()
+
+    # 3. Clean miss and index prune when file is unlinked before read_bytes()
+    (tmp_path / "win_cache" / "third_key.mp3").unlink()
+    assert cache.get("third_key") is None
+    assert "third_key" not in cache._entries
+

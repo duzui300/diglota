@@ -1,5 +1,6 @@
 import { $, $$, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { onPairChanged } from '../lib/events.js';
 import { prefs, refreshDuePill, savePref } from '../lib/state.js';
 import { getLanguagePair, getVoiceOverrides, setVoiceOverride, syncLanguageLabels } from '../lib/language.js';
 import { refreshVoices, syncTtsConfig } from '../lib/speech.js';
@@ -240,7 +241,7 @@ function buildSettingsPayload(selectedTtsProvider, activePair) {
   else if (!body.lookup_llm_base_url && !body.lookup_llm_model) body.lookup_llm_api_key = '';
   const ttsKey = $('#set-tts-key')?.value.trim();
   if (ttsKey) body.tts_api_key = ttsKey;
-  else if (selectedTtsProvider === 'browser' && !body.tts_base_url) body.tts_api_key = '';
+  else if ((selectedTtsProvider === 'browser' || selectedTtsProvider === 'browser_neural') && !body.tts_base_url) body.tts_api_key = '';
   setVoiceOverride('target', $('#set-tts-target-voice')?.value || '', activePair.id);
   setVoiceOverride('base', $('#set-tts-base-voice')?.value || '', activePair.id);
   body.tts_voices = getVoiceOverrides();
@@ -263,7 +264,9 @@ export async function openSettings() {
   const llm = current.llm || {};
   const lookup = current.lookup_llm || {};
   const tts = current.tts || { provider: 'browser', ready: true, voices: {} };
-  const activePair = getLanguagePair();
+  let activePair = getLanguagePair();
+  let unsubscribePairChanged = null;
+  let ttsSection = null;
 
   openModal('Settings', `
     ${defaultAiSectionHtml(llm)}
@@ -275,7 +278,13 @@ export async function openSettings() {
       <span class="spacer"></span>
       <button type="button" class="btn ghost sm" id="settings-quit"
               title="Stop the local app server. Everything is already saved on disk.">Quit the app</button>
-    </div>`);
+    </div>`, {
+    onClose: () => {
+      unsubscribePairChanged?.();
+      unsubscribePairChanged = null;
+      ttsSection?.cleanup?.();
+    },
+  });
 
   const send = async (body, button, { reopen = false } = {}) => {
     const label = button.textContent;
@@ -285,7 +294,7 @@ export async function openSettings() {
       const fresh = await api('/api/settings', { method: 'POST', body });
       if (fresh.tts) {
         syncTtsConfig(fresh.tts);
-        if (fresh.tts.provider && fresh.tts.provider !== 'browser' && fresh.tts.ready) {
+        if (fresh.tts.provider && fresh.tts.provider !== 'browser' && fresh.tts.provider !== 'browser_neural' && fresh.tts.ready) {
           api('/api/tts/voices').then((v) => { if (v) syncTtsConfig(v); }).catch(() => {});
         }
       }
@@ -310,7 +319,12 @@ export async function openSettings() {
     });
   }
 
-  const ttsSection = wireTtsSection({ tts, activePair, ttsVoicesPayload });
+  ttsSection = wireTtsSection({ tts, activePair, ttsVoicesPayload });
+
+  unsubscribePairChanged = onPairChanged(() => {
+    activePair = getLanguagePair();
+    ttsSection?.onPairChanged?.(activePair);
+  });
 
   $('#settings-save').addEventListener('click', () => {
     send(buildSettingsPayload(ttsSection.getSelectedProvider(), activePair), $('#settings-save'));

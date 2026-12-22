@@ -65,7 +65,7 @@ PANEL_KEYS = (
 )
 
 LLM_ROLES = ("default", "lookup", "weave")
-TTS_PROVIDERS = ("browser", "kokoro", "openedai", "openai", "openai_compat")
+TTS_PROVIDERS = ("browser", "browser_neural", "kokoro", "openedai", "openai", "openai_compat")
 
 def _workspace_root() -> Path:
     """Where the reader's own things live: ``data/``, ``corpus/``, ``.env``.
@@ -623,7 +623,8 @@ class Settings:
         api_key = self.tts_api_key
         model = (self.tts_model or "").strip()
         local = is_local_base_url(base_url)
-        if provider == "browser":
+        if provider in ("browser", "browser_neural"):
+            local = True
             ready = True
         else:
             ready = bool(base_url and (api_key or local))
