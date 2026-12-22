@@ -433,18 +433,6 @@ window.addEventListener('diglota:pair-changed', () => {
 window.addEventListener('diglota:word-saved', () => invalidatePaletteCache('words'));
 window.addEventListener('diglota:library-changed', () => invalidatePaletteCache('lessons'));
 
-const skipLink = $('a.skip');
-if (skipLink) {
-  skipLink.addEventListener('click', (event) => {
-    event.preventDefault();
-    const view = $('#view');
-    if (view) {
-      try { view.focus({ preventScroll: false }); } catch { view.focus(); }
-      view.scrollIntoView?.({ block: 'start' });
-    }
-  });
-}
-
 $('#reader-back').addEventListener('click', async () => {
   const slug = location.hash.replace('#/read/', '');
   await saveProgress(decodeURIComponent(slug), false);
