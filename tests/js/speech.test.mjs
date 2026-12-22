@@ -183,24 +183,32 @@ globalThis.window = {
 };
 
 const {
+  buildBrowserVoiceGroups,
+  formatBrowserVoiceLabel,
+  getPreferOnlineBrowserVoices,
   getVoiceOverride,
+  isOnlineBrowserVoice,
   listVoicesFor,
   normalizeLocaleTag,
   partitionVoicesFor,
   pickVoiceFor,
   scoreVoice,
   setLanguagePair,
+  setPreferOnlineBrowserVoices,
   setVoiceOverride,
   ttsLangFor,
 } = await import('../../packages/ui/static/js/lib/language.js');
 
 const {
+  LOCAL_STARTUP_TIMEOUT_MS,
+  ONLINE_STARTUP_TIMEOUT_MS,
   chunkTextForSpeech,
   ensureVoicesLoaded,
   formatSpeechErrorMessage,
   pickVoice,
   speakChunkWebSpeech,
   speakViaWebSpeech,
+  startupTimeoutForVoice,
 } = await import('../../packages/ui/static/js/lib/speech-engine.js');
 
 const {
@@ -230,6 +238,7 @@ beforeEach(() => {
   setLanguagePair(EN_ES_PAIR);
   setVoiceOverride('target', '');
   setVoiceOverride('base', '');
+  setPreferOnlineBrowserVoices(false);
 });
 
 describe('language.js voice scoring and selection', () => {
@@ -790,5 +799,228 @@ describe('synchronous user-gesture speak() and readAloud() when getVoices() is e
     assert.ok(formatSpeechErrorMessage('not-allowed').includes('not-allowed'));
     assert.ok(formatSpeechErrorMessage('synthesis-failed').includes('synthesis-failed'));
     assert.ok(formatSpeechErrorMessage('startup-timeout').includes('startup-timeout'));
+  });
+});
+
+describe('online browser voices: preference, scoring, grouping, non-truncation, and timeouts', () => {
+  it('boosts Online/Natural cloud voices when preferOnline is enabled while honoring explicit overrides', () => {
+    const voices = [
+      { name: 'Monica', lang: 'es-ES', voiceURI: 'monica-local', localService: true },
+      { name: 'Google español', lang: 'es-ES', voiceURI: 'google-es', localService: false },
+      { name: 'Microsoft Dalia Online (Natural)', lang: 'es-MX', voiceURI: 'ms-dalia-online', localService: false },
+      { name: 'Samantha', lang: 'en-US', voiceURI: 'samantha-local', localService: true },
+      { name: 'Microsoft Aria Online (Natural)', lang: 'en-US', voiceURI: 'ms-aria-online', localService: false },
+    ];
+
+    assert.equal(getPreferOnlineBrowserVoices(), false);
+    assert.equal(pickVoiceFor(voices, 'target').voiceURI, 'monica-local');
+    assert.equal(pickVoiceFor(voices, 'base').voiceURI, 'samantha-local');
+
+    setPreferOnlineBrowserVoices(true);
+    assert.equal(getPreferOnlineBrowserVoices(), true);
+    assert.equal(localStore.get('diglot.ttsPreferOnline'), 'true');
+    assert.ok(scoreVoice(voices[2], 'target') > scoreVoice(voices[1], 'target'));
+    assert.ok(scoreVoice(voices[1], 'target') > scoreVoice(voices[0], 'target'));
+    assert.equal(pickVoiceFor(voices, 'target').voiceURI, 'ms-dalia-online');
+    assert.equal(pickVoiceFor(voices, 'base').voiceURI, 'ms-aria-online');
+
+    // Explicit local voice override is still honored even when preferOnline is enabled.
+    setVoiceOverride('target', 'monica-local');
+    assert.equal(pickVoiceFor(voices, 'target').voiceURI, 'monica-local');
+
+    // Explicit online voice override is still honored when preferOnline is disabled.
+    setPreferOnlineBrowserVoices(false);
+    assert.equal(localStore.get('diglot.ttsPreferOnline'), 'false');
+    setVoiceOverride('target', 'google-es');
+    assert.equal(pickVoiceFor(voices, 'target').voiceURI, 'google-es');
+  });
+
+  it('labels online voices, groups Online vs Local cleanly, and never slices off online voices in Settings or player', async () => {
+    const manyLocalSpanish = Array.from({ length: 40 }, (_, i) => ({
+      name: `Local ES ${i + 1}`,
+      lang: 'es-ES',
+      voiceURI: `local-es-${i + 1}`,
+      localService: true,
+    }));
+    const manyLocalOther = Array.from({ length: 55 }, (_, i) => ({
+      name: `Local FR ${i + 1}`,
+      lang: 'fr-FR',
+      voiceURI: `local-fr-${i + 1}`,
+      localService: true,
+    }));
+    const onlineSpanish = {
+      name: 'Microsoft Dalia Online (Natural)',
+      lang: 'es-MX',
+      voiceURI: 'ms-dalia-online',
+      localService: false,
+    };
+    const googleSpanish = {
+      name: 'Google español',
+      lang: 'es-ES',
+      voiceURI: 'google-es',
+      localService: false,
+    };
+    const onlineOther = {
+      name: 'Google français',
+      lang: 'fr-FR',
+      voiceURI: 'google-fr',
+      localService: false,
+    };
+    const allVoices = [...manyLocalSpanish, googleSpanish, onlineSpanish, ...manyLocalOther, onlineOther];
+
+    assert.equal(isOnlineBrowserVoice(onlineSpanish), true);
+    assert.equal(isOnlineBrowserVoice(manyLocalSpanish[0]), false);
+    assert.equal(formatBrowserVoiceLabel(googleSpanish), 'Google español (es-ES) · Online');
+    assert.equal(formatBrowserVoiceLabel(manyLocalSpanish[0]), 'Local ES 1 (es-ES)');
+
+    const part = partitionVoicesFor(allVoices, 'target');
+    assert.equal(part.matchingLocal.length, 40);
+    assert.equal(part.matchingOnline.length, 2);
+
+    const groupsDefault = buildBrowserVoiceGroups(part, 'Spanish', { preferOnline: false });
+    assert.equal(groupsDefault[0].label, 'Spanish voices (Local)');
+    assert.equal(groupsDefault[1].label, 'Spanish voices (Online)');
+    assert.equal(groupsDefault[2].label, 'Other browser voices');
+
+    const groupsPreferOnline = buildBrowserVoiceGroups(part, 'Spanish', { preferOnline: true });
+    assert.equal(groupsPreferOnline[0].label, 'Spanish voices (Online)');
+    assert.equal(groupsPreferOnline[1].label, 'Spanish voices (Local)');
+
+    // Mount Settings + player DOM and verify neither truncates online voices
+    const targetSel = new FakeEl('select');
+    targetSel.value = '';
+    targetSel.innerHTML = '';
+    const baseSel = new FakeEl('select');
+    baseSel.value = '';
+    baseSel.innerHTML = '';
+    const noteEl = new FakeEl('div');
+    const preferOnlineToggle = new FakeEl('input');
+    preferOnlineToggle.checked = false;
+    const playerSel = new FakeEl('select');
+    playerSel.value = '';
+    playerSel.innerHTML = '';
+
+    mockElements.set('#set-tts-target-voice', targetSel);
+    mockElements.set('#set-tts-base-voice', baseSel);
+    mockElements.set('#settings-tts-voice-note', noteEl);
+    mockElements.set('#set-tts-prefer-online', preferOnlineToggle);
+    mockElements.set('#player-voice', playerSel);
+
+    const { synth } = createMockSynth(allVoices);
+    globalThis.window.speechSynthesis = synth;
+    pickVoice();
+
+    settingsTts.wireTtsSection({
+      tts: { provider: 'browser', ready: true, voices: {} },
+      activePair: EN_ES_PAIR,
+      ttsVoicesPayload: { voices: [] },
+    });
+    readPlayer.syncPlayerVoiceOptions();
+
+    // Even with 40 local Spanish voices + 55 local French voices, all online voices appear in both selects
+    for (const sel of [targetSel, playerSel]) {
+      assert.ok(sel.innerHTML.includes('<optgroup label="Spanish voices (Local)">'));
+      assert.ok(sel.innerHTML.includes('<optgroup label="Spanish voices (Online)">'));
+      assert.ok(sel.innerHTML.includes('ms-dalia-online'));
+      assert.ok(sel.innerHTML.includes('google-es'));
+      assert.ok(sel.innerHTML.includes('Google español (es-ES) · Online'));
+      assert.ok(sel.innerHTML.includes('google-fr'));
+      assert.ok(sel.innerHTML.includes('Google français (fr-FR) · Online'));
+    }
+
+    // Toggle "Prefer online browser voices" in Settings -> Online group moves first and player Auto shows Online voice
+    preferOnlineToggle.checked = true;
+    preferOnlineToggle.dispatchEvent({ type: 'change', target: preferOnlineToggle });
+    assert.equal(getPreferOnlineBrowserVoices(), true);
+    assert.ok(
+      targetSel.innerHTML.indexOf('Spanish voices (Online)')
+      < targetSel.innerHTML.indexOf('Spanish voices (Local)'),
+    );
+    assert.ok(targetSel.innerHTML.includes('Auto (prefer online browser voice)'));
+    assert.ok(playerSel.innerHTML.includes('Auto (Microsoft Dalia Online (Natural) · Online)'));
+  });
+
+  it('uses a longer startup timeout for online voices (8000ms) than local/default voices (4500ms)', async () => {
+    const localVoice = { name: 'Monica', lang: 'es-ES', voiceURI: 'monica-local', localService: true };
+    const onlineVoice = { name: 'Google español', lang: 'es-ES', voiceURI: 'google-es', localService: false };
+
+    assert.equal(LOCAL_STARTUP_TIMEOUT_MS, 4500);
+    assert.equal(ONLINE_STARTUP_TIMEOUT_MS, 8000);
+    assert.equal(startupTimeoutForVoice(onlineVoice), 8000);
+    assert.equal(startupTimeoutForVoice(localVoice), 4500);
+    assert.equal(startupTimeoutForVoice(null), 4500);
+    assert.equal(startupTimeoutForVoice(onlineVoice, 250), 250);
+
+    // Verify speakChunkWebSpeech schedules 8000ms for online voice and 4500ms for local voice
+    const scheduled = [];
+    const origSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      scheduled.push(ms);
+      return origSetTimeout(fn, ms, ...args);
+    };
+    try {
+      const { synth, state } = createMockSynth([onlineVoice, localVoice]);
+      globalThis.window.speechSynthesis = synth;
+      setVoiceOverride('target', 'google-es');
+      pickVoice();
+      state.onSpeak = (u) => {
+        origSetTimeout(() => {
+          u.onstart?.();
+          state.speaking = false;
+          u.onend?.();
+        }, 5);
+      };
+
+      const resOnline = await speakChunkWebSpeech('Hola en línea', 'target', 1.0, () => true);
+      assert.equal(resOnline.status, 'ok');
+      assert.ok(scheduled.includes(ONLINE_STARTUP_TIMEOUT_MS), `expected ${ONLINE_STARTUP_TIMEOUT_MS}ms timeout, got ${scheduled}`);
+
+      scheduled.length = 0;
+      setVoiceOverride('target', 'monica-local');
+      pickVoice();
+      const resLocal = await speakChunkWebSpeech('Hola local', 'target', 1.0, () => true);
+      assert.equal(resLocal.status, 'ok');
+      assert.ok(scheduled.includes(LOCAL_STARTUP_TIMEOUT_MS), `expected ${LOCAL_STARTUP_TIMEOUT_MS}ms timeout, got ${scheduled}`);
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+    }
+  });
+
+  it('falls back from a timing-out online voice to a local matching voice when preferOnline is enabled', async () => {
+    const onlineVoice = {
+      name: 'Microsoft Dalia Online (Natural)',
+      lang: 'es-MX',
+      voiceURI: 'ms-dalia-online',
+      localService: false,
+    };
+    const localVoice = {
+      name: 'Monica',
+      lang: 'es-ES',
+      voiceURI: 'monica-local',
+      localService: true,
+    };
+    const { synth, state } = createMockSynth([onlineVoice, localVoice]);
+    setPreferOnlineBrowserVoices(true);
+    globalThis.window.speechSynthesis = synth;
+    pickVoice();
+
+    state.onSpeak = (u) => {
+      if (u.voice?.voiceURI === 'monica-local') {
+        setTimeout(() => {
+          u.onstart?.();
+          state.speaking = false;
+          u.onend?.();
+        }, 5);
+      }
+      // Online voice intentionally stalls without firing onstart -> triggers startup-timeout fallback
+    };
+
+    const res = await speakChunkWebSpeech('Buenos días', 'target', 1.0, () => true, {
+      startupTimeoutMs: 35,
+    });
+    assert.equal(res.status, 'ok');
+    assert.equal(state.spoken.length, 2);
+    assert.equal(state.spoken[0].voice.voiceURI, 'ms-dalia-online');
+    assert.equal(state.spoken[1].voice.voiceURI, 'monica-local');
   });
 });
