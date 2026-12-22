@@ -37,9 +37,15 @@ Copy `.env.example` to `.env` for machine-level defaults. Every variable is opti
 | `WEAVE_LLM_API_KEY` | *(empty)* | Optional API key for the weaving endpoint. |
 | `WEAVE_LLM_MODEL` | *(empty)* | Optional model name for lesson weaving. |
 | `DIGLOT_CORPUS` | `./corpus` | Directory of curated Markdown lessons. |
-| `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `backups/`, and logs. |
+| `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `tts_cache/`, `backups/`, and logs. |
+| `DIGLOT_LEXICONS` | `./lexicons` | Directory of prebuilt offline SQLite lexicons (`en-es.db`, `en-fr.db`, `ja-ko.db`). |
 | `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound URL fetching. Empty connects directly. |
-| `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, or alias `jp-kr`). |
+| `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, or alias `jp-kr`). |
+| `TTS_PROVIDER` | `browser` | Active TTS provider (`browser`, `kokoro`, `openedai`, `openai`, `openai_compat`). Configurable in **Settings**. |
+| `TTS_BASE_URL` | *(empty)* | Optional OpenAI-compatible TTS endpoint base URL (such as Kokoro or OpenedAI Speech). |
+| `TTS_API_KEY` | *(empty)* | Optional API key for the TTS endpoint (optional for localhost and private LAN endpoints). |
+| `TTS_MODEL` | *(empty)* | Optional TTS model name (for example `kokoro` or `tts-1`). |
+| `TTS_VOICES` | *(empty)* | Optional JSON map of per-pair voice overrides (for example `{"en-es":{"target":"ef_dora","base":"af_heart"}}`). |
 | `DIGLOT_ALLOWED_EXTENSION_IDS` | *(empty)* | Optional comma-separated Chrome/Firefox extension IDs allowed to access the local clipping API. |
 | `DIGLOT_ENV_FILE` | *(empty)* | Optional explicit `.env` file path loaded ahead of `./.env`. |
 
@@ -100,8 +106,12 @@ python tools/ui_import_test.py --url https://en.wikipedia.org/wiki/Extensive_rea
 # Benchmark library refresh, /api/library, /api/word/lookup, and /api/stats
 python tools/bench_hotpaths.py
 
-# Audit segmentation across all corpus lessons (en-es, en-fr, ja-ko)
+# Audit segmentation across all corpus lessons (en-es, en-fr, ja-ko, en-ja, en-ko)
 python tools/segment_qa.py
+python tools/segment_qa.py --strict
+
+# Rebuild offline SQLite lexicons under lexicons/
+python tools/build_lexicons.py
 
 # Preview how diglot.py segments a single lesson
 python tools/segment_preview.py corpus/why-reading-teaches-a-language.md

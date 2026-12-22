@@ -4,7 +4,8 @@
 html, body {
   margin: 0;
   padding: 0;
-  width: 396px;
+  width: min(396px, 100vw);
+  max-width: 100%;
   min-height: 240px;
   max-height: 600px;
   background: var(--page);
@@ -29,6 +30,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   padding: 10px 14px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
@@ -39,6 +41,7 @@ body {
   align-items: center;
   gap: 7px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .brand-mark {
@@ -64,12 +67,17 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .status-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 3px 8px;
   border: 1px solid var(--line);
   border-radius: 99px;
@@ -77,6 +85,12 @@ body {
   font-size: 11.5px;
   color: var(--ink-2);
   white-space: nowrap;
+}
+
+#status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .status-dot {
@@ -94,6 +108,8 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   min-width: 24px;
   min-height: 24px;
   border: 1px solid var(--line);
@@ -104,6 +120,22 @@ body {
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
+}
+
+@media (max-width: 376px) {
+  .head {
+    padding: 10px 10px;
+    gap: 6px;
+  }
+  .head-right {
+    gap: 4px;
+  }
+  .status-pill {
+    padding: 3px 6px;
+  }
+  .icon-chip {
+    padding: 3px 6px;
+  }
 }
 
 .icon-chip:focus-visible,
@@ -187,6 +219,12 @@ select:focus-visible {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
 }
 
 .error-box {

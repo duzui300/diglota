@@ -2,14 +2,16 @@
 #
 #     pip install -r requirements.txt -r requirements-dev.txt
 #     python -m pytest -q                  # core + win unit tests
-#     python tools/ui_test.py              # browser checks (requires running server)
+#     node tools/ui_verify.mjs             # zero-dep headless CDP smoke suite
+#     python tools/ui_import_test.py       # live browser import check (requires running server)
 #
 # The app does not import any of this: running it needs requirements.txt and
 # nothing else.
 
 pytest>=8.0
+httpx>=0.27
 
-# tools/ui_test.py drives the Chrome already installed on the machine
+# tools/ui_import_test.py drives the Chrome already installed on the machine
 # (`channel="chrome"`), so there is nothing to download -- playwright is the
 # library only, not a bundled browser.
 playwright>=1.40

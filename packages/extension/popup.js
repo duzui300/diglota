@@ -1,4 +1,4 @@
-import { $, $$, clearFieldError, escapeHtml, hostOf, setFieldError, syncToggleGroup } from './vendor/dom.js';
+import { $, $$, announce, clearFieldError, escapeHtml, hostOf, setFieldError, syncToggleGroup } from './vendor/dom.js';
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
 import { renderJobCardHtml } from './vendor/job-card.js';
@@ -20,9 +20,12 @@ const state = {
   inspect: null,
   inspectSeq: 0,
   inspectController: null,
+  bootSeq: 0,
   submitting: false,
   mode: 'page',
   jobs: [],
+  lastJobStatuses: new Map(),
+  jobStatusesInitialized: false,
   pollTimer: null,
   pollActive: false,
   pollInFlight: false,
@@ -605,7 +608,52 @@ function reconcileJobsList(list, renderedEntries) {
   }
 }
 
+function announceJobStatusTransitions(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  if (!state.jobStatusesInitialized) {
+    state.lastJobStatuses.clear();
+    for (const job of list) {
+      if (job && job.id) state.lastJobStatuses.set(String(job.id), String(job.status || ''));
+    }
+    state.jobStatusesInitialized = true;
+    return;
+  }
+
+  const nextIds = new Set();
+  for (const job of list) {
+    if (!job || !job.id) continue;
+    const id = String(job.id);
+    const status = String(job.status || '');
+    nextIds.add(id);
+    const prevStatus = state.lastJobStatuses.get(id);
+    if (prevStatus === status) continue;
+
+    const title = String(job.title || '').trim() || 'Diglota lesson';
+    if (status === 'done') {
+      announce(`Weaving complete: ${title}`, { politeness: 'polite' });
+    } else if (status === 'failed') {
+      const detail = String(job.error || '').trim();
+      announce(
+        detail ? `Weaving failed: ${title} — ${detail}` : `Weaving failed: ${title}`,
+        { politeness: 'assertive' },
+      );
+    } else if (status === 'cancelled') {
+      announce(`Weaving cancelled: ${title}`, { politeness: 'polite' });
+    } else if (prevStatus === undefined && (status === 'queued' || status === 'running')) {
+      announce(`Weaving started: ${title}`, { politeness: 'polite' });
+    }
+    state.lastJobStatuses.set(id, status);
+  }
+
+  for (const id of Array.from(state.lastJobStatuses.keys())) {
+    if (!nextIds.has(id)) {
+      state.lastJobStatuses.delete(id);
+    }
+  }
+}
+
 function renderJobs() {
+  announceJobStatusTransitions(state.jobs);
   const section = $('#jobs-section');
   const list = $('#jobs-list');
   if (!section || !list) return;
@@ -819,22 +867,46 @@ async function handleSubmit() {
   state.submitting = false;
   btn.textContent = 'Queued in Diglota';
   btn.disabled = true;
-  $('#jobs-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const prefersReducedMotion = Boolean(
+    typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
+  $('#jobs-section')?.scrollIntoView({
+    behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    block: 'nearest',
+  });
 }
 
 async function boot() {
-  await initTheme();
+  const seq = ++state.bootSeq;
+  const themePromise = initTheme().catch(() => {});
   sendBg({ action: 'clearBadge' }).catch(() => {});
 
-  const bgState = await sendBg({ action: 'getState' });
-  if (bgState && bgState.ok) {
-    state.choice = { ...state.choice, ...(bgState.choice || {}) };
-    state.jobs = Array.isArray(bgState.jobs) ? bgState.jobs : [];
-    renderJobs();
-  }
-
   setStatusPill({ online: null, text: 'Connecting…' });
-  const discovered = await sendBg({ action: 'discover' });
+
+  let jobsPolled = false;
+  const bgStatePromise = sendBg({ action: 'getState' }).catch(() => null);
+  const bgStateReady = bgStatePromise.then((bgState) => {
+    if (seq !== state.bootSeq) return;
+    if (bgState && bgState.ok) {
+      state.choice = { ...state.choice, ...(bgState.choice || {}) };
+      if (!jobsPolled) {
+        state.jobs = Array.isArray(bgState.jobs) ? bgState.jobs : [];
+        renderJobs();
+      }
+    }
+  });
+
+  const discoverPromise = sendBg({ action: 'discover' }).catch(() => null);
+  const capturePromise = captureActiveTab().catch((err) => ({
+    ok: false,
+    code: 'capture_error',
+    reason: String(err?.message || 'Cannot capture this page.'),
+  }));
+
+  const discovered = await discoverPromise;
+  if (seq !== state.bootSeq) return;
 
   if (!discovered || !discovered.ok) {
     state.baseUrl = null;
@@ -860,6 +932,7 @@ async function boot() {
     $('#llm-warning').hidden = true;
     $('#capture-section').hidden = true;
     $('#weave-section').hidden = true;
+    await Promise.all([themePromise, bgStateReady]);
     return;
   }
 
@@ -880,37 +953,44 @@ async function boot() {
   $('#weave-section').hidden = false;
   renderPairSelector();
 
-  const [options, captured, polled] = await Promise.all([
-    state.api('/api/import/options').catch(() => null),
-    captureActiveTab(),
-    sendBg({ action: 'pollNow' }).catch(() => null),
-  ]);
+  const optionsPromise = state.api('/api/import/options').catch(() => null);
+  const optionsReady = Promise.all([optionsPromise, bgStateReady]).then(([options]) => {
+    if (seq !== state.bootSeq) return;
+    state.options = options;
+    if (options) {
+      renderWeaveSection();
+    }
+  });
 
-  if (polled && Array.isArray(polled.jobs)) {
-    state.jobs = polled.jobs;
-    renderJobs();
-  }
+  const captureReady = capturePromise.then((captured) => {
+    if (seq !== state.bootSeq) return;
+    state.capture = captured;
+    const selectionWords = countSelectionWords(captured?.selectionText);
+    const hasSelection = Boolean(captured && captured.ok && captured.selectionText && selectionWords >= MIN_SELECTION_WORDS);
+    const selBtn = $('[data-mode="selection"]', $('#mode-chips'));
+    if (selBtn) {
+      selBtn.disabled = !hasSelection;
+    }
 
-  state.options = options;
-  if (options) {
-    renderWeaveSection();
-  }
+    if (hasSelection) {
+      setMode('selection');
+    } else if (captured && captured.ok) {
+      setMode('page');
+    } else {
+      showCaptureError(captured?.reason || 'Cannot capture this page.');
+    }
+  });
 
-  state.capture = captured;
-  const selectionWords = countSelectionWords(captured?.selectionText);
-  const hasSelection = Boolean(captured && captured.ok && captured.selectionText && selectionWords >= MIN_SELECTION_WORDS);
-  const selBtn = $('[data-mode="selection"]', $('#mode-chips'));
-  if (selBtn) {
-    selBtn.disabled = !hasSelection;
-  }
+  const pollReady = sendBg({ action: 'pollNow' }).catch(() => null).then((polled) => {
+    if (seq !== state.bootSeq) return;
+    if (polled && Array.isArray(polled.jobs)) {
+      jobsPolled = true;
+      state.jobs = polled.jobs;
+      renderJobs();
+    }
+  });
 
-  if (hasSelection) {
-    setMode('selection');
-  } else if (captured && captured.ok) {
-    setMode('page');
-  } else {
-    showCaptureError(captured?.reason || 'Cannot capture this page.');
-  }
+  await Promise.all([themePromise, bgStateReady, optionsReady, captureReady, pollReady]);
 }
 
 $('#btn-theme')?.addEventListener('click', () => cycleTheme());
