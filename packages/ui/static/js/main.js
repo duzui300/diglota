@@ -372,17 +372,43 @@ if (readerAidsHost) {
   });
 }
 
+function syncElementHeight(selector, cssVar) {
+  const el = $(selector);
+  if (!el) return;
+  const h = Math.round(el.getBoundingClientRect().height);
+  if (h > 0) document.documentElement.style.setProperty(cssVar, `${h}px`);
+}
+
 function syncTopbarHeight() {
-  const topbar = $('.topbar');
-  if (!topbar) return;
-  const h = Math.round(topbar.getBoundingClientRect().height);
-  if (h > 0) document.documentElement.style.setProperty('--topbar-h', `${h}px`);
+  syncElementHeight('.topbar', '--topbar-h');
 }
-window.addEventListener('resize', syncTopbarHeight);
-if (typeof ResizeObserver !== 'undefined' && $('.topbar')) {
-  new ResizeObserver(syncTopbarHeight).observe($('.topbar'));
+
+function syncBarHeights() {
+  syncTopbarHeight();
+  syncElementHeight('#reader-bar', '--reader-bar-h');
+  syncElementHeight('#read-player', '--read-player-h');
 }
-syncTopbarHeight();
+
+window.addEventListener('resize', syncBarHeights);
+if (typeof ResizeObserver !== 'undefined') {
+  const barTargets = [
+    ['.topbar', '--topbar-h'],
+    ['#reader-bar', '--reader-bar-h'],
+    ['#read-player', '--read-player-h'],
+  ];
+  const barObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const target = entry.target;
+      const match = barTargets.find(([sel]) => $(sel) === target);
+      if (match) syncElementHeight(match[0], match[1]);
+    }
+  });
+  for (const [sel] of barTargets) {
+    const el = $(sel);
+    if (el) barObserver.observe(el);
+  }
+}
+syncBarHeights();
 $('#font-up').addEventListener('click', () => savePref('size', Math.min(prefs.size + 1, 26)));
 $('#font-down').addEventListener('click', () => savePref('size', Math.max(prefs.size - 1, 15)));
 $('#btn-import').addEventListener('click', () => openImport());

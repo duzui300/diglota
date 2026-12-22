@@ -14,6 +14,7 @@ import {
 import { api, ensureGlossary, localEntry } from '../lib/api.js';
 import {
   applyPrefs,
+  prefs,
   refreshDuePill,
   registerRouteCleanup,
   setActiveTab,
@@ -27,6 +28,7 @@ import {
   isTargetStopword,
   minStemLength,
   minWordLength,
+  proseDirection,
   splitSentencePieces,
   splitTargetTokens,
   stemWord,
@@ -213,7 +215,7 @@ function renderSentence(runs, knownStages, savedSet) {
     const body = renderAnnotatedText(run.text, runAnnotations, {
       isTarget: true, lang: span.lang, knownStages, savedSet,
     });
-    return `<span class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</span>${gloss}`;
+    return `<bdi class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</bdi>${gloss}`;
   }).join('');
   return `<span class="sent"><button type="button" class="sent-play" aria-label="Read aloud from this sentence" title="Read aloud from here (or Alt+Click)">▸</button>${html}</span>`;
 }
@@ -904,11 +906,18 @@ function wireReader(article) {
     }
   };
 
+  const onReadingModeChanged = (event) => {
+    const mode = event?.detail?.readingMode || prefs.readingMode;
+    prose.setAttribute('dir', proseDirection(mode));
+  };
+
+  window.addEventListener('diglota:reading-mode-changed', onReadingModeChanged);
   window.addEventListener('scroll', onScroll, { passive: true });
   const unregister = registerRouteCleanup(() => {
     cancelScrollFrame();
     cleanupToc();
     saveProgress(slug, false);
+    window.removeEventListener('diglota:reading-mode-changed', onReadingModeChanged);
     window.removeEventListener('scroll', onScroll);
     stopReading();
     hideSelectionBar();
@@ -917,6 +926,7 @@ function wireReader(article) {
   activeScrollCleanup = () => {
     cancelScrollFrame();
     cleanupToc();
+    window.removeEventListener('diglota:reading-mode-changed', onReadingModeChanged);
     window.removeEventListener('scroll', onScroll);
     unregister();
   };
@@ -986,7 +996,7 @@ export async function viewReader(slug) {
             </div>` : ''}
           </div>` : ''}
         </div>
-        <div class="prose" id="prose"${targetDirAttr()}>${blocks}</div>
+        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode)}">${blocks}</div>
 
         <div class="article-foot">
           <div class="row article-foot-actions">
