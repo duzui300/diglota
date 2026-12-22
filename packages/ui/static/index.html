@@ -71,8 +71,8 @@
         <button type="button" data-gloss-mode="off" title="Hide inline glosses (G)">Off</button>
       </div>
       <div class="stepper" role="group" aria-label="Text size">
-        <button type="button" id="font-down" title="Smaller text">A−</button>
-        <button type="button" id="font-up" title="Larger text">A+</button>
+        <button type="button" id="font-down" title="Smaller text" aria-label="Decrease text size"><span aria-hidden="true">A−</span></button>
+        <button type="button" id="font-up" title="Larger text" aria-label="Increase text size"><span aria-hidden="true">A+</span></button>
       </div>
       <button type="button" class="btn ghost sm" id="btn-read-aloud" title="Read the article aloud, sentence by sentence (R)">
         Read aloud
@@ -85,15 +85,15 @@
 
 <div id="read-player" class="read-player" hidden role="region" aria-label="Read aloud player">
   <div class="read-player-inner">
-    <button type="button" class="btn ghost xs" id="player-prev" title="Previous sentence" aria-label="Previous sentence">‹ Prev</button>
-    <button type="button" class="btn primary xs" id="player-toggle" title="Play or pause (R)">Pause</button>
-    <button type="button" class="btn ghost xs" id="player-next" title="Next sentence" aria-label="Next sentence">Next ›</button>
+    <button type="button" class="btn ghost xs" id="player-prev" title="Previous sentence" aria-label="Previous sentence"><span aria-hidden="true">‹</span> Previous</button>
+    <button type="button" class="btn primary xs" id="player-toggle" title="Play or pause (R)" aria-label="Pause read aloud (R)">Pause</button>
+    <button type="button" class="btn ghost xs" id="player-next" title="Next sentence" aria-label="Next sentence">Next <span aria-hidden="true">›</span></button>
     <span class="read-player-pos" id="player-pos" aria-live="polite"></span>
     <span class="spacer"></span>
     <select id="player-voice" class="player-voice-select" aria-label="Read aloud voice" title="Switch voice or TTS engine"></select>
-    <button type="button" class="btn ghost xs" id="player-rate" title="Playback speed (- / +)">1.0×</button>
+    <button type="button" class="btn ghost xs" id="player-rate" title="Playback speed (- / +)" aria-label="Playback speed 1.0×">1.0×</button>
     <button type="button" class="btn ghost xs" id="player-target-only" aria-pressed="false" title="Read only target-language phrases">Target only</button>
-    <button type="button" class="btn ghost xs" id="player-stop" title="Stop reading aloud (Esc)" aria-label="Stop reading aloud">Close</button>
+    <button type="button" class="btn ghost xs" id="player-stop" title="Stop reading aloud (Esc)" aria-label="Close read aloud">Close</button>
   </div>
 </div>
 

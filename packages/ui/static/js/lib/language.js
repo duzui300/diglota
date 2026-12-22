@@ -478,6 +478,12 @@ export function targetDirAttr() {
   return targetDirection() === 'rtl' ? ' dir="rtl"' : '';
 }
 
+export function proseDirection(readingMode = 'bilingual') {
+  if (baseDirection() === 'rtl') return 'rtl';
+  if (readingMode === 'target' && targetDirection() === 'rtl') return 'rtl';
+  return 'ltr';
+}
+
 export function targetLangAttr() {
   return `lang="${escapeHtml(targetCode())}"`;
 }

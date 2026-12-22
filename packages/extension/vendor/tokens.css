@@ -66,6 +66,8 @@
   --container: 1240px;
   --gutter: 48px;
   --topbar-h: 64px;
+  --reader-bar-h: 56px;
+  --read-player-h: 56px;
 }
 
 :root[data-theme="sepia"] {

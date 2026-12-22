@@ -480,7 +480,7 @@ function syncPlayerUi() {
   const toggleBtn = $('#player-toggle');
   if (toggleBtn) {
     toggleBtn.textContent = playing ? 'Pause' : 'Play';
-    toggleBtn.setAttribute('aria-label', playing ? 'Pause read aloud (R)' : 'Resume read aloud (R)');
+    toggleBtn.setAttribute('aria-label', playing ? 'Pause read aloud (R)' : 'Play read aloud (R)');
   }
 
   const posEl = $('#player-pos');
@@ -496,7 +496,11 @@ function syncPlayerUi() {
   if (nextBtn) nextBtn.disabled = reader.total <= 0 || reader.index >= reader.total - 1;
 
   const rateBtn = $('#player-rate');
-  if (rateBtn) rateBtn.textContent = formatRateLabel(reader.rate);
+  if (rateBtn) {
+    const label = formatRateLabel(reader.rate);
+    rateBtn.textContent = label;
+    rateBtn.setAttribute('aria-label', `Playback speed ${label}`);
+  }
 
   const targetBtn = $('#player-target-only');
   if (targetBtn) {
