@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from ... import vocab
 from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
+from ...storage.vocabulary import UndoReviewStatus
 from ...tutor import cache_key
 from ..deps import get_app
 from ..schemas import (
@@ -319,23 +320,14 @@ def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
 @router.post("/api/review/undo", response_model=UndoReviewResponse)
 def undo_review(body: UndoReviewBody) -> dict[str, Any]:
     application = get_app()
-    restored = application.store.undo_review(body.review_id)
-    if restored is None:
-        row = application.store.conn.execute(
-            "SELECT card_id FROM reviews WHERE id = ?",
-            (body.review_id,),
-        ).fetchone()
-        if row is not None:
-            latest = application.store.conn.execute(
-                "SELECT MAX(id) FROM reviews WHERE card_id = ?",
-                (int(row["card_id"]),),
-            ).fetchone()
-            if latest is not None and int(latest[0]) != body.review_id:
-                raise HTTPException(409, "only the latest review for a card can be undone")
+    result = application.store.vocab.undo_review(body.review_id, with_status=True)
+    if result.status is UndoReviewStatus.NOT_LATEST:
+        raise HTTPException(409, "only the latest review for a card can be undone")
+    if result.status is UndoReviewStatus.NOT_FOUND or result.card is None:
         raise HTTPException(404, f"no review {body.review_id}")
     return {
         "ok": True,
-        "card": restored,
+        "card": result.card,
         "due": application.store.due_count(language_pair=application.active_pair.id),
     }
 

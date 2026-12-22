@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
+from ...services import LibraryFileError
 from ..deps import get_app, require_article
 from ..schemas import (
     ArticleDetailResponse,
@@ -106,39 +107,17 @@ def article(slug: str) -> dict[str, Any]:
 def delete_article(slug: str) -> dict[str, Any]:
     """Remove a lesson this app made, and what the reader accumulated on it."""
     application = get_app()
-    entry = application.library.get(slug)
-    if entry is None:
-        raise HTTPException(404, f"no article {slug}")
-    if not entry.imported:
-        raise HTTPException(
-            409,
-            f"“{entry.article.title}” is one of your own files, in "
-            f"{application.settings.corpus_dir}. The app reads that folder and does not "
-            "delete from it. Remove the file there and it will disappear from the library.",
+    try:
+        result = application.library_files.delete_article_file(
+            slug, active_pair_id=application.active_pair.id
         )
-    if entry.path is None:
-        raise HTTPException(409, "this lesson has no file to delete")
-
-    library_dir = application.settings.library_dir.resolve()
-    path = entry.path.resolve()
-    if not path.is_relative_to(library_dir):
-        raise HTTPException(409, f"refusing to delete {path}, which is outside the app's library folder")
-    if application.library.passages_per_file().get(str(entry.path), 1) > 1:
-        raise HTTPException(
-            409, "this file holds more than one passage, so deleting it would take the others too"
-        )
-
-    pair_id = application.active_pair.id
-    art_pair_id = getattr(entry.article, "language_pair", pair_id)
-    path.unlink(missing_ok=True)
-    application.store.forget_article(slug, language_pair=art_pair_id)
-    application.library.refresh()
-    log.info("deleted lesson %s (%s)", slug, path)
+    except LibraryFileError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from None
     return {
-        "slug": slug,
-        "removed": str(path),
-        "articles": len(application.library.all(pair_id=pair_id)),
-        "words_kept": application.store.word_count(language_pair=pair_id),
+        "slug": result.slug,
+        "removed": str(result.removed),
+        "articles": result.articles,
+        "words_kept": result.words_kept,
     }
 
 

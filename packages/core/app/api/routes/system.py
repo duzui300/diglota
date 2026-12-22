@@ -19,7 +19,7 @@ from ...config import (
 )
 from ...languages import get_registry, list_pairs, list_profiles
 from ...llm import LLMClient, LLMError
-from ..deps import get_app
+from ..deps import get_app, get_shutdown_hook
 from ..schemas import (
     LanguagesResponse,
     QuitResponse,
@@ -38,9 +38,7 @@ router = APIRouter()
 @router.post("/api/quit", response_model=QuitResponse)
 def quit_app() -> dict[str, Any]:
     """Stop the server, because the reader asked it to."""
-    from ... import server
-
-    hook = server._shutdown
+    hook = get_shutdown_hook()
     if hook is None:
         raise HTTPException(
             501, "this app was started in a way that cannot be stopped from here"

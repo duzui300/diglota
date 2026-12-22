@@ -58,10 +58,11 @@ if not getattr(sys, "frozen", False) and str(CORE) not in sys.path:
 
 import uvicorn  # noqa: E402
 
+from app.api import create_app, set_shutdown_hook  # noqa: E402
 from app.config import Settings, remove_server_info, write_server_info  # noqa: E402
 from app.logging_setup import configure_logging  # noqa: E402
-from app.server import app as asgi_app  # noqa: E402
-from app.server import set_shutdown_hook  # noqa: E402
+
+asgi_app = create_app()
 
 try:
     import webview
@@ -558,7 +559,7 @@ def main() -> int:
     window.events.closing += on_closing
     window.events.closed += on_closed
 
-    set_shutdown_hook(state.request_quit)
+    set_shutdown_hook(asgi_app, state.request_quit)
     try:
         webview.start(_boot, (state,), private_mode=False,
                       storage_path=str(settings.data_dir / "webview"))

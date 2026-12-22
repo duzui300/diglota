@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Sequence
-from typing import Any
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Literal, overload
 
 from .. import srs
 from ..languages import DEFAULT_PAIR_ID, fold_text
@@ -48,11 +50,27 @@ def build_word_search_text(values: Any = None, **fields: Any) -> str:
         )
     return _SEARCH_DELIM.join(fold_text(str(values.get(col) or "")) for col in _SEARCH_COLS)
 _STAGE_CASE_SQL = f"""CASE
-    WHEN COALESCE(c.interval_days, 0.0) >= 21.0 THEN '{srs.MATURE}'
-    WHEN COALESCE(c.reps, 0) >= 1 AND COALESCE(c.interval_days, 0.0) >= 1.0 THEN '{srs.YOUNG}'
+    WHEN COALESCE(c.interval_days, 0.0) >= {srs.MATURE_INTERVAL_DAYS} THEN '{srs.MATURE}'
+    WHEN COALESCE(c.reps, 0) >= 1 AND COALESCE(c.interval_days, 0.0) >= {srs.YOUNG_INTERVAL_DAYS} THEN '{srs.YOUNG}'
     WHEN COALESCE(c.reps, 0) >= 1 OR COALESCE(c.state, '{srs.STATE_NEW}') IN ('{srs.STATE_LEARNING}', '{srs.STATE_RELEARNING}') THEN '{srs.LEARNING}'
     ELSE '{srs.NEW}'
 END"""
+
+
+class UndoReviewStatus(Enum):
+    """Typed outcome for :meth:`VocabularyRepo.undo_review`."""
+
+    RESTORED = "restored"
+    NOT_FOUND = "not_found"
+    NOT_LATEST = "not_latest"
+
+
+@dataclass(frozen=True)
+class UndoReviewResult:
+    """Result of attempting to undo a single card review."""
+
+    status: UndoReviewStatus
+    card: dict[str, Any] | None = None
 
 
 def _state_from_dict(data: dict[str, Any]) -> srs.CardState:
@@ -505,28 +523,30 @@ class VocabularyRepo:
 
     record_review = review_card
 
-    def undo_review(self, review_id: int) -> dict[str, Any] | None:
+    def _undo_review_result(self, review_id: int) -> UndoReviewResult:
         """Atomically delete ``review_id`` and restore the card's exact prior state."""
         with self._db.write() as conn:
             rev = conn.execute(
                 "SELECT id, card_id, reviewed_at, prev_state FROM reviews WHERE id = ?",
                 (review_id,),
             ).fetchone()
-            if rev is None or not rev["prev_state"]:
-                return None
+            if rev is None:
+                return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
             card_id = int(rev["card_id"])
             latest = conn.execute(
                 "SELECT MAX(id) FROM reviews WHERE card_id = ?",
                 (card_id,),
             ).fetchone()
             if latest is None or int(latest[0]) != int(rev["id"]):
-                return None
+                return UndoReviewResult(status=UndoReviewStatus.NOT_LATEST)
+            if not rev["prev_state"]:
+                return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
             try:
                 prev = json.loads(rev["prev_state"])
             except (TypeError, ValueError):
-                return None
+                return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
             if not isinstance(prev, dict):
-                return None
+                return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
 
             conn.execute(
                 """UPDATE cards
@@ -564,9 +584,31 @@ class VocabularyRepo:
                 (card_id,),
             ).fetchone()
         if restored is None:
-            return None
+            return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
         self._notify_change(restored["language_pair"])
-        return self._card_row(restored)
+        return UndoReviewResult(
+            status=UndoReviewStatus.RESTORED,
+            card=self._card_row(restored),
+        )
+
+    @overload
+    def undo_review(
+        self, review_id: int, *, with_status: Literal[False] = False
+    ) -> dict[str, Any] | None: ...
+
+    @overload
+    def undo_review(
+        self, review_id: int, *, with_status: Literal[True]
+    ) -> UndoReviewResult: ...
+
+    def undo_review(
+        self, review_id: int, *, with_status: bool = False
+    ) -> dict[str, Any] | UndoReviewResult | None:
+        """Undo ``review_id`` and return either the restored card or a typed :class:`UndoReviewResult`."""
+        result = self._undo_review_result(review_id)
+        if with_status:
+            return result
+        return result.card
 
     def due_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         if language_pair:
