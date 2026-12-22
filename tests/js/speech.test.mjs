@@ -101,6 +101,8 @@ globalThis.document = {
   },
   querySelectorAll(sel) {
     if (sel === '#prose .sent') return proseSentences;
+    const hit = mockElements.get(sel);
+    if (Array.isArray(hit)) return hit;
     return [];
   },
   createElement(tag) {
@@ -1269,6 +1271,203 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
       assert.equal(neural.getBrowserNeuralState().cached, false);
     } finally {
       neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('ignores stale remote model/base_url when switching from Kokoro/OpenAI to browser_neural', async () => {
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const posted = [];
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'synthesize') {
+            const wav = new ArrayBuffer(48);
+            setTimeout(() => emit('message', { type: 'audio', id: msg.id, wavBuffer: wav, sampleRate: 24000, duration: 0.4 }), 2);
+          }
+        },
+        terminate() {},
+      };
+    });
+    URL.createObjectURL = () => 'blob:browser-neural-switch';
+    URL.revokeObjectURL = () => {};
+
+    try {
+      // Simulate saved Kokoro-FastAPI config, then switch to browser_neural with stale remote model/base_url
+      engine.updateTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        model: 'kokoro',
+        base_url: 'http://localhost:8880/v1',
+      });
+      engine.updateTtsConfig({
+        provider: 'browser_neural',
+        ready: true,
+        model: 'kokoro',
+        base_url: 'http://localhost:8880/v1',
+      });
+      assert.equal(engine.getTtsConfig().model, neural.DEFAULT_BROWSER_NEURAL_MODEL);
+      assert.equal(engine.getTtsConfig().base_url, '');
+
+      const url = await engine.fetchTtsAudioUrl('Hola mundo', 'target', 1.0, { slot: 'active', pair: EN_ES_PAIR });
+      assert.equal(url, 'blob:browser-neural-switch');
+      const synthMsg = posted.find((m) => m.type === 'synthesize');
+      assert.ok(synthMsg, 'expected synthesize message to browser neural worker');
+      assert.equal(synthMsg.model, neural.DEFAULT_BROWSER_NEURAL_MODEL);
+
+      // Also verify switching from OpenAI clears hidden endpoint inputs in Settings UI
+      const baseUrlInput = new FakeEl('input');
+      baseUrlInput.value = 'https://api.openai.com/v1';
+      const modelInput = new FakeEl('input');
+      modelInput.value = 'tts-1';
+      const keyInput = new FakeEl('input');
+      keyInput.value = 'sk-old';
+      const endpointFields = new FakeEl('div');
+      const neuralPanel = new FakeEl('div');
+      const browserNeuralBtn = new FakeEl('button');
+      browserNeuralBtn.dataset = { ttsPreset: 'browser_neural' };
+      const targetSel = new FakeEl('select');
+      const baseSel = new FakeEl('select');
+      const noteEl = new FakeEl('div');
+      const testResultEl = new FakeEl('div');
+      mockElements.set('#set-tts-base-url', baseUrlInput);
+      mockElements.set('#set-tts-model', modelInput);
+      mockElements.set('#set-tts-key', keyInput);
+      mockElements.set('#settings-tts-endpoint-fields', endpointFields);
+      mockElements.set('#settings-tts-browser-neural-panel', neuralPanel);
+      mockElements.set('#set-tts-target-voice', targetSel);
+      mockElements.set('#set-tts-base-voice', baseSel);
+      mockElements.set('#settings-tts-voice-note', noteEl);
+      mockElements.set('#settings-tts-test-result', testResultEl);
+      mockElements.set('#settings-tts-presets', new FakeEl('div', [], '', [browserNeuralBtn]));
+      mockElements.set('#settings-tts-presets [data-tts-preset]', [browserNeuralBtn]);
+      mockElements.set('#settings-tts-presets [data-tts-preset="browser_neural"]', browserNeuralBtn);
+
+      const section = settingsTts.wireTtsSection({
+        tts: { provider: 'openai', ready: true, base_url: 'https://api.openai.com/v1', model: 'tts-1', voices: {} },
+        activePair: EN_ES_PAIR,
+        ttsVoicesPayload: null,
+      });
+      browserNeuralBtn.click();
+      assert.equal(baseUrlInput.value, '');
+      assert.equal(modelInput.value, '');
+      assert.equal(keyInput.value, '');
+      section.cleanup();
+    } finally {
+      engine.updateTtsConfig({ provider: 'browser', ready: true });
+      neural.resetBrowserNeuralForTests();
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+  });
+
+  it('kokoro-worker coalesces concurrent loads during async WebGPU discovery and falls back from WebGPU to WASM', async () => {
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+    const workerMessages = [];
+    const listeners = new Map();
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      postMessage(msg) {
+        workerMessages.push(msg);
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        gpu: {
+          async requestAdapter() {
+            await new Promise((r) => setTimeout(r, 15));
+            return { name: 'mock-webgpu-adapter' };
+          },
+        },
+      },
+    });
+
+    // Dynamic mock kokoro-js module that fails on webgpu and succeeds on wasm
+    const mockModuleCode = `
+      globalThis.__kokoroWorkerCalls = [];
+      export const KokoroTTS = {
+        async from_pretrained(modelId, opts) {
+          globalThis.__kokoroWorkerCalls.push({ modelId, device: opts.device, dtype: opts.dtype });
+          if (opts.device === 'webgpu') {
+            throw new Error('WebGPU OOM');
+          }
+          opts.progress_callback?.({ status: 'downloading', file: 'model.onnx', progress: 100, loaded: 10, total: 10 });
+          return {
+            async generate(text, { voice }) {
+              return { audio: new Float32Array([0.1, -0.1, 0.2, -0.2]), sampling_rate: 24000 };
+            },
+          };
+        },
+      };
+    `;
+    const moduleUrl = `data:text/javascript;base64,${Buffer.from(mockModuleCode, 'utf8').toString('base64')}`;
+
+    try {
+      await import(`../../packages/ui/static/js/lib/kokoro-worker.js?test=${Date.now()}`);
+      const onMessage = listeners.get('message')?.[0];
+      assert.equal(typeof onMessage, 'function', 'worker must register message listener');
+
+      // Post active synthesize and immediate prefetch concurrently before async requestAdapter resolves
+      const p1 = onMessage({
+        data: {
+          type: 'synthesize',
+          id: 1,
+          text: 'Primera oración',
+          voice: 'ef_dora',
+          model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+          moduleUrl,
+        },
+      });
+      const p2 = onMessage({
+        data: {
+          type: 'synthesize',
+          id: 2,
+          text: 'Segunda oración',
+          voice: 'ef_dora',
+          model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+          moduleUrl,
+        },
+      });
+      await Promise.all([p1, p2]);
+
+      assert.deepEqual(
+        globalThis.__kokoroWorkerCalls,
+        [
+          { modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX', device: 'webgpu', dtype: 'fp32' },
+          { modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX', device: 'wasm', dtype: 'q8' },
+        ],
+        'must coalesce concurrent loads and retry with wasm/q8 when webgpu fails',
+      );
+      const errors = workerMessages.filter((m) => m.type === 'error');
+      assert.equal(errors.length, 0, `unexpected worker errors: ${JSON.stringify(errors)}`);
+      const audios = workerMessages.filter((m) => m.type === 'audio');
+      assert.deepEqual(audios.map((m) => m.id).sort(), [1, 2]);
+      const readyMsg = workerMessages.find((m) => m.type === 'ready');
+      assert.equal(readyMsg?.device, 'wasm');
+    } finally {
+      delete globalThis.__kokoroWorkerCalls;
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
     }
   });
 });

@@ -125,6 +125,9 @@ def save_settings(body: SettingsBody) -> dict[str, Any]:
                 f"unknown TTS provider {provider!r} (expected one of: {', '.join(TTS_PROVIDERS)})",
             )
         changes["tts_provider"] = provider
+        if provider in ("browser", "browser_neural"):
+            changes["tts_base_url"] = ""
+            changes["tts_model"] = ""
     if "tts_base_url" in changes and str(changes["tts_base_url"]).strip():
         try:
             changes["tts_base_url"] = validate_base_url(str(changes["tts_base_url"]))

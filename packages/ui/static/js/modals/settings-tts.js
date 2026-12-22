@@ -579,10 +579,10 @@ function applyTtsPreset(preset, ttsPresetModels) {
   if (checkBtn) checkBtn.hidden = !remote;
   const browserOptsEl = $('#settings-tts-browser-options');
   if (browserOptsEl) browserOptsEl.hidden = preset.id !== 'browser';
+  const urlInput = $('#set-tts-base-url');
+  const modelInput = $('#set-tts-model');
+  const keyInput = $('#set-tts-key');
   if (remote) {
-    const urlInput = $('#set-tts-base-url');
-    const modelInput = $('#set-tts-model');
-    const keyInput = $('#set-tts-key');
     if (urlInput) urlInput.value = preset.base_url;
     if (modelInput) {
       modelInput.placeholder = `e.g. ${preset.model}`;
@@ -592,6 +592,10 @@ function applyTtsPreset(preset, ttsPresetModels) {
     }
     if (keyInput) keyInput.placeholder = preset.local ? 'optional for localhost' : 'paste your API key';
     wireSetupCopyButtons(preset.id);
+  } else {
+    if (urlInput) urlInput.value = '';
+    if (modelInput) modelInput.value = '';
+    if (keyInput) keyInput.value = '';
   }
   const testRes = $('#settings-tts-test-result');
   if (testRes) { testRes.hidden = true; testRes.textContent = ''; }

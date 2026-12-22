@@ -64,10 +64,10 @@ async function detectDevice() {
   return 'wasm';
 }
 
-async function ensureModelLoaded(modelId, moduleUrl) {
+function ensureModelLoaded(modelId, moduleUrl) {
   const targetModel = String(modelId || DEFAULT_MODEL_ID).trim() || DEFAULT_MODEL_ID;
   if (ttsInstance && loadedModelId === targetModel) {
-    return ttsInstance;
+    return Promise.resolve(ttsInstance);
   }
   if (loadPromise && loadedModelId === targetModel) {
     return loadPromise;
@@ -75,10 +75,14 @@ async function ensureModelLoaded(modelId, moduleUrl) {
 
   const gen = ++loadGeneration;
   loadedModelId = targetModel;
-  const device = await detectDevice();
-  activeDevice = device;
 
   loadPromise = (async () => {
+    const preferredDevice = await detectDevice();
+    if (gen !== loadGeneration) {
+      throw new Error('Model download canceled.');
+    }
+    activeDevice = preferredDevice;
+
     self.postMessage({
       type: 'progress',
       status: 'loading',
@@ -86,7 +90,7 @@ async function ensureModelLoaded(modelId, moduleUrl) {
       progress: 0,
       loaded: 0,
       total: 0,
-      device,
+      device: preferredDevice,
     });
 
     const mod = await import(/* @vite-ignore */ moduleUrl || KOKORO_CDN_URL);
@@ -98,29 +102,51 @@ async function ensureModelLoaded(modelId, moduleUrl) {
       throw new Error('Failed to initialize Kokoro ONNX runtime module.');
     }
 
-    const dtype = device === 'webgpu' ? 'fp32' : 'q8';
-    const instance = await KokoroTTS.from_pretrained(targetModel, {
-      dtype,
-      device,
-      progress_callback: (info) => {
-        if (gen !== loadGeneration) return;
-        const rawProgress = Number(info?.progress);
-        const loaded = Number(info?.loaded) || 0;
-        const total = Number(info?.total) || 0;
-        const pct = Number.isFinite(rawProgress)
-          ? Math.max(0, Math.min(100, rawProgress))
-          : (total > 0 ? Math.max(0, Math.min(100, (loaded / total) * 100)) : 0);
-        self.postMessage({
-          type: 'progress',
-          status: String(info?.status || 'downloading'),
-          file: String(info?.file || ''),
-          progress: pct,
-          loaded,
-          total,
-          device,
-        });
-      },
-    });
+    const loadWithDevice = async (device) => {
+      activeDevice = device;
+      const dtype = device === 'webgpu' ? 'fp32' : 'q8';
+      return KokoroTTS.from_pretrained(targetModel, {
+        dtype,
+        device,
+        progress_callback: (info) => {
+          if (gen !== loadGeneration) return;
+          const rawProgress = Number(info?.progress);
+          const loaded = Number(info?.loaded) || 0;
+          const total = Number(info?.total) || 0;
+          const pct = Number.isFinite(rawProgress)
+            ? Math.max(0, Math.min(100, rawProgress))
+            : (total > 0 ? Math.max(0, Math.min(100, (loaded / total) * 100)) : 0);
+          self.postMessage({
+            type: 'progress',
+            status: String(info?.status || 'downloading'),
+            file: String(info?.file || ''),
+            progress: pct,
+            loaded,
+            total,
+            device,
+          });
+        },
+      });
+    };
+
+    let instance;
+    try {
+      instance = await loadWithDevice(preferredDevice);
+    } catch (webgpuErr) {
+      if (preferredDevice !== 'webgpu' || gen !== loadGeneration) {
+        throw webgpuErr;
+      }
+      self.postMessage({
+        type: 'progress',
+        status: 'fallback',
+        file: '',
+        progress: 0,
+        loaded: 0,
+        total: 0,
+        device: 'wasm',
+      });
+      instance = await loadWithDevice('wasm');
+    }
 
     if (gen !== loadGeneration) {
       throw new Error('Model download canceled.');
@@ -129,7 +155,7 @@ async function ensureModelLoaded(modelId, moduleUrl) {
     self.postMessage({
       type: 'ready',
       model: targetModel,
-      device,
+      device: activeDevice,
     });
     return instance;
   })().catch((err) => {

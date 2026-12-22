@@ -290,12 +290,14 @@ export function updateTtsConfig(config) {
   const nextReady = (provider === 'browser' || provider === 'browser_neural')
     ? true
     : Boolean(config.ready);
-  const nextModel = config.model !== undefined
-    ? String(config.model || '')
-    : (provider === 'browser_neural' ? DEFAULT_BROWSER_NEURAL_MODEL : ttsConfig.model);
-  const nextBaseUrl = config.base_url !== undefined
-    ? String(config.base_url || '')
-    : (provider === 'browser' || provider === 'browser_neural' ? '' : ttsConfig.base_url);
+  const nextModel = provider === 'browser_neural'
+    ? DEFAULT_BROWSER_NEURAL_MODEL
+    : (provider === 'browser'
+      ? ''
+      : (config.model !== undefined ? String(config.model || '') : ttsConfig.model));
+  const nextBaseUrl = (provider === 'browser' || provider === 'browser_neural')
+    ? ''
+    : (config.base_url !== undefined ? String(config.base_url || '') : ttsConfig.base_url);
 
   let nextRemoteVoices = ttsConfig.remoteVoices;
   if (Array.isArray(config.voices)) {
@@ -940,7 +942,7 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier = 1.0, { slot 
     ? synthesizeBrowserNeural(text, {
       voice,
       lang,
-      model: ttsConfig.model || DEFAULT_BROWSER_NEURAL_MODEL,
+      model: DEFAULT_BROWSER_NEURAL_MODEL,
       signal,
     }).then(cacheBlobUrl)
     : fetch('/api/tts/speak', {

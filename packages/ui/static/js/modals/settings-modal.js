@@ -225,14 +225,15 @@ function wireQuitButton() {
 }
 
 function buildSettingsPayload(selectedTtsProvider, activePair) {
+  const isNonRemoteTts = selectedTtsProvider === 'browser' || selectedTtsProvider === 'browser_neural';
   const body = {
     llm_base_url: $('#set-base-url').value.trim(),
     llm_model: $('#set-model').value.trim(),
     lookup_llm_base_url: $('#set-lookup-base-url').value.trim(),
     lookup_llm_model: $('#set-lookup-model').value.trim(),
     tts_provider: selectedTtsProvider,
-    tts_base_url: $('#set-tts-base-url')?.value.trim() || '',
-    tts_model: $('#set-tts-model')?.value.trim() || '',
+    tts_base_url: isNonRemoteTts ? '' : ($('#set-tts-base-url')?.value.trim() || ''),
+    tts_model: isNonRemoteTts ? '' : ($('#set-tts-model')?.value.trim() || ''),
   };
   const defaultKey = $('#set-key').value.trim();
   if (defaultKey) body.llm_api_key = defaultKey;

@@ -1373,13 +1373,22 @@ def test_wave12a_language_aware_voice_routing_and_base_role_test(tmp_path: Path)
         )
 
     with mock.patch("app.tts.net.http_request", side_effect=fake_http_request):
-        for lang_code, expected_prefix in [("es", "ef_"), ("fr", "ff_"), ("ja", "jf_"), ("ko", "kf_")]:
+        for lang_code, expected_prefix in [("es", "ef_"), ("fr", "ff_"), ("ja", "jf_"), ("zh", "zf_")]:
             res = client.post(
                 "/api/tts/speak",
                 json={"text": f"sample {lang_code}", "role": "target", "lang": lang_code, "speed": 1.0},
             )
             assert res.status_code == 200
             assert captured_voices[-1][1].startswith(expected_prefix), f"{lang_code} got {captured_voices[-1][1]}"
+
+        # Korean has no Kokoro-82M v1.0 voice; fall back to supported default instead of invalid kf_* voice
+        ko_res = client.post(
+            "/api/tts/speak",
+            json={"text": "안녕하세요", "role": "target", "lang": "ko", "speed": 1.0},
+        )
+        assert ko_res.status_code == 200
+        assert captured_voices[-1][1] == "af_heart"
+        assert not captured_voices[-1][1].startswith(("kf_", "km_"))
 
         # Base role preview in /api/tts/test honors saved base override
         client.post(
@@ -1405,12 +1414,47 @@ def test_wave12a_language_aware_voice_routing_and_base_role_test(tmp_path: Path)
 def test_wave12a_voices_probe_diagnostics_candidate_lookup_and_browser_neural(tmp_path: Path):
     client, _app = _make_client(tmp_path)
 
-    # 1. browser_neural resolves ready=True, local=True and rejects /api/tts/speak + /api/tts/test
-    save_res = client.post("/api/settings", json={"tts_provider": "browser_neural"})
+    # 1. Switching from saved remote Kokoro/OpenAI config to browser_neural clears stale model/base_url
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "kokoro",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+        },
+    )
+    save_res = client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "browser_neural",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+        },
+    )
     assert save_res.status_code == 200
     assert save_res.json()["tts"]["provider"] == "browser_neural"
     assert save_res.json()["tts"]["ready"] is True
     assert save_res.json()["tts"]["local"] is True
+    assert save_res.json()["tts"]["base_url"] == ""
+    assert save_res.json()["tts"]["model"] == "onnx-community/Kokoro-82M-v1.0-ONNX"
+    assert _app.settings.resolve_tts().model == "onnx-community/Kokoro-82M-v1.0-ONNX"
+    assert _app.settings.resolve_tts().base_url == ""
+
+    # Same when switching from OpenAI without explicitly clearing tts_model/tts_base_url
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "openai",
+            "tts_base_url": "https://api.openai.com/v1",
+            "tts_model": "tts-1",
+            "tts_api_key": "sk-test-openai-key-1234",
+        },
+    )
+    save_res2 = client.post("/api/settings", json={"tts_provider": "browser_neural"})
+    assert save_res2.status_code == 200
+    assert save_res2.json()["tts"]["provider"] == "browser_neural"
+    assert save_res2.json()["tts"]["base_url"] == ""
+    assert save_res2.json()["tts"]["model"] == "onnx-community/Kokoro-82M-v1.0-ONNX"
 
     speak_res = client.post("/api/tts/speak", json={"text": "Hola", "role": "target"})
     assert speak_res.status_code == 400

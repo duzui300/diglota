@@ -89,7 +89,6 @@ KOKORO_LANG_DEFAULT_VOICES: dict[str, str] = {
     "it": "if_sara",
     "pt": "pf_dora",
     "hi": "hf_alpha",
-    "ko": "kf_sarah",
 }
 
 _KOKORO_LANG_PREFIXES: dict[str, tuple[str, ...]] = {
@@ -101,7 +100,6 @@ _KOKORO_LANG_PREFIXES: dict[str, tuple[str, ...]] = {
     "it": ("if_", "im_"),
     "pt": ("pf_", "pm_"),
     "hi": ("hf_", "hm_"),
-    "ko": ("kf_", "km_"),
 }
 
 _REPLACE_MAX_ATTEMPTS = 5
@@ -201,7 +199,7 @@ def default_voice_for_lang(
             vlang = _norm_lang_code(item.get("lang"))
             if vid and vlang and vlang == lang_code:
                 return vid
-        # 2. For Kokoro, match voice ID prefix (e.g. ef_, ff_, jf_, kf_)
+        # 2. For Kokoro, match voice ID prefix (e.g. ef_, ff_, jf_, zf_)
         if norm_provider in ("kokoro", "browser_neural"):
             prefixes = _KOKORO_LANG_PREFIXES.get(lang_code, ())
             if prefixes:
