@@ -9,12 +9,15 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_CDP_TIMEOUT_MS = 15000;
+const MAX_BACKEND_STDERR_BYTES = 64 * 1024;
 
 const args = process.argv.slice(2);
 const urlFlagIdx = args.indexOf('--url');
@@ -63,9 +66,13 @@ function findBrowser() {
   throw new Error('No Chrome or Edge binary found. Set CHROME_PATH to a Chromium executable.');
 }
 
-async function waitForHttp(url, timeoutMs = 20000) {
+async function waitForHttp(url, timeoutMs = 20000, isAborted = null) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (isAborted) {
+      const reason = isAborted();
+      if (reason) throw new Error(reason);
+    }
     try {
       const res = await fetch(url);
       if (res.ok) return res;
@@ -73,6 +80,49 @@ async function waitForHttp(url, timeoutMs = 20000) {
     await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error(`Timed out waiting for ${url}`);
+}
+
+function createBoundedBuffer(maxBytes = MAX_BACKEND_STDERR_BYTES) {
+  let content = '';
+  let truncated = false;
+  return {
+    append(chunk) {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
+      if (!text) return;
+      content += text;
+      if (Buffer.byteLength(content, 'utf8') > maxBytes) {
+        truncated = true;
+        const buf = Buffer.from(content, 'utf8');
+        content = buf.subarray(buf.length - maxBytes).toString('utf8');
+      }
+    },
+    text() {
+      if (!content) return '';
+      return truncated ? `[...truncated to last ${maxBytes} bytes...]\n${content}` : content;
+    },
+  };
+}
+
+async function startMockRejectingLlmServer() {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'mock llm unauthorized' } }));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  const addr = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+    close() {
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
 }
 
 async function openCdp(port) {
@@ -91,14 +141,28 @@ async function openCdp(port) {
   const pending = new Map();
   const pageErrors = [];
   const consoleErrors = [];
+  let wsClosed = false;
+
+  function failAllPending(reason) {
+    wsClosed = true;
+    for (const [id, entry] of pending) {
+      clearTimeout(entry.timer);
+      pending.delete(id);
+      entry.reject(new Error(`${reason} (pending CDP command: ${entry.method})`));
+    }
+  }
+
+  ws.addEventListener('close', () => failAllPending('CDP WebSocket closed'));
+  ws.addEventListener('error', () => failAllPending('CDP WebSocket error'));
 
   ws.addEventListener('message', (event) => {
     const msg = JSON.parse(String(event.data));
     if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
+      const entry = pending.get(msg.id);
+      clearTimeout(entry.timer);
       pending.delete(msg.id);
-      if (msg.error) reject(new Error(msg.error.message));
-      else resolve(msg.result);
+      if (msg.error) entry.reject(new Error(msg.error.message));
+      else entry.resolve(msg.result);
       return;
     }
     if (msg.method === 'Runtime.exceptionThrown') {
@@ -110,11 +174,25 @@ async function openCdp(port) {
     }
   });
 
-  function send(method, params = {}) {
+  function send(method, params = {}, timeoutMs = DEFAULT_CDP_TIMEOUT_MS) {
+    if (wsClosed || ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP WebSocket is not open for command: ${method}`));
+    }
     const id = ++seq;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP command timed out after ${timeoutMs}ms: ${method}`));
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      pending.set(id, { resolve, reject, method, timer });
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -157,6 +235,7 @@ async function openCdp(port) {
     pageErrors,
     consoleErrors,
     close() {
+      failAllPending('CDP connection closed');
       try { ws.close(); } catch {}
     },
   };
@@ -226,28 +305,35 @@ async function runSuite(cdp, baseUrl) {
     }
   }
 
-  const esCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('en-es library renders 8 starter lessons', esCount === 8, `got ${esCount}`);
+  async function verifyPairLibrary(baseCode, targetCode) {
+    await selectPair(baseCode, targetCode);
+    const apiData = await cdp.evalJson(`fetch('/api/library').then(r => r.json())`);
+    const expectedSlugs = Array.isArray(apiData?.articles)
+      ? apiData.articles.map((a) => a.slug).filter(Boolean)
+      : [];
+    const expectedCount = expectedSlugs.length;
+    await cdp.waitFor(
+      `document.querySelectorAll('.card').length === ${expectedCount}`,
+      10000,
+      `${baseCode}-${targetCode} library cards (${expectedCount})`,
+    );
+    const renderedSlugs = await cdp.evalJson(
+      `Array.from(document.querySelectorAll('.card')).map(c => c.dataset.slug || '')`,
+    );
+    const allPresent = expectedSlugs.every((slug) => renderedSlugs.includes(slug));
+    check(
+      `${baseCode}-${targetCode} library renders all ${expectedCount} lessons from /api/library`,
+      expectedCount > 0 && renderedSlugs.length === expectedCount && allPresent,
+      `expected=${expectedCount}, rendered=${renderedSlugs.length}`,
+    );
+    return { expectedCount, expectedSlugs };
+  }
 
-  await selectPair('en', 'fr');
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 6`, 10000, 'en-fr library cards');
-  const frCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('en-fr library renders 6 starter lessons', frCount === 6, `got ${frCount}`);
-
-  await selectPair('en', 'ja');
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 3`, 10000, 'en-ja library cards');
-  const enjaCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('en-ja library renders 3 starter lessons', enjaCount === 3, `got ${enjaCount}`);
-
-  await selectPair('en', 'ko');
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 3`, 10000, 'en-ko library cards');
-  const enkoCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('en-ko library renders 3 starter lessons', enkoCount === 3, `got ${enkoCount}`);
-
-  await selectPair('ja', 'ko');
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 5`, 10000, 'ja-ko library cards');
-  const jakoCount = await cdp.evalJson(`document.querySelectorAll('.card').length`);
-  check('ja-ko library renders 5 starter lessons', jakoCount === 5, `got ${jakoCount}`);
+  const initialEnEs = await verifyPairLibrary('en', 'es');
+  await verifyPairLibrary('en', 'fr');
+  await verifyPairLibrary('en', 'ja');
+  await verifyPairLibrary('en', 'ko');
+  await verifyPairLibrary('ja', 'ko');
 
   await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
   await cdp.waitFor(`document.querySelectorAll('#prose .es .w').length > 0`, 10000, 'ja-ko reader prose');
@@ -262,7 +348,103 @@ async function runSuite(cdp, baseUrl) {
     JSON.stringify(jakoSample));
 
   await selectPair('en', 'es');
-  await cdp.waitFor(`document.querySelectorAll('.card').length === 8`, 10000, 'return to en-es library');
+  await cdp.waitFor(
+    `document.querySelectorAll('.card').length === ${initialEnEs.expectedCount}`,
+    10000,
+    'return to en-es library',
+  );
+
+  // Command palette (#palette): open with Ctrl+K, filter, navigate with ArrowDown/ArrowUp, close with Escape.
+  async function dispatchKey(key, code, windowsVirtualKeyCode, modifiers = 0) {
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key,
+      code,
+      modifiers,
+      windowsVirtualKeyCode,
+      nativeVirtualKeyCode: windowsVirtualKeyCode,
+    });
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key,
+      code,
+      modifiers,
+      windowsVirtualKeyCode,
+      nativeVirtualKeyCode: windowsVirtualKeyCode,
+    });
+  }
+
+  await dispatchKey('k', 'KeyK', 75, 2);
+  await cdp.waitFor(
+    `!document.getElementById('palette')?.hidden && document.querySelectorAll('#palette-results .palette-item').length > 0`,
+    10000,
+    'command palette open',
+  );
+  const paletteOpenInfo = await cdp.evalJson(`({
+    focusedId: document.activeElement?.id || '',
+    expanded: document.getElementById('palette-input')?.getAttribute('aria-expanded') || '',
+    initialCount: document.querySelectorAll('#palette-results .palette-item').length,
+  })`);
+  await cdp.evalJson(`(() => {
+    const input = document.getElementById('palette-input');
+    input.value = 'open';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await cdp.waitFor(`document.querySelectorAll('#palette-results .palette-item').length >= 2`, 5000, 'palette filtered results');
+  const activeBefore = await cdp.evalJson(`document.getElementById('palette-input')?.getAttribute('aria-activedescendant') || ''`);
+  await dispatchKey('ArrowDown', 'ArrowDown', 40);
+  const activeAfterDown = await cdp.evalJson(`document.getElementById('palette-input')?.getAttribute('aria-activedescendant') || ''`);
+  await dispatchKey('ArrowUp', 'ArrowUp', 38);
+  const activeAfterUp = await cdp.evalJson(`document.getElementById('palette-input')?.getAttribute('aria-activedescendant') || ''`);
+  await dispatchKey('Escape', 'Escape', 27);
+  await cdp.waitFor(`Boolean(document.getElementById('palette')?.hidden)`, 5000, 'command palette closed');
+  check('command palette opens via Ctrl+K, filters, navigates with arrow keys, and closes on Esc',
+    paletteOpenInfo.focusedId === 'palette-input'
+      && paletteOpenInfo.expanded === 'true'
+      && paletteOpenInfo.initialCount > 0
+      && activeBefore === 'palette-opt-0'
+      && activeAfterDown === 'palette-opt-1'
+      && activeAfterUp === 'palette-opt-0',
+    JSON.stringify({ paletteOpenInfo, activeBefore, activeAfterDown, activeAfterUp }));
+
+  // Shared lesson preview + offline import + lesson deletion on #/library.
+  const firstStarterSlug = initialEnEs.expectedSlugs[0];
+  await cdp.evalJson(`(async () => {
+    window.__exportedLessonMd = await fetch('/api/transfer/export/' + encodeURIComponent(${JSON.stringify(firstStarterSlug)})).then(r => r.text());
+  })()`);
+  await cdp.evalJson(`document.getElementById('btn-open-share').click()`);
+  await cdp.waitFor(`!document.getElementById('modal').hidden && Boolean(document.getElementById('share-paste'))`, 10000, 'shared lesson modal');
+  await cdp.evalJson(`(() => {
+    document.getElementById('share-paste').value = window.__exportedLessonMd || '';
+    document.getElementById('share-look').click();
+  })()`);
+  await cdp.waitFor(`Boolean(document.querySelector('#share-report .share-panel')) && Boolean(document.getElementById('share-accept'))`, 10000, 'shared lesson preview');
+  const sharePreviewOk = await cdp.evalJson(`({
+    hasPanel: Boolean(document.querySelector('#share-report .share-panel')),
+    hasFacts: Boolean(document.querySelector('#share-report .share-facts')),
+    hasAccept: Boolean(document.getElementById('share-accept')),
+  })`);
+  check('Shared lesson modal previews exported lesson markdown',
+    sharePreviewOk.hasPanel && sharePreviewOk.hasFacts && sharePreviewOk.hasAccept,
+    JSON.stringify(sharePreviewOk));
+
+  await cdp.evalJson(`document.getElementById('share-accept').click()`);
+  await cdp.waitFor(`document.getElementById('modal').hidden && location.hash.startsWith('#/read/')`, 10000, 'shared lesson imported and opened');
+  await cdp.goto(`${baseUrl}/#/library`);
+  await cdp.waitFor(
+    `document.querySelectorAll('.card').length === ${initialEnEs.expectedCount + 1} && Boolean(document.querySelector('[data-remove-lesson]'))`,
+    10000,
+    'imported shared lesson listed with Remove button',
+  );
+  await cdp.evalJson(`document.querySelector('[data-remove-lesson]').click()`);
+  const removeArmed = await cdp.evalJson(`document.querySelector('[data-remove-lesson]')?.dataset?.armed === '1'`);
+  await cdp.evalJson(`document.querySelector('[data-remove-lesson]').click()`);
+  await cdp.waitFor(
+    `document.querySelectorAll('.card').length === ${initialEnEs.expectedCount} && !document.querySelector('[data-remove-lesson]')`,
+    10000,
+    'imported lesson deleted',
+  );
+  check('Library Remove button arms and deletes an imported lesson', removeArmed);
 
   await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
   await cdp.waitFor(`document.querySelectorAll('#prose .es .w').length > 0`, 10000, 'en-es reader prose');
@@ -344,7 +526,81 @@ async function runSuite(cdp, baseUrl) {
   await cdp.evalJson(`document.querySelector('#import-modes [data-way="file"]').click()`);
   const hasDropzone = await cdp.evalJson(`!document.getElementById('import-file-fields').hidden && Boolean(document.getElementById('import-dropzone'))`);
   check('+ Weave file mode renders .epub/.txt/.md dropzone', hasDropzone);
-  await cdp.evalJson(`document.getElementById('modal-close').click()`);
+
+  // Submit a pasted import against a fast local mock LLM server, then inspect and clear #activity.
+  const mockLlm = await startMockRejectingLlmServer();
+  try {
+    await cdp.evalJson(`fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Diglota-Request': '1' },
+      body: JSON.stringify({ llm_base_url: ${JSON.stringify(mockLlm.baseUrl)}, llm_model: 'mock-model', llm_api_key: 'mock-key' }),
+    }).then(r => r.json())`);
+
+    await cdp.evalJson(`document.querySelector('#import-modes [data-way="paste"]').click()`);
+    await cdp.waitFor(`!document.getElementById('import-paste-fields').hidden && Boolean(document.getElementById('import-text'))`, 5000, 'paste import fields');
+    const samplePaste = [
+      'A quiet morning walk through the botanical garden reveals how seasonal light transforms familiar paths into something unexpectedly vivid and memorable for every visitor who slows down to observe the leaves and listen to the wind moving through the canopy.',
+      'Along the stone terrace, gardeners prune rosemary, thyme, and lavender while explaining how drought-tolerant plants store moisture through long summer afternoons without losing their fragrance or resilience across changing climates and rocky hillside soils.',
+      'Near the glass conservatory, students sketch botanical specimens in linen notebooks and compare detailed notes about how coastal winds, soil drainage, seasonal rainfall, and careful watering shape the growth of young trees from early spring through late autumn.',
+      'By midday, the shaded benches fill with readers, cyclists, and neighborhood families who treat the garden as an outdoor library where quiet curiosity, patient observation, and unhurried conversation remain part of everyday city life.',
+      'Before leaving through the iron gate, visitors often pause beside the pond to watch carp glide beneath water lilies and notice how even a brief hour outdoors restores clarity and calm to a busy afternoon.',
+    ].join('\n\n');
+    await cdp.evalJson(`(() => {
+      document.getElementById('import-title').value = 'Botanical Walk Smoke Test';
+      document.getElementById('import-text').value = ${JSON.stringify(samplePaste)};
+      document.getElementById('import-paste-preview-btn').click();
+    })()`);
+    await cdp.waitFor(`Boolean(document.querySelector('#import-paste-preflight [data-preflight-ok="1"]'))`, 10000, 'paste preflight preview');
+    await cdp.evalJson(`document.getElementById('import-go').click()`);
+    await cdp.waitFor(`Boolean(document.querySelector('#import-job [data-job-detail] [data-job-id]'))`, 10000, 'pasted import job card');
+    await cdp.waitFor(
+      `Boolean(document.querySelector('#import-job [data-job-dismiss], #import-job [data-job-retry]'))`,
+      10000,
+      'pasted import job settled',
+    );
+    check('+ Weave paste mode previews, submits, and streams background job status', true);
+    await cdp.evalJson(`document.getElementById('modal-close').click()`);
+    await cdp.waitFor(`document.getElementById('modal').hidden`, 5000, 'weave modal closed');
+
+    await cdp.waitFor(`!document.getElementById('btn-activity').hidden`, 10000, 'activity button visible');
+    await cdp.evalJson(`document.getElementById('btn-activity').click()`);
+    await cdp.waitFor(`!document.getElementById('activity').hidden`, 5000, 'activity drawer opened');
+    const activityState = await cdp.evalJson(`(() => {
+      const panel = document.getElementById('activity');
+      const scrim = document.getElementById('activity-scrim');
+      return {
+        role: panel?.getAttribute('role') || '',
+        modal: panel?.getAttribute('aria-modal') || '',
+        labelledBy: panel?.getAttribute('aria-labelledby') || '',
+        scrimVisible: Boolean(scrim && !scrim.hidden),
+        jobCards: document.querySelectorAll('#activity-list [data-job-id]').length,
+      };
+    })()`);
+    check('Activity drawer opens as accessible modal dialog and lists background jobs',
+      activityState.role === 'dialog'
+        && activityState.modal === 'true'
+        && activityState.labelledBy === 'activity-title'
+        && activityState.scrimVisible
+        && activityState.jobCards >= 1,
+      JSON.stringify(activityState));
+
+    await cdp.evalJson(`document.getElementById('activity-clear').click()`);
+    await cdp.waitFor(
+      `document.querySelectorAll('#activity-list [data-job-id]').length === 0 && Boolean(document.querySelector('#activity-list [data-activity-empty="1"]'))`,
+      10000,
+      'activity drawer cleared',
+    );
+    await cdp.evalJson(`document.getElementById('activity-close').click()`);
+    await cdp.waitFor(`document.getElementById('activity').hidden`, 5000, 'activity drawer closed');
+    check('Activity drawer Clear removes finished jobs and restores empty state', true);
+  } finally {
+    await cdp.evalJson(`fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Diglota-Request': '1' },
+      body: JSON.stringify({ llm_base_url: '', llm_model: '', llm_api_key: '' }),
+    }).catch(() => null)`);
+    await mockLlm.close();
+  }
 
   await cdp.evalJson(`document.getElementById('btn-settings').click()`);
   await cdp.waitFor(`!document.getElementById('modal').hidden && Boolean(document.getElementById('set-base-url'))`, 10000, 'settings modal');
@@ -445,6 +701,15 @@ async function runSuite(cdp, baseUrl) {
   await cdp.waitFor(`!document.getElementById('review-undo').hidden`, 10000, 'undo button after Space-graded review');
   check('Space on focused grade button activates it and enables Undo', true);
 
+  // Clicking #review-undo reverts the last rating and restores the card.
+  await cdp.evalJson(`document.getElementById('review-undo').click()`);
+  await cdp.waitFor(
+    `document.getElementById('review-undo').hidden && Boolean(document.getElementById('review-reveal'))`,
+    10000,
+    'review undo restored card',
+  );
+  check('Clicking #review-undo reverts rating and restores review card', true);
+
   // Pressing Space on a focused topbar button (e.g., #btn-settings) on #/review activates it.
   await cdp.evalJson(`document.getElementById('btn-settings').focus()`);
   await pressSpace();
@@ -494,6 +759,13 @@ async function runSuite(cdp, baseUrl) {
     searchStable.sameNode && searchStable.stillFocused && searchStable.rows >= 1,
     JSON.stringify(searchStable));
 
+  // Verify deleting a saved card via two-click arm + confirm.
+  await cdp.evalJson(`document.querySelector('[data-drop-card]').click()`);
+  const cardDropArmed = await cdp.evalJson(`document.querySelector('[data-drop-card]')?.dataset?.armed === '1'`);
+  await cdp.evalJson(`document.querySelector('[data-drop-card]').click()`);
+  await cdp.waitFor(`document.querySelectorAll('.deck-row').length === 0`, 10000, 'saved card deleted');
+  check('Saved words remove button arms and deletes a card', cardDropArmed);
+
   await cdp.goto(`${baseUrl}/#/stats`);
   await cdp.waitFor(`document.querySelectorAll('.progress-hero .tile').length === 4`, 10000, 'progress hero tiles');
   const progressInfo = await cdp.evalJson(`({
@@ -515,6 +787,9 @@ async function main() {
   let serverProc = null;
   let browserProc = null;
   let cdp = null;
+  const backendStderr = createBoundedBuffer();
+  let serverExitedEarly = null;
+  let runError = null;
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'diglota-ui-verify-'));
   const dataDir = path.join(tempRoot, 'data');
   const profileDir = path.join(tempRoot, 'chrome-profile');
@@ -544,9 +819,13 @@ async function main() {
           WEAVE_LLM_API_KEY: '',
           WEAVE_LLM_MODEL: '',
         },
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', 'pipe'],
       });
-      await waitForHttp(`${baseUrl}/api/status`, 20000);
+      serverProc.stderr?.on('data', (chunk) => backendStderr.append(chunk));
+      serverProc.once('exit', (code, signal) => {
+        serverExitedEarly = `Backend server exited unexpectedly (code=${code}, signal=${signal})`;
+      });
+      await waitForHttp(`${baseUrl}/api/status`, 20000, () => serverExitedEarly);
     }
 
     const browserBin = findBrowser();
@@ -565,6 +844,8 @@ async function main() {
     cdp = await openCdp(cdpPort);
     console.log(`Diglota UI verify (${baseUrl})`);
     await runSuite(cdp, baseUrl);
+  } catch (err) {
+    runError = err;
   } finally {
     if (cdp) cdp.close();
     if (browserProc && !browserProc.killed) {
@@ -577,9 +858,20 @@ async function main() {
     try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
   }
 
+  const capturedStderr = backendStderr.text().trim();
+  if (runError) {
+    if (capturedStderr) {
+      console.error('\n--- Captured backend stderr ---\n' + capturedStderr + '\n--- End backend stderr ---');
+    }
+    throw runError;
+  }
+
   console.log(`\n${passed.length} passed, ${failed.length} failed`);
   if (failed.length) {
     for (const item of failed) console.error(`  - ${item}`);
+    if (capturedStderr) {
+      console.error('\n--- Captured backend stderr ---\n' + capturedStderr + '\n--- End backend stderr ---');
+    }
     process.exit(1);
   }
 }
