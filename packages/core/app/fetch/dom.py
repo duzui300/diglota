@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from typing import Any
 
 from ..languages import LanguagePair
 
@@ -44,6 +46,18 @@ def count_source_units(text: str, pair: LanguagePair | None = None) -> int:
     cjk_units = sum(max(1, (len(m.group(0)) + 1) // 2) for m in _CJK_KANA_RUN_RE.finditer(source))
     spaced_units = len(_NON_CJK_WORD_RE.findall(source))
     return cjk_units + spaced_units
+
+
+def _fetch_package() -> Any:
+    """Return the ``app.fetch`` facade module so module-level monkeypatches apply."""
+    return sys.modules.get(__package__ or "")
+
+
+def _count_source_units(text: str, pair: LanguagePair | None = None) -> int:
+    """Invoke ``app.fetch.count_source_units`` late-bound so facade patches apply."""
+    pkg = _fetch_package()
+    fn = getattr(pkg, "count_source_units", count_source_units) if pkg is not None else count_source_units
+    return int(fn(text, pair=pair))
 
 
 def _clean_text(text: str) -> str:
@@ -169,7 +183,7 @@ def _metrics_for_node(node: _Node, *, pair: LanguagePair | None) -> _DomMetrics:
             desc_qual_p_count += cm.desc_qual_p_count
             desc_qual_p_units += cm.desc_qual_p_units
             if tag == "p" and cm.trimmed_len > 0:
-                units = count_source_units(item.all_text(), pair=pair)
+                units = _count_source_units(item.all_text(), pair=pair)
                 if units >= 8:
                     desc_qual_p_count += 1
                     desc_qual_p_units += units

@@ -470,12 +470,18 @@ def test_wave2c_browser_e2e() -> None:
                 }""")
                 page.wait_for_selector("#pop-save", timeout=5000)
                 page.locator("#pop-save").click()
-                page.wait_for_timeout(150)
+                page.wait_for_function(
+                    "() => document.getElementById('pop-save')?.textContent?.trim() === 'Saved'",
+                    timeout=5000,
+                )
                 page.keyboard.press("Escape")
 
                 # Mark article finished to generate reading activity for stats chart
                 page.locator("#btn-done").click()
-                page.wait_for_timeout(150)
+                page.wait_for_function(
+                    "() => document.getElementById('btn-done')?.textContent?.trim() === 'Finished'",
+                    timeout=5000,
+                )
 
                 # Reader error state heading
                 page.goto(f"{base_url}/#/read/does-not-exist-slug", wait_until="domcontentloaded")
@@ -1129,7 +1135,12 @@ try {
     const row = btn.closest('.deck-row');
     const term = row.querySelector('.btn-link')?.textContent.trim();
     btn.click();
-    await new Promise((r) => setTimeout(r, 80));
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const live = document.getElementById('live-polite')?.textContent.trim() || '';
+      if (live.includes('Confirm remove')) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
     const btnRect = btn.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
     return {
@@ -1154,7 +1165,11 @@ try {
     const btnsBefore = [...document.querySelectorAll('[data-drop-card]')];
     const secondId = btnsBefore[1].dataset.dropCard;
     btnsBefore[0].click();
-    await new Promise((r) => setTimeout(r, 250));
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (document.querySelectorAll('[data-drop-card]').length === 2) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
     return {
       remaining: document.querySelectorAll('[data-drop-card]').length,
       activeDropId: document.activeElement?.dataset?.dropCard || null,
@@ -1170,7 +1185,11 @@ try {
     const firstId = btns[0].dataset.dropCard;
     btns[1].click(); // arm
     btns[1].click(); // confirm
-    await new Promise((r) => setTimeout(r, 250));
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (document.querySelectorAll('[data-drop-card]').length === 1) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
     return {
       remaining: document.querySelectorAll('[data-drop-card]').length,
       activeDropId: document.activeElement?.dataset?.dropCard || null,
@@ -1185,7 +1204,11 @@ try {
     const btn = document.querySelector('[data-drop-card]');
     btn.click(); // arm
     btn.click(); // confirm
-    await new Promise((r) => setTimeout(r, 250));
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (document.querySelectorAll('[data-drop-card]').length === 0) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
     return {
       remaining: document.querySelectorAll('[data-drop-card]').length,
       activeId: document.activeElement?.id || null,

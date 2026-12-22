@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..languages import LanguagePair
-from .dom import _clean_text, _TreeBuilder, _walk_blocks, count_source_units
+from .dom import _clean_text, _count_source_units, _TreeBuilder, _walk_blocks
 from .http import FetchError
 
 MAX_LOCAL_FILE_BYTES = 10 * 1024 * 1024
@@ -139,7 +139,7 @@ def _extract_epub_xhtml(
             parts.append(fallback)
 
     joined = "\n\n".join(parts)
-    words = count_source_units(joined, pair=pair)
+    words = _count_source_units(joined, pair=pair)
     return heading_title, joined, words
 
 
@@ -333,7 +333,7 @@ def extract_local_document(
                 title = _clean_text(art_title.group(1))
                 break
         title = title or _title_from_filename(filename)
-        words = count_source_units(text, pair=pair)
+        words = _count_source_units(text, pair=pair)
         preview = textwrap.shorten(" ".join(text.split()), width=180, placeholder=" ...")
         is_diglot = ext in (".md", ".markdown") and bool(_DIGLOT_MARKER_RE.search(text))
         return {

@@ -13,11 +13,11 @@ from .dom import (
     _BREAK_TAGS,
     _clean_text,
     _compute_dom_metrics,
+    _count_source_units,
     _link_density,
     _Node,
     _TreeBuilder,
     _walk_blocks,
-    count_source_units,
 )
 from .http import (
     _BOT_BODY_MARKERS,
@@ -235,7 +235,7 @@ def _extract_div_br_prose(node: _Node, *, pair: LanguagePair | None = None) -> l
         else sum(1 for item in node.content if isinstance(item, _Node) and item.tag == "br")
     )
     if direct_br >= 2:
-        out.extend(seg for seg in _extract_br_segments(node) if count_source_units(seg, pair=pair) >= 5)
+        out.extend(seg for seg in _extract_br_segments(node) if _count_source_units(seg, pair=pair) >= 5)
 
     for div in node.find_all({"div"}):
         div_metrics = div._metrics
@@ -252,10 +252,10 @@ def _extract_div_br_prose(node: _Node, *, pair: LanguagePair | None = None) -> l
             else sum(1 for item in div.content if isinstance(item, _Node) and item.tag == "br")
         )
         if div_br >= 2:
-            out.extend(seg for seg in _extract_br_segments(div) if count_source_units(seg, pair=pair) >= 5)
+            out.extend(seg for seg in _extract_br_segments(div) if _count_source_units(seg, pair=pair) >= 5)
         else:
             text = _clean_text(div.all_text())
-            if count_source_units(text, pair=pair) >= 5:
+            if _count_source_units(text, pair=pair) >= 5:
                 out.append(text)
     return out
 
@@ -316,7 +316,7 @@ def normalize_blocks(
         cleaned.pop()
 
     paragraphs = [b for b in cleaned if b["kind"] == "p"]
-    words = sum(count_source_units(b["text"], pair=pair) for b in paragraphs)
+    words = sum(_count_source_units(b["text"], pair=pair) for b in paragraphs)
 
     return {
         "title": resolved_title,
@@ -491,12 +491,12 @@ def _compute_br_leaf_stats(
             if item.tag == "div" and not cm.has_block_or_container_desc and _link_density(item) <= 0.55:
                 if cm.direct_br_count >= 2:
                     for seg in _extract_br_segments(item):
-                        units = count_source_units(seg, pair=pair)
+                        units = _count_source_units(seg, pair=pair)
                         if units >= 8:
                             c_count += 1
                             c_units += units
                 elif cm.trimmed_len > 0:
-                    units = count_source_units(_clean_text(item.all_text()), pair=pair)
+                    units = _count_source_units(_clean_text(item.all_text()), pair=pair)
                     if units >= 8:
                         c_count += 1
                         c_units += units
@@ -521,7 +521,7 @@ def _extract_candidate_blocks(
         if not text or _link_density(node) > 0.55:
             continue
         kind = "h" if node.tag in {"h1", "h2", "h3", "h4"} else "p"
-        if kind == "p" and count_source_units(text, pair=pair) < 5:
+        if kind == "p" and _count_source_units(text, pair=pair) < 5:
             continue
         if kind == "h" and len(text) < 2:
             continue
@@ -573,7 +573,7 @@ def _extract_br_fallback(
         seg_units = desc_leaf_units.get(nid, 0)
         if metrics.direct_br_count >= 2:
             for seg in _extract_br_segments(node):
-                units = count_source_units(seg, pair=pair)
+                units = _count_source_units(seg, pair=pair)
                 if units >= 8:
                     seg_count += 1
                     seg_units += units
