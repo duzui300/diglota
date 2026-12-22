@@ -2,7 +2,7 @@ import { $, $$, announce, clearFieldError, escapeHtml, hostOf, setFieldError, sy
 import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
-import { renderJobCardHtml } from './vendor/job-card.js';
+import { patchActiveJobCard, renderJobCardHtml } from './vendor/job-card.js';
 import {
   isActiveJobStatus,
   targetLabelForJob as resolveTargetLabelForJob,
@@ -40,8 +40,45 @@ const state = {
   jobCardHtmlCache: new Map(),
   jobsListBound: false,
   lastJobsListHtml: '',
+  lastAnnouncements: new Map(),
   theme: 'paper',
 };
+
+function announceOnce(key, message, { politeness = 'polite' } = {}) {
+  const text = String(message ?? '').trim();
+  if (!text) {
+    state.lastAnnouncements.delete(key);
+    return;
+  }
+  if (state.lastAnnouncements.get(key) === text) return;
+  state.lastAnnouncements.set(key, text);
+  announce(text, { politeness });
+}
+
+function isFocusableTarget(el) {
+  if (!el || typeof el.focus !== 'function' || el.disabled || el.hidden) return false;
+  if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+  return true;
+}
+
+function moveFocusIfLost(sourceEl, fallbackTargets = [], { force = false } = {}) {
+  if (typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  const activeInSource = Boolean(
+    sourceEl
+    && active
+    && (active === sourceEl || (typeof sourceEl.contains === 'function' && sourceEl.contains(active))),
+  );
+  if (!force && !activeInSource) return false;
+  for (const candidate of fallbackTargets) {
+    const target = typeof candidate === 'function' ? candidate() : candidate;
+    if (isFocusableTarget(target)) {
+      target.focus();
+      return true;
+    }
+  }
+  return false;
+}
 
 function sendBg(payload) {
   return chrome.runtime.sendMessage(payload);
@@ -95,12 +132,37 @@ async function cycleTheme() {
 function setStatusPill({ online, text, title }) {
   const pill = $('#status-pill');
   const label = $('#status-text');
+  const sr = $('#status-sr');
   if (pill) {
     pill.classList.toggle('is-online', Boolean(online));
     pill.classList.toggle('is-offline', online === false);
     if (title) pill.title = title;
   }
   if (label) label.textContent = text;
+  if (sr) {
+    if (online === true) {
+      sr.textContent = title ? `${title}. ` : 'Connected. ';
+    } else if (online === false) {
+      sr.textContent = title ? `Disconnected. ${title}. ` : 'Disconnected. ';
+    } else {
+      sr.textContent = '';
+    }
+  }
+}
+
+function setLlmWarningVisible(visible) {
+  const warning = $('#llm-warning');
+  if (!warning) return;
+  warning.hidden = !visible;
+  if (visible) {
+    announceOnce(
+      'llm-warning',
+      'Connect an AI model to weave pages. Diglota is connected, but no weaving model is configured yet.',
+      { politeness: 'assertive' },
+    );
+  } else {
+    state.lastAnnouncements.delete('llm-warning');
+  }
 }
 
 function showCaptureError(message) {
@@ -108,6 +170,7 @@ function showCaptureError(message) {
   $('#capture-ready').hidden = true;
   $('#capture-error').hidden = false;
   $('#capture-error-text').textContent = message;
+  announceOnce('capture-error', message, { politeness: 'assertive' });
   updateSubmitEnabled();
 }
 
@@ -115,6 +178,7 @@ function showCaptureReady() {
   $('#capture-loading').hidden = true;
   $('#capture-error').hidden = true;
   $('#capture-ready').hidden = false;
+  state.lastAnnouncements.delete('capture-error');
   updateSubmitEnabled();
 }
 
@@ -130,7 +194,7 @@ function updateSubmitEnabled() {
   if (state.mode === 'page') {
     hasContent = Boolean(state.inspect && state.inspect.ok && (state.capture?.html || state.capture?.fallbackText));
   } else if (state.mode === 'selection') {
-    hasContent = Boolean(state.capture?.selectionText);
+    hasContent = Boolean(state.inspect && state.inspect.ok && state.capture?.selectionText);
   } else {
     hasContent = Boolean(($('#clip-text')?.value || '').trim().length > 0);
   }
@@ -178,6 +242,7 @@ function renderLangMismatch(inspect) {
   if (!detected || !baseCode || detected === baseCode || state.mode === 'edit') {
     box.hidden = true;
     box.innerHTML = '';
+    state.lastAnnouncements.delete('lang-mismatch');
     return;
   }
   const baseName = state.status?.language?.base?.name || baseCode.toUpperCase();
@@ -194,9 +259,14 @@ function renderLangMismatch(inspect) {
     : '';
   box.innerHTML = `<div>Detected source language <strong>${escapeHtml(inspect.lang)}</strong>, but active pair expects <strong>${escapeHtml(baseName)}</strong>. You can still weave as-is.</div>${switchBtn}`;
   box.hidden = false;
+  announceOnce(
+    'lang-mismatch',
+    `Detected source language ${inspect.lang}, but active pair expects ${baseName}. You can still weave as-is.`,
+    { politeness: 'polite' },
+  );
   const btn = $('[data-switch-pair]', box);
   if (btn) {
-    btn.addEventListener('click', () => handlePairChange(btn.dataset.switchPair));
+    btn.addEventListener('click', () => handlePairChange(btn.dataset.switchPair, { source: 'mismatch' }));
   }
 }
 
@@ -219,9 +289,20 @@ function renderPairSelector() {
   row.hidden = false;
 }
 
-async function handlePairChange(pairId) {
+async function handlePairChange(pairId, { source = 'select' } = {}) {
   if (!state.api || !pairId) return;
   const select = $('#clip-pair-select');
+  const mismatchBox = $('#clip-lang-mismatch');
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const shouldRestoreSelect = Boolean(
+    source === 'select' && select && activeEl === select,
+  );
+  const shouldRestoreMismatch = Boolean(
+    source === 'mismatch'
+    && mismatchBox
+    && activeEl
+    && (activeEl === mismatchBox || (typeof mismatchBox.contains === 'function' && mismatchBox.contains(activeEl))),
+  );
   if (select) select.disabled = true;
   try {
     await state.api('/api/import/pair', {
@@ -243,7 +324,7 @@ async function handlePairChange(pairId) {
       text: `${pairCodeFromStatus(state.status)} · ${modeTag}`,
       title: `Connected to ${state.baseUrl}`,
     });
-    $('#llm-warning').hidden = isWeaveReady(state.status);
+    setLlmWarningVisible(!isWeaveReady(state.status));
     renderPairSelector();
     if (state.options) renderWeaveSection();
     renderJobs();
@@ -262,6 +343,19 @@ async function handlePairChange(pairId) {
     renderPairSelector();
   } finally {
     if (select) select.disabled = false;
+    if (shouldRestoreSelect) {
+      moveFocusIfLost(
+        select,
+        [() => $('#clip-pair-select'), () => $('#clip-title')],
+        { force: true },
+      );
+    } else if (shouldRestoreMismatch) {
+      moveFocusIfLost(
+        mismatchBox,
+        [() => $('#clip-title'), () => $('[data-mode].active', $('#mode-chips')), () => $('[data-mode]', $('#mode-chips'))],
+        { force: true },
+      );
+    }
   }
 }
 
@@ -308,8 +402,9 @@ async function inspectCurrentMode() {
 
   let body;
   if (state.mode === 'selection') {
-    if (!state.capture.selectionText) {
-      showCaptureError('Select at least a sentence on the page to weave a selection.');
+    const selectionWords = countSelectionWords(state.capture.selectionText);
+    if (!state.capture.selectionText || selectionWords < MIN_SELECTION_WORDS) {
+      showCaptureError(`Select at least ${MIN_SELECTION_WORDS} words on the page to weave a selection.`);
       return;
     }
     body = {
@@ -366,6 +461,14 @@ async function inspectCurrentMode() {
 }
 
 function setMode(mode) {
+  const captureError = $('#capture-error');
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const captureErrorHadFocus = Boolean(
+    captureError
+    && !captureError.hidden
+    && activeEl
+    && (activeEl === captureError || (typeof captureError.contains === 'function' && captureError.contains(activeEl))),
+  );
   state.mode = mode;
   syncToggleGroup($$('[data-mode]', $('#mode-chips')), (btn) => btn.dataset.mode === mode);
   clearFieldError($('#clip-text'), $('#submit-error'));
@@ -374,6 +477,9 @@ function setMode(mode) {
     submitBtn.textContent = DEFAULT_SUBMIT_LABEL;
   }
   inspectCurrentMode();
+  if (mode === 'edit' && captureErrorHadFocus) {
+    moveFocusIfLost(captureError, [() => $('#clip-text'), () => $('#clip-title')], { force: true });
+  }
 }
 
 async function captureActiveTab() {
@@ -416,11 +522,78 @@ function renderWeaveSection() {
   bindWeaveControls(host, state.options, state.choice, {
     fetchPreview: (body) => state.api('/api/import/preview', { method: 'POST', body }),
     onChange: (choice) => {
+      updateSubmitEnabled();
       sendBg({ action: 'saveChoice', choice: { ...choice } }).catch((err) => {
         logWarn('popup', 'Failed to persist weave choice', err);
       });
     },
   });
+}
+
+function renderWeaveOptionsError(seq) {
+  const host = $('#weave-controls-host');
+  if (!host) return;
+  host.innerHTML = `<div class="error-box">
+    <p role="alert">Could not load weave options from Diglota.</p>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="btn sm" id="btn-retry-options">Retry</button>
+    </div>
+  </div>`;
+  const retryBtn = $('#btn-retry-options', host);
+  if (retryBtn) {
+    retryBtn.addEventListener('click', async () => {
+      if (!state.api) return;
+      retryBtn.disabled = true;
+      try {
+        const options = await state.api('/api/import/options');
+        if (seq !== state.bootSeq) return;
+        state.options = options;
+        if (options) {
+          renderWeaveSection();
+        } else {
+          renderWeaveOptionsError(seq);
+        }
+      } catch (err) {
+        logWarn('popup', 'Retry loading import options failed', err);
+        if (seq !== state.bootSeq) return;
+        renderWeaveOptionsError(seq);
+      }
+    });
+  }
+}
+
+function updateSelectionHint(captured) {
+  const selBtn = $('[data-mode="selection"]', $('#mode-chips'));
+  const hint = $('#selection-hint');
+  const selectionWords = countSelectionWords(captured?.selectionText);
+  const hasSelection = Boolean(captured && captured.ok && captured.selectionText && selectionWords >= MIN_SELECTION_WORDS);
+  if (selBtn) {
+    selBtn.disabled = !hasSelection;
+  }
+  const hasShortSelection = Boolean(
+    captured
+    && captured.ok
+    && !hasSelection
+    && (selectionWords > 0 || (captured.selectionCharCount || 0) > 0),
+  );
+  if (hint) {
+    if (hasShortSelection) {
+      hint.textContent = selectionWords > 0
+        ? `Selection has ${selectionWords} ${selectionWords === 1 ? 'word' : 'words'} — select at least ${MIN_SELECTION_WORDS} words to weave a selection.`
+        : `Selection is too short — select at least ${MIN_SELECTION_WORDS} words to weave a selection.`;
+      hint.hidden = false;
+      if (selBtn && typeof selBtn.setAttribute === 'function') {
+        selBtn.setAttribute('aria-describedby', 'selection-hint');
+      }
+    } else {
+      hint.textContent = '';
+      hint.hidden = true;
+      if (selBtn && typeof selBtn.removeAttribute === 'function') {
+        selBtn.removeAttribute('aria-describedby');
+      }
+    }
+  }
+  return hasSelection;
 }
 
 async function handleJobsListClick(event) {
@@ -556,11 +729,13 @@ function reconcileJobsList(list, renderedEntries) {
   }
 
   renderedEntries.forEach((entry, index) => {
-    const { id, html } = entry;
+    const { id, html, job } = entry;
     let cardNode = existingById.get(id);
     const cachedHtml = state.jobCardHtmlCache.get(id);
 
-    if (!cardNode || cachedHtml !== html) {
+    if (cardNode && job && isActiveJobStatus(job.status) && patchActiveJobCard(cardNode, job)) {
+      state.jobCardHtmlCache.set(id, html);
+    } else if (!cardNode || cachedHtml !== html) {
       const wasDetailsOpen = Boolean(
         cardNode
         && typeof cardNode.querySelector === 'function'
@@ -647,6 +822,12 @@ function renderJobs() {
   const list = $('#jobs-list');
   if (!section || !list) return;
   if (!state.jobs.length) {
+    moveFocusIfLost(section, [
+      () => $('#btn-submit'),
+      () => $('#clip-title'),
+      () => $('[data-mode].active', $('#mode-chips')),
+      () => $('[data-mode]', $('#mode-chips')),
+    ]);
     section.hidden = true;
     state.jobCardHtmlCache.clear();
     state.lastJobsListHtml = '';
@@ -662,6 +843,7 @@ function renderJobs() {
 
   const renderedEntries = state.jobs.map((job) => ({
     id: String(job.id || ''),
+    job,
     html: renderJobCardHtml(job, {
       targetLabel: targetLabelForJob(job),
       openLabel: 'Read it',
@@ -779,6 +961,7 @@ async function handleSubmit() {
     };
   }
 
+  const submitHadFocus = typeof document !== 'undefined' && document.activeElement === btn;
   state.submitting = true;
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner" aria-hidden="true"></span> Starting weave…';
@@ -840,6 +1023,15 @@ async function handleSubmit() {
   state.submitting = false;
   btn.textContent = 'Queued in Diglota';
   btn.disabled = true;
+  moveFocusIfLost(
+    btn,
+    [
+      () => $(`[data-job-id="${queued.job_id}"] [data-job-cancel]`),
+      () => $('[data-job-cancel]'),
+      () => $('#btn-open-library'),
+    ],
+    { force: submitHadFocus },
+  );
   const prefersReducedMotion = Boolean(
     typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
@@ -901,20 +1093,23 @@ async function boot() {
       text: isRefused ? 'Origin refused' : 'Offline',
       title: discovered?.error || 'Diglota server not found',
     });
+    const offlineTitleText = isRefused ? 'Extension origin refused' : 'Diglota is not running';
+    const offlineDescText = isRefused
+      ? 'Diglota rejected requests from this extension. Open Server settings to copy your extension ID and add it to DIGLOT_ALLOWED_EXTENSION_IDS.'
+      : 'Start the Diglota web server or Windows desktop app on this machine, then retry.';
     const offlineTitle = $('#offline-title');
     const offlineDesc = $('#offline-desc');
     if (offlineTitle) {
-      offlineTitle.textContent = isRefused ? 'Extension origin refused' : 'Diglota is not running';
+      offlineTitle.textContent = offlineTitleText;
     }
     if (offlineDesc) {
-      offlineDesc.textContent = isRefused
-        ? 'Diglota rejected requests from this extension. Open Server settings to copy your extension ID and add it to DIGLOT_ALLOWED_EXTENSION_IDS.'
-        : 'Start the Diglota web server or Windows desktop app on this machine, then retry.';
+      offlineDesc.textContent = offlineDescText;
     }
     $('#offline-panel').hidden = false;
-    $('#llm-warning').hidden = true;
+    setLlmWarningVisible(false);
     $('#capture-section').hidden = true;
     $('#weave-section').hidden = true;
+    announceOnce('offline-panel', `${offlineTitleText}. ${offlineDescText}`, { politeness: 'assertive' });
     await Promise.all([themePromise, bgStateReady]);
     return;
   }
@@ -930,10 +1125,26 @@ async function boot() {
     title: `Connected to ${state.baseUrl}`,
   });
 
-  $('#offline-panel').hidden = true;
-  $('#llm-warning').hidden = isWeaveReady(state.status);
+  const offlinePanel = $('#offline-panel');
+  const activeBeforeBoot = typeof document !== 'undefined' ? document.activeElement : null;
+  const offlineHadFocus = Boolean(
+    offlinePanel
+    && !offlinePanel.hidden
+    && activeBeforeBoot
+    && (activeBeforeBoot === offlinePanel || (typeof offlinePanel.contains === 'function' && offlinePanel.contains(activeBeforeBoot))),
+  );
+  offlinePanel.hidden = true;
+  state.lastAnnouncements.delete('offline-panel');
+  setLlmWarningVisible(!isWeaveReady(state.status));
   $('#capture-section').hidden = false;
   $('#weave-section').hidden = false;
+  if (offlineHadFocus) {
+    moveFocusIfLost(
+      offlinePanel,
+      [() => $('#clip-title'), () => $('[data-mode].active', $('#mode-chips')), () => $('[data-mode]', $('#mode-chips'))],
+      { force: true },
+    );
+  }
   renderPairSelector();
 
   const optionsPromise = state.api('/api/import/options').catch((err) => {
@@ -945,18 +1156,15 @@ async function boot() {
     state.options = options;
     if (options) {
       renderWeaveSection();
+    } else {
+      renderWeaveOptionsError(seq);
     }
   });
 
   const captureReady = capturePromise.then((captured) => {
     if (seq !== state.bootSeq) return;
     state.capture = captured;
-    const selectionWords = countSelectionWords(captured?.selectionText);
-    const hasSelection = Boolean(captured && captured.ok && captured.selectionText && selectionWords >= MIN_SELECTION_WORDS);
-    const selBtn = $('[data-mode="selection"]', $('#mode-chips'));
-    if (selBtn) {
-      selBtn.disabled = !hasSelection;
-    }
+    const hasSelection = updateSelectionHint(captured);
 
     if (hasSelection) {
       setMode('selection');

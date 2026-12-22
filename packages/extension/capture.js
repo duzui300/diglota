@@ -41,10 +41,12 @@
   const FORM_VALUE_TAGS = new Set(['input', 'textarea', 'select', 'option']);
   const URL_ATTRS = new Set(['src', 'srcset', 'href', 'poster']);
 
+  const UTF8_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
   function utf8ByteLength(text) {
     const value = String(text || '');
-    if (typeof TextEncoder !== 'undefined') {
-      return new TextEncoder().encode(value).length;
+    if (UTF8_ENCODER) {
+      return UTF8_ENCODER.encode(value).length;
     }
     return value.length;
   }
@@ -112,6 +114,10 @@
     if (el.hidden) return true;
     const ariaHidden = el.getAttribute ? el.getAttribute('aria-hidden') : null;
     if (ariaHidden === 'true') return true;
+    const inlineStyle = el.style;
+    if (inlineStyle && (inlineStyle.display === 'none' || inlineStyle.visibility === 'hidden')) {
+      return true;
+    }
     if (win && typeof win.getComputedStyle === 'function') {
       try {
         const style = win.getComputedStyle(el);
@@ -236,12 +242,14 @@
       return null;
     }
 
+    if (tag !== 'html' && tag !== 'body' && tag !== 'head' && isElementHidden(liveNode, win)) {
+      const stub = doc.createElement(tag);
+      stub.setAttribute('data-diglota-hidden', '1');
+      return stub;
+    }
+
     const clone = doc.createElement(tag);
     copySafeAttributes(liveNode, clone, tag);
-
-    if (tag !== 'html' && tag !== 'body' && tag !== 'head' && isElementHidden(liveNode, win)) {
-      clone.setAttribute('data-diglota-hidden', '1');
-    }
 
     // Never leak user-entered form values or CSRF tokens from logged-in pages.
     if (tag === 'input') {
@@ -257,15 +265,23 @@
       || tag === 'main'
       || String((liveNode.getAttribute && liveNode.getAttribute('role')) || '').toLowerCase() === 'main';
 
-    const shouldFlattenShadow = Boolean(
-      liveNode.shadowRoot
-      && (entersMain || (state.flattenCustomShadows && tag.includes('-'))),
-    );
+    let shouldFlattenShadow = false;
+    if (liveNode.shadowRoot) {
+      if (entersMain) {
+        shouldFlattenShadow = true;
+      } else if (tag.includes('-')) {
+        const flattenCustom = typeof state.shouldFlattenCustomShadows === 'function'
+          ? state.shouldFlattenCustomShadows()
+          : Boolean(state.flattenCustomShadows);
+        shouldFlattenShadow = flattenCustom;
+      }
+    }
 
     const childState = {
       inHead: tag === 'head',
       inMain: entersMain,
       flattenCustomShadows: state.flattenCustomShadows,
+      shouldFlattenCustomShadows: state.shouldFlattenCustomShadows,
       inShadow: shouldFlattenShadow || state.inShadow,
     };
 
@@ -278,11 +294,19 @@
   }
 
   function serializeDocumentForDiglota(doc, win) {
-    const bodyTextLen = String((doc.body && (doc.body.innerText || doc.body.textContent)) || '').trim().length;
+    let cachedBodyText = null;
+    function getBodyText() {
+      if (cachedBodyText === null) {
+        cachedBodyText = String((doc.body && (doc.body.innerText || doc.body.textContent)) || '').trim();
+      }
+      return cachedBodyText;
+    }
+
     const baseState = {
       inHead: false,
       inMain: false,
-      flattenCustomShadows: bodyTextLen < SPARSE_BODY_TEXT_CHARS,
+      flattenCustomShadows: false,
+      shouldFlattenCustomShadows: () => getBodyText().length < SPARSE_BODY_TEXT_CHARS,
       inShadow: false,
     };
 
@@ -325,8 +349,7 @@
     if (utf8ByteLength(html) > MAX_HTML_BYTES) {
       html = '';
       truncated = true;
-      const rawText = String((doc.body && (doc.body.innerText || doc.body.textContent)) || '').trim();
-      fallbackText = rawText.slice(0, MAX_FALLBACK_CHARS);
+      fallbackText = getBodyText().slice(0, MAX_FALLBACK_CHARS);
     }
 
     return { html, fallbackText, truncated };
@@ -359,14 +382,17 @@
     }
 
     let selectionText = '';
+    let selectionCharCount = 0;
     try {
       const sel = typeof targetWin.getSelection === 'function' ? targetWin.getSelection() : null;
       const text = sel ? String(sel.toString ? sel.toString() : sel).trim() : '';
+      selectionCharCount = text.length;
       if (text.length >= MIN_SELECTION_CHARS) {
         selectionText = text.slice(0, MAX_SELECTION_CHARS);
       }
     } catch {
       selectionText = '';
+      selectionCharCount = 0;
     }
 
     const serialized = serializeDocumentForDiglota(targetDoc, targetWin);
@@ -376,6 +402,7 @@
       title: String(targetDoc.title || '').trim().slice(0, MAX_TITLE_CHARS),
       html: serialized.html,
       selectionText,
+      selectionCharCount,
       fallbackText: serialized.fallbackText,
       truncated: serialized.truncated,
     };

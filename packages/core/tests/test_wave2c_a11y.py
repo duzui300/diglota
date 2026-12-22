@@ -85,7 +85,8 @@ def test_wave2c_static_html_contracts() -> None:
     options = OPTIONS_HTML.read_text(encoding="utf-8")
     assert '<label>Extension ID</label>' not in options
     assert 'id="ext-id-label"' in options
-    assert 'id="ext-id" aria-labelledby="ext-id-label"' in options
+    assert 'id="ext-id"' in options
+    assert 'id="ext-id" aria-labelledby=' not in options
     assert "<main>" in options and "</main>" in options
     assert ".btn:focus-visible" in options
     # Ensure every <label> in options.html has a for= attribute

@@ -314,6 +314,46 @@ def test_allowed_extension_ids_allowlist(tmp_path: Path, monkeypatch: pytest.Mon
         application.store.close()
 
 
+def test_firefox_origin_refused_includes_uuid_hint_for_non_uuid_allowlist(tmp_path: Path):
+    other_moz_origin = "moz-extension://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+    # Non-UUID entry (e.g. manifest gecko id clipper@diglota.local) triggers Firefox UUID hint.
+    app_hint, client_hint = _build_env(
+        tmp_path / "hint",
+        allowed_extension_ids=("clipper@diglota.local",),
+    )
+    try:
+        moz_resp = client_hint.get("/api/status", headers={"Origin": MOZ_ORIGIN})
+        assert moz_resp.status_code == 403
+        detail = moz_resp.json()["detail"]
+        assert "extension origin refused" in detail.lower()
+        assert "uuid" in detail.lower()
+        assert "DIGLOT_ALLOWED_EXTENSION_IDS" in detail
+
+        # Chrome origins still get the plain refusal message.
+        chrome_resp = client_hint.get("/api/status", headers={"Origin": CHROME_ORIGIN})
+        assert chrome_resp.status_code == 403
+        assert chrome_resp.json()["detail"] == "extension origin refused"
+    finally:
+        client_hint.close()
+        app_hint.jobs.stop()
+        app_hint.store.close()
+
+    # Valid UUID allowlist mismatch does not append the non-UUID hint.
+    app_uuid, client_uuid = _build_env(
+        tmp_path / "uuid",
+        allowed_extension_ids=("12345678-9abc-4def-8123-456789abcdef",),
+    )
+    try:
+        moz_mismatch = client_uuid.get("/api/status", headers={"Origin": other_moz_origin})
+        assert moz_mismatch.status_code == 403
+        assert moz_mismatch.json()["detail"] == "extension origin refused"
+    finally:
+        client_uuid.close()
+        app_uuid.jobs.stop()
+        app_uuid.store.close()
+
+
 def test_import_inspect_html_text_validation_and_error_shape(ext_env):
     application, client = ext_env
     assert application.weave_tutor is None

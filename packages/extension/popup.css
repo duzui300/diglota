@@ -31,6 +31,7 @@ body {
   top: 0;
   z-index: 10;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -69,6 +70,7 @@ body {
 
 .head-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -128,10 +130,12 @@ body {
 
 @media (max-width: 376px) {
   .head {
+    flex-wrap: wrap;
     padding: 10px 10px;
     gap: 6px;
   }
   .head-right {
+    flex-wrap: wrap;
     gap: 4px;
   }
   .status-pill {
@@ -201,6 +205,10 @@ select:focus-visible {
 
 .section-head {
   margin-bottom: 10px;
+}
+
+#selection-hint {
+  margin: 6px 0 0;
 }
 
 .loading-row {
@@ -475,6 +483,7 @@ fieldset.field > legend {
 }
 
 .job-head {
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 5px;
 }
@@ -485,9 +494,10 @@ fieldset.field > legend {
   font-size: 12.5px;
   font-weight: 600;
   line-height: inherit;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 210px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: none;
+  min-width: 0;
 }
 
 .job-kind {

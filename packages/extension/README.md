@@ -34,7 +34,7 @@ Make sure an AI model is configured in Diglota **Settings** (or `.env`) for weav
 ## Custom port and extension pinning
 
 - **Custom server port.** Open the extension's **Settings** page to enter a custom loopback URL (for example `http://127.0.0.1:9000`) and run **Test connection**.
-- **Pin extension ID.** Copy your extension ID from the extension's **Settings** page and set `DIGLOT_ALLOWED_EXTENSION_IDS=<your-id>` in Diglota's `.env` file to restrict local API access to that exact extension.
+- **Pin extension ID.** Copy your extension ID from the extension's **Settings** page and set `DIGLOT_ALLOWED_EXTENSION_IDS=<your-id>` in Diglota's `.env` file to restrict local API access to that exact extension. On Firefox, Clipper sends a per-profile UUID (shown in Settings) rather than the manifest add-on ID (`clipper@diglota.local`), so always copy the UUID displayed in Settings.
 
 ## Syncing shared assets and packaging
 

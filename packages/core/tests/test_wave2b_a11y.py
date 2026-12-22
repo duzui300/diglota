@@ -70,9 +70,14 @@ def test_static_html_landmarks_and_live_regions() -> None:
         # Verify role="status" appears on the same tag
         line = next(ln for ln in popup.splitlines() if f'id="{status_id}"' in ln)
         assert 'role="status"' in line, f"missing role=status on #{status_id}: {line}"
-    for alert_id in ("offline-panel", "llm-warning", "capture-error", "clip-warnings", "submit-error", "jobs-error"):
+    for alert_id in ("clip-warnings", "submit-error", "jobs-error"):
         line = next(ln for ln in popup.splitlines() if f'id="{alert_id}"' in ln)
         assert 'role="alert"' in line, f"missing role=alert on #{alert_id}: {line}"
+    for interactive_panel_id in ("offline-panel", "llm-warning", "capture-error", "clip-lang-mismatch"):
+        line = next(ln for ln in popup.splitlines() if f'id="{interactive_panel_id}"' in ln)
+        assert 'role="alert"' not in line and 'role="status"' not in line, (
+            f"interactive container #{interactive_panel_id} must not carry live-region role: {line}"
+        )
     assert 'id="live-polite"' in popup
     assert 'id="live-assertive"' in popup
 
