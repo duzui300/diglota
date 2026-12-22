@@ -365,40 +365,43 @@ def test_frontend_profile_driven_metadata_and_no_hardcoded_language_branches() -
 
     import json
 
-    profiles_json = json.dumps([p.to_dict() for p in BUILTIN_PROFILES])
-    script = f"""
+    profiles_json = json.dumps([p.to_dict() for p in BUILTIN_PROFILES], ensure_ascii=False)
+    script = r"""
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import {{ pathToFileURL }} from 'node:url';
+import { pathToFileURL } from 'node:url';
+
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const profiles = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 
 const root = process.cwd();
 const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
 
 const elements = new Map();
-const makeEl = (id) => {{
-  const el = {{ id, dataset: {{}}, innerHTML: '', value: '', textContent: '', title: '' }};
+const makeEl = (id) => {
+  const el = { id, dataset: {}, innerHTML: '', value: '', textContent: '', title: '' };
   elements.set(id, el);
   return el;
-}};
+};
 makeEl('pair-base');
 makeEl('pair-target');
 
-globalThis.document = {{
+globalThis.document = {
   title: '',
-  documentElement: {{ lang: 'en' }},
+  documentElement: { lang: 'en' },
   getElementById: (id) => elements.get(id) || null,
-}};
+};
 
 const lang = await importLocal('packages/ui/static/js/lib/language.js');
-const profiles = {profiles_json};
 const byCode = Object.fromEntries(profiles.map((p) => [p.code, p]));
 
 // 1. hydrateLanguage stores payload.profiles and syncLanguageLabels populates inline selectors.
-lang.hydrateLanguage({{
+lang.hydrateLanguage({
   active: 'en-ja',
   profiles,
-  language: {{ id: 'en-ja', base: byCode.en, target: byCode.ja }},
-}});
+  language: { id: 'en-ja', base: byCode.en, target: byCode.ja },
+});
 lang.syncLanguageLabels();
 assert.equal(lang.getAvailableProfiles().length, 7);
 assert.equal(elements.get('pair-base').value, 'en');
@@ -410,7 +413,7 @@ assert.equal(lang.stemWord('食べました'), '食べ');
 assert.equal(lang.stemWord('歩いた'), '歩');
 
 // 2. Korean declarative stem_rules.
-lang.setLanguagePair({{ id: 'ja-ko', base: byCode.ja, target: byCode.ko }});
+lang.setLanguagePair({ id: 'ja-ko', base: byCode.ja, target: byCode.ko });
 assert.equal(lang.minWordLength(), 2);
 assert.equal(lang.minStemLength(), 2);
 assert.equal(lang.stemWord('걸었다'), '걷');
@@ -419,12 +422,12 @@ assert.equal(lang.stemWord('바라보다'), '바라보');
 assert.equal(lang.stemWord('바다'), '바다');
 
 // 3. French & Spanish declarative stem_rules + no Spanish stopword leakage to English.
-lang.setLanguagePair({{ id: 'en-fr', base: byCode.en, target: byCode.fr }});
+lang.setLanguagePair({ id: 'en-fr', base: byCode.en, target: byCode.fr });
 assert.equal(lang.stemWord("l'eau"), 'eau');
 assert.equal(lang.stemWord('pris'), 'prend');
 assert.equal(lang.stemWord('parlée'), 'parl');
 
-lang.setLanguagePair({{ id: 'fr-en', base: byCode.fr, target: byCode.en }});
+lang.setLanguagePair({ id: 'fr-en', base: byCode.fr, target: byCode.en });
 // Spanish stopword 'el' must NOT be treated as a stopword when target is English.
 assert.equal(lang.isTargetStopword('el'), false);
 assert.equal(lang.isTargetStopword('the'), true);
@@ -432,22 +435,24 @@ assert.equal(lang.isTargetStopword('the'), true);
 assert.equal(lang.selectionTarget('café'), 'English');
 
 // 4. zh-ja Han disambiguation in selectionTarget.
-const zh = {{ code: 'zh', name: 'Chinese', script: 'cjk', word_spaced: false, direction: 'ltr', stopwords: [] }};
-lang.setLanguagePair({{ id: 'zh-ja', base: zh, target: byCode.ja }});
+const zh = { code: 'zh', name: 'Chinese', script: 'cjk', word_spaced: false, direction: 'ltr', stopwords: [] };
+lang.setLanguagePair({ id: 'zh-ja', base: zh, target: byCode.ja });
 assert.equal(lang.selectionTarget('今天天气很好'), 'Japanese');
 assert.equal(lang.selectionTarget('食べました'), 'Chinese');
 
 // 5. RTL direction attribute.
-const ar = {{ code: 'ar', name: 'Arabic', script: 'arabic', direction: 'rtl', word_spaced: true, stopwords: [] }};
-lang.setLanguagePair({{ id: 'en-ar', base: byCode.en, target: ar }});
+const ar = { code: 'ar', name: 'Arabic', script: 'arabic', direction: 'rtl', word_spaced: true, stopwords: [] };
+lang.setLanguagePair({ id: 'en-ar', base: byCode.en, target: ar });
 assert.equal(lang.targetDirection(), 'rtl');
 assert.equal(lang.targetDirAttr(), ' dir="rtl"');
 """
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        input=profiles_json,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         timeout=30,
     )
