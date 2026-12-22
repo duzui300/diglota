@@ -560,6 +560,187 @@ Art becomes **plus personnel** (*more personal*) every time, and critics
     assert app_instance.active_pair.id == "en-es"
 
 
+def test_api_cross_pair_word_lookup_and_explain_use_article_pair(tmp_path):
+    """Cross-pair /api/word/lookup and /api/explain(/stream) must route the article's
+    language_pair through cache keys, glossary, lexicon, and tutor prompts without
+    mutating active_pair or contaminating active-pair caches."""
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from app import server
+    from app.config import Settings
+    from app.tutor import Tutor, cache_key
+
+    corpus_dir = tmp_path / "corpus"
+    data_dir = tmp_path / "data"
+    corpus_dir.mkdir()
+    (corpus_dir / "es-lesson.md").write_text(LESSON, encoding="utf-8")
+
+    fr_lesson = """### Article Identification & Preview
+
+- **Article Title:** Café under the Rain
+- **Author:** Someone
+- **Direct URL:** https://example.com/fr-cafe
+- **Language Pair:** en-fr
+- **Preview:** A French conversation in the rain.
+
+# Café under the Rain
+
+**By Someone**
+
+We waited while the painters **peignent** (*they paint*) near the window,
+and a quiet **chat** watched the rain.
+"""
+    (corpus_dir / "fr-cafe-rain-conversation.md").write_text(fr_lesson, encoding="utf-8")
+
+    settings = Settings(corpus_dir=corpus_dir, data_dir=data_dir, active_pair="en-es")
+    app_instance = server.App(settings)
+    try:
+        # Record every pair passed to lexicons.lookup.
+        lexicon_pairs_seen: list[str] = []
+        orig_lex_lookup = app_instance.lexicons.lookup
+
+        def spy_lex_lookup(term, *, pair=None):
+            lexicon_pairs_seen.append(pair.id if pair is not None else "")
+            return orig_lex_lookup(term, pair=pair)
+
+        app_instance.lexicons.lookup = spy_lex_lookup  # type: ignore[method-assign]
+
+        # Seed an en-es cache entry for a homograph to ensure en-fr does not reuse or overwrite it.
+        es_chat_key = cache_key("gloss", "chat", pair="en-es")
+        app_instance.store.cache_put(es_chat_key, {"gloss": "Spanish chatroom", "lemma": "chat"})
+
+        # Stub LLM client to inspect system/user prompts for gloss, explain, and stream_explain.
+        prompts_seen: list[tuple[str, str, str]] = []
+
+        class _StubClient:
+            model = "stub-model"
+            is_local = False
+
+            def complete_json(self, prompt, *, system="", **kwargs):
+                prompts_seen.append(("gloss", system, prompt))
+                return (
+                    {
+                        "lemma": "chat",
+                        "display": "chat",
+                        "pos": "noun",
+                        "gloss": "cat",
+                        "sense": "feline animal",
+                        "note": "",
+                        "example": "Le chat dort.",
+                        "example_en": "The cat sleeps.",
+                        "related": [],
+                    },
+                    None,
+                )
+
+            def complete(self, prompt, *, system="", **kwargs):
+                prompts_seen.append(("complete", system, prompt))
+                return SimpleNamespace(text="- **Means:** French grammar explanation.")
+
+            def stream_chat(self, system, user, **kwargs):
+                prompts_seen.append(("stream", system, user))
+                yield "- **Means:** "
+                yield "French streamed explanation."
+
+        app_instance.tutor = Tutor(_StubClient(), pair=app_instance.active_pair)  # type: ignore[arg-type]
+        client = TestClient(server.create_app(app_instance))
+
+        # 1. Glossary lookup on the French article hits the en-fr glossary (not en-es).
+        glossed_resp = client.post(
+            "/api/word/lookup",
+            json={
+                "term": "peignent",
+                "sentence": "the painters peignent near the window",
+                "slug": "fr-cafe-rain-conversation",
+            },
+        )
+        assert glossed_resp.status_code == 200, glossed_resp.text
+        glossed_data = glossed_resp.json()
+        assert glossed_data["gloss"] == "they paint"
+        assert glossed_data["source"] == "focus"
+
+        # 2. Uncovered French homograph ("chat") must bypass en-es cache, query lexicon under
+        # en-fr, invoke tutor with French system prompt, and write only to en-fr cache.
+        lookup_resp = client.post(
+            "/api/word/lookup",
+            json={
+                "term": "chat",
+                "sentence": "un chat regarde la pluie",
+                "slug": "fr-cafe-rain-conversation",
+            },
+        )
+        assert lookup_resp.status_code == 200, lookup_resp.text
+        lookup_data = lookup_resp.json()
+        assert lookup_data["gloss"] != "Spanish chatroom"
+        assert lexicon_pairs_seen == ["en-fr"]
+        assert app_instance.store.cache_get(es_chat_key) == {
+            "gloss": "Spanish chatroom",
+            "lemma": "chat",
+        }
+        # Deep tutor lookup forces tutor call and verifies French prompt + en-fr cache isolation.
+        deep_resp = client.post(
+            "/api/word/lookup",
+            json={
+                "term": "chat",
+                "sentence": "un chat regarde la pluie",
+                "slug": "fr-cafe-rain-conversation",
+                "deep": True,
+            },
+        )
+        assert deep_resp.status_code == 200, deep_resp.text
+        assert deep_resp.json()["gloss"] == "cat"
+        gloss_prompts = [sys_p for kind, sys_p, _ in prompts_seen if kind == "gloss"]
+        assert gloss_prompts and "French" in gloss_prompts[-1]
+        assert "Spanish" not in gloss_prompts[-1]
+        assert app_instance.store.cache_get(cache_key("gloss", "chat", pair="en-fr")) is not None
+        assert app_instance.store.cache_get(es_chat_key) == {
+            "gloss": "Spanish chatroom",
+            "lemma": "chat",
+        }
+        assert app_instance.store.lookup_count("chat", language_pair="en-fr") >= 2
+        assert app_instance.store.lookup_count("chat", language_pair="en-es") == 0
+
+        # 3. /api/explain with slug resolves en-fr tutor and isolates cache from en-es.
+        es_explain_key = cache_key("explain", "un chat", "", pair="en-es")
+        app_instance.store.cache_put(es_explain_key, {"explanation": "Spanish cached explain"})
+        exp_resp = client.post(
+            "/api/explain",
+            json={
+                "text": "un chat",
+                "sentence": "un chat regarde la pluie",
+                "slug": "fr-cafe-rain-conversation",
+            },
+        )
+        assert exp_resp.status_code == 200, exp_resp.text
+        assert exp_resp.json()["explanation"] == "- **Means:** French grammar explanation."
+        explain_prompts = [(sys_p, usr_p) for kind, sys_p, usr_p in prompts_seen if kind == "complete"]
+        assert explain_prompts and "French" in explain_prompts[-1][0] and "French" in explain_prompts[-1][1]
+        assert app_instance.store.cache_get(es_explain_key) == {"explanation": "Spanish cached explain"}
+
+        # 4. /api/explain/stream with slug resolves en-fr tutor and isolates cache from en-es.
+        stream_resp = client.post(
+            "/api/explain/stream",
+            json={
+                "text": "la pluie",
+                "sentence": "un chat regarde la pluie",
+                "slug": "fr-cafe-rain-conversation",
+            },
+        )
+        assert stream_resp.status_code == 200, stream_resp.text
+        assert "French streamed explanation." in stream_resp.text
+        stream_prompts = [(sys_p, usr_p) for kind, sys_p, usr_p in prompts_seen if kind == "stream"]
+        assert stream_prompts and "French" in stream_prompts[-1][0] and "French" in stream_prompts[-1][1]
+        assert app_instance.store.cache_get(cache_key("explain", "la pluie", "", pair="en-fr")) is not None
+        assert app_instance.store.cache_get(cache_key("explain", "la pluie", "", pair="en-es")) is None
+
+        # Global active_pair must remain untouched throughout.
+        assert app_instance.active_pair.id == "en-es"
+    finally:
+        app_instance.store.close()
+
+
 def test_a_genuinely_new_lesson_is_not_a_duplicate():
     report = transfer.inspect(
         transfer.share_text(parsed()), library=FakeLibrary([Entry(parsed(

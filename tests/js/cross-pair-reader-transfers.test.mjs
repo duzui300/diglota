@@ -406,4 +406,113 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
     assert.equal(btnSwitch.disabled, false);
     assert.equal(btnDirect.textContent, 'Import only');
   });
+
+  it('explainPassage and selection-bar stream helpers forward article slug and pair', async () => {
+    const { explainPassage } = await import('../../packages/ui/static/js/components/lookup-popover.js');
+    const {
+      streamSelectionExplain,
+      streamSelectionTranslate,
+      wireSelectionBar,
+    } = await import('../../packages/ui/static/js/components/selection-bar.js');
+
+    const seenRequests = [];
+    const origFetch = globalThis.fetch;
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+
+    const makeEl = (id = '') => ({
+      id,
+      hidden: false,
+      textContent: '',
+      innerHTML: '',
+      offsetWidth: 300,
+      offsetHeight: 160,
+      style: {},
+      dataset: {},
+      classList: { contains: () => false, add() {}, remove() {} },
+      setAttribute() {},
+      removeAttribute() {},
+      addEventListener() {},
+      insertAdjacentHTML() {},
+      remove() {},
+      focus() {},
+      contains: () => false,
+      querySelector: () => null,
+      getBoundingClientRect: () => ({ left: 20, top: 40, right: 80, bottom: 60, width: 60, height: 20 }),
+    });
+    const elements = new Map([
+      ['#popover', makeEl('popover')],
+      ['#pop-term', makeEl('pop-term')],
+      ['#pop-sub', makeEl('pop-sub')],
+      ['#pop-body', makeEl('pop-body')],
+      ['#pop-actions', makeEl('pop-actions')],
+      ['#selection-bar', makeEl('selection-bar')],
+      ['#live-polite', makeEl('live-polite')],
+      ['#live-assertive', makeEl('live-assertive')],
+    ]);
+
+    globalThis.window = {
+      scrollX: 0,
+      scrollY: 0,
+      innerWidth: 1024,
+      innerHeight: 768,
+      getSelection: () => ({ isCollapsed: true }),
+    };
+    globalThis.document = {
+      body: { classList: { contains: () => false } },
+      activeElement: null,
+      getElementById(id) { return elements.get(`#${id}`) || null; },
+      querySelector(sel) { return elements.get(sel) || null; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      seenRequests.push({ url, body: init.body ? JSON.parse(init.body) : null });
+      const ssePayload = url.includes('/translate/')
+        ? 'event: done\ndata: {"translation":"the rain","target":"English","cached":false}\n\n'
+        : 'event: done\ndata: {"explanation":"French noun.","cached":false}\n\n';
+      const bytes = new TextEncoder().encode(ssePayload);
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Type': 'text/event-stream' }),
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+      };
+    };
+
+    try {
+      const frPair = resolveLanguagePair('en-fr');
+      const anchor = makeEl('anchor');
+
+      wireSelectionBar('fr-cafe-rain-conversation', frPair);
+      await streamSelectionExplain('la pluie', anchor);
+      await streamSelectionTranslate('la pluie', 'English', anchor);
+      await explainPassage('peignent', 'Les artistes peignent.', anchor, {
+        slug: 'fr-cafe-rain-conversation',
+        pair: frPair,
+      });
+
+      assert.equal(seenRequests.length, 3);
+      assert.equal(seenRequests[0].url, '/api/explain/stream');
+      assert.equal(seenRequests[0].body.slug, 'fr-cafe-rain-conversation');
+      assert.equal(seenRequests[0].body.pair, 'en-fr');
+
+      assert.equal(seenRequests[1].url, '/api/translate/stream');
+      assert.equal(seenRequests[1].body.slug, 'fr-cafe-rain-conversation');
+      assert.equal(seenRequests[1].body.pair, 'en-fr');
+
+      assert.equal(seenRequests[2].url, '/api/explain/stream');
+      assert.equal(seenRequests[2].body.slug, 'fr-cafe-rain-conversation');
+      assert.equal(seenRequests[2].body.pair, 'en-fr');
+    } finally {
+      globalThis.fetch = origFetch;
+      globalThis.document = origDoc;
+      globalThis.window = origWin;
+    }
+  });
 });

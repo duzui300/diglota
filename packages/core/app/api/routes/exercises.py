@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from ...languages import resolve_language_name
+from ...languages import LanguagePair, resolve_language_name
 from ...llm import LLMError
 from ...logging_setup import get_request_id, reset_request_id, set_request_id
 from ...runtime import App
@@ -22,15 +22,20 @@ log = logging.getLogger("diglot.exercises")
 router = APIRouter()
 
 
-def _require_tutor_context() -> tuple[App, Tutor]:
+def _require_tutor_context(
+    *,
+    slug: str | None = None,
+    pair: str | None = None,
+) -> tuple[App, Tutor, LanguagePair]:
     application = require_tutor()
-    tutor = application.tutor
+    resolved_pair = application.pair_for_slug(slug, pair=pair)
+    tutor = application.tutor_for_pair(resolved_pair)
     if tutor is None:
         raise HTTPException(
             503,
             "the tutor is not configured; set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL",
         )
-    return application, tutor
+    return application, tutor, resolved_pair
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -40,10 +45,10 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
 @router.post("/api/explain", response_model=ExplainResponse)
 def explain(body: ExplainBody) -> dict[str, Any]:
     """An on-demand grammar explanation of a selected passage."""
-    application, tutor = _require_tutor_context()
+    application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     if not body.text.strip():
         raise HTTPException(400, "text is required")
-    pair_id = application.active_pair.id
+    pair_id = pair.id
     key = cache_key(
         "explain", body.text.strip().lower(), (body.question or "").strip().lower(), pair=pair_id
     )
@@ -61,13 +66,12 @@ def explain(body: ExplainBody) -> dict[str, Any]:
 @router.post("/api/translate", response_model=TranslateResponse)
 def translate(body: TranslateBody) -> dict[str, Any]:
     """Translate a selected passage into the requested language."""
-    application, tutor = _require_tutor_context()
+    application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
     if len(text) > 1200:
         text = text[:1200]
-    pair = application.active_pair
     target = resolve_language_name(body.target, default_pair=pair)
     key = cache_key("translate", target, text.lower(), pair=pair.id)
     data = application.cached(
@@ -80,11 +84,11 @@ def translate(body: TranslateBody) -> dict[str, Any]:
 @router.post("/api/explain/stream")
 def explain_stream(body: ExplainBody) -> StreamingResponse:
     """Stream a grammar explanation token by token over SSE."""
-    application, tutor = _require_tutor_context()
+    application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
-    pair_id = application.active_pair.id
+    pair_id = pair.id
     key = cache_key("explain", text.lower(), (body.question or "").strip().lower(), pair=pair_id)
     cached = application.store.cache_get(key)
     request_id = get_request_id()
@@ -103,7 +107,7 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
                 if chunk:
                     parts.append(chunk)
                     yield _sse("delta", {"text": chunk})
-            final_text = _trim_answer("".join(parts).strip())
+            final_text = _trim_answer("".join(parts).strip(), pair=pair)
             payload = {"explanation": final_text}
             if final_text:
                 application.store.cache_put(key, payload)
@@ -133,13 +137,12 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
 @router.post("/api/translate/stream")
 def translate_stream(body: TranslateBody) -> StreamingResponse:
     """Stream a sentence translation token by token over SSE."""
-    application, tutor = _require_tutor_context()
+    application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
     if len(text) > 1200:
         text = text[:1200]
-    pair = application.active_pair
     target = resolve_language_name(body.target, default_pair=pair)
     key = cache_key("translate", target, text.lower(), pair=pair.id)
     cached = application.store.cache_get(key)

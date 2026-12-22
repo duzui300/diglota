@@ -3,7 +3,7 @@ import { api, localEntry } from '../lib/api.js';
 import { emitWordSaved } from '../lib/events.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { setTargetLang, targetDirAttr, targetLangAttr } from '../lib/language.js';
+import { getLanguagePair, setTargetLang, targetDirAttr, targetLangAttr } from '../lib/language.js';
 import { restoreFocus, saveFocus } from '../lib/focus.js';
 import { createFrameScheduler, streamSse } from '../lib/sse.js';
 
@@ -179,7 +179,8 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   const controller = startStreamController();
   const pop = openLookupLoading(word, anchor, deep, pair);
 
-  const local = (deep || fresh) ? null : localEntry(word, slug);
+  const isCrossPair = Boolean(pair && pair.id && pair.id !== getLanguagePair().id);
+  const local = (deep || fresh || isCrossPair) ? null : localEntry(word, slug);
   if (local) {
     paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: true, onSaved, pair });
     placePopover(pop, anchor);
@@ -187,11 +188,13 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
 
   const retry = () => lookupWord(word, sentence, slug, anchor, savedTerm, { deep, fresh: true, onSaved, pair });
   const ctx = { word, sentence, slug, anchor, savedTerm, provisional: false, onSaved, pair };
+  const lookupBody = { term: word, sentence: sentence || '', slug: slug || null, deep, fresh };
+  if (pair?.id) lookupBody.pair = pair.id;
   let data;
   try {
     data = await api('/api/word/lookup', {
       method: 'POST',
-      body: { term: word, sentence: sentence || '', slug: slug || null, deep, fresh },
+      body: lookupBody,
       ...(controller ? { signal: controller.signal } : {}),
     });
   } catch (err) {
@@ -347,7 +350,7 @@ function renderEntryActions(data, { word, sentence, slug, anchor, savedTerm, pro
     <button type="button" class="btn sm ghost" id="pop-explain">Explain</button>`;
   $('#pop-deep')?.addEventListener('click', () =>
     lookupWord(word, sentence, slug, anchor, savedTerm, { deep: true, onSaved, pair }));
-  $('#pop-explain').addEventListener('click', () => explainPassage(data.display || word, sentence, anchor));
+  $('#pop-explain').addEventListener('click', () => explainPassage(data.display || word, sentence, anchor, { slug, pair }));
   $('#pop-say').addEventListener('click', () => speak(data.display || word, speakOpts));
   wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved });
 }
@@ -416,9 +419,13 @@ export async function runPopoverStream({ url, body, anchor, onFrame, onFinish, o
   }
 }
 
-export async function explainPassage(text, sentence, anchor) {
+export async function explainPassage(text, sentence, anchor, options = {}) {
   const body = $('#pop-body');
   if (!body) return;
+  const slug = options?.slug || null;
+  const pairId = typeof options?.pair === 'string'
+    ? options.pair
+    : (options?.pair?.id || null);
   $('#pop-explain-out', body)?.remove();
   setPopoverBusy(true);
   announce('Working out the grammar…');
@@ -426,9 +433,13 @@ export async function explainPassage(text, sentence, anchor) {
     '<div class="explanation" id="pop-explain-out"><div class="loading"><span class="spinner" aria-hidden="true"></span> working out the grammar</div></div>');
   placePopover($('#popover'), anchor);
 
+  const reqBody = { text, sentence, question: null };
+  if (slug) reqBody.slug = slug;
+  if (pairId) reqBody.pair = pairId;
+
   await runPopoverStream({
     url: '/api/explain/stream',
-    body: { text, sentence, question: null },
+    body: reqBody,
     anchor,
     onFrame(acc) { const out = $('#pop-explain-out'); if (out) out.innerHTML = mdBlock(acc); },
     onFinish(payload, acc) {

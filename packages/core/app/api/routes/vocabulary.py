@@ -72,9 +72,10 @@ def lookup(body: LookupWordBody) -> dict[str, Any]:
     if not term:
         raise HTTPException(400, "term is required")
 
-    pair_id = _pair_id_for_slug(application, body.slug)
+    pair = application.pair_for_slug(body.slug, pair=body.pair)
+    pair_id = pair.id
     data = application.resolve_word(
-        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh
+        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh, pair=pair
     )
     lemma = str(data.get("lemma") or term)
     application.store.log_lookup(
@@ -139,7 +140,8 @@ def glossary(slug: str | None = None) -> dict[str, Any]:
 def article_glossary(slug: str) -> dict[str, Any]:
     """Return article-scoped offline lexicon entries for uncovered words in ``slug``."""
     application = get_app()
-    index = application.ensure_glossary()
+    pair = application.pair_for_slug(slug)
+    index = application.ensure_glossary(pair=pair)
     compact_keys = index.compact_keys()
     lex_entries = _article_lexicon_entries(application, slug, exclude_keys=compact_keys)
     return {"slug": slug, "entries": lex_entries, "count": len(lex_entries)}

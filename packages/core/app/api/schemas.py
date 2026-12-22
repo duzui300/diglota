@@ -27,6 +27,7 @@ class LookupWordBody(BaseModel):
     term: str = Field(min_length=1, max_length=200)
     sentence: str = Field(default="", max_length=4000)
     slug: str | None = Field(default=None, max_length=200)
+    pair: str | None = Field(default=None, max_length=64)
     deep: bool = False
     fresh: bool = False
 
@@ -111,11 +112,15 @@ class ExplainBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
     sentence: str = Field(default="", max_length=4000)
     question: str | None = Field(default=None, max_length=1000)
+    slug: str | None = Field(default=None, max_length=200)
+    pair: str | None = Field(default=None, max_length=64)
 
 
 class TranslateBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
     target: str = Field(default="Spanish", max_length=64)
+    slug: str | None = Field(default=None, max_length=200)
+    pair: str | None = Field(default=None, max_length=64)
 
 
 class SettingsBody(BaseModel):

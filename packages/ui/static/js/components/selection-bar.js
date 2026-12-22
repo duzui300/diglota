@@ -14,14 +14,21 @@ let interactingWithSelectionBar = false;
 let selectionBarTimer = null;
 let cachedSelectionText = '';
 let cachedSelectionRect = null;
+let selectionSlug = null;
 let selectionPair = null;
 
-export async function streamSelectionExplain(text, anchor) {
+export async function streamSelectionExplain(text, anchor, options = {}) {
+  const slug = options?.slug ?? selectionSlug;
+  const optPair = options?.pair ?? selectionPair;
+  const pairId = typeof optPair === 'string' ? optPair : (optPair?.id || null);
+  const reqBody = { text, sentence: text, question: null };
+  if (slug) reqBody.slug = slug;
+  if (pairId) reqBody.pair = pairId;
   showLookupPanel(text, anchor, 'Explaining grammar…');
   let rendered = false;
   await runPopoverStream({
     url: '/api/explain/stream',
-    body: { text, sentence: text, question: null },
+    body: reqBody,
     anchor,
     onFrame(acc) {
       if (!rendered) {
@@ -44,8 +51,10 @@ export async function streamSelectionExplain(text, anchor) {
   });
 }
 
-export async function streamSelectionTranslate(text, target, anchor, pair = null) {
+export async function streamSelectionTranslate(text, target, anchor, pair = null, slug = null) {
   const p = pair || selectionPair || undefined;
+  const resolvedSlug = slug ?? selectionSlug;
+  const pairId = typeof p === 'string' ? p : (p?.id || null);
   const base = baseName(p);
   const otherLang = target.toLowerCase() === base.toLowerCase() ? targetName(p) : base;
   showLookupPanel(text, anchor, `Translating into ${target}…`);
@@ -53,14 +62,18 @@ export async function streamSelectionTranslate(text, target, anchor, pair = null
   const actions = $('#pop-actions');
   if (actions) {
     actions.innerHTML = `<button type="button" class="btn sm ghost" id="pop-swap-dir">Switch to ${escapeHtml(otherLang)}</button>`;
-    $('#pop-swap-dir')?.addEventListener('click', () => streamSelectionTranslate(text, otherLang, anchor, p));
+    $('#pop-swap-dir')?.addEventListener('click', () => streamSelectionTranslate(text, otherLang, anchor, p, resolvedSlug));
   }
   placePopover($('#popover'), anchor);
+
+  const reqBody = { text, target };
+  if (resolvedSlug) reqBody.slug = resolvedSlug;
+  if (pairId) reqBody.pair = pairId;
 
   let rendered = false;
   await runPopoverStream({
     url: '/api/translate/stream',
-    body: { text, target },
+    body: reqBody,
     anchor,
     onFrame(acc) {
       if (!rendered) {
@@ -181,7 +194,8 @@ function wireBarFocusAndKeys(bar) {
   });
 }
 
-export function wireSelectionBar(_slug = null, pair = null) {
+export function wireSelectionBar(slug = null, pair = null) {
+  selectionSlug = slug || null;
   selectionPair = pair || null;
   hideSelectionBar();
   if (selectionBarBound) return;
@@ -207,9 +221,9 @@ export function wireSelectionBar(_slug = null, pair = null) {
       }
       const anchor = anchorRect || $('#prose');
       if (button.dataset.sel === 'translate') {
-        await streamSelectionTranslate(text, selectionTarget(text, selectionPair || undefined), anchor, selectionPair);
+        await streamSelectionTranslate(text, selectionTarget(text, selectionPair || undefined), anchor, selectionPair, selectionSlug);
       } else {
-        await streamSelectionExplain(text, anchor);
+        await streamSelectionExplain(text, anchor, { slug: selectionSlug, pair: selectionPair });
       }
     });
   });
