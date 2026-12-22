@@ -449,5 +449,6 @@ assert.equal(lang.targetDirAttr(), ' dir="rtl"');
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"

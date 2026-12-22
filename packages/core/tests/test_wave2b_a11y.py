@@ -269,6 +269,7 @@ console.log('wave2b unit dom checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "wave2b unit dom checks passed" in proc.stdout

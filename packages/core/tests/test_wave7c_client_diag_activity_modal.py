@@ -201,14 +201,21 @@ try {
   clearRecentErrors();
   connectJobStream();
   assert.equal(sources.length, 1);
+  assert.equal(sources[0].closed, false);
+
+  // Calling connectJobStream twice closes the first EventSource before creating the second
+  connectJobStream();
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].closed, true, 'second connectJobStream must close prior EventSource');
+  assert.equal(sources[1].closed, false);
 
   // Malformed JSON logs warning and does not throw
-  sources[0].onmessage({ data: '{invalid json' });
+  sources[1].onmessage({ data: '{invalid json' });
   assert.ok(getRecentErrors().some((e) => e.scope === 'jobs' && /Malformed job stream payload/.test(e.message)));
 
   // SSE disconnect shows degraded banner and logs warning; failed fallback poll keeps banner visible
-  sources[0].onerror(new Error('stream dropped'));
-  assert.equal(sources[0].closed, true);
+  sources[1].onerror(new Error('stream dropped'));
+  assert.equal(sources[1].closed, true);
   assert.equal(activityStatus.hidden, false, 'degraded banner must appear on SSE disconnect');
   assert.ok(activityStatus.textContent.length > 0);
 
@@ -237,15 +244,19 @@ try {
 
 console.log('wave7c jobs degraded banner checks passed');
 """
+    started = time.monotonic()
     res = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
+    elapsed = time.monotonic() - started
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "wave7c jobs degraded banner checks passed" in res.stdout
+    assert elapsed < 2.0, f"Expected Node subprocess to exit promptly after stopPolling(), took {elapsed:.2f}s"
 
 
 def test_activity_modal_trap_scrim_and_keyed_reconciliation_browser(tmp_path: Path) -> None:
@@ -436,7 +447,9 @@ def test_activity_modal_trap_scrim_and_keyed_reconciliation_browser(tmp_path: Pa
             assert banner_state["stillOnCancel"] == "job-run"
 
             # Capture a verification screenshot of the open modal drawer with degraded banner & open details
-            page.screenshot(path="/tmp/wave7c_activity_modal.png")
+            screenshot_path = tmp_path / "wave7c_activity_modal.png"
+            page.screenshot(path=str(screenshot_path))
+            assert screenshot_path.is_file() and screenshot_path.stat().st_size > 0
 
             page.evaluate("() => window.__jobsMod.clearJobStreamDegraded()")
             assert page.evaluate("() => document.getElementById('activity-status').hidden") is True

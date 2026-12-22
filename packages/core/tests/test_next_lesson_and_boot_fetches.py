@@ -247,6 +247,7 @@ console.log('node state fetch regression passed');
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     assert "node state fetch regression passed" in proc.stdout

@@ -412,6 +412,7 @@ process.exit(0);
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     assert res.returncode == 0, f"Node SSE test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 

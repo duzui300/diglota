@@ -1348,5 +1348,5 @@ assert.equal(spoken.length, spokenBeforeNeural + 1, 'real HTTP error must still 
 assert.ok(toasts.slice(toastsBeforeNeural).some((t) => t.text.includes('Neural TTS unavailable')));
 spoken[spoken.length - 1].onend();
 """
-    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True)
+    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr or proc.stdout

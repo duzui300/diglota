@@ -271,6 +271,7 @@ console.log('wave2c unit dom checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node unit tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "wave2c unit dom checks passed" in proc.stdout
@@ -784,6 +785,7 @@ try {
         env=env,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 6C Chromium layout checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave6c chromium 360px layout + a11y checks passed" in proc.stdout
@@ -1238,6 +1240,7 @@ try {
                 env=node_env,
                 capture_output=True,
                 text=True,
+                timeout=30,
             )
             assert proc.returncode == 0, f"Wave 7A-4 Chromium checks failed:\n{proc.stdout}\n{proc.stderr}"
             assert "wave7a4 chromium a11y checks passed" in proc.stdout

@@ -621,10 +621,16 @@ const jobsPoller = createPoller(pollJobsTick, {
 
 export function stopPolling() {
   jobsPoller.stop();
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
 }
 
 export function connectJobStream() {
   stopPolling();
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
   if (typeof window === 'undefined' || !window.EventSource) {
     pollJobs();
     return;
@@ -660,7 +666,7 @@ export function connectJobStream() {
     pollJobs();
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(() => {
-      stopPolling();
+      reconnectTimer = null;
       connectJobStream();
     }, 30000);
   };

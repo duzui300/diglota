@@ -377,5 +377,5 @@ if (message.startsWith('[') || message.includes('{{"type"')) {{
 }}
 console.log('OK:', message);
 """
-    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False)
+    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False, timeout=30)
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
