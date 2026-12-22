@@ -3,11 +3,21 @@ import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js'
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
 import { renderJobCardHtml } from './vendor/job-card.js';
+import {
+  isActiveJobStatus,
+  targetLabelForJob as resolveTargetLabelForJob,
+} from './vendor/job-status.js';
+import { createPoller } from './vendor/poller.js';
+import { countSelectionWords, primaryLangSubtag } from './vendor/text-utils.js';
+import {
+  THEME_LABELS,
+  THEME_STORAGE_KEY,
+  applyThemeToDocument,
+  nextTheme,
+  resolveTheme,
+} from './vendor/theme.js';
 import { capSourceUrl, capText, capTitleHint } from './lib/payload.js';
 
-const THEMES = ['paper', 'sepia', 'night'];
-const THEME_LABELS = { paper: 'Paper', sepia: 'Sepia', night: 'Night' };
-const THEME_KEY = 'diglota.theme';
 const DEFAULT_SUBMIT_LABEL = 'Weave & save to Diglota';
 const MIN_SELECTION_WORDS = 120;
 
@@ -27,31 +37,11 @@ const state = {
   jobs: [],
   lastJobStatuses: new Map(),
   jobStatusesInitialized: false,
-  pollTimer: null,
-  pollActive: false,
-  pollInFlight: false,
   jobCardHtmlCache: new Map(),
   jobsListBound: false,
   lastJobsListHtml: '',
   theme: 'paper',
 };
-
-function countSelectionWords(text) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return 0;
-  const spaced = trimmed.split(/\s+/).filter(Boolean);
-  if (spaced.length === 1 && spaced[0].length >= 1000) {
-    return Math.floor(spaced[0].length / 5);
-  }
-  const cjk = (trimmed.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) || []).length;
-  return Math.max(spaced.length, Math.floor(cjk / 2));
-}
-
-function primaryLangSubtag(lang) {
-  const raw = String(lang || '').trim().toLowerCase();
-  if (!raw) return '';
-  return raw.split(/[-_]/)[0];
-}
 
 function sendBg(payload) {
   return chrome.runtime.sendMessage(payload);
@@ -62,14 +52,10 @@ function targetLabelFromStatus(status) {
 }
 
 function targetLabelForJob(job) {
-  const pairId = job?.result?.language_pair || job?.language_pair || '';
-  if (pairId && Array.isArray(state.status?.languages)) {
-    const match = state.status.languages.find((p) => p.id === pairId);
-    if (match) {
-      return match.target?.name || match.target_name || match.label || targetLabelFromStatus(state.status);
-    }
-  }
-  return job?.targetLabel || targetLabelFromStatus(state.status);
+  return resolveTargetLabelForJob(job, {
+    pairs: state.status?.languages,
+    fallback: targetLabelFromStatus(state.status),
+  });
 }
 
 function pairCodeFromStatus(status) {
@@ -84,19 +70,12 @@ function isWeaveReady(status) {
 }
 
 async function initTheme() {
-  const stored = await chrome.storage.local.get([THEME_KEY]);
-  let chosen = stored[THEME_KEY];
-  if (!THEMES.includes(chosen)) {
-    chosen = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'night'
-      : 'paper';
-  }
-  applyTheme(chosen);
+  const stored = await chrome.storage.local.get([THEME_STORAGE_KEY]);
+  applyTheme(resolveTheme(stored[THEME_STORAGE_KEY]));
 }
 
 function applyTheme(theme) {
-  state.theme = THEMES.includes(theme) ? theme : 'paper';
-  document.documentElement.dataset.theme = state.theme;
+  state.theme = applyThemeToDocument(theme);
   const btn = $('#btn-theme');
   const label = THEME_LABELS[state.theme] || 'Paper';
   if (btn) {
@@ -108,9 +87,9 @@ function applyTheme(theme) {
 }
 
 async function cycleTheme() {
-  const next = THEMES[(THEMES.indexOf(state.theme) + 1) % THEMES.length];
+  const next = nextTheme(state.theme);
   applyTheme(next);
-  await chrome.storage.local.set({ [THEME_KEY]: next });
+  await chrome.storage.local.set({ [THEME_STORAGE_KEY]: next });
 }
 
 function setStatusPill({ online, text, title }) {
@@ -649,7 +628,7 @@ function announceJobStatusTransitions(jobs) {
       );
     } else if (status === 'cancelled') {
       announce(`Weaving cancelled: ${title}`, { politeness: 'polite' });
-    } else if (prevStatus === undefined && (status === 'queued' || status === 'running')) {
+    } else if (prevStatus === undefined && isActiveJobStatus(status)) {
       announce(`Weaving started: ${title}`, { politeness: 'polite' });
     }
     state.lastJobStatuses.set(id, status);
@@ -712,7 +691,7 @@ function renderJobs() {
     }
   }
 
-  const hasActive = state.jobs.some((job) => job.status === 'running' || job.status === 'queued');
+  const hasActive = state.jobs.some((job) => isActiveJobStatus(job.status));
   if (hasActive) {
     startPopupPolling();
   } else {
@@ -720,45 +699,29 @@ function renderJobs() {
   }
 }
 
-function scheduleNextPopupPoll() {
-  if (!state.pollActive || state.pollTimer) return;
-  state.pollTimer = setTimeout(async () => {
-    state.pollTimer = null;
-    if (!state.pollActive) return;
-    if (state.pollInFlight) {
-      scheduleNextPopupPoll();
-      return;
+const popupPoller = createPoller(
+  async () => {
+    const res = await sendBg({ action: 'pollNow' });
+    if (popupPoller.isActive() && res && Array.isArray(res.jobs)) {
+      state.jobs = res.jobs;
+      renderJobs();
     }
-    state.pollInFlight = true;
-    try {
-      const res = await sendBg({ action: 'pollNow' });
-      if (state.pollActive && res && Array.isArray(res.jobs)) {
-        state.jobs = res.jobs;
-        renderJobs();
-      }
-    } catch (err) {
+  },
+  {
+    intervalMs: 1500,
+    immediate: false,
+    onError: (err) => {
       logWarn('popup', 'Popup job poll failed', err);
-    } finally {
-      state.pollInFlight = false;
-      if (state.pollActive) {
-        scheduleNextPopupPoll();
-      }
-    }
-  }, 1500);
-}
+    },
+  },
+);
 
 function startPopupPolling() {
-  if (state.pollActive) return;
-  state.pollActive = true;
-  scheduleNextPopupPoll();
+  popupPoller.start();
 }
 
 function stopPopupPolling() {
-  state.pollActive = false;
-  if (state.pollTimer) {
-    clearTimeout(state.pollTimer);
-    state.pollTimer = null;
-  }
+  popupPoller.stop();
 }
 
 async function handleSubmit() {

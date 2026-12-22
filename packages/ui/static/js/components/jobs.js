@@ -4,6 +4,12 @@ import { logError, logWarn } from '../lib/diag.js';
 import { getAvailablePairs, getLanguagePair, targetName } from '../lib/language.js';
 import { cleanJobTitle, renderJobCardHtml } from '../lib/job-card.js';
 import {
+  isActiveJobStatus,
+  isSettledJobStatus,
+  targetLabelForJob as resolveTargetLabelForJob,
+} from '../lib/job-status.js';
+import { createPoller } from '../lib/poller.js';
+import {
   focusFirst,
   restoreFocus,
   saveFocus,
@@ -32,13 +38,12 @@ const EMPTY_ACTIVITY_HTML = `<p class="muted small" data-activity-empty="1" styl
       No active weaves. Lessons you weave in the background will appear here.</p>`;
 
 let eventSource = null;
-let pollTimer = null;
-let pollActive = false;
-let pollInFlight = false;
 let reconnectTimer = null;
 let jobsInitialized = false;
 let activityPreviousFocus = null;
 let degradedMessage = '';
+
+export { isActiveJobStatus, isSettledJobStatus };
 
 export function onJobUpdate(fn) {
   if (typeof fn !== 'function') return () => {};
@@ -47,22 +52,11 @@ export function onJobUpdate(fn) {
 }
 
 export function targetLabelForJob(job) {
-  const pairId = job?.result?.language_pair || job?.language_pair || '';
-  if (pairId) {
-    const match = getAvailablePairs().find((p) => p.id === pairId);
-    if (match?.target?.name) return match.target.name;
-    const active = getLanguagePair();
-    if (active?.id === pairId && active?.target?.name) return active.target.name;
-  }
-  return targetName();
-}
-
-export function isActiveJobStatus(status) {
-  return status === 'running' || status === 'queued';
-}
-
-export function isSettledJobStatus(status) {
-  return status === 'done' || status === 'failed' || status === 'cancelled';
+  return resolveTargetLabelForJob(job, {
+    pairs: getAvailablePairs(),
+    activePair: getLanguagePair(),
+    fallback: targetName(),
+  });
 }
 
 export function classifyJobTransition(prevJob, nextJob, { alreadyNotified = false } = {}) {
@@ -600,12 +594,33 @@ export function initJobs() {
   if (list) ensureJobContainerBound(list, false);
 }
 
+async function pollJobsTick() {
+  const data = await api('/api/jobs');
+  clearJobStreamDegraded();
+  const jobs = data.jobs || [];
+  jobs.forEach((job) => {
+    const known = jobState.get(job.id);
+    if (!isActiveJobStatus(job.status) && !known) notifiedJobs.add(job.id);
+    applyJobUpdate(job, { render: false });
+  });
+  renderActivity();
+  refreshJobPill();
+  $$('[data-job-detail]').forEach((el) => {
+    if (el.dataset.jobDetail) renderJobDetail(el.dataset.jobDetail);
+  });
+}
+
+const jobsPoller = createPoller(pollJobsTick, {
+  intervalMs: 4000,
+  immediate: true,
+  onError: (err) => {
+    logWarn('jobs', 'Fallback job poll failed', err);
+    setJobStreamDegraded('Live job updates unavailable — retrying…');
+  },
+});
+
 export function stopPolling() {
-  pollActive = false;
-  if (pollTimer) {
-    clearTimeout(pollTimer);
-    pollTimer = null;
-  }
+  jobsPoller.stop();
 }
 
 export function connectJobStream() {
@@ -652,36 +667,7 @@ export function connectJobStream() {
 }
 
 export function pollJobs() {
-  if (pollActive) return;
-  pollActive = true;
-  const tick = async () => {
-    if (!pollActive || pollInFlight) return;
-    pollInFlight = true;
-    try {
-      const data = await api('/api/jobs');
-      clearJobStreamDegraded();
-      const jobs = data.jobs || [];
-      jobs.forEach((job) => {
-        const known = jobState.get(job.id);
-        if (!isActiveJobStatus(job.status) && !known) notifiedJobs.add(job.id);
-        applyJobUpdate(job, { render: false });
-      });
-      renderActivity();
-      refreshJobPill();
-      $$('[data-job-detail]').forEach((el) => {
-        if (el.dataset.jobDetail) renderJobDetail(el.dataset.jobDetail);
-      });
-    } catch (err) {
-      logWarn('jobs', 'Fallback job poll failed', err);
-      setJobStreamDegraded('Live job updates unavailable — retrying…');
-    } finally {
-      pollInFlight = false;
-      if (pollActive) {
-        pollTimer = setTimeout(tick, 4000);
-      }
-    }
-  };
-  tick();
+  jobsPoller.start();
 }
 
 export async function loadJobs() {

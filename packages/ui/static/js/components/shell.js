@@ -4,6 +4,7 @@
  */
 
 import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { applyThemeToDocument } from '../lib/theme.js';
 import {
   baseCode,
   baseName,
@@ -30,7 +31,7 @@ export function syncShellPrefs({
 }) {
   if (typeof document === 'undefined') return;
 
-  document.documentElement.dataset.theme = theme;
+  applyThemeToDocument(theme);
   document.documentElement.style.setProperty('--reader-size', `${size}px`);
   document.body.classList.toggle('reading-mode-fade', readingMode === 'fade');
   document.body.classList.toggle('reading-mode-target', readingMode === 'target');

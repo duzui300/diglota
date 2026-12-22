@@ -265,6 +265,7 @@ class LanguageProfile:
             "min_stem_length": self.min_stem_length,
             "min_source_length": self.min_source_length,
             "derived_suffixes": list(self.derived_suffixes),
+            "abbreviations": list(self.abbreviations),
             "stem_rules": dict(self.stem_rules),
             "tts_locales": list(self.tts_locales),
             "tts_rate": self.tts_rate,
