@@ -127,13 +127,7 @@ async function route() {
 }
 
 window.addEventListener('hashchange', () => {
-  if (location.hash === '#view') {
-    const view = $('#view');
-    if (view) {
-      try { view.focus({ preventScroll: true }); } catch { view.focus(); }
-    }
-    return;
-  }
+  if (location.hash === '#view') return;
   route();
 });
 
@@ -143,7 +137,7 @@ if (skipLink) {
     event.preventDefault();
     const view = $('#view');
     if (view) {
-      try { view.focus({ preventScroll: true }); } catch { view.focus(); }
+      try { view.focus({ preventScroll: false }); } catch { view.focus(); }
     }
   });
 }
