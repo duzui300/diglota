@@ -267,8 +267,7 @@ function stopActiveAudio() {
 
 function cancelActiveSpeech({ synth = true, audio = true } = {}) {
   clearActiveTimers();
-  abortTtsController('active');
-  abortTtsController('prefetch');
+  abortAllTtsControllers();
   const settle = activeFinish;
   activeFinish = null;
   activeUtterance = null;
@@ -891,7 +890,12 @@ function playAudioUrl(url, isValid) {
       resolve({ status: 'canceled' });
       return;
     }
+    const prevFinish = activeFinish;
+    activeFinish = null;
     stopActiveAudio();
+    if (typeof prevFinish === 'function') {
+      try { prevFinish({ status: 'canceled' }); } catch {}
+    }
     const audio = new Audio(url);
     activeAudio = audio;
     activeAudioUrl = url;
@@ -1045,6 +1049,7 @@ export function pauseReading() {
   if (reader.state !== 'playing') return;
   reader.state = 'paused';
   reader.token += 1;
+  speakSeq += 1;
   cancelActiveSpeech();
   if (reader.node) highlight(reader.node, { paused: true });
   syncPlayerUi();
@@ -1062,6 +1067,7 @@ export function resumeReading() {
 export function stopReading() {
   reader.state = 'idle';
   reader.token += 1;
+  speakSeq += 1;
   reader.index = -1;
   reader.runIndex = 0;
   reader.total = 0;
@@ -1160,6 +1166,7 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
   }
 
   reader.token += 1;
+  speakSeq += 1;
   const myToken = reader.token;
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   const hadActiveSynth = Boolean(synth && (synth.speaking || synth.pending));
@@ -1262,7 +1269,6 @@ export function speak(text, roleOrOptions = 'target') {
 
   if (useNeuralTts()) {
     cancelActiveSpeech();
-    abortTtsController('snippet');
     fetchTtsAudioUrl(cleaned, role, rate, { slot: 'snippet' })
       .then((url) => {
         if (!isValid()) return null;

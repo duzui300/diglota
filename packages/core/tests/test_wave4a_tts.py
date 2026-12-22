@@ -1212,7 +1212,80 @@ assert.equal(inflightCount, 0);
 assert.equal(spoken.length, spokenBeforeNeural);
 assert.equal(toasts.length, toastsBeforeNeural);
 
-// 10e. Real non-abort HTTP error still falls back to Web Speech and emits fallback toast
+// 10e. Snippet-in-flight -> readAloud() and stopReading() abort & invalidate snippet even if fetch resolves late
+fetchMode = 'ignore-abort';
+proseSentences.length = 0;
+const raceSent = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'oracion lectura')]);
+proseSentences.push(raceSent);
+
+const fetchStartRace = fetchLog.length;
+const audioStartRace = audioInstances.length;
+const revokedBeforeRace = revokedBlobUrls.length;
+
+speak('palabra en vuelo');
+await flushMicrotasks();
+const raceSnippetReq = fetchLog[fetchStartRace];
+assert.equal(raceSnippetReq.text, 'palabra en vuelo');
+assert.equal(raceSnippetReq.signal.aborted, false);
+
+let raceReadSettled = false;
+const raceReadPromise = readAloud(raceSent).then(() => { raceReadSettled = true; });
+await flushMicrotasks();
+
+assert.equal(raceSnippetReq.signal.aborted, true, 'readAloud() must abort in-flight snippet request');
+const raceActiveReq = fetchLog[fetchStartRace + 1];
+assert.equal(raceActiveReq.text, 'oracion lectura');
+assert.equal(raceActiveReq.signal.aborted, false);
+
+// Start read-aloud audio
+raceActiveReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartRace + 1);
+const raceReadAudio = audioInstances[audioInstances.length - 1];
+assert.equal(raceReadAudio.paused, false);
+assert.equal(reader.state, 'playing');
+
+// Late snippet resolution despite abort must revoke blob, leave read-aloud audio untouched, and never clobber activeFinish
+const createdBeforeLateSnippet = createdBlobUrls.length;
+raceSnippetReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(createdBlobUrls.length, createdBeforeLateSnippet + 1);
+const lateSnippetUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeRace).includes(lateSnippetUrl), 'late snippet blob URL must be revoked');
+assert.equal(audioInstances.length, audioStartRace + 1, 'late snippet must not start Audio over read-aloud');
+assert.equal(raceReadAudio.paused, false, 'late snippet must not pause read-aloud Audio');
+assert.equal(reader.state, 'playing');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// Finishing read-aloud audio settles readAloud() cleanly
+raceReadAudio.onended();
+await new Promise((r) => setTimeout(r, 150));
+await raceReadPromise;
+assert.equal(raceReadSettled, true, 'readAloud() promise must settle after audio ends');
+assert.equal(reader.state, 'idle');
+
+// stopReading() also aborts & invalidates an in-flight snippet even if fetch resolves late
+const fetchStartStopSnippet = fetchLog.length;
+const audioStartStopSnippet = audioInstances.length;
+const revokedBeforeStopSnippet = revokedBlobUrls.length;
+speak('palabra detenida');
+await flushMicrotasks();
+const stopSnippetReq = fetchLog[fetchStartStopSnippet];
+assert.equal(stopSnippetReq.signal.aborted, false);
+
+stopReading();
+assert.equal(stopSnippetReq.signal.aborted, true, 'stopReading() must abort in-flight snippet request');
+stopSnippetReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+const lateStopSnippetUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeStopSnippet).includes(lateStopSnippetUrl), 'late stopped snippet blob URL must be revoked');
+assert.equal(audioInstances.length, audioStartStopSnippet, 'late stopped snippet must not start Audio');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10f. Real non-abort HTTP error still falls back to Web Speech and emits fallback toast
+fetchMode = 'respect-abort';
 const fetchStartErr = fetchLog.length;
 speak('error real');
 await flushMicrotasks();
