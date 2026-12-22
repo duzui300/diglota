@@ -1,11 +1,9 @@
 import { $, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel } from '../lib/language.js';
+import { primaryLangSubtag } from '../lib/text-utils.js';
 
-export function primaryLangSubtag(tag) {
-  const cleaned = String(tag || '').trim().toLowerCase().replace(/_/g, '-');
-  return cleaned ? cleaned.split('-')[0] : '';
-}
+export { primaryLangSubtag };
 
 export function findPairById(pairId) {
   const id = String(pairId || '').trim().toLowerCase();

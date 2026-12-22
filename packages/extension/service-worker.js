@@ -1,6 +1,13 @@
 import { createApiClient } from './vendor/api.js';
 import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { cleanJobTitle } from './vendor/job-card.js';
+import {
+  buildSettledJobNotification,
+  isActiveJobStatus,
+  isSettledJobStatus,
+  mergePolledJob,
+} from './vendor/job-status.js';
+import { countSelectionWords } from './vendor/text-utils.js';
 import { capSourceUrl, capText, capTitleHint } from './lib/payload.js';
 import { discoverServer, normalizeServerUrl } from './lib/server.js';
 
@@ -25,31 +32,12 @@ const MENU_PAGE = 'diglota-weave-page';
 const MENU_SELECTION = 'diglota-weave-selection';
 const MIN_SELECTION_WORDS = 120;
 
-function countSelectionWords(text) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return 0;
-  const spaced = trimmed.split(/\s+/).filter(Boolean);
-  if (spaced.length === 1 && spaced[0].length >= 1000) {
-    return Math.floor(spaced[0].length / 5);
-  }
-  const cjk = (trimmed.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) || []).length;
-  return Math.max(spaced.length, Math.floor(cjk / 2));
-}
-
 let storageQueue = Promise.resolve();
 
 function enqueueStorageOp(fn) {
   const run = storageQueue.then(fn, fn);
   storageQueue = run.catch(() => {});
   return run;
-}
-
-function isActiveStatus(status) {
-  return status === 'running' || status === 'queued';
-}
-
-function isSettledStatus(status) {
-  return status === 'done' || status === 'failed' || status === 'cancelled';
 }
 
 async function readStorage(keys) {
@@ -84,7 +72,7 @@ async function saveStoredJobs(jobs) {
 }
 
 async function syncAlarm(jobs) {
-  const hasActive = jobs.some((job) => isActiveStatus(job.status));
+  const hasActive = jobs.some((job) => isActiveJobStatus(job.status));
   if (hasActive) {
     await chrome.alarms.create(POLL_ALARM, { periodInMinutes: 0.5 });
   } else {
@@ -93,7 +81,7 @@ async function syncAlarm(jobs) {
 }
 
 async function updateBadge(jobs, badgeFlagOverride) {
-  const activeCount = jobs.filter((job) => isActiveStatus(job.status)).length;
+  const activeCount = jobs.filter((job) => isActiveJobStatus(job.status)).length;
   if (activeCount > 0) {
     await chrome.action.setBadgeBackgroundColor({ color: TEAL_BADGE });
     await chrome.action.setBadgeText({ text: String(activeCount) });
@@ -137,7 +125,7 @@ function trackJob(job, { baseUrl, targetLabel } = {}) {
       || normalizeServerUrl(existing?.baseUrl)
       || '';
     const keepExisting = Boolean(
-      existing && isSettledStatus(existing.status) && isActiveStatus(job.status),
+      existing && isSettledJobStatus(existing.status) && isActiveJobStatus(job.status),
     );
     const entry = keepExisting
       ? {
@@ -202,8 +190,8 @@ async function cancelJob(jobId, messageBaseUrl) {
   return pollJobsNow();
 }
 
-async function pollJobsNow() {
-  const snapshot = await enqueueStorageOp(async () => {
+function collectPollTargets() {
+  return enqueueStorageOp(async () => {
     const data = await readStorage([
       STORAGE_KEYS.jobs,
       STORAGE_KEYS.lastBaseUrl,
@@ -215,12 +203,7 @@ async function pollJobsNow() {
     const fallbackBase = normalizeServerUrl(data[STORAGE_KEYS.lastBaseUrl])
       || normalizeServerUrl(data[STORAGE_KEYS.serverUrl])
       || '';
-    const activeJobs = jobs.filter((job) => isActiveStatus(job.status));
-    if (!activeJobs.length) {
-      await syncAlarm(jobs);
-      await updateBadge(jobs, badgeFlag);
-      return { earlyJobs: jobs, targets: [] };
-    }
+    const activeJobs = jobs.filter((job) => isActiveJobStatus(job.status));
     const targets = activeJobs
       .map((job) => ({
         id: job.id,
@@ -234,13 +217,11 @@ async function pollJobsNow() {
     }
     return { earlyJobs: null, targets };
   });
+}
 
-  if (snapshot.earlyJobs !== null) {
-    return snapshot.earlyJobs;
-  }
-
+async function fetchPolledJobs(targets) {
   const fetched = new Map();
-  await Promise.all(snapshot.targets.map(async ({ id, baseUrl }) => {
+  await Promise.all(targets.map(async ({ id, baseUrl }) => {
     const client = createApiClient({ baseUrl });
     try {
       const fresh = await client(`/api/jobs/${encodeURIComponent(id)}`);
@@ -253,8 +234,11 @@ async function pollJobsNow() {
       }
     }
   }));
+  return fetched;
+}
 
-  const { saved, pendingNotifications } = await enqueueStorageOp(async () => {
+function reconcilePolledJobs(fetched) {
+  return enqueueStorageOp(async () => {
     const data = await readStorage([
       STORAGE_KEYS.jobs,
       STORAGE_KEYS.notified,
@@ -268,36 +252,15 @@ async function pollJobsNow() {
 
     const mergedJobs = currentJobs.map((job) => {
       const outcome = fetched.get(job.id);
-      if (!outcome || !isActiveStatus(job.status)) {
-        return job;
-      }
-      if (outcome.expired) {
-        return { ...job, status: 'cancelled', error: 'Job expired on server.' };
-      }
-      const merged = {
-        ...job,
-        ...outcome.fresh,
-        baseUrl: normalizeServerUrl(job.baseUrl) || outcome.baseUrl,
-        targetLabel: job.targetLabel || '',
-      };
-      if (isSettledStatus(merged.status) && !notified.has(merged.id)) {
+      const merged = mergePolledJob(job, outcome, { normalizeBaseUrl: normalizeServerUrl });
+      if (merged !== job && !outcome?.expired && isSettledJobStatus(merged.status) && !notified.has(merged.id)) {
         notified.add(merged.id);
-        const title = cleanJobTitle(merged.title).slice(0, 80) || 'Diglota lesson';
-        if (merged.status === 'done') {
-          if (newBadgeFlag !== 'failed') newBadgeFlag = 'done';
-          const words = merged.result?.words ? `${merged.result.words} words ready to read.` : 'Lesson ready to read.';
-          notifications.push({
-            id: `diglota-job:${merged.id}`,
-            title: `Ready: ${title}`,
-            message: words,
-          });
-        } else if (merged.status === 'failed') {
-          newBadgeFlag = 'failed';
-          notifications.push({
-            id: `diglota-job:${merged.id}`,
-            title: `Weave failed: ${title}`,
-            message: String(merged.error || 'Could not weave this page.').slice(0, 160),
-          });
+        const settled = buildSettledJobNotification(merged, { cleanTitle: cleanJobTitle });
+        if (settled) {
+          if (settled.badgeFlag === 'failed' || newBadgeFlag !== 'failed') {
+            newBadgeFlag = settled.badgeFlag;
+          }
+          notifications.push(settled.notification);
         }
       }
       return merged;
@@ -316,6 +279,16 @@ async function pollJobsNow() {
     await updateBadge(nextSaved, badgeFlag);
     return { saved: nextSaved, pendingNotifications: notifications };
   });
+}
+
+async function pollJobsNow() {
+  const snapshot = await collectPollTargets();
+  if (snapshot.earlyJobs !== null) {
+    return snapshot.earlyJobs;
+  }
+
+  const fetched = await fetchPolledJobs(snapshot.targets);
+  const { saved, pendingNotifications } = await reconcilePolledJobs(fetched);
 
   if (pendingNotifications.length) {
     await Promise.all(
@@ -488,7 +461,7 @@ async function handleContextMenuWeave(info, tab) {
     logWarn('sw', 'Failed to enrich queued job', err, { jobId: queued.job_id });
   }
 
-  if (isActiveStatus(job.status)) {
+  if (isActiveJobStatus(job.status)) {
     await notify(
       `diglota-started:${job.id}`,
       'Weaving in Diglota',

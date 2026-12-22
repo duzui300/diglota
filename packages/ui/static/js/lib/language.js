@@ -1,91 +1,5 @@
 import { escapeHtml, escapeRegExp, fold } from './dom.js';
-
-const DEFAULT_BASE_STOPWORDS = [
-  'the', 'and', 'for', 'that', 'with', 'this', 'from', 'have', 'been', 'were',
-  'are', 'was', 'will', 'would', 'could', 'should', 'they', 'them', 'their',
-  'there', 'here', 'what', 'when', 'where', 'which', 'while', 'whose', 'about',
-  'into', 'over', 'than', 'then', 'more', 'most', 'some', 'such', 'only',
-  'also', 'just', 'very', 'much', 'many', 'other', 'these', 'those', 'your',
-  'our', 'ours', 'its', 'does', 'did', 'doing', 'done', 'make', 'makes', 'made',
-  'a', 'an', 'of', 'in', 'on', 'at', 'by', 'to', 'as', 'is', 'am', 'it', 'or',
-  'but', 'not', 'no', 'nor', 'so', 'if', 'be', 'being', 'do', 'has', 'had',
-  'can', 'may', 'might', 'must', 'my', 'me', 'we', 'us', 'he', 'she', 'his',
-  'her', 'him', 'one', 'two', 'all', 'any', 'out', 'up', 'down', 'off', 'own',
-  'same', 'too', 'why', 'how', 'who', 'whom', 'both', 'each', 'few', 'i',
-];
-
-const DEFAULT_SPANISH_STOPWORDS = [
-  'el', 'la', 'los', 'las', 'de', 'que', 'en', 'con', 'para', 'por',
-  'un', 'una', 'es', 'son', 'se', 'del', 'al', 'y', 'o', 'su',
-  'me', 'te', 'nos', 'os', 'lo', 'le',
-];
-
-const DEFAULT_PAIR = {
-  id: 'en-es',
-  label: 'English → Spanish',
-  base: {
-    code: 'en',
-    name: 'English',
-    native_name: 'English',
-    script: 'latin',
-    direction: 'ltr',
-    word_spaced: true,
-    cased: true,
-    nouns_capitalized: false,
-    proficiency_scale: 'CEFR',
-    proficiency_levels: ['A1', 'A2', 'B1', 'B2', 'C1'],
-    min_word_length: 3,
-    min_stem_length: 3,
-    min_source_length: 4,
-    derived_suffixes: [],
-    stem_rules: {},
-    tts_locales: ['en-US', 'en-GB', 'en'],
-    tts_rate: 1.0,
-    accent_chars: '',
-    stopwords: DEFAULT_BASE_STOPWORDS,
-    reading_aids: [],
-  },
-  target: {
-    code: 'es',
-    name: 'Spanish',
-    native_name: 'Español',
-    script: 'latin',
-    direction: 'ltr',
-    word_spaced: true,
-    cased: true,
-    nouns_capitalized: false,
-    proficiency_scale: 'CEFR',
-    proficiency_levels: ['A1', 'A2', 'B1', 'B2', 'C1'],
-    min_word_length: 3,
-    min_stem_length: 3,
-    min_source_length: 4,
-    derived_suffixes: [],
-    stem_rules: {
-      normalize: 'fold',
-      pre_suffixes: ['se', 'me', 'te', 'nos', 'os', 'lo', 'la', 'le', 'los', 'las', 'les'],
-      pre_suffix_min_len: 7,
-      replacements: [['ue', 'o'], ['ie', 'e']],
-      suffixes: ['ando', 'iendo', 'ado', 'ido', 'ar', 'er', 'ir', 'es', 'os', 'as', 'o', 'a', 'e', 's'],
-      post_suffix_replacements: [['qu', 'c'], ['gu', 'g']],
-      min_stem: 3,
-      max_len: 6,
-    },
-    tts_locales: ['es-ES', 'es-MX', 'es-US', 'es-AR', 'es-CO', 'es'],
-    tts_rate: 0.92,
-    accent_chars: 'áéíóúñü¿¡ÁÉÍÓÚÑÜ',
-    stopwords: DEFAULT_SPANISH_STOPWORDS,
-    reading_aids: [
-      {
-        id: 'ipa',
-        kind: 'phonetic',
-        label: 'IPA',
-        default_mode: 'off',
-        applies_to: 'target',
-        modes: ['off', 'on'],
-      },
-    ],
-  },
-};
+import { DEFAULT_PAIR } from './default-pair.js';
 
 const SCRIPT_PATTERNS = {
   cjk: /[\u4e00-\u9fff\u3400-\u4dbf]/,
@@ -186,6 +100,7 @@ function cloneProfile(profile) {
     tts_locales: [...(profile.tts_locales || [])],
     stopwords: [...(profile.stopwords || [])],
     derived_suffixes: [...(profile.derived_suffixes || [])],
+    abbreviations: [...(profile.abbreviations || [])],
     proficiency_levels: [...(profile.proficiency_levels || [])],
     reading_aids: Array.isArray(profile.reading_aids)
       ? profile.reading_aids.map(cloneReadingAid).filter(Boolean)
@@ -229,6 +144,9 @@ function mergeProfile(fallback, incoming) {
     derived_suffixes: Array.isArray(incoming.derived_suffixes)
       ? [...incoming.derived_suffixes]
       : [...(fallback.derived_suffixes || [])],
+    abbreviations: Array.isArray(incoming.abbreviations)
+      ? [...incoming.abbreviations]
+      : [...(fallback.abbreviations || [])],
     proficiency_levels: Array.isArray(incoming.proficiency_levels)
       ? [...incoming.proficiency_levels]
       : [...(fallback.proficiency_levels || [])],
@@ -253,14 +171,14 @@ export function setLanguagePair(pair) {
     code: 'en', name: 'English', native_name: 'English', script: 'latin', direction: 'ltr',
     word_spaced: true, cased: true, nouns_capitalized: false,
     min_word_length: 3, min_stem_length: 3, min_source_length: 4,
-    derived_suffixes: [], stem_rules: {}, tts_locales: [], tts_rate: 1.0,
+    derived_suffixes: [], abbreviations: [], stem_rules: {}, tts_locales: [], tts_rate: 1.0,
     accent_chars: '', stopwords: [], reading_aids: [],
   };
   const emptyTarget = {
     code: 'es', name: 'Spanish', native_name: 'Español', script: 'latin', direction: 'ltr',
     word_spaced: true, cased: true, nouns_capitalized: false,
     min_word_length: 3, min_stem_length: 3, min_source_length: 4,
-    derived_suffixes: [], stem_rules: {}, tts_locales: [], tts_rate: 0.92,
+    derived_suffixes: [], abbreviations: [], stem_rules: {}, tts_locales: [], tts_rate: 0.92,
     accent_chars: '', stopwords: [], reading_aids: [],
   };
   const baseDefaults = pair.base && pair.base.code && pair.base.code !== DEFAULT_PAIR.base.code
@@ -444,94 +362,195 @@ export function accentChars() {
   return out;
 }
 
-function applyStemRules(cleaned, rules, profile) {
-  const r = rules && typeof rules === 'object' ? rules : {};
-  const useNfkc = r.normalize === 'nfkc'
+const CONTENT_WORD_SPLIT_RE = /[\s/,(]+/;
+const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/;
+const JA_TOKEN_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]+(?:(?![はをにへのもやでとが])[\u3040-\u309f]){0,5}|[\u30a0-\u30ff\u30fc]+|[\u3040-\u309f\u30fc]{1,3}/g;
+const KO_CONTRACTED_ENDINGS = new Set(['셨다', '셨어요', '셨습니다']);
+
+function longestToken(tokens) {
+  return tokens.reduce((best, tok) => (tok.length > best.length ? tok : best), tokens[0]);
+}
+
+function extractContentWord(word, profile) {
+  const raw = String(word || '').trim();
+  if (!raw) return '';
+  if (profile && profile.word_spaced === false) {
+    const normalized = raw.normalize('NFKC');
+    const tokens = normalized.match(JA_TOKEN_RE);
+    if (!tokens || !tokens.length) return normalized.replace(TRIM_PUNCT_RE, '');
+    const kanjiTokens = tokens.filter((tok) => KANJI_CHAR_RE.test(tok));
+    return longestToken(kanjiTokens.length ? kanjiTokens : tokens);
+  }
+  const pieces = raw
+    .split(CONTENT_WORD_SPLIT_RE)
+    .map((p) => p.replace(TRIM_PUNCT_RE, ''))
+    .filter(Boolean);
+  if (!pieces.length) return raw.replace(TRIM_PUNCT_RE, '');
+  return longestToken(pieces);
+}
+
+function normalizeForStem(cleaned, rules, profile) {
+  const useNfkc = rules.normalize === 'nfkc'
     || profile.script === 'cjk'
     || profile.script === 'kana'
     || profile.script === 'hangul';
-  let text = useNfkc
+  const text = useNfkc
     ? cleaned.normalize('NFKC').toLowerCase()
     : fold(cleaned).replace(/’/g, "'");
-  if (!text) return '';
+  return { text, useNfkc };
+}
 
-  const preserveWords = Array.isArray(r.preserve_words) ? r.preserve_words : [];
-  if (preserveWords.includes(text)) return text;
-
-  const proclitics = Array.isArray(r.strip_proclitics) ? r.strip_proclitics : [];
+function stripProclitics(text, rules) {
+  const proclitics = Array.isArray(rules.strip_proclitics) ? rules.strip_proclitics : [];
   for (const prefix of proclitics) {
     if (prefix && text.startsWith(prefix) && text.length > prefix.length) {
-      text = text.slice(prefix.length);
-      break;
+      return text.slice(prefix.length);
     }
   }
+  return text;
+}
 
-  const preSuffixes = Array.isArray(r.pre_suffixes) ? r.pre_suffixes : [];
-  const preMinLen = Number(r.pre_suffix_min_len) || 7;
-  if (preSuffixes.length && text.length >= preMinLen) {
-    for (const suffix of preSuffixes) {
-      if (suffix && text.endsWith(suffix) && text.length > suffix.length) {
-        text = text.slice(0, -suffix.length);
-        break;
+function stripPreSuffixes(text, rules) {
+  const preSuffixes = Array.isArray(rules.pre_suffixes) ? rules.pre_suffixes : [];
+  const preMinLen = Number(rules.pre_suffix_min_len) || 7;
+  if (!preSuffixes.length || text.length < preMinLen) return text;
+  for (const suffix of preSuffixes) {
+    if (suffix && text.endsWith(suffix) && text.length > suffix.length) {
+      return text.slice(0, -suffix.length);
+    }
+  }
+  return text;
+}
+
+function lookupIrregular(text, rules) {
+  const irregulars = rules.irregulars && typeof rules.irregulars === 'object' ? rules.irregulars : null;
+  if (irregulars && Object.prototype.hasOwnProperty.call(irregulars, text)) {
+    return String(irregulars[text]);
+  }
+  return null;
+}
+
+function hasHangulJongseong(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 0xac00 && code <= 0xd7a3 && ((code - 0xac00) % 28) !== 0;
+}
+
+function stripHangulSuffixes(text, rules) {
+  if (text.length <= 1) return { trimmed: text, stripped: false };
+  const suffixes = Array.isArray(rules.suffixes) ? rules.suffixes : [];
+  const daIndex = suffixes.indexOf('다');
+  const verbEndings = daIndex >= 0 ? suffixes.slice(0, daIndex) : suffixes;
+  const compoundParticles = daIndex >= 0 ? suffixes.slice(daIndex + 1) : [];
+
+  for (const ending of verbEndings) {
+    if (ending && text.endsWith(ending)) {
+      const candidate = text.slice(0, -ending.length);
+      if (candidate.length >= 1 && (ending.length >= 2 || candidate.length >= 2)) {
+        if (KO_CONTRACTED_ENDINGS.has(ending) && !hasHangulJongseong(candidate[candidate.length - 1])) {
+          return { trimmed: `${candidate}시`, stripped: true };
+        }
+        return { trimmed: candidate, stripped: true };
       }
     }
   }
 
-  const irregulars = r.irregulars && typeof r.irregulars === 'object' ? r.irregulars : null;
-  if (irregulars && Object.prototype.hasOwnProperty.call(irregulars, text)) {
-    return String(irregulars[text]);
+  if (daIndex >= 0 && text.endsWith('다')) {
+    const candidate = text.slice(0, -1);
+    if (candidate.length >= 2 || (candidate.length === 1 && hasHangulJongseong(candidate[0]))) {
+      return { trimmed: candidate, stripped: true };
+    }
   }
 
-  const minStem = Number.isFinite(Number(r.min_stem)) ? Number(r.min_stem) : minStemLength();
-  const minWordForSuffix = Number.isFinite(Number(r.min_word_len_for_suffix))
-    ? Number(r.min_word_len_for_suffix)
-    : (minStem + 1);
-  const maxLen = Number.isFinite(Number(r.max_len)) ? Number(r.max_len) : (useNfkc ? 0 : 6);
+  if (text.length >= 3) {
+    for (const particle of compoundParticles) {
+      if (particle && text.endsWith(particle)) {
+        const candidate = text.slice(0, -particle.length);
+        if (candidate.length >= 2) {
+          return { trimmed: candidate, stripped: true };
+        }
+      }
+    }
+  }
 
-  let trimmed = text;
-  const suffixes = Array.isArray(r.suffixes) ? r.suffixes : [];
-  let stripped = false;
+  const singleParticles = Array.isArray(rules.single_char_suffixes) ? rules.single_char_suffixes : [];
+  for (const particle of singleParticles) {
+    if (particle && text.endsWith(particle)) {
+      const candidate = text.slice(0, -particle.length);
+      if (candidate.length >= 1) {
+        return { trimmed: candidate, stripped: true };
+      }
+    }
+  }
+
+  return { trimmed: text, stripped: false };
+}
+
+function stripKanaSuffixes(text, rules) {
+  if (text.length <= 1) return { trimmed: text, stripped: false };
+  const suffixes = Array.isArray(rules.suffixes) ? rules.suffixes : [];
+  for (const suffix of suffixes) {
+    if (suffix && text.endsWith(suffix)) {
+      const candidate = text.slice(0, -suffix.length);
+      if (candidate && (KANJI_CHAR_RE.test(candidate) || candidate.length >= 2)) {
+        return { trimmed: candidate, stripped: true };
+      }
+    }
+  }
+  return { trimmed: text, stripped: false };
+}
+
+function stripSuffixes(text, rules, profile, minStem, minWordForSuffix) {
+  if (profile.script === 'hangul') {
+    return stripHangulSuffixes(text, rules);
+  }
+  if (profile.script === 'kana') {
+    return stripKanaSuffixes(text, rules);
+  }
+
+  const suffixes = Array.isArray(rules.suffixes) ? rules.suffixes : [];
   if (suffixes.length && text.length >= minWordForSuffix) {
     for (const suffix of suffixes) {
       if (suffix && text.endsWith(suffix)) {
         const candidate = text.slice(0, -suffix.length);
         if (candidate.length >= minStem) {
-          trimmed = candidate;
-          stripped = true;
-          break;
+          return { trimmed: candidate, stripped: true };
         }
       }
     }
   }
 
-  if (!stripped && Array.isArray(r.single_char_suffixes) && r.single_char_suffixes.length) {
-    const minSingle = Number.isFinite(Number(r.min_single_char_stem)) ? Number(r.min_single_char_stem) : 1;
-    for (const suffix of r.single_char_suffixes) {
+  if (Array.isArray(rules.single_char_suffixes) && rules.single_char_suffixes.length) {
+    const minSingle = Number.isFinite(Number(rules.min_single_char_stem)) ? Number(rules.min_single_char_stem) : 1;
+    for (const suffix of rules.single_char_suffixes) {
       if (suffix && text.endsWith(suffix)) {
         const candidate = text.slice(0, -suffix.length);
         if (candidate.length >= minSingle) {
-          trimmed = candidate;
-          stripped = true;
-          break;
+          return { trimmed: candidate, stripped: true };
         }
       }
     }
   }
 
-  if (stripped && Array.isArray(r.post_suffix_replacements)) {
-    for (const pair of r.post_suffix_replacements) {
-      if (Array.isArray(pair) && pair.length === 2 && pair[0] && trimmed.endsWith(pair[0])) {
-        const replaced = trimmed.slice(0, -pair[0].length) + pair[1];
-        if (replaced.length >= minStem) {
-          trimmed = replaced;
-          break;
-        }
+  return { trimmed: text, stripped: false };
+}
+
+function applyPostSuffixReplacements(trimmed, rules, minStem) {
+  if (!Array.isArray(rules.post_suffix_replacements)) return trimmed;
+  for (const pair of rules.post_suffix_replacements) {
+    if (Array.isArray(pair) && pair.length === 2 && pair[0] && trimmed.endsWith(pair[0])) {
+      const replaced = trimmed.slice(0, -pair[0].length) + pair[1];
+      if (replaced.length >= minStem) {
+        return replaced;
       }
     }
   }
+  return trimmed;
+}
 
-  let out = stripped ? trimmed : text;
-  const replacements = Array.isArray(r.replacements) ? r.replacements : [];
+function applyStemReplacements(text, rules, maxLen) {
+  let out = text;
+  const replacements = Array.isArray(rules.replacements) ? rules.replacements : [];
   for (const pair of replacements) {
     if (Array.isArray(pair) && pair.length === 2 && pair[0]) {
       out = out.split(pair[0]).join(pair[1]);
@@ -540,10 +559,38 @@ function applyStemRules(cleaned, rules, profile) {
   return maxLen > 0 ? out.slice(0, maxLen) : out;
 }
 
-export function stemWord(word) {
-  const cleaned = String(word || '').trim().replace(TRIM_PUNCT_RE, '');
+function applyStemRules(rawWord, rules, profile) {
+  const r = rules && typeof rules === 'object' ? rules : {};
+  const cleaned = extractContentWord(rawWord, profile);
   if (!cleaned) return '';
-  return applyStemRules(cleaned, activePair.target.stem_rules, activePair.target);
+
+  const { text: normalized, useNfkc } = normalizeForStem(cleaned, r, profile);
+  if (!normalized) return '';
+
+  const preserveWords = Array.isArray(r.preserve_words) ? r.preserve_words : [];
+  if (preserveWords.includes(normalized)) return normalized;
+
+  let text = stripProclitics(normalized, r);
+  text = stripPreSuffixes(text, r);
+
+  const irregular = lookupIrregular(text, r);
+  if (irregular !== null) return irregular;
+
+  const minStem = Number.isFinite(Number(r.min_stem)) ? Number(r.min_stem) : minStemLength();
+  const minWordForSuffix = Number.isFinite(Number(r.min_word_len_for_suffix))
+    ? Number(r.min_word_len_for_suffix)
+    : (minStem + 1);
+  const maxLen = Number.isFinite(Number(r.max_len)) ? Number(r.max_len) : (useNfkc ? 0 : 6);
+
+  const { trimmed, stripped } = stripSuffixes(text, r, profile, minStem, minWordForSuffix);
+  const adjusted = stripped ? applyPostSuffixReplacements(trimmed, r, minStem) : text;
+  return applyStemReplacements(adjusted, r, maxLen);
+}
+
+export function stemWord(word) {
+  const raw = String(word || '').trim();
+  if (!raw) return '';
+  return applyStemRules(raw, activePair.target.stem_rules, activePair.target);
 }
 
 export function isTargetStopword(word) {
@@ -664,10 +711,57 @@ export function ttsRateFor(role) {
 
 export const SENTENCE_END = /(?:[.!?…]["'”’)\]]*|[。！？][」』”’"')】）\]]*)\s*$/;
 
-const SENTENCE_SPLIT_RE = /(?<=[.!?…]["'”’)\]]*)\s+|(?<=[。！？][」』”’"')】）\]]*)\s+|(?<=[。！？][」』”’"')】）\]]*)(?=[^\s])/u;
+const SENTENCE_BOUNDARY_RE = /(?<cjk>[。！？]+[」』"”'’)\]]*)|(?<latin>[.!?…]+["”'’)\]]*)(?=\s+|$)/gu;
+const INITIAL_ABBREV_RE = /(?:^|[^\p{L}\p{N}_])[A-Z]\.$/u;
 
-export function splitSentencePieces(text) {
-  return String(text ?? '').split(SENTENCE_SPLIT_RE).filter((piece) => piece.length);
+function buildAbbrevMatcher(abbreviations) {
+  const seen = new Set();
+  const cleaned = [];
+  for (const item of abbreviations || []) {
+    const trimmed = String(item || '').trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      cleaned.push(trimmed);
+    }
+  }
+  if (!cleaned.length) return null;
+  const joined = cleaned.map((item) => escapeRegExp(item)).join('|');
+  const wordRe = new RegExp(`(?:^|[^\\p{L}\\p{N}_])(?:${joined})\\.$`, 'iu');
+  return (candidate) => INITIAL_ABBREV_RE.test(candidate) || wordRe.test(candidate);
+}
+
+export function splitSentencePieces(text, pair = activePair) {
+  const source = String(text ?? '');
+  if (!source) return [];
+  if (!source.trim()) return [source];
+
+  const abbrevs = [
+    ...(pair?.base?.abbreviations || []),
+    ...(pair?.target?.abbreviations || []),
+  ];
+  const isAbbrev = buildAbbrevMatcher(abbrevs);
+
+  const sentences = [];
+  let start = 0;
+  SENTENCE_BOUNDARY_RE.lastIndex = 0;
+  for (const match of source.matchAll(SENTENCE_BOUNDARY_RE)) {
+    const end = match.index + match[0].length;
+    if (match.groups?.latin !== undefined && isAbbrev) {
+      const candidate = source.slice(start, end).trimEnd();
+      if (isAbbrev(candidate)) continue;
+    }
+    const piece = source.slice(start, end);
+    if (piece.length) sentences.push(piece);
+    start = end;
+    while (start < source.length && /\s/.test(source[start])) {
+      start += 1;
+    }
+  }
+  if (start < source.length) {
+    const tail = source.slice(start);
+    if (tail.length) sentences.push(tail);
+  }
+  return sentences;
 }
 
 export function isNonSpacedProfile(profile, text = '') {

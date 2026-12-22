@@ -1,6 +1,7 @@
 import { api, invalidateGlossary } from './api.js';
 import { emitPairChanged, emitReadingModeChanged } from './events.js';
 import { activeReadingAids, hydrateLanguage } from './language.js';
+import { normalizeTheme } from './theme.js';
 import { syncActiveTab, syncDuePill, syncLanguageLabels, syncShellPrefs } from '../components/shell.js';
 
 export const store = {
@@ -17,13 +18,11 @@ export const store = {
   },
 };
 
-const VALID_THEMES = new Set(['paper', 'sepia', 'night']);
 const VALID_READING_MODES = new Set(['bilingual', 'fade', 'target']);
 const VALID_GLOSS_MODES = new Set(['adaptive', 'all', 'off']);
 
 function initialTheme() {
-  const saved = store.get('theme', 'paper');
-  return VALID_THEMES.has(saved) ? saved : 'paper';
+  return normalizeTheme(store.get('theme', 'paper'));
 }
 
 function initialReadingMode() {
@@ -96,7 +95,7 @@ let lastAppliedReadingMode = null;
 
 export function applyPrefs() {
   if (typeof document === 'undefined') return;
-  const theme = VALID_THEMES.has(prefs.theme) ? prefs.theme : 'paper';
+  const theme = normalizeTheme(prefs.theme);
   const readingMode = VALID_READING_MODES.has(prefs.readingMode) ? prefs.readingMode : 'bilingual';
   const glossMode = VALID_GLOSS_MODES.has(prefs.glossMode) ? prefs.glossMode : 'adaptive';
 

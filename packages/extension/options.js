@@ -1,8 +1,9 @@
 import { $, clearFieldError, setFieldError } from './vendor/dom.js';
+import { THEME_STORAGE_KEY, applyThemeToDocument, resolveTheme } from './vendor/theme.js';
 import { discoverServer, normalizeServerUrl, probeServer } from './lib/server.js';
 
 export const STORAGE_SERVER_KEY = 'diglota.serverUrl';
-export const STORAGE_THEME_KEY = 'diglota.theme';
+export const STORAGE_THEME_KEY = THEME_STORAGE_KEY;
 
 export function createOptionsController({
   doc = typeof document !== 'undefined' ? document : null,
@@ -25,11 +26,8 @@ export function createOptionsController({
 
   async function init() {
     const stored = await chromeApi.storage.local.get([STORAGE_SERVER_KEY, STORAGE_THEME_KEY]);
-    const theme = stored[STORAGE_THEME_KEY]
-      || (win?.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'paper');
-    if (doc?.documentElement) {
-      doc.documentElement.dataset.theme = theme;
-    }
+    const theme = resolveTheme(stored[STORAGE_THEME_KEY], win);
+    applyThemeToDocument(theme, doc);
 
     const input = query('#server-url');
     if (input) input.value = stored[STORAGE_SERVER_KEY] || '';
