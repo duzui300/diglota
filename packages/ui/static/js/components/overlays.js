@@ -14,6 +14,7 @@ import {
 let popoverAnchor = null;
 let popoverPreviousFocus = null;
 let lookupController = null;
+let activeStreamScheduler = null;
 let selectionBarBound = false;
 let overlaysInitialized = false;
 let interactingWithSelectionBar = false;
@@ -58,7 +59,47 @@ export function closeModal({ restore = true } = {}) {
   }
 }
 
+export function createFrameScheduler(renderFn) {
+  let pendingId = null;
+  let usingRaf = false;
+
+  const schedule = () => {
+    if (pendingId !== null) return;
+    const run = () => {
+      pendingId = null;
+      usingRaf = false;
+      renderFn();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      usingRaf = true;
+      pendingId = requestAnimationFrame(run);
+    } else {
+      usingRaf = false;
+      pendingId = setTimeout(run, 16);
+    }
+  };
+
+  const cancel = () => {
+    if (pendingId === null) return;
+    const id = pendingId;
+    const wasRaf = usingRaf;
+    pendingId = null;
+    usingRaf = false;
+    if (wasRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(id);
+    } else {
+      clearTimeout(id);
+    }
+  };
+
+  return { schedule, cancel };
+}
+
 function abortActiveStream() {
+  if (activeStreamScheduler) {
+    activeStreamScheduler.cancel();
+    activeStreamScheduler = null;
+  }
   if (!lookupController) return;
   try { lookupController.abort(); } catch {}
   lookupController = null;
@@ -313,9 +354,7 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   const deep = options.deep === true;
   const fresh = options.fresh === true;
   const onSaved = typeof options.onSaved === 'function' ? options.onSaved : null;
-  if (lookupController) {
-    try { lookupController.abort(); } catch {}
-  }
+  abortActiveStream();
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   lookupController = controller;
 
@@ -460,7 +499,22 @@ function wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved }) {
   });
 }
 
+function restorePopoverFocus(pop, focusWasInPopover, activeId) {
+  if (!focusWasInPopover || !pop) return;
+  const current = typeof document !== 'undefined' ? document.activeElement : null;
+  if (current && current !== pop && pop.contains(current) && (!activeId || current.id === activeId)) {
+    return;
+  }
+  const target = activeId && typeof document !== 'undefined' ? document.getElementById(activeId) : null;
+  restoreFocus(target && pop.contains(target) ? target : pop, pop);
+}
+
 export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, provisional, onSaved }) {
+  const pop = $('#popover');
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const focusWasInPopover = Boolean(pop && activeEl && (activeEl === pop || pop.contains(activeEl)));
+  const activeId = focusWasInPopover && activeEl && activeEl.id ? activeEl.id : '';
+
   const popTerm = $('#pop-term');
   popTerm.textContent = data.lemma || word;
   setTargetLang(popTerm);
@@ -536,7 +590,8 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
       <button type="button" class="btn sm ghost" id="pop-say">Hear it</button>`;
     $('#pop-say').addEventListener('click', () => speak(data.display || word));
     wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved });
-    placePopover($('#popover'), anchor);
+    placePopover(pop, anchor);
+    restorePopoverFocus(pop, focusWasInPopover, activeId);
     return;
   }
 
@@ -559,7 +614,8 @@ export function paintEntry(data, { word, sentence, slug, anchor, savedTerm, prov
   $('#pop-say').addEventListener('click', () => speak(data.display || word));
   wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved });
 
-  placePopover($('#popover'), anchor);
+  placePopover(pop, anchor);
+  restorePopoverFocus(pop, focusWasInPopover, activeId);
   const summary = data.gloss ? `${data.lemma || word}: ${data.gloss}` : `Lookup ready for ${data.lemma || word}`;
   announce(summary);
 }
@@ -578,17 +634,24 @@ export async function explainPassage(text, sentence, anchor) {
   placePopover($('#popover'), anchor);
 
   let acc = '';
+  const scheduler = createFrameScheduler(() => {
+    if (popoverAnchor !== anchor) return;
+    const out = $('#pop-explain-out');
+    if (out) out.innerHTML = mdBlock(acc);
+    placePopover($('#popover'), anchor);
+  });
+  activeStreamScheduler = scheduler;
+
   try {
     await streamSse('/api/explain/stream', { text, sentence, question: null }, {
       signal: controller ? controller.signal : undefined,
       onDelta(chunk) {
         if (popoverAnchor !== anchor) return;
         acc += chunk;
-        const out = $('#pop-explain-out');
-        if (out) out.innerHTML = mdBlock(acc);
-        placePopover($('#popover'), anchor);
+        scheduler.schedule();
       },
       onDone(payload) {
+        scheduler.cancel();
         if (popoverAnchor !== anchor) return;
         const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
         const out = $('#pop-explain-out');
@@ -599,6 +662,7 @@ export async function explainPassage(text, sentence, anchor) {
       },
     });
   } catch (err) {
+    scheduler.cancel();
     if (err && err.name === 'AbortError') return;
     if (popoverAnchor !== anchor) return;
     setPopoverBusy(false);
@@ -606,30 +670,40 @@ export async function explainPassage(text, sentence, anchor) {
     if (out) out.outerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
     placePopover($('#popover'), anchor);
     announce(`Explanation failed: ${err.message}`, { politeness: 'assertive' });
+  } finally {
+    scheduler.cancel();
+    if (activeStreamScheduler === scheduler) activeStreamScheduler = null;
   }
 }
 
-async function streamSelectionExplain(text, anchor) {
+export async function streamSelectionExplain(text, anchor) {
   showLookupPanel(text, anchor, 'Explaining grammar…');
   const controller = startStreamController();
   let acc = '';
   let rendered = false;
+  const scheduler = createFrameScheduler(() => {
+    if (popoverAnchor !== anchor) return;
+    if (!rendered) {
+      rendered = true;
+      $('#pop-sub').textContent = 'grammar';
+      $('#pop-body').innerHTML = '<div class="explanation" id="pop-stream-out"></div>';
+    }
+    const out = $('#pop-stream-out');
+    if (out) out.innerHTML = mdBlock(acc);
+    placePopover($('#popover'), anchor);
+  });
+  activeStreamScheduler = scheduler;
+
   try {
     await streamSse('/api/explain/stream', { text, sentence: text, question: null }, {
       signal: controller ? controller.signal : undefined,
       onDelta(chunk) {
         if (popoverAnchor !== anchor) return;
         acc += chunk;
-        if (!rendered) {
-          rendered = true;
-          $('#pop-sub').textContent = 'grammar';
-          $('#pop-body').innerHTML = '<div class="explanation" id="pop-stream-out"></div>';
-        }
-        const out = $('#pop-stream-out');
-        if (out) out.innerHTML = mdBlock(acc);
-        placePopover($('#popover'), anchor);
+        scheduler.schedule();
       },
       onDone(payload) {
+        scheduler.cancel();
         if (popoverAnchor !== anchor) return;
         const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
         setLookupPanel(text, 'grammar', `<div class="explanation">${mdBlock(finalText)}</div>`);
@@ -637,14 +711,18 @@ async function streamSelectionExplain(text, anchor) {
       },
     });
   } catch (err) {
+    scheduler.cancel();
     if (err && err.name === 'AbortError') return;
     if (popoverAnchor !== anchor) return;
     setLookupPanel(text, '', `<div class="muted small">${escapeHtml(err.message)}</div>`);
     announce(`Explanation failed: ${err.message}`, { politeness: 'assertive' });
+  } finally {
+    scheduler.cancel();
+    if (activeStreamScheduler === scheduler) activeStreamScheduler = null;
   }
 }
 
-async function streamSelectionTranslate(text, target, anchor) {
+export async function streamSelectionTranslate(text, target, anchor) {
   const base = baseName();
   const targetLang = targetName();
   const otherLang = target.toLowerCase() === base.toLowerCase() ? targetLang : base;
@@ -663,22 +741,29 @@ async function streamSelectionTranslate(text, target, anchor) {
   const controller = startStreamController();
   let acc = '';
   let rendered = false;
+  const scheduler = createFrameScheduler(() => {
+    if (popoverAnchor !== anchor) return;
+    if (!rendered) {
+      rendered = true;
+      $('#pop-body').innerHTML = `<div class="gloss-big" id="pop-trans-out"></div>
+        <div class="small muted" style="margin-top:6px">translated into ${escapeHtml(target)}</div>`;
+    }
+    const out = $('#pop-trans-out');
+    if (out) out.textContent = acc;
+    placePopover($('#popover'), anchor);
+  });
+  activeStreamScheduler = scheduler;
+
   try {
     await streamSse('/api/translate/stream', { text, target }, {
       signal: controller ? controller.signal : undefined,
       onDelta(chunk) {
         if (popoverAnchor !== anchor) return;
         acc += chunk;
-        if (!rendered) {
-          rendered = true;
-          $('#pop-body').innerHTML = `<div class="gloss-big" id="pop-trans-out"></div>
-            <div class="small muted" style="margin-top:6px">translated into ${escapeHtml(target)}</div>`;
-        }
-        const out = $('#pop-trans-out');
-        if (out) out.textContent = acc;
-        placePopover($('#popover'), anchor);
+        scheduler.schedule();
       },
       onDone(payload) {
+        scheduler.cancel();
         if (popoverAnchor !== anchor) return;
         const finalText = (payload && typeof payload.translation === 'string') ? payload.translation : acc;
         setLookupPanel(
@@ -691,10 +776,14 @@ async function streamSelectionTranslate(text, target, anchor) {
       },
     });
   } catch (err) {
+    scheduler.cancel();
     if (err && err.name === 'AbortError') return;
     if (popoverAnchor !== anchor) return;
     setLookupPanel(text, '', `<div class="muted small">${escapeHtml(err.message)}</div>`);
     announce(`Translation failed: ${err.message}`, { politeness: 'assertive' });
+  } finally {
+    scheduler.cancel();
+    if (activeStreamScheduler === scheduler) activeStreamScheduler = null;
   }
 }
 

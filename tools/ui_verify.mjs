@@ -293,10 +293,43 @@ async function runSuite(cdp, baseUrl) {
     pick.click();
   })()`);
   await cdp.waitFor(`!document.getElementById('popover').hidden && Boolean(document.getElementById('pop-save'))`, 10000, 'word popover save button');
+  const popoverSemantics = await cdp.evalJson(`(() => {
+    const pop = document.getElementById('popover');
+    return {
+      role: pop?.getAttribute('role') || '',
+      labelledBy: pop?.getAttribute('aria-labelledby') || '',
+      tabindex: pop?.getAttribute('tabindex') || '',
+      modal: pop?.getAttribute('aria-modal') || '',
+    };
+  })()`);
+  check('word popover exposes non-modal dialog semantics labeled by #pop-term',
+    popoverSemantics.role === 'dialog'
+      && popoverSemantics.labelledBy === 'pop-term'
+      && popoverSemantics.tabindex === '-1'
+      && popoverSemantics.modal !== 'true',
+    JSON.stringify(popoverSemantics));
   await cdp.evalJson(`document.getElementById('pop-save').click()`);
   await cdp.waitFor(`document.getElementById('pop-save')?.disabled === true`, 10000, 'word saved state');
   check('word click popover resolves offline glossary and saves to deck', true);
   await cdp.evalJson(`document.getElementById('pop-close').click()`);
+
+  const tocFocus = await cdp.evalJson(`(() => {
+    const link = document.querySelector('#toc .toc-link');
+    if (!link) return { skipped: true };
+    const expectedId = 'sec-' + link.dataset.goto;
+    link.click();
+    return {
+      skipped: false,
+      expectedId,
+      activeId: document.activeElement?.id || '',
+      tabindex: document.getElementById(expectedId)?.getAttribute('tabindex') || '',
+    };
+  })()`);
+  if (!tocFocus.skipped) {
+    check('Reader TOC jump focuses target section heading',
+      tocFocus.activeId === tocFocus.expectedId && tocFocus.tabindex === '-1',
+      JSON.stringify(tocFocus));
+  }
 
   await cdp.evalJson(`document.getElementById('btn-done').click()`);
   await cdp.waitFor(`document.getElementById('btn-done')?.disabled === true`, 10000, 'article marked finished');
@@ -380,14 +413,45 @@ async function runSuite(cdp, baseUrl) {
   const blurredAfterCheck = await cdp.evalJson(`document.activeElement?.id !== 'cloze-answer'`);
   check('Produce checkCloze blurs #cloze-answer so keyboard shortcuts are unlocked', blurredAfterCheck);
 
-  // Switch back to Recognise mode and grade via FSRS-4.5 (rate Good to verify Undo).
-  await cdp.evalJson(`document.querySelector('[data-mode="recognise"]').click()`);
-  await cdp.waitFor(`Boolean(document.getElementById('review-reveal'))`, 10000, 'recognise reveal button');
-  await cdp.evalJson(`document.getElementById('review-reveal').click()`);
-  await cdp.waitFor(`document.querySelectorAll('#card-grades button').length === 4`, 10000, 'FSRS grade buttons');
-  await cdp.evalJson(`document.querySelector('#card-grades button[data-rating="good"]').click()`);
-  await cdp.waitFor(`!document.getElementById('review-undo').hidden`, 10000, 'undo button after review');
-  check('Review card reveals, grades via FSRS-4.5, and enables Undo', true);
+  // Navigate away and back directly to #/review while Produce mode is stored; focus must stay on #cloze-answer.
+  await cdp.goto(`${baseUrl}/#/library`);
+  await cdp.waitFor(`document.querySelectorAll('.card').length > 0`, 10000, 'library before produce route check');
+  await cdp.goto(`${baseUrl}/#/review`);
+  await cdp.waitFor(`Boolean(document.getElementById('cloze-answer'))`, 10000, 'produce input on direct route');
+  const produceDirectFocus = await cdp.evalJson(`document.activeElement?.id || ''`);
+  check('Direct navigation to Produce mode keeps focus on #cloze-answer',
+    produceDirectFocus === 'cloze-answer',
+    `activeElement=${produceDirectFocus}`);
+
+  // Pressing Space on focused mode button activates it (switches to Recognise) instead of being swallowed.
+  async function pressSpace() {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 });
+  }
+  await cdp.evalJson(`document.querySelector('[data-mode="recognise"]').focus()`);
+  await pressSpace();
+  await cdp.waitFor(`Boolean(document.getElementById('review-reveal')) && !document.getElementById('cloze-answer')`, 10000, 'recognise mode activated via Space');
+  check('Space on focused Recognise mode button activates it', true);
+
+  // Pressing Space on non-interactive card surface reveals an unrevealed Recognise card.
+  await cdp.evalJson(`document.activeElement?.blur?.()`);
+  await pressSpace();
+  await cdp.waitFor(`document.querySelectorAll('#card-grades button').length === 4`, 10000, 'recognise card revealed via global Space');
+  check('Space on non-interactive surface reveals unrevealed Recognise card', true);
+
+  // Pressing Space on focused Good grade button activates it (does not get swallowed).
+  await cdp.evalJson(`document.querySelector('#card-grades button[data-rating="good"]').focus()`);
+  await pressSpace();
+  await cdp.waitFor(`!document.getElementById('review-undo').hidden`, 10000, 'undo button after Space-graded review');
+  check('Space on focused grade button activates it and enables Undo', true);
+
+  // Pressing Space on a focused topbar button (e.g., #btn-settings) on #/review activates it.
+  await cdp.evalJson(`document.getElementById('btn-settings').focus()`);
+  await pressSpace();
+  await cdp.waitFor(`!document.getElementById('modal').hidden && Boolean(document.getElementById('set-base-url'))`, 10000, 'settings modal opened via Space on #/review');
+  check('Space on focused header button activates it on #/review', true);
+  await cdp.evalJson(`document.getElementById('modal-close').click()`);
+  await cdp.waitFor(`document.getElementById('modal').hidden`, 10000, 'settings modal closed');
 
   await cdp.goto(`${baseUrl}/#/cards`);
   await cdp.waitFor(`document.querySelectorAll('.deck-row').length >= 1`, 10000, 'saved words rows');
