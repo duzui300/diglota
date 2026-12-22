@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Literal
 
 # The engine lives one package over, in packages/core, under its own name `app`.
 # A path bootstrap rather than an installed dependency: this repository is the
@@ -79,7 +80,7 @@ def main() -> None:
 
     log_path = Path(args.log) if args.log else None
     has_console = sys.stderr is not None
-    redirect_mode = "always" if log_path is not None else "missing"
+    redirect_mode: Literal["none", "missing", "always"] = "always" if log_path is not None else "missing"
     configure_logging(
         level="INFO",
         log_file=log_path,

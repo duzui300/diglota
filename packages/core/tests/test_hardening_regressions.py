@@ -546,7 +546,7 @@ assert.equal(picked.targetVoice.lang, 'fr-FR');
 speak('bonjour');
 assert.equal(spoken[1].voice.lang, 'fr-FR');
 """
-    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=root, capture_output=True, text=True)
+    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=root, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
 

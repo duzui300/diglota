@@ -211,6 +211,7 @@ console.log('html lang a11y unit checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "html lang a11y unit checks passed" in proc.stdout
@@ -298,6 +299,7 @@ console.log('proseDirection unit checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "proseDirection unit checks passed" in proc.stdout

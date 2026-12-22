@@ -64,6 +64,7 @@ process.stdout.write(JSON.stringify(results));
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node parity runner failed:\n{proc.stdout}\n{proc.stderr}"
     return json.loads(proc.stdout)
