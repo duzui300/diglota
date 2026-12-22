@@ -274,7 +274,7 @@ async function speakRunAsync(run, token, { needsCancel = false } = {}) {
       needsCancel: needsCancel && c === 0,
       onBoundary: (charIdx) => highlightWordAt(wordRanges, chunk.offset + charIdx),
     });
-    if (res.status === 'error' || res.status === 'canceled') {
+    if (res.status !== 'ok') {
       return res;
     }
   }
@@ -424,7 +424,7 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
   const myToken = reader.token;
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   const hadActiveSynth = Boolean(synth && (synth.speaking || synth.pending));
-  cancelActiveSpeech({ synth: !hadActiveSynth, audio: true });
+  cancelActiveSpeech({ synth: false, audio: true });
 
   const start = fromNode ? Math.max(sentences.indexOf(fromNode), 0) : 0;
   reader.state = 'playing';
@@ -474,11 +474,14 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
       needsCancel = false;
       if (reader.token !== myToken) return;
 
-      if (result.status === 'error') {
+      if (result.status === 'error' || result.status === 'timeout') {
         reader.state = 'paused';
         highlight(sentence, { paused: true });
         notifyPlayerUi();
-        toast(`Speech synthesis error (${result.error || 'audio failed'}). Playback paused.`, 'err');
+        const detail = result.status === 'timeout'
+          ? (result.error || 'timed out')
+          : (result.error || 'audio failed');
+        toast(`Speech synthesis error (${detail}). Playback paused.`, 'err');
         return;
       }
       if (result.status === 'canceled') return;

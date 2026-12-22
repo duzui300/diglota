@@ -612,7 +612,7 @@ function ttsProfile(role) {
 }
 
 const VOICE_NATURAL_RE = /\b(neural|natural)\b/i;
-const VOICE_ENHANCED_RE = /\b(online|premium|enhanced|siri|wavenet|studio|hd)\b/i;
+const VOICE_ENHANCED_RE = /\b(premium|enhanced|siri|wavenet|studio|hd)\b/i;
 const VOICE_PROVIDER_RE = /\b(google|microsoft|apple|aria|jenny|guy|dalia|elena|alvaro|nanami|keita|sunhi|injoon)\b/i;
 const VOICE_COMPACT_RE = /\b(compact|espeak|festival|mbrola|flite|pico|eloquence)\b/i;
 
@@ -662,7 +662,8 @@ export function scoreVoice(voice, roleOrProfile = 'target') {
   if (VOICE_ENHANCED_RE.test(label)) quality += 28;
   if (VOICE_PROVIDER_RE.test(label)) quality += 16;
   if (VOICE_COMPACT_RE.test(label)) quality -= 35;
-  if (voice.localService === false) quality += 4;
+  if (voice.localService === true) quality += 30;
+  else if (voice.localService === false) quality -= 30;
 
   return localeScore + quality;
 }

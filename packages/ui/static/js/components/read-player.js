@@ -32,7 +32,15 @@ import {
   toggleReadTargetOnly,
   toggleReading,
 } from '../lib/speech-reader.js';
-import { PLAYER_TOGGLE_ARIA_LABELS, formatPlaybackSpeedAriaLabel } from '../lib/speech.js';
+
+export const PLAYER_TOGGLE_ARIA_LABELS = Object.freeze({
+  play: 'Play read aloud (R)',
+  pause: 'Pause read aloud (R)',
+});
+
+export function formatPlaybackSpeedAriaLabel(label) {
+  return `Playback speed ${label}`;
+}
 
 let playerWired = false;
 let unloadBound = false;

@@ -221,6 +221,9 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     index_html = (ROOT / "packages" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     reader_js = (ROOT / "packages" / "ui" / "static" / "js" / "views" / "reader.js").read_text(encoding="utf-8")
     speech_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "speech.js").read_text(encoding="utf-8")
+    read_player_js = (ROOT / "packages" / "ui" / "static" / "js" / "components" / "read-player.js").read_text(
+        encoding="utf-8"
+    )
 
     # Static accessible names in index.html match visible text and label icon-like buttons.
     assert 'id="font-down" title="Smaller text" aria-label="Decrease text size"><span aria-hidden="true">A−</span>' in index_html
@@ -229,10 +232,12 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     assert 'id="player-stop" title="Stop reading aloud (Esc)" aria-label="Close read aloud">Close' in index_html
     assert 'id="player-rate" title="Playback speed (- / +)" aria-label="Playback speed 1.0×">1.0×' in index_html
 
-    # Dynamic player aria-label sync in speech.js.
-    assert "'Play read aloud (R)'" in speech_js
-    assert "'Pause read aloud (R)'" in speech_js
-    assert "`Playback speed ${label}`" in speech_js
+    # Dynamic player aria-label sync in read-player.js and re-exported from speech.js.
+    assert "'Play read aloud (R)'" in read_player_js
+    assert "'Pause read aloud (R)'" in read_player_js
+    assert "`Playback speed ${label}`" in read_player_js
+    assert "PLAYER_TOGGLE_ARIA_LABELS" in speech_js
+    assert "formatPlaybackSpeedAriaLabel" in speech_js
 
     # <bdi> isolation and reading-mode-scoped #prose dir in reader.js.
     assert '<bdi class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</bdi>' in reader_js
