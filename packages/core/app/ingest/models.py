@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from ..errors import OperationCancelled
 from ..fetch import FetchError, count_source_units
 from ..languages import LanguagePair
 from ..llm import LLMResult
@@ -227,7 +228,7 @@ class TextSource:
 ImportSource = UrlSource | HtmlSource | TextSource
 
 
-class _AbortWeave(RuntimeError):
+class _AbortWeave(OperationCancelled):
     """Internal signal to stop sibling worker threads after cancellation or failure."""
 
 

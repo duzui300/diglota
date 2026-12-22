@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..diglot import parse_article
+from ..errors import OperationCancelled
 from ..fetch import MIN_SOURCE_WORDS, FetchError, blocks_from_text, extract_article, fetch_url
 from ..languages import LanguagePair, get_pair_or_default
 from ..levels import Level, Weave, clamp_ratio, resolve_level, resolve_weave, tolerance_for
@@ -228,9 +229,9 @@ def _weave_remaining_parallel(
                 except _AbortWeave:
                     progress.check()
                     raise
+                except OperationCancelled:
+                    raise
                 except Exception as exc:
-                    if type(exc).__name__ == "JobCancelled":
-                        raise
                     log.warning("weave passage %d failed: %s: %s", idx + 1, type(exc).__name__, exc)
                     raise ImportError_(
                         f"weaving passage {idx + 1} failed: {type(exc).__name__}: {exc}"
@@ -414,9 +415,9 @@ def _resolve_anchors(
         if cache is not None and (vocab or grammar):
             cache.put(a_key, {"vocab": vocab, "grammar": grammar})
         return vocab, grammar
+    except OperationCancelled:
+        raise
     except Exception as exc:
-        if type(exc).__name__ == "JobCancelled":
-            raise
         notes.append(f"post-reading notes could not be generated: {type(exc).__name__}: {exc}")
         return [], []
 

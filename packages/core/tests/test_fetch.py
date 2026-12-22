@@ -540,9 +540,7 @@ def test_build_anchors_reraises_job_cancelled_instead_of_swallowing(tmp_path: Pa
 
     from app import ingest
     from app.config import Settings
-
-    class JobCancelled(RuntimeError):
-        pass
+    from app.jobs import JobCancelled
 
     class AnchorCancelClient:
         model = "stub-model"
@@ -581,9 +579,7 @@ def test_parallel_weave_cancellation_exits_promptly_without_hanging(tmp_path: Pa
 
     from app import ingest
     from app.config import Settings
-
-    class JobCancelled(RuntimeError):
-        pass
+    from app.jobs import JobCancelled
 
     cancel_flag = threading.Event()
     worker_entered = threading.Event()
@@ -650,10 +646,8 @@ def test_llm_bounded_response_cap_and_fast_cancel_during_backoff(monkeypatch):
     import io
     import time
 
+    from app.jobs import JobCancelled
     from app.llm import MAX_LLM_RESPONSE_BYTES, LLMClient, LLMError
-
-    class JobCancelled(RuntimeError):
-        pass
 
     oversized = b"{" + (b"a" * (MAX_LLM_RESPONSE_BYTES + 1024)) + b"}"
     monkeypatch.setattr(
@@ -752,9 +746,7 @@ def test_parallel_weave_does_not_cache_after_abort(tmp_path: Path, monkeypatch):
 
     from app import ingest
     from app.config import Settings
-
-    class JobCancelled(RuntimeError):
-        pass
+    from app.jobs import JobCancelled
 
     cancel_flag = threading.Event()
     worker_entered = threading.Event()
