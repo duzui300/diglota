@@ -85,6 +85,10 @@
     cursor: pointer;
   }
   .btn:hover { border-color: var(--ink-3); }
+  .btn:focus-visible {
+    outline: 2px solid var(--focus-line);
+    outline-offset: 2px;
+  }
   .btn.primary {
     background: var(--accent);
     border-color: var(--accent);
@@ -118,35 +122,37 @@
       <h1>Diglota Clipper Settings</h1>
     </header>
 
-    <section class="card">
-      <div class="field">
-        <label for="server-url">Local Diglota server URL (optional)</label>
-        <input type="url" id="server-url" placeholder="Auto-detect (http://127.0.0.1:8787 or desktop app)">
-      </div>
-      <p class="small muted" style="margin:0 0 12px">
-        Leave blank for automatic discovery across web (<code>:8787</code>) and desktop (<code>:18787–18791</code>).
-        Only local loopback addresses (<code>127.0.0.1</code> or <code>localhost</code>) are allowed.
-      </p>
-      <div class="row">
-        <button type="button" class="btn primary" id="btn-save">Save</button>
-        <button type="button" class="btn" id="btn-test">Test connection</button>
-        <button type="button" class="btn" id="btn-reset">Reset to auto-discovery</button>
-      </div>
-      <div class="status" id="status-msg" role="status" aria-live="polite"></div>
-    </section>
-
-    <section class="card">
-      <div class="field" style="margin-bottom:8px">
-        <div class="field-label" id="ext-id-label">Extension ID</div>
-        <div class="row">
-          <code class="id-box" id="ext-id" aria-labelledby="ext-id-label">Loading…</code>
-          <button type="button" class="btn" id="btn-copy-id">Copy</button>
+    <main>
+      <section class="card">
+        <div class="field">
+          <label for="server-url">Local Diglota server URL (optional)</label>
+          <input type="url" id="server-url" placeholder="Auto-detect (http://127.0.0.1:8787 or desktop app)">
         </div>
-      </div>
-      <p class="small muted" style="margin:0">
-        Optional: set <code>DIGLOT_ALLOWED_EXTENSION_IDS</code> in your Diglota <code>.env</code> to restrict local API access to this extension ID.
-      </p>
-    </section>
+        <p class="small muted" style="margin:0 0 12px">
+          Leave blank for automatic discovery across web (<code>:8787</code>) and desktop (<code>:18787–18791</code>).
+          Only local loopback addresses (<code>127.0.0.1</code> or <code>localhost</code>) are allowed.
+        </p>
+        <div class="row">
+          <button type="button" class="btn primary" id="btn-save">Save</button>
+          <button type="button" class="btn" id="btn-test">Test connection</button>
+          <button type="button" class="btn" id="btn-reset">Reset to auto-discovery</button>
+        </div>
+        <div class="status" id="status-msg" role="status" aria-live="polite"></div>
+      </section>
+
+      <section class="card">
+        <div class="field" style="margin-bottom:8px">
+          <div class="field-label" id="ext-id-label">Extension ID</div>
+          <div class="row">
+            <code class="id-box" id="ext-id" aria-labelledby="ext-id-label">Loading…</code>
+            <button type="button" class="btn" id="btn-copy-id">Copy</button>
+          </div>
+        </div>
+        <p class="small muted" style="margin:0">
+          Optional: set <code>DIGLOT_ALLOWED_EXTENSION_IDS</code> in your Diglota <code>.env</code> to restrict local API access to this extension ID.
+        </p>
+      </section>
+    </main>
   </div>
 
   <script type="module" src="options.js"></script>

@@ -1409,3 +1409,426 @@ console.log('wave5b popup checks passed');
     assert proc.returncode == 0, f"Wave 5B popup node checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave5b popup checks passed" in proc.stdout
 
+
+def test_wave6c_discovery_fast_path_and_abort_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const importLocal = (rel) => import(pathToFileURL(path.resolve(rel)).href);
+const { discoverServer, DEFAULT_CANDIDATE_URLS } = await importLocal('packages/extension/lib/server.js');
+
+// 1. Healthy lastBaseUrl fast-path: only 1 fetch call, skips all 6 DEFAULT_CANDIDATE_URLS
+{
+  const seenUrls = [];
+  const res = await discoverServer({
+    lastBaseUrl: 'http://127.0.0.1:18789',
+    fetchImpl: async (url) => {
+      seenUrls.push(url);
+      if (url === 'http://127.0.0.1:18789/api/status') {
+        return { ok: true, status: 200, json: async () => ({ app: 'diglota', mode: 'desktop' }) };
+      }
+      throw new Error(`Should not have probed ${url}`);
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.baseUrl, 'http://127.0.0.1:18789');
+  assert.deepEqual(seenUrls, ['http://127.0.0.1:18789/api/status']);
+}
+
+// 2. Fallback probing resolves on first healthy candidate and aborts remaining stalled probes
+{
+  const signalsByUrl = new Map();
+  const started = Date.now();
+  const res = await discoverServer({
+    timeoutMs: 800,
+    fetchImpl: (url, init) => {
+      signalsByUrl.set(url, init?.signal);
+      if (url === 'http://127.0.0.1:18788/api/status') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ app: 'diglota', mode: 'desktop' }),
+        });
+      }
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        }, { once: true });
+      });
+    },
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(res.ok, true);
+  assert.equal(res.baseUrl, 'http://127.0.0.1:18788');
+  assert.ok(elapsed < 400, `Expected fast resolution before 800ms timeout, took ${elapsed}ms`);
+  assert.equal(signalsByUrl.size, DEFAULT_CANDIDATE_URLS.length);
+  for (const [url, sig] of signalsByUrl.entries()) {
+    if (url !== 'http://127.0.0.1:18788/api/status') {
+      assert.equal(sig?.aborted, true, `Expected stalled probe ${url} to be aborted`);
+    }
+  }
+}
+
+// 3. origin_refused precedence preserved across savedUrl, lastBaseUrl, and fallback candidates
+{
+  const resSavedRefused = await discoverServer({
+    savedUrl: 'http://127.0.0.1:9999',
+    lastBaseUrl: 'http://127.0.0.1:18787',
+    fetchImpl: async (url) => {
+      if (url === 'http://127.0.0.1:9999/api/status') {
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({ detail: 'Extension origin refused' }),
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    },
+  });
+  assert.equal(resSavedRefused.ok, false);
+  assert.equal(resSavedRefused.code, 'origin_refused');
+
+  const resLastRefused = await discoverServer({
+    lastBaseUrl: 'http://127.0.0.1:18790',
+    fetchImpl: async (url) => {
+      if (url === 'http://127.0.0.1:18790/api/status') {
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({ detail: 'Extension origin refused' }),
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    },
+  });
+  assert.equal(resLastRefused.ok, false);
+  assert.equal(resLastRefused.code, 'origin_refused');
+}
+
+// 4. service-worker.js discoverCurrentServer reads STORAGE_KEYS.lastBaseUrl and reuses fast path
+{
+  const storage = { 'diglota.lastBaseUrl': 'http://127.0.0.1:18790' };
+  const listeners = { message: null };
+  const swFetchUrls = [];
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const out = {};
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            if (k in storage) out[k] = structuredClone(storage[k]);
+          }
+          return out;
+        },
+        async set(values) {
+          Object.assign(storage, structuredClone(values));
+        },
+      },
+    },
+    alarms: { async create() {}, async clear() {}, onAlarm: { addListener() {} } },
+    action: { async setBadgeBackgroundColor() {}, async setBadgeText() {} },
+    notifications: { async create() {}, onClicked: { addListener() {} } },
+    runtime: {
+      getURL: (p) => `chrome-extension://test/${p}`,
+      onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
+      onMessage: { addListener(fn) { listeners.message = fn; } },
+    },
+    contextMenus: { removeAll(cb) { cb?.(); }, create() {}, onClicked: { addListener() {} } },
+    tabs: { async create() {} },
+    scripting: { async executeScript() { return []; } },
+  };
+  globalThis.fetch = async (url) => {
+    swFetchUrls.push(url);
+    if (url === 'http://127.0.0.1:18790/api/status') {
+      return { ok: true, status: 200, json: async () => ({ app: 'diglota', mode: 'desktop' }) };
+    }
+    throw new Error(`Unexpected SW probe: ${url}`);
+  };
+
+  await importLocal('packages/extension/service-worker.js');
+  const sendMsg = (msg) => new Promise((resolve) => listeners.message(msg, {}, resolve));
+  const discovered = await sendMsg({ action: 'discover' });
+  assert.equal(discovered.ok, true);
+  assert.equal(discovered.baseUrl, 'http://127.0.0.1:18790');
+  assert.deepEqual(swFetchUrls, ['http://127.0.0.1:18790/api/status']);
+}
+
+console.log('wave6c discovery fast-path checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 6C discovery checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave6c discovery fast-path checks passed" in proc.stdout
+
+
+def test_wave6c_popup_parallel_boot_and_a11y_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const importLocal = (rel) => import(pathToFileURL(path.resolve(rel)).href);
+
+function makeEl(id = '', dataset = {}) {
+  const listeners = new Map();
+  const classes = new Set();
+  const attrs = new Map();
+  return {
+    id,
+    dataset: { ...dataset },
+    hidden: false,
+    disabled: false,
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    title: '',
+    scrollCalls: [],
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    removeAttribute(k) { attrs.delete(k); },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type) || [];
+      listeners.set(type, list.filter((f) => f !== fn));
+    },
+    async trigger(type, event = {}) {
+      for (const fn of [...(listeners.get(type) || [])]) {
+        await fn({ target: this, ...event });
+      }
+    },
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    scrollIntoView(opts) { this.scrollCalls.push(opts); },
+  };
+}
+
+const byId = new Map();
+for (const id of [
+  'status-pill', 'status-text', 'btn-theme', 'btn-options', 'btn-offline-options',
+  'btn-retry', 'btn-open-app-settings', 'btn-open-library', 'btn-switch-edit',
+  'btn-submit', 'offline-panel', 'offline-title', 'offline-desc', 'llm-warning',
+  'capture-section', 'weave-section', 'jobs-section', 'jobs-list', 'jobs-error',
+  'capture-loading', 'capture-error', 'capture-error-text', 'capture-ready',
+  'clip-title', 'clip-meta', 'clip-warnings', 'clip-lang-mismatch', 'excerpt-box',
+  'clip-excerpt', 'edit-text-field', 'clip-text', 'weave-controls-host',
+  'submit-error', 'mode-chips', 'clip-pair-row', 'clip-pair-select',
+  'live-polite', 'live-assertive',
+]) {
+  byId.set(id, makeEl(id));
+}
+const modePage = makeEl('', { mode: 'page' });
+const modeSel = makeEl('', { mode: 'selection' });
+const modeEdit = makeEl('', { mode: 'edit' });
+byId.get('mode-chips').querySelectorAll = (sel) => (sel === '[data-mode]' ? [modePage, modeSel, modeEdit] : []);
+byId.get('mode-chips').querySelector = (sel) => (sel === '[data-mode="selection"]' ? modeSel : null);
+
+globalThis.document = {
+  body: {},
+  documentElement: { dataset: {} },
+  getElementById: (id) => byId.get(id) || null,
+  querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+  querySelectorAll: () => [],
+};
+const windowListeners = new Map();
+globalThis.window = {
+  matchMedia: (q) => ({ matches: q === '(prefers-reduced-motion: reduce)' }),
+  addEventListener: (type, fn) => {
+    if (!windowListeners.has(type)) windowListeners.set(type, []);
+    windowListeners.get(type).push(fn);
+  },
+};
+
+const started = [];
+let resolveTheme, resolveGetState, resolveDiscover, resolveOptions, resolvePollNow;
+const themeGate = new Promise((r) => { resolveTheme = r; });
+const getStateGate = new Promise((r) => { resolveGetState = r; });
+const discoverGate = new Promise((r) => { resolveDiscover = r; });
+const optionsGate = new Promise((r) => { resolveOptions = r; });
+const pollNowGate = new Promise((r) => { resolvePollNow = r; });
+
+let inspectCalls = 0;
+let pollJobs = [];
+
+globalThis.chrome = {
+  storage: {
+    local: {
+      get: async () => {
+        started.push('initTheme');
+        await themeGate;
+        return { 'diglota.theme': 'paper' };
+      },
+      set: async () => {},
+    },
+  },
+  tabs: {
+    query: async () => {
+      started.push('captureActiveTab');
+      return [{ id: 1, url: 'https://example.com/article', title: 'Parallel Article' }];
+    },
+  },
+  scripting: {
+    executeScript: async () => [{
+      result: {
+        ok: true,
+        url: 'https://example.com/article',
+        title: 'Parallel Article',
+        html: '<html><body><p>Body text</p></body></html>',
+        selectionText: '',
+        fallbackText: '',
+      },
+    }],
+  },
+  runtime: {
+    openOptionsPage: () => {},
+    sendMessage: async (msg) => {
+      if (msg.action === 'getState') {
+        started.push('getState');
+        await getStateGate;
+        return { ok: true, jobs: pollJobs, choice: { level: 'B1', ratio: 0.4, weave: 'chunk' } };
+      }
+      if (msg.action === 'discover') {
+        started.push('discover');
+        await discoverGate;
+        return {
+          ok: true,
+          baseUrl: 'http://127.0.0.1:8787',
+          status: {
+            app: 'diglota',
+            mode: 'web',
+            weave_ready: true,
+            active_pair: 'en-es',
+            language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+          },
+        };
+      }
+      if (msg.action === 'pollNow') {
+        started.push('pollNow');
+        await pollNowGate;
+        return { ok: true, jobs: pollJobs };
+      }
+      if (msg.action === 'trackJob') {
+        pollJobs = [msg.job];
+        return { ok: true, jobs: pollJobs };
+      }
+      return { ok: true };
+    },
+  },
+};
+
+globalThis.fetch = async (url, init) => {
+  if (url.endsWith('/api/import/options')) {
+    started.push('options');
+    await optionsGate;
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        default_level: 'B1',
+        levels: [{ code: 'B1', name: 'Intermediate', grammar: '', suggested_ratio: 0.4 }],
+        amounts: [],
+        weaves: [],
+      }),
+    };
+  }
+  if (url.endsWith('/api/import/preview')) {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ description: 'Preview', ratio: 0.4 }) };
+  }
+  if (url.endsWith('/api/import/inspect')) {
+    inspectCalls += 1;
+    started.push('inspect');
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        ok: true,
+        title: 'Parallel Article',
+        words: 200,
+        paragraphs: 3,
+        plain_text: 'Body text',
+        excerpt: 'Body text',
+      }),
+    };
+  }
+  if (url.endsWith('/api/import') && init?.method === 'POST') {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ job_id: 'j-live', status: 'queued' }) };
+  }
+  if (url.endsWith('/api/jobs/j-live')) {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'j-live', status: 'failed', title: 'Parallel Article', error: 'Quota exceeded' }) };
+  }
+  throw new Error(`Unexpected fetch: ${url}`);
+};
+
+await importLocal('packages/extension/popup.js');
+await new Promise((r) => setTimeout(r, 10));
+
+// 1. All 4 startup tasks must start concurrently before discover resolves
+assert.ok(started.includes('initTheme'), 'initTheme must start before discover resolves');
+assert.ok(started.includes('getState'), 'getState must start before discover resolves');
+assert.ok(started.includes('discover'), 'discover must start immediately');
+assert.ok(started.includes('captureActiveTab'), 'captureActiveTab must start before discover resolves');
+
+// 2. Resolving discover must trigger POST /api/import/inspect WITHOUT waiting for options or pollNow
+resolveDiscover();
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(inspectCalls, 1, 'POST /api/import/inspect must fire without waiting for /api/import/options or pollNow');
+assert.ok(started.includes('options'), '/api/import/options must start right after discover');
+assert.ok(started.includes('pollNow'), 'pollNow must start right after discover');
+
+// Finish remaining boot gates
+resolveTheme();
+resolveGetState();
+resolveOptions();
+resolvePollNow();
+await new Promise((r) => setTimeout(r, 25));
+assert.ok(byId.get('weave-controls-host').innerHTML.includes('level-chips'), 'weave controls must render once options and getState resolve');
+
+// 3. Submit with prefers-reduced-motion: reduce must use behavior: 'auto' and announce job transitions
+await byId.get('btn-submit').trigger('click');
+await new Promise((r) => setTimeout(r, 40));
+
+const scrollCalls = byId.get('jobs-section').scrollCalls;
+assert.equal(scrollCalls.length, 1);
+assert.equal(scrollCalls[0].behavior, 'auto', 'reduced motion must use scrollIntoView behavior: auto');
+assert.match(byId.get('live-polite').textContent, /Weaving started: Parallel Article/);
+assert.match(byId.get('live-assertive').textContent, /Weaving failed: Parallel Article/);
+
+// 4. Repeated identical status must not re-announce
+byId.get('live-assertive').textContent = '';
+await byId.get('btn-retry').trigger('click');
+await new Promise((r) => setTimeout(r, 40));
+assert.equal(byId.get('live-assertive').textContent, '', 'unchanged job status must not re-announce');
+
+for (const fn of windowListeners.get('unload') || []) fn();
+console.log('wave6c popup parallel boot + a11y checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 6C popup checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave6c popup parallel boot + a11y checks passed" in proc.stdout
+
+

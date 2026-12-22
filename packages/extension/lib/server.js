@@ -31,13 +31,20 @@ export function normalizeServerUrl(raw) {
   return `${parsed.origin}${pathname}`;
 }
 
-export async function probeServer(baseUrl, { timeoutMs = 800, fetchImpl } = {}) {
+export async function probeServer(baseUrl, { timeoutMs = 800, fetchImpl, signal } = {}) {
   const normalized = normalizeServerUrl(baseUrl);
   if (!normalized) {
     return { ok: false, baseUrl: null, error: 'Server URL must be a local http://127.0.0.1 or http://localhost address.' };
   }
+  if (signal && signal.aborted) {
+    return { ok: false, baseUrl: normalized, error: 'Aborted' };
+  }
   const fetchFn = fetchImpl || fetch;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const onExternalAbort = controller && signal ? () => controller.abort() : null;
+  if (onExternalAbort) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const response = await fetchFn(`${normalized}/api/status`, {
@@ -72,13 +79,19 @@ export async function probeServer(baseUrl, { timeoutMs = 800, fetchImpl } = {}) 
     }
     return { ok: true, baseUrl: normalized, status: data };
   } catch (err) {
-    return { ok: false, baseUrl: normalized, error: err && err.name === 'AbortError' ? 'Timed out' : String(err?.message || err) };
+    const error = err && err.name === 'AbortError'
+      ? (signal && signal.aborted ? 'Aborted' : 'Timed out')
+      : String(err?.message || err);
+    return { ok: false, baseUrl: normalized, error };
   } finally {
     if (timer) clearTimeout(timer);
+    if (onExternalAbort && signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
-export async function discoverServer({ savedUrl = '', timeoutMs = 800, fetchImpl } = {}) {
+export async function discoverServer({ savedUrl = '', lastBaseUrl = '', timeoutMs = 800, fetchImpl } = {}) {
   let refused = null;
   const normalizedSaved = normalizeServerUrl(savedUrl);
   if (normalizedSaved) {
@@ -87,14 +100,52 @@ export async function discoverServer({ savedUrl = '', timeoutMs = 800, fetchImpl
     if (savedResult.code === 'origin_refused') refused = savedResult;
   }
 
-  const candidates = DEFAULT_CANDIDATE_URLS.filter((url) => url !== normalizedSaved);
-  const results = await Promise.all(
-    candidates.map((url) => probeServer(url, { timeoutMs, fetchImpl })),
-  );
-  const found = results.find((item) => item.ok);
-  if (found) return found;
+  const normalizedLast = normalizeServerUrl(lastBaseUrl);
+  if (normalizedLast && normalizedLast !== normalizedSaved) {
+    const lastResult = await probeServer(normalizedLast, { timeoutMs, fetchImpl });
+    if (lastResult.ok) return lastResult;
+    if (lastResult.code === 'origin_refused' && !refused) refused = lastResult;
+  }
 
-  const candidateRefused = results.find((item) => item.code === 'origin_refused');
+  const candidates = DEFAULT_CANDIDATE_URLS.filter(
+    (url) => url !== normalizedSaved && url !== normalizedLast,
+  );
+  let results = [];
+  if (candidates.length > 0) {
+    const fallbackController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    results = new Array(candidates.length);
+    const winner = await new Promise((resolve) => {
+      let settled = false;
+      let remaining = candidates.length;
+      candidates.forEach((url, idx) => {
+        probeServer(url, {
+          timeoutMs,
+          fetchImpl,
+          signal: fallbackController ? fallbackController.signal : undefined,
+        })
+          .catch(() => ({ ok: false, baseUrl: url, error: 'Probe failed' }))
+          .then((result) => {
+            results[idx] = result;
+            if (!settled && result && result.ok) {
+              settled = true;
+              if (fallbackController) {
+                try { fallbackController.abort(); } catch {}
+              }
+              resolve(result);
+              return;
+            }
+            remaining -= 1;
+            if (!settled && remaining === 0) {
+              settled = true;
+              resolve(null);
+            }
+          });
+      });
+    });
+    if (winner) return winner;
+  }
+
+  const candidateRefused = results.find((item) => item && item.code === 'origin_refused');
   if (refused || candidateRefused) {
     return refused || candidateRefused;
   }

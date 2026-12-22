@@ -322,9 +322,10 @@ async function pollJobsNow() {
 }
 
 async function discoverCurrentServer() {
-  const data = await readStorage([STORAGE_KEYS.serverUrl]);
+  const data = await readStorage([STORAGE_KEYS.serverUrl, STORAGE_KEYS.lastBaseUrl]);
   const savedUrl = data[STORAGE_KEYS.serverUrl] || '';
-  const result = await discoverServer({ savedUrl });
+  const lastBaseUrl = data[STORAGE_KEYS.lastBaseUrl] || '';
+  const result = await discoverServer({ savedUrl, lastBaseUrl });
   if (result.ok && result.baseUrl) {
     await writeStorage({ [STORAGE_KEYS.lastBaseUrl]: result.baseUrl });
   }

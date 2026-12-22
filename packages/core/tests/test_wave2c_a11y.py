@@ -24,6 +24,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 INDEX_HTML = ROOT / "packages" / "ui" / "static" / "index.html"
 POPUP_HTML = ROOT / "packages" / "extension" / "popup.html"
+POPUP_CSS = ROOT / "packages" / "extension" / "popup.css"
 OPTIONS_HTML = ROOT / "packages" / "extension" / "options.html"
 
 
@@ -68,11 +69,21 @@ def test_wave2c_static_html_contracts() -> None:
     assert 'role="tablist"' not in popup
     assert 'role="tab"' not in popup
     assert 'data-mode="page" aria-pressed="true"' in popup
+    assert 'id="jobs-list" role="status"' not in popup
+    assert 'id="jobs-list"' in popup
+    assert 'id="live-polite"' in popup
+    assert 'id="live-assertive"' in popup
+
+    popup_css = POPUP_CSS.read_text(encoding="utf-8")
+    assert "width: min(396px, 100vw);" in popup_css
+    assert "@media (prefers-reduced-motion: reduce)" in popup_css
 
     options = OPTIONS_HTML.read_text(encoding="utf-8")
     assert '<label>Extension ID</label>' not in options
     assert 'id="ext-id-label"' in options
     assert 'id="ext-id" aria-labelledby="ext-id-label"' in options
+    assert "<main>" in options and "</main>" in options
+    assert ".btn:focus-visible" in options
     # Ensure every <label> in options.html has a for= attribute
     for m in re.finditer(r"<label\b([^>]*)>", options):
         assert 'for="' in m.group(1), f"Unassociated <label> in options.html: {m.group(0)}"
@@ -563,3 +574,207 @@ def test_wave2c_browser_e2e() -> None:
                 server_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 server_proc.kill()
+
+
+def test_wave6c_extension_popup_360px_layout_and_options_a11y_in_chromium() -> None:
+    node = _require_node()
+    chrome_path = shutil.which("google-chrome") or shutil.which("chromium") or "/usr/bin/google-chrome"
+    if not Path(chrome_path).exists():
+        pytest.skip("Headless Chrome binary not available")
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const extDir = path.resolve('packages/extension');
+const chromePath = process.env.CHROME_PATH;
+const mime = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.unref();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
+async function waitForHttp(url, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return res;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+const server = http.createServer((req, res) => {
+  const rel = (req.url || '/').split('?')[0].replace(/^\/+/, '') || 'popup.html';
+  const filePath = path.join(extDir, rel);
+  if (!filePath.startsWith(extDir) || !fs.existsSync(filePath)) {
+    res.writeHead(404);
+    res.end('Not found');
+    return;
+  }
+  const ext = path.extname(filePath);
+  res.writeHead(200, { 'Content-Type': mime[ext] || 'application/octet-stream' });
+  fs.createReadStream(filePath).pipe(res);
+});
+
+const httpPort = await findFreePort();
+const cdpPort = await findFreePort();
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'diglota-ext-360-'));
+
+await new Promise((resolve) => server.listen(httpPort, '127.0.0.1', resolve));
+
+const chrome = spawn(
+  chromePath,
+  [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+
+try {
+  const listRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
+  const targets = await listRes.json();
+  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  assert.ok(pageTarget, 'Expected a CDP page target');
+
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener('message', (event) => {
+    const msg = JSON.parse(String(event.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression) => {
+    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text || 'Eval failed');
+    return r.result?.value;
+  };
+
+  await send('Page.enable');
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 360,
+    height: 540,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+
+  // 1. Popup layout at 360x540
+  await send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/popup.html` });
+  await new Promise((r) => setTimeout(r, 350));
+
+  for (const statusLabel of ['Connecting…', 'Origin refused', 'EN → ES · desktop']) {
+    const metrics = await evaluate(`(() => {
+      const st = document.getElementById('status-text');
+      if (st) st.textContent = ${JSON.stringify(statusLabel)};
+      const btn = document.getElementById('btn-options');
+      const themeBtn = document.getElementById('btn-theme');
+      const rect = btn.getBoundingClientRect();
+      const themeRect = themeBtn.getBoundingClientRect();
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        btnRight: rect.right,
+        btnWidth: rect.width,
+        themeRight: themeRect.right,
+        jobsListRole: document.getElementById('jobs-list')?.getAttribute('role'),
+      };
+    })()`);
+    assert.ok(
+      metrics.scrollWidth <= metrics.clientWidth,
+      `[${statusLabel}] Horizontal overflow at 360px: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`,
+    );
+    assert.ok(
+      metrics.btnWidth > 0 && metrics.btnRight <= 360.5,
+      `[${statusLabel}] #btn-options clipped at 360px: right=${metrics.btnRight}, width=${metrics.btnWidth}`,
+    );
+    assert.ok(metrics.themeRight <= 360.5, `[${statusLabel}] #btn-theme clipped: right=${metrics.themeRight}`);
+    assert.equal(metrics.jobsListRole, null, '#jobs-list must not have role="status"');
+  }
+
+  // 2. Reduced motion stops .spinner animation
+  await send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+  });
+  const spinnerAnim = await evaluate(`(() => {
+    const el = document.querySelector('.spinner');
+    return el ? getComputedStyle(el).animationName : '';
+  })()`);
+  assert.equal(spinnerAnim, 'none', `Expected .spinner animationName=none under reduced motion, got ${spinnerAnim}`);
+
+  // 3. options.html has <main> landmark wrapping both cards
+  await send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/options.html` });
+  await new Promise((r) => setTimeout(r, 250));
+  const optionsInfo = await evaluate(`(() => {
+    const main = document.querySelector('.wrap > main');
+    return {
+      hasMain: Boolean(main),
+      cardsInMain: main ? main.querySelectorAll(':scope > section.card').length : 0,
+    };
+  })()`);
+  assert.equal(optionsInfo.hasMain, true, 'options.html must have <main> inside .wrap');
+  assert.equal(optionsInfo.cardsInMain, 2, 'options.html <main> must wrap both section.card elements');
+
+  ws.close();
+  console.log('wave6c chromium 360px layout + a11y checks passed');
+} finally {
+  const exited = new Promise((r) => chrome.once('exit', r));
+  chrome.kill('SIGTERM');
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
+  server.close();
+  try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+}
+"""
+    env = os.environ.copy()
+    env["CHROME_PATH"] = chrome_path
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 6C Chromium layout checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave6c chromium 360px layout + a11y checks passed" in proc.stdout
+

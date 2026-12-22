@@ -64,7 +64,7 @@ def test_static_html_landmarks_and_live_regions() -> None:
     assert 'id="live-assertive"' in index and 'role="alert"' in index and 'aria-live="assertive"' in index
 
     popup = POPUP_HTML.read_text(encoding="utf-8")
-    for status_id in ("status-pill", "capture-loading", "jobs-list"):
+    for status_id in ("status-pill", "capture-loading"):
         assert f'id="{status_id}"' in popup
         # Verify role="status" appears on the same tag
         line = next(ln for ln in popup.splitlines() if f'id="{status_id}"' in ln)
