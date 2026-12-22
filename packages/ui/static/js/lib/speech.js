@@ -7,10 +7,12 @@ export {
   RATE_STEPS,
   chunkTextForSpeech,
   ensureVoicesLoaded,
+  formatSpeechErrorMessage,
   getActiveUtterance,
   getTtsConfig,
   pickVoice,
   resolveSpeakRole,
+  subscribeVoicesChanged,
 } from './speech-engine.js';
 
 export {

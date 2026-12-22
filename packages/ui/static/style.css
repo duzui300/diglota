@@ -2682,6 +2682,32 @@ body.is-reading .activity-scrim, body.is-reading .activity { top: 0; }
   gap: 12px;
   margin-top: 10px;
 }
+.settings-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.settings-voice-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.settings-voice-preview {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.settings-voice-note {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--line);
+  background: var(--page);
+  line-height: 1.45;
+}
+.settings-voice-note.warn {
+  border-color: var(--accent);
+  color: var(--ink);
+}
 .settings-footer { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .progress-hero { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .panel-head-row {

@@ -823,19 +823,24 @@ setVoiceOverride('target', 'es-compact');
 assert.equal(pickVoiceFor(testVoices, 'target').voiceURI, 'es-compact');
 setVoiceOverride('target', '');
 
-// 3. Lazy voiceschanged resolution on cold load
+// 3. Synchronous user-gesture speak() on cold load (empty voices) + background voiceschanged resolution
 initSpeech();
 voices = [];
 speak('hola');
-assert.equal(spoken.length, 0); // waiting for voiceschanged
-voices = testVoices;
-for (const fn of [...(synthListeners.get('voiceschanged') || [])]) fn();
-await new Promise((r) => setTimeout(r, 15));
-assert.equal(spoken.length, 1);
-assert.equal(spoken[0].voice.voiceURI, 'es-mx-natural');
+assert.equal(spoken.length, 1); // speaks synchronously within user gesture
+assert.equal(spoken[0].voice, null);
+assert.equal(spoken[0].lang, 'es-ES');
 assert.equal(getActiveUtterance(), spoken[0]); // retained against GC
 spoken[0].onend();
 assert.equal(getActiveUtterance(), null); // released on onend
+speaking = false;
+voices = testVoices;
+for (const fn of [...(synthListeners.get('voiceschanged') || [])]) fn();
+await new Promise((r) => setTimeout(r, 15));
+speak('hola otra vez');
+assert.equal(spoken.length, 2);
+assert.equal(spoken[1].voice.voiceURI, 'es-mx-natural');
+spoken[1].onend();
 
 // 4. Deferred cancel when speaking is active
 speaking = true;
