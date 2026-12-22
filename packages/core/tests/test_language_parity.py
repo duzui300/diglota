@@ -292,3 +292,33 @@ def test_python_and_node_language_parity_across_multilingual_fixtures() -> None:
             assert js_pieces == py_pieces, (
                 f"[{pair_id}] sentence split mismatch for {sentence!r}: JS={js_pieces!r} != PY={py_pieces!r}"
             )
+
+
+def test_sync_extension_assets_check_handles_crlf_default_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import sync_extension_assets
+
+    fake_root = tmp_path
+    fake_pair = fake_root / "packages" / "ui" / "static" / "js" / "lib" / "default-pair.js"
+    fake_pair.parent.mkdir(parents=True, exist_ok=True)
+    expected = sync_extension_assets.expected_default_pair_js()
+    fake_pair.write_bytes(expected.replace(b"\n", b"\r\n"))
+
+    monkeypatch.setattr(sync_extension_assets, "ROOT", fake_root)
+    monkeypatch.setattr(sync_extension_assets, "DEFAULT_PAIR_JS", fake_pair)
+    monkeypatch.setattr(sync_extension_assets, "SYNC_MAP", ())
+    monkeypatch.setattr(sync_extension_assets, "ICON_SIZES", ())
+
+    assert sync_extension_assets.check_assets() == []
+
+    fake_pair.write_bytes(expected.replace(b"en-es", b"en-xx"))
+    problems = sync_extension_assets.check_assets()
+    assert len(problems) == 1
+    assert problems[0].startswith("DRIFTED GENERATED:")
+

@@ -70,6 +70,10 @@ def expected_default_pair_js() -> bytes:
     return header.encode("utf-8")
 
 
+def _normalize_newlines(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -143,7 +147,7 @@ def check_assets() -> list[str]:
     rel_pair = DEFAULT_PAIR_JS.relative_to(ROOT).as_posix()
     if not DEFAULT_PAIR_JS.is_file():
         problems.append(f"MISSING GENERATED: {rel_pair}")
-    elif _sha256_bytes(DEFAULT_PAIR_JS.read_bytes()) != _sha256_bytes(expected_pair_bytes):
+    elif _sha256_bytes(_normalize_newlines(DEFAULT_PAIR_JS.read_bytes())) != _sha256_bytes(expected_pair_bytes):
         problems.append(f"DRIFTED GENERATED: {rel_pair} != Python {DEFAULT_PAIR_ID} pair")
 
     for src, dst in SYNC_MAP:
