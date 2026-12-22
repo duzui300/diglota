@@ -120,7 +120,7 @@ MAX_RATIO = 0.75
 
 
 def _format_template(template: str, pair: LanguagePair) -> str:
-    return template.format(base=pair.base.name, target=pair.target.name)
+    return template.replace("{base}", pair.base.name).replace("{target}", pair.target.name)
 
 
 @dataclass(frozen=True)
@@ -207,9 +207,9 @@ def level_for(level: Level | str | None, *, pair: LanguagePair | None = None) ->
     if guidance:
         return replace(
             template,
-            grammar=guidance.get("grammar", _format_template(template.grammar, resolved)),
-            vocabulary=guidance.get("vocabulary", _format_template(template.vocabulary, resolved)),
-            gloss_rate=guidance.get("gloss_rate", _format_template(template.gloss_rate, resolved)),
+            grammar=_format_template(guidance.get("grammar", template.grammar), resolved),
+            vocabulary=_format_template(guidance.get("vocabulary", template.vocabulary), resolved),
+            gloss_rate=_format_template(guidance.get("gloss_rate", template.gloss_rate), resolved),
         )
     return replace(
         template,
@@ -229,7 +229,7 @@ def weave_for(weave: Weave | str | None, *, pair: LanguagePair | None = None) ->
         template,
         blurb=_format_template(template.blurb, resolved),
         instruction=_format_template(template.instruction, resolved),
-        example=example or _format_template(template.example, resolved),
+        example=_format_template(example or template.example, resolved),
     )
 
 

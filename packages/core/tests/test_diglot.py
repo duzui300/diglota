@@ -155,10 +155,17 @@ def test_every_bold_span_in_the_corpus_survives_into_the_text():
             spans = diglot.parse_spans(line)
             plain = "".join(s.text for s in spans)
             glossed = " ".join(s.gloss or "" for s in spans)
+            annotated = " ".join(
+                str(v)
+                for s in spans
+                for ann in (s.annotations or ())
+                for v in ann.values()
+                if isinstance(v, str)
+            )
             for match in bold.finditer(line):
                 for word in words.findall(match.group(1)):
                     checked += 1
-                    if word not in plain and word not in glossed:
+                    if word not in plain and word not in glossed and word not in annotated:
                         lost.append(f"{path.name}: {word!r} from {match.group(0)!r}")
     assert checked > 500, f"expected to check many bold words, checked {checked}"
     assert not lost, "bold words vanished into the parse:\n" + "\n".join(lost[:20])

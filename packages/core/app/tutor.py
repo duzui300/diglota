@@ -115,6 +115,8 @@ class Tutor:
         aid_map = {aid.id: aid for aid in pair.target.reading_aids}
         if "furigana" in aid_map:
             reading_guidance = "hiragana/kana reading for Japanese kanji terms, or empty string if already pure kana"
+        elif "pinyin" in aid_map:
+            reading_guidance = "Mandarin Pinyin with tone marks for Chinese Hanzi terms (e.g. shìchǎng), or empty string"
         else:
             reading_guidance = "phonetic or script reading if helpful, otherwise empty string"
         if "hanja" in aid_map:

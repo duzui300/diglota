@@ -1737,3 +1737,8 @@ SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("확보하면서도", "확보하다", "verb", "確保しながらも"),
     ],
 }
+
+from lexicon_seed_expansion import EXPANSION_SEED_LEXICONS  # noqa: E402
+
+SEED_LEXICONS.update(EXPANSION_SEED_LEXICONS)
+

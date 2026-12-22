@@ -31,7 +31,7 @@ def test_reading_aids_profiles_and_pairs() -> None:
     assert any(a.id == "hanja" and a.kind == "ruby" and a.default_mode == "off" for a in ko.reading_aids)
     assert any(a.id == "ipa" and a.kind == "phonetic" and a.default_mode == "off" for a in es.reading_aids)
     assert any(a.id == "ipa" and a.kind == "phonetic" and a.default_mode == "off" for a in fr.reading_aids)
-    assert en.reading_aids == ()
+    assert any(a.id == "ipa" and a.kind == "phonetic" and a.default_mode == "off" for a in en.reading_aids)
 
     # Pair-level active_reading_aids()
     en_ja = get_pair("en-ja")
@@ -54,7 +54,7 @@ def test_reading_aids_profiles_and_pairs() -> None:
     assert [a["id"] for a in en_fr.to_dict()["reading_aids"]] == ["ipa"]
 
     es_en = get_pair("es-en")
-    assert es_en.to_dict()["reading_aids"] == []
+    assert [a["id"] for a in es_en.to_dict()["reading_aids"]] == ["ipa"]
     assert isinstance(ja.reading_aids[0], ReadingAid)
 
 

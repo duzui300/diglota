@@ -2900,6 +2900,11 @@ body.aid-furigana-adaptive .w.stage-mature ruby.aid-furigana rt { opacity: 0; tr
 body.aid-furigana-adaptive .w.stage-mature:hover ruby.aid-furigana rt, body.aid-furigana-adaptive .w.stage-mature:focus-visible ruby.aid-furigana rt {
   opacity: 1;
 }
+body.aid-pinyin-off ruby.aid-pinyin rt { display: none; }
+body.aid-pinyin-adaptive .w.stage-mature ruby.aid-pinyin rt { opacity: 0; transition: opacity .15s ease; }
+body.aid-pinyin-adaptive .w.stage-mature:hover ruby.aid-pinyin rt, body.aid-pinyin-adaptive .w.stage-mature:focus-visible ruby.aid-pinyin rt {
+  opacity: 1;
+}
 body.aid-hanja-off ruby.aid-hanja rt { display: none; }
 .ipa-cue {
   display: none;

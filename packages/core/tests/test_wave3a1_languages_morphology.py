@@ -43,10 +43,10 @@ from app.llm import LLMResult  # noqa: E402
 # --------------------------------------------------------------------------- #
 
 
-def test_lazy_pair_composition_unlocks_all_20_pairs_and_rejects_invalid() -> None:
+def test_lazy_pair_composition_unlocks_all_42_pairs_and_rejects_invalid() -> None:
     reg = LanguageRegistry()
-    # Startup registers only built-in pairs, not all 20.
-    assert len(reg.list_pairs()) == 5
+    # Startup registers only built-in pairs, not all 42.
+    assert len(reg.list_pairs()) == 7
 
     codes = [p.code for p in BUILTIN_PROFILES]
     composed_count = 0
@@ -71,7 +71,7 @@ def test_lazy_pair_composition_unlocks_all_20_pairs_and_rejects_invalid() -> Non
                 assert reg.get_or_default(pair_id) is pair
                 composed_count += 1
 
-    assert composed_count == 20
+    assert composed_count == 42
     # Built-in overrides and aliases are preserved.
     assert reg.get("jp-kr") is reg.get("ja-ko")
     assert reg.get("ja-ko").aliases == ("jp-kr",)
@@ -400,7 +400,7 @@ lang.hydrateLanguage({{
   language: {{ id: 'en-ja', base: byCode.en, target: byCode.ja }},
 }});
 lang.syncLanguageLabels();
-assert.equal(lang.getAvailableProfiles().length, 5);
+assert.equal(lang.getAvailableProfiles().length, 7);
 assert.equal(elements.get('pair-base').value, 'en');
 assert.equal(elements.get('pair-target').value, 'ja');
 assert.equal(lang.minWordLength(), 1);
@@ -452,3 +452,96 @@ assert.equal(lang.targetDirAttr(), ' dir="rtl"');
         timeout=30,
     )
     assert proc.returncode == 0, f"Node test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_wave11c_english_target_morphology_and_contractions() -> None:
+    from app.languages import EN_PROFILE, english_stem
+
+    # 9 required inflection pairs
+    assert english_stem("walked") == english_stem("walking") == english_stem("walk")
+    assert english_stem("studies") == english_stem("studied") == english_stem("study")
+    assert english_stem("running") == english_stem("ran") == english_stem("run")
+    assert english_stem("went") == english_stem("go")
+    assert english_stem("bought") == english_stem("buy")
+    assert english_stem("children") == english_stem("child")
+    assert english_stem("better") == english_stem("good")
+    assert english_stem("cities") == english_stem("city")
+    assert english_stem("stopped") == english_stem("stopping") == english_stem("stop")
+
+    # Contraction-aware tokenization & stopword filtering
+    tokens = EN_PROFILE.tokenize("Don't worry, it's what I'll say when we've checked it isn't broken.")
+    for contraction in ("Don't", "it's", "I'll", "we've", "isn't"):
+        assert contraction in tokens
+        assert EN_PROFILE.is_stopword(contraction)
+
+    # Reading aid & prompt guidance
+    aid_ids = [a.id for a in EN_PROFILE.reading_aids]
+    assert "ipa" in aid_ids
+    assert EN_PROFILE.lemma_guidance
+    assert EN_PROFILE.focus_guidance
+
+
+def test_wave11c_de_zh_profiles_cross_script_and_latin_extended() -> None:
+    from app.languages import DE_PROFILE, ZH_PROFILE, chinese_stem, german_stem, get_pair
+    from app.languages.scripts import _is_latin
+
+    assert DE_PROFILE.nouns_capitalized is True
+    assert DE_PROFILE.script == "latin"
+    assert german_stem("gingen") == german_stem("gehen")
+    assert any(a.id == "ipa" for a in DE_PROFILE.reading_aids)
+
+    assert ZH_PROFILE.script == "cjk"
+    assert ZH_PROFILE.word_spaced is False
+    assert ZH_PROFILE.cased is False
+    assert ZH_PROFILE.proficiency_scale == "HSK"
+    assert any(a.id == "pinyin" and a.kind == "ruby" for a in ZH_PROFILE.reading_aids)
+    assert chinese_stem("时间") == "时间"
+
+    # CrossScriptSegmenter ja-zh vs zh-ja disambiguation
+    ja_zh = get_pair("ja-zh")
+    assert ja_zh.segmenter.word_score("你好") == 0.5
+    assert ja_zh.segmenter.has_target_language("今天天气很好") is True
+    assert ja_zh.segmenter.has_target_language("食べました") is False
+
+    zh_ja = get_pair("zh-ja")
+    assert zh_ja.segmenter.has_target_language("食べました") is True
+    assert zh_ja.segmenter.has_target_language("今天天气很好") is False
+
+    # Latin Extended Additional (U+1E00..U+1EFF, 256 code points)
+    for cp in range(0x1E00, 0x1F00):
+        assert _is_latin(chr(cp)) is True, f"U+{cp:04X} should be recognized as Latin"
+
+
+def test_wave11c_legacy_aliases_and_inherited_guidance() -> None:
+    from app.levels import level_for, weave_for
+
+    reg = LanguageRegistry()
+    expected_aliases = {
+        "jp-kr": "ja-ko",
+        "jp-en": "ja-en",
+        "kr-en": "ko-en",
+        "kr-jp": "ko-ja",
+        "es-jp": "es-ja",
+        "fr-kr": "fr-ko",
+        "es-kr": "es-ko",
+        "fr-jp": "fr-ja",
+        "jp-es": "ja-es",
+        "jp-fr": "ja-fr",
+        "kr-es": "ko-es",
+        "kr-fr": "ko-fr",
+    }
+    for alias, canonical in expected_aliases.items():
+        assert reg.has(alias) is True, f"alias {alias} should be recognized"
+        pair = reg.get(alias)
+        assert pair.id == canonical, f"{alias} resolved to {pair.id}, expected {canonical}"
+
+    # Inherited CEFR guidance & formatted {base}/{target} placeholders on composed pairs
+    for pid in ("fr-es", "es-fr", "ko-ja", "ja-es", "es-en", "en-de", "en-zh"):
+        pair = reg.get(pid)
+        assert pair.cefr_guidance, f"{pid} missing inherited cefr_guidance"
+        lvl = level_for("B1", pair=pair)
+        assert "{base}" not in lvl.gloss_rate and "{target}" not in lvl.gloss_rate
+        weave_obj = weave_for("chunk", pair=pair)
+        assert "{base}" not in weave_obj.example and "{target}" not in weave_obj.example
+        assert pair.base.name in weave_obj.example or pair.target.name in weave_obj.example
+

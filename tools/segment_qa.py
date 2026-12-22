@@ -51,13 +51,16 @@ REQUIRED_FRONT_MATTER_KEYS: tuple[str, ...] = (
 FULL_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1", "B2", "C1"})
 STARTER_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1"})
 ALL_SHELVES: frozenset[str] = frozenset({"gentle", "steady", "dense", "immersion"})
+MAX_VOCAB_BOX_ENTRIES = 12
 
 PAIR_COVERAGE_MINIMUMS: dict[str, dict[str, frozenset[str]]] = {
     "en-es": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
     "en-fr": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
     "ja-ko": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
-    "en-ja": {"levels": STARTER_CEFR_LEVELS, "shelves": frozenset()},
-    "en-ko": {"levels": STARTER_CEFR_LEVELS, "shelves": frozenset()},
+    "en-ja": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
+    "en-ko": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
+    "en-de": {"levels": STARTER_CEFR_LEVELS, "shelves": frozenset()},
+    "en-zh": {"levels": STARTER_CEFR_LEVELS, "shelves": frozenset()},
 }
 
 _FRONT_FIELD_RE = re.compile(r"^\s*[-*]\s+\*\*([^*]+?)\*\*\s*(.*)$")
@@ -378,6 +381,11 @@ def run_qa(
 
             if strict and not reg_norm:
                 report.errors.append(f"{article.slug}: Article.register is empty after parsing")
+            if strict and len(article.vocab) > MAX_VOCAB_BOX_ENTRIES:
+                report.errors.append(
+                    f"{article.slug}: Recycled Vocabulary Box has {len(article.vocab)} entries "
+                    f"(maximum allowed is {MAX_VOCAB_BOX_ENTRIES})"
+                )
     finally:
         for lex in lexicons.values():
             if lex is not None:

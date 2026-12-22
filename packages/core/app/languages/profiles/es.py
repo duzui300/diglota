@@ -164,6 +164,78 @@ ES_ACCENTS = frozenset("áéíóúüñ¿¡ÁÉÍÓÚÜÑ")
 ES_HMM_SUFFIXES = ("ción", "ciones", "dad", "dades", "mente", "ísimo", "ísima", "aban", "iesen")
 ES_WORD_PATTERN = r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+"
 
+_ES_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
+    "A1": {
+        "grammar": (
+            "present tense only; simple subject-verb-object sentences; the "
+            "connectors y, pero, porque, también. No subjunctive, no compound tenses."
+        ),
+        "vocabulary": (
+            "the highest-frequency nouns and verbs -- things, people, and everyday "
+            "actions. Concrete words a beginner meets in their first weeks."
+        ),
+        "gloss_rate": "almost every {target} phrase",
+    },
+    "A2": {
+        "grammar": (
+            "present, preterite and imperfect; the near future with ir a + infinitive; "
+            "obligation with tener que. No subjunctive."
+        ),
+        "vocabulary": (
+            "common verbs and nouns, including frequent reflexive verbs such as "
+            "quedarse or darse cuenta de. Useful everyday constructions rather than "
+            "single rare words."
+        ),
+        "gloss_rate": "most {target} phrases",
+    },
+    "B1": {
+        "grammar": (
+            "most tenses including future and conditional; the present subjunctive "
+            "after common triggers (esperar que, aunque, para que); object pronouns "
+            "in their natural positions."
+        ),
+        "vocabulary": (
+            "periphrastic verbs, conjunctive phrases and reflexive constructions -- "
+            "the connectors and frames that hold an argument together."
+        ),
+        "gloss_rate": "about a third of them",
+    },
+    "B2": {
+        "grammar": (
+            "the subjunctive used freely; passive and impersonal se; relative clauses; "
+            "longer sentences with subordinate clauses."
+        ),
+        "vocabulary": (
+            "abstract and academic vocabulary; hedged and impersonal constructions; "
+            "idioms that are still transparent from their parts."
+        ),
+        "gloss_rate": "only where the meaning is not obvious",
+    },
+    "C1": {
+        "grammar": (
+            "full range, including literary tenses and complex subordination; "
+            "deliberate variation in sentence length and rhythm."
+        ),
+        "vocabulary": (
+            "idiomatic and technical register -- set phrases, collocations and "
+            "figurative language that a literal reading would get wrong."
+        ),
+        "gloss_rate": "rarely, and only for true idioms",
+    },
+}
+
+_ES_WEAVE_EXAMPLES: dict[str, str] = {
+    "chunk": (
+        "  Weave natural {target} phrases or clauses into {base} sentences, adding concise "
+        "{base} glosses in (*...*) right after phrases whose meaning is not obvious "
+        '(e.g. **darse cuenta de** or **sin embargo**).'
+    ),
+    "sentence": (
+        "  Alternate whole {target} sentences with untouched {base} sentences so every "
+        "sentence stays cleanly in a single language."
+    ),
+}
+
 ES_PROFILE = LanguageProfile(
     code="es",
     name="Spanish",
@@ -172,6 +244,8 @@ ES_PROFILE = LanguageProfile(
     word_spaced=True,
     cased=True,
     proficiency_scale="CEFR",
+    cefr_guidance=_ES_CEFR_GUIDANCE,
+    weave_examples=_ES_WEAVE_EXAMPLES,
     word_pattern=ES_WORD_PATTERN,
     accent_chars=ES_ACCENTS,
     stopwords=_ES_STOPWORDS,

@@ -1,0 +1,240 @@
+"""German language profile (``de``)."""
+
+from __future__ import annotations
+
+from ..types import LanguageProfile, ReadingAid, default_content_word, fold_text
+
+DE_ACCENTS = frozenset("äöüßÄÖÜ")
+DE_WORD_PATTERN = r"[A-Za-zÄÖÜäöüß]+"
+
+_DE_IRREGULARS: dict[str, str] = {
+    "sein": "sei", "bin": "sei", "bist": "sei", "ist": "sei", "sind": "sei", "seid": "sei",
+    "war": "sei", "warst": "sei", "waren": "sei", "wart": "sei", "gewesen": "sei",
+    "haben": "hab", "habe": "hab", "hast": "hab", "hat": "hab", "habt": "hab",
+    "hatte": "hab", "hatten": "hab", "gehabt": "hab",
+    "werden": "werd", "werde": "werd", "wirst": "werd", "wird": "werd",
+    "wurde": "werd", "wurden": "werd", "geworden": "werd",
+    "gehen": "geh", "ging": "geh", "gingen": "geh", "gegangen": "geh",
+    "kommen": "komm", "kam": "komm", "kamen": "komm", "gekommen": "komm",
+    "sehen": "seh", "sieht": "seh", "sah": "seh", "sahen": "seh", "gesehen": "seh",
+    "sprechen": "sprech", "spricht": "sprech", "sprach": "sprech", "sprachen": "sprech", "gesprochen": "sprech",
+    "nehmen": "nehm", "nimmt": "nehm", "nahm": "nehm", "nahmen": "nehm", "genommen": "nehm",
+    "geben": "geb", "gibt": "geb", "gab": "geb", "gaben": "geb", "gegeben": "geb",
+    "bleiben": "bleib", "blieb": "bleib", "blieben": "bleib", "geblieben": "bleib",
+    "schreiben": "schreib", "schrieb": "schreib", "schrieben": "schreib", "geschrieben": "schreib",
+    "lesen": "les", "liest": "les", "las": "les", "lasen": "les", "gelesen": "les",
+    "finden": "find", "fand": "find", "fanden": "find", "gefunden": "find",
+    "stehen": "steh", "stand": "steh", "standen": "steh", "gestanden": "steh",
+    "wissen": "wiss", "weiss": "wiss", "weiß": "wiss", "wusste": "wiss", "wussten": "wiss", "gewusst": "wiss",
+    "konnen": "konn", "kann": "konn", "kannst": "konn", "konnte": "konn", "konnten": "konn",
+    "mussen": "muss", "muss": "muss", "musst": "muss", "musste": "muss", "mussten": "muss",
+    "wollen": "woll", "will": "woll", "willst": "woll", "wollte": "woll", "wollten": "woll",
+    "fahren": "fahr", "fahrt": "fahr", "fuhr": "fahr", "fuhren": "fahr", "gefahren": "fahr",
+    "tragen": "trag", "tragt": "trag", "trug": "trag", "trugen": "trag", "getragen": "trag",
+    "bringen": "bring", "brachte": "bring", "brachten": "bring", "gebracht": "bring",
+    "denken": "denk", "dachte": "denk", "dachten": "denk", "gedacht": "denk",
+    "besser": "gut", "beste": "gut", "besten": "gut",
+    "hauser": "haus", "hausern": "haus",
+    "bucher": "buch", "buchern": "buch",
+    "kinder": "kind", "kindern": "kind",
+    "manner": "mann", "mannern": "mann",
+    "stadte": "stadt", "stadten": "stadt",
+    "lander": "land", "landern": "land",
+}
+
+_DE_SUFFIXES = (
+    "enden", "ende", "test", "ten", "tet", "est", "ern", "ers",
+    "en", "er", "es", "em", "et", "te", "st", "e", "n", "s", "t",
+)
+
+_DE_MIN_STEM = 3
+_DE_MIN_WORD_LEN_FOR_SUFFIX = 4
+
+
+def german_stem(word: str) -> str:
+    """Pure-Python German inflectional stemmer matching declarative ``_DE_STEM_RULES``."""
+    text = fold_text(default_content_word(word))
+    if not text:
+        return ""
+    if text in _DE_IRREGULARS:
+        return _DE_IRREGULARS[text]
+
+    trimmed = text
+    if len(text) >= _DE_MIN_WORD_LEN_FOR_SUFFIX:
+        for suffix in _DE_SUFFIXES:
+            if text.endswith(suffix):
+                candidate = text[: -len(suffix)]
+                if len(candidate) >= _DE_MIN_STEM:
+                    trimmed = candidate
+                    break
+    return trimmed.replace("ß", "ss")
+
+
+_DE_STEM_RULES = {
+    "normalize": "fold",
+    "irregulars": dict(_DE_IRREGULARS),
+    "suffixes": list(_DE_SUFFIXES),
+    "replacements": [["ß", "ss"]],
+    "min_stem": _DE_MIN_STEM,
+    "min_word_len_for_suffix": _DE_MIN_WORD_LEN_FOR_SUFFIX,
+    "max_len": 0,
+}
+
+_DE_DERIVED_SUFFIXES = (
+    "ung", "heit", "keit", "schaft", "lich", "isch",
+    "bar", "sam", "los", "voll", "tion", "sion", "tat", "ismus", "ist", "erei",
+)
+
+_DE_CORE_STOP = frozenset(
+    """der die das den dem des ein eine einen einem einer eines und oder aber denn
+    sondern doch weil obwohl wenn als dass ob zu von mit bei nach aus vor über unter
+    zwischen durch für gegen ohne um auf in an am im vom zum zur ins ans aufs nicht
+    kein keine keinen keinem keiner ich du er sie es wir ihr mich dich sich uns euch
+    mir dir ihm ihn ihnen mein dein sein ihr unser euer ist sind war waren bin bist
+    seid sein hat haben hatte hatten wird werden wurde wurden kann können konnte
+    muss müssen musste soll sollen will wollen darf dürfen mag mögen""".split()
+)
+
+_DE_FUNCTION_WORDS = _DE_CORE_STOP | frozenset(
+    """auch noch schon nur sehr viel mehr wenig ganz immer nie oft manchmal heute
+    morgen gestern hier dort da wo wann wie warum wer was welcher welche welches
+    dieser diese dieses jener jene jenes alle alles jeder jede jedes man etwas nichts
+    so dann danach vorher später wieder weiter zurück zusammen allein erst sogar
+    besonders deshalb darum trotzdem allerdings jedoch zwar etwa ungefähr fast kaum""".split()
+)
+
+DE_HMM_WORDS = _DE_FUNCTION_WORDS | frozenset(
+    """
+    stadt straße strasse haus häuser hauser fenster tür tuer tisch stuhl buch bücher
+    buecher zeit jahr jahre tag tage nacht woche monat morgen abend frühling sommer
+    herbst winter wetter regen sonne wind luft wasser kaffee tee brot bäckerei
+    baeckerei laden markt bahnhof zug straßenbahn strassenbahn brücke bruecke platz
+    garten baum bäume baeume dach dächer daecher strom energie sonne solar projekt
+    gemeinde nachbar nachbarn nachbarschaft familie freund freunde kind kinder mensch
+    menschen leute welt leben arbeit schule universität sprache wort wörter woerter
+    geschichte kultur musik licht schatten geruch duft stimme gespräch gespraech
+    frage antwort gedanke idee plan weg reise buchhandlung bibliothek papier brief
+    groß gross klein alt neu jung warm kalt heiß heiss kühl kuehl ruhig leise laut
+    hell dunkel schnell langsam früh frueh spät spaet gut schlecht wichtig einfach
+    schwer leicht klar offen geschlossen frisch freundlich sicher sauber gemeinsam
+    gehen kommen sehen hören hoeren sprechen sagen fragen antworten lesen schreiben
+    lernen arbeiten leben wohnen kaufen verkaufen zahlen bringen nehmen geben bleiben
+    stehen sitzen warten öffnen oeffnen schließen schliessen bauen planen nutzen
+    sparen teilen helfen zeigen erklären erklaeren verstehen glauben denken wissen
+    """.split()
+)
+
+DE_HMM_SUFFIXES = (
+    "ung", "ungen", "heit", "heiten", "keit", "keiten", "schaft", "lich", "ische",
+    "ischen", "chen", "lein", "ieren", "ierte", "iert",
+)
+
+_DE_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
+    "A1": {
+        "grammar": (
+            "present tense with verb-second (V2) word order; nominative and accusative articles "
+            "(der/die/das, ein/eine); connectors und, aber, oder, denn. No passive or subjunctive."
+        ),
+        "vocabulary": (
+            "high-frequency concrete nouns (with articles), everyday verbs, and core phrases "
+            "for bakeries, transit, weather, and daily routines."
+        ),
+        "gloss_rate": "almost every {target} phrase",
+    },
+    "A2": {
+        "grammar": (
+            "Perfekt past tense, modal verbs with sentence brackets (Satzklammer), dative "
+            "prepositions (mit, bei, nach, von, zu), and subordinate clauses with weil and dass."
+        ),
+        "vocabulary": (
+            "common separable verbs (aufmachen, mitnehmen, einsteigen), descriptive adjectives, "
+            "and everyday compounds for city life and travel."
+        ),
+        "gloss_rate": "most {target} phrases",
+    },
+    "B1": {
+        "grammar": (
+            "Präteritum in narration, relative clauses, Konjunktiv II for polite or hypothetical "
+            "statements, passive voice (werden + Partizip II), and connectors obwohl, während, trotzdem."
+        ),
+        "vocabulary": (
+            "productive noun compounds, prepositional verbs, and discourse connectors "
+            "for essays, journalism, and short fiction."
+        ),
+        "gloss_rate": "about a third of them",
+    },
+    "B2": {
+        "grammar": (
+            "extended participial attributes, passive alternatives (sich lassen, sein + zu), "
+            "Konjunktiv I in reported speech, and layered subordination."
+        ),
+        "vocabulary": (
+            "abstract, policy, and academic compounds, nuanced modal particles (doch, eben, ja), "
+            "and idiomatic verb-noun collocations."
+        ),
+        "gloss_rate": "only where the meaning is not obvious",
+    },
+    "C1": {
+        "grammar": (
+            "full journalistic and literary range, nominalized style, subtle register shifts, "
+            "and deliberate control of field topology (Vorfeld/Nachfeld)."
+        ),
+        "vocabulary": (
+            "idiomatic expressions, figurative compounds, and register-specific phrasing "
+            "where literal {base} equivalents diverge."
+        ),
+        "gloss_rate": "rarely, and only for true idioms",
+    },
+}
+
+_DE_WEAVE_EXAMPLES: dict[str, str] = {
+    "chunk": (
+        "  Weave natural {target} phrases or clauses into {base} sentences, adding concise "
+        "{base} glosses in (*...*) right after phrases whose meaning is not obvious "
+        "(keep all German nouns capitalized, e.g. **die kleine Bäckerei** or **trotzdem**)."
+    ),
+    "sentence": (
+        "  Alternate whole {target} sentences with untouched {base} sentences so every "
+        "sentence stays cleanly in a single language."
+    ),
+}
+
+DE_PROFILE = LanguageProfile(
+    code="de",
+    name="German",
+    native_name="Deutsch",
+    script="latin",
+    direction="ltr",
+    word_spaced=True,
+    cased=True,
+    nouns_capitalized=True,
+    proficiency_scale="CEFR",
+    lemma_guidance="dictionary form (infinitive for verbs, nominative singular with article or capitalized noun for nouns, uninflected base for adjectives)",
+    focus_guidance="include at least two multi-word expressions (such as separable-verb phrases, noun compounds in context, or discourse connectors) rather than only single nouns.",
+    cefr_guidance=_DE_CEFR_GUIDANCE,
+    weave_examples=_DE_WEAVE_EXAMPLES,
+    word_pattern=DE_WORD_PATTERN,
+    accent_chars=DE_ACCENTS,
+    stopwords=_DE_FUNCTION_WORDS,
+    function_words=_DE_FUNCTION_WORDS,
+    derived_suffixes=_DE_DERIVED_SUFFIXES,
+    hmm_words=DE_HMM_WORDS,
+    hmm_suffixes=DE_HMM_SUFFIXES,
+    sentence_punct=".!?…„“\"'“‘-–—(",
+    abbreviations=("z.B", "bzw", "usw", "Dr", "Prof", "Hr", "Fr", "Str", "ca", "vgl", "Nr"),
+    tts_locales=("de-DE", "de-AT", "de-CH", "de"),
+    tts_rate=0.94,
+    reading_aids=(
+        ReadingAid(
+            id="ipa",
+            label="IPA",
+            kind="phonetic",
+            default_mode="off",
+            applies_to="target",
+            modes=("off", "on"),
+            prompt_hint="German broad IPA in slashes; note umlauts, ch/sch, final obstruent devoicing, and primary stress",
+        ),
+    ),
+    stemmer=german_stem,
+    stem_rules=_DE_STEM_RULES,
+)

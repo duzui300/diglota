@@ -13,7 +13,7 @@
 
 Diglota is a local-first bilingual reading app built around the **diglot weave**. It generates bilingual-interleaved articles that set target-language phrases with short inline glosses into base-language prose, and presents them in a distraction-free reader.
 
-Diglota ships with five built-in language pairs and 25 starter lessons: English to Spanish (`en-es`, 8 lessons), English to French (`en-fr`, 6 lessons), Japanese to Korean (`ja-ko`, alias `jp-kr`, 5 lessons), English to Japanese (`en-ja`, 3 lessons), and English to Korean (`en-ko`, 3 lessons). Switching pairs isolates decks, reading progress, and shelves per pair.
+Diglota ships with seven built-in language pairs and 35 starter lessons: English to Spanish (`en-es`, 8 lessons), English to French (`en-fr`, 6 lessons), Japanese to Korean (`ja-ko`, alias `jp-kr`, 5 lessons), English to Japanese (`en-ja`, 5 lessons), English to Korean (`en-ko`, 5 lessons), English to German (`en-de`, 3 lessons), and English to Chinese (`en-zh`, 3 lessons), plus 7 single-language profiles that compose into 42 ordered language pairs. Switching pairs isolates decks, reading progress, and shelves per pair.
 
 Reading, offline morphological glossary and prebuilt SQLite lexicon lookups (`lexicons/*.db`), vocabulary coverage metrics, pure-Python FSRS-4.5 spaced repetition, Anki CSV export, and `.md` lesson sharing all run offline without an account or API key. Connect any OpenAI-compatible chat model in **Settings** to weave web URLs, `.epub`, `.txt`, or `.md` files, and pasted text into new diglot lessons, or to stream grammar explanations and sentence translations. You can also connect a separate local model (such as Ollama or LM Studio) for fast word lookups, and configure a pluggable OpenAI-compatible TTS endpoint (such as Kokoro or OpenedAI Speech) alongside the built-in browser Web Speech API.
 
@@ -97,7 +97,7 @@ The extension auto-discovers both the web server (`http://127.0.0.1:8787`) and t
 ## Configuration and local-first storage
 
 - **`data/`** (gitignored) holds the SQLite v6 database (`diglot.db`), Settings overrides (`settings.json`), app-imported lessons (`library/`), cached TTS audio clips (`tts_cache/`), automatic backups (`backups/`), and logs. Upgrading from SQLite v5 migrates in place (adding reading-aid columns on `words` and `meta` on `jobs`), and upgrading from v4 backs up the existing database into `data/backups/` before migrating in place.
-- **`corpus/`** holds curated Markdown lessons. Diglota ships 25 starter lessons (`8` for `en-es`, `6` for `en-fr`, `5` for `ja-ko`, `3` for `en-ja`, and `3` for `en-ko`), and you can drop your own `.md` lessons into this folder.
+- **`corpus/`** holds curated Markdown lessons. Diglota ships 35 starter lessons (`8` for `en-es`, `6` for `en-fr`, `5` for `ja-ko`, `5` for `en-ja`, `5` for `en-ko`, `3` for `en-de`, and `3` for `en-zh`), and you can drop your own `.md` lessons into this folder.
 - **`lexicons/`** holds prebuilt offline SQLite word lexicons (`en-es.db`, `en-fr.db`, `ja-ko.db`), rebuilt with `python tools/build_lexicons.py` and loaded via `packages/core/app/lexicon.py`.
 
 Configure AI endpoints, pluggable TTS, and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, pluggable **TTS** presets (**Browser Web Speech**, **Kokoro**, **OpenedAI Speech**, **OpenAI**), and live **Test connection** checks. You can also configure defaults through `.env` (see [`.env.example`](.env.example)):
@@ -144,7 +144,7 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 | **Adaptive distraction-free reader, themes, and mastery cues** | Full | Full |
 | **Offline glossary, SQLite lexicons, and morphological word lookup** | Full | + LLM fallback and deep dictionary entries |
 | **Bilingual read-aloud player (pause, resume, speed, voice switch)** | Web Speech API / local TTS | Web Speech API or OpenAI-compatible TTS (`data/tts_cache/`) |
-| **Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`) with isolated decks** | Full | Full |
+| **Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`) with isolated decks** | Full | Full |
 | **Unified Review and Saved Words (FSRS-4.5, undo, Anki CSV export)** | Full | + context-aware cloze blanking |
 | **Progress tiles, reading history, and 30-day activity** | Full | Full |
 | **Command palette (`Ctrl/Cmd+K`) and keyboard shortcuts (`?`)** | Full | Full |
@@ -174,9 +174,9 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 - **Deck-aware weaving.** The weaver passes your mature words so they appear without inline glosses and recycles due or struggling words in new sentences.
 - **Portable `.md` lesson sharing (`diglot/1`).** Export any lesson as a self-contained Markdown file with digest metadata and `- **Language Pair:**` header, or import shared `.md` lessons completely offline.
 
-### 3. Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`)
+### 3. Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`)
 
-Switch language pairs live from the top bar or **Settings**. Diglota separates single-language profiles from thin pair builders, supporting both same-script pairs (`en-es`, `en-fr`) and cross-script pairs (`ja-ko` alias `jp-kr`, `en-ja`, `en-ko`). Saved words, FSRS schedules, reading progress, lookup history, and library shelves stay isolated per language pair.
+Switch language pairs live from the top bar or **Settings**. Diglota separates single-language profiles from thin pair builders, supporting both same-script pairs (`en-es`, `en-fr`, `en-de`) and cross-script pairs (`ja-ko` alias `jp-kr`, `en-ja`, `en-ko`, `en-zh`), as well as any of the 42 ordered combinations of its 7 built-in profiles. Saved words, FSRS schedules, reading progress, lookup history, and library shelves stay isolated per language pair.
 
 ### 4. Unified Review and Saved Words
 

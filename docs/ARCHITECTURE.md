@@ -100,7 +100,7 @@ flowchart LR
 │   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests
-├── corpus/                           # 25 starter lessons (8 en-es, 6 en-fr, 5 ja-ko, 3 en-ja, 3 en-ko)
+├── corpus/                           # 35 starter lessons (8 en-es, 6 en-fr, 5 ja-ko, 5 en-ja, 5 en-ko, 3 en-de, 3 en-zh)
 ├── lexicons/                         # Prebuilt offline SQLite lexicons (en-es.db, en-fr.db, ja-ko.db)
 ├── assets/                           # Brand SVG sources & README screenshots
 ├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_seed_data.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py

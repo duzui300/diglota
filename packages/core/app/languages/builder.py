@@ -26,12 +26,19 @@ ES_FR_AMBIGUOUS = frozenset(
     "original material cultural capital animal hotel base art air par sur".split()
 )
 
+EN_DE_AMBIGUOUS = frozenset(
+    "in an am so man hand land arm war was hat art all name ring gold wind kind "
+    "plan ball bank film hotel text park sport system problem model material "
+    "normal real simple global digital solar warm winter bus start stop".split()
+)
+
 EN_SUFFIXES_FOR_FR: tuple[str, ...] = ("ing", "ough", "ness", "ship", "ight", "ould")
 
 SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
     ("en", "es"): EN_ES_AMBIGUOUS,
     ("en", "fr"): EN_FR_AMBIGUOUS,
     ("es", "fr"): ES_FR_AMBIGUOUS,
+    ("de", "en"): EN_DE_AMBIGUOUS,
 }
 
 SAME_SCRIPT_SUFFIX_OVERRIDES: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
@@ -133,6 +140,17 @@ def build_pair(
                 word_re=union_word_patterns(base.word_pattern, target.word_pattern),
             )
 
+    resolved_cefr = (
+        dict(cefr_guidance)
+        if cefr_guidance is not None
+        else ({k: dict(v) for k, v in target.cefr_guidance.items()} if target.cefr_guidance else {})
+    )
+    resolved_examples = (
+        dict(weave_examples)
+        if weave_examples is not None
+        else (dict(target.weave_examples) if target.weave_examples else {})
+    )
+
     return LanguagePair(
         id=resolved_id,
         base=base,
@@ -141,6 +159,6 @@ def build_pair(
         shelves=shelves or default_shelves(base, target),
         aliases=cleaned_aliases,
         accept_language=accept_language or _default_accept_language(base, target),
-        cefr_guidance=dict(cefr_guidance) if cefr_guidance else {},
-        weave_examples=dict(weave_examples) if weave_examples else {},
+        cefr_guidance=resolved_cefr,
+        weave_examples=resolved_examples,
     )

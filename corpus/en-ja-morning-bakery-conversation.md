@@ -26,66 +26,19 @@ Kenji hands over the change and bows slightly. "**ありがとう** (*thank you*
 
 **Recycled Vocabulary Box**
 
-- **朝** (*morning*)
-1. Every Saturday 朝 (*morning*), Maya walks down the quiet 通り (*street*).
-- **通り** (*street*)
-1. Maya walks down the quiet 通り (*street*) before the buses arrive.
-- **駅** (*station*)
-1. Near the small 駅 (*station*), the パン屋 (*bakery*) opens its wooden door.
 - **パン屋** (*bakery*)
-1. the パン屋 (*bakery*) opens its wooden door.
-- **空気** (*air*)
-1. fills the 空気 (*air*) with the scent of butter.
-- **おはようございます** (*good morning*)
-1. おはようございます (*good morning*), Kenji-san!
-- **今日** (*today*)
-1. 今日 (*today*) the 天気 (*weather*) is so clear.
-- **天気** (*weather*)
-1. 今日 (*today*) the 天気 (*weather*) is so clear.
+1. Near the small 駅 (*station*), the パン屋 (*bakery*) opens its wooden door and fills the 空気 (*air*) with the scent of butter.
 - **温かい** (*warm*)
 1. Kenji sets a tray of 温かい (*warm*) パン (*bread*) on the counter.
-- **パン** (*bread*)
-1. The パン (*bread*) smells おいしい (*delicious*)!
-- **店** (*shop*)
-1. the 店 (*shop*) is very 静か (*quiet*).
+2. Please 食べる (*eat*) it while it is still 温かい (*warm*).
 - **静か** (*quiet*)
-1. the 店 (*shop*) is very 静か (*quiet*).
-- **コーヒー** (*coffee*)
-1. Would you like コーヒー (*coffee*) or お茶 (*tea*)?
-- **お茶** (*tea*)
-1. one cup of 熱い (*hot*) お茶 (*tea*).
-- **窓** (*window*)
-1. Maya points to a round loaf near the 窓 (*window*).
-- **これ** (*this*)
-1. これ (*this*) ください (*please*).
+1. Because the 朝 (*morning*) is still early, the 店 (*shop*) is very 静か (*quiet*).
 - **ください** (*please*)
-1. これ (*this*) ください (*please*).
-- **熱い** (*hot*)
-1. one cup of 熱い (*hot*) お茶 (*tea*).
-- **紙** (*paper*)
-1. Kenji wraps the loaf in brown 紙 (*paper*).
-- **犬** (*dog*)
-1. a neighbor enters with a small 犬 (*dog*).
-- **おいしい** (*delicious*)
-1. The パン (*bread*) smells おいしい (*delicious*)!
-- **袋** (*bag*)
-1. Holding the warm 袋 (*bag*), she walks 家 (*home*).
+1. これ (*this*) ください (*please*), and one cup of 熱い (*hot*) お茶 (*tea*).
 - **買う** (*buy*)
-1. I always 買う (*buy*) extra パン (*bread*) on 週末 (*weekend*).
-- **週末** (*weekend*)
-1. I always 買う (*buy*) extra パン (*bread*) on 週末 (*weekend*).
-- **家族** (*family*)
-1. my 家族 (*family*) can share a slow 朝ごはん (*breakfast*).
+1. I always 買う (*buy*) extra パン (*bread*) on 週末 (*weekend*) so my 家族 (*family*) can share a slow 朝ごはん (*breakfast*) at 家 (*home*).
 - **朝ごはん** (*breakfast*)
-1. share a slow 朝ごはん (*breakfast*) at 家 (*home*).
-- **家** (*home*)
-1. she walks 家 (*home*) along the peaceful 通り (*street*).
-- **ありがとう** (*thank you*)
-1. ありがとう (*thank you*), Maya.
-- **食べる** (*eat*)
-1. Please 食べる (*eat*) it while it is still 温かい (*warm*).
-- **光** (*light*)
-1. Maya steps outside into the bright 光 (*light*).
+1. my 家族 (*family*) can share a slow 朝ごはん (*breakfast*) at 家 (*home*).
 - **また来週** (*see you next week*)
 1. また来週 (*see you next week*), Kenji-san!
 
