@@ -276,6 +276,12 @@ def test_the_shortcut_folders_exist() -> None:
 
 def test_a_window_only_counts_as_the_reader_when_diglota_owns_it() -> None:
     assert common._is_app_executable(r"C:\Apps\Diglota\Diglota.exe")
+    assert common._is_app_executable(r"C:\Apps\Diglota\DIGLOTA.EXE")
+    assert common._is_app_executable("C:/Apps/Diglota/Diglota.exe")
+    assert common._is_app_executable("/opt/Diglota/diglota.exe")
+    assert common._is_app_executable("Diglota.exe")
+    assert common._is_app_executable("diglota.exe")
+    assert not common._is_app_executable(r"C:\Apps\Diglota\\")
     assert not common._is_app_executable(r"C:\Windows\explorer.exe")
     assert not common._is_app_executable(
         r"C:\Program Files\Google\Chrome\Application\chrome.exe")

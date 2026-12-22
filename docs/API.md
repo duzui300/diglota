@@ -9,7 +9,7 @@ All endpoints are served by the local FastAPI application ([`packages/core/app/a
 
 ### Security note
 
-Every request validates that the `Host` header targets loopback (`127.0.0.1`, `localhost`, or `::1`), blocking DNS rebinding. All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) pass through the guard in [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py), which rejects external `http(s)` origins with HTTP `403` and emits no CORS headers for websites. Valid `chrome-extension://` and `moz-extension://` origins (optionally restricted via `DIGLOT_ALLOWED_EXTENSION_IDS`) receive echoed CORS and Private Network Access headers only on the clipping and job route allowlist (`GET /api/status`, `/api/languages`, `/api/import/options`, `/api/jobs`, `/api/jobs/{id}`; `POST /api/import/preview`, `/api/import/inspect`, `/api/import`, `/api/jobs/{id}/cancel`), and must send `X-Diglota-Request: 1` on mutations. Extension origins receive HTTP `403` on `/api/settings`, `/api/reset`, `/api/quit`, `/api/article/*`, `/api/transfer/*`, `/api/words/*`, and `DELETE /api/jobs*`.
+Every request validates that the `Host` header targets loopback (`127.0.0.1`, `localhost`, or `::1`), blocking DNS rebinding. All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) pass through the guard in [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py), which rejects external `http(s)` origins with HTTP `403` and emits no CORS headers for websites. Valid `chrome-extension://` and `moz-extension://` origins (optionally restricted via `DIGLOT_ALLOWED_EXTENSION_IDS`) receive echoed CORS and Private Network Access headers only on the clipping and job route allowlist (`GET /api/status`, `/api/languages`, `/api/import/options`, `/api/jobs`, `/api/jobs/{id}`; `POST /api/import/preview`, `/api/import/inspect`, `/api/import`, `/api/import/pair`, `/api/jobs/{id}/cancel`), and must send `X-Diglota-Request: 1` on mutations. Extension origins receive HTTP `403` on `/api/settings`, `/api/reset`, `/api/quit`, `/api/article/*`, `/api/transfer/*`, `/api/words/*`, and `DELETE /api/jobs*`.
 
 ---
 
@@ -18,9 +18,9 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | Method | Path | Tier | Description |
 |---|---|---|---|
 | `GET` | `/api/status` | Offline | App identity (`app`, `version`, `mode`), server readiness, article, word, and due counts, configured LLM role summaries, active language pair, and registered pair list. Never returns raw API keys. |
-| `GET` | `/api/languages` | Offline | Lists registered language pairs (`en-es`, `en-fr`, `ja-ko`), single-language profiles, and the active pair ID. |
-| `GET` | `/api/settings` | Offline | Returns active pair and non-secret settings for `llm` (default), `lookup_llm`, and `weave_llm` (`ready`, `local`, `key_set`, masked `key_hint`, `from`, `override`). |
-| `POST` | `/api/settings` | Offline | Saves overrides (`llm_*`, `lookup_llm_*`, `weave_llm_*`, `active_pair`) atomically to `data/settings.json` and hot-reloads AI clients. An empty string clears an override back to `.env`. |
+| `GET` | `/api/languages` | Offline | Lists registered language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`), single-language profiles, and the active pair ID. |
+| `GET` | `/api/settings` | Offline | Returns active pair and non-secret settings for `llm` (default), `lookup_llm`, `weave_llm`, and `tts` (`ready`, `local`, `key_set`, masked `key_hint`, `from`, `override`). |
+| `POST` | `/api/settings` | Offline | Saves overrides (`llm_*`, `lookup_llm_*`, `weave_llm_*`, `tts_*`, `active_pair`) atomically to `data/settings.json` and hot-reloads AI clients. An empty string clears an override back to `.env`. |
 | `POST` | `/api/settings/test` | Offline (probes target endpoint) | Sends a short test completion (`Reply with OK.`) against the default, lookup, or weave endpoint and returns `{ok, latency_ms, model, detail}` with secret scrubbing on errors. |
 | `POST` | `/api/reset` | Offline | Takes an online SQLite backup under `data/backups/` and clears accumulated study records while leaving lessons on disk untouched. |
 | `POST` | `/api/quit` | Offline | Gracefully shuts down the local server when started with a shutdown hook (`run.py`, `Open Diglota.vbs`, or Windows desktop shell). Returns `501` if unmanaged. |
@@ -44,10 +44,12 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | Method | Path | Tier | Description |
 |---|---|---|---|
 | `POST` | `/api/word/lookup` | Offline (glossary/cache) or Lookup AI model on miss / `deep=true` | Resolves a word cheapest-source-first (exact, fold, or lemma cache, then offline glossary, then stem cache, then Lookup LLM with singleflight coalescing) and logs the lookup. Accepts JSON `{term, sentence, slug, deep, fresh}`; `fresh=true` bypasses cached failures. |
-| `GET` | `/api/glossary` | Offline | Compact whole-word local glossary index for zero-latency clicks in the reader. |
+| `GET` | `/api/glossary` | Offline | Compact whole-word local glossary index for zero-latency clicks in the reader (pass optional `?slug=...` to merge article-scoped offline SQLite lexicon entries). |
+| `GET` | `/api/glossary/article/{slug}` | Offline | Returns article-scoped offline SQLite lexicon entries for uncovered target words in `slug`. |
 | `GET` | `/api/lookups?minimum=2` | Offline | Frequently looked-up unsaved words for the active pair (stopword-filtered). |
 | `POST` | `/api/word/save` | Offline | Idempotently saves a word for the active language pair and creates its FSRS-4.5 recall card. |
 | `GET` | `/api/words?search=...` | Offline | Lists up to `2,000` saved words for the active pair with FSRS stage, interval preview, and accent-folded search across term, gloss, lemma, POS, context, and article title. |
+| `PATCH` | `/api/word/{word_id}` | Offline | Updates editable fields (such as gloss, lemma, POS, note, reading, hanja, IPA, pronunciation note, or context) on an existing saved word. |
 | `DELETE` | `/api/word/{word_id}` | Offline | Deletes a saved word and cascades to its cards and reviews. |
 | `GET` | `/api/export.csv` | Offline | Downloads an Anki-compatible UTF-8 CSV (`diglot-vocabulary.csv`) with spreadsheet formula-prefix neutralization. |
 | `GET` | `/api/vocabulary-index` | Offline | Maps library article slugs to saved deck words appearing in their focus vocabulary. |
@@ -77,6 +79,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | `POST` | `/api/import/inspect` | Offline | Dry-run article extraction without requiring an AI model. Accepts exactly one of `url`, `html`, or `text` plus optional `source_url` and `title_hint`, returning `{ok, title, byline, canonical_url, source_url, words, paragraphs, headings, excerpt, plain_text, warnings, dropped_citations}` or HTTP `422` with coded diagnostics (`code`, `status_code`, `suggest_extension`). |
 | `POST` | `/api/import/extract` | Offline | Extracts text and selectable chapters from a base64-encoded local `.epub`, `.txt`, or `.md` file, detecting pre-woven `diglot/1` lessons. |
 | `GET` | `/api/import/options` | Offline | Returns CEFR levels, target-share presets and bounds, and weave modes for the active pair. |
+| `POST` | `/api/import/pair` | Offline | Switches the active language pair (also allowlisted for the Diglota Clipper extension) and hot-reloads active-pair state. |
 | `POST` | `/api/import/preview` | Offline | Returns a one-line summary of the selected level, target share, and weave mode. |
 | `GET` | `/api/transfer/export/{slug}?creator=...` | Offline | Downloads a `diglot/1` stamped Markdown lesson (`.md` attachment). |
 | `POST` | `/api/transfer/inspect` | Offline | Inspects a shared `.md` lesson without importing: verifies digest, checks duplicates, and measures vocabulary coverage. Also mounted at `POST /api/share/inspect`. |
@@ -94,3 +97,14 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | `POST` | `/api/jobs/{job_id}/cancel` | Offline | Requests cooperative cancellation of a queued or running job. |
 | `DELETE` | `/api/jobs/{job_id}` | Offline | Dismisses a finished job (`404` if missing, `409` if still running). |
 | `DELETE` | `/api/jobs` | Offline | Clears all finished jobs from memory and SQLite. |
+
+---
+
+## 7. Pluggable Text-to-Speech (`api/routes/tts.py`)
+
+| Method | Path | Tier | Description |
+|---|---|---|---|
+| `GET` | `/api/tts/voices` | Offline (probes remote TTS endpoint when configured) | Returns active TTS provider status, remote voice list, saved per-pair voice overrides, built-in presets, and `data/tts_cache/` stats. |
+| `POST` | `/api/tts/speak` | Configured TTS endpoint | Synthesizes speech through the configured OpenAI-compatible TTS endpoint with LRU disk caching in `data/tts_cache/` (`X-TTS-Cache: hit|miss`). |
+| `POST` | `/api/tts/test` | Configured TTS endpoint | Synthesizes a short sample sentence to verify a TTS endpoint before or after saving (`X-TTS-Latency-Ms`). |
+| `POST` | `/api/tts/cache/clear` | Offline | Deletes all cached TTS audio clips from `data/tts_cache/`. |
