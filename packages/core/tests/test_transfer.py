@@ -86,26 +86,101 @@ de la historia del arte **pintan** (*they paint*) un panorama diferente.
 """
 
 
+LOSSY_LESSON = """### Article Identification & Preview
+
+- **Article Title:** Italic Aside Lesson
+- **Author:** Someone
+- **Direct URL:** https://example.com/lossy
+- **Preview:** A lesson containing an italic aside that makes regeneration lossy.
+
+# Italic Aside Lesson
+
+Notice (*really* important) that **el idioma** (*the language*) grows naturally.
+"""
+
+COMPILATION_LESSONS = """### Day 1
+
+### Article Identification & Preview
+
+- **Article Title:** First Compiled Lesson
+- **Author:** Someone
+- **Direct URL:** https://example.com/day-1
+- **Preview:** First lesson inside a multi-lesson compilation.
+
+# First Compiled Lesson
+
+**By Someone**
+
+El arte se vuelve **más personal** (*more personal*) cada vez, y los lectores
+**pintan** (*they paint*) un panorama diferente.
+
+---
+
+### POST-READING ANCHORS
+
+**Recycled Vocabulary Box**
+
+- **volverse** (*to become*)
+1. Se vuelve más claro cada día.
+
+### Day 2
+
+### Article Identification & Preview
+
+- **Article Title:** Second Compiled Lesson
+- **Author:** Someone
+- **Direct URL:** https://example.com/day-2
+- **Preview:** Second lesson inside a multi-lesson compilation.
+
+# Second Compiled Lesson
+
+**By Someone**
+
+Every chapter shows how **la memoria** (*the memory*) guarda cada palabra nueva
+cuando el contexto **ayuda** (*helps*) al lector.
+
+---
+
+### POST-READING ANCHORS
+
+**Recycled Vocabulary Box**
+
+- **la memoria** (*the memory*)
+1. La memoria mejora con la lectura.
+"""
+
+
+def _write_synthetic_lessons(folder: Path, files: dict[str, str]) -> list[tuple]:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, content in files.items():
+        (folder / name).write_text(content, encoding="utf-8")
+    return _real_lessons(folder)
+
+
 def parsed(text: str = LESSON):
     article = parse_article(text, fallback_slug="a-woven-lesson")
     assert article is not None
     return article
 
 
-@pytest.mark.parametrize("folder", [CORPUS, IMPORTS])
-def test_every_lesson_survives_the_round_trip(folder):
+@pytest.mark.parametrize("source_kind", ["corpus", "imports"])
+def test_every_lesson_survives_the_round_trip(source_kind, tmp_path):
     """The test that found the serialiser's bugs.
 
-    Every real lesson is exported and read back, and the reading text, the
-    vocabulary and the grammar must all be identical. Deliberately run over the
-    files on disk rather than over fixtures: the fixtures were all well-formed,
-    and both failures were in markup a model actually produced. One import in the
-    corpus is malformed enough that regenerating it cannot be faithful, which is
-    the whole reason export stamps the author's own file instead.
+    Every real lesson (when present on disk) plus synthetic imported/corpus
+    fixtures are exported and read back, and the reading text, the vocabulary
+    and the grammar must all be identical.
     """
-    lessons = _real_lessons(folder)
-    if not lessons:
-        pytest.skip(f"no lessons at {folder}")
+    if source_kind == "corpus":
+        lessons = _real_lessons(CORPUS)
+        if not lessons:
+            lessons = _write_synthetic_lessons(tmp_path / "corpus", {"synthetic-corpus.md": LESSON})
+    else:
+        lessons = _real_lessons(IMPORTS) + _write_synthetic_lessons(
+            tmp_path / "imports",
+            {"synthetic-import.md": LESSON.replace("A Woven Lesson", "An Imported Lesson")},
+        )
+    assert lessons
     broken = []
     for article, path in lessons:
         out = transfer.export_text(Entry(article, path), creator="alice", origin="hand-made")
@@ -127,19 +202,17 @@ def test_every_lesson_survives_the_round_trip(folder):
     assert not broken, "round trip lost something:\n" + "\n".join(broken)
 
 
-def test_export_prefers_the_authors_file_over_regenerating_it():
+def test_export_prefers_the_authors_file_over_regenerating_it(tmp_path):
     """Why the export path reads a file instead of writing one.
 
     Regeneration from the parsed model cannot always be faithful to text that
     contains markup: a sentence with an italic aside or a malformed gloss parses
-    into literal asterisks, and re-emitting them changes what they mean. The test
-    finds at least one real lesson where that happens and shows the file-copying
-    path handling it -- rather than naming the lessons, because which ones is a
-    consequence of the parser and not a fact worth maintaining.
+    into literal asterisks, and re-emitting them changes what they mean. Runs
+    over any real lessons on disk plus a deterministic synthetic lossy lesson so
+    the file-copying fallback is always exercised.
     """
-    lessons = _real_lessons(IMPORTS) + _real_lessons(CORPUS)
-    if len(lessons) < 15:
-        pytest.skip(f"needs a shelf of lessons to find one of them lossy ({len(lessons)} here)")
+    synthetic = _write_synthetic_lessons(tmp_path / "lossy", {"lossy-aside.md": LOSSY_LESSON})
+    lessons = _real_lessons(IMPORTS) + _real_lessons(CORPUS) + synthetic
     lossy = 0
     for article, path in lessons:
         regenerated, _share, intact = transfer.verify(
@@ -151,17 +224,18 @@ def test_export_prefers_the_authors_file_over_regenerating_it():
             transfer.export_text(Entry(article, path), creator="alice"))
         assert copied is not None and copied_intact is True, article.slug
         assert content_fingerprint(copied) == content_fingerprint(article), article.slug
-    if not lossy:
-        pytest.skip("all lessons on disk regenerate cleanly; no lossy lesson available to verify file-copy fallback")
+    assert lossy >= 1, "expected at least one lossy lesson to exercise file-copy fallback"
 
 
-def test_every_real_lesson_exports_faithfully_including_compilations():
+def test_every_real_lesson_exports_faithfully_including_compilations(tmp_path):
     """A compilation holds several lessons in one file, so export has to take the
     author's own chunk of it. Stamping the whole file would export all of them
     under one name, and regenerating the chunk is lossy."""
-    lessons = _real_lessons(IMPORTS) + _real_lessons(CORPUS)
-    if not lessons:
-        pytest.skip("no lessons on disk to export")
+    synthetic = _write_synthetic_lessons(
+        tmp_path / "compilations", {"synthetic-compilation.md": COMPILATION_LESSONS}
+    )
+    lessons = _real_lessons(IMPORTS) + _real_lessons(CORPUS) + synthetic
+    assert lessons
     files = {path for _article, path in lessons}
     for article, path in lessons:
         out = transfer.export_text(Entry(article, path), creator="alice")
@@ -170,10 +244,7 @@ def test_every_real_lesson_exports_faithfully_including_compilations():
         assert content_fingerprint(back) == content_fingerprint(article), article.slug
         # One lesson per export, never a whole compilation.
         assert not re.search(r"^#{1,6}\s+Day\s+\d+", out, re.M), article.slug
-    # The compilation half only means something where there is one to export; the
-    # fidelity checks above ran either way.
-    if not any(len(parse_file(path)) > 1 for path in {path for _article, path in lessons}):
-        pytest.skip("no compilation in this corpus, so that half proves nothing")
+    assert any(len(parse_file(path)) > 1 for path in files), "expected at least one multi-lesson compilation"
 
 
 def test_a_bold_word_keeps_its_surrounding_spaces():
