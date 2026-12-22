@@ -167,15 +167,23 @@ class Glossary:
             fresh._absorb_article(article)
         for word in deck:
             fresh._absorb_deck_word(word)
-        for bucket in fresh.entries.values():
+        for key, bucket in fresh.entries.items():
             if len(bucket) > 1:
                 bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
-                for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
-                    donor = next((getattr(item, field_name) for item in bucket if getattr(item, field_name)), None)
-                    if donor:
-                        for item in bucket:
-                            if not getattr(item, field_name):
-                                setattr(item, field_name, donor)
+                if not key.startswith("w:"):
+                    continue
+                by_surface: dict[str, list[Entry]] = {}
+                for item in bucket:
+                    by_surface.setdefault(item.term.strip().lower(), []).append(item)
+                for group in by_surface.values():
+                    if len(group) <= 1:
+                        continue
+                    for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
+                        donor = next((getattr(item, field_name) for item in group if getattr(item, field_name)), None)
+                        if donor:
+                            for item in group:
+                                if not getattr(item, field_name):
+                                    setattr(item, field_name, donor)
         fresh._build_seen = None
         compact_keys = frozenset(key for key in fresh.entries if key.startswith("w:"))
         entry_count = len({id(entry) for bucket in fresh.entries.values() for entry in bucket})
@@ -282,8 +290,7 @@ class Glossary:
             self._add(
                 Entry(
                     term=lemma, gloss=gloss, source="your deck", pos=entry.pos,
-                    reading=reading, hanja=hanja, ipa=ipa,
-                    pronunciation_note=pronunciation_note,
+                    reading=reading, hanja=hanja,
                 ),
                 pair=pair,
             )
@@ -293,6 +300,7 @@ class Glossary:
     def lookup(self, term: str, *, article: str | None = None,
                pair: LanguagePair | None = None) -> Entry | None:
         resolved = pair or self.pair
+        term_lower = term.strip().lower()
         with self._lock:
             for key in self.keys_for(term, pair=resolved):
                 bucket = self.entries.get(key)
@@ -302,6 +310,10 @@ class Glossary:
                     bucket = [entry for entry in bucket if is_inflection(term, entry.term, pair=resolved)]
                     if not bucket:
                         continue
+                elif key.startswith("w:"):
+                    exact = [entry for entry in bucket if entry.term.strip().lower() == term_lower]
+                    if exact:
+                        bucket = exact
                 if article:
                     here = [entry for entry in bucket if entry.article == article]
                     if here:

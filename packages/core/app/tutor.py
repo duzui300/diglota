@@ -6,7 +6,7 @@ import logging
 from collections.abc import Iterator
 from typing import Any
 
-from .languages import DEFAULT_PAIR, DEFAULT_PAIR_ID, LanguagePair
+from .languages import DEFAULT_PAIR, DEFAULT_PAIR_ID, LanguagePair, normalize_ipa, spanish_to_ipa
 from .llm import LLMClient, LLMError
 
 log = logging.getLogger("diglot.tutor")
@@ -123,12 +123,17 @@ class Tutor:
             hanja_guidance = "empty string"
         if "ipa" in aid_map:
             hint = aid_map["ipa"].prompt_hint or f"broad {pair.target.name} IPA wrapped in slashes"
-            ipa_guidance = f"broad IPA wrapped in slashes like /.../ ({hint})"
+            ipa_guidance = (
+                f"broad IPA wrapped in slashes like /.../ for the exact queried surface word (not the lemma); "
+                f"use true IPA symbols, never English respellings ({hint})"
+            )
             pronunciation_note_guidance = (
                 f"at most 12 words in {pair.base.name} on silent letters, liaison, or stress, or empty string"
             )
         else:
-            ipa_guidance = "broad IPA wrapped in slashes if helpful, otherwise empty string"
+            ipa_guidance = (
+                "broad IPA wrapped in slashes for the exact queried surface word if helpful, otherwise empty string"
+            )
             pronunciation_note_guidance = "at most 12 words on pronunciation if notable, otherwise empty string"
         system = _GLOSS_SYSTEM_TEMPLATE.format(
             system=pair.system_prompt(),
@@ -153,7 +158,22 @@ class Tutor:
             timeout=timeout,
             attempts=attempts,
         )
-        return _as_dict(data)
+        result = _as_dict(data)
+        raw_ipa = result.get("ipa")
+        normalized_ipa = normalize_ipa(raw_ipa if isinstance(raw_ipa, str) else None)
+        if pair.target.code == "es":
+            deterministic_ipa = spanish_to_ipa(word)
+            if deterministic_ipa:
+                result["ipa"] = deterministic_ipa
+            elif normalized_ipa:
+                result["ipa"] = normalized_ipa
+            elif "ipa" in result:
+                result["ipa"] = ""
+        elif normalized_ipa:
+            result["ipa"] = normalized_ipa
+        elif "ipa" in result:
+            result["ipa"] = ""
+        return result
 
     def _explain_prompt(self, *, text: str, sentence: str, question: str | None = None) -> str:
         target_name = self.pair.target.name
