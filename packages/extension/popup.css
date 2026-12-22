@@ -4,7 +4,11 @@
 html, body {
   margin: 0;
   padding: 0;
-  width: min(396px, 100vw);
+  /* Chrome sizes extension popups from the document's preferred width. There,
+     100vw resolves against the popup's 250px initial containing block, so a
+     viewport-relative width collapses the popup. Keep a fixed width; max-width
+     still clamps it when popup.html is opened as an ordinary narrow tab. */
+  width: 396px;
   max-width: 100%;
   min-height: 240px;
   max-height: 600px;

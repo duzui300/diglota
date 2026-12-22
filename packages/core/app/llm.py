@@ -500,7 +500,9 @@ class LLMClient:
         if json_mode and supports_json_mode:
             payload["response_format"] = {"type": "json_object"}
         chosen_effort = effort if effort is not None else ("" if self.is_local else self.effort)
-        if chosen_effort and chosen_effort != "none" and supports_effort:
+        # "none" is meaningful for templates that think by default (for example
+        # Qwen in LM Studio): only the explicit field turns reasoning off.
+        if chosen_effort and supports_effort:
             payload["reasoning_effort"] = chosen_effort
         if stream:
             payload["stream"] = True

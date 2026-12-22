@@ -344,7 +344,7 @@ def test_llm_strips_think_blocks_and_parses_cached_tokens(monkeypatch):
 
     def fake_urlopen(request, timeout=None):
         body = json.loads(request.data.decode())
-        assert "reasoning_effort" not in body, "local/none effort should omit reasoning_effort"
+        assert body.get("reasoning_effort") == "none", "explicit none effort must be sent"
         payload = {
             "model": "qwen3:4b",
             "choices": [{

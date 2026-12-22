@@ -89,6 +89,15 @@ h1, h2, h3, h4 {
   letter-spacing: -.01em;
   text-wrap: balance;
 }
+/* Route changes and empty states focus a heading for screen readers. Headings
+   are not operable, so the programmatic focus target should not draw the
+   browser's focus ring around the title. */
+h1[tabindex="-1"]:focus,
+h2[tabindex="-1"]:focus,
+h3[tabindex="-1"]:focus,
+h4[tabindex="-1"]:focus {
+  outline: none;
+}
 .topbar {
   position: sticky;
   top: 0;

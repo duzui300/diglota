@@ -76,7 +76,10 @@ def test_wave2c_static_html_contracts() -> None:
     assert 'id="live-assertive"' in popup
 
     popup_css = POPUP_CSS.read_text(encoding="utf-8")
-    assert "width: min(396px, 100vw);" in popup_css
+    # Chrome popup intrinsic sizing resolves 100vw against its 250px default
+    # viewport, so a viewport-relative width would shrink the real popup.
+    assert "width: 396px;" in popup_css
+    assert "width: min(396px, 100vw);" not in popup_css
     assert "@media (prefers-reduced-motion: reduce)" in popup_css
 
     options = OPTIONS_HTML.read_text(encoding="utf-8")

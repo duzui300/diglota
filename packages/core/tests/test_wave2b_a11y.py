@@ -315,6 +315,9 @@ def test_wave2b_browser_e2e() -> None:
                 assert page.title() == "Library — Diglota"
                 assert page.locator("#view").get_attribute("aria-busy") == "false"
                 assert page.evaluate("() => document.activeElement?.tagName") == "H1"
+                assert page.evaluate("() => getComputedStyle(document.activeElement).outlineStyle") == "none", (
+                    "Programmatic focus on the route heading must not draw a focus ring"
+                )
 
                 scroll_pad_lib = page.evaluate("""() => {
                     const s = getComputedStyle(document.documentElement);
