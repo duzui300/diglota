@@ -27,8 +27,19 @@ const NO_FALLBACK_ERRORS = new Set(['not-allowed', 'audio-busy', 'audio-hardware
 const VOICE_LOAD_TIMEOUT_MS = 1200;
 const VOICE_POLL_INTERVAL_MS = 120;
 const POST_CANCEL_DELAY_MS = 40;
-const STARTUP_TIMEOUT_MS = 4500;
+export const LOCAL_STARTUP_TIMEOUT_MS = 4500;
+export const ONLINE_STARTUP_TIMEOUT_MS = 8000;
+const STARTUP_TIMEOUT_MS = LOCAL_STARTUP_TIMEOUT_MS;
 const MAX_PREFETCH_ENTRIES = 6;
+
+export function startupTimeoutForVoice(voice, explicitTimeoutMs) {
+  if (Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return explicitTimeoutMs;
+  }
+  return voice && voice.localService === false
+    ? ONLINE_STARTUP_TIMEOUT_MS
+    : STARTUP_TIMEOUT_MS;
+}
 
 let targetVoice = null;
 let baseVoice = null;
@@ -574,7 +585,7 @@ export function speakChunkWebSpeech(
   role,
   rateMultiplier,
   isTokenValid,
-  { onBoundary, needsCancel = false, startupTimeoutMs = STARTUP_TIMEOUT_MS } = {},
+  { onBoundary, needsCancel = false, startupTimeoutMs } = {},
 ) {
   return new Promise((resolve) => {
     const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
@@ -584,9 +595,6 @@ export function speakChunkWebSpeech(
     }
 
     const roleKey = resolveSpeakRole(chunkText, role);
-    const effectiveStartupMs = Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
-      ? startupTimeoutMs
-      : STARTUP_TIMEOUT_MS;
 
     let settled = false;
     let currentUtterance = null;
@@ -614,7 +622,11 @@ export function speakChunkWebSpeech(
 
       let started = false;
       const effectiveRate = Math.max(0.5, utterance.rate || 1.0);
-      const watchdogMs = Math.max(4500, Math.min(35000, Math.round((chunkText.length * 170) / effectiveRate) + 4500));
+      const attemptStartupMs = startupTimeoutForVoice(utterance.voice, startupTimeoutMs);
+      const watchdogMs = Math.max(
+        attemptStartupMs + 4500,
+        Math.min(35000, Math.round((chunkText.length * 170) / effectiveRate) + attemptStartupMs),
+      );
 
       const tryFallback = (reasonError) => {
         if (!allowFallback || settled || !isTokenValid()) return false;
@@ -683,7 +695,7 @@ export function speakChunkWebSpeech(
             }
           }
           finish({ status: 'timeout', error: 'startup-timeout' });
-        }, effectiveStartupMs);
+        }, attemptStartupMs);
 
         activeWatchdogTimer = setTimeout(() => {
           activeWatchdogTimer = null;
@@ -872,7 +884,7 @@ export function speakViaWebSpeech(
   rate,
   isValid,
   {
-    startupTimeoutMs = STARTUP_TIMEOUT_MS,
+    startupTimeoutMs,
     voiceOverride,
     onStart = null,
     onEnd = null,
@@ -888,13 +900,11 @@ export function speakViaWebSpeech(
   }
 
   const roleKey = resolveSpeakRole(cleaned, role);
-  const effectiveStartupMs = Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
-    ? startupTimeoutMs
-    : STARTUP_TIMEOUT_MS;
 
   const attemptSpeak = (overrideVoice, allowFallback) => {
     if (!isValid()) return;
     const utterance = utteranceFor(cleaned, roleKey, rate, { voiceOverride: overrideVoice });
+    const attemptStartupMs = startupTimeoutForVoice(utterance.voice, startupTimeoutMs);
     activeUtterance = utterance;
     let started = false;
 
@@ -961,7 +971,7 @@ export function speakViaWebSpeech(
         const msg = formatSpeechErrorMessage('startup-timeout');
         toast(msg, 'err');
         onError?.('startup-timeout', msg);
-      }, effectiveStartupMs);
+      }, attemptStartupMs);
       if (typeof activeStartupTimer?.unref === 'function') {
         activeStartupTimer.unref();
       }

@@ -23,6 +23,35 @@ let activePair = clonePair(DEFAULT_PAIR);
 let availablePairs = [clonePair(DEFAULT_PAIR)];
 let availableProfiles = [cloneProfile(DEFAULT_PAIR.base), cloneProfile(DEFAULT_PAIR.target)];
 let voiceOverrides = readLocalVoiceOverrides();
+let preferOnlineBrowserVoices = readLocalPreferOnlineVoices();
+
+function readLocalPreferOnlineVoices() {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('diglot.ttsPreferOnline') : null;
+    if (raw === null) return false;
+    return raw === 'true' || raw === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeLocalPreferOnlineVoices(enabled) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('diglot.ttsPreferOnline', enabled ? 'true' : 'false');
+    }
+  } catch { /* private mode */ }
+}
+
+export function getPreferOnlineBrowserVoices() {
+  return preferOnlineBrowserVoices;
+}
+
+export function setPreferOnlineBrowserVoices(enabled, { persist = true } = {}) {
+  preferOnlineBrowserVoices = Boolean(enabled);
+  if (persist) writeLocalPreferOnlineVoices(preferOnlineBrowserVoices);
+  return preferOnlineBrowserVoices;
+}
 
 function readLocalVoiceOverrides() {
   try {
@@ -613,6 +642,7 @@ function ttsProfile(role) {
 
 const VOICE_NATURAL_RE = /\b(neural|natural)\b/i;
 const VOICE_ENHANCED_RE = /\b(premium|enhanced|siri|wavenet|studio|hd)\b/i;
+const VOICE_ONLINE_RE = /\b(online|cloud)\b/i;
 const VOICE_PROVIDER_RE = /\b(google|microsoft|apple|aria|jenny|guy|dalia|elena|alvaro|nanami|keita|sunhi|injoon)\b/i;
 const VOICE_COMPACT_RE = /\b(compact|espeak|festival|mbrola|flite|pico|eloquence)\b/i;
 
@@ -620,7 +650,21 @@ export function normalizeLocaleTag(tag) {
   return String(tag || '').trim().replace(/_/g, '-');
 }
 
-export function scoreVoice(voice, roleOrProfile = 'target') {
+export function isOnlineBrowserVoice(voice) {
+  return Boolean(voice && voice.localService === false);
+}
+
+export function formatBrowserVoiceLabel(voice) {
+  if (!voice) return '';
+  const value = voice.voiceURI || voice.name || '';
+  const name = voice.name || value;
+  const lang = normalizeLocaleTag(voice.lang);
+  const langTag = lang ? ` (${lang})` : '';
+  const onlineTag = isOnlineBrowserVoice(voice) ? ' · Online' : '';
+  return `${name}${langTag}${onlineTag}`;
+}
+
+export function scoreVoice(voice, roleOrProfile = 'target', options = {}) {
   if (!voice) return -1;
   const rawLang = normalizeLocaleTag(voice.lang);
   if (!rawLang) return -1;
@@ -664,38 +708,52 @@ export function scoreVoice(voice, roleOrProfile = 'target') {
   if (localeScore < 0) return -1;
 
   const label = `${voice.name || ''} ${voice.voiceURI || ''}`;
+  const preferOnline = options && typeof options.preferOnline === 'boolean'
+    ? options.preferOnline
+    : preferOnlineBrowserVoices;
   let quality = 0;
   if (VOICE_NATURAL_RE.test(label)) quality += 40;
   if (VOICE_ENHANCED_RE.test(label)) quality += 28;
   if (VOICE_PROVIDER_RE.test(label)) quality += 16;
   if (VOICE_COMPACT_RE.test(label)) quality -= 35;
-  if (voice.localService === true) quality += 30;
-  else if (voice.localService === false) quality -= 30;
+  if (preferOnline) {
+    if (voice.localService === false) {
+      quality += 35;
+      if (VOICE_ONLINE_RE.test(label)) quality += 10;
+    }
+  } else if (voice.localService === true) {
+    quality += 30;
+  } else if (voice.localService === false) {
+    quality -= 30;
+  }
 
   return localeScore + quality;
 }
 
-export function listVoicesFor(voices, role = 'target') {
+export function listVoicesFor(voices, role = 'target', options = {}) {
   const list = Array.isArray(voices) ? voices : [];
   if (!list.length) return [];
   const profile = ttsProfile(role);
   return list
-    .map((voice, index) => ({ voice, score: scoreVoice(voice, profile), index }))
+    .map((voice, index) => ({ voice, score: scoreVoice(voice, profile, options), index }))
     .filter((item) => item.score >= 0)
     .sort((a, b) => (b.score - a.score) || (a.index - b.index))
     .map((item) => item.voice);
 }
 
-export function partitionVoicesFor(voices, role = 'target') {
+export function partitionVoicesFor(voices, role = 'target', options = {}) {
   const list = Array.isArray(voices) ? voices : [];
-  if (!list.length) return { matching: [], other: [] };
+  if (!list.length) return { matching: [], matchingLocal: [], matchingOnline: [], other: [] };
   const profile = ttsProfile(role);
+  const preferOnline = options && typeof options.preferOnline === 'boolean'
+    ? options.preferOnline
+    : preferOnlineBrowserVoices;
   const matchingItems = [];
   const otherItems = [];
   for (let index = 0; index < list.length; index += 1) {
     const voice = list[index];
     if (!voice || (!voice.voiceURI && !voice.name)) continue;
-    const score = scoreVoice(voice, profile);
+    const score = scoreVoice(voice, profile, { preferOnline });
     if (score >= 0) {
       matchingItems.push({ voice, score, index });
     } else {
@@ -704,9 +762,13 @@ export function partitionVoicesFor(voices, role = 'target') {
   }
   matchingItems.sort((a, b) => (b.score - a.score) || (a.index - b.index));
   otherItems.sort((a, b) => {
-    const aLocal = a.voice.localService === true ? 1 : 0;
-    const bLocal = b.voice.localService === true ? 1 : 0;
-    if (aLocal !== bLocal) return bLocal - aLocal;
+    const aPreferred = preferOnline
+      ? (a.voice.localService === false ? 1 : 0)
+      : (a.voice.localService === true ? 1 : 0);
+    const bPreferred = preferOnline
+      ? (b.voice.localService === false ? 1 : 0)
+      : (b.voice.localService === true ? 1 : 0);
+    if (aPreferred !== bPreferred) return bPreferred - aPreferred;
     const aLang = normalizeLocaleTag(a.voice.lang).toLowerCase();
     const bLang = normalizeLocaleTag(b.voice.lang).toLowerCase();
     if (aLang !== bLang) return aLang.localeCompare(bLang);
@@ -715,10 +777,42 @@ export function partitionVoicesFor(voices, role = 'target') {
     if (aName !== bName) return aName.localeCompare(bName);
     return a.index - b.index;
   });
+  const matching = matchingItems.map((item) => item.voice);
+  const matchingOnline = matching.filter((voice) => isOnlineBrowserVoice(voice));
+  const matchingLocal = matching.filter((voice) => !isOnlineBrowserVoice(voice));
   return {
-    matching: matchingItems.map((item) => item.voice),
+    matching,
+    matchingLocal,
+    matchingOnline,
     other: otherItems.map((item) => item.voice),
   };
+}
+
+export function buildBrowserVoiceGroups(partitioned, langLabel, { preferOnline = preferOnlineBrowserVoices } = {}) {
+  const part = partitioned || { matching: [], matchingLocal: [], matchingOnline: [], other: [] };
+  const toOption = (voice) => {
+    const value = voice?.voiceURI || voice?.name;
+    if (!value) return null;
+    return { value, label: formatBrowserVoiceLabel(voice) };
+  };
+  const localOpts = (part.matchingLocal || []).map(toOption).filter(Boolean);
+  const onlineOpts = (part.matchingOnline || []).map(toOption).filter(Boolean);
+  const otherOpts = (part.other || []).map(toOption).filter(Boolean);
+
+  const groups = [];
+  if (localOpts.length && onlineOpts.length) {
+    const onlineGroup = { label: `${langLabel} voices (Online)`, options: onlineOpts };
+    const localGroup = { label: `${langLabel} voices (Local)`, options: localOpts };
+    groups.push(...(preferOnline ? [onlineGroup, localGroup] : [localGroup, onlineGroup]));
+  } else if (onlineOpts.length) {
+    groups.push({ label: `${langLabel} voices (Online)`, options: onlineOpts });
+  } else if (localOpts.length) {
+    groups.push({ label: `${langLabel} voices`, options: localOpts });
+  }
+  if (otherOpts.length) {
+    groups.push({ label: 'Other browser voices', options: otherOpts });
+  }
+  return groups;
 }
 
 export function pickVoiceFor(voices, role, preferredName = '') {

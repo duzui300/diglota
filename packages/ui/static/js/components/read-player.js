@@ -7,9 +7,10 @@ import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onReadingModeChanged } from '../lib/events.js';
 import {
+  buildBrowserVoiceGroups,
   getLanguagePair,
   getVoiceOverride,
-  normalizeLocaleTag,
+  isOnlineBrowserVoice,
   partitionVoicesFor,
   setVoiceOverride,
   targetName,
@@ -100,22 +101,16 @@ export function syncPlayerVoiceOptions() {
   } else {
     const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
     const allVoices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-    const { matching, other } = partitionVoicesFor(allVoices, 'target');
+    const partitioned = partitionVoicesFor(allVoices, 'target');
     const targetVoice = getTargetVoice();
-    const autoLabel = targetVoice ? `Auto (${targetVoice.name})` : 'Auto (Browser)';
+    const autoLabel = targetVoice
+      ? `Auto (${targetVoice.name}${isOnlineBrowserVoice(targetVoice) ? ' · Online' : ''})`
+      : 'Auto (Browser)';
     pushOption('', autoLabel);
 
-    const toVoiceOption = (v) => {
-      const val = v.voiceURI || v.name;
-      if (!val) return null;
-      const normLang = normalizeLocaleTag(v.lang);
-      const langTag = normLang ? ` (${normLang})` : '';
-      return { value: val, label: `${v.name || val}${langTag}` };
-    };
-    const matchingOpts = matching.slice(0, 32).map(toVoiceOption).filter(Boolean);
-    const otherOpts = other.slice(0, 48).map(toVoiceOption).filter(Boolean);
-    pushGroup(`${targetName()} voices`, matchingOpts);
-    pushGroup('Other browser voices', otherOpts);
+    for (const group of buildBrowserVoiceGroups(partitioned, targetName())) {
+      pushGroup(group.label, group.options);
+    }
 
     if (savedTarget && !flatValues.includes(savedTarget)) {
       pushOption(savedTarget, savedTarget);

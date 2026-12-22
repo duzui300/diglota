@@ -3,10 +3,12 @@ import { api } from '../lib/api.js';
 import {
   baseCode,
   baseName,
+  buildBrowserVoiceGroups,
+  getPreferOnlineBrowserVoices,
   getVoiceOverride,
-  normalizeLocaleTag,
   partitionVoicesFor,
   pickVoiceFor,
+  setPreferOnlineBrowserVoices,
   setVoiceOverride,
   targetCode,
   targetName,
@@ -118,6 +120,13 @@ export function ttsSectionHtml(tts, ttsVoicesPayload) {
           </div>
         </div>
       </div>
+      <div id="settings-tts-browser-options" class="settings-browser-options" ${ttsIsBrowser ? '' : 'hidden'}>
+        <label class="toggle" for="set-tts-prefer-online">
+          <input type="checkbox" id="set-tts-prefer-online" ${getPreferOnlineBrowserVoices() ? 'checked' : ''}>
+          <span>Prefer online browser voices in Auto mode</span>
+        </label>
+        <p class="small muted">Uses higher-quality cloud voices (such as Edge Natural or Google voices) when available, with automatic fallback to local voices if offline.</p>
+      </div>
       <div id="settings-tts-voice-note" class="settings-voice-note small muted" role="status" aria-live="polite" hidden></div>
       <div id="settings-tts-test-result" class="settings-test-result" aria-live="polite" hidden></div>
       <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
@@ -129,12 +138,10 @@ export function ttsSectionHtml(tts, ttsVoicesPayload) {
     </section>`;
 }
 
-function toBrowserVoiceOption(voice) {
-  const value = voice.voiceURI || voice.name;
-  if (!value) return null;
-  const lang = normalizeLocaleTag(voice.lang);
-  const langTag = lang ? ` (${lang})` : '';
-  return { value, label: `${voice.name || value}${langTag}` };
+function browserAutoLabel() {
+  return getPreferOnlineBrowserVoices()
+    ? 'Auto (prefer online browser voice)'
+    : 'Auto (highest-ranked browser voice)';
 }
 
 function fillGroupedSelect(sel, { autoLabel, groups = [], flatOptions = [] }, currentVal) {
@@ -216,9 +223,11 @@ export async function populateVoiceSelects(
   const baseSel = $('#set-tts-base-voice');
   const noteEl = $('#settings-tts-voice-note');
   const refreshBtn = $('#settings-tts-refresh-voices');
+  const browserOptsEl = $('#settings-tts-browser-options');
   if (!targetSel || !baseSel) return [];
 
   if (refreshBtn) refreshBtn.hidden = provider !== 'browser';
+  if (browserOptsEl) browserOptsEl.hidden = provider !== 'browser';
 
   const pairKey = String(activePair?.id || '').toLowerCase();
   const savedMap = tts?.voices?.[activePair?.id] || tts?.voices?.[pairKey] || {};
@@ -230,30 +239,25 @@ export async function populateVoiceSelects(
     : (savedMap.base || getVoiceOverride('base', activePair?.id) || '');
 
   if (provider === 'browser') {
-    const renderBrowserVoices = (voices, { synthAvailable, checking = false }) => {
+    const renderBrowserVoices = (voices, { synthAvailable, checking = false, targetValue = savedTarget, baseValue = savedBase }) => {
       const targetPart = partitionVoicesFor(voices, 'target');
       const basePart = partitionVoicesFor(voices, 'base');
+      const autoLabel = browserAutoLabel();
       fillGroupedSelect(
         targetSel,
         {
-          autoLabel: 'Auto (highest-ranked browser voice)',
-          groups: [
-            { label: `${targetName()} voices`, options: targetPart.matching.map(toBrowserVoiceOption).filter(Boolean) },
-            { label: 'Other browser voices', options: targetPart.other.map(toBrowserVoiceOption).filter(Boolean) },
-          ],
+          autoLabel,
+          groups: buildBrowserVoiceGroups(targetPart, targetName()),
         },
-        savedTarget,
+        targetValue,
       );
       fillGroupedSelect(
         baseSel,
         {
-          autoLabel: 'Auto (highest-ranked browser voice)',
-          groups: [
-            { label: `${baseName()} voices`, options: basePart.matching.map(toBrowserVoiceOption).filter(Boolean) },
-            { label: 'Other browser voices', options: basePart.other.map(toBrowserVoiceOption).filter(Boolean) },
-          ],
+          autoLabel,
+          groups: buildBrowserVoiceGroups(basePart, baseName()),
         },
-        savedBase,
+        baseValue,
       );
       updateBrowserVoiceNote(noteEl, {
         synthAvailable,
@@ -280,35 +284,11 @@ export async function populateVoiceSelects(
     }
     const nextTarget = targetSel.value || savedTarget;
     const nextBase = baseSel.value || savedBase;
-    const targetPart = partitionVoicesFor(loaded, 'target');
-    const basePart = partitionVoicesFor(loaded, 'base');
-    fillGroupedSelect(
-      targetSel,
-      {
-        autoLabel: 'Auto (highest-ranked browser voice)',
-        groups: [
-          { label: `${targetName()} voices`, options: targetPart.matching.map(toBrowserVoiceOption).filter(Boolean) },
-          { label: 'Other browser voices', options: targetPart.other.map(toBrowserVoiceOption).filter(Boolean) },
-        ],
-      },
-      nextTarget,
-    );
-    fillGroupedSelect(
-      baseSel,
-      {
-        autoLabel: 'Auto (highest-ranked browser voice)',
-        groups: [
-          { label: `${baseName()} voices`, options: basePart.matching.map(toBrowserVoiceOption).filter(Boolean) },
-          { label: 'Other browser voices', options: basePart.other.map(toBrowserVoiceOption).filter(Boolean) },
-        ],
-      },
-      nextBase,
-    );
-    updateBrowserVoiceNote(noteEl, {
+    renderBrowserVoices(loaded, {
       synthAvailable: true,
       checking: false,
-      allVoices: loaded,
-      targetMatching: targetPart.matching,
+      targetValue: nextTarget,
+      baseValue: nextBase,
     });
     return loaded;
   }
@@ -385,6 +365,8 @@ function applyTtsPreset(preset, ttsPresetModels) {
   if (fields) fields.hidden = preset.id === 'browser';
   const refreshBtn = $('#settings-tts-refresh-voices');
   if (refreshBtn) refreshBtn.hidden = preset.id !== 'browser';
+  const browserOptsEl = $('#settings-tts-browser-options');
+  if (browserOptsEl) browserOptsEl.hidden = preset.id !== 'browser';
   if (preset.id !== 'browser') {
     const urlInput = $('#set-tts-base-url');
     const modelInput = $('#set-tts-model');
@@ -502,6 +484,24 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
   const previewBaseBtn = $('#settings-tts-preview-base');
   if (previewBaseBtn) {
     previewBaseBtn.addEventListener('click', () => previewRole('base', previewBaseBtn));
+  }
+
+  const preferOnlineToggle = $('#set-tts-prefer-online');
+  if (preferOnlineToggle) {
+    preferOnlineToggle.checked = getPreferOnlineBrowserVoices();
+    preferOnlineToggle.addEventListener('change', () => {
+      setPreferOnlineBrowserVoices(preferOnlineToggle.checked);
+      refreshVoices();
+      if (selectedProvider === 'browser') {
+        populateVoiceSelects(selectedProvider, {
+          tts,
+          activePair,
+          remoteVoices,
+          waitForVoices: false,
+          preserveSelection: true,
+        });
+      }
+    });
   }
 
   const refreshVoicesBtn = $('#settings-tts-refresh-voices');

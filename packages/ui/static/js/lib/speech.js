@@ -4,6 +4,8 @@
  */
 
 export {
+  LOCAL_STARTUP_TIMEOUT_MS,
+  ONLINE_STARTUP_TIMEOUT_MS,
   RATE_STEPS,
   chunkTextForSpeech,
   ensureVoicesLoaded,
@@ -12,6 +14,7 @@ export {
   getTtsConfig,
   pickVoice,
   resolveSpeakRole,
+  startupTimeoutForVoice,
   subscribeVoicesChanged,
 } from './speech-engine.js';
 
