@@ -25,13 +25,13 @@ sys.path.insert(0, str(_WORKSPACE / "packages" / "core"))
 
 import uvicorn  # noqa: E402
 
+from app.api import create_app, set_shutdown_hook  # noqa: E402
 from app.config import Settings, remove_server_info, write_server_info  # noqa: E402
 from app.logging_setup import (  # noqa: E402
     build_uvicorn_log_config,
     close_managed_handlers,
     configure_logging,
 )
-from app.server import set_shutdown_hook  # noqa: E402
 
 
 class _DiglotaServer(uvicorn.Server):
@@ -108,11 +108,29 @@ def main() -> None:
         console=has_console,
         stdio_redirected=(redirect_mode == "always" or not has_console),
     )
-    config = uvicorn.Config("app.server:app", host=args.host, port=args.port,
-                            reload=args.reload, log_level="info",
-                            log_config=log_config)
+    if args.reload:
+        asgi_app = create_app()
+        config = uvicorn.Config(
+            "app.api:create_app",
+            factory=True,
+            host=args.host,
+            port=args.port,
+            reload=True,
+            log_level="info",
+            log_config=log_config,
+        )
+    else:
+        asgi_app = create_app()
+        config = uvicorn.Config(
+            asgi_app,
+            host=args.host,
+            port=args.port,
+            reload=False,
+            log_level="info",
+            log_config=log_config,
+        )
     server = _DiglotaServer(config, server_file=settings.server_file)
-    set_shutdown_hook(lambda: setattr(server, "should_exit", True))
+    set_shutdown_hook(asgi_app, lambda: setattr(server, "should_exit", True))
     try:
         server.run()
     finally:

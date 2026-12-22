@@ -222,7 +222,7 @@ def test_web_run_bootstraps_rotating_logging_and_passes_log_config(
             logging.getLogger("diglot").info("diglota ready: web bootstrap check")
 
     monkeypatch.setattr(web_run, "_DiglotaServer", _FakeServer)
-    monkeypatch.setattr(web_run, "set_shutdown_hook", lambda hook: None)
+    monkeypatch.setattr(web_run, "set_shutdown_hook", lambda _app, hook: None)
     monkeypatch.setattr(
         sys,
         "argv",

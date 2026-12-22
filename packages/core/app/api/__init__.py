@@ -7,7 +7,7 @@ import mimetypes
 import os
 import re
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -22,7 +22,7 @@ from ..llm import LLMError
 from ..logging_setup import generate_request_id, get_request_id, reset_request_id, set_request_id
 from ..runtime import App
 from ..tts import TTSError
-from .deps import _request_app
+from .deps import _in_http_request, _request_app, _request_shutdown_hook
 from .routes import ROUTERS
 
 log = logging.getLogger("diglot")
@@ -156,8 +156,14 @@ class _RevalidatingStatic(StaticFiles):
         return response
 
 
+def set_shutdown_hook(fastapi_app: FastAPI, hook: Callable[[], None] | None) -> None:
+    """Register or clear the shutdown callback stored on ``fastapi_app.state.shutdown_hook``."""
+    fastapi_app.state.shutdown_hook = hook
+
+
 def create_app(application: App | None = None) -> FastAPI:
     fastapi_app = FastAPI(title="Diglota", version="2.1.0", lifespan=lifespan)
+    fastapi_app.state.shutdown_hook = None
     if application is not None:
         fastapi_app.state.app = application
 
@@ -217,14 +223,16 @@ def create_app(application: App | None = None) -> FastAPI:
             elif referer and not _is_loopback_origin(referer):
                 return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
 
-        if bound is not None:
-            token = _request_app.set(bound)
-            try:
-                response = await call_next(request)
-            finally:
-                _request_app.reset(token)
-        else:
+        req_token = _in_http_request.set(True)
+        hook_token = _request_shutdown_hook.set(getattr(request.app.state, "shutdown_hook", None))
+        app_token = _request_app.set(bound) if bound is not None else None
+        try:
             response = await call_next(request)
+        finally:
+            if app_token is not None:
+                _request_app.reset(app_token)
+            _request_shutdown_hook.reset(hook_token)
+            _in_http_request.reset(req_token)
 
         if extension_origin is not None:
             response.headers["Access-Control-Allow-Origin"] = extension_origin

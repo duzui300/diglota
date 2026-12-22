@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
-import re
 import textwrap
 import urllib.parse
 from typing import Any
@@ -13,11 +12,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse, Response
 
-from ... import ingest, levels, transfer
-from ...diglot import Article, content_fingerprint
+from ... import levels, transfer
+from ...diglot import Article
 from ...fetch import FetchError, blocks_from_text, extract_article, extract_local_document, fetch_url
 from ...ingest import HtmlSource, ImportSource, TextSource, UrlSource
-from ...languages import get_registry, list_profiles, slugify_text
+from ...languages import get_registry, list_profiles
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
 from ...runtime import App
@@ -279,23 +278,7 @@ def _origin(application: App, entry: LibraryEntry) -> str:
 
 
 def _free_slug(article: Article, application: App, *, requested: str | None) -> str:
-    base = (
-        ingest.slugify(article.title, article.url or article.slug)
-        if article.url
-        else slugify_text(article.title, fallback="shared", max_length=48)
-    )
-    if requested:
-        base = re.sub(r"[^a-z0-9-]+", "-", requested.lower()).strip("-") or base
-    if application.library.get(base) is None and not (application.settings.library_dir / f"{base}.md").exists():
-        return base
-    for suffix in range(2, 100):
-        candidate = f"{base}-{suffix}"
-        if (
-            application.library.get(candidate) is None
-            and not (application.settings.library_dir / f"{candidate}.md").exists()
-        ):
-            return candidate
-    return f"{base}-{content_fingerprint(article)[:8]}"
+    return application.library_files.allocate_slug(article, requested=requested)
 
 
 @router.get("/api/transfer/export/{slug}")
@@ -354,11 +337,8 @@ def import_share(body: ShareBody) -> dict[str, Any]:
 
     article, _share, _intact = transfer.verify(body.text)
     assert article is not None
-    slug = _free_slug(article, application, requested=body.slug)
-    path = transfer.write(body.text, library_dir=application.settings.library_dir, slug=slug)
-    application.library.refresh()
-    entry = application.library.get(slug)
-    if entry is not None:
-        entry.path = path
+    slug, _path = application.library_files.write_shared_passage(
+        body.text, article, requested_slug=body.slug
+    )
     log.info("imported shared lesson %s (%d words)", slug, report["stats"]["words"])
     return {"slug": slug, "title": article.title, "report": report}

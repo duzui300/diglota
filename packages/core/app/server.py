@@ -5,6 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from .api import create_app, lifespan
+from .api import set_shutdown_hook as _set_app_shutdown_hook
+from .api.deps import (
+    register_fallback_app_provider,
+    register_fallback_shutdown_provider,
+)
 from .api.deps import require_tutor as _require_tutor
 from .api.routes.exercises import explain, explain_stream, translate, translate_stream
 from .api.routes.imports import (
@@ -110,6 +115,11 @@ _shutdown: Callable[[], None] | None = None
 def set_shutdown_hook(hook: Callable[[], None] | None) -> None:
     global _shutdown
     _shutdown = hook
+    _set_app_shutdown_hook(app, hook)
+
+
+register_fallback_app_provider(lambda: ctx())
+register_fallback_shutdown_provider(lambda: _shutdown)
 
 
 __all__ = [
