@@ -37,6 +37,10 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _ALLOWED_HOST_NAMES = _LOOPBACK_HOSTS | frozenset({"testserver"})
 _BRACKETED_HOST_RE = re.compile(r"\A\[([^\]]+)\](?::([0-9]+))?\Z", re.ASCII)
 _CHROME_EXT_ORIGIN_RE = re.compile(r"^chrome-extension://([a-p]{32})$")
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
 _MOZ_EXT_ORIGIN_RE = re.compile(
     r"^moz-extension://([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
     re.IGNORECASE,
@@ -91,6 +95,21 @@ def _is_extension_origin(origin: str, allowed_ids: Sequence[str] = ()) -> bool:
         if allowed and match.group(1).lower() not in allowed:
             return False
     return True
+
+
+def _extension_origin_refused_detail(origin: str, allowed_ids: Sequence[str] = ()) -> str:
+    if origin.lower().startswith("moz-extension://") and allowed_ids:
+        has_non_uuid = any(
+            str(item).strip() and not _UUID_RE.match(str(item).strip())
+            for item in allowed_ids
+        )
+        if has_non_uuid:
+            return (
+                "extension origin refused: Firefox sends a per-profile UUID rather than the "
+                "manifest add-on ID; copy the runtime ID from Clipper Settings into "
+                "DIGLOT_ALLOWED_EXTENSION_IDS."
+            )
+    return "extension origin refused"
 
 
 def _is_extension_route(method: str, path: str) -> bool:
@@ -183,7 +202,10 @@ def create_app(application: App | None = None) -> FastAPI:
 
         if origin.lower().startswith(("chrome-extension://", "moz-extension://")):
             if not _is_extension_origin(origin, allowed_ids):
-                return JSONResponse({"detail": "extension origin refused"}, status_code=403)
+                return JSONResponse(
+                    {"detail": _extension_origin_refused_detail(origin, allowed_ids)},
+                    status_code=403,
+                )
             if not _is_extension_route(request.method, request.url.path):
                 return JSONResponse(
                     {"detail": "extension access to this route is not allowed"},
