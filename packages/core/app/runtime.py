@@ -205,7 +205,7 @@ class App:
         snapshot_lib_rev = self.library.revision
         snapshot_deck_rev = self.store.deck_revision(pair_id)
         articles = [entry.article for entry in self.library.all(pair_id=pair_id)]
-        deck = self.store.list_words(limit=5000, include_preview=False, language_pair=pair_id)
+        deck = self.store.list_glossary_words(limit=5000, language_pair=pair_id)
         rebuilt = Glossary(pair=pair).build(articles, deck)
 
         with self._glossary_lock:

@@ -76,14 +76,17 @@ def article(slug: str) -> dict[str, Any]:
         return loaded_deck
 
     data = entry.to_dict(with_blocks=True)
-    data["coverage"] = application.library.coverage(
-        entry.article, deck_rev=deck_rev, deck_provider=load_deck
-    )
-    data["progress"] = application.store.progress_for(slug, language_pair=art_pair_id)
-    data["focus"] = [pair.to_dict() for pair in entry.article.focus_pairs()]
     known, known_stages = application.article_deck_view(
         art_pair_id, deck_rev=deck_rev, deck_provider=load_deck
     )
+    data["coverage"] = application.library.coverage(
+        entry.article,
+        deck_rev=deck_rev,
+        deck_provider=load_deck,
+        known_stems=set(known_stages["stems"].keys()),
+    )
+    data["progress"] = application.store.progress_for(slug, language_pair=art_pair_id)
+    data["focus"] = [pair.to_dict() for pair in entry.article.focus_pairs()]
     data["known"] = known
     data["known_stages"] = known_stages
     entries = application.library.all(pair_id=art_pair_id)

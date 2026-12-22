@@ -412,3 +412,116 @@ def test_library_concurrent_refreshes_and_add_article_serialize_cleanly(tmp_path
     assert lib.get("second-cached-article") is not None
     assert lib.get("third-added-article") is not None
     assert new_path in lib._file_cache
+
+
+def test_cold_article_reuses_deck_stems_without_calling_known_stems(tmp_path, monkeypatch):
+    application, client = _make_client(tmp_path, monkeypatch)
+    try:
+        application.store.add_word(term="anales", lemma="anales", gloss="annals")
+        application.store.add_word(term="se vuelve", lemma="volverse", gloss="to become")
+
+        stage_calls = 0
+        orig_stage_map = vocab_module.known_stage_map_with_next_due
+
+        def counting_stage_map(*args, **kwargs):
+            nonlocal stage_calls
+            stage_calls += 1
+            return orig_stage_map(*args, **kwargs)
+
+        known_stems_calls = 0
+        orig_known_stems = vocab_module.known_stems
+
+        def counting_known_stems(*args, **kwargs):
+            nonlocal known_stems_calls
+            known_stems_calls += 1
+            return orig_known_stems(*args, **kwargs)
+
+        monkeypatch.setattr(vocab_module, "known_stage_map_with_next_due", counting_stage_map)
+        monkeypatch.setattr(vocab_module, "known_stems", counting_known_stems)
+
+        resp = client.get("/api/article/cached-reading-article")
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert stage_calls == 1, f"expected 1 known_stage_map_with_next_due call, got {stage_calls}"
+        assert known_stems_calls == 0, f"expected 0 known_stems calls, got {known_stems_calls}"
+
+        # Coverage matches direct text_coverage calculation.
+        entry = application.library.get("cached-reading-article")
+        assert entry is not None
+        deck = application.store.list_words(limit=5000, include_preview=False)
+        expected_text = vocab_module.text_coverage(entry.article, deck)
+        assert payload["coverage"]["text"] == expected_text
+    finally:
+        application.jobs.stop()
+        application.store.close()
+
+
+def test_ensure_glossary_uses_list_glossary_words_and_article_glossary_avoids_to_dict(tmp_path, monkeypatch):
+    from app.glossary import Entry, Glossary
+
+    application, client = _make_client(tmp_path, monkeypatch)
+    try:
+        application.store.add_word(term="anales", lemma="anales", gloss="annals", pos="noun")
+        application.store.add_word(term="el genoma", lemma="genoma", gloss="the genome", pos="noun")
+
+        glossary_word_calls = 0
+        orig_list_glossary_words = application.store.list_glossary_words
+
+        def counting_list_glossary_words(*args, **kwargs):
+            nonlocal glossary_word_calls
+            glossary_word_calls += 1
+            return orig_list_glossary_words(*args, **kwargs)
+
+        list_words_calls = 0
+        orig_list_words = application.store.list_words
+
+        def counting_list_words(*args, **kwargs):
+            nonlocal list_words_calls
+            list_words_calls += 1
+            return orig_list_words(*args, **kwargs)
+
+        monkeypatch.setattr(application.store, "list_glossary_words", counting_list_glossary_words)
+        monkeypatch.setattr(application.store, "list_words", counting_list_words)
+
+        built = application.ensure_glossary()
+        assert glossary_word_calls == 1
+        assert list_words_calls == 0
+
+        # Exact equivalence with Glossary built from list_words(include_preview=False).
+        articles = [e.article for e in application.library.all(pair_id=application.active_pair.id)]
+        ref_deck = orig_list_words(limit=5000, include_preview=False, language_pair=application.active_pair.id)
+        reference = Glossary(pair=application.active_pair).build(articles, ref_deck)
+        assert built.compact() == reference.compact()
+        assert len(built) == len(reference)
+
+        # GET /api/glossary/article/{slug} uses compact_keys() with zero Entry.to_dict() calls on existing glossary entries.
+        existing_entry_ids = {id(e) for bucket in built.entries.values() for e in bucket}
+        glossary_to_dict_calls = 0
+        orig_to_dict = Entry.to_dict
+
+        def counting_to_dict(self):
+            nonlocal glossary_to_dict_calls
+            if id(self) in existing_entry_ids:
+                glossary_to_dict_calls += 1
+            return orig_to_dict(self)
+
+        compact_calls = 0
+        orig_compact = Glossary.compact
+
+        def counting_compact(self):
+            nonlocal compact_calls
+            compact_calls += 1
+            return orig_compact(self)
+
+        monkeypatch.setattr(Entry, "to_dict", counting_to_dict)
+        monkeypatch.setattr(Glossary, "compact", counting_compact)
+        resp = client.get("/api/glossary/article/cached-reading-article")
+        assert resp.status_code == 200
+        assert compact_calls == 0, f"expected 0 Glossary.compact calls, got {compact_calls}"
+        assert glossary_to_dict_calls == 0, (
+            f"expected 0 Entry.to_dict calls on existing glossary entries, got {glossary_to_dict_calls}"
+        )
+    finally:
+        application.jobs.stop()
+        application.store.close()
+
