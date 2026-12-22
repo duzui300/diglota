@@ -37,6 +37,29 @@ log = logging.getLogger("diglot.llm")
 
 _STDLIB_URLOPEN = urllib.request.urlopen
 MAX_LLM_RESPONSE_BYTES = 4 * 1024 * 1024
+_MAX_HTTP_ERROR_BYTES = 4096
+_MAX_HTTP_ERROR_CHARS = 300
+
+
+def _read_http_error_detail(
+    exc: urllib.error.HTTPError,
+    *,
+    max_bytes: int = _MAX_HTTP_ERROR_BYTES,
+    max_chars: int = _MAX_HTTP_ERROR_CHARS,
+) -> str:
+    """Read a bounded snippet from an HTTPError body and always close the stream."""
+    try:
+        raw = exc.read(max_bytes)
+        if not isinstance(raw, bytes):
+            return ""
+        return raw.decode("utf-8", "replace")[:max_chars]
+    except Exception:
+        return ""
+    finally:
+        try:
+            exc.close()
+        except Exception:
+            pass
 
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -710,7 +733,7 @@ class LLMClient:
                     finish_reason=finish,
                 )
             except urllib.error.HTTPError as exc:
-                detail = exc.read()[:300].decode("utf-8", "replace")
+                detail = _read_http_error_detail(exc)
                 if param_adjustments < 3 and self._downgrade_on_http_error(exc, detail, spec):
                     param_adjustments += 1
                     attempt -= 1
@@ -823,7 +846,7 @@ class LLMClient:
             try:
                 ctx_resp = self._open_request(request, timeout=spec.timeout)
             except urllib.error.HTTPError as exc:
-                detail = exc.read()[:300].decode("utf-8", "replace")
+                detail = _read_http_error_detail(exc)
                 if param_adjustments < 3 and self._downgrade_on_http_error(exc, detail, spec):
                     param_adjustments += 1
                     continue
