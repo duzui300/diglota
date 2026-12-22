@@ -18,8 +18,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.jobs import CANCELLED, DONE, FAILED, RUNNING, JobCancelled, JobManager  # noqa: E402
-from app.store import Store  # noqa: E402
+from app.jobs import CANCELLED, DONE, FAILED, RUNNING, JobCancelled, JobManager
+from app.store import Store
 
 
 @pytest.fixture()

@@ -7,7 +7,6 @@ import io
 import sqlite3
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from app import diglot, glossary, ingest, server, transfer, tutor
@@ -15,7 +14,6 @@ from app.config import Settings
 from app.languages import ReadingAid, get_pair, get_profile
 from app.storage.schema import SCHEMA_VERSION
 from app.store import Store
-
 
 # --------------------------------------------------------------------------- #
 # 1. Capability-driven ReadingAid schema on LanguageProfile & LanguagePair

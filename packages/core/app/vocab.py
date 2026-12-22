@@ -25,8 +25,9 @@ have enjoyed.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
-from typing import Any, Iterable
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Any
 
 from .diglot import Article
 from .languages import (
@@ -59,7 +60,7 @@ _STAGE_RANK: dict[str, int] = {
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _card_due_info(word: dict[str, Any], now: datetime) -> tuple[bool, datetime | None]:
@@ -78,7 +79,7 @@ def _card_due_info(word: dict[str, Any], now: datetime) -> tuple[bool, datetime 
     except ValueError:
         return False, None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     if parsed <= now:
         return True, None
     return False, parsed
@@ -121,23 +122,51 @@ def head_word(term: str, *, pair: LanguagePair | None = None) -> str:
     return default_head_word(term)
 
 
+def _distinct_word_values(word: dict[str, Any]) -> tuple[str, ...]:
+    term = (word.get("term") or "").strip()
+    lemma = (word.get("lemma") or "").strip()
+    if term and lemma and lemma != term:
+        return (term, lemma)
+    if term:
+        return (term,)
+    if lemma:
+        return (lemma,)
+    return ()
+
+
+def _word_forms_and_stems(value: str, target: Any) -> tuple[str, list[str], list[str]]:
+    """Return ``(folded_value, extra_folded_lemmas, stems)`` for one term or lemma."""
+    folded_value = target.fold(value)
+    extra_lemmas: list[str] = []
+    stems_out: list[str] = []
+    head = target.head_word(value)
+    content = target.content_word(value)
+    seen_pieces: set[str] = set()
+    for piece in (value, head, content):
+        if not piece or piece in seen_pieces:
+            continue
+        seen_pieces.add(piece)
+        folded_piece = folded_value if piece == value else target.fold(piece)
+        if not folded_piece:
+            continue
+        if folded_piece != folded_value and folded_piece not in target.folded_function_words:
+            extra_lemmas.append(folded_piece)
+        if len(folded_piece) >= target.min_source_length:
+            candidate = target.stem(piece)
+            if len(candidate) >= target.min_stem_length:
+                stems_out.append(candidate)
+    return folded_value, extra_lemmas, stems_out
+
+
 def known_stems(deck: Iterable[dict], *, pair: LanguagePair | None = None) -> set[str]:
     """Every stem the deck can recognise, from both the term and its lemma."""
     resolved = pair or DEFAULT_PAIR
     target = resolved.target
     out: set[str] = set()
     for word in deck:
-        for field in ("term", "lemma"):
-            value = (word.get(field) or "").strip()
-            if not value:
-                continue
-            pieces = {value, target.head_word(value), target.content_word(value)}
-            for piece in pieces:
-                if len(target.fold(piece)) < target.min_source_length:
-                    continue
-                candidate = target.stem(piece)
-                if len(candidate) >= target.min_stem_length:
-                    out.add(candidate)
+        for value in _distinct_word_values(word):
+            _, _, word_stems = _word_forms_and_stems(value, target)
+            out.update(word_stems)
     return out
 
 
@@ -165,32 +194,20 @@ def known_stage_map_with_next_due(
         if future_due is not None and (next_due_at is None or future_due < next_due_at):
             next_due_at = future_due
 
-        for field in ("term", "lemma"):
-            value = (word.get(field) or "").strip()
-            if not value:
-                continue
-            folded_value = target.fold(value)
+        for value in _distinct_word_values(word):
+            folded_value, extra_lemmas, word_stems = _word_forms_and_stems(value, target)
             if folded_value:
                 _promote_stage(lemmas, folded_value, stage)
                 if due:
                     due_lemmas.add(folded_value)
-
-            pieces = {value, target.head_word(value), target.content_word(value)}
-            for piece in pieces:
-                folded_piece = target.fold(piece)
-                if not folded_piece:
-                    continue
-                if folded_piece != folded_value and folded_piece not in target.folded_function_words:
-                    _promote_stage(lemmas, folded_piece, stage)
-                    if due:
-                        due_lemmas.add(folded_piece)
-                if len(folded_piece) < target.min_source_length:
-                    continue
-                candidate = target.stem(piece)
-                if len(candidate) >= target.min_stem_length:
-                    _promote_stage(stems, candidate, stage)
-                    if due:
-                        due_stems.add(candidate)
+            for folded_piece in extra_lemmas:
+                _promote_stage(lemmas, folded_piece, stage)
+                if due:
+                    due_lemmas.add(folded_piece)
+            for candidate in word_stems:
+                _promote_stage(stems, candidate, stage)
+                if due:
+                    due_stems.add(candidate)
 
     return (
         {
@@ -226,7 +243,7 @@ def _article_vocab_profile(
     cache = getattr(article, "_vocab_profile_cache", None)
     if cache is None:
         cache = {}
-        setattr(article, "_vocab_profile_cache", cache)
+        article._vocab_profile_cache = cache
     hit = cache.get(resolved.id)
     if hit is not None:
         return hit

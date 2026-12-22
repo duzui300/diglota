@@ -56,15 +56,16 @@ def _wait_for_server(base_url: str, timeout: float = 15.0) -> None:
 def test_static_html_landmarks_and_live_regions() -> None:
     index = INDEX_HTML.read_text(encoding="utf-8")
     assert '<main id="view" class="view" tabindex="-1"></main>' in index
-    assert '<div id="popover" class="popover" hidden tabindex="-1">' in index
-    assert '<aside id="activity" class="activity" hidden aria-label="Background activity" tabindex="-1">' in index
+    assert '<div id="popover" class="popover" hidden role="dialog" aria-labelledby="pop-term" tabindex="-1">' in index
+    assert '<aside id="activity" class="activity" hidden role="dialog" aria-modal="true" aria-labelledby="activity-title" tabindex="-1">' in index
     assert '<div id="selection-bar" class="selection-bar" hidden role="toolbar" aria-label="Selection actions">' in index
-    assert '<div class="activity-list" id="activity-list" role="status" aria-live="polite"></div>' in index
+    assert '<div id="activity-status" class="activity-status" role="status" aria-live="polite" hidden></div>' in index
+    assert '<div class="activity-list" id="activity-list"></div>' in index
     assert 'id="live-polite"' in index and 'role="status"' in index and 'aria-live="polite"' in index
     assert 'id="live-assertive"' in index and 'role="alert"' in index and 'aria-live="assertive"' in index
 
     popup = POPUP_HTML.read_text(encoding="utf-8")
-    for status_id in ("status-pill", "capture-loading", "jobs-list"):
+    for status_id in ("status-pill", "capture-loading"):
         assert f'id="{status_id}"' in popup
         # Verify role="status" appears on the same tag
         line = next(ln for ln in popup.splitlines() if f'id="{status_id}"' in ln)
@@ -314,6 +315,9 @@ def test_wave2b_browser_e2e() -> None:
                 assert page.title() == "Library — Diglota"
                 assert page.locator("#view").get_attribute("aria-busy") == "false"
                 assert page.evaluate("() => document.activeElement?.tagName") == "H1"
+                assert page.evaluate("() => getComputedStyle(document.activeElement).outlineStyle") == "none", (
+                    "Programmatic focus on the route heading must not draw a focus ring"
+                )
 
                 scroll_pad_lib = page.evaluate("""() => {
                     const s = getComputedStyle(document.documentElement);
@@ -415,7 +419,10 @@ def test_wave2b_browser_e2e() -> None:
                 )
                 assert page.locator("#pop-body").get_attribute("aria-busy") == "false"
                 page.locator("#pop-save").click()
-                page.wait_for_timeout(150)
+                page.wait_for_function(
+                    "() => (document.getElementById('live-polite')?.textContent || '').includes('Saved')",
+                    timeout=5000,
+                )
                 assert "Saved" in (page.locator("#live-polite").text_content() or "")
                 page.keyboard.press("Escape")
                 page.wait_for_selector("#popover", state="hidden", timeout=5000)
@@ -430,7 +437,10 @@ def test_wave2b_browser_e2e() -> None:
                 page.wait_for_selector("#pop-save", timeout=5000)
                 if not page.locator("#pop-save").is_disabled():
                     page.locator("#pop-save").click()
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "() => document.getElementById('pop-save')?.textContent?.trim() === 'Saved'",
+                        timeout=5000,
+                    )
                 page.keyboard.press("Escape")
 
                 # Reload reader so coverage-line & unknown-words render
@@ -496,12 +506,12 @@ def test_wave2b_browser_e2e() -> None:
                 # 4. Shortcuts toggle & modifier-key guards
                 # Modifier keys must NOT trigger reader shortcuts (Ctrl+F must not fade base)
                 page.keyboard.press("Control+f")
-                assert page.evaluate("() => document.body.classList.contains('dim-english')") is False
+                assert page.evaluate("() => document.body.classList.contains('reading-mode-fade')") is False
                 # Unmodified 'f' DOES trigger fade when shortcutsEnabled is true
                 page.keyboard.press("f")
-                assert page.evaluate("() => document.body.classList.contains('dim-english')") is True
+                assert page.evaluate("() => document.body.classList.contains('reading-mode-fade')") is True
                 page.keyboard.press("f")
-                assert page.evaluate("() => document.body.classList.contains('dim-english')") is False
+                assert page.evaluate("() => document.body.classList.contains('reading-mode-fade')") is False
 
                 # Open Shortcuts modal with '?' and disable single-key shortcuts
                 page.keyboard.press("Shift+?")
@@ -515,7 +525,7 @@ def test_wave2b_browser_e2e() -> None:
 
                 # Single-key shortcuts are now blocked ('f' and '?' do nothing)
                 page.keyboard.press("f")
-                assert page.evaluate("() => document.body.classList.contains('dim-english')") is False
+                assert page.evaluate("() => document.body.classList.contains('reading-mode-fade')") is False
                 page.keyboard.press("Shift+?")
                 page.wait_for_timeout(100)
                 assert page.locator("#modal").is_hidden()
@@ -572,7 +582,10 @@ def test_wave2b_browser_e2e() -> None:
                 page.wait_for_selector("#review-undo", state="visible", timeout=5000)
                 assert page.evaluate("() => document.activeElement?.id") in ("review-reveal", "cloze-answer")
                 page.locator("#review-undo").click()
-                page.wait_for_timeout(200)
+                page.wait_for_function(
+                    "() => document.activeElement?.id === 'review-reveal'",
+                    timeout=5000,
+                )
                 assert page.evaluate("() => document.activeElement?.id") == "review-reveal"
 
                 # Produce mode: checkCloze -> focus first grade button

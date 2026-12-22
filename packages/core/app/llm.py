@@ -25,11 +25,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from . import net
 from .config import is_local_base_url
+from .errors import OperationCancelled
 
 log = logging.getLogger("diglot.llm")
 
@@ -140,6 +142,13 @@ def _strip_thinking(text: str) -> str:
 _MAX_BUDGET = 24_000
 
 _RETRYABLE = {408, 409, 425, 429, 500, 502, 503, 504, 522, 524, 529}
+_FATAL_NET_ERROR_CODES = frozenset({
+    "https_downgrade",
+    "redirect_method_change",
+    "ssrf_blocked",
+    "invalid_url",
+    "tls_error",
+})
 _MAX_TOKENS_CAP_RE = re.compile(r"(?:max_tokens|maximum|limit|<=|at most)[^0-9]{0,24}(\d{3,6})", re.I)
 
 # Seconds to wait before each retry. Roughly exponential, and long enough to
@@ -181,28 +190,24 @@ class LLMError(RuntimeError):
         self.fatal = fatal
 
 
-def _read_bounded_bytes(response: Any, limit: int = MAX_LLM_RESPONSE_BYTES) -> bytes:
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        try:
-            chunk = response.read(65536)
-        except TypeError:
-            chunk = response.read()
-            if isinstance(chunk, str):
-                chunk = chunk.encode("utf-8")
-            if len(chunk) > limit:
-                raise LLMError(f"LLM response exceeded {limit // (1024 * 1024)} MiB limit")
-            return chunk
-        if not chunk:
-            break
-        if isinstance(chunk, str):
-            chunk = chunk.encode("utf-8")
-        total += len(chunk)
-        if total > limit:
-            raise LLMError(f"LLM response exceeded {limit // (1024 * 1024)} MiB limit")
-        chunks.append(chunk)
-    return b"".join(chunks)
+def _format_size_limit(limit: int) -> str:
+    if limit >= 1024 * 1024 and limit % (1024 * 1024) == 0:
+        return f"{limit // (1024 * 1024)} MiB"
+    return f"{limit} bytes"
+
+
+def _read_llm_bytes(
+    response: Any,
+    limit: int = MAX_LLM_RESPONSE_BYTES,
+    *,
+    cancel_check: Callable[[], None] | None = None,
+) -> bytes:
+    try:
+        return net.read_bounded(response, limit, cancel_check=cancel_check)
+    except net.NetError as exc:
+        if exc.code == "too_large":
+            raise LLMError(f"LLM response exceeded {_format_size_limit(limit)} limit") from exc
+        raise
 
 
 def _iter_bounded_lines(response: Any, limit: int = MAX_LLM_RESPONSE_BYTES) -> Iterator[Any]:
@@ -257,21 +262,63 @@ def _sleep_cancellable(
     cancel_check()
 
 
+def _open_response_body(
+    response: Any,
+    *,
+    cancel_check: Callable[[], None] | None = None,
+) -> tuple[str | None, Iterable[Any] | None]:
+    """Return ``(json_text, None)`` for JSON bodies or ``(None, lines)`` for SSE streams."""
+    headers = getattr(response, "headers", None)
+    content_type = str(headers.get("Content-Type", "") if headers else "").lower()
+    if "text/event-stream" in content_type:
+        return None, _iter_bounded_lines(response, MAX_LLM_RESPONSE_BYTES)
+    raw = _read_llm_bytes(response, MAX_LLM_RESPONSE_BYTES, cancel_check=cancel_check)
+    text = raw.decode("utf-8", "replace")
+    stripped = text.lstrip()
+    if stripped.startswith("data:"):
+        return None, text.splitlines()
+    return stripped, None
+
+
+def _iter_sse_chunks(
+    lines: Iterable[Any],
+    *,
+    cancel_check: Callable[[], None] | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Parse OpenAI-compatible SSE ``data:`` lines into JSON chunk dicts."""
+    for raw_line in lines:
+        if cancel_check is not None:
+            cancel_check()
+        line = (
+            raw_line.decode("utf-8", "replace")
+            if isinstance(raw_line, (bytes, bytearray))
+            else str(raw_line)
+        ).strip()
+        if not line or line.startswith(":") or not line.startswith("data:"):
+            continue
+        data_str = line[5:].strip()
+        if data_str == "[DONE]":
+            return
+        try:
+            chunk = json.loads(data_str)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(chunk, dict):
+            yield chunk
+
+
+def _extract_delta_content(delta: dict[str, Any]) -> str:
+    piece = _content_text(delta) if isinstance(delta.get("content"), list) else delta.get("content")
+    return piece if isinstance(piece, str) else ""
+
+
 def _read_completion_response(
     response: Any, *, cancel_check: Callable[[], None] | None = None
 ) -> dict[str, Any]:
     """Read either a standard JSON response or an OpenAI-compatible SSE stream."""
-    headers = getattr(response, "headers", None)
-    content_type = str(headers.get("Content-Type", "") if headers else "").lower()
-    if "text/event-stream" not in content_type:
-        raw = _read_bounded_bytes(response, MAX_LLM_RESPONSE_BYTES)
-        text = raw.decode("utf-8", "replace")
-        stripped = text.lstrip()
-        if not stripped.startswith("data:"):
-            return json.loads(stripped)
-        lines = text.splitlines()
-    else:
-        lines = None
+    json_text, line_iter = _open_response_body(response, cancel_check=cancel_check)
+    if json_text is not None:
+        return json.loads(json_text)
 
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -280,27 +327,10 @@ def _read_completion_response(
     usage: dict[str, Any] = {}
     stream_error: Any = None
 
-    def consume_line(raw_line: Any) -> bool:
-        nonlocal finish_reason, model_name, usage, stream_error
-        if cancel_check is not None:
-            cancel_check()
-        line = (raw_line.decode("utf-8", "replace") if isinstance(raw_line, bytes) else str(raw_line)).strip()
-        if not line or line.startswith(":"):
-            return False
-        if not line.startswith("data:"):
-            return False
-        data_str = line[5:].strip()
-        if data_str == "[DONE]":
-            return True
-        try:
-            chunk = json.loads(data_str)
-        except json.JSONDecodeError:
-            return False
-        if not isinstance(chunk, dict):
-            return False
+    for chunk in _iter_sse_chunks(line_iter or (), cancel_check=cancel_check):
         if chunk.get("error"):
             stream_error = chunk["error"]
-            return True
+            break
         if chunk.get("model"):
             model_name = str(chunk["model"])
         if isinstance(chunk.get("usage"), dict):
@@ -312,22 +342,12 @@ def _read_completion_response(
                 finish_reason = str(c0["finish_reason"])
             delta = c0.get("delta") or c0.get("message") or {}
             if isinstance(delta, dict):
-                piece = _content_text(delta) if isinstance(delta.get("content"), list) else delta.get("content")
-                if isinstance(piece, str) and piece:
+                piece = _extract_delta_content(delta)
+                if piece:
                     content_parts.append(piece)
                 rc = delta.get("reasoning_content") or delta.get("reasoning")
                 if isinstance(rc, str) and rc:
                     reasoning_parts.append(rc)
-        return False
-
-    if lines is not None:
-        for line in lines:
-            if consume_line(line):
-                break
-    else:
-        for raw_line in _iter_bounded_lines(response, MAX_LLM_RESPONSE_BYTES):
-            if consume_line(raw_line):
-                break
 
     if stream_error is not None:
         return {"error": stream_error}
@@ -340,6 +360,23 @@ def _read_completion_response(
         "choices": [{"message": message, "finish_reason": finish_reason}],
         "usage": usage,
     }
+
+
+@dataclass
+class _RequestSpec:
+    payload: dict[str, Any]
+    headers: dict[str, str]
+    budget: int
+    timeout: int
+
+    def build_http_request(self, base_url: str) -> urllib.request.Request:
+        body = json.dumps({**self.payload, "max_tokens": self.budget}).encode()
+        return urllib.request.Request(
+            f"{base_url}/chat/completions",
+            data=body,
+            headers=self.headers,
+            method="POST",
+        )
 
 
 @dataclass
@@ -421,6 +458,125 @@ class LLMClient:
         )
         return net.open_http_stream(request, policy=policy, timeout=float(timeout))
 
+    def _build_request_spec(
+        self,
+        *,
+        system: str | None,
+        user: str,
+        max_tokens: int,
+        temperature: float,
+        effort: str | None,
+        timeout: int | None,
+        stream: bool,
+        json_mode: bool = False,
+        include_usage: bool = False,
+        scale_reasoning_budget: bool = False,
+    ) -> _RequestSpec:
+        messages: list[dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": user})
+
+        with self._cap_lock:
+            supports_json_mode = self._supports_json_mode
+            supports_effort = self._supports_effort
+            supports_stream_options = self._supports_stream_options
+            is_reasoning_model = self._is_reasoning_model
+            max_tokens_cap = self._max_tokens_cap
+
+        max_cap = max_tokens_cap or _MAX_BUDGET
+        initial_budget = max_tokens
+        if scale_reasoning_budget and is_reasoning_model:
+            floor = 2400 if (timeout is not None and timeout <= 60) else 12000
+            initial_budget = min(max_cap, max(max_tokens * 2, floor))
+        budget = min(initial_budget, max_cap)
+
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": budget,
+            "temperature": temperature,
+        }
+        if json_mode and supports_json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        chosen_effort = effort if effort is not None else ("" if self.is_local else self.effort)
+        # "none" is meaningful for templates that think by default (for example
+        # Qwen in LM Studio): only the explicit field turns reasoning off.
+        if chosen_effort and supports_effort:
+            payload["reasoning_effort"] = chosen_effort
+        if stream:
+            payload["stream"] = True
+            if include_usage and supports_stream_options:
+                payload["stream_options"] = {"include_usage": True}
+
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": _UA,
+            "Accept": "text/event-stream, application/json" if stream else "application/json",
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        return _RequestSpec(
+            payload=payload,
+            headers=headers,
+            budget=budget,
+            timeout=timeout or self.timeout,
+        )
+
+    def _downgrade_on_http_error(
+        self,
+        exc: urllib.error.HTTPError,
+        detail: str,
+        spec: _RequestSpec,
+    ) -> bool:
+        """Auto-adapt on HTTP 400/422 caused by unsupported params or output caps."""
+        if exc.code not in (400, 422):
+            return False
+        low = detail.lower()
+        payload = spec.payload
+        if "reasoning_effort" in payload and (
+            "reasoning" in low or "effort" in low or "unknown" in low or "unrecognized" in low
+        ):
+            payload.pop("reasoning_effort", None)
+            with self._cap_lock:
+                self._supports_effort = False
+            log.warning("LLM %s rejected reasoning_effort (HTTP %d); retrying without it", self.model, exc.code)
+            return True
+        if "response_format" in payload and ("response_format" in low or "json_object" in low):
+            payload.pop("response_format", None)
+            with self._cap_lock:
+                self._supports_json_mode = False
+            log.warning("LLM %s rejected response_format (HTTP %d); retrying without it", self.model, exc.code)
+            return True
+        if "max_tokens" in low and spec.budget > 2048:
+            m = _MAX_TOKENS_CAP_RE.search(detail)
+            parsed_cap = int(m.group(1)) if m else 0
+            new_cap = parsed_cap if 1024 <= parsed_cap < spec.budget else (8192 if spec.budget > 8192 else 4096)
+            with self._cap_lock:
+                self._max_tokens_cap = new_cap
+            spec.budget = min(spec.budget, new_cap)
+            payload["max_tokens"] = spec.budget
+            log.warning("LLM %s rejected max_tokens (HTTP %d); capping to %d", self.model, exc.code, spec.budget)
+            return True
+        if "stream_options" in payload and ("stream_options" in low or "include_usage" in low):
+            payload.pop("stream_options", None)
+            with self._cap_lock:
+                self._supports_stream_options = False
+            log.warning("LLM %s rejected stream_options (HTTP %d); retrying without it", self.model, exc.code)
+            return True
+        if payload.get("stream") and "stream" in low:
+            payload.pop("stream", None)
+            payload.pop("stream_options", None)
+            spec.headers["Accept"] = "application/json"
+            log.warning("LLM %s rejected stream=true (HTTP %d); retrying non-streaming", self.model, exc.code)
+            return True
+        return False
+
+    def _classify_net_error(self, exc: net.NetError) -> LLMError:
+        fatal = exc.code in _FATAL_NET_ERROR_CODES
+        return LLMError(str(exc), status_code=exc.status_code, fatal=fatal)
+
     def complete(
         self,
         prompt: str,
@@ -437,48 +593,18 @@ class LLMClient:
         cancel_event: threading.Event | None = None,
     ) -> LLMResult:
         """Run one completion, with SSE streaming, 400 parameter fallback, and retries."""
-        messages: list[dict[str, str]] = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
-
-        with self._cap_lock:
-            supports_json_mode = self._supports_json_mode
-            supports_effort = self._supports_effort
-            supports_stream_options = self._supports_stream_options
-            is_reasoning_model = self._is_reasoning_model
-            max_tokens_cap = self._max_tokens_cap
-
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        if json_mode and supports_json_mode:
-            payload["response_format"] = {"type": "json_object"}
-        chosen_effort = effort if effort is not None else ("" if self.is_local else self.effort)
-        if chosen_effort and chosen_effort != "none" and supports_effort:
-            payload["reasoning_effort"] = chosen_effort
-        if stream:
-            payload["stream"] = True
-            if supports_stream_options:
-                payload["stream_options"] = {"include_usage": True}
-
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": _UA,
-            "Accept": "text/event-stream, application/json" if stream else "application/json",
-        }
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-
-        max_cap = max_tokens_cap or _MAX_BUDGET
-        initial_budget = max_tokens
-        if is_reasoning_model:
-            floor = 2400 if (timeout is not None and timeout <= 60) else 12000
-            initial_budget = min(max_cap, max(max_tokens * 2, floor))
-        budget = min(initial_budget, max_cap)
+        spec = self._build_request_spec(
+            system=system,
+            user=prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            effort=effort,
+            timeout=timeout,
+            stream=stream,
+            json_mode=json_mode,
+            include_usage=stream,
+            scale_reasoning_budget=True,
+        )
         last_error: Exception | None = None
         last_status: int | None = None
         last_fatal = False
@@ -494,17 +620,10 @@ class LLMClient:
                 cancel_check()
             attempt += 1
             attempts_made += 1
-            body = json.dumps({**payload, "max_tokens": budget}).encode()
             started = time.perf_counter()
             try:
-                request = urllib.request.Request(
-                    f"{self.base_url}/chat/completions",
-                    data=body,
-                    headers=headers,
-                    method="POST",
-                )
-                req_timeout = timeout or self.timeout
-                ctx_resp = self._open_request(request, timeout=req_timeout)
+                request = spec.build_http_request(self.base_url)
+                ctx_resp = self._open_request(request, timeout=spec.timeout)
                 with ctx_resp as response:
                     data = _read_completion_response(response, cancel_check=cancel_check)
                 latency_ms = int((time.perf_counter() - started) * 1000)
@@ -548,19 +667,19 @@ class LLMClient:
                     max_cap = self._max_tokens_cap or _MAX_BUDGET
                 if (
                     not content
-                    and budget < max_cap
+                    and spec.budget < max_cap
                     and budget_escalations < max_escalations
                     and (finish == "length" or reasoning > 0 or has_reasoning)
                 ):
-                    budget = min(max(budget * 3, 2000), max_cap)
+                    spec.budget = min(max(spec.budget * 3, 2000), max_cap)
                     budget_escalations += 1
                     attempt -= 1  # budget escalation does not consume a network retry
                     log.warning(
                         "LLM %s returned empty content after reasoning (finish=%r, reasoning=%d); escalating max_tokens to %d",
-                        self.model, finish, reasoning, budget,
+                        self.model, finish, reasoning, spec.budget,
                     )
                     last_error = LLMError(
-                        f"empty content after {reasoning} reasoning tokens; retrying at budget {budget}"
+                        f"empty content after {reasoning} reasoning tokens; retrying at budget {spec.budget}"
                     )
                     continue
 
@@ -592,47 +711,10 @@ class LLMClient:
                 )
             except urllib.error.HTTPError as exc:
                 detail = exc.read()[:300].decode("utf-8", "replace")
-                low = detail.lower()
-                # Auto-adapt on HTTP 400/422 caused by optional params or output caps.
-                if exc.code in (400, 422) and param_adjustments < 3:
-                    adjusted = False
-                    if "reasoning_effort" in payload and ("reasoning" in low or "effort" in low or "unknown" in low or "unrecognized" in low):
-                        payload.pop("reasoning_effort", None)
-                        with self._cap_lock:
-                            self._supports_effort = False
-                        adjusted = True
-                        log.warning("LLM %s rejected reasoning_effort (HTTP %d); retrying without it", self.model, exc.code)
-                    elif "response_format" in payload and ("response_format" in low or "json_object" in low):
-                        payload.pop("response_format", None)
-                        with self._cap_lock:
-                            self._supports_json_mode = False
-                        adjusted = True
-                        log.warning("LLM %s rejected response_format (HTTP %d); retrying without it", self.model, exc.code)
-                    elif "max_tokens" in low and budget > 2048:
-                        m = _MAX_TOKENS_CAP_RE.search(detail)
-                        parsed_cap = int(m.group(1)) if m else 0
-                        new_cap = parsed_cap if 1024 <= parsed_cap < budget else (8192 if budget > 8192 else 4096)
-                        with self._cap_lock:
-                            self._max_tokens_cap = new_cap
-                        budget = min(budget, new_cap)
-                        adjusted = True
-                        log.warning("LLM %s rejected max_tokens (HTTP %d); capping to %d", self.model, exc.code, budget)
-                    elif "stream_options" in payload and ("stream_options" in low or "include_usage" in low):
-                        payload.pop("stream_options", None)
-                        with self._cap_lock:
-                            self._supports_stream_options = False
-                        adjusted = True
-                        log.warning("LLM %s rejected stream_options (HTTP %d); retrying without it", self.model, exc.code)
-                    elif payload.get("stream") and "stream" in low:
-                        payload.pop("stream", None)
-                        payload.pop("stream_options", None)
-                        headers["Accept"] = "application/json"
-                        adjusted = True
-                        log.warning("LLM %s rejected stream=true (HTTP %d); retrying non-streaming", self.model, exc.code)
-                    if adjusted:
-                        param_adjustments += 1
-                        attempt -= 1
-                        continue
+                if param_adjustments < 3 and self._downgrade_on_http_error(exc, detail, spec):
+                    param_adjustments += 1
+                    attempt -= 1
+                    continue
 
                 last_status = exc.code
                 last_fatal = exc.code in (400, 401, 403, 404, 422)
@@ -641,23 +723,15 @@ class LLMClient:
                 if exc.code not in _RETRYABLE:
                     break
             except net.NetError as exc:
-                last_status = exc.status_code
-                last_fatal = exc.code in (
-                    "https_downgrade",
-                    "redirect_method_change",
-                    "ssrf_blocked",
-                    "invalid_url",
-                    "tls_error",
-                )
-                last_error = LLMError(str(exc), status_code=exc.status_code, fatal=last_fatal)
+                last_error = self._classify_net_error(exc)
+                last_status = last_error.status_code
+                last_fatal = last_error.fatal
                 log.warning("LLM %s transport error (%s): %s", self.model, exc.code, exc)
                 if last_fatal:
                     break
-            except LLMError:
+            except (LLMError, OperationCancelled):
                 raise
-            except Exception as exc:  # network, timeout, malformed JSON, cancellation
-                if type(exc).__name__ in ("JobCancelled", "_AbortWeave"):
-                    raise
+            except Exception as exc:  # network, timeout, malformed JSON
                 last_error = exc
                 log.warning("LLM %s attempt %d/%d error: %s: %s", self.model, attempt, total_attempts, type(exc).__name__, exc)
 
@@ -731,144 +805,76 @@ class LLMClient:
         cancel_check: Callable[[], None] | None = None,
     ) -> Iterator[str]:
         """Yield visible text deltas from an OpenAI-compatible SSE stream."""
-        messages: list[dict[str, str]] = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": user})
+        spec = self._build_request_spec(
+            system=system,
+            user=user,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            effort=effort,
+            timeout=timeout,
+            stream=True,
+        )
 
-        with self._cap_lock:
-            supports_effort = self._supports_effort
-            max_tokens_cap = self._max_tokens_cap
-
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": min(max_tokens, max_tokens_cap or _MAX_BUDGET),
-            "temperature": temperature,
-            "stream": True,
-        }
-        chosen_effort = effort if effort is not None else ("" if self.is_local else self.effort)
-        if chosen_effort and chosen_effort != "none" and supports_effort:
-            payload["reasoning_effort"] = chosen_effort
-
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": _UA,
-            "Accept": "text/event-stream, application/json",
-        }
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-
-        req_timeout = timeout or self.timeout
-        for attempt in range(2):
+        param_adjustments = 0
+        while True:
             if cancel_check is not None:
                 cancel_check()
-            request = urllib.request.Request(
-                f"{self.base_url}/chat/completions",
-                data=json.dumps(payload).encode(),
-                headers=headers,
-                method="POST",
-            )
+            request = spec.build_http_request(self.base_url)
             try:
-                ctx_resp = self._open_request(request, timeout=req_timeout)
+                ctx_resp = self._open_request(request, timeout=spec.timeout)
             except urllib.error.HTTPError as exc:
                 detail = exc.read()[:300].decode("utf-8", "replace")
-                low = detail.lower()
-                if attempt == 0 and exc.code in (400, 422):
-                    if "reasoning_effort" in payload and ("reasoning" in low or "effort" in low or "unknown" in low):
-                        payload.pop("reasoning_effort", None)
-                        with self._cap_lock:
-                            self._supports_effort = False
-                        continue
-                    if payload.get("stream") and "stream" in low:
-                        payload.pop("stream", None)
-                        headers["Accept"] = "application/json"
-                        continue
+                if param_adjustments < 3 and self._downgrade_on_http_error(exc, detail, spec):
+                    param_adjustments += 1
+                    continue
                 raise LLMError(
                     f"HTTP {exc.code}: {detail}",
                     status_code=exc.code,
                     fatal=exc.code in (400, 401, 403, 404, 422),
                 ) from exc
             except net.NetError as exc:
-                raise LLMError(
-                    str(exc),
-                    status_code=exc.status_code,
-                    fatal=exc.code in (
-                        "https_downgrade",
-                        "redirect_method_change",
-                        "ssrf_blocked",
-                        "invalid_url",
-                        "tls_error",
-                    ),
-                ) from exc
+                raise self._classify_net_error(exc) from exc
+            except OperationCancelled:
+                raise
             except Exception as exc:
-                if type(exc).__name__ in ("JobCancelled", "_AbortWeave"):
-                    raise
                 raise LLMError(f"LLM stream failed: {exc}") from exc
 
             with ctx_resp as response:
-                resp_headers = getattr(response, "headers", None)
-                content_type = str(resp_headers.get("Content-Type", "") if resp_headers else "").lower()
-                if "text/event-stream" not in content_type:
-                    raw = _read_bounded_bytes(response, MAX_LLM_RESPONSE_BYTES)
-                    text = raw.decode("utf-8", "replace")
-                    stripped = text.lstrip()
-                    if not stripped.startswith("data:"):
-                        try:
-                            data = json.loads(stripped)
-                        except json.JSONDecodeError as exc:
-                            raise LLMError(f"malformed completion payload: {exc}") from exc
-                        if not isinstance(data, dict):
-                            raise LLMError(f"malformed completion payload ({type(data).__name__})")
-                        if data.get("error"):
-                            err = data["error"]
-                            detail = err.get("message") if isinstance(err, dict) else str(err)
-                            raise LLMError(f"upstream error in response: {detail or err}")
-                        choices = data.get("choices")
-                        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-                            raise LLMError("malformed completion response: missing choices")
-                        msg = choices[0].get("message") or {}
-                        cleaned = _strip_thinking(_content_text(msg) if isinstance(msg, dict) else "")
-                        if cleaned:
-                            yield cleaned
-                        return
-                    line_iter: Any = text.splitlines()
-                else:
-                    line_iter = _iter_bounded_lines(response, MAX_LLM_RESPONSE_BYTES)
+                json_text, line_iter = _open_response_body(response, cancel_check=cancel_check)
+                if json_text is not None:
+                    try:
+                        data = json.loads(json_text)
+                    except json.JSONDecodeError as exc:
+                        raise LLMError(f"malformed completion payload: {exc}") from exc
+                    if not isinstance(data, dict):
+                        raise LLMError(f"malformed completion payload ({type(data).__name__})")
+                    if data.get("error"):
+                        err = data["error"]
+                        err_detail = err.get("message") if isinstance(err, dict) else str(err)
+                        raise LLMError(f"upstream error in response: {err_detail or err}")
+                    choices = data.get("choices")
+                    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                        raise LLMError("malformed completion response: missing choices")
+                    msg = choices[0].get("message") or {}
+                    cleaned = _strip_thinking(_content_text(msg) if isinstance(msg, dict) else "")
+                    if cleaned:
+                        yield cleaned
+                    return
 
                 think_filter = _ThinkStreamFilter()
-                for raw_line in line_iter:
-                    if cancel_check is not None:
-                        cancel_check()
-                    line = (
-                        raw_line.decode("utf-8", "replace") if isinstance(raw_line, bytes) else str(raw_line)
-                    ).strip()
-                    if not line or line.startswith(":") or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if data_str == "[DONE]":
-                        tail = think_filter.flush()
-                        if tail:
-                            yield tail
-                        return
-                    try:
-                        chunk = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(chunk, dict):
-                        continue
+                for chunk in _iter_sse_chunks(line_iter or (), cancel_check=cancel_check):
                     if chunk.get("error"):
                         err = chunk["error"]
-                        detail = err.get("message") if isinstance(err, dict) else str(err)
-                        raise LLMError(f"upstream error in stream: {detail or err}")
+                        err_detail = err.get("message") if isinstance(err, dict) else str(err)
+                        raise LLMError(f"upstream error in stream: {err_detail or err}")
                     choices = chunk.get("choices") or []
                     if not choices or not isinstance(choices[0], dict):
                         continue
                     delta = choices[0].get("delta") or choices[0].get("message") or {}
                     if not isinstance(delta, dict):
                         continue
-                    piece = _content_text(delta) if isinstance(delta.get("content"), list) else delta.get("content")
-                    if not isinstance(piece, str) or not piece:
+                    piece = _extract_delta_content(delta)
+                    if not piece:
                         continue
                     visible = think_filter.feed(piece)
                     if visible:

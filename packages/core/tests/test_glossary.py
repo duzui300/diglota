@@ -13,8 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.diglot import parse_article  # noqa: E402
-from app.glossary import Glossary  # noqa: E402
+from app.diglot import parse_article
+from app.glossary import Glossary
 
 ARTICLE = """### Article Identification & Preview
 
@@ -420,5 +420,95 @@ We walked near 山 (*mountain*) and rested beside the water.
     assert river is not None
     assert river.gloss == "river"
     assert river.source == "vocabulary box"
+
+
+def test_fold_text_ascii_fast_path_matches_unicode_nfd_reference():
+    import unicodedata
+
+    from app.languages import fold_text
+
+    def ref_fold(text: str) -> str:
+        decomposed = unicodedata.normalize("NFD", (text or "").lower())
+        return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+    samples = [
+        "",
+        "Hello World!",
+        "simple-ascii_123",
+        "atención",
+        "El Niño",
+        "cafe\u0301",  # decomposed NFD
+        "Ёжик в тумане",
+        "se vuelve / volverse",
+    ]
+    for sample in samples:
+        assert fold_text(sample) == ref_fold(sample), sample
+    assert fold_text(None) == ""  # type: ignore[arg-type]
+
+
+def test_keys_for_and_vocab_deduplicate_stem_calls_and_match_stems():
+    from dataclasses import replace
+
+    from app import vocab
+    from app.languages import DEFAULT_PAIR
+
+    stem_calls = 0
+    orig_stem = DEFAULT_PAIR.target.stemmer
+    assert orig_stem is not None
+
+    def counting_stem(word: str) -> str:
+        nonlocal stem_calls
+        stem_calls += 1
+        return orig_stem(word)
+
+    counted_pair = replace(
+        DEFAULT_PAIR,
+        target=replace(DEFAULT_PAIR.target, stemmer=counting_stem),
+    )
+
+    # Single-word entry in Glossary.keys_for calls stem once.
+    stem_calls = 0
+    keys = Glossary.keys_for("pintan", pair=counted_pair)
+    assert keys == Glossary.keys_for("pintan", pair=DEFAULT_PAIR)
+    assert stem_calls == 1, f"expected 1 stem call, got {stem_calls}"
+
+    # Equal term/lemma entry in known_stems and known_stage_map_with_next_due stems once.
+    single_deck = [{"term": "pintan", "lemma": "pintan", "stage": "young"}]
+    stem_calls = 0
+    stems_only = vocab.known_stems(single_deck, pair=counted_pair)
+    assert stem_calls == 1, f"expected 1 stem call in known_stems, got {stem_calls}"
+
+    stem_calls = 0
+    stage_map, _ = vocab.known_stage_map_with_next_due(single_deck, pair=counted_pair)
+    assert stem_calls == 1, f"expected 1 stem call in known_stage_map_with_next_due, got {stem_calls}"
+    assert set(stage_map["stems"].keys()) == stems_only
+
+    # Exact stem parity across single-word, multi-word, and accented entries.
+    mixed_deck = [
+        {"term": "atención", "lemma": "atención", "stage": "mature"},
+        {"term": "se vuelve", "lemma": "volverse", "stage": "learning"},
+        {"term": "los anales", "lemma": "anal", "stage": "young"},
+        {"term": "había", "lemma": "haber", "stage": "new"},
+        {"term": "pintan", "lemma": "", "stage": "new"},
+    ]
+    full_stage_map, _ = vocab.known_stage_map_with_next_due(mixed_deck, pair=DEFAULT_PAIR)
+    assert set(full_stage_map["stems"].keys()) == vocab.known_stems(mixed_deck, pair=DEFAULT_PAIR)
+
+
+def test_glossary_compact_keys_and_cached_len_invalidation():
+    from app.glossary import Entry
+
+    glossary, _ = build()
+    keys = glossary.compact_keys()
+    assert isinstance(keys, frozenset)
+    assert keys == frozenset(glossary.compact().keys())
+    initial_len = len(glossary)
+    assert initial_len == len({id(e) for b in glossary.entries.values() for e in b})
+
+    # Mutating via _add invalidates both caches accurately.
+    glossary._add(Entry(term="estrellita", gloss="little star", source="your deck"))
+    assert "w:estrellita" in glossary.compact_keys()
+    assert len(glossary) == initial_len + 1
+
 
 

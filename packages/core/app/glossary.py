@@ -26,8 +26,9 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 
 from .diglot import Article
 from .languages import DEFAULT_PAIR, LanguagePair, fold_text, get_pair_or_default
@@ -38,6 +39,7 @@ _DERIVED_SUFFIXES = DEFAULT_PAIR.target.derived_suffixes
 STOPWORDS = DEFAULT_PAIR.combined_stopwords
 
 _MIN_WORD = 2
+_VOCAB_SPLIT_RE = re.compile(r"[/,;]")
 
 # Where an entry came from, in the order we prefer to show it. A curated phrase
 # beats an inline gloss, which beats the learner's own note, which beats the
@@ -84,9 +86,14 @@ class Glossary:
     # and ranking them at read time lets the lesson being read win, which is the same
     # argument as the inflection check: the lookup has to be right about *this* word in
     # *this* passage, or the reader learns to distrust it.
-    entries: dict[str, list["Entry"]] = field(default_factory=dict)
+    entries: dict[str, list[Entry]] = field(default_factory=dict)
     pair: LanguagePair = field(default=DEFAULT_PAIR, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    _compact_keys_cache: frozenset[str] | None = field(default=None, init=False, repr=False, compare=False)
+    _entry_count_cache: int | None = field(default=None, init=False, repr=False, compare=False)
+    _build_seen: dict[str, set[tuple[str, str, str | None]]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     # -- indexing --------------------------------------------------------- #
 
@@ -101,12 +108,25 @@ class Glossary:
         folded_term = target.fold(term)
         keys = [f"w:{folded_term}"]
         head = target.head_word(term)
-        if head and target.fold(head) != folded_term and target.fold(head) not in resolved.combined_stopwords:
-            keys.append(f"w:{target.fold(head)}")
+        folded_head: str | None = None
+        if head:
+            folded_head = folded_term if head == term else target.fold(head)
+            if folded_head != folded_term and folded_head not in resolved.combined_stopwords:
+                keys.append(f"w:{folded_head}")
         content = target.content_word(term)
         if content:
-            keys.append(f"c:{target.fold(content)}")
+            if content == term:
+                folded_content = folded_term
+            elif content == head and folded_head is not None:
+                folded_content = folded_head
+            else:
+                folded_content = target.fold(content)
+            keys.append(f"c:{folded_content}")
+        seen_pieces: set[str] = set()
         for piece in (term, head, content):
+            if not piece or piece in seen_pieces:
+                continue
+            seen_pieces.add(piece)
             candidate = target.stem(piece)
             if len(candidate) >= target.min_stem_length:
                 keys.append(f"s:{candidate}")
@@ -117,6 +137,7 @@ class Glossary:
             return
         dedup_key = (entry.term, entry.gloss, entry.article)
         build_seen = getattr(self, "_build_seen", None)
+        mutated = False
         for key in self.keys_for(entry.term, pair=pair or self.pair):
             bucket = self.entries.setdefault(key, [])
             if build_seen is not None:
@@ -125,34 +146,51 @@ class Glossary:
                     continue
                 seen.add(dedup_key)
                 bucket.append(entry)
+                mutated = True
             else:
                 if any(same.term == entry.term and same.gloss == entry.gloss
                        and same.article == entry.article for same in bucket):
                     continue
                 bucket.append(entry)
                 bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
+                mutated = True
+        if mutated:
+            self._compact_keys_cache = None
+            self._entry_count_cache = None
 
     # -- building --------------------------------------------------------- #
 
-    def build(self, articles: Iterable[Article], deck: Iterable[dict]) -> "Glossary":
+    def build(self, articles: Iterable[Article], deck: Iterable[dict]) -> Glossary:
         fresh = Glossary(pair=self.pair)
-        fresh._build_seen: dict[str, set[tuple[str, str, str | None]]] = {}
+        fresh._build_seen = {}
         for article in articles:
             fresh._absorb_article(article)
         for word in deck:
             fresh._absorb_deck_word(word)
-        for bucket in fresh.entries.values():
+        for key, bucket in fresh.entries.items():
             if len(bucket) > 1:
                 bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
-                for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
-                    donor = next((getattr(item, field_name) for item in bucket if getattr(item, field_name)), None)
-                    if donor:
-                        for item in bucket:
-                            if not getattr(item, field_name):
-                                setattr(item, field_name, donor)
+                if not key.startswith("w:"):
+                    continue
+                by_surface: dict[str, list[Entry]] = {}
+                for item in bucket:
+                    by_surface.setdefault(item.term.strip().lower(), []).append(item)
+                for group in by_surface.values():
+                    if len(group) <= 1:
+                        continue
+                    for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
+                        donor = next((getattr(item, field_name) for item in group if getattr(item, field_name)), None)
+                        if donor:
+                            for item in group:
+                                if not getattr(item, field_name):
+                                    setattr(item, field_name, donor)
         fresh._build_seen = None
+        compact_keys = frozenset(key for key in fresh.entries if key.startswith("w:"))
+        entry_count = len({id(entry) for bucket in fresh.entries.values() for entry in bucket})
         with self._lock:
             self.entries = fresh.entries
+            self._compact_keys_cache = compact_keys
+            self._entry_count_cache = entry_count
         return self
 
     def _absorb_article(self, article: Article) -> None:
@@ -175,7 +213,7 @@ class Glossary:
         for anchor in article.vocab:
             if not anchor.gloss:
                 continue
-            for form in re.split(r"[/,;]", anchor.term):
+            for form in _VOCAB_SPLIT_RE.split(anchor.term):
                 form = form.strip().strip("*").strip()
                 if len(form) < min_word_len:
                     continue
@@ -231,7 +269,11 @@ class Glossary:
         term = (word.get("term") or "").strip()
         if not term:
             return
-        pair = get_pair_or_default(word.get("language_pair"))
+        word_pair_id = word.get("language_pair")
+        if word_pair_id and word_pair_id == self.pair.id:
+            pair = self.pair
+        else:
+            pair = get_pair_or_default(word_pair_id)
         reading = (word.get("reading") or None)
         hanja = (word.get("hanja") or None)
         ipa = (word.get("ipa") or None)
@@ -244,12 +286,11 @@ class Glossary:
         )
         self._add(entry, pair=pair)
         lemma = (word.get("lemma") or "").strip()
-        if lemma and pair.target.fold(lemma) != pair.target.fold(term):
+        if lemma and lemma != term and pair.target.fold(lemma) != pair.target.fold(term):
             self._add(
                 Entry(
                     term=lemma, gloss=gloss, source="your deck", pos=entry.pos,
-                    reading=reading, hanja=hanja, ipa=ipa,
-                    pronunciation_note=pronunciation_note,
+                    reading=reading, hanja=hanja,
                 ),
                 pair=pair,
             )
@@ -259,6 +300,7 @@ class Glossary:
     def lookup(self, term: str, *, article: str | None = None,
                pair: LanguagePair | None = None) -> Entry | None:
         resolved = pair or self.pair
+        term_lower = term.strip().lower()
         with self._lock:
             for key in self.keys_for(term, pair=resolved):
                 bucket = self.entries.get(key)
@@ -268,6 +310,10 @@ class Glossary:
                     bucket = [entry for entry in bucket if is_inflection(term, entry.term, pair=resolved)]
                     if not bucket:
                         continue
+                elif key.startswith("w:"):
+                    exact = [entry for entry in bucket if entry.term.strip().lower() == term_lower]
+                    if exact:
+                        bucket = exact
                 if article:
                     here = [entry for entry in bucket if entry.article == article]
                     if here:
@@ -277,7 +323,20 @@ class Glossary:
 
     def __len__(self) -> int:
         with self._lock:
-            return len({id(entry) for bucket in self.entries.values() for entry in bucket})
+            if self._entry_count_cache is None:
+                self._entry_count_cache = len(
+                    {id(entry) for bucket in self.entries.values() for entry in bucket}
+                )
+            return self._entry_count_cache
+
+    def compact_keys(self) -> frozenset[str]:
+        """Return cached whole-word (``w:``) keys without serializing entries."""
+        with self._lock:
+            if self._compact_keys_cache is None:
+                self._compact_keys_cache = frozenset(
+                    key for key in self.entries if key.startswith("w:")
+                )
+            return self._compact_keys_cache
 
     def compact(self) -> dict[str, list[dict[str, Any]]]:
         """The index in a form the browser can search, for instant local lookups.

@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import queue
 import subprocess
-import sys
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -289,7 +288,7 @@ class InstallerApp:
             self.events.put(("done", report))
         except common.SetupError as exc:
             self.events.put(("error", str(exc)))
-        except Exception as exc:  # noqa: BLE001 - shown in the window, logged by Windows
+        except Exception as exc:
             self.events.put(("error", f"{type(exc).__name__}: {exc}"))
 
     def _poll(self) -> None:

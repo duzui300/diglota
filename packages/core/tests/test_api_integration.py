@@ -16,13 +16,14 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot, fetch, ingest, library as library_mod, srs  # noqa: E402
-from app.api import create_app  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.jobs import DONE, HISTORY_LIMIT, JobManager  # noqa: E402
-from app.llm import LLMClient, LLMError  # noqa: E402
-from app.runtime import App  # noqa: E402
-from app.store import Store  # noqa: E402
+from app import fetch, ingest, srs
+from app import library as library_mod
+from app.api import create_app
+from app.config import Settings
+from app.jobs import DONE, HISTORY_LIMIT, JobManager
+from app.llm import LLMClient, LLMError
+from app.runtime import App
+from app.store import Store
 
 SAMPLE_ARTICLE = """### Article Identification & Preview
 
@@ -101,7 +102,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_core_endpoints_and_static_js_mime(isolated_env):
-    application, client = isolated_env
+    _application, client = isolated_env
 
     status = client.get("/api/status")
     assert status.status_code == 200
@@ -394,7 +395,7 @@ def test_job_manager_trim_prunes_evicted_rows_from_sqlite(tmp_path):
         total = HISTORY_LIMIT + 5
         ids: list[str] = []
         for idx in range(total):
-            job = mgr.submit(kind="test", title=f"job-{idx}", work=lambda p: {"n": idx})
+            job = mgr.submit(kind="test", title=f"job-{idx}", work=lambda p, idx=idx: {"n": idx})
             ids.append(job.id)
             deadline = time.time() + 10.0
             while time.time() < deadline and mgr.get(job.id) is not None and mgr.get(job.id).status != DONE:
@@ -513,6 +514,7 @@ def test_llm_error_handler_returns_502(isolated_env):
 
 def test_schema_v4_to_v5_migration_preserves_core_data_and_drops_dead_tables(tmp_path: Path):
     import sqlite3
+
     from app.storage.schema import DEAD_V4_TABLES, SCHEMA_VERSION
 
     db_path = tmp_path / "v4.db"

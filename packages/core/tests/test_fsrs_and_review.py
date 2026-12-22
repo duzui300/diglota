@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,12 +11,12 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import srs  # noqa: E402
-from app.api import create_app  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.runtime import App  # noqa: E402
+from app import srs
+from app.api import create_app
+from app.config import Settings
+from app.runtime import App
 
-NOW = datetime(2026, 10, 1, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC)
 
 
 def test_fsrs_initial_stability_and_intervals_order():
@@ -158,7 +158,7 @@ def test_review_queue_returns_fsrs_fields_and_leech(review_client):
         context="El otoño vuelve cada año.",
         article_slug="otono-en-madrid",
     )
-    past = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(timespec="seconds")
+    past = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")
     with application.store.write() as conn:
         conn.execute(
             """UPDATE cards

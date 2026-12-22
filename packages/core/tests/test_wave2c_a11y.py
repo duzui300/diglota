@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 INDEX_HTML = ROOT / "packages" / "ui" / "static" / "index.html"
 POPUP_HTML = ROOT / "packages" / "extension" / "popup.html"
+POPUP_CSS = ROOT / "packages" / "extension" / "popup.css"
 OPTIONS_HTML = ROOT / "packages" / "extension" / "options.html"
 
 
@@ -68,11 +70,24 @@ def test_wave2c_static_html_contracts() -> None:
     assert 'role="tablist"' not in popup
     assert 'role="tab"' not in popup
     assert 'data-mode="page" aria-pressed="true"' in popup
+    assert 'id="jobs-list" role="status"' not in popup
+    assert 'id="jobs-list"' in popup
+    assert 'id="live-polite"' in popup
+    assert 'id="live-assertive"' in popup
+
+    popup_css = POPUP_CSS.read_text(encoding="utf-8")
+    # Chrome popup intrinsic sizing resolves 100vw against its 250px default
+    # viewport, so a viewport-relative width would shrink the real popup.
+    assert "width: 396px;" in popup_css
+    assert "width: min(396px, 100vw);" not in popup_css
+    assert "@media (prefers-reduced-motion: reduce)" in popup_css
 
     options = OPTIONS_HTML.read_text(encoding="utf-8")
     assert '<label>Extension ID</label>' not in options
     assert 'id="ext-id-label"' in options
     assert 'id="ext-id" aria-labelledby="ext-id-label"' in options
+    assert "<main>" in options and "</main>" in options
+    assert ".btn:focus-visible" in options
     # Ensure every <label> in options.html has a for= attribute
     for m in re.finditer(r"<label\b([^>]*)>", options):
         assert 'for="' in m.group(1), f"Unassociated <label> in options.html: {m.group(0)}"
@@ -315,7 +330,7 @@ def test_wave2c_browser_e2e() -> None:
                     }""")
                     h1s = [h for h in info if h["level"] == 1]
                     assert len(h1s) == 1, f"[{label}] Expected exactly 1 h1, got {info}"
-                    for prev, curr in zip(info, info[1:]):
+                    for prev, curr in pairwise(info):
                         assert curr["level"] <= prev["level"] + 1, (
                             f"[{label}] Skipped heading level from h{prev['level']} ({prev['text']}) "
                             f"to h{curr['level']} ({curr['text']}): {info}"
@@ -458,12 +473,18 @@ def test_wave2c_browser_e2e() -> None:
                 }""")
                 page.wait_for_selector("#pop-save", timeout=5000)
                 page.locator("#pop-save").click()
-                page.wait_for_timeout(150)
+                page.wait_for_function(
+                    "() => document.getElementById('pop-save')?.textContent?.trim() === 'Saved'",
+                    timeout=5000,
+                )
                 page.keyboard.press("Escape")
 
                 # Mark article finished to generate reading activity for stats chart
                 page.locator("#btn-done").click()
-                page.wait_for_timeout(150)
+                page.wait_for_function(
+                    "() => document.getElementById('btn-done')?.textContent?.trim() === 'Finished'",
+                    timeout=5000,
+                )
 
                 # Reader error state heading
                 page.goto(f"{base_url}/#/read/does-not-exist-slug", wait_until="domcontentloaded")
@@ -563,3 +584,668 @@ def test_wave2c_browser_e2e() -> None:
                 server_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 server_proc.kill()
+
+
+def test_wave6c_extension_popup_360px_layout_and_options_a11y_in_chromium() -> None:
+    node = _require_node()
+    chrome_path = shutil.which("google-chrome") or shutil.which("chromium") or "/usr/bin/google-chrome"
+    if not Path(chrome_path).exists():
+        pytest.skip("Headless Chrome binary not available")
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const extDir = path.resolve('packages/extension');
+const chromePath = process.env.CHROME_PATH;
+const mime = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.unref();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
+async function waitForHttp(url, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return res;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+const server = http.createServer((req, res) => {
+  const rel = (req.url || '/').split('?')[0].replace(/^\/+/, '') || 'popup.html';
+  const filePath = path.join(extDir, rel);
+  if (!filePath.startsWith(extDir) || !fs.existsSync(filePath)) {
+    res.writeHead(404);
+    res.end('Not found');
+    return;
+  }
+  const ext = path.extname(filePath);
+  res.writeHead(200, { 'Content-Type': mime[ext] || 'application/octet-stream' });
+  fs.createReadStream(filePath).pipe(res);
+});
+
+const httpPort = await findFreePort();
+const cdpPort = await findFreePort();
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'diglota-ext-360-'));
+
+await new Promise((resolve) => server.listen(httpPort, '127.0.0.1', resolve));
+
+const chrome = spawn(
+  chromePath,
+  [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+
+try {
+  const listRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
+  const targets = await listRes.json();
+  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  assert.ok(pageTarget, 'Expected a CDP page target');
+
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener('message', (event) => {
+    const msg = JSON.parse(String(event.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression) => {
+    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text || 'Eval failed');
+    return r.result?.value;
+  };
+
+  await send('Page.enable');
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 360,
+    height: 540,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+
+  // 1. Popup layout at 360x540
+  await send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/popup.html` });
+  await new Promise((r) => setTimeout(r, 350));
+
+  for (const statusLabel of ['Connecting…', 'Origin refused', 'EN → ES · desktop']) {
+    const metrics = await evaluate(`(() => {
+      const st = document.getElementById('status-text');
+      if (st) st.textContent = ${JSON.stringify(statusLabel)};
+      const btn = document.getElementById('btn-options');
+      const themeBtn = document.getElementById('btn-theme');
+      const rect = btn.getBoundingClientRect();
+      const themeRect = themeBtn.getBoundingClientRect();
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        btnRight: rect.right,
+        btnWidth: rect.width,
+        themeRight: themeRect.right,
+        jobsListRole: document.getElementById('jobs-list')?.getAttribute('role'),
+      };
+    })()`);
+    assert.ok(
+      metrics.scrollWidth <= metrics.clientWidth,
+      `[${statusLabel}] Horizontal overflow at 360px: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`,
+    );
+    assert.ok(
+      metrics.btnWidth > 0 && metrics.btnRight <= 360.5,
+      `[${statusLabel}] #btn-options clipped at 360px: right=${metrics.btnRight}, width=${metrics.btnWidth}`,
+    );
+    assert.ok(metrics.themeRight <= 360.5, `[${statusLabel}] #btn-theme clipped: right=${metrics.themeRight}`);
+    assert.equal(metrics.jobsListRole, null, '#jobs-list must not have role="status"');
+  }
+
+  // 2. Reduced motion stops .spinner animation
+  await send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+  });
+  const spinnerAnim = await evaluate(`(() => {
+    const el = document.querySelector('.spinner');
+    return el ? getComputedStyle(el).animationName : '';
+  })()`);
+  assert.equal(spinnerAnim, 'none', `Expected .spinner animationName=none under reduced motion, got ${spinnerAnim}`);
+
+  // 3. options.html has <main> landmark wrapping both cards
+  await send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/options.html` });
+  await new Promise((r) => setTimeout(r, 250));
+  const optionsInfo = await evaluate(`(() => {
+    const main = document.querySelector('.wrap > main');
+    return {
+      hasMain: Boolean(main),
+      cardsInMain: main ? main.querySelectorAll(':scope > section.card').length : 0,
+    };
+  })()`);
+  assert.equal(optionsInfo.hasMain, true, 'options.html must have <main> inside .wrap');
+  assert.equal(optionsInfo.cardsInMain, 2, 'options.html <main> must wrap both section.card elements');
+
+  ws.close();
+  console.log('wave6c chromium 360px layout + a11y checks passed');
+} finally {
+  const exited = new Promise((r) => chrome.once('exit', r));
+  chrome.kill('SIGTERM');
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
+  server.close();
+  try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+}
+"""
+    env = os.environ.copy()
+    env["CHROME_PATH"] = chrome_path
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 6C Chromium layout checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave6c chromium 360px layout + a11y checks passed" in proc.stdout
+
+
+def test_wave7a4_css_and_dom_contracts() -> None:
+    style_css = (ROOT / "packages" / "ui" / "static" / "style.css").read_text(encoding="utf-8")
+    tokens_css = (ROOT / "packages" / "ui" / "static" / "tokens.css").read_text(encoding="utf-8")
+    dom_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "dom.js").read_text(encoding="utf-8")
+    review_js = (ROOT / "packages" / "ui" / "static" / "js" / "views" / "review.js").read_text(encoding="utf-8")
+
+    # 1. Saved Words armed delete feedback & focus recovery contracts
+    assert "Confirm remove" in review_js
+    assert "announce(" in review_js
+    assert "visibleCards()" in review_js
+    assert "#cards-prev" in review_js
+    assert "#cards-search" in review_js
+
+    # 2. Inline target size & armed button layout rules
+    assert re.search(r"\.btn-link\s*\{[^}]*min-height:\s*28px", style_css)
+    assert re.search(r"\.card-source\s*\{[^}]*min-height:\s*28px", style_css)
+    assert re.search(r"\.deck-source\s*\{[^}]*min-height:\s*28px", style_css)
+    assert re.search(r"\.deck-from a\s*\{[^}]*text-overflow:\s*ellipsis", style_css)
+    assert re.search(r"\.toggle\s*\{[^}]*min-height:\s*28px", style_css)
+    assert re.search(r"\.toggle input\s*\{[^}]*width:\s*24px[^}]*height:\s*24px", style_css)
+    assert ".deck-row .icon-btn[data-drop-card][data-armed=\"1\"]" in style_css
+    assert "minmax(70px, auto)" in style_css
+
+    # 3. Primary button kbd contrast rules
+    assert ".btn.primary .kbd" in style_css
+    assert "#review-reveal > kbd" in style_css
+    assert ".btn.primary:hover .kbd" in style_css
+
+    # 4. Toast contrast tokens & no low-opacity transitions
+    for token in ("--toast-bg:", "--toast-fg:", "--toast-err-bg:", "--toast-err-fg:", "--toast-ok-bg:", "--toast-ok-fg:"):
+        assert tokens_css.count(token) >= 3, f"Expected {token} in all 3 themes (Paper, Sepia, Night)"
+    assert ".toast.err { background: var(--toast-err-bg); color: var(--toast-err-fg); }" in style_css
+    assert ".toast.ok { background: var(--toast-ok-bg); color: var(--toast-ok-fg); }" in style_css
+    rise_match = re.search(r"@keyframes\s+rise\s*\{([^}]*)\}", style_css)
+    assert rise_match, "Expected @keyframes rise in style.css"
+    assert "opacity" not in rise_match.group(1), "@keyframes rise must not animate opacity"
+    assert "el.style.opacity = '0'" not in dom_js, "toast() must not fade out through low opacity"
+
+    # 5. Focus-ring rules use --focus-line instead of outline: none or --accent-soft
+    assert re.search(
+        r"\.deck-edit-field input:focus\s*\{[^}]*outline:\s*2px solid var\(--focus-line\)",
+        style_css,
+    )
+    assert re.search(
+        r"\.dropzone:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-line\)",
+        style_css,
+    )
+    assert re.search(
+        r"\.palette-input:focus[^{]*\{[^}]*outline:\s*2px solid var\(--focus-line\)",
+        style_css,
+    )
+    assert not re.search(r"\.dropzone:focus-visible[^{]*\{[^}]*outline:\s*none", style_css)
+    assert not re.search(r"\.palette-input:focus[^{]*\{[^}]*outline:\s*none", style_css)
+    assert "outline: 2px solid var(--accent-soft)" not in style_css
+
+
+def test_wave7a4_saved_words_targets_contrast_and_focus_in_chromium() -> None:
+    node = _require_node()
+    chrome_path = (
+        shutil.which("google-chrome")
+        or shutil.which("chromium")
+        or shutil.which("chromium-browser")
+        or "/usr/bin/google-chrome"
+    )
+    if not Path(chrome_path).exists():
+        pytest.skip("Headless Chrome/Chromium binary not available")
+
+    port = _find_free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    with tempfile.TemporaryDirectory(prefix="diglota-wave7a4-") as tmpdir:
+        env = os.environ.copy()
+        env["DIGLOT_DATA"] = tmpdir
+        env["DIGLOT_CORPUS"] = str(ROOT / "corpus")
+        env["DIGLOT_PAIR"] = "en-es"
+        env["DIGLOT_NO_BROWSER"] = "1"
+        server_proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.server:app", "--host", "127.0.0.1", "--port", str(port)],
+            cwd=ROOT / "packages" / "core",
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            _wait_for_server(base_url)
+
+            script = r"""
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const baseUrl = process.env.BASE_URL;
+const chromePath = process.env.CHROME_PATH;
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.unref();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
+async function waitForHttp(url, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return res;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+// Seed 3 saved words via the API so both Review and Saved Words are populated
+const articlesRes = await fetch(`${baseUrl}/api/articles`);
+const articlesData = await articlesRes.json();
+const firstSlug = articlesData.articles?.[0]?.slug || articlesData.items?.[0]?.slug || 'sample-lesson';
+for (const [term, gloss] of [
+  ['ventana', 'window'],
+  ['camino', 'path'],
+  ['puente', 'bridge'],
+]) {
+  const res = await fetch(`${baseUrl}/api/word/save`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      term,
+      gloss,
+      context: `El ${term} está cerca.`,
+      article_slug: firstSlug,
+    }),
+  });
+  assert.ok(res.ok, `Failed to seed word ${term}: ${res.status}`);
+}
+
+const cdpPort = await findFreePort();
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'diglota-wave7a4-'));
+const chrome = spawn(
+  chromePath,
+  [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+
+try {
+  const listRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
+  const targets = await listRes.json();
+  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  assert.ok(pageTarget, 'Expected a CDP page target');
+
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener('message', (event) => {
+    const msg = JSON.parse(String(event.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression) => {
+    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) {
+      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'Eval failed');
+    }
+    return r.result?.value;
+  };
+  const waitForSelector = async (sel, timeoutMs = 10000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const ok = await evaluate(`Boolean(document.querySelector(${JSON.stringify(sel)}))`);
+      if (ok) return;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    throw new Error(`Timed out waiting for selector ${sel}`);
+  };
+
+  await send('Page.enable');
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 860,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+
+  // 1. Review view: #review-reveal > kbd contrast & inline targets across Paper, Sepia, Night
+  await send('Page.navigate', { url: `${baseUrl}/#/review` });
+  await waitForSelector('#review-reveal > kbd');
+
+  const contrastAndTargets = await evaluate(`(() => {
+    const ctx = document.createElement('canvas').getContext('2d');
+    const toRgb = (cssColor) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = '#000';
+      ctx.fillStyle = cssColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return [r / 255, g / 255, b / 255];
+    };
+    const lum = ([r, g, b]) => {
+      const lin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    const ratio = (c1, c2) => {
+      const l1 = lum(toRgb(c1));
+      const l2 = lum(toRgb(c2));
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const results = {};
+    for (const theme of ['paper', 'sepia', 'night']) {
+      if (theme === 'paper') document.documentElement.removeAttribute('data-theme');
+      else document.documentElement.setAttribute('data-theme', theme);
+
+      const kbd = document.querySelector('#review-reveal > kbd');
+      const kbdStyle = getComputedStyle(kbd);
+      const kbdRatio = ratio(kbdStyle.color, kbdStyle.backgroundColor);
+
+      const toastsHost = document.getElementById('toasts');
+      const toastRatios = {};
+      for (const kind of ['', 'err', 'ok']) {
+        const el = document.createElement('div');
+        el.className = ('toast ' + kind).trim();
+        el.textContent = 'Sample toast';
+        toastsHost.appendChild(el);
+        const st = getComputedStyle(el);
+        toastRatios[kind || 'default'] = {
+          ratio: ratio(st.color, st.backgroundColor),
+          opacity: st.opacity,
+        };
+        el.remove();
+      }
+      results[theme] = { kbdRatio, toastRatios };
+    }
+    document.documentElement.removeAttribute('data-theme');
+
+    const cardSourceRect = document.querySelector('.card-source')?.getBoundingClientRect();
+    const autoAudioRect = document.getElementById('review-auto-audio')?.getBoundingClientRect();
+    const autoAudioLabelRect = document.querySelector('label.toggle.review-auto-audio')?.getBoundingClientRect();
+    return {
+      results,
+      cardSourceHeight: cardSourceRect?.height || 0,
+      autoAudioWidth: autoAudioRect?.width || 0,
+      autoAudioHeight: autoAudioRect?.height || 0,
+      autoAudioLabelHeight: autoAudioLabelRect?.height || 0,
+    };
+  })()`);
+
+  for (const theme of ['paper', 'sepia', 'night']) {
+    const t = contrastAndTargets.results[theme];
+    assert.ok(t.kbdRatio >= 4.5, `[${theme}] #review-reveal > kbd contrast ${t.kbdRatio.toFixed(2)} < 4.5`);
+    for (const [kind, info] of Object.entries(t.toastRatios)) {
+      assert.ok(info.ratio >= 4.5, `[${theme}] .toast.${kind} contrast ${info.ratio.toFixed(2)} < 4.5`);
+      assert.equal(info.opacity, '1', `[${theme}] .toast.${kind} opacity should be 1, got ${info.opacity}`);
+    }
+  }
+  assert.ok(contrastAndTargets.cardSourceHeight >= 24, `card-source height ${contrastAndTargets.cardSourceHeight} < 24`);
+  assert.ok(contrastAndTargets.autoAudioWidth >= 24 && contrastAndTargets.autoAudioHeight >= 24,
+    `#review-auto-audio target ${contrastAndTargets.autoAudioWidth}x${contrastAndTargets.autoAudioHeight} < 24x24`);
+  assert.ok(contrastAndTargets.autoAudioLabelHeight >= 28, `toggle label height ${contrastAndTargets.autoAudioLabelHeight} < 28`);
+
+  // 2. Focus rings: palette input, settings checkbox, dropzone
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`);
+  await waitForSelector('#palette:not([hidden]) #palette-input');
+  const paletteFocus = await evaluate(`(() => {
+    const input = document.getElementById('palette-input');
+    input.focus();
+    const st = getComputedStyle(input);
+    return { outlineStyle: st.outlineStyle, outlineWidth: st.outlineWidth };
+  })()`);
+  assert.notEqual(paletteFocus.outlineStyle, 'none', 'palette-input:focus must have visible outline');
+  assert.equal(paletteFocus.outlineWidth, '2px');
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
+  await evaluate(`document.getElementById('btn-settings')?.click()`);
+  await waitForSelector('#set-shortcuts-enabled');
+  const settingsToggle = await evaluate(`(() => {
+    const r = document.getElementById('set-shortcuts-enabled').getBoundingClientRect();
+    return { w: r.width, h: r.height };
+  })()`);
+  assert.ok(settingsToggle.w >= 24 && settingsToggle.h >= 24, `#set-shortcuts-enabled ${settingsToggle.w}x${settingsToggle.h} < 24x24`);
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
+  // 3. Saved Words view: targets, armed delete feedback, disarm, inline edit focus ring, post-delete focus recovery
+  await send('Page.navigate', { url: `${baseUrl}/#/cards` });
+  await waitForSelector('[data-drop-card]');
+
+  const deckMetrics = await evaluate(`(() => {
+    const btnLink = document.querySelector('.deck-word .btn-link')?.getBoundingClientRect();
+    const deckSource = document.querySelector('.deck-source');
+    const deckSourceRect = deckSource?.getBoundingClientRect();
+    const deckSourceStyle = deckSource ? getComputedStyle(deckSource) : null;
+    return {
+      btnLinkHeight: btnLink?.height || 0,
+      deckSourceHeight: deckSourceRect?.height || 0,
+      deckSourceOverflow: deckSourceStyle?.textOverflow || '',
+    };
+  })()`);
+  assert.ok(deckMetrics.btnLinkHeight >= 24, `.btn-link height ${deckMetrics.btnLinkHeight} < 24`);
+  assert.ok(deckMetrics.deckSourceHeight >= 24, `.deck-source height ${deckMetrics.deckSourceHeight} < 24`);
+  assert.equal(deckMetrics.deckSourceOverflow, 'ellipsis', '.deck-source must preserve ellipsis truncation');
+
+  // Check inline edit focus ring
+  await evaluate(`document.querySelector('[data-edit-card]').click()`);
+  await waitForSelector('.deck-edit-field input');
+  const editFocus = await evaluate(`(() => {
+    const inp = document.querySelector('.deck-edit-field input');
+    inp.focus();
+    const st = getComputedStyle(inp);
+    return { outlineStyle: st.outlineStyle, outlineWidth: st.outlineWidth };
+  })()`);
+  assert.notEqual(editFocus.outlineStyle, 'none', '.deck-edit-field input:focus must have visible outline');
+  assert.equal(editFocus.outlineWidth, '2px');
+  await evaluate(`document.querySelector('[data-edit-cancel]').click()`);
+  await waitForSelector('[data-drop-card]');
+
+  // First click arms removal: updates text, aria-label, announces, and does not clip
+  const armedState = await evaluate(`(async () => {
+    const btn = document.querySelector('[data-drop-card]');
+    const row = btn.closest('.deck-row');
+    const term = row.querySelector('.btn-link')?.textContent.trim();
+    btn.click();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const live = document.getElementById('live-polite')?.textContent.trim() || '';
+      if (live.includes('Confirm remove')) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const btnRect = btn.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    return {
+      term,
+      armed: btn.dataset.armed,
+      hasDanger: btn.classList.contains('danger'),
+      text: btn.textContent.trim(),
+      ariaLabel: btn.getAttribute('aria-label'),
+      liveText: document.getElementById('live-polite')?.textContent.trim() || '',
+      clipped: btn.scrollWidth > btn.clientWidth + 1 || btnRect.right > rowRect.right + 1,
+    };
+  })()`);
+  assert.equal(armedState.armed, '1');
+  assert.equal(armedState.hasDanger, true);
+  assert.equal(armedState.text, 'Confirm remove');
+  assert.equal(armedState.ariaLabel, `Confirm remove ${armedState.term}`);
+  assert.ok(armedState.liveText.includes(`Confirm remove ${armedState.term}`), `Expected live announcement, got: ${armedState.liveText}`);
+  assert.equal(armedState.clipped, false, 'Armed Confirm remove button must not clip');
+
+  // Confirm delete on first row -> focus moves to next row's [data-drop-card]
+  const afterDeleteFirst = await evaluate(`(async () => {
+    const btnsBefore = [...document.querySelectorAll('[data-drop-card]')];
+    const secondId = btnsBefore[1].dataset.dropCard;
+    btnsBefore[0].click();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (document.querySelectorAll('[data-drop-card]').length === 2) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return {
+      remaining: document.querySelectorAll('[data-drop-card]').length,
+      activeDropId: document.activeElement?.dataset?.dropCard || null,
+      expectedId: secondId,
+    };
+  })()`);
+  assert.equal(afterDeleteFirst.remaining, 2);
+  assert.equal(afterDeleteFirst.activeDropId, afterDeleteFirst.expectedId, 'Focus should move to next row after deleting first row');
+
+  // Confirm delete on last row -> focus moves to previous row's [data-drop-card]
+  const afterDeleteLast = await evaluate(`(async () => {
+    const btns = [...document.querySelectorAll('[data-drop-card]')];
+    const firstId = btns[0].dataset.dropCard;
+    btns[1].click(); // arm
+    btns[1].click(); // confirm
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (document.querySelectorAll('[data-drop-card]').length === 1) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return {
+      remaining: document.querySelectorAll('[data-drop-card]').length,
+      activeDropId: document.activeElement?.dataset?.dropCard || null,
+      expectedId: firstId,
+    };
+  })()`);
+  assert.equal(afterDeleteLast.remaining, 1);
+  assert.equal(afterDeleteLast.activeDropId, afterDeleteLast.expectedId, 'Focus should move to previous row after deleting last row');
+
+  // Confirm delete on final remaining row -> focus moves to #cards-search
+  const afterDeleteFinal = await evaluate(`(async () => {
+    const btn = document.querySelector('[data-drop-card]');
+    btn.click(); // arm
+    btn.click(); // confirm
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (document.querySelectorAll('[data-drop-card]').length === 0) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return {
+      remaining: document.querySelectorAll('[data-drop-card]').length,
+      activeId: document.activeElement?.id || null,
+    };
+  })()`);
+  assert.equal(afterDeleteFinal.remaining, 0);
+  assert.equal(afterDeleteFinal.activeId, 'cards-search', 'Focus should fall back to #cards-search when no rows remain');
+
+  ws.close();
+  console.log('wave7a4 chromium a11y checks passed');
+} finally {
+  const exited = new Promise((r) => chrome.once('exit', r));
+  chrome.kill('SIGTERM');
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 2000))]);
+  try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+}
+"""
+            node_env = os.environ.copy()
+            node_env["CHROME_PATH"] = chrome_path
+            node_env["BASE_URL"] = base_url
+            proc = subprocess.run(
+                [node, "--input-type=module", "-e", script],
+                cwd=ROOT,
+                env=node_env,
+                capture_output=True,
+                text=True,
+            )
+            assert proc.returncode == 0, f"Wave 7A-4 Chromium checks failed:\n{proc.stdout}\n{proc.stderr}"
+            assert "wave7a4 chromium a11y checks passed" in proc.stdout
+        finally:
+            server_proc.terminate()
+            try:
+                server_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server_proc.kill()
+
+

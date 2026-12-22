@@ -21,6 +21,7 @@ for path in (CORE, TOOLS):
         sys.path.insert(0, str(path))
 
 import build_lexicons  # noqa: E402
+
 from app import diglot  # noqa: E402
 from app.api import create_app  # noqa: E402
 from app.config import Settings  # noqa: E402

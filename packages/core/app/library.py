@@ -18,13 +18,14 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
+from . import vocab
 from .diglot import Article, parse_file
 from .languages import DEFAULT_PAIR, LanguagePair, get_pair_or_default
-from . import vocab
 
 log = logging.getLogger("diglot.library")
 

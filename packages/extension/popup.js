@@ -1,12 +1,23 @@
-import { $, $$, clearFieldError, escapeHtml, hostOf, setFieldError, syncToggleGroup } from './vendor/dom.js';
+import { $, $$, announce, clearFieldError, escapeHtml, hostOf, setFieldError, syncToggleGroup } from './vendor/dom.js';
+import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
 import { renderJobCardHtml } from './vendor/job-card.js';
+import {
+  isActiveJobStatus,
+  targetLabelForJob as resolveTargetLabelForJob,
+} from './vendor/job-status.js';
+import { createPoller } from './vendor/poller.js';
+import { countSelectionWords, primaryLangSubtag } from './vendor/text-utils.js';
+import {
+  THEME_LABELS,
+  THEME_STORAGE_KEY,
+  applyThemeToDocument,
+  nextTheme,
+  resolveTheme,
+} from './vendor/theme.js';
 import { capSourceUrl, capText, capTitleHint } from './lib/payload.js';
 
-const THEMES = ['paper', 'sepia', 'night'];
-const THEME_LABELS = { paper: 'Paper', sepia: 'Sepia', night: 'Night' };
-const THEME_KEY = 'diglota.theme';
 const DEFAULT_SUBMIT_LABEL = 'Weave & save to Diglota';
 const MIN_SELECTION_WORDS = 120;
 
@@ -20,34 +31,17 @@ const state = {
   inspect: null,
   inspectSeq: 0,
   inspectController: null,
+  bootSeq: 0,
   submitting: false,
   mode: 'page',
   jobs: [],
-  pollTimer: null,
-  pollActive: false,
-  pollInFlight: false,
+  lastJobStatuses: new Map(),
+  jobStatusesInitialized: false,
   jobCardHtmlCache: new Map(),
   jobsListBound: false,
   lastJobsListHtml: '',
   theme: 'paper',
 };
-
-function countSelectionWords(text) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return 0;
-  const spaced = trimmed.split(/\s+/).filter(Boolean);
-  if (spaced.length === 1 && spaced[0].length >= 1000) {
-    return Math.floor(spaced[0].length / 5);
-  }
-  const cjk = (trimmed.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) || []).length;
-  return Math.max(spaced.length, Math.floor(cjk / 2));
-}
-
-function primaryLangSubtag(lang) {
-  const raw = String(lang || '').trim().toLowerCase();
-  if (!raw) return '';
-  return raw.split(/[-_]/)[0];
-}
 
 function sendBg(payload) {
   return chrome.runtime.sendMessage(payload);
@@ -58,14 +52,10 @@ function targetLabelFromStatus(status) {
 }
 
 function targetLabelForJob(job) {
-  const pairId = job?.result?.language_pair || job?.language_pair || '';
-  if (pairId && Array.isArray(state.status?.languages)) {
-    const match = state.status.languages.find((p) => p.id === pairId);
-    if (match) {
-      return match.target?.name || match.target_name || match.label || targetLabelFromStatus(state.status);
-    }
-  }
-  return job?.targetLabel || targetLabelFromStatus(state.status);
+  return resolveTargetLabelForJob(job, {
+    pairs: state.status?.languages,
+    fallback: targetLabelFromStatus(state.status),
+  });
 }
 
 function pairCodeFromStatus(status) {
@@ -80,19 +70,12 @@ function isWeaveReady(status) {
 }
 
 async function initTheme() {
-  const stored = await chrome.storage.local.get([THEME_KEY]);
-  let chosen = stored[THEME_KEY];
-  if (!THEMES.includes(chosen)) {
-    chosen = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'night'
-      : 'paper';
-  }
-  applyTheme(chosen);
+  const stored = await chrome.storage.local.get([THEME_STORAGE_KEY]);
+  applyTheme(resolveTheme(stored[THEME_STORAGE_KEY]));
 }
 
 function applyTheme(theme) {
-  state.theme = THEMES.includes(theme) ? theme : 'paper';
-  document.documentElement.dataset.theme = state.theme;
+  state.theme = applyThemeToDocument(theme);
   const btn = $('#btn-theme');
   const label = THEME_LABELS[state.theme] || 'Paper';
   if (btn) {
@@ -104,9 +87,9 @@ function applyTheme(theme) {
 }
 
 async function cycleTheme() {
-  const next = THEMES[(THEMES.indexOf(state.theme) + 1) % THEMES.length];
+  const next = nextTheme(state.theme);
   applyTheme(next);
-  await chrome.storage.local.set({ [THEME_KEY]: next });
+  await chrome.storage.local.set({ [THEME_STORAGE_KEY]: next });
 }
 
 function setStatusPill({ online, text, title }) {
@@ -247,7 +230,10 @@ async function handlePairChange(pairId) {
     });
     const [freshStatus, freshOptions] = await Promise.all([
       state.api('/api/status'),
-      state.api('/api/import/options').catch(() => null),
+      state.api('/api/import/options').catch((err) => {
+        logWarn('popup', 'Failed to refresh import options after pair switch', err);
+        return null;
+      }),
     ]);
     state.status = freshStatus;
     if (freshOptions) state.options = freshOptions;
@@ -283,7 +269,9 @@ async function inspectCurrentMode() {
   if (!state.api) return;
   const seq = ++state.inspectSeq;
   if (state.inspectController) {
-    try { state.inspectController.abort(); } catch {}
+    try { state.inspectController.abort(); } catch (err) {
+      logWarn('popup', 'Failed to abort previous inspect request', err);
+    }
     state.inspectController = null;
   }
   $('#submit-error').hidden = true;
@@ -428,7 +416,9 @@ function renderWeaveSection() {
   bindWeaveControls(host, state.options, state.choice, {
     fetchPreview: (body) => state.api('/api/import/preview', { method: 'POST', body }),
     onChange: (choice) => {
-      sendBg({ action: 'saveChoice', choice: { ...choice } }).catch(() => {});
+      sendBg({ action: 'saveChoice', choice: { ...choice } }).catch((err) => {
+        logWarn('popup', 'Failed to persist weave choice', err);
+      });
     },
   });
 }
@@ -543,7 +533,9 @@ function restoreFocusedJobControl(list, focusInfo) {
 function reconcileJobsList(list, renderedEntries) {
   if (!state.jobsListBound) {
     list.addEventListener('click', (event) => {
-      handleJobsListClick(event).catch(() => {});
+      handleJobsListClick(event).catch((err) => {
+        logError('popup', 'Job card action failed', err);
+      });
     });
     state.jobsListBound = true;
   }
@@ -605,7 +597,52 @@ function reconcileJobsList(list, renderedEntries) {
   }
 }
 
+function announceJobStatusTransitions(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  if (!state.jobStatusesInitialized) {
+    state.lastJobStatuses.clear();
+    for (const job of list) {
+      if (job && job.id) state.lastJobStatuses.set(String(job.id), String(job.status || ''));
+    }
+    state.jobStatusesInitialized = true;
+    return;
+  }
+
+  const nextIds = new Set();
+  for (const job of list) {
+    if (!job || !job.id) continue;
+    const id = String(job.id);
+    const status = String(job.status || '');
+    nextIds.add(id);
+    const prevStatus = state.lastJobStatuses.get(id);
+    if (prevStatus === status) continue;
+
+    const title = String(job.title || '').trim() || 'Diglota lesson';
+    if (status === 'done') {
+      announce(`Weaving complete: ${title}`, { politeness: 'polite' });
+    } else if (status === 'failed') {
+      const detail = String(job.error || '').trim();
+      announce(
+        detail ? `Weaving failed: ${title} — ${detail}` : `Weaving failed: ${title}`,
+        { politeness: 'assertive' },
+      );
+    } else if (status === 'cancelled') {
+      announce(`Weaving cancelled: ${title}`, { politeness: 'polite' });
+    } else if (prevStatus === undefined && isActiveJobStatus(status)) {
+      announce(`Weaving started: ${title}`, { politeness: 'polite' });
+    }
+    state.lastJobStatuses.set(id, status);
+  }
+
+  for (const id of Array.from(state.lastJobStatuses.keys())) {
+    if (!nextIds.has(id)) {
+      state.lastJobStatuses.delete(id);
+    }
+  }
+}
+
 function renderJobs() {
+  announceJobStatusTransitions(state.jobs);
   const section = $('#jobs-section');
   const list = $('#jobs-list');
   if (!section || !list) return;
@@ -654,7 +691,7 @@ function renderJobs() {
     }
   }
 
-  const hasActive = state.jobs.some((job) => job.status === 'running' || job.status === 'queued');
+  const hasActive = state.jobs.some((job) => isActiveJobStatus(job.status));
   if (hasActive) {
     startPopupPolling();
   } else {
@@ -662,45 +699,29 @@ function renderJobs() {
   }
 }
 
-function scheduleNextPopupPoll() {
-  if (!state.pollActive || state.pollTimer) return;
-  state.pollTimer = setTimeout(async () => {
-    state.pollTimer = null;
-    if (!state.pollActive) return;
-    if (state.pollInFlight) {
-      scheduleNextPopupPoll();
-      return;
+const popupPoller = createPoller(
+  async () => {
+    const res = await sendBg({ action: 'pollNow' });
+    if (popupPoller.isActive() && res && Array.isArray(res.jobs)) {
+      state.jobs = res.jobs;
+      renderJobs();
     }
-    state.pollInFlight = true;
-    try {
-      const res = await sendBg({ action: 'pollNow' });
-      if (state.pollActive && res && Array.isArray(res.jobs)) {
-        state.jobs = res.jobs;
-        renderJobs();
-      }
-    } catch {
-      // Stop silently if popup or SW is closing.
-    } finally {
-      state.pollInFlight = false;
-      if (state.pollActive) {
-        scheduleNextPopupPoll();
-      }
-    }
-  }, 1500);
-}
+  },
+  {
+    intervalMs: 1500,
+    immediate: false,
+    onError: (err) => {
+      logWarn('popup', 'Popup job poll failed', err);
+    },
+  },
+);
 
 function startPopupPolling() {
-  if (state.pollActive) return;
-  state.pollActive = true;
-  scheduleNextPopupPoll();
+  popupPoller.start();
 }
 
 function stopPopupPolling() {
-  state.pollActive = false;
-  if (state.pollTimer) {
-    clearTimeout(state.pollTimer);
-    state.pollTimer = null;
-  }
+  popupPoller.stop();
 }
 
 async function handleSubmit() {
@@ -794,8 +815,8 @@ async function handleSubmit() {
       state.jobs = trackRes.jobs;
       renderJobs();
     }
-  } catch {
-    // Best-effort tracking; enrichment or alarm poll will reconcile.
+  } catch (err) {
+    logWarn('popup', 'Failed to track queued job stub', err, { jobId: queued.job_id });
   }
 
   try {
@@ -812,29 +833,63 @@ async function handleSubmit() {
         renderJobs();
       }
     }
-  } catch {
-    // Transient GET failure must not fail an already-queued weave.
+  } catch (err) {
+    logWarn('popup', 'Failed to enrich queued job', err, { jobId: queued.job_id });
   }
 
   state.submitting = false;
   btn.textContent = 'Queued in Diglota';
   btn.disabled = true;
-  $('#jobs-section')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const prefersReducedMotion = Boolean(
+    typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
+  $('#jobs-section')?.scrollIntoView({
+    behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    block: 'nearest',
+  });
 }
 
 async function boot() {
-  await initTheme();
-  sendBg({ action: 'clearBadge' }).catch(() => {});
-
-  const bgState = await sendBg({ action: 'getState' });
-  if (bgState && bgState.ok) {
-    state.choice = { ...state.choice, ...(bgState.choice || {}) };
-    state.jobs = Array.isArray(bgState.jobs) ? bgState.jobs : [];
-    renderJobs();
-  }
+  const seq = ++state.bootSeq;
+  const themePromise = initTheme().catch((err) => {
+    logWarn('popup', 'Failed to initialize theme', err);
+  });
+  sendBg({ action: 'clearBadge' }).catch((err) => {
+    logWarn('popup', 'Failed to clear extension badge', err);
+  });
 
   setStatusPill({ online: null, text: 'Connecting…' });
-  const discovered = await sendBg({ action: 'discover' });
+
+  let jobsPolled = false;
+  const bgStatePromise = sendBg({ action: 'getState' }).catch((err) => {
+    logWarn('popup', 'Failed to read background extension state', err);
+    return null;
+  });
+  const bgStateReady = bgStatePromise.then((bgState) => {
+    if (seq !== state.bootSeq) return;
+    if (bgState && bgState.ok) {
+      state.choice = { ...state.choice, ...(bgState.choice || {}) };
+      if (!jobsPolled) {
+        state.jobs = Array.isArray(bgState.jobs) ? bgState.jobs : [];
+        renderJobs();
+      }
+    }
+  });
+
+  const discoverPromise = sendBg({ action: 'discover' }).catch((err) => {
+    logWarn('popup', 'Failed to discover Diglota server', err);
+    return null;
+  });
+  const capturePromise = captureActiveTab().catch((err) => ({
+    ok: false,
+    code: 'capture_error',
+    reason: String(err?.message || 'Cannot capture this page.'),
+  }));
+
+  const discovered = await discoverPromise;
+  if (seq !== state.bootSeq) return;
 
   if (!discovered || !discovered.ok) {
     state.baseUrl = null;
@@ -860,6 +915,7 @@ async function boot() {
     $('#llm-warning').hidden = true;
     $('#capture-section').hidden = true;
     $('#weave-section').hidden = true;
+    await Promise.all([themePromise, bgStateReady]);
     return;
   }
 
@@ -880,37 +936,50 @@ async function boot() {
   $('#weave-section').hidden = false;
   renderPairSelector();
 
-  const [options, captured, polled] = await Promise.all([
-    state.api('/api/import/options').catch(() => null),
-    captureActiveTab(),
-    sendBg({ action: 'pollNow' }).catch(() => null),
-  ]);
+  const optionsPromise = state.api('/api/import/options').catch((err) => {
+    logWarn('popup', 'Failed to load import options', err);
+    return null;
+  });
+  const optionsReady = Promise.all([optionsPromise, bgStateReady]).then(([options]) => {
+    if (seq !== state.bootSeq) return;
+    state.options = options;
+    if (options) {
+      renderWeaveSection();
+    }
+  });
 
-  if (polled && Array.isArray(polled.jobs)) {
-    state.jobs = polled.jobs;
-    renderJobs();
-  }
+  const captureReady = capturePromise.then((captured) => {
+    if (seq !== state.bootSeq) return;
+    state.capture = captured;
+    const selectionWords = countSelectionWords(captured?.selectionText);
+    const hasSelection = Boolean(captured && captured.ok && captured.selectionText && selectionWords >= MIN_SELECTION_WORDS);
+    const selBtn = $('[data-mode="selection"]', $('#mode-chips'));
+    if (selBtn) {
+      selBtn.disabled = !hasSelection;
+    }
 
-  state.options = options;
-  if (options) {
-    renderWeaveSection();
-  }
+    if (hasSelection) {
+      setMode('selection');
+    } else if (captured && captured.ok) {
+      setMode('page');
+    } else {
+      showCaptureError(captured?.reason || 'Cannot capture this page.');
+    }
+  });
 
-  state.capture = captured;
-  const selectionWords = countSelectionWords(captured?.selectionText);
-  const hasSelection = Boolean(captured && captured.ok && captured.selectionText && selectionWords >= MIN_SELECTION_WORDS);
-  const selBtn = $('[data-mode="selection"]', $('#mode-chips'));
-  if (selBtn) {
-    selBtn.disabled = !hasSelection;
-  }
+  const pollReady = sendBg({ action: 'pollNow' }).catch((err) => {
+    logWarn('popup', 'Initial background job poll failed', err);
+    return null;
+  }).then((polled) => {
+    if (seq !== state.bootSeq) return;
+    if (polled && Array.isArray(polled.jobs)) {
+      jobsPolled = true;
+      state.jobs = polled.jobs;
+      renderJobs();
+    }
+  });
 
-  if (hasSelection) {
-    setMode('selection');
-  } else if (captured && captured.ok) {
-    setMode('page');
-  } else {
-    showCaptureError(captured?.reason || 'Cannot capture this page.');
-  }
+  await Promise.all([themePromise, bgStateReady, optionsReady, captureReady, pollReady]);
 }
 
 $('#btn-theme')?.addEventListener('click', () => cycleTheme());
@@ -952,4 +1021,5 @@ $('#clip-text')?.addEventListener('input', (event) => {
 
 window.addEventListener('unload', () => stopPopupPolling());
 
+installGlobalErrorHandlers('extension-popup');
 boot();

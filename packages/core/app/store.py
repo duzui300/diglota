@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any
 
 from .languages import DEFAULT_PAIR_ID
 from .storage import (
@@ -14,10 +16,10 @@ from .storage import (
     OpsRepo,
     ReadingRepo,
     VocabularyRepo,
-    days_ago as _days_ago,
     now_iso,
     parse_iso,
 )
+from .storage import days_ago as _days_ago
 
 
 class Store:
@@ -56,7 +58,7 @@ class Store:
     def conn(self) -> sqlite3.Connection:
         return self.db.conn
 
-    def write(self) -> Iterator[sqlite3.Connection]:
+    def write(self) -> AbstractContextManager[sqlite3.Connection]:
         return self.db.write()
 
     def close(self) -> None:
@@ -85,6 +87,14 @@ class Store:
             limit=limit, offset=offset, search=search, article_slugs=article_slugs,
             stage=stage, language_pair=language_pair, include_preview=include_preview,
         )
+
+    def list_glossary_words(
+        self,
+        *,
+        limit: int = 5000,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
+        return self.vocab.list_glossary_words(limit=limit, language_pair=language_pair)
 
     def count_words(
         self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,

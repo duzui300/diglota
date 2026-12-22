@@ -1,0 +1,59 @@
+/**
+ * Typed cross-module application events.
+ */
+
+export const APP_EVENTS = Object.freeze({
+  PAIR_CHANGED: 'diglota:pair-changed',
+  WORD_SAVED: 'diglota:word-saved',
+  LIBRARY_CHANGED: 'diglota:library-changed',
+  READING_MODE_CHANGED: 'diglota:reading-mode-changed',
+});
+
+export function emitEvent(type, detail) {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  if (typeof CustomEvent === 'undefined') return;
+  const init = detail === undefined ? undefined : { detail };
+  window.dispatchEvent(new CustomEvent(type, init));
+}
+
+export function subscribeEvent(type, handler) {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || typeof handler !== 'function') {
+    return () => {};
+  }
+  window.addEventListener(type, handler);
+  return () => {
+    window.removeEventListener?.(type, handler);
+  };
+}
+
+export function emitPairChanged(pairId) {
+  emitEvent(APP_EVENTS.PAIR_CHANGED, { pairId });
+}
+
+export function onPairChanged(handler) {
+  return subscribeEvent(APP_EVENTS.PAIR_CHANGED, handler);
+}
+
+export function emitWordSaved(detail) {
+  emitEvent(APP_EVENTS.WORD_SAVED, detail);
+}
+
+export function onWordSaved(handler) {
+  return subscribeEvent(APP_EVENTS.WORD_SAVED, handler);
+}
+
+export function emitLibraryChanged(detail) {
+  emitEvent(APP_EVENTS.LIBRARY_CHANGED, detail);
+}
+
+export function onLibraryChanged(handler) {
+  return subscribeEvent(APP_EVENTS.LIBRARY_CHANGED, handler);
+}
+
+export function emitReadingModeChanged(readingMode) {
+  emitEvent(APP_EVENTS.READING_MODE_CHANGED, { readingMode });
+}
+
+export function onReadingModeChanged(handler) {
+  return subscribeEvent(APP_EVENTS.READING_MODE_CHANGED, handler);
+}

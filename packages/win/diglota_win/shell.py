@@ -58,12 +58,14 @@ if not getattr(sys, "frozen", False) and str(CORE) not in sys.path:
 
 import uvicorn  # noqa: E402
 
+from app.api import create_app, set_shutdown_hook  # noqa: E402
 from app.config import Settings, remove_server_info, write_server_info  # noqa: E402
-from app.server import app as asgi_app  # noqa: E402
-from app.server import set_shutdown_hook  # noqa: E402
+from app.logging_setup import configure_logging  # noqa: E402
+
+asgi_app = create_app()
 
 try:
-    import webview  # noqa: E402
+    import webview
 except ImportError:  # pragma: no cover - the packaged build always has it
     webview = None
 
@@ -104,7 +106,7 @@ class Engine:
     def _run(self) -> None:
         try:
             self.server.run()
-        except BaseException as exc:  # noqa: BLE001 - shown in the window
+        except BaseException as exc:
             self.error = f"{type(exc).__name__}: {exc}"
             log.exception("engine thread failed")
 
@@ -234,7 +236,7 @@ class DesktopState:
                 "width": int(self.window.width), "height": int(self.window.height),
                 "x": int(self.window.x), "y": int(self.window.y),
             }
-        except Exception:  # noqa: BLE001 - geometry is a nicety, never a crash
+        except Exception:
             log.debug("could not read window geometry", exc_info=True)
 
     def save_ui(self) -> None:
@@ -260,7 +262,7 @@ class DesktopState:
 def _destroy(window: object) -> None:
     try:
         window.destroy()
-    except Exception:  # noqa: BLE001 - already gone is the outcome we wanted
+    except Exception:
         pass
 
 
@@ -280,7 +282,7 @@ def _dpi_scale() -> float:
         return 1.0
     try:
         dpi = int(ctypes.windll.user32.GetDpiForSystem())
-    except Exception:  # noqa: BLE001 - older Windows, or a non-Windows build
+    except Exception:
         return 1.0
     return dpi / 96.0 if 72 <= dpi <= 480 else 1.0
 
@@ -297,7 +299,7 @@ def _work_area() -> tuple[int, int, int, int] | None:
     rect = _RECT()
     try:
         ok = ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     if not ok:
         return None
@@ -381,7 +383,7 @@ def _boot(state: DesktopState) -> None:
     ok = engine.start()
     if not ok:
         log.error("engine did not start: %s", engine.error)
-        _js(window, "window.diglota && window.diglota.fail(%s, %s)" % (
+        _js(window, "window.diglota && window.diglota.fail({}, {})".format(
             json.dumps(engine.error or "No reason was reported."),
             json.dumps(str(state.log_path))))
         return
@@ -405,14 +407,14 @@ def _boot(state: DesktopState) -> None:
         if position:
             window.move(*position)
         window.load_url(engine.url)
-    except Exception:  # noqa: BLE001 - the window may have been closed mid-boot
+    except Exception:
         log.warning("could not hand over to the app", exc_info=True)
 
 
 def _js(window: object, code: str) -> None:
     try:
         window.evaluate_js(code)
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.debug("evaluate_js failed: %s", code, exc_info=True)
 
 
@@ -423,7 +425,7 @@ def _remember_theme(window: object, state: DesktopState) -> None:
         time.sleep(1.2)
         try:
             theme = window.evaluate_js("document.documentElement.dataset.theme || ''")
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
         if theme in PALETTES:
             state.theme = theme
@@ -491,18 +493,15 @@ def _focus_existing() -> None:
 def _setup_logging(settings: Settings) -> Path:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     path = settings.data_dir / "desktop.log"
-    handler = logging.FileHandler(path, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    root.addHandler(handler)
-
-    # A windowed build has no stdout at all, and a stray print would raise rather
-    # than be ignored. Point both at the same file the log uses.
-    if sys.stdout is None or sys.stderr is None:
-        stream = open(path, "a", encoding="utf-8", buffering=1)
-        sys.stdout = sys.stdout or stream
-        sys.stderr = sys.stderr or stream
+    # Route desktop logs through a bounded RotatingFileHandler and redirect
+    # missing stdout/stderr through logging rather than opening a second file
+    # handle (which would prevent rollover on Windows).
+    configure_logging(
+        level=logging.INFO,
+        log_file=path,
+        console=False,
+        redirect_stdio="missing",
+    )
     return path
 
 
@@ -510,7 +509,7 @@ def _message_box(text: str) -> None:
     if sys.platform == "win32":
         try:
             ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x10)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
 
@@ -560,7 +559,7 @@ def main() -> int:
     window.events.closing += on_closing
     window.events.closed += on_closed
 
-    set_shutdown_hook(state.request_quit)
+    set_shutdown_hook(asgi_app, state.request_quit)
     try:
         webview.start(_boot, (state,), private_mode=False,
                       storage_path=str(settings.data_dir / "webview"))
@@ -578,7 +577,7 @@ def run() -> int:
     startup failure writes the log and shows the one message it can."""
     try:
         return main()
-    except BaseException as exc:  # noqa: BLE001
+    except BaseException as exc:
         log.exception("desktop app failed")
         _message_box(f"Diglota could not start.\n\n{type(exc).__name__}: {exc}\n\n"
                      f"The details are in:\n{WORKSPACE / 'data' / 'desktop.log'}")

@@ -1,0 +1,159 @@
+import { $, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
+import { api } from '../lib/api.js';
+import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel } from '../lib/language.js';
+import { primaryLangSubtag } from '../lib/text-utils.js';
+
+export { primaryLangSubtag };
+
+export function findPairById(pairId) {
+  const id = String(pairId || '').trim().toLowerCase();
+  if (!id) return null;
+  const hit = getAvailablePairs().find((p) => String(p.id || '').toLowerCase() === id);
+  if (hit) return hit;
+  const active = getLanguagePair();
+  return active && String(active.id || '').toLowerCase() === id ? active : null;
+}
+
+export function preflightHostFor(mode) {
+  return mode === 'paste' ? $('#import-paste-preflight') : $('#import-link-preflight');
+}
+
+function buildLangMismatchHtml(detectedLang) {
+  const detectedSubtag = primaryLangSubtag(detectedLang);
+  const activeBaseSubtag = primaryLangSubtag(baseCode());
+  if (!detectedSubtag || !activeBaseSubtag || detectedSubtag === activeBaseSubtag) return '';
+  const matchingPair = getAvailablePairs().find((p) => primaryLangSubtag(p.base?.code) === detectedSubtag);
+  const switchBtn = matchingPair
+    ? `<button type="button" class="btn sm" data-preflight-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(pairLabel(matchingPair))}</button>`
+    : '';
+  return `
+    <div class="import-lang-mismatch" role="status">
+      <span>This article looks like <strong>${escapeHtml(detectedLang)}</strong>, but your active pair starts from <strong>${escapeHtml(baseName())}</strong> (${escapeHtml(pairLabel(getLanguagePair()))}).</span>
+      ${switchBtn}
+    </div>`;
+}
+
+export function renderPreflightResult(mode, inspected) {
+  const host = preflightHostFor(mode);
+  if (!host) return;
+  if (!inspected) {
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  const warnings = Array.isArray(inspected.warnings) ? inspected.warnings.filter(Boolean) : [];
+  const warningsHtml = warnings.length
+    ? `<div class="import-preflight-warnings">${warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('')}</div>`
+    : '';
+  host.hidden = false;
+  host.innerHTML = `
+    <div class="import-preflight-card" data-preflight-ok="1">
+      <h3 class="import-preflight-title">${escapeHtml(inspected.title || 'Untitled')}</h3>
+      <div class="import-preflight-meta">${Number(inspected.words || 0).toLocaleString()} words · ${Number(inspected.paragraphs || 0)} paragraphs · Ready to weave</div>
+      ${inspected.excerpt ? `<p class="import-preflight-excerpt">${escapeHtml(inspected.excerpt)}</p>` : ''}
+      ${warningsHtml}
+    </div>
+    ${buildLangMismatchHtml(inspected.lang)}`;
+
+  const switchBtn = $('[data-preflight-switch-pair]', host);
+  if (switchBtn) {
+    switchBtn.addEventListener('click', () => {
+      const pairSelect = $('#import-pair-select');
+      if (pairSelect) {
+        pairSelect.value = switchBtn.dataset.preflightSwitchPair;
+        pairSelect.dispatchEvent(new Event('change'));
+      }
+    });
+  }
+}
+
+export function renderPreflightError(mode, err, failedUrl, { applyImportMode, resetSubmitButton }) {
+  const host = preflightHostFor(mode);
+  if (!host) return;
+  const message = err?.message || 'Could not inspect this article.';
+  host.hidden = false;
+  host.innerHTML = `
+    <div class="import-preflight-card is-error" role="alert">
+      <p class="small" style="margin:0;color:var(--bad)">${escapeHtml(message)}</p>
+      ${mode === 'link' ? '<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="import-preflight-paste">Switch to Paste</button></div>' : ''}
+    </div>`;
+  const pasteBtn = $('#import-preflight-paste', host);
+  if (pasteBtn) {
+    pasteBtn.addEventListener('click', () => {
+      applyImportMode('paste');
+      const srcInput = $('#import-source-url');
+      if (srcInput && failedUrl) srcInput.value = failedUrl;
+      resetSubmitButton();
+      $('#import-text')?.focus();
+    });
+  }
+}
+
+function readPreflightInputs(mode) {
+  const isLink = mode === 'link';
+  const urlInput = $('#import-url');
+  const textInput = $('#import-text');
+  const url = isLink ? (urlInput?.value.trim() || '') : '';
+  const text = isLink ? '' : (textInput?.value.trim() || '');
+  if (isLink && !url) {
+    setFieldError(urlInput, $('#import-url-error'), 'Paste a URL first, or switch to a file or pasted text.');
+    return null;
+  }
+  if (!isLink && !text) {
+    setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
+    return null;
+  }
+  clearFieldError(urlInput, $('#import-url-error'));
+  clearFieldError(textInput, $('#import-text-error'));
+  return { isLink, url, text };
+}
+
+function setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit) {
+  if (previewBtn) { previewBtn.disabled = true; previewBtn.innerHTML = '<span class="spinner"></span> checking…'; }
+  if (submitBtn && !fromSubmit) submitBtn.disabled = true;
+  const host = preflightHostFor(mode);
+  if (host) {
+    host.hidden = false;
+    host.innerHTML = '<div class="import-preflight-card"><span class="spinner"></span> Inspecting article…</div>';
+  }
+}
+
+export function createPreflightRunner({ preflightState, applyImportMode, resetSubmitButton, isFileBlocked }) {
+  return async (mode, { fromSubmit = false } = {}) => {
+    if (preflightState.inFlight) return null;
+    const inputs = readPreflightInputs(mode);
+    if (!inputs) return null;
+
+    const { isLink, url, text } = inputs;
+    const previewBtn = isLink ? $('#import-preview-btn') : $('#import-paste-preview-btn');
+    const prevLabel = previewBtn ? previewBtn.textContent : '';
+    const submitBtn = $('#import-go');
+    const submitWasDisabled = submitBtn ? submitBtn.disabled : false;
+    preflightState.inFlight = true;
+    setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit);
+    try {
+      const inspected = await api('/api/import/inspect', {
+        method: 'POST',
+        body: {
+          url: isLink ? url : null,
+          text: isLink ? null : text,
+          source_url: isLink ? null : ($('#import-source-url')?.value.trim() || null),
+          title_hint: $('#import-title')?.value.trim() || null,
+        },
+      });
+      preflightState.lastKey = isLink ? `link:${url}` : `paste:${text.slice(0, 200)}:${text.length}`;
+      preflightState.lastData = { mode, inspected };
+      renderPreflightResult(mode, inspected);
+      return inspected;
+    } catch (err) {
+      preflightState.lastKey = '';
+      preflightState.lastData = null;
+      renderPreflightError(mode, err, url, { applyImportMode, resetSubmitButton });
+      return null;
+    } finally {
+      preflightState.inFlight = false;
+      if (previewBtn) { previewBtn.disabled = false; previewBtn.textContent = prevLabel; }
+      if (submitBtn && !fromSubmit && !submitWasDisabled) submitBtn.disabled = isFileBlocked();
+    }
+  };
+}

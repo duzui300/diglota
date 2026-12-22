@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import http.server
 import os
 import shutil
+import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from unittest import mock
@@ -12,14 +15,31 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 
+from app import net
+from app import tts as tts_mod
 from app.api import create_app
-from app.config import Settings
+from app.config import Settings, is_local_base_url
 from app.net import HttpResponse
 from app.runtime import App
-from app.tts import TTSDiskCache, synthesize_speech
-
+from app.tts import (
+    OPENAI_DEFAULT_VOICES,
+    REMOTE_VOICES_MAX_ENTRIES,
+    REMOTE_VOICES_NEGATIVE_TTL_SECONDS,
+    REMOTE_VOICES_TTL_SECONDS,
+    TTSDiskCache,
+    clear_remote_voices_cache,
+    fetch_remote_voices,
+    synthesize_speech,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture(autouse=True)
+def _reset_remote_voices_cache():
+    clear_remote_voices_cache()
+    yield
+    clear_remote_voices_cache()
 
 
 def _make_client(tmp_path: Path) -> tuple[TestClient, App]:
@@ -76,6 +96,403 @@ def test_tts_disk_cache_lru_hit_miss_eviction_and_clear(tmp_path: Path):
     cleared = cache.clear()
     assert cleared["cleared_files"] == 2
     assert cache.stats()["files"] == 0
+    assert cache.stats()["bytes"] == 0
+
+
+def test_tts_disk_cache_counters_overwrite_lazy_init_and_no_iterdir(tmp_path: Path):
+    cache_dir = tmp_path / "tts_cache_perf"
+    cache_dir.mkdir(parents=True)
+    # Pre-populate directory before creating TTSDiskCache to verify lazy init
+    (cache_dir / "existing_a.mp3").write_bytes(b"A" * 1024)
+    (cache_dir / "existing_b.mp3").write_bytes(b"B" * 2048)
+    (cache_dir / ".hidden.tmp").write_bytes(b"X" * 512)
+
+    cache = TTSDiskCache(cache_dir, max_bytes=64 * 1024)
+    assert cache.stats() == {"files": 2, "bytes": 3072, "max_bytes": 64 * 1024}
+
+    # Once initialized, put() and stats() below max_bytes must NOT call iterdir()
+    with mock.patch.object(Path, "iterdir", side_effect=AssertionError("unexpected iterdir() scan")):
+        cache.put("key_new", b"C" * 4096, "audio/mpeg")
+        assert cache.stats() == {"files": 3, "bytes": 7168, "max_bytes": 64 * 1024}
+
+        # Overwriting an existing key adjusts total bytes by delta without incrementing file count
+        cache.put("key_new", b"D" * 1000, "audio/mpeg")
+        assert cache.stats() == {"files": 3, "bytes": 4072, "max_bytes": 64 * 1024}
+
+        cache.put("key_new", b"E" * 5000, "audio/mpeg")
+        assert cache.stats() == {"files": 3, "bytes": 8072, "max_bytes": 64 * 1024}
+
+    # External deletion of cache_dir resets counters cleanly in stats()
+    shutil.rmtree(cache_dir)
+    assert cache.stats() == {"files": 0, "bytes": 0, "max_bytes": 64 * 1024}
+
+    # Subsequent put recreates directory and tracks accurately without scanning
+    cache.put("after_delete", b"F" * 512, "audio/mpeg")
+    assert cache.stats() == {"files": 1, "bytes": 512, "max_bytes": 64 * 1024}
+
+
+def test_tts_http_policy_scopes_private_access_to_local_urls():
+    captured_policies = []
+
+    def fake_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        captured_policies.append((method, url, policy))
+        if url.endswith("/audio/voices"):
+            return HttpResponse(
+                url=url,
+                status=200,
+                headers={"content-type": "application/json"},
+                body=b'{"voices": ["v1"]}',
+                content_type="application/json",
+                charset_hint="utf-8",
+            )
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_http_request):
+        # 1. Remote endpoint without proxy -> allow_private=False, pin_dns=True
+        synthesize_speech(
+            base_url="https://remote-tts.example/v1",
+            api_key="sk-test-remote",
+            model="tts-1",
+            voice="alloy",
+            text="hello",
+            provider="openai_compat",
+        )
+        fetch_remote_voices(
+            base_url="https://remote-tts.example/v1",
+            api_key="sk-test-remote",
+            provider="openai_compat",
+        )
+
+        # 2. Remote endpoint with proxy -> allow_private=False, pin_dns=False, proxy preserved
+        synthesize_speech(
+            base_url="https://remote-tts.example/v1",
+            api_key="sk-test-remote",
+            model="tts-1",
+            voice="alloy",
+            text="hello proxy",
+            provider="openai_compat",
+            proxy="http://proxy.example:8080",
+        )
+
+        # 3. Local endpoint even with proxy set -> allow_private=True, pin_dns=False, proxy=None
+        synthesize_speech(
+            base_url="http://localhost:8880/v1",
+            api_key="",
+            model="kokoro",
+            voice="af_heart",
+            text="hello local",
+            provider="kokoro",
+            proxy="http://proxy.example:8080",
+        )
+
+    assert len(captured_policies) == 4
+    remote_speak_policy = captured_policies[0][2]
+    assert remote_speak_policy.allow_private is False
+    assert remote_speak_policy.pin_dns is True
+    assert remote_speak_policy.proxy is None
+    assert remote_speak_policy.allow_https_downgrade is False
+    assert remote_speak_policy.strip_auth_on_cross_origin is True
+    assert remote_speak_policy.reject_post_body_drop_redirect is True
+
+    remote_voices_policy = captured_policies[1][2]
+    assert remote_voices_policy.allow_private is False
+    assert remote_voices_policy.pin_dns is True
+    assert remote_voices_policy.proxy is None
+    assert remote_voices_policy.allow_https_downgrade is False
+
+    remote_proxy_policy = captured_policies[2][2]
+    assert remote_proxy_policy.allow_private is False
+    assert remote_proxy_policy.pin_dns is False
+    assert remote_proxy_policy.proxy == "http://proxy.example:8080"
+
+    local_policy = captured_policies[3][2]
+    assert local_policy.allow_private is True
+    assert local_policy.pin_dns is False
+    assert local_policy.proxy is None
+    assert local_policy.allow_https_downgrade is True
+
+
+def test_tts_ssrf_blocks_307_redirect_to_loopback_across_endpoints(tmp_path: Path, monkeypatch):
+    sink_hits: list[tuple[str, str]] = []
+    mock_hits: list[tuple[str, str]] = []
+
+    class SinkHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            sink_hits.append(("GET", self.path))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ssrf-reached")
+
+        def do_POST(self):
+            sink_hits.append(("POST", self.path))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ssrf-reached")
+
+        def log_message(self, format, *args):
+            pass
+
+    sink_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SinkHandler)
+    sink_port = sink_server.server_address[1]
+    sink_thread = threading.Thread(target=sink_server.serve_forever, daemon=True)
+    sink_thread.start()
+
+    class RedirectTTSHandler(http.server.BaseHTTPRequestHandler):
+        def _redirect(self, method: str):
+            mock_hits.append((method, self.path))
+            length = int(self.headers.get("Content-Length") or "0")
+            if length > 0:
+                self.rfile.read(length)
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{sink_port}/ssrf-probe-marker")
+            self.end_headers()
+
+        def do_GET(self):
+            self._redirect("GET")
+
+        def do_POST(self):
+            self._redirect("POST")
+
+        def log_message(self, format, *args):
+            pass
+
+    mock_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectTTSHandler)
+    mock_port = mock_server.server_address[1]
+    mock_thread = threading.Thread(target=mock_server.serve_forever, daemon=True)
+    mock_thread.start()
+
+    pinned_ip = "93.184.216.34"
+    real_getaddrinfo = socket.getaddrinfo
+    real_connect = socket.socket.connect
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == "remote-tts.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (pinned_ip, int(port)))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fake_connect(sock, addr):
+        if addr == (pinned_ip, mock_port):
+            return real_connect(sock, ("127.0.0.1", mock_port))
+        return real_connect(sock, addr)
+
+    monkeypatch.setattr(net.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(socket.socket, "connect", fake_connect)
+
+    try:
+        remote_base_url = f"http://remote-tts.example:{mock_port}/v1"
+        assert not is_local_base_url(remote_base_url)
+
+        client, _app = _make_client(tmp_path)
+        save_res = client.post(
+            "/api/settings",
+            json={
+                "tts_provider": "openai_compat",
+                "tts_base_url": remote_base_url,
+                "tts_api_key": "test-key-inert",
+                "tts_model": "tts-1",
+            },
+        )
+        assert save_res.status_code == 200
+
+        test_res = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "openai_compat",
+                "base_url": remote_base_url,
+                "api_key": "test-key-inert",
+                "model": "tts-1",
+                "text": "hello",
+            },
+        )
+        assert test_res.status_code == 502
+
+        speak_res = client.post(
+            "/api/tts/speak",
+            json={"text": "hello", "role": "target", "speed": 1.0},
+        )
+        assert speak_res.status_code == 502
+
+        voices_res = client.get("/api/tts/voices")
+        assert voices_res.status_code == 200
+        assert voices_res.json()["voices"] == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+
+        assert len(mock_hits) == 3
+        assert len(sink_hits) == 0
+    finally:
+        mock_server.shutdown()
+        mock_server.server_close()
+        sink_server.shutdown()
+        sink_server.server_close()
+
+
+def test_tts_voices_ttl_cache_refresh_negative_cache_and_isolation(tmp_path: Path, monkeypatch):
+    client, _app = _make_client(tmp_path)
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "kokoro",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+        },
+    )
+
+    clock = [1000.0]
+    monkeypatch.setattr(tts_mod.time, "monotonic", lambda: clock[0])
+
+    upstream_calls = []
+    mode = ["ok_v1"]
+
+    def fake_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        upstream_calls.append((url, headers.get("Authorization", "") if headers else ""))
+        if mode[0] == "fail":
+            raise net.NetError("upstream unreachable")
+        payload = b'{"voices": ["ef_dora", "af_heart"]}' if mode[0] == "ok_v1" else b'{"voices": ["bf_emma"]}'
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "application/json"},
+            body=payload,
+            content_type="application/json",
+            charset_hint="utf-8",
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_http_request):
+        # 3 consecutive GET /api/tts/voices calls -> only 1 upstream call
+        r1 = client.get("/api/tts/voices")
+        r2 = client.get("/api/tts/voices")
+        r3 = client.get("/api/tts/voices")
+        assert r1.status_code == r2.status_code == r3.status_code == 200
+        assert [v["id"] for v in r1.json()["voices"]] == ["ef_dora", "af_heart"]
+        assert [v["id"] for v in r3.json()["voices"]] == ["ef_dora", "af_heart"]
+        assert len(upstream_calls) == 1
+
+        # ?refresh=1 bypasses cache and updates cached voices
+        mode[0] = "ok_v2"
+        r_ref = client.get("/api/tts/voices?refresh=1")
+        assert r_ref.status_code == 200
+        assert [v["id"] for v in r_ref.json()["voices"]] == ["bf_emma"]
+        assert len(upstream_calls) == 2
+
+        # Subsequent normal call serves refreshed cache without upstream I/O
+        r_cached = client.get("/api/tts/voices")
+        assert [v["id"] for v in r_cached.json()["voices"]] == ["bf_emma"]
+        assert len(upstream_calls) == 2
+
+        # POST /api/tts/cache/clear clears remote voice cache too
+        c_res = client.post("/api/tts/cache/clear")
+        assert c_res.status_code == 200
+        mode[0] = "ok_v1"
+        r_after_clear = client.get("/api/tts/voices")
+        assert [v["id"] for v in r_after_clear.json()["voices"]] == ["ef_dora", "af_heart"]
+        assert len(upstream_calls) == 3
+
+        # Positive TTL expiration triggers fresh fetch
+        clock[0] += REMOTE_VOICES_TTL_SECONDS + 1.0
+        mode[0] = "ok_v2"
+        r_expired = client.get("/api/tts/voices")
+        assert [v["id"] for v in r_expired.json()["voices"]] == ["bf_emma"]
+        assert len(upstream_calls) == 4
+
+        # Negative caching on upstream failure
+        clear_remote_voices_cache()
+        mode[0] = "fail"
+        f1 = client.get("/api/tts/voices")
+        f2 = client.get("/api/tts/voices")
+        assert f1.json()["voices"] == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+        assert f2.json()["voices"] == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+        assert len(upstream_calls) == 5
+
+        # Negative cache expires after REMOTE_VOICES_NEGATIVE_TTL_SECONDS
+        clock[0] += REMOTE_VOICES_NEGATIVE_TTL_SECONDS + 1.0
+        mode[0] = "ok_v1"
+        f3 = client.get("/api/tts/voices")
+        assert [v["id"] for v in f3.json()["voices"]] == ["ef_dora", "af_heart"]
+        assert len(upstream_calls) == 6
+
+        # Mutation safety: mutating returned list does not corrupt cached entry
+        got = fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="", provider="kokoro")
+        got[0]["id"] = "mutated"
+        got_again = fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="", provider="kokoro")
+        assert got_again[0]["id"] == "ef_dora"
+
+        # Key isolation across provider, URL, and API key (and secret is hashed, not raw)
+        calls_before = len(upstream_calls)
+        fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="secret-alpha", provider="kokoro")
+        fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="secret-beta", provider="kokoro")
+        fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="secret-alpha", provider="openedai")
+        fetch_remote_voices(base_url="http://localhost:8881/v1", api_key="secret-alpha", provider="kokoro")
+        assert len(upstream_calls) == calls_before + 4
+        assert all("secret-alpha" not in str(k) and "secret-beta" not in str(k) for k in tts_mod._VOICES_CACHE)
+
+        # Bounded eviction caps _VOICES_CACHE at REMOTE_VOICES_MAX_ENTRIES
+        for idx in range(REMOTE_VOICES_MAX_ENTRIES + 10):
+            fetch_remote_voices(
+                base_url=f"http://localhost:{9000 + idx}/v1",
+                api_key="",
+                provider="kokoro",
+            )
+        assert len(tts_mod._VOICES_CACHE) <= REMOTE_VOICES_MAX_ENTRIES
+
+
+def test_tts_voices_concurrent_request_coalescing():
+    started = threading.Event()
+    release = threading.Event()
+    upstream_calls = []
+
+    def slow_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        upstream_calls.append(url)
+        started.set()
+        release.wait(timeout=5.0)
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "application/json"},
+            body=b'{"voices": ["coalesced_voice"]}',
+            content_type="application/json",
+            charset_hint="utf-8",
+        )
+
+    results: list[list[dict[str, str]]] = []
+    errors: list[BaseException] = []
+
+    def worker():
+        try:
+            results.append(
+                fetch_remote_voices(
+                    base_url="http://localhost:8880/v1",
+                    api_key="",
+                    provider="kokoro",
+                )
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    with mock.patch("app.tts.net.http_request", side_effect=slow_http_request):
+        t1 = threading.Thread(target=worker)
+        t1.start()
+        assert started.wait(timeout=3.0)
+
+        waiters = [threading.Thread(target=worker) for _ in range(4)]
+        for t in waiters:
+            t.start()
+        time.sleep(0.05)
+        release.set()
+        t1.join(timeout=5.0)
+        for t in waiters:
+            t.join(timeout=5.0)
+
+    assert not errors
+    assert len(upstream_calls) == 1
+    assert len(results) == 5
+    for res in results:
+        assert [v["id"] for v in res] == ["coalesced_voice"]
 
 
 def test_tts_settings_masking_origin_clear_and_voices(tmp_path: Path):
@@ -385,6 +802,9 @@ const {
   sentenceRuns,
   speak,
   stepReadRate,
+  stepReading,
+  stopReading,
+  syncTtsConfig,
 } = await import('./packages/ui/static/js/lib/speech.js');
 
 // 1. RATE_STEPS expanded
@@ -403,19 +823,24 @@ setVoiceOverride('target', 'es-compact');
 assert.equal(pickVoiceFor(testVoices, 'target').voiceURI, 'es-compact');
 setVoiceOverride('target', '');
 
-// 3. Lazy voiceschanged resolution on cold load
+// 3. Synchronous user-gesture speak() on cold load (empty voices) + background voiceschanged resolution
 initSpeech();
 voices = [];
 speak('hola');
-assert.equal(spoken.length, 0); // waiting for voiceschanged
-voices = testVoices;
-for (const fn of [...(synthListeners.get('voiceschanged') || [])]) fn();
-await new Promise((r) => setTimeout(r, 15));
-assert.equal(spoken.length, 1);
-assert.equal(spoken[0].voice.voiceURI, 'es-mx-natural');
+assert.equal(spoken.length, 1); // speaks synchronously within user gesture
+assert.equal(spoken[0].voice, null);
+assert.equal(spoken[0].lang, 'es-ES');
 assert.equal(getActiveUtterance(), spoken[0]); // retained against GC
 spoken[0].onend();
 assert.equal(getActiveUtterance(), null); // released on onend
+speaking = false;
+voices = testVoices;
+for (const fn of [...(synthListeners.get('voiceschanged') || [])]) fn();
+await new Promise((r) => setTimeout(r, 15));
+speak('hola otra vez');
+assert.equal(spoken.length, 2);
+assert.equal(spoken[1].voice.voiceURI, 'es-mx-natural');
+spoken[1].onend();
 
 // 4. Deferred cancel when speaking is active
 speaking = true;
@@ -519,9 +944,15 @@ assert.equal(reader.runIndex, 1);
 const u2 = spoken[spoken.length - 1];
 assert.equal(u2.text, 'sleeps');
 
-// Real synthesis error pauses on current sentence and shows error toast
+// Real synthesis error triggers one fallback voice retry; if fallback also fails, pauses and shows error toast
 const toastsBefore = toasts.length;
+const spokenBeforeErr = spoken.length;
 u2.onerror({ error: 'synthesis-failed' });
+await new Promise((r) => setTimeout(r, 60));
+assert.equal(spoken.length, spokenBeforeErr + 1);
+const u2Fallback = spoken[spoken.length - 1];
+assert.equal(u2Fallback.voice?.voiceURI, 'en-compact');
+u2Fallback.onerror({ error: 'synthesis-failed' });
 await new Promise((r) => setTimeout(r, 20));
 assert.equal(reader.state, 'paused');
 assert.equal(reader.index, 0);
@@ -536,6 +967,386 @@ assert.equal(reader.state, 'idle');
 
 await readPromise;
 await resumePromise;
+
+// 10. Neural TTS: per-slot AbortControllers, cacheGeneration guards, blob revocation, and prefetch promotion
+let blobCounter = 0;
+const createdBlobUrls = [];
+const revokedBlobUrls = [];
+URL.createObjectURL = () => {
+  blobCounter += 1;
+  const url = `blob:tts-${blobCounter}`;
+  createdBlobUrls.push(url);
+  return url;
+};
+URL.revokeObjectURL = (url) => {
+  revokedBlobUrls.push(url);
+};
+
+const audioInstances = [];
+globalThis.Audio = class FakeAudio {
+  constructor(src) {
+    this.src = src;
+    this.onended = null;
+    this.onerror = null;
+    this.paused = false;
+    audioInstances.push(this);
+  }
+  play() { return Promise.resolve(); }
+  pause() { this.paused = true; }
+};
+
+let fetchMode = 'respect-abort';
+let inflightCount = 0;
+let maxConcurrentInflight = 0;
+let completedFetchCount = 0;
+const fetchLog = [];
+
+globalThis.fetch = (url, opts = {}) => {
+  const body = JSON.parse(opts.body || '{}');
+  const signal = opts.signal;
+  assert.ok(signal, 'fetch /api/tts/speak must receive an AbortSignal');
+  inflightCount += 1;
+  if (inflightCount > maxConcurrentInflight) maxConcurrentInflight = inflightCount;
+
+  const rec = {
+    id: fetchLog.length + 1,
+    url,
+    text: body.text,
+    role: body.role,
+    speed: body.speed,
+    signal,
+    settled: false,
+    aborted: false,
+    completed: false,
+    resolve: null,
+    reject: null,
+  };
+  fetchLog.push(rec);
+
+  const decrement = () => {
+    if (!rec.settled) {
+      rec.settled = true;
+      inflightCount -= 1;
+    }
+  };
+
+  return new Promise((resolve, reject) => {
+    rec.resolve = (res) => {
+      decrement();
+      rec.completed = true;
+      completedFetchCount += 1;
+      resolve(res);
+    };
+    rec.reject = (err) => {
+      decrement();
+      reject(err);
+    };
+    const onAbort = () => {
+      rec.aborted = true;
+      if (fetchMode === 'respect-abort' && !rec.settled) {
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        rec.reject(err);
+      }
+    };
+    if (signal.aborted) {
+      onAbort();
+    } else if (typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+};
+
+const flushMicrotasks = () => new Promise((r) => setTimeout(r, 10));
+
+syncTtsConfig({ provider: 'kokoro', ready: true, model: 'kokoro', base_url: 'http://localhost:8880/v1' });
+
+// 10a. Rapid 5-step stepReading + stopReading aborts superseded active & prefetch requests and bounds concurrency <= 2
+proseSentences.length = 0;
+for (let i = 0; i < 7; i += 1) {
+  proseSentences.push(new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], `oracion ${i}`)]));
+}
+const spokenBeforeNeural = spoken.length;
+const toastsBeforeNeural = toasts.length;
+maxConcurrentInflight = 0;
+completedFetchCount = 0;
+
+const skipP0 = readAloud(proseSentences[0]);
+await flushMicrotasks();
+assert.equal(inflightCount, 2); // active oracion 0 + prefetch oracion 1
+
+for (let s = 0; s < 5; s += 1) {
+  stepReading(1);
+  await flushMicrotasks();
+  assert.ok(inflightCount <= 2, `expected <= 2 concurrent fetches after step ${s + 1}, got ${inflightCount}`);
+}
+assert.ok(maxConcurrentInflight <= 2, `maxConcurrentInflight=${maxConcurrentInflight} exceeded 2`);
+assert.equal(completedFetchCount, 0); // all superseded fetches aborted before completion
+
+const allBeforeStop = [...fetchLog];
+stopReading();
+await flushMicrotasks();
+await skipP0;
+
+assert.equal(inflightCount, 0);
+assert.ok(allBeforeStop.length >= 12);
+assert.ok(allBeforeStop.every((r) => r.signal.aborted), 'all superseded & stopped fetches must be aborted');
+assert.equal(spoken.length, spokenBeforeNeural, 'aborts must not fall back to Web Speech');
+assert.equal(toasts.length, toastsBeforeNeural, 'aborts must not emit fallback toasts');
+
+// 10b. Rapid speak() snippet calls abort previous snippet signals and only play latest without fallback
+const fetchStartSnippet = fetchLog.length;
+const audioStartSnippet = audioInstances.length;
+speak('palabra uno');
+speak('palabra dos');
+speak('palabra tres');
+await flushMicrotasks();
+
+const snippetReqs = fetchLog.slice(fetchStartSnippet);
+assert.equal(snippetReqs.length, 3);
+assert.equal(snippetReqs[0].signal.aborted, true);
+assert.equal(snippetReqs[1].signal.aborted, true);
+assert.equal(snippetReqs[2].signal.aborted, false);
+
+snippetReqs[2].resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartSnippet + 1);
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+audioInstances[audioInstances.length - 1].onended();
+
+// 10c. Late-resolving fetch (ignoring AbortSignal) after stepReadRate & syncTtsConfig revokes stale blob URL and does not repopulate prefetchCache
+fetchMode = 'ignore-abort';
+const fetchStartRate = fetchLog.length;
+const createdBeforeLate = createdBlobUrls.length;
+const revokedBeforeLate = revokedBlobUrls.length;
+
+speak('cambio velocidad');
+await flushMicrotasks();
+const lateRateReq = fetchLog[fetchStartRate];
+assert.equal(lateRateReq.text, 'cambio velocidad');
+
+// stepReadRate triggers clearPrefetchCache() -> bumps cacheGeneration & aborts controllers
+const prevRate = reader.rate;
+stepReadRate(1);
+assert.notEqual(reader.rate, prevRate);
+assert.equal(lateRateReq.signal.aborted, true);
+
+// Resolve stale fetch late despite abort
+lateRateReq.resolve({ ok: true, blob: async () => ({ size: 32 }) });
+await flushMicrotasks();
+
+assert.equal(createdBlobUrls.length, createdBeforeLate + 1);
+const staleRateUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeLate).includes(staleRateUrl), 'stale blob URL after stepReadRate must be revoked');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// Switch back to original rate and request same text -> must issue a fresh fetch (not served from stale cache)
+fetchMode = 'respect-abort';
+stepReadRate(-1);
+assert.equal(reader.rate, prevRate);
+const fetchCountBeforeRecheck = fetchLog.length;
+speak('cambio velocidad');
+await flushMicrotasks();
+assert.equal(fetchLog.length, fetchCountBeforeRecheck + 1, 'prefetchCache must not contain stale entry');
+fetchLog[fetchLog.length - 1].resolve({ ok: true, blob: async () => ({ size: 32 }) });
+await flushMicrotasks();
+audioInstances[audioInstances.length - 1].onended();
+
+// Late-resolving fetch after syncTtsConfig provider change also revokes orphaned blob URL without caching
+fetchMode = 'ignore-abort';
+const fetchStartProvider = fetchLog.length;
+const revokedBeforeProvider = revokedBlobUrls.length;
+speak('cambio proveedor');
+await flushMicrotasks();
+const lateProviderReq = fetchLog[fetchStartProvider];
+assert.equal(lateProviderReq.text, 'cambio proveedor');
+
+syncTtsConfig({ provider: 'openai', ready: true, model: 'tts-1', base_url: 'https://api.openai.com/v1' });
+assert.equal(lateProviderReq.signal.aborted, true);
+
+lateProviderReq.resolve({ ok: true, blob: async () => ({ size: 48 }) });
+await flushMicrotasks();
+const staleProviderUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeProvider).includes(staleProviderUrl), 'stale blob URL after provider switch must be revoked');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10d. Prefetch promotion reuses single in-flight request without aborting it when advancing runs
+fetchMode = 'respect-abort';
+proseSentences.length = 0;
+const promoSent = new FakeEl('span', ['sent'], '', [
+  new FakeEl('span', ['es'], 'primero'),
+  new FakeEl('span', ['en'], 'second'),
+  new FakeEl('span', ['es'], 'tercero'),
+]);
+proseSentences.push(promoSent);
+
+const fetchStartPromo = fetchLog.length;
+const audioStartPromo = audioInstances.length;
+const promoPromise = readAloud(promoSent);
+await flushMicrotasks();
+
+// Active 'primero' + speculative prefetch 'second'
+assert.equal(fetchLog.length, fetchStartPromo + 2);
+const reqPrimero = fetchLog[fetchStartPromo];
+const reqSecond = fetchLog[fetchStartPromo + 1];
+assert.equal(reqPrimero.text, 'primero');
+assert.equal(reqSecond.text, 'second');
+assert.equal(reqSecond.signal.aborted, false);
+
+// Resolve 'primero' and finish playing it while 'second' prefetch is STILL in flight
+reqPrimero.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartPromo + 1);
+audioInstances[audioInstances.length - 1].onended();
+await flushMicrotasks();
+
+// 'second' must be promoted (not aborted, no duplicate fetch) while 'tercero' starts prefetching
+assert.equal(reqSecond.signal.aborted, false, 'promoted prefetch must not be aborted');
+const secondFetches = fetchLog.slice(fetchStartPromo).filter((r) => r.text === 'second');
+assert.equal(secondFetches.length, 1, 'promoted prefetch must reuse the single HTTP request');
+const terceroFetches = fetchLog.slice(fetchStartPromo).filter((r) => r.text === 'tercero');
+assert.equal(terceroFetches.length, 1, 'next run should prefetch in parallel with promoted active run');
+assert.equal(inflightCount, 2);
+
+// Resolve promoted 'second' -> plays audio; resolve 'tercero' and finish cleanly
+reqSecond.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartPromo + 2);
+stopReading();
+await flushMicrotasks();
+await promoPromise;
+assert.equal(terceroFetches[0].signal.aborted, true);
+assert.equal(inflightCount, 0);
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10e. Snippet-in-flight -> readAloud() and stopReading() abort & invalidate snippet even if fetch resolves late
+fetchMode = 'ignore-abort';
+proseSentences.length = 0;
+const raceSent = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'oracion lectura')]);
+proseSentences.push(raceSent);
+
+const fetchStartRace = fetchLog.length;
+const audioStartRace = audioInstances.length;
+const revokedBeforeRace = revokedBlobUrls.length;
+
+speak('palabra en vuelo');
+await flushMicrotasks();
+const raceSnippetReq = fetchLog[fetchStartRace];
+assert.equal(raceSnippetReq.text, 'palabra en vuelo');
+assert.equal(raceSnippetReq.signal.aborted, false);
+
+let raceReadSettled = false;
+const raceReadPromise = readAloud(raceSent).then(() => { raceReadSettled = true; });
+await flushMicrotasks();
+
+assert.equal(raceSnippetReq.signal.aborted, true, 'readAloud() must abort in-flight snippet request');
+const raceActiveReq = fetchLog[fetchStartRace + 1];
+assert.equal(raceActiveReq.text, 'oracion lectura');
+assert.equal(raceActiveReq.signal.aborted, false);
+
+// Start read-aloud audio
+raceActiveReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartRace + 1);
+const raceReadAudio = audioInstances[audioInstances.length - 1];
+assert.equal(raceReadAudio.paused, false);
+assert.equal(reader.state, 'playing');
+
+// Late snippet resolution despite abort must revoke blob, leave read-aloud audio untouched, and never clobber activeFinish
+const createdBeforeLateSnippet = createdBlobUrls.length;
+raceSnippetReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(createdBlobUrls.length, createdBeforeLateSnippet + 1);
+const lateSnippetUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeRace).includes(lateSnippetUrl), 'late snippet blob URL must be revoked');
+assert.equal(audioInstances.length, audioStartRace + 1, 'late snippet must not start Audio over read-aloud');
+assert.equal(raceReadAudio.paused, false, 'late snippet must not pause read-aloud Audio');
+assert.equal(reader.state, 'playing');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// Finishing read-aloud audio settles readAloud() cleanly
+raceReadAudio.onended();
+await new Promise((r) => setTimeout(r, 150));
+await raceReadPromise;
+assert.equal(raceReadSettled, true, 'readAloud() promise must settle after audio ends');
+assert.equal(reader.state, 'idle');
+
+// stopReading() also aborts & invalidates an in-flight snippet even if fetch resolves late
+const fetchStartStopSnippet = fetchLog.length;
+const audioStartStopSnippet = audioInstances.length;
+const revokedBeforeStopSnippet = revokedBlobUrls.length;
+speak('palabra detenida');
+await flushMicrotasks();
+const stopSnippetReq = fetchLog[fetchStartStopSnippet];
+assert.equal(stopSnippetReq.signal.aborted, false);
+
+stopReading();
+assert.equal(stopSnippetReq.signal.aborted, true, 'stopReading() must abort in-flight snippet request');
+stopSnippetReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+const lateStopSnippetUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeStopSnippet).includes(lateStopSnippetUrl), 'late stopped snippet blob URL must be revoked');
+assert.equal(audioInstances.length, audioStartStopSnippet, 'late stopped snippet must not start Audio');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10f. syncTtsConfig() provider switch mid-playback aborts old fetch and restarts readAloud at current runIndex
+fetchMode = 'respect-abort';
+proseSentences.length = 0;
+const switchSent = new FakeEl('span', ['sent'], '', [
+  new FakeEl('span', ['es'], 'uno'),
+  new FakeEl('span', ['en'], 'two'),
+]);
+proseSentences.push(switchSent);
+
+const fetchStartSwitch = fetchLog.length;
+const audioStartSwitch = audioInstances.length;
+const switchReadPromise = readAloud(switchSent, { startRun: 1 });
+await flushMicrotasks();
+
+assert.equal(reader.state, 'playing');
+assert.equal(reader.runIndex, 1);
+assert.equal(fetchLog.length, fetchStartSwitch + 1);
+const oldProviderReq = fetchLog[fetchStartSwitch];
+assert.equal(oldProviderReq.text, 'two');
+assert.equal(oldProviderReq.signal.aborted, false);
+
+syncTtsConfig({ provider: 'kokoro', ready: true, model: 'kokoro', base_url: 'http://localhost:8880/v1' });
+await flushMicrotasks();
+await switchReadPromise;
+
+assert.equal(oldProviderReq.signal.aborted, true, 'provider switch must abort in-flight active fetch');
+assert.equal(reader.state, 'playing', 'provider switch mid-playback must restart playback');
+assert.equal(reader.runIndex, 1, 'restarted playback must preserve current runIndex');
+assert.equal(fetchLog.length, fetchStartSwitch + 2, 'restarted playback must issue a fresh fetch under new provider');
+const newProviderReq = fetchLog[fetchStartSwitch + 1];
+assert.equal(newProviderReq.text, 'two');
+assert.equal(newProviderReq.signal.aborted, false);
+
+newProviderReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartSwitch + 1);
+audioInstances[audioInstances.length - 1].onended();
+await new Promise((r) => setTimeout(r, 150));
+assert.equal(reader.state, 'idle', 'restarted playback must finish cleanly to idle');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10g. Real non-abort HTTP error still falls back to Web Speech and emits fallback toast
+fetchMode = 'respect-abort';
+const fetchStartErr = fetchLog.length;
+speak('error real');
+await flushMicrotasks();
+fetchLog[fetchStartErr].resolve({ ok: false, status: 502, json: async () => ({ detail: 'upstream down' }) });
+await flushMicrotasks();
+assert.equal(spoken.length, spokenBeforeNeural + 1, 'real HTTP error must still fall back to Web Speech');
+assert.ok(toasts.slice(toastsBeforeNeural).some((t) => t.text.includes('Neural TTS unavailable')));
+spoken[spoken.length - 1].onend();
 """
     proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr or proc.stdout

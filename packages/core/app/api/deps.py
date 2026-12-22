@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import ContextVar
 
 from fastapi import HTTPException, Request
@@ -9,15 +10,38 @@ from fastapi import HTTPException, Request
 from ..library import LibraryEntry
 from ..runtime import App
 
+ShutdownHook = Callable[[], None]
+
 _request_app: ContextVar[App | None] = ContextVar("_request_app", default=None)
+_request_shutdown_hook: ContextVar[ShutdownHook | None] = ContextVar(
+    "_request_shutdown_hook", default=None
+)
+_in_http_request: ContextVar[bool] = ContextVar("_in_http_request", default=False)
+
+_fallback_app_provider: Callable[[], App] | None = None
+_fallback_shutdown_provider: Callable[[], ShutdownHook | None] | None = None
+
+
+def register_fallback_app_provider(provider: Callable[[], App] | None) -> None:
+    """Register a one-way fallback :class:`App` resolver for non-HTTP legacy calls."""
+    global _fallback_app_provider
+    _fallback_app_provider = provider
+
+
+def register_fallback_shutdown_provider(
+    provider: Callable[[], ShutdownHook | None] | None,
+) -> None:
+    """Register a one-way fallback shutdown hook resolver for non-HTTP legacy calls."""
+    global _fallback_shutdown_provider
+    _fallback_shutdown_provider = provider
 
 
 def get_app(request: Request | None = None) -> App:
     """Resolve the active :class:`App`.
 
     Prefers an app bound to ``request.app.state.app`` (or the current HTTP
-    request contextvar), falling back to ``app.server.ctx()`` so direct route
-    calls and monkeypatched unit tests keep working unchanged.
+    request contextvar), falling back to a registered compatibility provider
+    for direct non-HTTP calls.
     """
     if request is not None:
         bound = getattr(request.app.state, "app", None)
@@ -26,9 +50,20 @@ def get_app(request: Request | None = None) -> App:
     current = _request_app.get()
     if current is not None:
         return current
-    from .. import server
+    if _fallback_app_provider is not None:
+        return _fallback_app_provider()
+    raise RuntimeError("no active Diglota App is bound to this request")
 
-    return server.ctx()
+
+def get_shutdown_hook(request: Request | None = None) -> ShutdownHook | None:
+    """Resolve the shutdown hook bound to the active FastAPI application state."""
+    if request is not None:
+        return getattr(request.app.state, "shutdown_hook", None)
+    if _in_http_request.get():
+        return _request_shutdown_hook.get()
+    if _fallback_shutdown_provider is not None:
+        return _fallback_shutdown_provider()
+    return None
 
 
 def require_tutor() -> App:

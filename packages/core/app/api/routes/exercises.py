@@ -3,28 +3,44 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Iterator
+import logging
+from collections.abc import Iterator
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from ...languages import resolve_language_name
 from ...llm import LLMError
-from ...tutor import _trim_answer, cache_key
+from ...logging_setup import get_request_id, reset_request_id, set_request_id
+from ...runtime import App
+from ...tutor import Tutor, _trim_answer, cache_key
 from ..deps import require_tutor
-from ..schemas import ExplainBody, TranslateBody
+from ..schemas import ExplainBody, ExplainResponse, TranslateBody, TranslateResponse
 
+log = logging.getLogger("diglot.exercises")
 router = APIRouter()
+
+
+def _require_tutor_context() -> tuple[App, Tutor]:
+    application = require_tutor()
+    tutor = application.tutor
+    if tutor is None:
+        raise HTTPException(
+            503,
+            "the tutor is not configured; set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL",
+        )
+    return application, tutor
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-@router.post("/api/explain")
+@router.post("/api/explain", response_model=ExplainResponse)
 def explain(body: ExplainBody) -> dict[str, Any]:
     """An on-demand grammar explanation of a selected passage."""
-    application = require_tutor()
+    application, tutor = _require_tutor_context()
     if not body.text.strip():
         raise HTTPException(400, "text is required")
     pair_id = application.active_pair.id
@@ -34,7 +50,7 @@ def explain(body: ExplainBody) -> dict[str, Any]:
     data = application.cached(
         key,
         lambda: {
-            "explanation": application.tutor.explain(
+            "explanation": tutor.explain(
                 text=body.text, sentence=body.sentence, question=body.question
             )
         },
@@ -42,10 +58,10 @@ def explain(body: ExplainBody) -> dict[str, Any]:
     return data or {"explanation": ""}
 
 
-@router.post("/api/translate")
+@router.post("/api/translate", response_model=TranslateResponse)
 def translate(body: TranslateBody) -> dict[str, Any]:
     """Translate a selected passage into the requested language."""
-    application = require_tutor()
+    application, tutor = _require_tutor_context()
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
@@ -56,7 +72,7 @@ def translate(body: TranslateBody) -> dict[str, Any]:
     key = cache_key("translate", target, text.lower(), pair=pair.id)
     data = application.cached(
         key,
-        lambda: {"translation": application.tutor.sentence_translation(sentence=text, target=target)},
+        lambda: {"translation": tutor.sentence_translation(sentence=text, target=target)},
     )
     return data or {"translation": ""}
 
@@ -64,14 +80,14 @@ def translate(body: TranslateBody) -> dict[str, Any]:
 @router.post("/api/explain/stream")
 def explain_stream(body: ExplainBody) -> StreamingResponse:
     """Stream a grammar explanation token by token over SSE."""
-    application = require_tutor()
+    application, tutor = _require_tutor_context()
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
     pair_id = application.active_pair.id
-    tutor = application.tutor
     key = cache_key("explain", text.lower(), (body.question or "").strip().lower(), pair=pair_id)
     cached = application.store.cache_get(key)
+    request_id = get_request_id()
 
     def generate() -> Iterator[str]:
         if isinstance(cached, dict) and cached.get("explanation"):
@@ -93,9 +109,19 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
                 application.store.cache_put(key, payload)
             yield _sse("done", {**payload, "cached": False})
         except LLMError as exc:
-            yield _sse("error", {"detail": str(exc)})
-        except Exception as exc:
-            yield _sse("error", {"detail": f"Explanation stream failed: {exc}"})
+            token = set_request_id(request_id)
+            try:
+                log.exception("explain_stream LLM error for pair=%s", pair_id)
+            finally:
+                reset_request_id(token)
+            yield _sse("error", {"detail": str(exc), "request_id": request_id})
+        except Exception:
+            token = set_request_id(request_id)
+            try:
+                log.exception("explain_stream unexpected error for pair=%s", pair_id)
+            finally:
+                reset_request_id(token)
+            yield _sse("error", {"detail": "Explanation stream failed.", "request_id": request_id})
 
     return StreamingResponse(
         generate(),
@@ -107,17 +133,17 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
 @router.post("/api/translate/stream")
 def translate_stream(body: TranslateBody) -> StreamingResponse:
     """Stream a sentence translation token by token over SSE."""
-    application = require_tutor()
+    application, tutor = _require_tutor_context()
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
     if len(text) > 1200:
         text = text[:1200]
     pair = application.active_pair
-    tutor = application.tutor
     target = resolve_language_name(body.target, default_pair=pair)
     key = cache_key("translate", target, text.lower(), pair=pair.id)
     cached = application.store.cache_get(key)
+    request_id = get_request_id()
 
     def generate() -> Iterator[str]:
         if isinstance(cached, dict) and cached.get("translation"):
@@ -137,9 +163,19 @@ def translate_stream(body: TranslateBody) -> StreamingResponse:
                 application.store.cache_put(key, payload)
             yield _sse("done", {**payload, "target": target, "cached": False})
         except LLMError as exc:
-            yield _sse("error", {"detail": str(exc)})
-        except Exception as exc:
-            yield _sse("error", {"detail": f"Translation stream failed: {exc}"})
+            token = set_request_id(request_id)
+            try:
+                log.exception("translate_stream LLM error for pair=%s target=%s", pair.id, target)
+            finally:
+                reset_request_id(token)
+            yield _sse("error", {"detail": str(exc), "request_id": request_id})
+        except Exception:
+            token = set_request_id(request_id)
+            try:
+                log.exception("translate_stream unexpected error for pair=%s target=%s", pair.id, target)
+            finally:
+                reset_request_id(token)
+            yield _sse("error", {"detail": "Translation stream failed.", "request_id": request_id})
 
     return StreamingResponse(
         generate(),

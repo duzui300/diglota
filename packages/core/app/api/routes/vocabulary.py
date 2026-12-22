@@ -13,15 +13,29 @@ from fastapi.responses import StreamingResponse
 from ... import vocab
 from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
+from ...storage.vocabulary import UndoReviewStatus
 from ...tutor import cache_key
 from ..deps import get_app
 from ..schemas import (
+    ArticleGlossaryResponse,
     ClozeBody,
+    GlossaryResponse,
+    LookupsResponse,
     LookupWordBody,
+    OkResponse,
     ReviewBody,
+    ReviewClozeResponse,
+    ReviewQueueResponse,
+    ReviewResultResponse,
     SaveWordBody,
+    SaveWordResponse,
     UndoReviewBody,
+    UndoReviewResponse,
     UpdateWordBody,
+    UpdateWordResponse,
+    VocabularyIndexResponse,
+    WordLookupResponse,
+    WordsListResponse,
 )
 
 router = APIRouter()
@@ -41,7 +55,7 @@ def _csv_safe(value: Any) -> str:
     return text
 
 
-@router.post("/api/word/lookup")
+@router.post("/api/word/lookup", response_model=WordLookupResponse)
 def lookup(body: LookupWordBody) -> dict[str, Any]:
     application = get_app()
     term = body.term.strip()
@@ -65,7 +79,7 @@ def _article_lexicon_entries(
     application: Any,
     slug: str,
     *,
-    exclude_keys: set[str] | None = None,
+    exclude_keys: set[str] | frozenset[str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Resolve uncovered target-language words in ``slug`` via the offline SQLite lexicon."""
     lib_entry = application.library.get(slug)
@@ -97,7 +111,7 @@ def _article_lexicon_entries(
     return {key: [entry.to_dict()] for key, entry in hits.items()}
 
 
-@router.get("/api/glossary")
+@router.get("/api/glossary", response_model=GlossaryResponse, response_model_exclude_unset=True)
 def glossary(slug: str | None = None) -> dict[str, Any]:
     application = get_app()
     index = application.ensure_glossary()
@@ -111,17 +125,17 @@ def glossary(slug: str | None = None) -> dict[str, Any]:
     return {"entries": entries, "count": len(index)}
 
 
-@router.get("/api/glossary/article/{slug}")
+@router.get("/api/glossary/article/{slug}", response_model=ArticleGlossaryResponse)
 def article_glossary(slug: str) -> dict[str, Any]:
     """Return article-scoped offline lexicon entries for uncovered words in ``slug``."""
     application = get_app()
     index = application.ensure_glossary()
-    compact_keys = set(index.compact().keys())
+    compact_keys = index.compact_keys()
     lex_entries = _article_lexicon_entries(application, slug, exclude_keys=compact_keys)
     return {"slug": slug, "entries": lex_entries, "count": len(lex_entries)}
 
 
-@router.get("/api/lookups")
+@router.get("/api/lookups", response_model=LookupsResponse)
 def lookups(minimum: int = 2) -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
@@ -132,7 +146,7 @@ def lookups(minimum: int = 2) -> dict[str, Any]:
     }
 
 
-@router.post("/api/word/save")
+@router.post("/api/word/save", response_model=SaveWordResponse)
 def save_word(body: SaveWordBody) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
@@ -146,7 +160,7 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
     return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
 
 
-@router.get("/api/words")
+@router.get("/api/words", response_model=WordsListResponse, response_model_exclude_unset=True)
 def words(
     search: str | None = None,
     stage: str | None = None,
@@ -204,7 +218,7 @@ def words(
     }
 
 
-@router.patch("/api/word/{word_id}")
+@router.patch("/api/word/{word_id}", response_model=UpdateWordResponse)
 def update_word(word_id: int, body: UpdateWordBody) -> dict[str, Any]:
     application = get_app()
     existing = application.store.get_word(word_id, include_preview=False)
@@ -226,7 +240,7 @@ def update_word(word_id: int, body: UpdateWordBody) -> dict[str, Any]:
     return {"word": updated}
 
 
-@router.delete("/api/word/{word_id}")
+@router.delete("/api/word/{word_id}", response_model=OkResponse)
 def delete_word(word_id: int) -> dict[str, Any]:
     get_app().store.delete_word(word_id)
     return {"ok": True}
@@ -267,7 +281,7 @@ def export_csv() -> StreamingResponse:
     )
 
 
-@router.get("/api/vocabulary-index")
+@router.get("/api/vocabulary-index", response_model=VocabularyIndexResponse)
 def vocabulary_index() -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
@@ -284,7 +298,7 @@ def vocabulary_index() -> dict[str, Any]:
     return {"by_article": out}
 
 
-@router.get("/api/review")
+@router.get("/api/review", response_model=ReviewQueueResponse)
 def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
@@ -303,31 +317,22 @@ def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
     }
 
 
-@router.post("/api/review/undo")
+@router.post("/api/review/undo", response_model=UndoReviewResponse)
 def undo_review(body: UndoReviewBody) -> dict[str, Any]:
     application = get_app()
-    restored = application.store.undo_review(body.review_id)
-    if restored is None:
-        row = application.store.conn.execute(
-            "SELECT card_id FROM reviews WHERE id = ?",
-            (body.review_id,),
-        ).fetchone()
-        if row is not None:
-            latest = application.store.conn.execute(
-                "SELECT MAX(id) FROM reviews WHERE card_id = ?",
-                (int(row["card_id"]),),
-            ).fetchone()
-            if latest is not None and int(latest[0]) != body.review_id:
-                raise HTTPException(409, "only the latest review for a card can be undone")
+    result = application.store.vocab.undo_review(body.review_id, with_status=True)
+    if result.status is UndoReviewStatus.NOT_LATEST:
+        raise HTTPException(409, "only the latest review for a card can be undone")
+    if result.status is UndoReviewStatus.NOT_FOUND or result.card is None:
         raise HTTPException(404, f"no review {body.review_id}")
     return {
         "ok": True,
-        "card": restored,
+        "card": result.card,
         "due": application.store.due_count(language_pair=application.active_pair.id),
     }
 
 
-@router.post("/api/review/cloze")
+@router.post("/api/review/cloze", response_model=ReviewClozeResponse)
 def review_cloze(body: ClozeBody) -> dict[str, Any]:
     application = get_app()
     word = body.word.strip()
@@ -351,7 +356,7 @@ def review_cloze(body: ClozeBody) -> dict[str, Any]:
     return {"sentence": blanked, "cached": False}
 
 
-@router.post("/api/review/{card_id}")
+@router.post("/api/review/{card_id}", response_model=ReviewResultResponse)
 def submit_review(card_id: int, body: ReviewBody) -> dict[str, Any]:
     application = get_app()
     try:

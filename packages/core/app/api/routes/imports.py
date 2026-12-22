@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
-import re
 import textwrap
 import urllib.parse
 from typing import Any
@@ -13,16 +12,31 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse, Response
 
-from ... import ingest, levels, transfer
-from ...diglot import Article, content_fingerprint
+from ... import levels, transfer
+from ...diglot import Article
 from ...fetch import FetchError, blocks_from_text, extract_article, extract_local_document, fetch_url
 from ...ingest import HtmlSource, ImportSource, TextSource, UrlSource
-from ...languages import get_registry, list_profiles, slugify_text
+from ...languages import get_registry, list_profiles
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
 from ...runtime import App
 from ..deps import get_app, require_article, require_weave_tutor
-from ..schemas import ExtractFileBody, ImportBody, ImportPairBody, InspectBody, PreviewBody, ShareBody
+from ..schemas import (
+    ExtractFileBody,
+    ImportBody,
+    ImportExtractResponse,
+    ImportInspectResponse,
+    ImportJobResponse,
+    ImportOptionsResponse,
+    ImportPairBody,
+    ImportPairResponse,
+    ImportPreviewResponse,
+    InspectBody,
+    PreviewBody,
+    ShareBody,
+    TransferImportResponse,
+    TransferInspectResponse,
+)
 
 log = logging.getLogger("diglot")
 router = APIRouter()
@@ -89,7 +103,7 @@ def _make_excerpt(paragraphs: list[str], limit: int = 280) -> str:
     return shortened
 
 
-@router.post("/api/import")
+@router.post("/api/import", response_model=ImportJobResponse)
 def import_url(body: ImportBody) -> dict[str, Any]:
     """Queue a link, captured HTML, or pasted text to be woven into a lesson."""
     application = require_weave_tutor()
@@ -111,7 +125,7 @@ def import_url(body: ImportBody) -> dict[str, Any]:
     return {"job_id": job.id, "status": job.status, "queued": application.jobs.active > 1}
 
 
-@router.post("/api/import/inspect", response_model=None)
+@router.post("/api/import/inspect", response_model=ImportInspectResponse)
 def import_inspect(body: InspectBody) -> Any:
     """Dry-run article extraction without requiring a configured weave LLM."""
     application = get_app()
@@ -183,7 +197,7 @@ def import_inspect(body: InspectBody) -> Any:
     }
 
 
-@router.post("/api/import/extract")
+@router.post("/api/import/extract", response_model=ImportExtractResponse)
 def import_extract(body: ExtractFileBody) -> dict[str, Any]:
     """Extract text and selectable chapters from a local .epub, .txt, or .md file."""
     filename = (body.filename or "").strip()
@@ -204,12 +218,12 @@ def import_extract(body: ExtractFileBody) -> dict[str, Any]:
         raise HTTPException(400, str(exc)) from None
 
 
-@router.get("/api/import/options")
+@router.get("/api/import/options", response_model=ImportOptionsResponse)
 def import_options() -> dict[str, Any]:
     return levels.options(pair=get_app().active_pair)
 
 
-@router.post("/api/import/pair")
+@router.post("/api/import/pair", response_model=ImportPairResponse)
 def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
     """Switch the active language pair (narrow route also allowed for Clipper)."""
     application = get_app()
@@ -237,7 +251,7 @@ def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
     }
 
 
-@router.post("/api/import/preview")
+@router.post("/api/import/preview", response_model=ImportPreviewResponse)
 def import_preview(body: PreviewBody) -> dict[str, Any]:
     application = get_app()
     chosen = resolve_level(body.level)
@@ -264,23 +278,7 @@ def _origin(application: App, entry: LibraryEntry) -> str:
 
 
 def _free_slug(article: Article, application: App, *, requested: str | None) -> str:
-    base = (
-        ingest.slugify(article.title, article.url or article.slug)
-        if article.url
-        else slugify_text(article.title, fallback="shared", max_length=48)
-    )
-    if requested:
-        base = re.sub(r"[^a-z0-9-]+", "-", requested.lower()).strip("-") or base
-    if application.library.get(base) is None and not (application.settings.library_dir / f"{base}.md").exists():
-        return base
-    for suffix in range(2, 100):
-        candidate = f"{base}-{suffix}"
-        if (
-            application.library.get(candidate) is None
-            and not (application.settings.library_dir / f"{candidate}.md").exists()
-        ):
-            return candidate
-    return f"{base}-{content_fingerprint(article)[:8]}"
+    return application.library_files.allocate_slug(article, requested=requested)
 
 
 @router.get("/api/transfer/export/{slug}")
@@ -305,22 +303,25 @@ def _share_pair_id(text: str, default_pair_id: str) -> str:
     return default_pair_id
 
 
-@router.post("/api/transfer/inspect")
-@router.post("/api/share/inspect")
+@router.post("/api/transfer/inspect", response_model=TransferInspectResponse)
+@router.post("/api/share/inspect", response_model=TransferInspectResponse)
 def inspect_share(body: ShareBody) -> dict[str, Any]:
     application = get_app()
     art_pair_id = _share_pair_id(body.text, application.active_pair.id)
-    return transfer.inspect(
+    report = transfer.inspect(
         body.text,
         library=application.library,
         deck=application.store.list_words(
             limit=5000, include_preview=False, language_pair=art_pair_id
         ),
     )
+    if not report["ok"]:
+        raise HTTPException(400, report.get("error") or "this does not look like a diglot lesson")
+    return report
 
 
-@router.post("/api/transfer/import")
-@router.post("/api/share/import")
+@router.post("/api/transfer/import", response_model=TransferImportResponse)
+@router.post("/api/share/import", response_model=TransferImportResponse)
 def import_share(body: ShareBody) -> dict[str, Any]:
     application = get_app()
     art_pair_id = _share_pair_id(body.text, application.active_pair.id)
@@ -336,11 +337,8 @@ def import_share(body: ShareBody) -> dict[str, Any]:
 
     article, _share, _intact = transfer.verify(body.text)
     assert article is not None
-    slug = _free_slug(article, application, requested=body.slug)
-    path = transfer.write(body.text, library_dir=application.settings.library_dir, slug=slug)
-    application.library.refresh()
-    entry = application.library.get(slug)
-    if entry is not None:
-        entry.path = path
+    slug, _path = application.library_files.write_shared_passage(
+        body.text, article, requested_slug=body.slug
+    )
     log.info("imported shared lesson %s (%d words)", slug, report["stats"]["words"])
     return {"slug": slug, "title": article.title, "report": report}

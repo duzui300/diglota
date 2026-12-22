@@ -11,24 +11,21 @@ from fastapi.responses import Response
 from ...config import is_local_base_url, parse_tts_voices, url_origin, validate_base_url
 from ...tts import (
     TTS_PRESETS,
-    TTSDiskCache,
     TTSError,
+    clear_remote_voices_cache,
     fetch_remote_voices,
     sample_sentence_for,
     synthesize_speech,
 )
 from ..deps import get_app
-from ..schemas import TTSSpeakBody, TTSTestBody
+from ..schemas import (
+    TTSCacheClearResponse,
+    TTSSpeakBody,
+    TTSTestBody,
+    TTSVoicesResponse,
+)
 
 router = APIRouter()
-
-
-def _cache_for(application: Any) -> TTSDiskCache:
-    cache = getattr(application, "_tts_cache", None)
-    if cache is None or cache.cache_dir != application.settings.tts_cache_dir:
-        cache = TTSDiskCache(application.settings.tts_cache_dir)
-        application._tts_cache = cache
-    return cache
 
 
 def _resolve_voice(application: Any, role: str, requested_voice: str | None) -> str:
@@ -47,12 +44,12 @@ def _resolve_voice(application: Any, role: str, requested_voice: str | None) -> 
     return "alloy"
 
 
-@router.get("/api/tts/voices")
-def tts_voices() -> dict[str, Any]:
+@router.get("/api/tts/voices", response_model=TTSVoicesResponse)
+def tts_voices(refresh: bool = False) -> dict[str, Any]:
     """Return active TTS provider info, available remote voices, presets, and cache stats."""
     application = get_app()
     endpoint = application.settings.resolve_tts()
-    cache = _cache_for(application)
+    cache = application.tts_cache
     voices: list[dict[str, str]] = []
     if endpoint.provider != "browser" and endpoint.ready:
         voices = fetch_remote_voices(
@@ -60,6 +57,7 @@ def tts_voices() -> dict[str, Any]:
             api_key=endpoint.api_key,
             provider=endpoint.provider,
             proxy=application.settings.proxy or None,
+            refresh=refresh,
         )
     return {
         "provider": endpoint.provider,
@@ -83,7 +81,7 @@ def tts_speak(body: TTSSpeakBody) -> Response:
         raise HTTPException(400, "TTS endpoint is not configured.")
 
     voice = _resolve_voice(application, body.role, body.voice)
-    cache = _cache_for(application)
+    cache = application.tts_cache
     try:
         result = synthesize_speech(
             base_url=endpoint.base_url,
@@ -181,9 +179,10 @@ def tts_test(body: TTSTestBody) -> Response:
     )
 
 
-@router.post("/api/tts/cache/clear")
+@router.post("/api/tts/cache/clear", response_model=TTSCacheClearResponse)
 def tts_cache_clear() -> dict[str, int]:
     """Delete all cached TTS audio clips from ``data/tts_cache/``."""
     application = get_app()
-    cache = _cache_for(application)
+    cache = application.tts_cache
+    clear_remote_voices_cache()
     return cache.clear()

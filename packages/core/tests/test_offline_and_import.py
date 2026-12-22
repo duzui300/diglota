@@ -6,7 +6,7 @@ import base64
 import io
 import sys
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -14,11 +14,11 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import fetch, ingest, levels  # noqa: E402
-from app.api import create_app  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.llm import LLMClient, LLMError, LLMResult  # noqa: E402
-from app.runtime import App  # noqa: E402
+from app import fetch, ingest, levels
+from app.api import create_app
+from app.config import Settings
+from app.llm import LLMClient, LLMError, LLMResult
+from app.runtime import App
 
 SAMPLE_LESSON = """### Article Identification & Preview
 
@@ -259,7 +259,7 @@ def test_deck_aware_weave_prompt_and_runtime_signals(offline_client):
     # Populate store with one mature word and one due/high-lapse word.
     w1 = application.store.add_word(term="camino", lemma="camino", gloss="path")
     w2 = application.store.add_word(term="neblina", lemma="neblina", gloss="mist")
-    past = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds")
+    past = (datetime.now(UTC) - timedelta(days=2)).isoformat(timespec="seconds")
     with application.store.write() as conn:
         conn.execute(
             "UPDATE cards SET state = 'review', interval_days = 30.0, reps = 6, lapses = 0 WHERE word_id = ?",
@@ -315,8 +315,7 @@ def test_settings_connection_probe_success_and_failure(offline_client, monkeypat
             "model": "gpt-4o-mini",
         },
     )
-    assert fail_resp.status_code == 200
+    assert fail_resp.status_code == 401
     fail_data = fail_resp.json()
-    assert fail_data["ok"] is False
     assert "401" in fail_data["detail"]
     assert "sk-secret-probe-key-9999" not in fail_data["detail"]

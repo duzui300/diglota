@@ -16,26 +16,25 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot, fetch, server, transfer, vocab  # noqa: E402
-from app.api.routes.vocabulary import _csv_safe  # noqa: E402
-from app.config import Settings, validate_base_url  # noqa: E402
-from app.glossary import Glossary  # noqa: E402
-from app.jobs import JobManager  # noqa: E402
-from app.languages import (  # noqa: E402
-    CrossScriptSegmenter,
+from app import diglot, fetch, server, transfer, vocab
+from app.api.routes.vocabulary import _csv_safe
+from app.config import Settings, validate_base_url
+from app.glossary import Glossary
+from app.jobs import JobManager
+from app.languages import (
     EN_ES_PAIR,
     EN_FR_PAIR,
     EN_PROFILE,
+    CrossScriptSegmenter,
     LanguagePair,
     LanguageProfile,
     get_pair,
     list_pairs,
     resolve_language_name,
 )
-from app.library import Library  # noqa: E402
-from app.llm import LLMClient, LLMError  # noqa: E402
-from app.store import Store  # noqa: E402
-
+from app.library import Library
+from app.llm import LLMClient, LLMError
+from app.store import Store
 
 # ---------------------------------------------------- language pairs: en-fr --
 
@@ -340,11 +339,12 @@ def test_security_helpers_base_url_csv_and_js_mime():
 
 def test_llm_strips_think_blocks_and_parses_cached_tokens(monkeypatch):
     import io
+
     from app.llm import LLMClient
 
     def fake_urlopen(request, timeout=None):
         body = json.loads(request.data.decode())
-        assert "reasoning_effort" not in body, "local/none effort should omit reasoning_effort"
+        assert body.get("reasoning_effort") == "none", "explicit none effort must be sent"
         payload = {
             "model": "qwen3:4b",
             "choices": [{
@@ -421,7 +421,10 @@ def test_lookup_fold_lemma_cache_and_singleflight(tmp_path, monkeypatch):
         results: list[dict] = []
         t1 = threading.Thread(target=lambda: results.append(app_inst.resolve_word("hablaba", "", None)))
         t2 = threading.Thread(target=lambda: results.append(app_inst.resolve_word("Hablaba!", "", None)))
-        t1.start(); t2.start(); t1.join(); t2.join()
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
         assert calls - before == 1, "concurrent clicks must coalesce into a single LLM call"
         assert len(results) == 2 and all(r["gloss"] == "to speak" for r in results)
 
@@ -568,6 +571,7 @@ def test_import_article_caches_focus_and_anchors_and_reports_usage(tmp_path):
 def test_llm_sse_streaming_and_http_400_param_autofallback(monkeypatch):
     import io
     import urllib.error
+
     from app.llm import LLMClient
 
     # 1. SSE streaming parses deltas, strips <think>, and reads usage.
@@ -579,7 +583,9 @@ def test_llm_sse_streaming_and_http_400_param_autofallback(monkeypatch):
     )
 
     class FakeSSEResponse(io.BytesIO):
-        headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+        def __init__(self, initial_bytes: bytes = b"") -> None:
+            super().__init__(initial_bytes)
+            self.headers = {"Content-Type": "text/event-stream; charset=utf-8"}
 
     monkeypatch.setattr("app.llm.urllib.request.urlopen", lambda req, timeout=None: FakeSSEResponse(sse_body))
     client = LLMClient("https://api.example.com/v1", "sk-1234567890", "stream-m", max_attempts=1)

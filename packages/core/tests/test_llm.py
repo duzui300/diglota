@@ -20,7 +20,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.llm import LLMClient, LLMError  # noqa: E402
+from app.llm import LLMClient, LLMError
 
 
 class FakeHTTP:
@@ -56,7 +56,7 @@ def test_a_truncated_answer_is_asked_for_again_with_more_room(client):
     """The retry is the whole point: the content was fine, it simply stopped."""
     llm, fake = client(('{"vocab": [{"term": "el río"', "length"),
                        ('{"vocab": [{"term": "el río"}], "grammar": []}', "stop"))
-    data, result = llm.complete_json("give me JSON", max_tokens=1000)
+    data, _result = llm.complete_json("give me JSON", max_tokens=1000)
     assert data == {"vocab": [{"term": "el río"}], "grammar": []}
     assert len(fake.asked) == 2
     assert fake.asked[0]["max_tokens"] == 1000
@@ -95,3 +95,58 @@ def test_an_empty_answer_is_still_an_error(client):
     llm, _ = client(("", "stop"))
     with pytest.raises(LLMError):
         llm.complete_json("give me JSON")
+
+
+def test_operation_cancelled_subclasses_propagate_through_complete(monkeypatch):
+    from app.errors import OperationCancelled
+    from app.ingest import _AbortWeave
+    from app.jobs import JobCancelled
+
+    class CustomCancelled(OperationCancelled):
+        pass
+
+    assert issubclass(JobCancelled, OperationCancelled)
+    assert issubclass(_AbortWeave, OperationCancelled)
+
+    calls = 0
+
+    def fail_on_call(request, timeout=None):
+        nonlocal calls
+        calls += 1
+        raise CustomCancelled("stopped by caller")
+
+    monkeypatch.setattr("app.llm.urllib.request.urlopen", fail_on_call)
+    llm = LLMClient("https://example.invalid/v1", "k", "scripted", max_attempts=3)
+    with pytest.raises(CustomCancelled, match="stopped by caller"):
+        llm.complete("hi")
+    assert calls == 1
+
+
+def test_net_read_bounded_enforces_limit_and_zero_arg_stub_fallback(monkeypatch):
+    from app import net
+    from app.llm import MAX_LLM_RESPONSE_BYTES
+
+    class ZeroArgStub:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        def read(self) -> bytes:
+            return self._data
+
+        def __enter__(self) -> ZeroArgStub:
+            return self
+
+        def __exit__(self, *args) -> bool:
+            return False
+
+    assert net.read_bounded(ZeroArgStub(b"hello"), 10) == b"hello"
+    with pytest.raises(net.NetError) as exc_info:
+        net.read_bounded(ZeroArgStub(b"x" * 11), 10)
+    assert exc_info.value.code == "too_large"
+
+    oversized = b"x" * (MAX_LLM_RESPONSE_BYTES + 1)
+    monkeypatch.setattr("app.llm.urllib.request.urlopen", lambda req, timeout=None: ZeroArgStub(oversized))
+    llm = LLMClient("https://example.invalid/v1", "k", "scripted", max_attempts=1)
+    with pytest.raises(LLMError, match="4 MiB"):
+        llm.complete("hi")
+

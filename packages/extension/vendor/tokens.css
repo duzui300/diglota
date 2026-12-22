@@ -26,6 +26,13 @@
   --warn:        oklch(45% 0.11 75);
   --bad:         oklch(48% 0.12 30);
 
+  --toast-bg:     oklch(24% 0.015 130);
+  --toast-fg:     oklch(97% 0.008 120);
+  --toast-err-bg: oklch(42% 0.13 28);
+  --toast-err-fg: oklch(97% 0.008 120);
+  --toast-ok-bg:  oklch(36% 0.07 245);
+  --toast-ok-fg:  oklch(97% 0.008 120);
+
   /* word-stage ordinal ramp, still the four steps of one teal */
   --stage-1:     oklch(55% 0.07 175);
   --stage-2:     oklch(48% 0.07 175);
@@ -59,6 +66,8 @@
   --container: 1240px;
   --gutter: 48px;
   --topbar-h: 64px;
+  --reader-bar-h: 56px;
+  --read-player-h: 56px;
 }
 
 :root[data-theme="sepia"] {
@@ -80,6 +89,13 @@
   --accent-on:   oklch(96% 0.012 80);
   --accent-soft: oklch(38% 0.07 245 / 0.10);
   --warn:        oklch(42% 0.11 75);
+  --bad:         oklch(44% 0.12 30);
+  --toast-bg:     oklch(24% 0.02 70);
+  --toast-fg:     oklch(96% 0.012 80);
+  --toast-err-bg: oklch(40% 0.13 28);
+  --toast-err-fg: oklch(96% 0.012 80);
+  --toast-ok-bg:  oklch(34% 0.07 245);
+  --toast-ok-fg:  oklch(96% 0.012 80);
   --stage-1:     oklch(51% 0.07 175);
   --stage-2:     oklch(45% 0.07 175);
   --stage-3:     oklch(38% 0.07 175);
@@ -115,6 +131,12 @@
   --good:        oklch(75% 0.08 155);
   --warn:        oklch(80% 0.10 80);
   --bad:         oklch(70% 0.10 30);
+  --toast-bg:     oklch(92% 0.01 110);
+  --toast-fg:     oklch(17% 0.012 150);
+  --toast-err-bg: oklch(74% 0.11 28);
+  --toast-err-fg: oklch(17% 0.012 150);
+  --toast-ok-bg:  oklch(80% 0.07 235);
+  --toast-ok-fg:  oklch(17% 0.012 150);
   --stage-1:     oklch(78% 0.06 175);
   --stage-2:     oklch(70% 0.07 175);
   --stage-3:     oklch(62% 0.07 175);

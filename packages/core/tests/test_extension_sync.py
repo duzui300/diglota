@@ -1205,7 +1205,11 @@ console.log('wave5b job-card + server checks passed');
 
 def test_wave5b_popup_selection_threshold_fallback_and_a11y_in_node() -> None:
     node = _require_node()
-    css_text = (EXT_DIR / "popup.css").read_text(encoding="utf-8")
+    css_text = (
+        (EXT_DIR / "vendor" / "components.css").read_text(encoding="utf-8")
+        + "\n"
+        + (EXT_DIR / "popup.css").read_text(encoding="utf-8")
+    )
     assert ":focus-visible" in css_text
     assert "min-height: 24px" in css_text
 
@@ -1408,4 +1412,732 @@ console.log('wave5b popup checks passed');
     )
     assert proc.returncode == 0, f"Wave 5B popup node checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave5b popup checks passed" in proc.stdout
+
+
+def test_wave6c_discovery_fast_path_and_abort_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const importLocal = (rel) => import(pathToFileURL(path.resolve(rel)).href);
+const { discoverServer, DEFAULT_CANDIDATE_URLS } = await importLocal('packages/extension/lib/server.js');
+
+// 1. Healthy lastBaseUrl fast-path: only 1 fetch call, skips all 6 DEFAULT_CANDIDATE_URLS
+{
+  const seenUrls = [];
+  const res = await discoverServer({
+    lastBaseUrl: 'http://127.0.0.1:18789',
+    fetchImpl: async (url) => {
+      seenUrls.push(url);
+      if (url === 'http://127.0.0.1:18789/api/status') {
+        return { ok: true, status: 200, json: async () => ({ app: 'diglota', mode: 'desktop' }) };
+      }
+      throw new Error(`Should not have probed ${url}`);
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.baseUrl, 'http://127.0.0.1:18789');
+  assert.deepEqual(seenUrls, ['http://127.0.0.1:18789/api/status']);
+}
+
+// 2. Fallback probing resolves on first healthy candidate and aborts remaining stalled probes
+{
+  const signalsByUrl = new Map();
+  const started = Date.now();
+  const res = await discoverServer({
+    timeoutMs: 800,
+    fetchImpl: (url, init) => {
+      signalsByUrl.set(url, init?.signal);
+      if (url === 'http://127.0.0.1:18788/api/status') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ app: 'diglota', mode: 'desktop' }),
+        });
+      }
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        }, { once: true });
+      });
+    },
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(res.ok, true);
+  assert.equal(res.baseUrl, 'http://127.0.0.1:18788');
+  assert.ok(elapsed < 400, `Expected fast resolution before 800ms timeout, took ${elapsed}ms`);
+  assert.equal(signalsByUrl.size, DEFAULT_CANDIDATE_URLS.length);
+  for (const [url, sig] of signalsByUrl.entries()) {
+    if (url !== 'http://127.0.0.1:18788/api/status') {
+      assert.equal(sig?.aborted, true, `Expected stalled probe ${url} to be aborted`);
+    }
+  }
+}
+
+// 3. origin_refused precedence preserved across savedUrl, lastBaseUrl, and fallback candidates
+{
+  const resSavedRefused = await discoverServer({
+    savedUrl: 'http://127.0.0.1:9999',
+    lastBaseUrl: 'http://127.0.0.1:18787',
+    fetchImpl: async (url) => {
+      if (url === 'http://127.0.0.1:9999/api/status') {
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({ detail: 'Extension origin refused' }),
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    },
+  });
+  assert.equal(resSavedRefused.ok, false);
+  assert.equal(resSavedRefused.code, 'origin_refused');
+
+  const resLastRefused = await discoverServer({
+    lastBaseUrl: 'http://127.0.0.1:18790',
+    fetchImpl: async (url) => {
+      if (url === 'http://127.0.0.1:18790/api/status') {
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({ detail: 'Extension origin refused' }),
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    },
+  });
+  assert.equal(resLastRefused.ok, false);
+  assert.equal(resLastRefused.code, 'origin_refused');
+}
+
+// 4. service-worker.js discoverCurrentServer reads STORAGE_KEYS.lastBaseUrl and reuses fast path
+{
+  const storage = { 'diglota.lastBaseUrl': 'http://127.0.0.1:18790' };
+  const listeners = { message: null };
+  const swFetchUrls = [];
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const out = {};
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            if (k in storage) out[k] = structuredClone(storage[k]);
+          }
+          return out;
+        },
+        async set(values) {
+          Object.assign(storage, structuredClone(values));
+        },
+      },
+    },
+    alarms: { async create() {}, async clear() {}, onAlarm: { addListener() {} } },
+    action: { async setBadgeBackgroundColor() {}, async setBadgeText() {} },
+    notifications: { async create() {}, onClicked: { addListener() {} } },
+    runtime: {
+      getURL: (p) => `chrome-extension://test/${p}`,
+      onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
+      onMessage: { addListener(fn) { listeners.message = fn; } },
+    },
+    contextMenus: { removeAll(cb) { cb?.(); }, create() {}, onClicked: { addListener() {} } },
+    tabs: { async create() {} },
+    scripting: { async executeScript() { return []; } },
+  };
+  globalThis.fetch = async (url) => {
+    swFetchUrls.push(url);
+    if (url === 'http://127.0.0.1:18790/api/status') {
+      return { ok: true, status: 200, json: async () => ({ app: 'diglota', mode: 'desktop' }) };
+    }
+    throw new Error(`Unexpected SW probe: ${url}`);
+  };
+
+  await importLocal('packages/extension/service-worker.js');
+  const sendMsg = (msg) => new Promise((resolve) => listeners.message(msg, {}, resolve));
+  const discovered = await sendMsg({ action: 'discover' });
+  assert.equal(discovered.ok, true);
+  assert.equal(discovered.baseUrl, 'http://127.0.0.1:18790');
+  assert.deepEqual(swFetchUrls, ['http://127.0.0.1:18790/api/status']);
+}
+
+console.log('wave6c discovery fast-path checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 6C discovery checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave6c discovery fast-path checks passed" in proc.stdout
+
+
+def test_wave6c_popup_parallel_boot_and_a11y_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const importLocal = (rel) => import(pathToFileURL(path.resolve(rel)).href);
+
+function makeEl(id = '', dataset = {}) {
+  const listeners = new Map();
+  const classes = new Set();
+  const attrs = new Map();
+  return {
+    id,
+    dataset: { ...dataset },
+    hidden: false,
+    disabled: false,
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    title: '',
+    scrollCalls: [],
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    removeAttribute(k) { attrs.delete(k); },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type) || [];
+      listeners.set(type, list.filter((f) => f !== fn));
+    },
+    async trigger(type, event = {}) {
+      for (const fn of [...(listeners.get(type) || [])]) {
+        await fn({ target: this, ...event });
+      }
+    },
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    scrollIntoView(opts) { this.scrollCalls.push(opts); },
+  };
+}
+
+const byId = new Map();
+for (const id of [
+  'status-pill', 'status-text', 'btn-theme', 'btn-options', 'btn-offline-options',
+  'btn-retry', 'btn-open-app-settings', 'btn-open-library', 'btn-switch-edit',
+  'btn-submit', 'offline-panel', 'offline-title', 'offline-desc', 'llm-warning',
+  'capture-section', 'weave-section', 'jobs-section', 'jobs-list', 'jobs-error',
+  'capture-loading', 'capture-error', 'capture-error-text', 'capture-ready',
+  'clip-title', 'clip-meta', 'clip-warnings', 'clip-lang-mismatch', 'excerpt-box',
+  'clip-excerpt', 'edit-text-field', 'clip-text', 'weave-controls-host',
+  'submit-error', 'mode-chips', 'clip-pair-row', 'clip-pair-select',
+  'live-polite', 'live-assertive',
+]) {
+  byId.set(id, makeEl(id));
+}
+const modePage = makeEl('', { mode: 'page' });
+const modeSel = makeEl('', { mode: 'selection' });
+const modeEdit = makeEl('', { mode: 'edit' });
+byId.get('mode-chips').querySelectorAll = (sel) => (sel === '[data-mode]' ? [modePage, modeSel, modeEdit] : []);
+byId.get('mode-chips').querySelector = (sel) => (sel === '[data-mode="selection"]' ? modeSel : null);
+
+globalThis.document = {
+  body: {},
+  documentElement: { dataset: {} },
+  getElementById: (id) => byId.get(id) || null,
+  querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+  querySelectorAll: () => [],
+};
+const windowListeners = new Map();
+globalThis.window = {
+  matchMedia: (q) => ({ matches: q === '(prefers-reduced-motion: reduce)' }),
+  addEventListener: (type, fn) => {
+    if (!windowListeners.has(type)) windowListeners.set(type, []);
+    windowListeners.get(type).push(fn);
+  },
+};
+
+const started = [];
+let resolveTheme, resolveGetState, resolveDiscover, resolveOptions, resolvePollNow;
+const themeGate = new Promise((r) => { resolveTheme = r; });
+const getStateGate = new Promise((r) => { resolveGetState = r; });
+const discoverGate = new Promise((r) => { resolveDiscover = r; });
+const optionsGate = new Promise((r) => { resolveOptions = r; });
+const pollNowGate = new Promise((r) => { resolvePollNow = r; });
+
+let inspectCalls = 0;
+let pollJobs = [];
+
+globalThis.chrome = {
+  storage: {
+    local: {
+      get: async () => {
+        started.push('initTheme');
+        await themeGate;
+        return { 'diglota.theme': 'paper' };
+      },
+      set: async () => {},
+    },
+  },
+  tabs: {
+    query: async () => {
+      started.push('captureActiveTab');
+      return [{ id: 1, url: 'https://example.com/article', title: 'Parallel Article' }];
+    },
+  },
+  scripting: {
+    executeScript: async () => [{
+      result: {
+        ok: true,
+        url: 'https://example.com/article',
+        title: 'Parallel Article',
+        html: '<html><body><p>Body text</p></body></html>',
+        selectionText: '',
+        fallbackText: '',
+      },
+    }],
+  },
+  runtime: {
+    openOptionsPage: () => {},
+    sendMessage: async (msg) => {
+      if (msg.action === 'getState') {
+        started.push('getState');
+        await getStateGate;
+        return { ok: true, jobs: pollJobs, choice: { level: 'B1', ratio: 0.4, weave: 'chunk' } };
+      }
+      if (msg.action === 'discover') {
+        started.push('discover');
+        await discoverGate;
+        return {
+          ok: true,
+          baseUrl: 'http://127.0.0.1:8787',
+          status: {
+            app: 'diglota',
+            mode: 'web',
+            weave_ready: true,
+            active_pair: 'en-es',
+            language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+          },
+        };
+      }
+      if (msg.action === 'pollNow') {
+        started.push('pollNow');
+        await pollNowGate;
+        return { ok: true, jobs: pollJobs };
+      }
+      if (msg.action === 'trackJob') {
+        pollJobs = [msg.job];
+        return { ok: true, jobs: pollJobs };
+      }
+      return { ok: true };
+    },
+  },
+};
+
+globalThis.fetch = async (url, init) => {
+  if (url.endsWith('/api/import/options')) {
+    started.push('options');
+    await optionsGate;
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        default_level: 'B1',
+        levels: [{ code: 'B1', name: 'Intermediate', grammar: '', suggested_ratio: 0.4 }],
+        amounts: [],
+        weaves: [],
+      }),
+    };
+  }
+  if (url.endsWith('/api/import/preview')) {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ description: 'Preview', ratio: 0.4 }) };
+  }
+  if (url.endsWith('/api/import/inspect')) {
+    inspectCalls += 1;
+    started.push('inspect');
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        ok: true,
+        title: 'Parallel Article',
+        words: 200,
+        paragraphs: 3,
+        plain_text: 'Body text',
+        excerpt: 'Body text',
+      }),
+    };
+  }
+  if (url.endsWith('/api/import') && init?.method === 'POST') {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ job_id: 'j-live', status: 'queued' }) };
+  }
+  if (url.endsWith('/api/jobs/j-live')) {
+    return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'j-live', status: 'failed', title: 'Parallel Article', error: 'Quota exceeded' }) };
+  }
+  throw new Error(`Unexpected fetch: ${url}`);
+};
+
+await importLocal('packages/extension/popup.js');
+await new Promise((r) => setTimeout(r, 10));
+
+// 1. All 4 startup tasks must start concurrently before discover resolves
+assert.ok(started.includes('initTheme'), 'initTheme must start before discover resolves');
+assert.ok(started.includes('getState'), 'getState must start before discover resolves');
+assert.ok(started.includes('discover'), 'discover must start immediately');
+assert.ok(started.includes('captureActiveTab'), 'captureActiveTab must start before discover resolves');
+
+// 2. Resolving discover must trigger POST /api/import/inspect WITHOUT waiting for options or pollNow
+resolveDiscover();
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(inspectCalls, 1, 'POST /api/import/inspect must fire without waiting for /api/import/options or pollNow');
+assert.ok(started.includes('options'), '/api/import/options must start right after discover');
+assert.ok(started.includes('pollNow'), 'pollNow must start right after discover');
+
+// Finish remaining boot gates
+resolveTheme();
+resolveGetState();
+resolveOptions();
+resolvePollNow();
+await new Promise((r) => setTimeout(r, 25));
+assert.ok(byId.get('weave-controls-host').innerHTML.includes('level-chips'), 'weave controls must render once options and getState resolve');
+
+// 3. Submit with prefers-reduced-motion: reduce must use behavior: 'auto' and announce job transitions
+await byId.get('btn-submit').trigger('click');
+await new Promise((r) => setTimeout(r, 40));
+
+const scrollCalls = byId.get('jobs-section').scrollCalls;
+assert.equal(scrollCalls.length, 1);
+assert.equal(scrollCalls[0].behavior, 'auto', 'reduced motion must use scrollIntoView behavior: auto');
+assert.match(byId.get('live-polite').textContent, /Weaving started: Parallel Article/);
+assert.match(byId.get('live-assertive').textContent, /Weaving failed: Parallel Article/);
+
+// 4. Repeated identical status must not re-announce
+byId.get('live-assertive').textContent = '';
+await byId.get('btn-retry').trigger('click');
+await new Promise((r) => setTimeout(r, 40));
+assert.equal(byId.get('live-assertive').textContent, '', 'unchanged job status must not re-announce');
+
+for (const fn of windowListeners.get('unload') || []) fn();
+console.log('wave6c popup parallel boot + a11y checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 6C popup checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave6c popup parallel boot + a11y checks passed" in proc.stdout
+
+
+def test_wave7c_diag_sync_glossary_retry_and_global_handlers() -> None:
+    ui_diag = (UI_JS_DIR / "lib" / "diag.js").read_text(encoding="utf-8")
+    ext_diag = (EXT_DIR / "vendor" / "diag.js").read_text(encoding="utf-8")
+    assert ui_diag == ext_diag, "packages/extension/vendor/diag.js drifted from packages/ui/static/js/lib/diag.js"
+
+    for rel, expected_scope in (
+        ("packages/ui/static/js/main.js", "installGlobalErrorHandlers('ui')"),
+        ("packages/extension/popup.js", "installGlobalErrorHandlers('extension-popup')"),
+        ("packages/extension/service-worker.js", "installGlobalErrorHandlers('extension-sw')"),
+    ):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert expected_scope in src, f"missing {expected_scope} in {rel}"
+
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const {
+  logWarn,
+  logError,
+  getRecentErrors,
+  clearRecentErrors,
+  installGlobalErrorHandlers,
+} = await importLocal('packages/ui/static/js/lib/diag.js');
+const {
+  ensureGlossary,
+  preloadArticleGlossary,
+  invalidateGlossary,
+  localEntry,
+} = await importLocal('packages/ui/static/js/lib/api.js');
+
+const warnLogs = [];
+const errorLogs = [];
+const origWarn = console.warn;
+const origError = console.error;
+console.warn = (...args) => warnLogs.push(args);
+console.error = (...args) => errorLogs.push(args);
+
+try {
+  // 1. diag.js structured logging, sensitive-key stripping, and bounded buffer
+  clearRecentErrors();
+  logWarn('test', 'Transient issue', new Error('boom'), {
+    slug: 'sample-lesson',
+    text: 'SECRET_ARTICLE_BODY',
+    selectionText: 'SECRET_SELECTION',
+    token: 'SECRET_TOKEN',
+  });
+  const recent = getRecentErrors();
+  assert.equal(recent.length, 1);
+  assert.equal(recent[0].level, 'warn');
+  assert.equal(recent[0].scope, 'test');
+  assert.equal(recent[0].error.message, 'boom');
+  assert.equal(recent[0].meta.slug, 'sample-lesson');
+  assert.equal('text' in recent[0].meta, false, 'sensitive key text must be stripped');
+  assert.equal('selectionText' in recent[0].meta, false, 'sensitive key selectionText must be stripped');
+  assert.equal('token' in recent[0].meta, false, 'sensitive key token must be stripped');
+  assert.match(String(warnLogs[0][0]), /^\[diglota\] \[test\] Transient issue$/);
+
+  for (let i = 0; i < 60; i += 1) {
+    logError('stress', `err-${i}`);
+  }
+  assert.equal(getRecentErrors().length, 50, 'recent error buffer must stay bounded at 50');
+
+  // 2. installGlobalErrorHandlers captures error and unhandledrejection idempotently
+  clearRecentErrors();
+  const listeners = new Map();
+  const fakeTarget = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners.get(type) || [];
+      listeners.set(type, arr.filter((item) => item !== fn));
+    },
+  };
+  const uninstall = installGlobalErrorHandlers('unit-scope', fakeTarget);
+  installGlobalErrorHandlers('unit-scope', fakeTarget); // idempotent
+  assert.equal(listeners.get('error').length, 1);
+  assert.equal(listeners.get('unhandledrejection').length, 1);
+
+  listeners.get('error')[0]({
+    error: new TypeError('bad state'),
+    filename: 'http://127.0.0.1:8787/static/js/main.js?secret=1#hash',
+    lineno: 42,
+    colno: 7,
+  });
+  listeners.get('unhandledrejection')[0]({ reason: new Error('async boom') });
+  const captured = getRecentErrors();
+  assert.equal(captured.length, 2);
+  assert.equal(captured[0].message, 'Uncaught error');
+  assert.equal(captured[0].meta.filename, 'http://127.0.0.1:8787/static/js/main.js');
+  assert.equal(captured[1].message, 'Unhandled promise rejection');
+  assert.equal(captured[1].error.message, 'async boom');
+  uninstall();
+  assert.equal(listeners.get('error').length, 0);
+
+  // 3. ensureGlossary and preloadArticleGlossary retry and recover after transient failure
+  invalidateGlossary();
+  clearRecentErrors();
+  let glossaryAttempts = 0;
+  let articleAttempts = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/api/glossary')) {
+      glossaryAttempts += 1;
+      if (glossaryAttempts === 1) {
+        return { ok: false, status: 503, text: async () => JSON.stringify({ detail: 'temporary outage' }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          entries: { 'w:casa': [{ lemma: 'casa', gloss: 'house', article: 'demo' }] },
+        }),
+      };
+    }
+    if (String(url).includes('/api/glossary/article/demo-article')) {
+      articleAttempts += 1;
+      if (articleAttempts === 1) {
+        throw new Error('network hiccup');
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          entries: { 'w:perro': [{ lemma: 'perro', gloss: 'dog', article: 'demo-article' }] },
+        }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const firstGlossary = await ensureGlossary();
+  assert.deepEqual(firstGlossary, {});
+  assert.equal(glossaryAttempts, 1);
+
+  const secondGlossary = await ensureGlossary();
+  assert.equal(glossaryAttempts, 2, 'second ensureGlossary call must retry after transient failure');
+  assert.equal(secondGlossary['w:casa'][0].gloss, 'house');
+  assert.equal(localEntry('casa', 'demo')?.gloss, 'house');
+
+  // Cached now — third call should not refetch
+  await ensureGlossary();
+  assert.equal(glossaryAttempts, 2);
+
+  const firstArticle = await preloadArticleGlossary('demo-article');
+  assert.deepEqual(firstArticle, {});
+  assert.equal(articleAttempts, 1);
+
+  const secondArticle = await preloadArticleGlossary('demo-article');
+  assert.equal(articleAttempts, 2, 'second preloadArticleGlossary call must retry after transient failure');
+  assert.equal(secondArticle['w:perro'][0].gloss, 'dog');
+  assert.equal(localEntry('perro', 'demo-article')?.gloss, 'dog');
+
+  // Cached now — third call should not refetch
+  await preloadArticleGlossary('demo-article');
+  assert.equal(articleAttempts, 2);
+
+  const apiWarns = getRecentErrors().filter((e) => e.scope === 'api' && e.level === 'warn');
+  assert.equal(apiWarns.length, 2, 'both transient glossary failures must be logged via diag.js');
+} finally {
+  console.warn = origWarn;
+  console.error = origError;
+}
+
+console.log('wave7c diag and glossary retry checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 7C diag/glossary checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave7c diag and glossary retry checks passed" in proc.stdout
+
+
+def test_native_node_test_suites() -> None:
+    node = _require_node()
+    proc = subprocess.run(
+        [node, "--test"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"node --test failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def _extract_top_level_css_selectors(css_text: str) -> list[str]:
+    """Return every individual top-level selector from a CSS stylesheet."""
+    import re
+
+    clean = re.sub(r"/\*.*?\*/", "", css_text, flags=re.S)
+    selectors: list[str] = []
+    i = 0
+    n = len(clean)
+    while i < n:
+        while i < n and clean[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        j = i
+        in_str: str | None = None
+        while j < n:
+            ch = clean[j]
+            if in_str:
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            else:
+                if ch in ('"', "'"):
+                    in_str = ch
+                elif ch in ("{", ";"):
+                    break
+            j += 1
+        if j >= n:
+            break
+        header = re.sub(r"\s+", " ", clean[i:j]).strip()
+        if clean[j] == ";":
+            i = j + 1
+            continue
+        depth = 1
+        k = j + 1
+        in_str = None
+        while k < n and depth > 0:
+            ch = clean[k]
+            if in_str:
+                if ch == "\\":
+                    k += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            else:
+                if ch in ('"', "'"):
+                    in_str = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+            k += 1
+        if header and not header.startswith("@"):
+            cur: list[str] = []
+            pdepth = 0
+            for ch in header:
+                if ch in "([":
+                    pdepth += 1
+                    cur.append(ch)
+                elif ch in ")]":
+                    pdepth -= 1
+                    cur.append(ch)
+                elif ch == "," and pdepth == 0:
+                    sel = "".join(cur).strip()
+                    if sel:
+                        selectors.append(sel)
+                    cur = []
+                else:
+                    cur.append(ch)
+            sel = "".join(cur).strip()
+            if sel:
+                selectors.append(sel)
+        i = k
+    return selectors
+
+
+def test_components_css_sync_and_style_css_no_duplicate_top_level_selectors() -> None:
+    ui_static = ROOT / "packages" / "ui" / "static"
+    src_components = ui_static / "components.css"
+    dst_components = EXT_DIR / "vendor" / "components.css"
+    assert src_components.is_file(), "packages/ui/static/components.css must exist"
+    assert dst_components.is_file(), "packages/extension/vendor/components.css must exist"
+    assert src_components.read_bytes() == dst_components.read_bytes(), (
+        "vendor/components.css must stay byte-identical to packages/ui/static/components.css"
+    )
+
+    sync_source = SYNC_SCRIPT.read_text(encoding="utf-8")
+    assert '"components.css"' in sync_source, "SYNC_MAP must include components.css"
+    proc = subprocess.run(
+        [sys.executable, str(SYNC_SCRIPT), "--check"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"sync --check failed:\n{proc.stdout}\n{proc.stderr}"
+
+    style_css = (ui_static / "style.css").read_text(encoding="utf-8")
+    selectors = _extract_top_level_css_selectors(style_css)
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for sel in selectors:
+        if sel in seen:
+            duplicates.append(sel)
+        seen.add(sel)
+    assert not duplicates, f"Duplicate top-level selectors in style.css: {duplicates[:20]}"
+
+
+
+
 

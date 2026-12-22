@@ -26,9 +26,9 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Callable
+from pathlib import Path, PureWindowsPath
 
 APP_NAME = "Diglota"
 APP_EXE = "Diglota.exe"
@@ -342,7 +342,7 @@ def _process_image(handle: int) -> str:
 
 
 def _is_app_executable(path: str) -> bool:
-    return Path(path).name.casefold() == APP_EXE.casefold()
+    return PureWindowsPath(path).name.casefold() == APP_EXE.casefold()
 
 
 def _find_app_window() -> int | None:

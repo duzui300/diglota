@@ -1,0 +1,523 @@
+"""Regression tests for IPA accuracy, normalization, and cross-word contamination fixes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from app.config import Settings
+from app.diglot import parse_article
+from app.glossary import Glossary
+from app.languages import EN_ES_PAIR, EN_FR_PAIR, normalize_ipa, spanish_to_ipa
+from app.lexicon import LexiconManager
+from app.runtime import App
+from app.services import LookupService
+from app.tutor import Tutor, cache_key
+
+# --------------------------------------------------------------------------- #
+# 1. Deterministic Spanish broad IPA transcriber: spanish_to_ipa()
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        # Explicit acute accents (final, penultimate, antepenultimate)
+        ("habló", "/aˈblo/"),
+        ("café", "/kaˈfe/"),
+        ("música", "/ˈmusika/"),
+        ("teléfono", "/teˈlefono/"),
+        ("árbol", "/ˈaɾbol/"),
+        ("lápiz", "/ˈlapis/"),
+        # Penultimate stress (ends in vowel, n, or s)
+        ("casa", "/ˈkasa/"),
+        ("hablo", "/ˈablo/"),
+        ("hablan", "/ˈablan/"),
+        ("hablaba", "/aˈblaba/"),
+        ("joven", "/ˈxoben/"),
+        ("lunes", "/ˈlunes/"),
+        ("esta", "/ˈesta/"),
+        ("está", "/esˈta/"),
+        # Final stress (ends in consonant other than n/s)
+        ("hablar", "/aˈblaɾ/"),
+        ("ciudad", "/sjuˈdad/"),
+        ("reloj", "/reˈlox/"),
+        ("feliz", "/feˈlis/"),
+        ("papel", "/paˈpel/"),
+        ("personal", "/peɾsoˈnal/"),
+        ("Paraguay", "/paɾaˈɡwaj/"),
+        # Unstressed monosyllabic function words vs stressed monosyllables
+        ("de", "/de/"),
+        ("la", "/la/"),
+        ("el", "/el/"),
+        ("se", "/se/"),
+        ("y", "/i/"),
+        ("que", "/ke/"),
+        ("sol", "/ˈsol/"),
+        ("sí", "/ˈsi/"),
+        ("más", "/ˈmas/"),
+        ("qué", "/ˈke/"),
+        ("muy", "/ˈmuj/"),
+        ("hoy", "/ˈoj/"),
+        # Diphthongs vs hiatus (including accented í/ú and silent h)
+        ("tierra", "/ˈtjera/"),
+        ("bueno", "/ˈbweno/"),
+        ("agua", "/ˈaɡwa/"),
+        ("nación", "/naˈsjon/"),
+        ("aire", "/ˈajɾe/"),
+        ("Europa", "/ewˈɾopa/"),
+        ("cuidado", "/kwiˈdado/"),
+        ("país", "/paˈis/"),
+        ("día", "/ˈdia/"),
+        ("río", "/ˈrio/"),
+        ("búho", "/ˈbuo/"),
+        ("había", "/aˈbia/"),
+        ("oír", "/oˈiɾ/"),
+        ("poeta", "/poˈeta/"),
+        ("leer", "/leˈeɾ/"),
+        ("ahora", "/aˈoɾa/"),
+        # -mente adverbs vs non-adverbs ending in -mente
+        ("rápidamente", "/ˌrapidaˈmente/"),
+        ("fácilmente", "/ˌfasilˈmente/"),
+        ("profundamente", "/pɾoˌfundaˈmente/"),
+        ("lentamente", "/ˌlentaˈmente/"),
+        ("mente", "/ˈmente/"),
+        ("comente", "/koˈmente/"),
+        ("demente", "/deˈmente/"),
+        # Digraphs & context-sensitive consonants
+        ("chico", "/ˈtʃiko/"),
+        ("mucho", "/ˈmutʃo/"),
+        ("llamar", "/ʝaˈmaɾ/"),
+        ("calle", "/ˈkaʝe/"),
+        ("niño", "/ˈniɲo/"),
+        ("español", "/espaˈɲol/"),
+        ("perro", "/ˈpero/"),
+        ("pero", "/ˈpeɾo/"),
+        ("rojo", "/ˈroxo/"),
+        ("alrededor", "/alredeˈdoɾ/"),
+        ("Enrique", "/enˈrike/"),
+        ("Israel", "/israˈel/"),
+        ("queso", "/ˈkeso/"),
+        ("quiero", "/ˈkjeɾo/"),
+        ("guerra", "/ˈɡera/"),
+        ("guitarra", "/ɡiˈtara/"),
+        ("seguir", "/seˈɡiɾ/"),
+        ("pingüino", "/pinˈɡwino/"),
+        ("vergüenza", "/beɾˈɡwensa/"),
+        ("gente", "/ˈxente/"),
+        ("girar", "/xiˈɾaɾ/"),
+        ("gato", "/ˈɡato/"),
+        ("jugar", "/xuˈɡaɾ/"),
+        ("cielo", "/ˈsjelo/"),
+        ("hacer", "/aˈseɾ/"),
+        ("acción", "/akˈsjon/"),
+        ("zapato", "/saˈpato/"),
+        ("vida", "/ˈbida/"),
+        ("vuelve", "/ˈbwelbe/"),
+        ("hola", "/ˈola/"),
+        ("huevo", "/ˈwebo/"),
+        ("examen", "/ekˈsamen/"),
+        ("éxito", "/ˈeksito/"),
+        ("xilófono", "/siˈlofono/"),
+        ("yo", "/ˈʝo/"),
+        ("ayer", "/aˈʝeɾ/"),
+        # Multi-word phrases and punctuation
+        ("se vuelve", "/se ˈbwelbe/"),
+        ("la casa", "/la ˈkasa/"),
+        ("el niño", "/el ˈniɲo/"),
+        ("más personal", "/ˈmas peɾsoˈnal/"),
+        ("sin embargo", "/sin emˈbaɾɡo/"),
+        ("¿Cómo estás?", "/ˈkomo esˈtas/"),
+    ],
+)
+def test_spanish_to_ipa_rules(word: str, expected: str) -> None:
+    assert spanish_to_ipa(word) == expected
+
+
+def test_spanish_to_ipa_rejects_empty_and_non_latin() -> None:
+    assert spanish_to_ipa("") is None
+    assert spanish_to_ipa("   ") is None
+    assert spanish_to_ipa(None) is None
+    assert spanish_to_ipa("12345!?") is None
+    assert spanish_to_ipa("商店街") is None
+    assert spanish_to_ipa("안녕하세요") is None
+
+
+# --------------------------------------------------------------------------- #
+# 2. IPA sanitizer / validator: normalize_ipa()
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("/aˈblaɾ/", "/aˈblaɾ/"),
+        ("[aˈblaɾ]", "/aˈblaɾ/"),
+        ("aˈblaɾ", "/aˈblaɾ/"),
+        ("  /bɔ̃.ʒuʁ/  ", "/bɔ̃.ʒuʁ/"),
+        ("[wa.zo]", "/wa.zo/"),
+        ("/ɕoːteŋɡai/", "/ɕoːteŋɡai/"),
+        ("/se  ˈbwelbe/", "/se ˈbwelbe/"),
+        ("/ˌrapidaˈmente/", "/ˌrapidaˈmente/"),
+    ],
+)
+def test_normalize_ipa_accepts_valid_inputs(raw: str, expected: str) -> None:
+    assert normalize_ipa(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        "",
+        "   ",
+        "//",
+        "[]",
+        "ah-BLAR",
+        "/ah-BLAR/",
+        "ka-sa",
+        "OH-lah",
+        "Pronounced ah-blar",
+        "IPA: /aˈblaɾ/",
+        "stress on the second syllable",
+        "n/a",
+        "none",
+        "123",
+        "/aˈblaɾ/ or /aˈbla/",
+        "...",
+        "ˈ",
+        "a" * 150,
+    ],
+)
+def test_normalize_ipa_rejects_invalid_inputs(raw: str | None) -> None:
+    assert normalize_ipa(raw) is None
+
+
+# --------------------------------------------------------------------------- #
+# 3. Glossary.build() cross-word IPA contamination regression tests
+# --------------------------------------------------------------------------- #
+
+
+def test_glossary_build_does_not_contaminate_stem_or_minimal_pairs() -> None:
+    doc = """### Article Identification & Preview
+
+- **Article Title:** Verb Forms
+- **Language Pair:** en-es
+
+# Verb Forms
+
+Ayer **habló** (*he spoke*) mucho,
+y antes **hablaba** (*used to speak*) despacio para **hablar** (*to speak*) bien.
+También **esta** (*this*) casa **está** (*is*) cerca.
+
+---
+
+### POST-READING ANCHORS
+
+**Recycled Vocabulary Box**
+
+- **hablo** (*I speak*)
+- **esta** (*this*)
+"""
+    article = parse_article(doc, fallback_slug="verb-forms")
+    assert article is not None
+    deck = [
+        {
+            "term": "hablar",
+            "lemma": "hablar",
+            "gloss": "to speak",
+            "ipa": "/aˈblaɾ/",
+            "pronunciation_note": "Silent h; final stress",
+        },
+        {
+            "term": "habló",
+            "lemma": "hablar",
+            "gloss": "spoke",
+            "ipa": "/aˈblo/",
+            "pronunciation_note": "Accent on final o",
+        },
+        {
+            "term": "está",
+            "lemma": "estar",
+            "gloss": "is",
+            "ipa": "/esˈta/",
+            "pronunciation_note": "Accent on final a",
+        },
+    ]
+    g = Glossary(pair=EN_ES_PAIR).build([article], deck)
+
+    # Exact surface matches receive the deck donor's IPA.
+    hablar = g.lookup("hablar")
+    assert hablar is not None and hablar.ipa == "/aˈblaɾ/"
+    hablo_accented = g.lookup("habló")
+    assert hablo_accented is not None and hablo_accented.ipa == "/aˈblo/"
+    esta_accented = g.lookup("está")
+    assert esta_accented is not None and esta_accented.ipa == "/esˈta/"
+
+    # Different inflections sharing stem s:habl must NOT receive hablar's or habló's IPA.
+    hablaba = g.lookup("hablaba")
+    assert hablaba is not None
+    assert hablaba.term == "hablaba"
+    assert hablaba.ipa is None
+    assert hablaba.pronunciation_note is None
+
+    # Accent minimal pairs sharing folded key w:hablo / w:esta must NOT contaminate each other.
+    hablo_entries = [e for e in g.entries["w:hablo"] if e.term.lower() == "hablo"]
+    assert hablo_entries
+    assert all(e.ipa is None for e in hablo_entries)
+    assert all(e.pronunciation_note is None for e in hablo_entries)
+
+    esta_entries = [e for e in g.entries["w:esta"] if e.term.lower() == "esta"]
+    assert esta_entries
+    assert all(e.ipa is None for e in esta_entries)
+    assert all(e.pronunciation_note is None for e in esta_entries)
+
+
+def test_glossary_absorb_deck_word_does_not_copy_inflected_ipa_to_lemma() -> None:
+    deck = [
+        {
+            "term": "hablaba",
+            "lemma": "hablar",
+            "gloss": "used to speak",
+            "ipa": "/aˈblaba/",
+            "pronunciation_note": "Penultimate stress on bla",
+        },
+    ]
+    g = Glossary(pair=EN_ES_PAIR).build([], deck)
+    inflected = g.lookup("hablaba")
+    lemma = g.lookup("hablar")
+    assert inflected is not None and inflected.ipa == "/aˈblaba/"
+    assert lemma is not None and lemma.term == "hablar"
+    assert lemma.ipa is None
+    assert lemma.pronunciation_note is None
+
+
+# --------------------------------------------------------------------------- #
+# 4. LookupService cache contamination & deterministic Spanish IPA tests
+# --------------------------------------------------------------------------- #
+
+
+def _make_app(tmp_path: Path) -> App:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    settings = Settings(data_dir=tmp_path / "data", corpus_dir=corpus_dir)
+    application = App(settings)
+    application.library.refresh()
+    return application
+
+
+def test_lookup_service_does_not_leak_ipa_across_fold_lemma_stem_cache(tmp_path: Path) -> None:
+    application = _make_app(tmp_path)
+    try:
+        pair = EN_ES_PAIR
+
+        class StubTutor:
+            def __init__(self) -> None:
+                self.pair = pair
+                self.client = SimpleNamespace(model="stub-model")
+
+            def gloss_word(self, *, word: str, sentence: str, article_title: str) -> dict[str, Any]:
+                return {
+                    "lemma": "hablar",
+                    "display": word,
+                    "pos": "verb",
+                    "gloss": "spoke",
+                    "ipa": spanish_to_ipa(word) or "",
+                    "pronunciation_note": f"note specific to {word}",
+                }
+
+        tutor = StubTutor()
+        service = LookupService(
+            store=application.store,
+            library=application.library,
+            lexicons=application.lexicons,
+            get_active_pair=lambda: pair,
+            get_lookup_tutor=lambda: tutor,  # type: ignore[arg-type]
+            ensure_glossary=application.ensure_glossary,
+        )
+
+        # 1. Look up "habló" -> caches exact, fold:hablo, lemma:hablar (without inflected IPA), stem:habl
+        res_hablo_acc = service.resolve_word("habló", "Él habló ayer.", None)
+        assert res_hablo_acc["ipa"] == "/aˈblo/"
+        assert res_hablo_acc["pronunciation_note"] == "note specific to habló"
+
+        # Lemma cache entry written from inflected "habló" must NOT store "habló"'s surface IPA/note.
+        lemma_cached = application.store.cache_get(cache_key("gloss", "lemma", "hablar", pair=pair))
+        assert lemma_cached is not None
+        assert "ipa" not in lemma_cached
+        assert "pronunciation_note" not in lemma_cached
+
+        # 2. Look up accent minimal pair "hablo" -> hits fold:hablo cache, must NOT get /aˈblo/ or habló's note!
+        res_hablo = service.resolve_word("hablo", "Yo hablo español.", None)
+        assert res_hablo["ipa"] == "/ˈablo/"
+        assert "pronunciation_note" not in res_hablo
+
+        # 3. Look up lemma "hablar" -> hits lemma:hablar cache, gets deterministic /aˈblaɾ/ and no stale note.
+        res_hablar = service.resolve_word("hablar", "Quiero hablar.", None)
+        assert res_hablar["ipa"] == "/aˈblaɾ/"
+        assert "pronunciation_note" not in res_hablar
+
+        # 4. Look up related inflection "hablaba" -> hits stem:habl cache, must NOT get /aˈblo/ or habló's note!
+        res_hablaba = service.resolve_word("hablaba", "Ella hablaba.", None)
+        assert res_hablaba["ipa"] == "/aˈblaba/"
+        assert "pronunciation_note" not in res_hablaba
+    finally:
+        application.store.close()
+
+
+def test_lookup_service_does_not_overwrite_lemma_cache_with_inflection_and_strips_for_french(tmp_path: Path) -> None:
+    application = _make_app(tmp_path)
+    try:
+        pair = EN_FR_PAIR
+
+        class StubFrenchTutor:
+            def __init__(self) -> None:
+                self.pair = pair
+                self.client = SimpleNamespace(model="stub-fr")
+                self.responses: dict[str, dict[str, Any]] = {
+                    "parler": {
+                        "lemma": "parler",
+                        "display": "parler",
+                        "pos": "verb",
+                        "gloss": "to speak",
+                        "ipa": "/paʁ.le/",
+                        "pronunciation_note": "Silent final r",
+                    },
+                    "parlons": {
+                        "lemma": "parler",
+                        "display": "parlons",
+                        "pos": "verb",
+                        "gloss": "we speak",
+                        "ipa": "/paʁ.lɔ̃/",
+                        "pronunciation_note": "Nasal -ons ending",
+                    },
+                }
+
+            def gloss_word(self, *, word: str, sentence: str, article_title: str) -> dict[str, Any]:
+                return dict(self.responses[word])
+
+        tutor = StubFrenchTutor()
+        service = LookupService(
+            store=application.store,
+            library=application.library,
+            lexicons=LexiconManager(tmp_path / "empty-lexicons"),
+            get_active_pair=lambda: pair,
+            get_lookup_tutor=lambda: tutor,  # type: ignore[arg-type]
+            ensure_glossary=application.ensure_glossary,
+        )
+
+        # Cache lemma "parler" first.
+        res_lemma = service.resolve_word("parler", "Je veux parler.", None)
+        assert res_lemma["ipa"] == "/paʁ.le/"
+
+        # Look up inflected "parlons" with deep=True so it hits tutor and writes caches.
+        res_infl = service.resolve_word("parlons", "Nous parlons.", None, deep=True)
+        assert res_infl["ipa"] == "/paʁ.lɔ̃/"
+
+        # gloss:lemma:parler must STILL hold parler's IPA, NOT parlons's IPA.
+        lemma_cached = application.store.cache_get(cache_key("gloss", "lemma", "parler", pair=pair))
+        assert lemma_cached is not None
+        assert lemma_cached["ipa"] == "/paʁ.le/"
+
+        # Looking up another inflection "parlent" via stem cache must strip parlons's stale IPA/note.
+        res_other = service.resolve_word("parlent", "Ils parlent.", None)
+        assert "ipa" not in res_other
+        assert "pronunciation_note" not in res_other
+    finally:
+        application.store.close()
+
+
+def test_lookup_service_populates_spanish_ipa_on_glossary_and_lexicon_hits(tmp_path: Path) -> None:
+    application = _make_app(tmp_path)
+    try:
+        doc = """### Article Identification & Preview
+
+- **Article Title:** Cafe Story
+- **Language Pair:** en-es
+
+# Cafe Story
+
+Tomamos **café** (*coffee*) en **la ciudad** (*the city*) y vimos **volverse** (*to become*).
+"""
+        article = parse_article(doc, fallback_slug="cafe-story")
+        assert article is not None
+        deck = [
+            {
+                "term": "volverse",
+                "lemma": "volverse",
+                "gloss": "to become",
+                "ipa": "/bolˈbeɾse/",
+                "pronunciation_note": "Stress on ber",
+            }
+        ]
+        g = Glossary(pair=EN_ES_PAIR).build([article], deck)
+
+        service = LookupService(
+            store=application.store,
+            library=application.library,
+            lexicons=application.lexicons,
+            get_active_pair=lambda: EN_ES_PAIR,
+            get_lookup_tutor=lambda: None,
+            ensure_glossary=lambda: g,
+        )
+
+        # Glossary hit with no stored IPA gets deterministic Spanish IPA.
+        cafe = service.resolve_word("café", "Tomamos café.", "cafe-story")
+        assert cafe["gloss"] == "coffee"
+        assert cafe["ipa"] == "/kaˈfe/"
+
+        # Non-exact stem hit in glossary ("vuelve" -> "volverse") strips stale IPA and computes surface IPA.
+        vuelve = service.resolve_word("vuelve", "Se vuelve.", "cafe-story")
+        assert vuelve["gloss"] == "to become"
+        assert vuelve["ipa"] == "/ˈbwelbe/"
+        assert "pronunciation_note" not in vuelve
+
+        # Bundled offline Spanish lexicon hit also receives deterministic Spanish IPA.
+        if application.lexicons.get("en-es") is not None:
+            lex_hit = service.resolve_word("tiempo", "Hace buen tiempo.", "cafe-story")
+            assert lex_hit["source"] == "lexicon"
+            assert lex_hit["ipa"] == "/ˈtjempo/"
+    finally:
+        application.store.close()
+
+
+# --------------------------------------------------------------------------- #
+# 5. Tutor.gloss_word() prompt, sanitization, and deterministic Spanish IPA
+# --------------------------------------------------------------------------- #
+
+
+def test_tutor_gloss_word_overrides_spanish_ipa_and_sanitizes_french_ipa() -> None:
+    class FakeClient:
+        is_local = False
+
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self.payload = payload
+            self.last_system = ""
+
+        def complete_json(self, prompt: str, *, system: str = "", **_kwargs: Any) -> tuple[dict[str, Any], None]:
+            self.last_system = system
+            return dict(self.payload), None
+
+    # Spanish: even when LLM hallucinates English respelling, Tutor outputs deterministic Spanish IPA.
+    es_client = FakeClient({"lemma": "hablar", "display": "habló", "gloss": "spoke", "ipa": "ah-BLOH"})
+    es_tutor = Tutor(es_client, pair=EN_ES_PAIR)  # type: ignore[arg-type]
+    es_res = es_tutor.gloss_word(word="habló", sentence="Él habló ayer.", article_title="Test")
+    assert es_res["ipa"] == "/aˈblo/"
+    assert "exact queried surface word" in es_client.last_system
+    assert "never English respellings" in es_client.last_system
+
+    # French: valid bracketed IPA is normalized to /.../; English respelling is rejected to "".
+    fr_valid_client = FakeClient({"lemma": "oiseau", "display": "oiseau", "gloss": "bird", "ipa": "[wa.zo]"})
+    fr_valid = Tutor(fr_valid_client, pair=EN_FR_PAIR).gloss_word(  # type: ignore[arg-type]
+        word="oiseau", sentence="Un oiseau.", article_title=""
+    )
+    assert fr_valid["ipa"] == "/wa.zo/"
+
+    fr_bad_client = FakeClient({"lemma": "oiseau", "display": "oiseau", "gloss": "bird", "ipa": "wah-ZOH"})
+    fr_bad = Tutor(fr_bad_client, pair=EN_FR_PAIR).gloss_word(  # type: ignore[arg-type]
+        word="oiseau", sentence="Un oiseau.", article_title=""
+    )
+    assert fr_bad["ipa"] == ""

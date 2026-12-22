@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 from ..types import LanguageProfile, ReadingAid, default_content_word, fold_text
 
 _FR_PROCLITICS = (

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Callable, Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Literal, overload
 
 from .. import srs
 from ..languages import DEFAULT_PAIR_ID, fold_text
@@ -20,12 +23,54 @@ _CARD_SELECT = """
 """
 
 _VALID_STAGES = frozenset({srs.NEW, srs.LEARNING, srs.YOUNG, srs.MATURE})
+_SEARCH_COLS = (
+    "term",
+    "lemma",
+    "gloss",
+    "pos",
+    "note",
+    "reading",
+    "hanja",
+    "ipa",
+    "context",
+    "article_slug",
+)
+_SEARCH_DELIM = "\x1f"
+
+
+def build_word_search_text(values: Any = None, **fields: Any) -> str:
+    """Pre-fold the searchable columns of a word row joined by ASCII unit separator."""
+    if values is None:
+        return _SEARCH_DELIM.join(fold_text(str(fields.get(col) or "")) for col in _SEARCH_COLS)
+    if isinstance(values, sqlite3.Row):
+        keys = set(values.keys())
+        return _SEARCH_DELIM.join(
+            fold_text(str(values[col] or "")) if col in keys else ""
+            for col in _SEARCH_COLS
+        )
+    return _SEARCH_DELIM.join(fold_text(str(values.get(col) or "")) for col in _SEARCH_COLS)
 _STAGE_CASE_SQL = f"""CASE
-    WHEN COALESCE(c.interval_days, 0.0) >= 21.0 THEN '{srs.MATURE}'
-    WHEN COALESCE(c.reps, 0) >= 1 AND COALESCE(c.interval_days, 0.0) >= 1.0 THEN '{srs.YOUNG}'
+    WHEN COALESCE(c.interval_days, 0.0) >= {srs.MATURE_INTERVAL_DAYS} THEN '{srs.MATURE}'
+    WHEN COALESCE(c.reps, 0) >= 1 AND COALESCE(c.interval_days, 0.0) >= {srs.YOUNG_INTERVAL_DAYS} THEN '{srs.YOUNG}'
     WHEN COALESCE(c.reps, 0) >= 1 OR COALESCE(c.state, '{srs.STATE_NEW}') IN ('{srs.STATE_LEARNING}', '{srs.STATE_RELEARNING}') THEN '{srs.LEARNING}'
     ELSE '{srs.NEW}'
 END"""
+
+
+class UndoReviewStatus(Enum):
+    """Typed outcome for :meth:`VocabularyRepo.undo_review`."""
+
+    RESTORED = "restored"
+    NOT_FOUND = "not_found"
+    NOT_LATEST = "not_latest"
+
+
+@dataclass(frozen=True)
+class UndoReviewResult:
+    """Result of attempting to undo a single card review."""
+
+    status: UndoReviewStatus
+    card: dict[str, Any] | None = None
 
 
 def _state_from_dict(data: dict[str, Any]) -> srs.CardState:
@@ -78,25 +123,40 @@ class VocabularyRepo:
     ) -> dict[str, Any]:
         """Save a word and create its recall card (idempotent and race-safe)."""
         key = (lemma or term).strip().lower()
+        clean_term = term.strip()
         stamp = now_iso()
+        search_text = build_word_search_text(
+            term=clean_term,
+            lemma=key,
+            gloss=gloss,
+            pos=pos,
+            note=note,
+            reading=reading,
+            hanja=hanja,
+            ipa=ipa,
+            context=context,
+            article_slug=article_slug,
+        )
         with self._db.write() as conn:
             existing = conn.execute(
                 "SELECT * FROM words WHERE language_pair = ? AND lemma = ?",
                 (language_pair, key),
             ).fetchone()
             if existing:
-                return dict(existing)
+                data = dict(existing)
+                data.pop("search_text", None)
+                return data
             cursor = conn.execute(
                 """INSERT INTO words (
                        lemma, term, gloss, pos, note,
                        reading, hanja, ipa, pronunciation_note,
-                       article_slug, context, created_at, language_pair
+                       article_slug, context, created_at, language_pair, search_text
                    )
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    key, term.strip(), gloss, pos, note,
+                    key, clean_term, gloss, pos, note,
                     reading, hanja, ipa, pronunciation_note,
-                    article_slug, context, stamp, language_pair,
+                    article_slug, context, stamp, language_pair, search_text,
                 ),
             )
             word_id = cursor.lastrowid
@@ -106,7 +166,9 @@ class VocabularyRepo:
             )
             row = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
         self._notify_change(language_pair)
-        return dict(row)
+        data = dict(row)
+        data.pop("search_text", None)
+        return data
 
     @staticmethod
     def _escape_like(text: str) -> str:
@@ -135,12 +197,20 @@ class VocabularyRepo:
         query = fold_text((search or "").strip())
         if query:
             pattern = f"%{self._escape_like(query)}%"
-            search_cols = (
-                "w.term", "w.lemma", "w.gloss", "w.pos", "w.note",
-                "w.reading", "w.hanja", "w.ipa", "w.context", "w.article_slug",
-            )
-            or_parts = [f"diglot_fold(COALESCE({col}, '')) LIKE ? ESCAPE '\\'" for col in search_cols]
-            params.extend([pattern] * len(search_cols))
+            fallback_parts = [
+                f"diglot_fold(COALESCE(w.{col}, '')) LIKE ? ESCAPE '\\'"
+                for col in _SEARCH_COLS
+            ]
+            fallback_sql = "(" + " OR ".join(fallback_parts) + ")"
+            if _SEARCH_DELIM in query:
+                or_parts = [fallback_sql]
+                params.extend([pattern] * len(_SEARCH_COLS))
+            else:
+                or_parts = [
+                    f"(CASE WHEN w.search_text IS NOT NULL THEN instr(w.search_text, ?) > 0 ELSE {fallback_sql} END)"
+                ]
+                params.append(query)
+                params.extend([pattern] * len(_SEARCH_COLS))
             slugs = [s for s in (article_slugs or ()) if s]
             if slugs:
                 placeholders = ", ".join("?" for _ in slugs)
@@ -170,6 +240,25 @@ class VocabularyRepo:
             self._word_row(row, include_preview=include_preview)
             for row in self._db.conn.execute(sql, params)
         ]
+
+    def list_glossary_words(
+        self,
+        *,
+        limit: int = 5000,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
+        """Return lightweight word-only rows for glossary building without joining cards."""
+        where_sql = " WHERE language_pair = ?" if language_pair else ""
+        params: list[Any] = [language_pair] if language_pair else []
+        params.append(max(1, int(limit)))
+        sql = f"""
+            SELECT term, lemma, gloss, pos, reading, hanja, ipa,
+                   pronunciation_note, language_pair
+              FROM words
+            {where_sql}
+             ORDER BY created_at DESC, id DESC LIMIT ?
+        """
+        return [dict(row) for row in self._db.conn.execute(sql, params)]
 
     def count_words(
         self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
@@ -260,17 +349,25 @@ class VocabularyRepo:
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return False
-        clause = ", ".join(f"{k} = ?" for k in updates)
         pair_id: str | None = None
         updated = False
+        select_cols = ", ".join(("language_pair", *_SEARCH_COLS))
         with self._db.write() as conn:
             row = conn.execute(
-                "SELECT language_pair FROM words WHERE id = ?", (word_id,)
+                f"SELECT {select_cols} FROM words WHERE id = ?", (word_id,)
             ).fetchone()
-            if row is not None:
-                pair_id = row["language_pair"]
+            if row is None:
+                return False
+            pair_id = row["language_pair"]
+            merged = {col: row[col] for col in _SEARCH_COLS}
+            for k, v in updates.items():
+                if k in merged:
+                    merged[k] = v
+            updates_with_search = {**updates, "search_text": build_word_search_text(merged)}
+            clause = ", ".join(f"{k} = ?" for k in updates_with_search)
             cursor = conn.execute(
-                f"UPDATE words SET {clause} WHERE id = ?", (*updates.values(), word_id)
+                f"UPDATE words SET {clause} WHERE id = ?",
+                (*updates_with_search.values(), word_id),
             )
             updated = cursor.rowcount > 0
         if updated:
@@ -286,6 +383,7 @@ class VocabularyRepo:
     @staticmethod
     def _word_row(row: sqlite3.Row, *, include_preview: bool = True) -> dict[str, Any]:
         data = dict(row)
+        data.pop("search_text", None)
         state = _state_from_dict(data)
         data["stability"] = round(state.stability, 4)
         data["difficulty"] = round(state.difficulty, 4)
@@ -400,6 +498,8 @@ class VocabularyRepo:
                 "INSERT INTO reviews (card_id, rating, reviewed_at, elapsed_ms, prev_state) VALUES (?, ?, ?, ?, ?)",
                 (card_id, rating_name, stamp, elapsed_ms, snapshot),
             )
+            if rev_cur.lastrowid is None:
+                raise RuntimeError("INSERT INTO reviews did not return a rowid")
             review_id = int(rev_cur.lastrowid)
             pair_id = row["language_pair"]
 
@@ -423,28 +523,30 @@ class VocabularyRepo:
 
     record_review = review_card
 
-    def undo_review(self, review_id: int) -> dict[str, Any] | None:
+    def _undo_review_result(self, review_id: int) -> UndoReviewResult:
         """Atomically delete ``review_id`` and restore the card's exact prior state."""
         with self._db.write() as conn:
             rev = conn.execute(
                 "SELECT id, card_id, reviewed_at, prev_state FROM reviews WHERE id = ?",
                 (review_id,),
             ).fetchone()
-            if rev is None or not rev["prev_state"]:
-                return None
+            if rev is None:
+                return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
             card_id = int(rev["card_id"])
             latest = conn.execute(
                 "SELECT MAX(id) FROM reviews WHERE card_id = ?",
                 (card_id,),
             ).fetchone()
             if latest is None or int(latest[0]) != int(rev["id"]):
-                return None
+                return UndoReviewResult(status=UndoReviewStatus.NOT_LATEST)
+            if not rev["prev_state"]:
+                return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
             try:
                 prev = json.loads(rev["prev_state"])
             except (TypeError, ValueError):
-                return None
+                return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
             if not isinstance(prev, dict):
-                return None
+                return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
 
             conn.execute(
                 """UPDATE cards
@@ -482,9 +584,31 @@ class VocabularyRepo:
                 (card_id,),
             ).fetchone()
         if restored is None:
-            return None
+            return UndoReviewResult(status=UndoReviewStatus.NOT_FOUND)
         self._notify_change(restored["language_pair"])
-        return self._card_row(restored)
+        return UndoReviewResult(
+            status=UndoReviewStatus.RESTORED,
+            card=self._card_row(restored),
+        )
+
+    @overload
+    def undo_review(
+        self, review_id: int, *, with_status: Literal[False] = False
+    ) -> dict[str, Any] | None: ...
+
+    @overload
+    def undo_review(
+        self, review_id: int, *, with_status: Literal[True]
+    ) -> UndoReviewResult: ...
+
+    def undo_review(
+        self, review_id: int, *, with_status: bool = False
+    ) -> dict[str, Any] | UndoReviewResult | None:
+        """Undo ``review_id`` and return either the restored card or a typed :class:`UndoReviewResult`."""
+        result = self._undo_review_result(review_id)
+        if with_status:
+            return result
+        return result.card
 
     def due_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         if language_pair:

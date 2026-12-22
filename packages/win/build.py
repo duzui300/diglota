@@ -34,7 +34,7 @@ SETUP_WORK = HERE / "build"
 PAYLOAD = SETUP_WORK / "payload.zip"
 
 sys.path.insert(0, str(HERE))
-from setup_common import UNINSTALL_EXE, VERSION          # noqa: E402
+from setup_common import UNINSTALL_EXE, VERSION  # noqa: E402
 
 
 def run(*args: str) -> None:

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,8 @@ from app.config import Settings
 from app.llm import LLMClient, LLMError
 from app.runtime import App
 from app.tutor import Tutor
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 class _FakeHTTPResponse:
@@ -74,6 +78,63 @@ def test_llm_stream_chat_falls_back_to_json_and_raises_on_error(monkeypatch):
     err_lines = [b'data: {"error":{"message":"rate limit"}}\n']
     monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: _FakeHTTPResponse(err_lines))
     with pytest.raises(LLMError, match="rate limit"):
+        list(client.stream_chat("sys", "hi"))
+
+
+def test_llm_stream_chat_downgrades_max_tokens_on_http_400_and_caches_cap(monkeypatch):
+    import io
+    import urllib.error
+
+    seen_budgets: list[int] = []
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        seen_budgets.append(body["max_tokens"])
+        if body["max_tokens"] > 4096:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                hdrs={},
+                fp=io.BytesIO(b'{"error":{"message":"max_tokens must be <= 4096"}}'),
+            )
+        lines = [
+            b'data: {"choices":[{"delta":{"content":"capped ok"}}]}\n',
+            b"data: [DONE]\n",
+        ]
+        return _FakeHTTPResponse(lines)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    client = LLMClient("https://example.invalid/v1", "sk-test", "demo")
+    assert list(client.stream_chat("sys", "hi", max_tokens=12000)) == ["capped ok"]
+    assert seen_budgets == [12000, 4096]
+
+    # Subsequent calls reuse the learned cap immediately without another 400 round-trip.
+    assert list(client.stream_chat("sys", "again", max_tokens=12000)) == ["capped ok"]
+    assert seen_budgets == [12000, 4096, 4096]
+
+
+def test_llm_stream_chat_propagates_operation_cancelled_and_enforces_size_limit(monkeypatch):
+    from app.errors import OperationCancelled
+    from app.llm import MAX_LLM_RESPONSE_BYTES
+
+    class CustomCancelled(OperationCancelled):
+        pass
+
+    def cancel_urlopen(req, timeout=None):
+        raise CustomCancelled("stream aborted")
+
+    monkeypatch.setattr("urllib.request.urlopen", cancel_urlopen)
+    client = LLMClient("https://example.invalid/v1", "sk-test", "demo")
+    with pytest.raises(CustomCancelled, match="stream aborted"):
+        list(client.stream_chat("sys", "hi"))
+
+    oversized = b'{"choices":[{"message":{"content":"' + (b"a" * (MAX_LLM_RESPONSE_BYTES + 128)) + b'"}}]}'
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=None: _FakeHTTPResponse([oversized], content_type="application/json"),
+    )
+    with pytest.raises(LLMError, match="4 MiB"):
         list(client.stream_chat("sys", "hi"))
 
 
@@ -140,3 +201,217 @@ def test_explain_and_translate_stream_routes_and_caching(tmp_path: Path):
         assert calls["translate"] == 1
     finally:
         application.store.close()
+
+
+def test_overlays_sse_coalesces_deltas_per_frame_and_cancels_cleanly() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node executable not available on PATH")
+
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+let rafSeq = 0;
+const rafQueue = new Map();
+globalThis.requestAnimationFrame = (fn) => {
+  const id = ++rafSeq;
+  rafQueue.set(id, fn);
+  return id;
+};
+globalThis.cancelAnimationFrame = (id) => {
+  rafQueue.delete(id);
+};
+
+let layoutReads = 0;
+const domWrites = { explain: 0, stream: 0, translate: 0 };
+const elements = new Map();
+
+function makeEl(id) {
+  const el = {
+    id,
+    hidden: false,
+    style: {},
+    _innerHTML: '',
+    _textContent: '',
+    offsetWidth: 340,
+    offsetHeight: 220,
+    attrs: new Map(),
+    get innerHTML() { return this._innerHTML; },
+    set innerHTML(v) {
+      this._innerHTML = String(v);
+      if (id === 'pop-explain-out') domWrites.explain += 1;
+      if (id === 'pop-stream-out') domWrites.stream += 1;
+      if (id === 'pop-body') {
+        if (this._innerHTML.includes('id="pop-stream-out"')) makeEl('pop-stream-out');
+        if (this._innerHTML.includes('id="pop-trans-out"')) makeEl('pop-trans-out');
+      }
+    },
+    get textContent() { return this._textContent; },
+    set textContent(v) {
+      this._textContent = String(v);
+      if (id === 'pop-trans-out') domWrites.translate += 1;
+    },
+    insertAdjacentHTML(_pos, html) {
+      this._innerHTML += String(html);
+      if (String(html).includes('id="pop-explain-out"')) makeEl('pop-explain-out');
+    },
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    removeAttribute(k) { this.attrs.delete(k); },
+    addEventListener() {},
+    remove() { elements.delete(id); },
+    focus() {},
+    querySelector(sel) {
+      if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+      return null;
+    },
+    getBoundingClientRect() {
+      layoutReads += 1;
+      return { left: 100, top: 120, bottom: 140, right: 180, width: 80, height: 20 };
+    },
+  };
+  elements.set(id, el);
+  return el;
+}
+
+['popover', 'pop-term', 'pop-sub', 'pop-body', 'pop-actions', 'live-polite', 'live-assertive', 'topbar'].forEach(makeEl);
+
+globalThis.window = { scrollX: 0, scrollY: 0, innerWidth: 1280, innerHeight: 800, addEventListener() {}, dispatchEvent() {} };
+globalThis.document = {
+  body: { classList: { contains: () => false } },
+  documentElement: { lang: 'en' },
+  getElementById: (id) => elements.get(id) || null,
+  querySelector: (sel) => {
+    if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+    if (sel === '.topbar') return elements.get('topbar');
+    return null;
+  },
+  querySelectorAll: () => [],
+};
+
+function makeSseResponse(chunks, { donePayload = null, holdBeforeDone = null } = {}) {
+  const enc = new TextEncoder();
+  let index = 0;
+  let sentDone = false;
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'text/event-stream; charset=utf-8' }),
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (index < chunks.length) {
+              const batch = chunks.slice(index).map((c) => `event: delta\ndata: ${JSON.stringify({ text: c })}\n\n`).join('');
+              index = chunks.length;
+              return { value: enc.encode(batch), done: false };
+            }
+            if (holdBeforeDone && !sentDone) await holdBeforeDone();
+            if (!sentDone && donePayload) {
+              sentDone = true;
+              const frame = `event: done\ndata: ${JSON.stringify(donePayload)}\n\n`;
+              return { value: enc.encode(frame), done: false };
+            }
+            return { value: undefined, done: true };
+          },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+}
+
+const overlays = await importLocal('packages/ui/static/js/components/overlays.js');
+const anchor = {
+  getBoundingClientRect() {
+    layoutReads += 1;
+    return { left: 100, top: 120, bottom: 140, right: 180, width: 80, height: 20 };
+  },
+};
+
+// 1. Burst of 100 delta chunks in explainPassage -> 1 scheduled rAF render + 1 placePopover, then sync onDone flush.
+let releaseDone;
+let markDeltasDelivered;
+const deltasDelivered = new Promise((r) => { markDeltasDelivered = r; });
+const hold = () => {
+  markDeltasDelivered();
+  return new Promise((r) => { releaseDone = r; });
+};
+const hundred = Array.from({ length: 100 }, (_, i) => `tok${i} `);
+globalThis.fetch = async () => makeSseResponse(hundred, {
+  donePayload: { explanation: 'Final explanation' },
+  holdBeforeDone: hold,
+});
+
+overlays.showLookupPanel('hola', anchor, '');
+rafQueue.clear();
+domWrites.explain = 0;
+layoutReads = 0;
+const p1 = overlays.explainPassage('hola', 'Hola mundo.', anchor);
+await deltasDelivered;
+
+assert.equal(rafQueue.size, 1, '100 deltas within a frame must schedule only 1 rAF');
+assert.equal(domWrites.explain, 0, 'no delta DOM write before rAF fires');
+const readsBeforeRaf = layoutReads;
+
+// Flush the single animation frame.
+const [[fid1, cb1]] = [...rafQueue.entries()];
+rafQueue.delete(fid1);
+cb1();
+assert.equal(domWrites.explain, 1, 'single rAF must perform exactly 1 DOM write for 100 deltas');
+assert.ok(layoutReads > readsBeforeRaf, 'placePopover must run once in the rAF callback');
+assert.ok(elements.get('pop-explain-out').innerHTML.includes('tok99'));
+
+// Now release done -> renders final text synchronously.
+releaseDone();
+await p1;
+assert.ok(elements.get('pop-explain-out').innerHTML.includes('Final explanation'));
+
+// 2. streamSelectionExplain: 100 deltas + immediate done in same stream -> cancels queued rAF, renders final synchronously.
+globalThis.fetch = async () => makeSseResponse(hundred, {
+  donePayload: { explanation: 'Immediate cached explanation' },
+});
+domWrites.stream = 0;
+rafQueue.clear();
+await overlays.streamSelectionExplain('hola mundo', anchor);
+assert.equal(rafQueue.size, 0, 'onDone must cancel any queued rAF');
+assert.equal(domWrites.stream, 0, 'queued delta frame must not run after immediate onDone');
+assert.ok(elements.get('pop-body').innerHTML.includes('Immediate cached explanation'));
+
+// 3. streamSelectionTranslate: closePopover mid-stream cancels queued rAF so stale text never writes.
+let releaseTrans;
+let markTransDelivered;
+const transDelivered = new Promise((r) => { markTransDelivered = r; });
+const holdTrans = () => {
+  markTransDelivered();
+  return new Promise((r) => { releaseTrans = r; });
+};
+globalThis.fetch = async () => makeSseResponse(hundred, {
+  donePayload: { translation: 'Hello world' },
+  holdBeforeDone: holdTrans,
+});
+domWrites.translate = 0;
+rafQueue.clear();
+const p3 = overlays.streamSelectionTranslate('hola', 'English', anchor);
+await transDelivered;
+assert.equal(rafQueue.size, 1, 'translate deltas must queue 1 rAF');
+overlays.closePopover({ restore: false });
+assert.equal(rafQueue.size, 0, 'closePopover must cancel queued rAF');
+releaseTrans();
+await p3;
+assert.equal(domWrites.translate, 0, 'closed popover must never receive late delta writes');
+process.exit(0);
+"""
+    res = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"Node SSE test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+

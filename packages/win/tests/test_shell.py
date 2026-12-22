@@ -20,10 +20,8 @@ WIN = Path(__file__).resolve().parents[1]          # packages/win
 sys.path.insert(0, str(WIN))
 sys.path.insert(0, str(WIN.parent / "core"))
 
-from diglota_win import shell  # noqa: E402
-
 from app.config import Settings  # noqa: E402
-
+from diglota_win import shell  # noqa: E402
 
 AREA = (0, 0, 1707, 1019)   # 2560x1600 at 150%, taskbar excluded
 

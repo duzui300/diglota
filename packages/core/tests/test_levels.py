@@ -16,8 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import levels  # noqa: E402
-
+from app import levels
 
 # ------------------------------------------------------------------ lookup --
 
@@ -261,6 +260,6 @@ def test_the_grain_does_not_change_the_amount():
     """Three dials, independent. Choosing whole sentences must not quietly move
     the number the reader set."""
     level = levels.resolve_level("B1")
-    for weave in levels.BY_WEAVE:
+    for _weave in levels.BY_WEAVE:
         assert levels.clamp_ratio(0.45, level) == 0.45
         assert levels.clamp_ratio(None, level) == level.suggested_ratio

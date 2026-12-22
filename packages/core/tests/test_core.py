@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot  # noqa: E402
-from app import ingest  # noqa: E402
-from app import levels  # noqa: E402
-from app import srs  # noqa: E402
-from app import vocab  # noqa: E402
-from app.store import Store  # noqa: E402
+from app import (
+    diglot,
+    ingest,
+    levels,
+    srs,
+    vocab,
+)
+from app.store import Store
 
-NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 9, 22, 12, 0, tzinfo=UTC)
 
 
 # --------------------------------------------------------------------- srs --
@@ -440,7 +443,7 @@ def test_redistribute_gives_up_rather_than_losing_text():
 def long_paragraph(spanish_fraction: float) -> str:
     spanish = "el gato negro está en la casa grande y el perro duerme"
     english = "the cat is in the big house and the dog is sleeping nearby now"
-    take = int(round(spanish_fraction * 10))
+    take = round(spanish_fraction * 10)
     return " ".join([spanish] * take + [english] * (10 - take))
 
 
@@ -488,7 +491,7 @@ def test_a_retry_corrects_against_what_was_asked_not_against_the_target():
     swung the next ask to 79%. The loop oscillated instead of converging, which
     is exactly the failure the correction was added to fix.
     """
-    from app import levels, ingest
+    from app import ingest, levels
     from app.llm import LLMResult
 
     # Two passages with known mixtures, long enough that the length gate is not
@@ -561,7 +564,7 @@ def test_a_retry_asks_for_a_corrected_number_and_says_so():
     """An attempt that overshoots by 8 points is retried asking for 8 points
     less, and the note says what it is retrying at, so the import report shows
     the correction rather than just another failure."""
-    from app import levels, ingest
+    from app import ingest, levels
     from app.llm import LLMResult
 
     over = ("El gato está en la casa y el perro duerme en el jardín. " * 12)
@@ -590,7 +593,7 @@ def test_a_retry_asks_for_a_corrected_number_and_says_so():
     first, second = tutor.client.prompts[0], tutor.client.prompts[1]
     assert "30%" in first
     # The retry asks for something lower, not the same number again.
-    assert "30%" not in [line for line in second.splitlines() if line.startswith("Amount:")][0]
+    assert "30%" not in next(line for line in second.splitlines() if line.startswith("Amount:"))
 
 
 def test_prompt_carries_the_levels_register():
@@ -1026,7 +1029,7 @@ def test_frequent_lookups_can_skip_function_words(store):
         store.log_lookup(term="genoma", lemma="genoma")
 
     everything = store.frequent_lookups(minimum=2)
-    assert [row["lemma"] for row in everything][0] == "del", "it really is looked up most"
+    assert next(row["lemma"] for row in everything) == "del", "it really is looked up most"
 
     filtered = store.frequent_lookups(minimum=2, skip={"del", "a", "la"})
     assert [row["lemma"] for row in filtered] == ["genoma"]

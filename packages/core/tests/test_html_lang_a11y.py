@@ -214,3 +214,91 @@ console.log('html lang a11y unit checks passed');
     )
     assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "html lang a11y unit checks passed" in proc.stdout
+
+
+def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
+    node = _require_node()
+    index_html = (ROOT / "packages" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+    reader_js = (ROOT / "packages" / "ui" / "static" / "js" / "views" / "reader.js").read_text(encoding="utf-8")
+    speech_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "speech.js").read_text(encoding="utf-8")
+    read_player_js = (ROOT / "packages" / "ui" / "static" / "js" / "components" / "read-player.js").read_text(
+        encoding="utf-8"
+    )
+
+    # Static accessible names in index.html match visible text and label icon-like buttons.
+    assert 'id="font-down" title="Smaller text" aria-label="Decrease text size"><span aria-hidden="true">A−</span>' in index_html
+    assert 'id="font-up" title="Larger text" aria-label="Increase text size"><span aria-hidden="true">A+</span>' in index_html
+    assert 'id="player-prev" title="Previous sentence" aria-label="Previous sentence"><span aria-hidden="true">‹</span> Previous' in index_html
+    assert 'id="player-stop" title="Stop reading aloud (Esc)" aria-label="Close read aloud">Close' in index_html
+    assert 'id="player-rate" title="Playback speed (- / +)" aria-label="Playback speed 1.0×">1.0×' in index_html
+
+    # Dynamic player aria-label sync in read-player.js and re-exported from speech.js.
+    assert "'Play read aloud (R)'" in read_player_js
+    assert "'Pause read aloud (R)'" in read_player_js
+    assert "`Playback speed ${label}`" in read_player_js
+    assert "PLAYER_TOGGLE_ARIA_LABELS" in speech_js
+    assert "formatPlaybackSpeedAriaLabel" in speech_js
+
+    # <bdi> isolation and reading-mode-scoped #prose dir in reader.js.
+    assert '<bdi class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</bdi>' in reader_js
+    assert 'id="prose" dir="${proseDirection(prefs.readingMode)}"' in reader_js
+    assert "diglota:reading-mode-changed" in reader_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const {
+  proseDirection,
+  setLanguagePair,
+  targetDirAttr,
+} = await importLocal('packages/ui/static/js/lib/language.js');
+
+// LTR base + LTR target -> always ltr
+setLanguagePair({
+  id: 'en-es',
+  base: { code: 'en', name: 'English', direction: 'ltr' },
+  target: { code: 'es', name: 'Spanish', direction: 'ltr' },
+});
+assert.equal(proseDirection('bilingual'), 'ltr');
+assert.equal(proseDirection('fade'), 'ltr');
+assert.equal(proseDirection('target'), 'ltr');
+assert.equal(targetDirAttr(), '');
+
+// LTR base + RTL target -> ltr in Diglot/Fade, rtl only in Target-only
+setLanguagePair({
+  id: 'en-ar',
+  base: { code: 'en', name: 'English', direction: 'ltr' },
+  target: { code: 'ar', name: 'Arabic', direction: 'rtl' },
+});
+assert.equal(proseDirection('bilingual'), 'ltr');
+assert.equal(proseDirection('fade'), 'ltr');
+assert.equal(proseDirection('target'), 'rtl');
+assert.equal(targetDirAttr(), ' dir="rtl"');
+
+// RTL base + LTR target -> rtl in Diglot/Fade/Target
+setLanguagePair({
+  id: 'ar-en',
+  base: { code: 'ar', name: 'Arabic', direction: 'rtl' },
+  target: { code: 'en', name: 'English', direction: 'ltr' },
+});
+assert.equal(proseDirection('bilingual'), 'rtl');
+assert.equal(proseDirection('fade'), 'rtl');
+assert.equal(proseDirection('target'), 'rtl');
+assert.equal(targetDirAttr(), '');
+
+console.log('proseDirection unit checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "proseDirection unit checks passed" in proc.stdout
+

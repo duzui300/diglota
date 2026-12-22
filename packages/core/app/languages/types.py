@@ -13,130 +13,43 @@ single call to :func:`app.languages.builder.build_pair` or
 
 from __future__ import annotations
 
-import hashlib
 import re
 import unicodedata
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol, Sequence
+from typing import Any
 
-# --------------------------------------------------------------------------- #
-# Canonical script-aware text utilities
-# --------------------------------------------------------------------------- #
-
-_SLUG_RE = re.compile(r"[^a-z0-9]+")
-
-_SENTENCE_BOUNDARY_RE = re.compile(
-    r"(?P<cjk>[。！？]+[」』\"”'’)\]]*)"
-    r"|(?P<latin>[.!?…]+[\"”'’)\]]*)(?=\s+|$)"
+from .prompts import (
+    translation_system_prompt as _translation_system_prompt,
+)
+from .prompts import (
+    tutor_system_prompt as _tutor_system_prompt,
+)
+from .scripts import script_predicate
+from .segmenters import (
+    CrossScriptSegmenter,
+    DiglotSegmenter,
+    SameScriptHMMSegmenter,
+    viterbi_decode,
+)
+from .text import (
+    _KANJI_CHAR_RE,
+    _build_abbrev_re,
+    _split_sentences_impl,
+    default_content_word,
+    default_head_word,
+    fold_text,
+    slugify_text,
+    union_word_patterns,
 )
 
-
-def fold_text(text: str) -> str:
-    """Lowercase and strip combining diacritics (``atención`` -> ``atencion``).
-
-    Safe for Latin and Cyrillic scripts; for scripts where NFD decomposes base
-    characters semantically (such as Hangul), callers can supply a custom
-    ``folder`` on :class:`LanguageProfile`.
-    """
-    decomposed = unicodedata.normalize("NFD", (text or "").lower())
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-
-
-def slugify_text(text: str, fallback: str = "article", *, max_length: int = 80) -> str:
-    """Turn a title into a portable ASCII filename slug.
-
-    Pure non-ASCII titles (for example Japanese or Korean) receive a
-    deterministic short SHA-1 suffix so distinct titles never collide on
-    ``fallback``.
-    """
-    raw = (text or "").strip()
-    folded = fold_text(raw)
-    slug = _SLUG_RE.sub("-", folded).strip("-")
-    if slug:
-        return slug[:max_length].strip("-") or fallback
-    if not raw:
-        return fallback
-    normalized = unicodedata.normalize("NFKC", raw)
-    digest = hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:10]
-    base = _SLUG_RE.sub("-", fold_text(fallback)).strip("-") or "article"
-    return f"{base}-{digest}"[:max_length].strip("-")
-
-
-def default_head_word(term: str) -> str:
-    """The first word of a possibly multi-word entry."""
-    return re.split(r"[\s/,(]", (term or "").strip(), maxsplit=1)[0]
-
-
-def default_content_word(term: str) -> str:
-    """The longest token in a phrase, used as a heuristic content head."""
-    pieces = [p for p in re.split(r"[\s/,(]+", (term or "").strip()) if p]
-    if not pieces:
-        return (term or "").strip()
-    if len(pieces) == 1:
-        return pieces[0]
-    return max(pieces, key=len)
-
-
-def _build_abbrev_re(abbreviations: Sequence[str]) -> re.Pattern[str] | None:
-    cleaned = tuple(dict.fromkeys(item.strip() for item in abbreviations if item and item.strip()))
-    if not cleaned:
-        return None
-    joined = "|".join(re.escape(item) for item in cleaned)
-    return re.compile(rf"(?:\b[A-Z]\.|(?i:\b(?:{joined})\.))$")
-
-
-def _split_sentences_impl(text: str, abbrev_re: re.Pattern[str] | None) -> list[str]:
-    """Split prose into sentences across both spaced Latin and unspaced CJK scripts."""
-    source = (text or "").strip()
-    if not source:
-        return []
-
-    sentences: list[str] = []
-    start = 0
-    for match in _SENTENCE_BOUNDARY_RE.finditer(source):
-        end = match.end()
-        if match.group("latin") is not None and abbrev_re is not None:
-            candidate = source[start:end].rstrip()
-            if abbrev_re.search(candidate):
-                continue
-        piece = source[start:end].strip()
-        if piece:
-            sentences.append(piece)
-        start = end
-        while start < len(source) and source[start].isspace():
-            start += 1
-
-    tail = source[start:].strip()
-    if tail:
-        sentences.append(tail)
-    return sentences
+# Backwards-compatible alias for tests importing the former private helper.
+_script_predicate = script_predicate
 
 
 # --------------------------------------------------------------------------- #
 # Language profile
 # --------------------------------------------------------------------------- #
-
-
-_KANJI_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3005]")
-_SIMPLE_WORD_CLASS_RE = re.compile(
-    r"^\[([^\]]+)\]\+(?:\(\?:\['’\]\[[^\]]+\]\+\)\*)?$"
-)
-
-
-def union_word_patterns(pattern_a: str, pattern_b: str) -> re.Pattern[str]:
-    """Build a combined word regex for same-script pairs without splitting accented words."""
-    if pattern_a == pattern_b:
-        return re.compile(pattern_a)
-    match_a = _SIMPLE_WORD_CLASS_RE.fullmatch(pattern_a)
-    match_b = _SIMPLE_WORD_CLASS_RE.fullmatch(pattern_b)
-    if match_a and match_b:
-        chars = match_a.group(1) + match_b.group(1)
-        has_apos = "['’]" in pattern_a or "['’]" in pattern_b
-        if has_apos:
-            return re.compile(rf"[{chars}]+(?:['’][{chars}]+)*")
-        return re.compile(rf"[{chars}]+")
-    first, second = (pattern_a, pattern_b) if len(pattern_a) >= len(pattern_b) else (pattern_b, pattern_a)
-    return re.compile(rf"(?:{first})|(?:{second})")
 
 
 @dataclass(frozen=True)
@@ -352,6 +265,7 @@ class LanguageProfile:
             "min_stem_length": self.min_stem_length,
             "min_source_length": self.min_source_length,
             "derived_suffixes": list(self.derived_suffixes),
+            "abbreviations": list(self.abbreviations),
             "stem_rules": dict(self.stem_rules),
             "tts_locales": list(self.tts_locales),
             "tts_rate": self.tts_rate,
@@ -361,225 +275,6 @@ class LanguageProfile:
             ),
             "stopwords": sorted(self._folded_stopwords),
         }
-
-
-# --------------------------------------------------------------------------- #
-# Segmenter protocol and built-in implementations
-# --------------------------------------------------------------------------- #
-
-
-class DiglotSegmenter(Protocol):
-    """Classifies token runs inside a mixed base/target diglot passage."""
-
-    base_code: str
-    target_code: str
-
-    def word_score(self, word: str) -> float:
-        """Positive leans target language, negative leans base language, 0 undecided."""
-        ...
-
-    def decode(
-        self,
-        scores: Sequence[float],
-        weights: Sequence[float] | None = None,
-        soft_break: Sequence[bool] | None = None,
-    ) -> list[int]:
-        """Return 0 (base language) or 1 (target language) for each token."""
-        ...
-
-    def has_target_language(self, text: str) -> bool:
-        """Fast check for whether a short string contains target-language evidence."""
-        ...
-
-
-@dataclass(frozen=True)
-class SameScriptHMMSegmenter:
-    """Two-state Viterbi HMM segmenter for same-script language pairs (e.g., EN/ES, EN/FR)."""
-
-    base_code: str
-    target_code: str
-    base_words: frozenset[str]
-    target_words: frozenset[str]
-    ambiguous_words: frozenset[str]
-    target_accents: frozenset[str]
-    target_suffixes: tuple[str, ...]
-    base_suffixes: tuple[str, ...]
-    word_re: re.Pattern[str]
-    base_accents: frozenset[str] = frozenset()
-    switch_penalty: float = 1.8
-    punctuated_switch: float = 0.40
-
-    _all_ambiguous: frozenset[str] = field(init=False, repr=False, compare=False)
-    _folded_base: frozenset[str] = field(init=False, repr=False, compare=False)
-    _folded_target: frozenset[str] = field(init=False, repr=False, compare=False)
-    _target_only_accents: frozenset[str] = field(init=False, repr=False, compare=False)
-    _base_only_accents: frozenset[str] = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        folded_base = frozenset(fold_text(w) for w in self.base_words if w)
-        folded_target = frozenset(fold_text(w) for w in self.target_words if w)
-        folded_ambig = frozenset(fold_text(w) for w in self.ambiguous_words if w)
-        object.__setattr__(self, "_folded_base", folded_base)
-        object.__setattr__(self, "_folded_target", folded_target)
-        object.__setattr__(self, "_all_ambiguous", folded_ambig | (folded_base & folded_target))
-        object.__setattr__(self, "_target_only_accents", self.target_accents - self.base_accents)
-        object.__setattr__(self, "_base_only_accents", self.base_accents - self.target_accents)
-
-    def word_score(self, word: str) -> float:
-        if not word:
-            return 0.0
-        has_target_accent = any(ch in self._target_only_accents for ch in word)
-        has_base_accent = any(ch in self._base_only_accents for ch in word)
-        if has_target_accent and not has_base_accent:
-            return 2.5
-        if has_base_accent and not has_target_accent:
-            return -2.5
-        folded = fold_text(word)
-        if not folded or folded in self._all_ambiguous:
-            return 0.0
-        if folded in self._folded_target:
-            return 1.2
-        if folded in self._folded_base:
-            return -1.2
-        if len(folded) > 4 and folded.endswith(self.target_suffixes):
-            return 0.9
-        if len(folded) > 5 and folded.endswith(self.base_suffixes):
-            return -0.5
-        return 0.0
-
-    def decode(
-        self,
-        scores: Sequence[float],
-        weights: Sequence[float] | None = None,
-        soft_break: Sequence[bool] | None = None,
-    ) -> list[int]:
-        if not scores:
-            return []
-        w_list = list(weights) if weights is not None else [1.0] * len(scores)
-        sb_list = list(soft_break) if soft_break is not None else [False] * len(scores)
-
-        emit = [s * w for s, w in zip(scores, w_list)]
-        penalty = [
-            0.0,
-            *(
-                self.switch_penalty * self.punctuated_switch if soft else self.switch_penalty
-                for soft in sb_list[1:]
-            ),
-        ]
-
-        cost = [emit[0], -emit[0]]
-        back: list[tuple[int, int]] = [(0, 0)]
-
-        for i in range(1, len(emit)):
-            value = emit[i]
-            switch = penalty[i]
-            stay_base, from_target = cost[0], cost[1] + switch
-            stay_target, from_base = cost[1], cost[0] + switch
-            back.append((0 if stay_base <= from_target else 1, 1 if stay_target <= from_base else 0))
-            cost = [min(stay_base, from_target) + value, min(stay_target, from_base) - value]
-
-        state = 0 if cost[0] <= cost[1] else 1
-        labels = [state]
-        for i in range(len(emit) - 1, 0, -1):
-            state = back[i][state]
-            labels.append(state)
-        labels.reverse()
-        return labels
-
-    def has_target_language(self, text: str) -> bool:
-        if any(ch in self._target_only_accents for ch in text):
-            return True
-        return any(self.word_score(w) > 0 for w in self.word_re.findall(text))
-
-
-def _script_predicate(script: str) -> Callable[[str], bool]:
-    """Return a character predicate for a Unicode writing system."""
-    if script == "cjk":
-        return lambda ch: ("\u4e00" <= ch <= "\u9fff") or ("\u3400" <= ch <= "\u4dbf")
-    if script == "kana":
-        return lambda ch: (
-            ("\u3040" <= ch <= "\u30ff")
-            or ("\u4e00" <= ch <= "\u9fff")
-            or ("\u3400" <= ch <= "\u4dbf")
-            or ch in ("\u3005", "\u30fc")
-        )
-    if script == "hangul":
-        return lambda ch: (
-            ("\uac00" <= ch <= "\ud7af")
-            or ("\u1100" <= ch <= "\u11ff")
-            or ("\u3130" <= ch <= "\u318f")
-        )
-    if script == "cyrillic":
-        return lambda ch: "\u0400" <= ch <= "\u04ff"
-    if script == "arabic":
-        return lambda ch: "\u0600" <= ch <= "\u06ff"
-    if script == "greek":
-        return lambda ch: "\u0370" <= ch <= "\u03ff"
-    if script == "devanagari":
-        return lambda ch: "\u0900" <= ch <= "\u097f"
-    if script == "thai":
-        return lambda ch: "\u0e00" <= ch <= "\u0e7f"
-    if script == "hebrew":
-        return lambda ch: "\u0590" <= ch <= "\u05ff"
-    return lambda ch: ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("\u00c0" <= ch <= "\u024f")
-
-
-@dataclass(frozen=True)
-class CrossScriptSegmenter:
-    """Zero-lexicon segmenter for pairs written in distinct scripts (e.g. EN/ZH, JA/KO)."""
-
-    base_code: str
-    target_code: str
-    base_script: str
-    target_script: str
-    switch_penalty: float = 0.6
-
-    def word_score(self, word: str) -> float:
-        if not word:
-            return 0.0
-        is_target = _script_predicate(self.target_script)
-        is_base = _script_predicate(self.base_script)
-        t_count = sum(1 for ch in word if is_target(ch) and not is_base(ch))
-        b_count = sum(1 for ch in word if is_base(ch) and not is_target(ch))
-        if t_count > b_count:
-            return 2.5
-        if b_count > t_count:
-            return -2.5
-        if self.base_script == "cjk" and self.target_script == "kana" and any(is_base(ch) for ch in word):
-            return -0.5
-        return 0.0
-
-    def decode(
-        self,
-        scores: Sequence[float],
-        weights: Sequence[float] | None = None,
-        soft_break: Sequence[bool] | None = None,
-    ) -> list[int]:
-        if not scores:
-            return []
-        w_list = list(weights) if weights is not None else [1.0] * len(scores)
-        emit = [s * w for s, w in zip(scores, w_list)]
-        cost = [emit[0], -emit[0]]
-        back: list[tuple[int, int]] = [(0, 0)]
-        sw = self.switch_penalty
-        for i in range(1, len(emit)):
-            v = emit[i]
-            stay_b, from_t = cost[0], cost[1] + sw
-            stay_t, from_b = cost[1], cost[0] + sw
-            back.append((0 if stay_b <= from_t else 1, 1 if stay_t <= from_b else 0))
-            cost = [min(stay_b, from_t) + v, min(stay_t, from_b) - v]
-        state = 0 if cost[0] <= cost[1] else 1
-        labels = [state]
-        for i in range(len(emit) - 1, 0, -1):
-            state = back[i][state]
-            labels.append(state)
-        labels.reverse()
-        return labels
-
-    def has_target_language(self, text: str) -> bool:
-        is_target = _script_predicate(self.target_script)
-        is_base = _script_predicate(self.base_script)
-        return any(is_target(ch) and not is_base(ch) for ch in (text or ""))
 
 
 # --------------------------------------------------------------------------- #
@@ -646,21 +341,11 @@ class LanguagePair:
 
     def system_prompt(self) -> str:
         """Tutor system prompt parameterized for this language pair."""
-        return (
-            f"You are the tutor inside a diglot reader: an app where a {self.base.name} speaker "
-            f"learns {self.target.name} by reading articles that weave {self.target.name} into "
-            f"{self.base.name} prose. You are precise, you never pad, and you always answer in "
-            f"the JSON shape you are asked for. Glosses and explanations are in {self.base.name}; "
-            f"target-language material stays in {self.target.name}."
-        )
+        return _tutor_system_prompt(self.base.name, self.target.name)
 
     def translation_system_prompt(self, target_name: str) -> str:
         """System prompt for direct sentence translation into an arbitrary target language."""
-        return (
-            f"You are a precise translator inside a language-learning reader. "
-            f"Translate faithfully into {target_name} and return only the translation, "
-            f"with no commentary or extra markup."
-        )
+        return _translation_system_prompt(target_name)
 
     def active_reading_aids(self) -> list[dict[str, Any]]:
         """Reading aids applicable to this pair across base and target roles."""
@@ -693,3 +378,21 @@ class LanguagePair:
                 for name, low, high, desc in self.shelves
             ],
         }
+
+
+__all__ = [
+    "CrossScriptSegmenter",
+    "DiglotSegmenter",
+    "LanguagePair",
+    "LanguageProfile",
+    "ReadingAid",
+    "SameScriptHMMSegmenter",
+    "_script_predicate",
+    "default_content_word",
+    "default_head_word",
+    "fold_text",
+    "script_predicate",
+    "slugify_text",
+    "union_word_patterns",
+    "viterbi_decode",
+]

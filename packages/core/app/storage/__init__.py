@@ -8,11 +8,11 @@ from .vocabulary import VocabularyRepo
 
 __all__ = [
     "DEAD_V4_TABLES",
+    "SCHEMA",
+    "SCHEMA_VERSION",
     "Database",
     "OpsRepo",
     "ReadingRepo",
-    "SCHEMA",
-    "SCHEMA_VERSION",
     "VocabularyRepo",
     "days_ago",
     "migrate",

@@ -9,14 +9,22 @@ from fastapi import APIRouter, HTTPException
 
 from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
+from ...services import LibraryFileError
 from ..deps import get_app, require_article
-from ..schemas import ProgressBody
+from ..schemas import (
+    ArticleDetailResponse,
+    DeleteArticleResponse,
+    LibraryResponse,
+    OkResponse,
+    ProgressBody,
+    StatsResponse,
+)
 
 log = logging.getLogger("diglot")
 router = APIRouter()
 
 
-@router.get("/api/library")
+@router.get("/api/library", response_model=LibraryResponse)
 def library() -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
@@ -59,7 +67,7 @@ def _pick_next_lesson(
     return None
 
 
-@router.get("/api/article/{slug}")
+@router.get("/api/article/{slug}", response_model=ArticleDetailResponse)
 def article(slug: str) -> dict[str, Any]:
     application = get_app()
     entry = require_article(application, slug)
@@ -76,14 +84,17 @@ def article(slug: str) -> dict[str, Any]:
         return loaded_deck
 
     data = entry.to_dict(with_blocks=True)
-    data["coverage"] = application.library.coverage(
-        entry.article, deck_rev=deck_rev, deck_provider=load_deck
-    )
-    data["progress"] = application.store.progress_for(slug, language_pair=art_pair_id)
-    data["focus"] = [pair.to_dict() for pair in entry.article.focus_pairs()]
     known, known_stages = application.article_deck_view(
         art_pair_id, deck_rev=deck_rev, deck_provider=load_deck
     )
+    data["coverage"] = application.library.coverage(
+        entry.article,
+        deck_rev=deck_rev,
+        deck_provider=load_deck,
+        known_stems=set(known_stages["stems"].keys()),
+    )
+    data["progress"] = application.store.progress_for(slug, language_pair=art_pair_id)
+    data["focus"] = [pair.to_dict() for pair in entry.article.focus_pairs()]
     data["known"] = known
     data["known_stages"] = known_stages
     entries = application.library.all(pair_id=art_pair_id)
@@ -92,56 +103,30 @@ def article(slug: str) -> dict[str, Any]:
     return data
 
 
-@router.delete("/api/article/{slug}")
+@router.delete("/api/article/{slug}", response_model=DeleteArticleResponse)
 def delete_article(slug: str) -> dict[str, Any]:
     """Remove a lesson this app made, and what the reader accumulated on it."""
     application = get_app()
-    entry = application.library.get(slug)
-    if entry is None:
-        raise HTTPException(404, f"no article {slug}")
-    if not entry.imported:
-        raise HTTPException(
-            409,
-            f"“{entry.article.title}” is one of your own files, in "
-            f"{application.settings.corpus_dir}. The app reads that folder and does not "
-            "delete from it. Remove the file there and it will disappear from the library.",
+    try:
+        result = application.library_files.delete_article_file(
+            slug, active_pair_id=application.active_pair.id
         )
-    if entry.path is None:
-        raise HTTPException(409, "this lesson has no file to delete")
-
-    library_dir = application.settings.library_dir.resolve()
-    path = entry.path.resolve()
-    if not path.is_relative_to(library_dir):
-        raise HTTPException(409, f"refusing to delete {path}, which is outside the app's library folder")
-    if application.library.passages_per_file().get(str(entry.path), 1) > 1:
-        raise HTTPException(
-            409, "this file holds more than one passage, so deleting it would take the others too"
-        )
-
-    pair_id = application.active_pair.id
-    art_pair_id = getattr(entry.article, "language_pair", pair_id)
-    path.unlink(missing_ok=True)
-    application.store.forget_article(slug, language_pair=art_pair_id)
-    application.library.refresh()
-    log.info("deleted lesson %s (%s)", slug, path)
+    except LibraryFileError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from None
     return {
-        "slug": slug,
-        "removed": str(path),
-        "articles": len(application.library.all(pair_id=pair_id)),
-        "words_kept": application.store.word_count(language_pair=pair_id),
+        "slug": result.slug,
+        "removed": str(result.removed),
+        "articles": result.articles,
+        "words_kept": result.words_kept,
     }
 
 
-@router.post("/api/article/{slug}/progress")
+@router.post("/api/article/{slug}/progress", response_model=OkResponse)
 def save_progress(slug: str, body: ProgressBody) -> dict[str, Any]:
     """Save reading position and completion state for an article."""
     application = get_app()
-    entry = application.library.get(slug)
-    art_pair = (
-        get_pair_or_default(getattr(entry.article, "language_pair", None))
-        if entry is not None
-        else application.active_pair
-    )
+    entry = require_article(application, slug)
+    art_pair = get_pair_or_default(getattr(entry.article, "language_pair", None))
     pair_id = art_pair.id
     seconds = max(0, int(body.seconds or 0))
     position = min(max(body.position, 0.0), 1.0) if body.position is not None else None
@@ -155,7 +140,7 @@ def save_progress(slug: str, body: ProgressBody) -> dict[str, Any]:
     return {"ok": True}
 
 
-@router.get("/api/stats")
+@router.get("/api/stats", response_model=StatsResponse)
 def stats() -> dict[str, Any]:
     """Lightweight reading and vocabulary progress summary for the active language pair."""
     application = get_app()

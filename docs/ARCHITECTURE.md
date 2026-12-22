@@ -2,7 +2,7 @@
 
 Diglota is a local-first bilingual reading app built on one Python FastAPI engine, a zero-build ES-module web UI, and an optional Windows `pywebview` desktop shell.
 
-This document covers the repository layout, module boundaries, SQLite schema v5, and concurrency and security invariants. See [`API.md`](API.md) for HTTP and SSE routes, [`LANGUAGE_PAIRS.md`](LANGUAGE_PAIRS.md) for language profiles and pairs, and [`DEVELOPMENT.md`](DEVELOPMENT.md) for testing and packaging.
+This document covers the repository layout, module boundaries, SQLite schema v6, offline lexicons, pluggable TTS, and concurrency and security invariants. See [`API.md`](API.md) for HTTP and SSE routes, [`LANGUAGE_PAIRS.md`](LANGUAGE_PAIRS.md) for language profiles and pairs, and [`DEVELOPMENT.md`](DEVELOPMENT.md) for testing and packaging.
 
 ---
 
@@ -24,13 +24,13 @@ flowchart LR
     end
 
     subgraph Core["packages/core/app/"]
-        API["api/ (FastAPI Factory, Host/CSRF/Extension CORS Middleware, 6 Route Modules)"]
+        API["api/ (FastAPI Factory, Host/CSRF/Extension CORS Middleware, 7 Route Modules)"]
         FacadeS["server.py (Compatibility Facade)"]
         Runtime["runtime.py (Thread-Safe App Container)"]
-        Domain["Domain Modules (diglot, vocab, glossary, library, levels, transfer, net, fetch, ingest, llm, tutor, srs, jobs)"]
+        Domain["Domain Modules (diglot, vocab, glossary, lexicon, tts, library, levels, transfer, net, fetch, ingest, llm, tutor, srs, jobs)"]
         LangPy["languages/ (Profiles, Pair Builder, Registry, Segmenters)"]
         FacadeDB["store.py (Store Facade)"]
-        Storage["storage/ (Database Pool, Schema v5, 3 Domain Repos)"]
+        Storage["storage/ (Database Pool, Schema v6, 3 Domain Repos)"]
     end
 
     Browser --> Frontend
@@ -45,7 +45,8 @@ flowchart LR
     Domain --> LangPy
     Runtime --> FacadeDB
     FacadeDB --> Storage
-    Storage --> SQLite[("data/diglot.db (SQLite WAL, v5)")]
+    Storage --> SQLite[("data/diglot.db (SQLite WAL, v6)")]
+    Domain --> Lexicons[("lexicons/*.db & data/tts_cache/")]
     Domain --> Disk[("corpus/*.md & data/library/*.md")]
 ```
 
@@ -63,10 +64,10 @@ flowchart LR
 │   │   │   │   ├── builder.py        # build_pair() automatic segmenter & shelf assembly
 │   │   │   │   ├── registry.py       # Thread-safe LanguageRegistry with pair aliases
 │   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py
-│   │   │   │   └── pairs/            # en_es.py, en_fr.py, ja_ko.py
+│   │   │   │   └── pairs/            # en_es.py, en_fr.py, ja_ko.py, en_ja.py, en_ko.py
 │   │   │   ├── storage/              # Modular SQLite persistence
 │   │   │   │   ├── db.py             # Thread-tracked pool, BEGIN IMMEDIATE transactions, backup/reset
-│   │   │   │   ├── schema.py         # 8-table DDL + PRAGMA user_version = 5 migrations
+│   │   │   │   ├── schema.py         # 8-table DDL + PRAGMA user_version = 6 migrations
 │   │   │   │   ├── vocabulary.py     # Words, FSRS-4.5 cards, reviews, undo, Anki export
 │   │   │   │   ├── reading.py        # Progress, lookups, 30-day activity, streak, stats
 │   │   │   │   └── ops.py            # Prompt-versioned AI cache and background job persistence
@@ -74,7 +75,7 @@ flowchart LR
 │   │   │   │   ├── __init__.py       # create_app(), lifespan, CSRF guard, JS MIME static handler
 │   │   │   │   ├── deps.py           # get_app(), require_tutor(), require_weave_tutor(), require_article()
 │   │   │   │   ├── schemas.py        # Pydantic request models
-│   │   │   │   └── routes/           # system, library, vocabulary, exercises, imports, jobs (6 modules)
+│   │   │   │   └── routes/           # system, library, vocabulary, exercises, imports, jobs, tts (7 modules)
 │   │   │   ├── runtime.py            # Thread-safe App container (hot model reload, glossary cache, singleflight lookup)
 │   │   │   ├── server.py             # Compatibility facade exporting app, App, ctx, schemas, and route callables
 │   │   │   ├── store.py              # Store facade composing VocabularyRepo, ReadingRepo, and OpsRepo
@@ -82,6 +83,8 @@ flowchart LR
 │   │   │   ├── diglot.py             # Diglot Markdown parser & span segmenter
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
 │   │   │   ├── glossary.py           # Offline morphological glossary mined from corpus + deck
+│   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
+│   │   │   ├── tts.py                # Pluggable OpenAI-compatible TTS client & LRU disk cache (data/tts_cache/)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
 │   │   │   ├── levels.py             # CEFR levels, target-share presets (15% to 75%), and weave grains
 │   │   │   ├── transfer.py           # diglot/1 portable Markdown export, digest verification, and import
@@ -97,9 +100,10 @@ flowchart LR
 │   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests
-├── corpus/                           # 13 starter lessons (7 en-es, 4 en-fr, 2 ja-ko)
+├── corpus/                           # 25 starter lessons (8 en-es, 6 en-fr, 5 ja-ko, 3 en-ja, 3 en-ko)
+├── lexicons/                         # Prebuilt offline SQLite lexicons (en-es.db, en-fr.db, ja-ko.db)
 ├── assets/                           # Brand SVG sources & README screenshots
-├── tools/                            # bench_hotpaths.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
+├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_seed_data.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
 ├── docs/                             # ARCHITECTURE.md, LANGUAGE_PAIRS.md, API.md, DEVELOPMENT.md
 ├── run.py                            # Root launcher delegating to packages/web/run.py
 └── Open Diglota.vbs                  # Windows windowless browser launcher
@@ -139,20 +143,20 @@ flowchart LR
 
 ## 4. Persistence model (`data/diglot.db`)
 
-Managed by [`packages/core/app/storage/`](../packages/core/app/storage/) with SQLite WAL mode, `PRAGMA foreign_keys = ON`, `PRAGMA user_version = 5`, thread-tracked connections closed on `Store.close()`, and explicit `BEGIN IMMEDIATE` write transactions.
+Managed by [`packages/core/app/storage/`](../packages/core/app/storage/) with SQLite WAL mode, `PRAGMA foreign_keys = ON`, `PRAGMA user_version = 6`, thread-tracked connections closed on `Store.close()`, and explicit `BEGIN IMMEDIATE` write transactions.
 
-Upgrading a v4 database takes an online SQLite backup into `data/backups/` and migrates in place by dropping removed peripheral tables while preserving all 8 core tables. Incompatible pre-v4 databases are backed up and recreated cleanly.
+Upgrading a v5 database migrates in place by adding the nullable v6 reading-aid columns (`reading`, `hanja`, `ipa`, `pronunciation_note`) to `words` and `meta` to `jobs` while preserving all existing rows. Upgrading a v4 database takes an online SQLite backup into `data/backups/` and migrates in place by dropping removed peripheral tables while preserving all 8 core tables and applying v6 columns. Incompatible pre-v4 databases are backed up and recreated cleanly.
 
 | Table | Primary key / unique | Purpose |
 |---|---|---|
-| `words` | `id PK`, `UNIQUE(language_pair, lemma)` | Saved vocabulary terms, lemma, gloss, POS, note, source article, context, and `language_pair`. |
+| `words` | `id PK`, `UNIQUE(language_pair, lemma)` | Saved vocabulary terms, lemma, gloss, POS, note, reading aids (`reading`, `hanja`, `ipa`, `pronunciation_note`), source article, context, and `language_pair`. |
 | `cards` | `id PK`, `UNIQUE(word_id, kind)` | FSRS-4.5 schedule per saved word (`stability`, `difficulty`, `state`, `interval_days`, `reps`, `lapses`, `last_review`, `due_at`). |
 | `reviews` | `id PK` | Append-only review log (`card_id`, `rating`, `reviewed_at`, `elapsed_ms`, `prev_state` snapshot for atomic undo). |
 | `article_progress` | `PK(language_pair, slug)` | Scroll `position`, `completed_at`, `last_opened_at`, and `seconds_spent`. |
 | `events` | `id PK` | Daily activity ledger (`read`, `review`) scoped by `language_pair`. |
 | `cache` | `key PK` | Prompt-versioned JSON cache for glosses, explanations, translations, cloze, and weave chunks. |
 | `lookups` | `id PK` | Dictionary lookup history (drives `2+` lookup suggestions in Library and Progress). |
-| `jobs` | `id PK` | Persistent background import job history (`queued`, `running`, `done`, `failed`, `cancelled`). |
+| `jobs` | `id PK` | Persistent background import job history (`queued`, `running`, `done`, `failed`, `cancelled`, plus JSON `meta`). |
 
 ---
 

@@ -28,12 +28,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import queue
 import threading
 import time
 import uuid
+from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, Iterable
+from datetime import UTC
+from typing import Any
+
+from .errors import OperationCancelled
+
+log = logging.getLogger("diglot.jobs")
 
 # How many jobs run at once. Each import already fans out over its chunks, so
 # this multiplies: two jobs is eight concurrent model calls at the peak, which
@@ -52,7 +59,7 @@ CANCELLED = "cancelled"
 _TERMINAL = {DONE, FAILED, CANCELLED}
 
 
-class JobCancelled(RuntimeError):
+class JobCancelled(OperationCancelled):
     """Raised inside a job's own code when it checks in and finds itself cancelled."""
 
 
@@ -121,7 +128,7 @@ class Job:
 class JobContext:
     """What a job's code uses to report progress and notice cancellation."""
 
-    def __init__(self, job: Job, manager: "JobManager") -> None:
+    def __init__(self, job: Job, manager: JobManager) -> None:
         self._job = job
         self._manager = manager
 
@@ -208,7 +215,7 @@ class JobManager:
                 self._jobs[job.id] = job
                 self._order.append(job.id)
         except Exception:  # a broken history must not stop the server booting
-            pass
+            log.warning("failed to load job history from store", exc_info=True)
 
     def _persist(self, job: Job, **overrides: Any) -> None:
         """Write a job's state, with any overrides applied to the record.
@@ -227,7 +234,7 @@ class JobManager:
             record["finished_at"] = _iso(finished) if finished else None
             self._store.save_job(record)
         except Exception:  # persistence is a nicety; the job still runs
-            pass
+            log.warning("failed to persist job %s (%s) to store", job.id, job.kind, exc_info=True)
 
     # -- submission ------------------------------------------------------- #
 
@@ -275,7 +282,7 @@ class JobManager:
             try:
                 self._store.delete_job(job_id)
             except Exception:
-                pass
+                log.warning("failed to prune evicted job %s from store", job_id, exc_info=True)
 
     def _trim(self) -> None:
         with self._lock:
@@ -314,6 +321,7 @@ class JobManager:
             except JobCancelled:
                 self._finish(job, CANCELLED, error="cancelled")
             except Exception as exc:
+                log.exception("background job %s (%s: %s) failed", job.id, job.kind, job.title)
                 self._finish(
                     job,
                     FAILED,
@@ -420,7 +428,7 @@ class JobManager:
             try:
                 self._store.delete_job(job_id)
             except Exception:
-                pass
+                log.warning("failed to delete dismissed job %s from store", job_id, exc_info=True)
         return True
 
     def clear_finished(self) -> None:
@@ -433,7 +441,7 @@ class JobManager:
             try:
                 self._store.clear_finished_jobs()
             except Exception:
-                pass
+                log.warning("failed to clear finished jobs from store", exc_info=True)
 
     @property
     def active(self) -> int:
@@ -450,10 +458,10 @@ class JobManager:
                 channel.put_nowait(None)
             except queue.Full:
                 pass
-        for loop, channel in async_channels:
+        for loop, async_channel in async_channels:
             if not loop.is_closed():
                 try:
-                    loop.call_soon_threadsafe(_async_put, channel, None)
+                    loop.call_soon_threadsafe(_async_put, async_channel, None)
                 except RuntimeError:
                     pass
 
@@ -492,10 +500,10 @@ class JobManager:
                 channel.put_nowait(payload)
             except queue.Full:
                 pass
-        for loop, channel in async_channels:
+        for loop, async_channel in async_channels:
             if not loop.is_closed():
                 try:
-                    loop.call_soon_threadsafe(_async_put, channel, payload)
+                    loop.call_soon_threadsafe(_async_put, async_channel, payload)
                 except RuntimeError:
                     pass
 
@@ -531,7 +539,7 @@ class JobManager:
                     break
                 try:
                     msg = await asyncio.wait_for(channel.get(), timeout=heartbeat)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     if self._stopping:
                         break
                     if request is not None and await request.is_disconnected():
@@ -555,9 +563,9 @@ def _async_put(channel: asyncio.Queue[str | None], item: str | None) -> None:
 def _iso(stamp: float | None) -> str | None:
     if stamp is None:
         return None
-    from datetime import datetime, timezone
+    from datetime import datetime
 
-    return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
 
 
 def _parse_ts(value: str | float | int | None) -> float | None:
@@ -565,12 +573,12 @@ def _parse_ts(value: str | float | int | None) -> float | None:
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     try:
         parsed = datetime.fromisoformat(str(value))
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed.timestamp()

@@ -1,12 +1,15 @@
 import { $, $$, announce, escapeHtml, fold, hostOf, shortenText, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { emitLibraryChanged, onLibraryChanged, onPairChanged } from '../lib/events.js';
 import {
   refreshDuePill,
   setActiveTab,
   statusInfo,
   store,
 } from '../lib/state.js';
+import { clearReadingModeClasses } from '../components/shell.js';
 import { baseName, targetLangAttr, targetName } from '../lib/language.js';
+import { restoreFocus } from '../lib/focus.js';
 import { openImport, openSettings, openSharedLesson } from '../modals/modals.js';
 
 const SHELF_FILTERS = [
@@ -35,10 +38,8 @@ export function invalidateLibraryCache() {
   cachedData = null;
 }
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('diglota:library-changed', invalidateLibraryCache);
-  window.addEventListener('diglota:pair-changed', invalidateLibraryCache);
-}
+onLibraryChanged(invalidateLibraryCache);
+onPairChanged(invalidateLibraryCache);
 
 function targetRatioOf(article) {
   const stats = article.stats || {};
@@ -283,15 +284,126 @@ function articleCard(article) {
   </article>`;
 }
 
-export async function viewLibrary() {
+function captureLibraryFocus(view) {
+  if (typeof document === 'undefined' || !view) return null;
+  const active = document.activeElement;
+  if (!active || active === view || !view.contains(active)) return null;
+  const state = {
+    id: active.id || '',
+    selectionStart: null,
+    selectionEnd: null,
+    cardSlug: '',
+    cardControl: '',
+    filterKey: '',
+    worthLemma: '',
+  };
+  if (active.id === 'library-search' && typeof active.selectionStart === 'number') {
+    state.selectionStart = active.selectionStart;
+    state.selectionEnd = active.selectionEnd;
+  }
+  const card = typeof active.closest === 'function' ? active.closest('.card[data-slug]') : null;
+  if (card) {
+    state.cardSlug = card.dataset.slug || '';
+    if (active.classList && active.classList.contains('card-open')) {
+      state.cardControl = '.card-open';
+    } else if (active.hasAttribute && active.hasAttribute('data-remove-lesson')) {
+      state.cardControl = '[data-remove-lesson]';
+    }
+  }
+  if (active.dataset && active.dataset.filter) state.filterKey = active.dataset.filter;
+  if (active.dataset && active.dataset.worth) state.worthLemma = active.dataset.worth;
+  return state;
+}
+
+function findCardBySlug(view, slug) {
+  if (!view || !slug) return null;
+  return $$('.card[data-slug]', view).find((el) => el.dataset.slug === slug) || null;
+}
+
+function focusEmptyHeadingOrView(view) {
+  const heading = $('.empty h1, .empty h2', view);
+  if (heading) {
+    if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+    restoreFocus(heading, view);
+    return;
+  }
+  restoreFocus(view, view);
+}
+
+function restoreLibraryFocus(view, savedFocus, focusTarget) {
+  if (!view) return;
+  if (focusTarget) {
+    const slugs = Array.isArray(focusTarget.slugs) ? focusTarget.slugs : [];
+    for (const slug of slugs) {
+      const card = findCardBySlug(view, slug);
+      const openLink = card ? $('.card-open', card) : null;
+      if (openLink) {
+        restoreFocus(openLink, view);
+        return;
+      }
+    }
+    const searchEl = $('#library-search', view);
+    if (searchEl) {
+      restoreFocus(searchEl, view);
+      return;
+    }
+    focusEmptyHeadingOrView(view);
+    return;
+  }
+
+  if (!savedFocus) return;
+  let target = null;
+  if (savedFocus.id) {
+    const byId = typeof document !== 'undefined' ? document.getElementById(savedFocus.id) : null;
+    if (byId && view.contains(byId)) target = byId;
+  }
+  if (!target && savedFocus.cardSlug) {
+    const card = findCardBySlug(view, savedFocus.cardSlug);
+    if (card) {
+      target = (savedFocus.cardControl ? $(savedFocus.cardControl, card) : null) || $('.card-open', card);
+    }
+  }
+  if (!target && savedFocus.filterKey) {
+    target = $$('[data-filter]', view).find((el) => el.dataset.filter === savedFocus.filterKey) || null;
+  }
+  if (!target && savedFocus.worthLemma) {
+    target = $$('[data-worth]', view).find((el) => el.dataset.worth === savedFocus.worthLemma) || null;
+  }
+
+  if (target) {
+    restoreFocus(target, view);
+    if (
+      target.id === 'library-search'
+      && savedFocus.selectionStart !== null
+      && typeof target.setSelectionRange === 'function'
+    ) {
+      try {
+        target.setSelectionRange(savedFocus.selectionStart, savedFocus.selectionEnd);
+      } catch {}
+    }
+    return;
+  }
+  const fallbackSearch = $('#library-search', view);
+  if (fallbackSearch) {
+    restoreFocus(fallbackSearch, view);
+    return;
+  }
+  focusEmptyHeadingOrView(view);
+}
+
+export async function viewLibrary(options = {}) {
+  const backgroundRefresh = Boolean(options && options.backgroundRefresh);
+  const focusTarget = options && options.focusTarget ? options.focusTarget : null;
   setActiveTab('library');
   $('#reader-bar').hidden = true;
-  document.body.classList.remove('dim-english', 'es-only');
+  clearReadingModeClasses();
   const view = $('#view');
   view.className = 'view';
-  view.setAttribute('aria-busy', 'true');
-  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading library…</span></div>';
-  announce('Loading library…');
+  if (!backgroundRefresh) {
+    view.setAttribute('aria-busy', 'true');
+    view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading library…</span></div>';
+    announce('Loading library…');
+  }
 
   let data;
   try {
@@ -299,7 +411,11 @@ export async function viewLibrary() {
   } finally {
     view.setAttribute('aria-busy', 'false');
   }
+  if (backgroundRefresh && typeof location !== 'undefined' && location.hash && location.hash !== '#/library') {
+    return;
+  }
   cachedData = data;
+  const savedFocus = (backgroundRefresh && !focusTarget) ? captureLibraryFocus(view) : null;
 
   if (!data.articles.length) {
     const langLabel = targetName();
@@ -324,6 +440,9 @@ export async function viewLibrary() {
       store.set('onboardingDismissed', true);
       $('#onboarding-strip', view)?.remove();
     });
+    if (backgroundRefresh || focusTarget) {
+      restoreLibraryFocus(view, savedFocus, focusTarget);
+    }
     return;
   }
 
@@ -431,15 +550,21 @@ export async function viewLibrary() {
         return;
       }
       button.disabled = true;
+      const slug = button.dataset.removeLesson;
+      const cards = $$('.card[data-slug]', view);
+      const idx = cards.findIndex((card) => card.dataset.slug === slug);
+      const nextSlug = idx >= 0 && idx + 1 < cards.length ? cards[idx + 1].dataset.slug : '';
+      const prevSlug = idx > 0 ? cards[idx - 1].dataset.slug : '';
       try {
-        const result = await api(`/api/article/${encodeURIComponent(button.dataset.removeLesson)}`,
+        const result = await api(`/api/article/${encodeURIComponent(slug)}`,
           { method: 'DELETE' });
         invalidateLibraryCache();
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('diglota:library-changed'));
-        }
+        emitLibraryChanged();
         toast(`Removed. Your ${result.words_kept} saved words stay in the deck.`);
-        viewLibrary();
+        await viewLibrary({
+          backgroundRefresh: true,
+          focusTarget: { slugs: [nextSlug, prevSlug].filter(Boolean) },
+        });
       } catch (err) {
         button.disabled = false;
         button.dataset.armed = '0';
@@ -539,4 +664,8 @@ export async function viewLibrary() {
       refreshDuePill();
     } catch (err) { toast(err.message, 'err'); }
   }));
+
+  if (backgroundRefresh || focusTarget) {
+    restoreLibraryFocus(view, savedFocus, focusTarget);
+  }
 }

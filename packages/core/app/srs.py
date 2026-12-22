@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Sequence
+from datetime import UTC, datetime, timedelta
 
 DEFAULT_WEIGHTS: tuple[float, ...] = (
     0.4872, 1.4003, 3.7145, 13.8206,
@@ -33,6 +33,8 @@ RELEARN_MINUTES = 10
 LEECH_LAPSES = 4
 FUZZ_FRACTION = 0.05
 FUZZ_MIN_INTERVAL = 3.0
+MATURE_INTERVAL_DAYS = 21.0
+YOUNG_INTERVAL_DAYS = 1.0
 
 STATE_NEW = "new"
 STATE_LEARNING = "learning"
@@ -95,17 +97,17 @@ def normalize_rating(rating: int | str) -> int:
 
 def _ensure_utc(value: datetime | None) -> datetime:
     if value is None:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _parse_iso(value: str) -> datetime:
     parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _clamp_difficulty(value: float) -> float:
@@ -236,9 +238,9 @@ def preview(
 
 def stage(card: CardState) -> str:
     """Coarse mastery bucket for badges, reader shading, and deck filters."""
-    if card.interval_days >= 21.0:
+    if card.interval_days >= MATURE_INTERVAL_DAYS:
         return MATURE
-    if card.reps >= 1 and card.interval_days >= 1.0:
+    if card.reps >= 1 and card.interval_days >= YOUNG_INTERVAL_DAYS:
         return YOUNG
     if card.reps >= 1 or card.state in (STATE_LEARNING, STATE_RELEARNING):
         return LEARNING

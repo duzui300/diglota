@@ -1,13 +1,11 @@
-import { $, $$, escapeHtml, extractSelectionPlainText, toast } from './lib/dom.js';
+import { $, $$, escapeHtml, toast } from './lib/dom.js';
+import { installGlobalErrorHandlers } from './lib/diag.js';
+import { onLibraryChanged, onPairChanged, onWordSaved } from './lib/events.js';
 import {
   activeReadingAids,
   baseCode,
-  baseName,
-  dictionaryForm,
   pairLabel,
-  syncLanguageLabels,
   targetCode,
-  targetName,
 } from './lib/language.js';
 import {
   applyPrefs,
@@ -20,14 +18,12 @@ import {
   statusInfo,
   switchLanguagePair,
 } from './lib/state.js';
+import { syncLanguageLabels } from './components/shell.js';
 import { invalidateImportOptions } from './components/import-controls.js';
 import {
   initSpeech,
   reader,
   refreshVoices,
-  speak,
-  stepReadRate,
-  stepReading,
   stopReading,
   syncTtsConfig,
   toggleReading,
@@ -49,19 +45,9 @@ import {
 import { closeActivity, connectJobStream, initJobs, loadJobs, onJobUpdate } from './components/jobs.js';
 import { invalidateLibraryCache, viewLibrary } from './views/library.js';
 import { currentReaderProgress, saveProgress, viewReader } from './views/reader.js';
-import {
-  currentReviewCard,
-  gradeCard,
-  isReviewRevealed,
-  revealCard,
-  undoLastReview,
-  viewCards,
-  viewReview,
-} from './views/review.js';
+import { viewCards, viewReview } from './views/review.js';
 import { viewStats } from './views/stats.js';
 import { openImport, openSettings } from './modals/modals.js';
-
-window.dictionaryForm = dictionaryForm;
 
 function syncRouteTitleAndFocus(path, isReading) {
   const view = $('#view');
@@ -81,10 +67,12 @@ function syncRouteTitleAndFocus(path, isReading) {
   }
 
   if (!view) return;
+  const active = document.activeElement;
+  if (active && active !== view && view.contains(active)) return;
   if (h1) {
     if (!h1.hasAttribute('tabindex')) h1.setAttribute('tabindex', '-1');
     try { h1.focus({ preventScroll: true }); } catch { h1.focus(); }
-  } else if (!view.contains(document.activeElement)) {
+  } else if (active !== view) {
     try { view.focus({ preventScroll: true }); } catch { view.focus(); }
   }
 }
@@ -124,13 +112,29 @@ async function route() {
   }
 }
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#view') return;
+  route();
+});
+
+const skipLink = $('a.skip');
+if (skipLink) {
+  skipLink.addEventListener('click', (event) => {
+    event.preventDefault();
+    const view = $('#view');
+    if (view) {
+      try { view.focus({ preventScroll: false }); } catch { view.focus(); }
+    }
+  });
+}
 
 onJobUpdate((job, { justSettled }) => {
   if (justSettled && job.status === 'done' && job.kind === 'import') {
     invalidateLibraryCache();
     invalidatePaletteCache();
-    if (location.hash === '' || location.hash === '#/library') viewLibrary();
+    if (location.hash === '' || location.hash === '#/library') {
+      viewLibrary({ backgroundRefresh: true });
+    }
   }
 });
 
@@ -161,101 +165,12 @@ document.addEventListener('keydown', (event) => {
     }
   }
 
-  if (location.hash.startsWith('#/review')
-    && event.altKey && !event.ctrlKey && !event.metaKey
-    && (event.key.toLowerCase() === 's' || event.code === 'KeyS')
-    && !isPaletteOpen() && $('#modal').hidden && prefs.shortcutsEnabled) {
-    const card = currentReviewCard();
-    if (card) {
-      event.preventDefault();
-      speak(card.term, 'target');
-      return;
-    }
-  }
-
   if (typing || isPaletteOpen() || !$('#modal').hidden) return;
   if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
 
   if (event.key === '?') {
     event.preventDefault();
     openShortcutsModal();
-    return;
-  }
-
-  if (location.hash.startsWith('#/review')) {
-    if (event.key === ' ') { event.preventDefault(); revealCard(); return; }
-    if (['1', '2', '3', '4'].includes(event.key) && isReviewRevealed()) {
-      event.preventDefault();
-      gradeCard(['again', 'hard', 'good', 'easy'][+event.key - 1]);
-      return;
-    }
-    if (event.key.toLowerCase() === 's') {
-      const card = currentReviewCard();
-      if (card) speak(card.term);
-      return;
-    }
-    if (event.key.toLowerCase() === 'z') {
-      event.preventDefault();
-      undoLastReview();
-      return;
-    }
-  }
-
-  if (location.hash.startsWith('#/read/')) {
-    const langLabel = targetName();
-    const baseLabel = baseName();
-    const key = event.key.toLowerCase();
-    if (key === 'r') { toggleReading(); return; }
-    if (key === 'g') {
-      if (prefs.readingMode === 'target') return;
-      const order = ['adaptive', 'all', 'off'];
-      const next = order[(order.indexOf(prefs.glossMode) + 1) % order.length];
-      savePref('glossMode', next);
-      const label = next === 'adaptive' ? 'Glosses: adaptive' : (next === 'all' ? 'Glosses: all' : 'Glosses: off');
-      toast(label);
-      return;
-    }
-    if (key === 'f') {
-      const next = prefs.readingMode === 'fade' ? 'bilingual' : 'fade';
-      savePref('readingMode', next);
-      toast(next === 'fade' ? `Fading ${baseLabel}` : `${baseLabel} at full strength`);
-      return;
-    }
-    if (key === 'e') {
-      const next = prefs.readingMode === 'target' ? 'bilingual' : 'target';
-      savePref('readingMode', next);
-      toast(next === 'target' ? `${langLabel} only` : 'Diglot mode');
-      return;
-    }
-    if (key === 's') {
-      const selection = window.getSelection();
-      const plain = extractSelectionPlainText(selection);
-      if (plain) speak(plain, 'auto');
-      return;
-    }
-    if (reader.active || reader.paused) {
-      if (event.key === '[') {
-        event.preventDefault();
-        stepReading(-1);
-        return;
-      }
-      if (event.key === ']') {
-        event.preventDefault();
-        stepReading(1);
-        return;
-      }
-      if (event.key === '-' || event.key === '_') {
-        event.preventDefault();
-        const next = stepReadRate(-1);
-        toast(`Speed: ${next}×`);
-        return;
-      }
-      if (event.key === '=' || event.key === '+') {
-        event.preventDefault();
-        const next = stepReadRate(1);
-        toast(`Speed: ${next}×`);
-      }
-    }
   }
 });
 
@@ -329,17 +244,43 @@ if (readerAidsHost) {
   });
 }
 
+function syncElementHeight(selector, cssVar) {
+  const el = $(selector);
+  if (!el) return;
+  const h = Math.round(el.getBoundingClientRect().height);
+  if (h > 0) document.documentElement.style.setProperty(cssVar, `${h}px`);
+}
+
 function syncTopbarHeight() {
-  const topbar = $('.topbar');
-  if (!topbar) return;
-  const h = Math.round(topbar.getBoundingClientRect().height);
-  if (h > 0) document.documentElement.style.setProperty('--topbar-h', `${h}px`);
+  syncElementHeight('.topbar', '--topbar-h');
 }
-window.addEventListener('resize', syncTopbarHeight);
-if (typeof ResizeObserver !== 'undefined' && $('.topbar')) {
-  new ResizeObserver(syncTopbarHeight).observe($('.topbar'));
+
+function syncBarHeights() {
+  syncTopbarHeight();
+  syncElementHeight('#reader-bar', '--reader-bar-h');
+  syncElementHeight('#read-player', '--read-player-h');
 }
-syncTopbarHeight();
+
+window.addEventListener('resize', syncBarHeights);
+if (typeof ResizeObserver !== 'undefined') {
+  const barTargets = [
+    ['.topbar', '--topbar-h'],
+    ['#reader-bar', '--reader-bar-h'],
+    ['#read-player', '--read-player-h'],
+  ];
+  const barObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const target = entry.target;
+      const match = barTargets.find(([sel]) => $(sel) === target);
+      if (match) syncElementHeight(match[0], match[1]);
+    }
+  });
+  for (const [sel] of barTargets) {
+    const el = $(sel);
+    if (el) barObserver.observe(el);
+  }
+}
+syncBarHeights();
 $('#font-up').addEventListener('click', () => savePref('size', Math.min(prefs.size + 1, 26)));
 $('#font-down').addEventListener('click', () => savePref('size', Math.max(prefs.size - 1, 15)));
 $('#btn-import').addEventListener('click', () => openImport());
@@ -401,7 +342,7 @@ if (pairSwap) {
   });
 }
 
-window.addEventListener('diglota:pair-changed', () => {
+onPairChanged(() => {
   invalidateImportOptions();
   invalidateLibraryCache();
   invalidatePaletteCache();
@@ -416,8 +357,8 @@ window.addEventListener('diglota:pair-changed', () => {
   }
 });
 
-window.addEventListener('diglota:word-saved', () => invalidatePaletteCache('words'));
-window.addEventListener('diglota:library-changed', () => invalidatePaletteCache('lessons'));
+onWordSaved(() => invalidatePaletteCache('words'));
+onLibraryChanged(() => invalidatePaletteCache('lessons'));
 
 $('#reader-back').addEventListener('click', async () => {
   const slug = location.hash.replace('#/read/', '');
@@ -441,6 +382,7 @@ window.addEventListener('beforeunload', () => {
 $$('.theme-switch button').forEach((button) =>
   button.addEventListener('click', () => savePref('theme', button.dataset.themeSet)));
 
+installGlobalErrorHandlers('ui');
 initSpeech();
 initOverlays();
 initJobs();

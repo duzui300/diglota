@@ -4,22 +4,22 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Iterator
 
 from ..languages import fold_text
 from .schema import migrate
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def days_ago(days: int) -> str:
     """The date ``days`` days back, as ``YYYY-MM-DD``."""
-    return (datetime.now(timezone.utc).date() - timedelta(days=max(days, 0))).isoformat()
+    return (datetime.now(UTC).date() - timedelta(days=max(days, 0))).isoformat()
 
 
 def parse_iso(value: str | None) -> datetime | None:
@@ -29,7 +29,7 @@ def parse_iso(value: str | None) -> datetime | None:
         parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 class Database:

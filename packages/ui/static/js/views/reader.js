@@ -5,6 +5,7 @@ import {
   announce,
   escapeHtml,
   extractPlainText,
+  extractSelectionPlainText,
   fold,
   hostOf,
   mdInline,
@@ -12,21 +13,36 @@ import {
   toast,
 } from '../lib/dom.js';
 import { api, ensureGlossary, localEntry } from '../lib/api.js';
+import { emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import {
   applyPrefs,
+  prefs,
   refreshDuePill,
   registerRouteCleanup,
+  savePref,
   setActiveTab,
 } from '../lib/state.js';
-import { pauseReading, readAloud, reader as speechReader, stopReading } from '../lib/speech.js';
+import { clearReadingModeClasses } from '../components/shell.js';
+import {
+  pauseReading,
+  readAloud,
+  reader as speechReader,
+  speak,
+  stepReadRate,
+  stepReading,
+  stopReading,
+  toggleReading,
+} from '../lib/speech.js';
 import {
   SENTENCE_END,
   activeReadingAids,
+  baseName,
   foldForCompare,
   isTargetLang,
   isTargetStopword,
   minStemLength,
   minWordLength,
+  proseDirection,
   splitSentencePieces,
   splitTargetTokens,
   stemWord,
@@ -213,7 +229,7 @@ function renderSentence(runs, knownStages, savedSet) {
     const body = renderAnnotatedText(run.text, runAnnotations, {
       isTarget: true, lang: span.lang, knownStages, savedSet,
     });
-    return `<span class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</span>${gloss}`;
+    return `<bdi class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</bdi>${gloss}`;
   }).join('');
   return `<span class="sent"><button type="button" class="sent-play" aria-label="Read aloud from this sentence" title="Read aloud from here (or Alt+Click)">▸</button>${html}</span>`;
 }
@@ -226,7 +242,7 @@ function renderParagraph(block, knownStages, savedSet) {
 function renderBlock(block, index, knownStages, savedSet) {
   if (block.kind === 'h') {
     const tag = block.level <= 2 ? 'h2' : 'h3';
-    return `<${tag} id="sec-${index}" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</${tag}>`;
+    return `<${tag} id="sec-${index}" data-block="${index}" tabindex="-1">${escapeHtml(block.spans.map((s) => s.text).join(''))}</${tag}>`;
   }
   if (block.kind === 'byline') return `<p class="byline-line" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
   if (block.kind === 'date') return `<p class="byline-line" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
@@ -259,6 +275,48 @@ function renderToc(article) {
     </nav></section>`;
 }
 
+function invalidateSectionOffsets() {
+  if (readerState) readerState.sectionsDirty = true;
+}
+
+function refreshSectionOffsets(scrollY) {
+  if (!readerState || !readerState.sectionEntries || !readerState.sectionsDirty) return;
+  for (const entry of readerState.sectionEntries) {
+    if (entry.node && entry.node.isConnected !== false) {
+      entry.top = entry.node.getBoundingClientRect().top + scrollY;
+    } else {
+      entry.top = Infinity;
+    }
+  }
+  readerState.sectionsDirty = false;
+}
+
+function findCurrentSectionIndex(entries, threshold) {
+  let lo = 0;
+  let hi = entries.length - 1;
+  let match = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (entries[mid].top <= threshold) {
+      match = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return match >= 0 ? entries[match].index : -1;
+}
+
+function applyCurrentSection(nextIndex) {
+  if (!readerState || !readerState.tocLinkByIndex) return;
+  if (readerState.currentSectionIndex === nextIndex) return;
+  const prevLink = readerState.tocLinkByIndex.get(readerState.currentSectionIndex);
+  if (prevLink) prevLink.classList.remove('current');
+  const nextLink = readerState.tocLinkByIndex.get(nextIndex);
+  if (nextLink) nextLink.classList.add('current');
+  readerState.currentSectionIndex = nextIndex;
+}
+
 function wireToc(article) {
   const links = $$('#toc .toc-link');
   if (!links.length) return;
@@ -269,23 +327,54 @@ function wireToc(article) {
     if (!target) return;
     stopReading();
     target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+    try {
+      target.focus({ preventScroll: true });
+    } catch {
+      target.focus();
+    }
   }));
 
-  readerState.sections = articleSections(article);
+  const sections = articleSections(article);
+  const sectionEntries = sections.map((section) => ({
+    index: section.index,
+    node: document.getElementById(`sec-${section.index}`),
+    top: Infinity,
+  }));
+  const tocLinkByIndex = new Map(links.map((link) => [Number(link.dataset.goto), link]));
+
+  readerState.sections = sections;
   readerState.tocLinks = links;
+  readerState.sectionEntries = sectionEntries;
+  readerState.tocLinkByIndex = tocLinkByIndex;
+  readerState.sectionsDirty = true;
+  readerState.currentSectionIndex = null;
+
+  const onResize = () => invalidateSectionOffsets();
+  window.addEventListener('resize', onResize, { passive: true });
+  let proseObserver = null;
+  const prose = $('#prose');
+  if (typeof ResizeObserver !== 'undefined' && prose) {
+    proseObserver = new ResizeObserver(onResize);
+    proseObserver.observe(prose);
+  }
+  readerState.tocCleanup = () => {
+    window.removeEventListener('resize', onResize);
+    if (proseObserver) {
+      try { proseObserver.disconnect(); } catch {}
+      proseObserver = null;
+    }
+  };
+
   markCurrentSection();
 }
 
 function markCurrentSection() {
-  const sections = readerState && readerState.sections;
-  const links = readerState && readerState.tocLinks;
-  if (!sections || !sections.length || !links) return;
-  let current = -1;
-  for (const section of sections) {
-    const node = document.getElementById(`sec-${section.index}`);
-    if (node && node.getBoundingClientRect().top <= 120) current = section.index;
-  }
-  links.forEach((link) => link.classList.toggle('current', Number(link.dataset.goto) === current));
+  if (!readerState || !readerState.sectionEntries || !readerState.sectionEntries.length) return;
+  const scrollY = window.scrollY || 0;
+  refreshSectionOffsets(scrollY);
+  const nextIndex = findCurrentSectionIndex(readerState.sectionEntries, scrollY + 120);
+  applyCurrentSection(nextIndex);
 }
 
 function renderRail(article) {
@@ -358,29 +447,52 @@ function sentenceAround(node) {
   return text.slice(start, end).replace(/\s+/g, ' ').trim();
 }
 
-function computeScrollPosition() {
+function computeScrollPosition(preRead = null) {
+  let rect = preRead && preRead.rect ? preRead.rect : null;
+  let height = preRead && typeof preRead.height === 'number' ? preRead.height : null;
+  const viewportHeight = preRead && typeof preRead.viewportHeight === 'number'
+    ? preRead.viewportHeight
+    : window.innerHeight;
+  if (!rect || height === null) {
+    const prose = $('#prose');
+    if (!prose) return null;
+    rect = prose.getBoundingClientRect();
+    height = prose.offsetHeight;
+  }
+  const seen = Math.min(Math.max(-rect.top + viewportHeight * 0.4, 0), height);
+  return Math.min(seen / Math.max(height, 1), 1);
+}
+
+function readProgressMetrics() {
   const prose = $('#prose');
   if (!prose) return null;
   const rect = prose.getBoundingClientRect();
-  const seen = Math.min(Math.max(-rect.top + window.innerHeight * 0.4, 0), prose.offsetHeight);
-  return Math.min(seen / Math.max(prose.offsetHeight, 1), 1);
+  const height = prose.offsetHeight;
+  const viewportHeight = window.innerHeight;
+  const total = height - viewportHeight * 0.5;
+  const seen = Math.min(Math.max(-rect.top + viewportHeight * 0.4, 0), Math.max(total, 1));
+  const pct = Math.max(0, Math.min(100, Math.round((seen / Math.max(total, 1)) * 100)));
+  const pos = computeScrollPosition({ rect, height, viewportHeight });
+  return { pct, pos };
 }
 
-function updateProgressBar() {
-  const prose = $('#prose');
-  if (!prose) return;
-  const rect = prose.getBoundingClientRect();
-  const total = prose.offsetHeight - window.innerHeight * 0.5;
-  const seen = Math.min(Math.max(-rect.top + window.innerHeight * 0.4, 0), Math.max(total, 1));
-  const pct = Math.max(0, Math.min(100, Math.round((seen / Math.max(total, 1)) * 100)));
-  const fill = $('#reader-progress-fill');
-  if (fill) fill.style.width = `${pct}%`;
-  const bar = $('.reader-progress');
-  if (bar) bar.setAttribute('aria-valuenow', String(pct));
-  const pos = computeScrollPosition();
+function writeProgressMetrics(metrics) {
+  if (!metrics) return;
+  const { pct, pos } = metrics;
+  if (!readerState || readerState.lastProgressPct !== pct) {
+    if (readerState) readerState.lastProgressPct = pct;
+    const fill = $('#reader-progress-fill');
+    if (fill) fill.style.width = `${pct}%`;
+    const bar = $('.reader-progress');
+    if (bar) bar.setAttribute('aria-valuenow', String(pct));
+  }
   if (readerState && pos !== null && readerState.scrollRestored) {
     readerState.lastPosition = pos;
   }
+}
+
+function updateProgressBar() {
+  writeProgressMetrics(readProgressMetrics());
 }
 
 function restoreScroll(position) {
@@ -480,6 +592,7 @@ function refreshAdaptiveGlosses() {
       glossEl.classList.remove('gloss-peek');
     }
   });
+  invalidateSectionOffsets();
 }
 
 function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
@@ -569,11 +682,7 @@ async function quickSaveWord(wordEl, slug) {
       },
     });
     applySavedWordToProse({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('diglota:word-saved', {
-        detail: { term: termToSave, lemma: lemmaToSave, word, stage: 'new' },
-      }));
-    }
+    emitWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
     toast(`Saved “${lemmaToSave || word}”`, 'ok');
     refreshDuePill();
   } catch (err) {
@@ -694,11 +803,7 @@ function wireReader(article) {
       });
       if (term) {
         applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('diglota:word-saved', {
-            detail: { term, lemma: term, word: term, stage: 'new' },
-          }));
-        }
+        emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
       }
       button.textContent = 'Saved';
       button.disabled = true;
@@ -750,24 +855,152 @@ function wireReader(article) {
   }
 
   let lastSaved = 0;
-  const onScroll = () => {
-    updateProgressBar();
-    markCurrentSection();
+  let scrollRafId = null;
+  let scrollUsingRaf = false;
+
+  const cancelScrollFrame = () => {
+    if (scrollRafId === null) return;
+    const id = scrollRafId;
+    const wasRaf = scrollUsingRaf;
+    scrollRafId = null;
+    scrollUsingRaf = false;
+    if (wasRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(id);
+    } else {
+      clearTimeout(id);
+    }
+  };
+
+  const cleanupToc = () => {
+    if (readerState && typeof readerState.tocCleanup === 'function') {
+      readerState.tocCleanup();
+      readerState.tocCleanup = null;
+    }
+  };
+
+  const flushScrollFrame = () => {
+    scrollRafId = null;
+    scrollUsingRaf = false;
+    // Read phase: gather all layout geometry before mutating the DOM.
+    const metrics = readProgressMetrics();
+    let nextSectionIndex = null;
+    if (readerState && readerState.sectionEntries && readerState.sectionEntries.length) {
+      const scrollY = window.scrollY || 0;
+      refreshSectionOffsets(scrollY);
+      nextSectionIndex = findCurrentSectionIndex(readerState.sectionEntries, scrollY + 120);
+    }
+    // Write phase: update progress bar and active TOC link only when changed.
+    writeProgressMetrics(metrics);
+    if (nextSectionIndex !== null) {
+      applyCurrentSection(nextSectionIndex);
+    }
     const now = Date.now();
     if (now - lastSaved > 6000 && readerState && Math.round((now - readerState.startedAt) / 1000) >= 3) {
       lastSaved = now;
       saveProgress(slug, false);
     }
   };
+
+  const onScroll = () => {
+    if (scrollRafId !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      scrollUsingRaf = true;
+      scrollRafId = requestAnimationFrame(flushScrollFrame);
+    } else {
+      scrollUsingRaf = false;
+      scrollRafId = setTimeout(flushScrollFrame, 16);
+    }
+  };
+
+  // Subscribe to diglota:reading-mode-changed via typed events helper.
+  const handleReadingModeChanged = (event) => {
+    const mode = event?.detail?.readingMode || prefs.readingMode;
+    prose.setAttribute('dir', proseDirection(mode));
+  };
+
+  const handleReaderKeydown = (event) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || '')
+      || Boolean(event.target && event.target.isContentEditable);
+    const palette = $('#palette');
+    const modal = $('#modal');
+    if (typing || (palette && !palette.hidden) || (modal && !modal.hidden)) return;
+    if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const langLabel = targetName();
+    const baseLabel = baseName();
+    const key = event.key.toLowerCase();
+    if (key === 'r') { toggleReading(); return; }
+    if (key === 'g') {
+      if (prefs.readingMode === 'target') return;
+      const order = ['adaptive', 'all', 'off'];
+      const next = order[(order.indexOf(prefs.glossMode) + 1) % order.length];
+      savePref('glossMode', next);
+      const label = next === 'adaptive' ? 'Glosses: adaptive' : (next === 'all' ? 'Glosses: all' : 'Glosses: off');
+      toast(label);
+      return;
+    }
+    if (key === 'f') {
+      const next = prefs.readingMode === 'fade' ? 'bilingual' : 'fade';
+      savePref('readingMode', next);
+      toast(next === 'fade' ? `Fading ${baseLabel}` : `${baseLabel} at full strength`);
+      return;
+    }
+    if (key === 'e') {
+      const next = prefs.readingMode === 'target' ? 'bilingual' : 'target';
+      savePref('readingMode', next);
+      toast(next === 'target' ? `${langLabel} only` : 'Diglot mode');
+      return;
+    }
+    if (key === 's') {
+      const selection = window.getSelection();
+      const plain = extractSelectionPlainText(selection);
+      if (plain) speak(plain, 'auto');
+      return;
+    }
+    if (speechReader.active || speechReader.paused) {
+      if (event.key === '[') {
+        event.preventDefault();
+        stepReading(-1);
+        return;
+      }
+      if (event.key === ']') {
+        event.preventDefault();
+        stepReading(1);
+        return;
+      }
+      if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        const next = stepReadRate(-1);
+        toast(`Speed: ${next}×`);
+        return;
+      }
+      if (event.key === '=' || event.key === '+') {
+        event.preventDefault();
+        const next = stepReadRate(1);
+        toast(`Speed: ${next}×`);
+      }
+    }
+  };
+
+  const unsubscribeReadingMode = onReadingModeChanged(handleReadingModeChanged);
+  document.addEventListener?.('keydown', handleReaderKeydown);
   window.addEventListener('scroll', onScroll, { passive: true });
   const unregister = registerRouteCleanup(() => {
+    cancelScrollFrame();
+    cleanupToc();
     saveProgress(slug, false);
+    unsubscribeReadingMode();
+    document.removeEventListener?.('keydown', handleReaderKeydown);
     window.removeEventListener('scroll', onScroll);
     stopReading();
     hideSelectionBar();
     activeScrollCleanup = null;
   });
   activeScrollCleanup = () => {
+    cancelScrollFrame();
+    cleanupToc();
+    unsubscribeReadingMode();
+    document.removeEventListener?.('keydown', handleReaderKeydown);
     window.removeEventListener('scroll', onScroll);
     unregister();
   };
@@ -804,7 +1037,7 @@ export async function viewReader(slug) {
   };
   ensureGlossary();
   $('#reader-bar').hidden = false;
-  document.body.classList.remove('dim-english', 'es-only');
+  clearReadingModeClasses();
   applyPrefs();
 
   const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet)).join('');
@@ -837,7 +1070,7 @@ export async function viewReader(slug) {
             </div>` : ''}
           </div>` : ''}
         </div>
-        <div class="prose" id="prose"${targetDirAttr()}>${blocks}</div>
+        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode)}">${blocks}</div>
 
         <div class="article-foot">
           <div class="row article-foot-actions">
@@ -877,4 +1110,5 @@ function hydrateInlineIpaCues(slug) {
     cue.textContent = String(entry.ipa);
     el.insertAdjacentElement('afterend', cue);
   });
+  invalidateSectionOffsets();
 }

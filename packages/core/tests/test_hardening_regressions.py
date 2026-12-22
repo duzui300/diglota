@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -18,15 +19,15 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot, fetch, transfer  # noqa: E402
-from app.api import create_app  # noqa: E402
-from app.config import Settings, url_origin  # noqa: E402
-from app.languages import get_pair_or_default  # noqa: E402
-from app.llm import LLMClient, LLMError  # noqa: E402
-from app.runtime import App  # noqa: E402
-from app.storage.db import Database  # noqa: E402
-from app.storage.schema import SCHEMA_VERSION, migrate  # noqa: E402
-from app.tutor import Tutor, cache_key  # noqa: E402
+from app import diglot, fetch, transfer
+from app.api import create_app
+from app.config import Settings, url_origin
+from app.languages import get_pair_or_default
+from app.llm import LLMClient, LLMError
+from app.runtime import App
+from app.storage.db import Database
+from app.storage.schema import SCHEMA_VERSION, migrate
+from app.tutor import cache_key
 
 ES_LESSON = """### Article Identification & Preview
 
@@ -204,7 +205,7 @@ def test_fix03_stream_chat_strips_split_think_tags_and_preserves_prefix_suffix(m
         def __init__(self, chunks: list[str]) -> None:
             self.headers = {"Content-Type": "text/event-stream"}
             self._lines = [
-                f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n".encode("utf-8")
+                f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n".encode()
                 for c in chunks
             ] + [b"data: [DONE]\n"]
 
@@ -285,8 +286,7 @@ def test_fix04_https_to_http_downgrade_never_retains_or_forwards_api_key(
         json={"role": "default", "base_url": "http://provider.example/v1", "model": "model-a"},
         headers=headers,
     )
-    assert probe.status_code == 200
-    assert probe.json()["ok"] is False
+    assert probe.status_code == 400
     assert "API key" in probe.json()["detail"]
     assert called_keys == []
 
@@ -557,12 +557,45 @@ def test_fix13_review_offline_produce_guard_checks_nested_llm_ready():
     assert "statusInfo.llm_ready" not in review_js
 
 
+def _find_chromium_executable() -> str | None:
+    """Locate a preinstalled Chromium-based browser executable without Playwright downloads."""
+    candidates: list[str] = []
+    env_path = os.environ.get("CHROME_PATH", "").strip()
+    if env_path:
+        candidates.append(env_path)
+    for name in ("google-chrome", "chromium", "chromium-browser", "chrome", "msedge"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    candidates.extend(
+        [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        ]
+    )
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
 def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
     """Playwright browser regression test with stubbed window.speechSynthesis."""
     playwright = pytest.importorskip("playwright.sync_api")
+    chrome_path = _find_chromium_executable()
+    if not chrome_path:
+        pytest.skip("Preinstalled Chrome/Chromium/Edge binary not available")
     import socket
     import threading
     import time
+
     import uvicorn
 
     with socket.socket() as sock:
@@ -598,7 +631,11 @@ def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
 
     try:
         with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            browser = p.chromium.launch(
+                executable_path=chrome_path,
+                headless=True,
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+            )
             page = browser.new_page(viewport={"width": 1280, "height": 800})
             page.add_init_script("""
               window.__spoken = [];
@@ -656,14 +693,25 @@ def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
             voice_count = page.locator("#player-voice option").count()
             assert voice_count >= 2
 
-            # Verify rate cycling hits 1.2× then 1.5× then 0.6×
+            # Verify rate cycling hits 1.2× then 1.5× then 0.6× and syncs aria-label
+            assert page.locator("#player-rate").get_attribute("aria-label") == "Playback speed 1.0×"
             page.click("#player-rate")
             assert page.locator("#player-rate").text_content().strip() == "1.2×"
+            assert page.locator("#player-rate").get_attribute("aria-label") == "Playback speed 1.2×"
             page.click("#player-rate")
             assert page.locator("#player-rate").text_content().strip() == "1.5×"
+            assert page.locator("#player-rate").get_attribute("aria-label") == "Playback speed 1.5×"
             page.click("#player-rate")
             assert page.locator("#player-rate").text_content().strip() == "0.6×"
+            assert page.locator("#player-rate").get_attribute("aria-label") == "Playback speed 0.6×"
             page.wait_for_function("window.__spoken.some(u => Math.abs(u.rate - 0.6) < 0.05)")
+
+            # Verify aligned accessible names on player and text-size buttons
+            assert page.locator("#player-prev").get_attribute("aria-label") == "Previous sentence"
+            assert "Previous" in (page.locator("#player-prev").text_content() or "")
+            assert page.locator("#player-stop").get_attribute("aria-label") == "Close read aloud"
+            assert page.locator("#font-down").get_attribute("aria-label") == "Decrease text size"
+            assert page.locator("#font-up").get_attribute("aria-label") == "Increase text size"
 
             # Verify real synthesis error pauses playback and displays error toast
             page.evaluate("""() => {
@@ -672,6 +720,7 @@ def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
             }""")
             page.wait_for_selector("#toasts .toast.err")
             assert page.locator("#player-toggle").text_content().strip() == "Play"
+            assert page.locator("#player-toggle").get_attribute("aria-label") == "Play read aloud (R)"
             assert not page.locator("#read-player").is_hidden()
 
             # Verify pagehide cancels speech
@@ -694,5 +743,203 @@ def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
     finally:
         server.should_exit = True
         thread.join(timeout=3)
+
+
+def test_wave7b2_mobile_tablet_layout_bar_offsets_and_rtl_isolation(tmp_path: Path):
+    """Playwright regression test for mobile/tablet unclipped controls, dynamic bar heights, and RTL <bdi> isolation."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome_path = _find_chromium_executable()
+    if not chrome_path:
+        pytest.skip("Preinstalled Chrome/Chromium/Edge binary not available")
+    import socket
+    import threading
+    import time
+    import urllib.request
+
+    import uvicorn
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    settings = Settings(
+        corpus_dir=Path(__file__).resolve().parents[3] / "corpus",
+        data_dir=tmp_path / "data",
+        llm_base_url="",
+        llm_api_key="",
+        llm_model="",
+    )
+    application = App(settings)
+    application.library.refresh()
+    fastapi_app = create_app(application)
+
+    config = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=1) as r:
+                if r.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.1)
+
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path=chrome_path,
+                headless=True,
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+            )
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.add_init_script("""
+              window.SpeechSynthesisUtterance = class {
+                constructor(text) { this.text = text; this.lang = ''; this.voice = null; this.rate = 1; }
+              };
+              const synth = {
+                speaking: false, pending: false, paused: false,
+                getVoices() { return [{ name: 'ES Voice', lang: 'es-ES', voiceURI: 'es-1', localService: true }]; },
+                cancel() { this.speaking = false; },
+                pause() {}, resume() {},
+                speak() { this.speaking = true; },
+                addEventListener() {}, removeEventListener() {},
+              };
+              Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+            """)
+
+            # 1. Mobile (390x844) library: check pair-swap >= 32x32, synced --topbar-h, aligned .activity, zero horizontal overflow
+            page.goto(f"http://127.0.0.1:{port}/#/library", wait_until="networkidle")
+            page.wait_for_selector("#pair-swap")
+            page.wait_for_timeout(150)
+
+            mobile_lib = page.evaluate("""() => {
+              const topbar = document.querySelector('.topbar');
+              const swap = document.getElementById('pair-swap');
+              const topbarRect = topbar.getBoundingClientRect();
+              const swapRect = swap.getBoundingClientRect();
+              const cssTopbarH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h'));
+              const activity = document.getElementById('activity');
+              const scrim = document.getElementById('activity-scrim');
+              activity.hidden = false;
+              scrim.hidden = false;
+              const activityTop = activity.getBoundingClientRect().top;
+              const scrimTop = scrim.getBoundingClientRect().top;
+              activity.hidden = true;
+              scrim.hidden = true;
+              return {
+                docScrollW: document.documentElement.scrollWidth,
+                viewportW: window.innerWidth,
+                topbarH: Math.round(topbarRect.height),
+                cssTopbarH,
+                activityTop: Math.round(activityTop),
+                scrimTop: Math.round(scrimTop),
+                swapW: swapRect.width,
+                swapH: swapRect.height,
+              };
+            }""")
+            assert mobile_lib["docScrollW"] <= mobile_lib["viewportW"]
+            assert abs(mobile_lib["cssTopbarH"] - mobile_lib["topbarH"]) <= 1
+            assert abs(mobile_lib["activityTop"] - mobile_lib["topbarH"]) <= 1
+            assert abs(mobile_lib["scrimTop"] - mobile_lib["topbarH"]) <= 1
+            assert mobile_lib["swapW"] >= 32
+            assert mobile_lib["swapH"] >= 32
+
+            # 2. Tablet (768x1024) library: synced --topbar-h, aligned .activity, zero overflow
+            page.set_viewport_size({"width": 768, "height": 1024})
+            page.wait_for_timeout(150)
+            tablet_lib = page.evaluate("""() => {
+              const topbarH = Math.round(document.querySelector('.topbar').getBoundingClientRect().height);
+              const cssTopbarH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h'));
+              const activity = document.getElementById('activity');
+              activity.hidden = false;
+              const activityTop = Math.round(activity.getBoundingClientRect().top);
+              activity.hidden = true;
+              return {
+                docScrollW: document.documentElement.scrollWidth,
+                viewportW: window.innerWidth,
+                topbarH,
+                cssTopbarH,
+                activityTop,
+              };
+            }""")
+            assert tablet_lib["docScrollW"] <= tablet_lib["viewportW"]
+            assert abs(tablet_lib["cssTopbarH"] - tablet_lib["topbarH"]) <= 1
+            assert abs(tablet_lib["activityTop"] - tablet_lib["topbarH"]) <= 1
+
+            # 3. Widen back to desktop (1280x800): topbar must collapse back to 64px (not stay locked tall)
+            page.set_viewport_size({"width": 1280, "height": 800})
+            page.wait_for_timeout(150)
+            desktop_lib = page.evaluate("""() => ({
+              docScrollW: document.documentElement.scrollWidth,
+              viewportW: window.innerWidth,
+              topbarH: Math.round(document.querySelector('.topbar').getBoundingClientRect().height),
+              cssTopbarH: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h')),
+            })""")
+            assert desktop_lib["docScrollW"] <= desktop_lib["viewportW"]
+            assert desktop_lib["topbarH"] == 64
+            assert desktop_lib["cssTopbarH"] == 64
+
+            # 4. Mobile (390x844) reader + open read-aloud player: zero clipped buttons & live CSS vars
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_selector(".card .card-open")
+            page.click(".card .card-open")
+            page.wait_for_selector("#prose .sent")
+            page.click("#btn-read-aloud")
+            page.wait_for_selector("#read-player:not([hidden])")
+            page.wait_for_timeout(150)
+
+            mobile_reader = page.evaluate("""() => {
+              const vw = window.innerWidth;
+              const checkVisibleControls = (rootSel) => {
+                const els = Array.from(document.querySelectorAll(`${rootSel} button, ${rootSel} select`))
+                  .filter((el) => el.offsetParent !== null);
+                return els.map((el) => {
+                  const r = el.getBoundingClientRect();
+                  return { id: el.id || el.textContent.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+                });
+              };
+              const readerBarRect = document.getElementById('reader-bar').getBoundingClientRect();
+              const playerRect = document.getElementById('read-player').getBoundingClientRect();
+              const rootStyle = getComputedStyle(document.documentElement);
+              return {
+                docScrollW: document.documentElement.scrollWidth,
+                viewportW: vw,
+                readerControls: checkVisibleControls('#reader-bar'),
+                playerControls: checkVisibleControls('#read-player'),
+                readerBarH: Math.round(readerBarRect.height),
+                cssReaderBarH: parseFloat(rootStyle.getPropertyValue('--reader-bar-h')),
+                playerH: Math.round(playerRect.height),
+                cssPlayerH: parseFloat(rootStyle.getPropertyValue('--read-player-h')),
+                scrollPadBottom: parseFloat(rootStyle.scrollPaddingBottom),
+                bdiCount: document.querySelectorAll('#prose bdi.es').length,
+                proseDir: document.getElementById('prose').getAttribute('dir'),
+              };
+            }""")
+            assert mobile_reader["docScrollW"] <= mobile_reader["viewportW"]
+            assert len(mobile_reader["readerControls"]) >= 9
+            for ctrl in mobile_reader["readerControls"]:
+                assert ctrl["left"] >= 0 and ctrl["right"] <= 390, f"Clipped reader control: {ctrl}"
+            assert len(mobile_reader["playerControls"]) >= 7
+            for ctrl in mobile_reader["playerControls"]:
+                assert ctrl["left"] >= 0 and ctrl["right"] <= 390, f"Clipped player control: {ctrl}"
+            assert abs(mobile_reader["cssReaderBarH"] - mobile_reader["readerBarH"]) <= 1
+            assert abs(mobile_reader["cssPlayerH"] - mobile_reader["playerH"]) <= 1
+            assert mobile_reader["scrollPadBottom"] >= mobile_reader["playerH"]
+            assert mobile_reader["bdiCount"] > 0
+            assert mobile_reader["proseDir"] == "ltr"
+
+            # 5. Check 900x800 zero horizontal overflow as well
+            page.set_viewport_size({"width": 900, "height": 800})
+            page.wait_for_timeout(100)
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3)
+
 
 

@@ -1,6 +1,8 @@
-import { $, $$, syncToggleGroup } from './dom.js';
 import { api, invalidateGlossary } from './api.js';
-import { activeReadingAids, hydrateLanguage, syncLanguageLabels } from './language.js';
+import { emitPairChanged, emitReadingModeChanged } from './events.js';
+import { activeReadingAids, hydrateLanguage } from './language.js';
+import { normalizeTheme } from './theme.js';
+import { syncActiveTab, syncDuePill, syncLanguageLabels, syncShellPrefs } from '../components/shell.js';
 
 export const store = {
   get(key, fallback) {
@@ -16,13 +18,11 @@ export const store = {
   },
 };
 
-const VALID_THEMES = new Set(['paper', 'sepia', 'night']);
 const VALID_READING_MODES = new Set(['bilingual', 'fade', 'target']);
 const VALID_GLOSS_MODES = new Set(['adaptive', 'all', 'off']);
 
 function initialTheme() {
-  const saved = store.get('theme', 'paper');
-  return VALID_THEMES.has(saved) ? saved : 'paper';
+  return normalizeTheme(store.get('theme', 'paper'));
 }
 
 function initialReadingMode() {
@@ -95,66 +95,23 @@ let lastAppliedReadingMode = null;
 
 export function applyPrefs() {
   if (typeof document === 'undefined') return;
-  const theme = VALID_THEMES.has(prefs.theme) ? prefs.theme : 'paper';
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.style.setProperty('--reader-size', `${prefs.size}px`);
+  const theme = normalizeTheme(prefs.theme);
   const readingMode = VALID_READING_MODES.has(prefs.readingMode) ? prefs.readingMode : 'bilingual';
   const glossMode = VALID_GLOSS_MODES.has(prefs.glossMode) ? prefs.glossMode : 'adaptive';
-  document.body.classList.toggle('dim-english', readingMode === 'fade');
-  document.body.classList.toggle('es-only', readingMode === 'target');
-  document.body.classList.toggle('gloss-adaptive', glossMode === 'adaptive');
-  document.body.classList.toggle('gloss-all', glossMode === 'all');
-  document.body.classList.toggle('hide-gloss', glossMode === 'off');
-  if (readingMode !== lastAppliedReadingMode) {
-    lastAppliedReadingMode = readingMode;
-    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('diglota:reading-mode-changed', { detail: { readingMode } }));
-    }
-  }
-  syncToggleGroup($$('.theme-switch button'), (b) => b.dataset.themeSet === theme);
-  syncToggleGroup($$('#seg-reading-mode [data-reading-mode]'), (btn) => btn.dataset.readingMode === readingMode);
-  const glossSeg = $('#seg-gloss-mode');
-  const glossDisabled = readingMode === 'target';
-  if (glossSeg) {
-    glossSeg.classList.toggle('is-disabled', glossDisabled);
-    glossSeg.setAttribute('aria-disabled', String(glossDisabled));
-  }
-  const glossBtns = $$('#seg-gloss-mode [data-gloss-mode]');
-  syncToggleGroup(glossBtns, (btn) => btn.dataset.glossMode === glossMode);
-  glossBtns.forEach((btn) => {
-    btn.disabled = glossDisabled;
+
+  syncShellPrefs({
+    theme,
+    size: prefs.size,
+    readingMode,
+    glossMode,
+    readingAids: activeReadingAids(),
+    getReadingAidMode,
   });
 
-  // Reading aids (capability-driven per language)
-  document.body.classList.remove(
-    'aid-furigana-adaptive', 'aid-furigana-all', 'aid-furigana-off',
-    'aid-hanja-all', 'aid-hanja-off',
-    'aid-ipa-on', 'has-ruby-active',
-  );
-  let rubyActive = false;
-  for (const aid of activeReadingAids()) {
-    const mode = getReadingAidMode(aid);
-    if (aid.id === 'furigana') {
-      document.body.classList.add(`aid-furigana-${mode}`);
-      if (mode !== 'off') rubyActive = true;
-    } else if (aid.id === 'hanja') {
-      document.body.classList.add(`aid-hanja-${mode}`);
-      if (mode !== 'off') rubyActive = true;
-    } else if (aid.id === 'ipa') {
-      document.body.classList.toggle('aid-ipa-on', mode === 'on');
-    }
-    const segBtns = $$(`#reader-aids [data-aid-id="${aid.id}"][data-aid-lang="${aid.lang}"][data-aid-mode]`);
-    if (segBtns.length) {
-      syncToggleGroup(segBtns, (btn) => btn.dataset.aidMode === mode);
-    }
-    const toggleBtn = $(`#reader-aids [data-aid-toggle="${aid.id}"][data-aid-lang="${aid.lang}"]`);
-    if (toggleBtn) {
-      const on = mode === 'on';
-      toggleBtn.classList.toggle('active', on);
-      toggleBtn.setAttribute('aria-pressed', String(on));
-    }
+  if (readingMode !== lastAppliedReadingMode) {
+    lastAppliedReadingMode = readingMode;
+    emitReadingModeChanged(readingMode);
   }
-  document.body.classList.toggle('has-ruby-active', rubyActive);
 }
 
 export function savePref(key, value) {
@@ -169,28 +126,7 @@ export async function refreshDuePill() {
   try {
     const status = await api('/api/status');
     statusInfo = status;
-    const due = Number(status.due || 0);
-    const newReady = Number(status.new_ready || 0);
-    const reviewable = due + newReady;
-    const pill = $('#due-pill');
-    if (pill) {
-      pill.hidden = !reviewable;
-      pill.textContent = reviewable;
-      if (due && newReady) {
-        pill.title = `${due} due, ${newReady} new`;
-      } else if (newReady) {
-        pill.title = `${newReady} new ready to review`;
-      } else if (due) {
-        pill.title = `${due} due for review`;
-      } else {
-        pill.title = '';
-      }
-    }
-    const subDue = $('#sub-tab-due-count');
-    if (subDue) {
-      subDue.hidden = !reviewable;
-      subDue.textContent = reviewable;
-    }
+    syncDuePill(status);
     hydrateLanguage(status);
     syncLanguageLabels();
   } catch {}
@@ -201,18 +137,11 @@ export async function switchLanguagePair(pairId) {
   invalidateGlossary();
   await refreshDuePill();
   syncLanguageLabels();
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('diglota:pair-changed', { detail: { pairId } }));
-  }
+  emitPairChanged(pairId);
 }
 
 export function setActiveTab(name) {
-  $$('.tabs a').forEach((a) => {
-    const active = a.dataset.tab === name;
-    a.classList.toggle('active', active);
-    if (active) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  });
+  syncActiveTab(name);
 }
 
 const routeCleanups = new Set();

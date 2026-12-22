@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS words (
     context            TEXT,
     created_at         TEXT NOT NULL,
     language_pair      TEXT NOT NULL DEFAULT 'en-es',
+    search_text        TEXT,
     UNIQUE (language_pair, lemma)
 );
 
@@ -167,6 +168,31 @@ def _ensure_v6_job_columns(conn: sqlite3.Connection) -> None:
         conn.execute('ALTER TABLE jobs ADD COLUMN "meta" TEXT')
 
 
+def _ensure_word_search_text(conn: sqlite3.Connection) -> None:
+    """Add and backfill the pre-folded ``search_text`` column on ``words``."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(words)").fetchall()}
+    if not existing:
+        return
+    if "search_text" not in existing:
+        conn.execute('ALTER TABLE words ADD COLUMN "search_text" TEXT')
+    from .vocabulary import _SEARCH_COLS, build_word_search_text
+
+    select_cols = ", ".join(("id", *_SEARCH_COLS))
+    rows = conn.execute(
+        f"SELECT {select_cols} FROM words WHERE search_text IS NULL"
+    ).fetchall()
+    if not rows:
+        return
+    updates = [
+        (
+            build_word_search_text({col: row[idx + 1] for idx, col in enumerate(_SEARCH_COLS)}),
+            row[0],
+        )
+        for row in rows
+    ]
+    conn.executemany("UPDATE words SET search_text = ? WHERE id = ?", updates)
+
+
 def _user_tables(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
@@ -204,6 +230,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
             conn.execute(statement)
         _ensure_v6_word_columns(conn)
         _ensure_v6_job_columns(conn)
+        _ensure_word_search_text(conn)
         return None
     if version > SCHEMA_VERSION:
         raise RuntimeError(
@@ -218,13 +245,14 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
         conn.executescript(SCHEMA)
         _ensure_v6_word_columns(conn)
         _ensure_v6_job_columns(conn)
+        _ensure_word_search_text(conn)
         for statement in _V5_COMPOSITE_INDEXES:
             conn.execute(statement)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         return None
 
     if version == 4:
-        if has_disk_file:
+        if has_disk_file and db_path is not None:
             backup_path = _backup_legacy(conn, db_path, version)
             log.warning(
                 "SQLite schema v4 backed up to %s; migrating in place to v%d",
@@ -239,7 +267,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
             conn.execute("PRAGMA foreign_keys=ON")
         _ensure_v6_word_columns(conn)
     elif (0 < version < 4) or (version == 0 and bool(tables)):
-        if has_disk_file:
+        if has_disk_file and db_path is not None:
             backup_path = _backup_legacy(conn, db_path, version)
             log.warning(
                 "legacy SQLite schema v%d backed up to %s; recreating clean v%d schema",
@@ -257,5 +285,6 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
     conn.executescript(SCHEMA)
     _ensure_v6_word_columns(conn)
     _ensure_v6_job_columns(conn)
+    _ensure_word_search_text(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return backup_path

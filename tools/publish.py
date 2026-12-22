@@ -72,7 +72,7 @@ def copy_one(source: Path, destination: Path) -> None:
                 raise SystemExit(
                     f"cannot write {destination}: another process is using it. "
                     "Stop the app if it is running from the export, then run this again."
-                )
+                ) from None
             time.sleep(0.7)
 
 

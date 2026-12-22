@@ -135,7 +135,7 @@ def test_a_missing_payload_says_so(tmp_path: Path) -> None:
 def test_a_payload_without_the_exe_is_refused(tmp_path: Path) -> None:
     payload = make_payload(tmp_path / "payload.zip", {"corpus/x.md": "x"})
 
-    with pytest.raises(common.SetupError, match="without Diglota.exe"):
+    with pytest.raises(common.SetupError, match=r"without Diglota\.exe"):
         common.install_from_payload(payload, tmp_path / "install")
 
 
@@ -276,6 +276,12 @@ def test_the_shortcut_folders_exist() -> None:
 
 def test_a_window_only_counts_as_the_reader_when_diglota_owns_it() -> None:
     assert common._is_app_executable(r"C:\Apps\Diglota\Diglota.exe")
+    assert common._is_app_executable(r"C:\Apps\Diglota\DIGLOTA.EXE")
+    assert common._is_app_executable("C:/Apps/Diglota/Diglota.exe")
+    assert common._is_app_executable("/opt/Diglota/diglota.exe")
+    assert common._is_app_executable("Diglota.exe")
+    assert common._is_app_executable("diglota.exe")
+    assert not common._is_app_executable(r"C:\Apps\Diglota\\")
     assert not common._is_app_executable(r"C:\Windows\explorer.exe")
     assert not common._is_app_executable(
         r"C:\Program Files\Google\Chrome\Application\chrome.exe")
