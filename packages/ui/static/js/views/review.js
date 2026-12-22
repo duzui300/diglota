@@ -403,18 +403,33 @@ function renderCardList() {
 
   $$('[data-drop-card]', host).forEach((button) => {
     let armTimer = null;
+    const defaultText = button.textContent || '✕';
+    const defaultAriaLabel = button.getAttribute('aria-label') || 'Remove';
+    const defaultTitle = button.title || 'Remove';
+    const disarm = () => {
+      button.dataset.armed = '0';
+      button.classList.remove('danger');
+      button.textContent = defaultText;
+      button.setAttribute('aria-label', defaultAriaLabel);
+      button.title = defaultTitle;
+    };
     button.addEventListener('click', async () => {
+      const id = button.dataset.dropCard;
+      const row = cardsState.rows.find((item) => String(item.id) === String(id));
       if (button.dataset.armed !== '1') {
+        const term = row && row.term ? String(row.term) : '';
+        const confirmLabel = term ? `Confirm remove ${term}` : 'Confirm remove';
         button.dataset.armed = '1';
         button.classList.add('danger');
+        button.textContent = 'Confirm remove';
+        button.setAttribute('aria-label', confirmLabel);
         button.title = 'Click again to remove this word';
+        announce(`${confirmLabel}. Activate again to remove.`);
         armTimer = setTimeout(() => {
           cardArmTimers.delete(armTimer);
           armTimer = null;
           if (button.isConnected && button.dataset.armed === '1') {
-            button.dataset.armed = '0';
-            button.classList.remove('danger');
-            button.title = 'Remove';
+            disarm();
           }
         }, 3500);
         cardArmTimers.add(armTimer);
@@ -425,24 +440,43 @@ function renderCardList() {
         cardArmTimers.delete(armTimer);
         armTimer = null;
       }
+      const beforeVisible = visibleCards();
+      const deletedIndex = beforeVisible.findIndex((item) => String(item.id) === String(id));
       button.disabled = true;
       try {
-        const id = button.dataset.dropCard;
-        const removed = cardsState.rows.find((row) => String(row.id) === id);
         await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        cardsState.rows = cardsState.rows.filter((row) => String(row.id) !== id);
+        cardsState.rows = cardsState.rows.filter((item) => String(item.id) !== String(id));
         cardsState.total = Math.max(0, cardsState.total - 1);
         cardsState.matched = Math.max(0, cardsState.matched - 1);
-        if (removed && cardsState.stages && removed.stage in cardsState.stages) {
-          cardsState.stages[removed.stage] = Math.max(0, Number(cardsState.stages[removed.stage] || 0) - 1);
+        if (row && cardsState.stages && row.stage in cardsState.stages) {
+          cardsState.stages[row.stage] = Math.max(0, Number(cardsState.stages[row.stage] || 0) - 1);
         }
         if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
         toast('Removed from your saved words');
         renderStageChips();
         renderCardList();
+        const remainingDropBtns = $$('[data-drop-card]', host);
+        let focusTarget = null;
+        if (remainingDropBtns.length) {
+          const nextIdx = deletedIndex >= 0
+            ? Math.min(deletedIndex, remainingDropBtns.length - 1)
+            : 0;
+          focusTarget = remainingDropBtns[nextIdx];
+        } else {
+          const prevBtn = $('#cards-prev', host);
+          if (prevBtn && !prevBtn.disabled) {
+            focusTarget = prevBtn;
+          } else {
+            focusTarget = $('#cards-search') || $('.empty a, .empty button', host);
+          }
+        }
+        if (focusTarget && typeof focusTarget.focus === 'function') {
+          focusTarget.focus();
+        }
         refreshDuePill();
       } catch (err) {
         button.disabled = false;
+        disarm();
         toast(err.message, 'err');
       }
     });
