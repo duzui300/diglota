@@ -153,8 +153,7 @@ export function toast(message, kind = '') {
   el.textContent = message;
   container.append(el);
   setTimeout(() => {
-    el.style.opacity = '0';
-    setTimeout(() => el.remove(), 250);
+    el.remove();
   }, kind === 'err' ? 5200 : 2600);
 }
 

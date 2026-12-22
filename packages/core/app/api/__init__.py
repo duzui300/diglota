@@ -12,12 +12,16 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from ..config import STATIC_DIR, Settings
 from ..llm import LLMError
+from ..logging_setup import generate_request_id, get_request_id, reset_request_id, set_request_id
 from ..runtime import App
+from ..tts import TTSError
 from .deps import _request_app
 from .routes import ROUTERS
 
@@ -227,6 +231,26 @@ def create_app(application: App | None = None) -> FastAPI:
             _add_vary_origin(response)
         return response
 
+    @fastapi_app.middleware("http")
+    async def request_id_middleware(request: Request, call_next):
+        """Generate a per-request ID, bind it to logging context, and return X-Request-ID."""
+        request_id = generate_request_id()
+        request.state.request_id = request_id
+        token = set_request_id(request_id)
+        try:
+            response = await call_next(request)
+        finally:
+            reset_request_id(token)
+        response.headers["X-Request-ID"] = request_id
+        return response
+
+    def _request_id_for(request: Request) -> str:
+        rid = getattr(request.state, "request_id", None)
+        if rid:
+            return str(rid)
+        active = get_request_id()
+        return active if active != "-" else generate_request_id()
+
     for router in ROUTERS:
         fastapi_app.include_router(router)
 
@@ -235,8 +259,85 @@ def create_app(application: App | None = None) -> FastAPI:
         return FileResponse(STATIC_DIR / "index.html", headers={"cache-control": "no-cache"})
 
     @fastapi_app.exception_handler(LLMError)
-    def llm_error_handler(_request: Request, exc: LLMError) -> JSONResponse:
-        return JSONResponse({"detail": str(exc)}, status_code=502)
+    def llm_error_handler(request: Request, exc: LLMError) -> JSONResponse:
+        request_id = _request_id_for(request)
+        token = set_request_id(request_id)
+        try:
+            log.error(
+                "LLM error on %s %s: %s",
+                request.method,
+                request.url.path,
+                exc,
+                exc_info=exc,
+            )
+        finally:
+            reset_request_id(token)
+        return JSONResponse(
+            {"detail": str(exc), "request_id": request_id},
+            status_code=502,
+            headers={"X-Request-ID": request_id},
+        )
+
+    @fastapi_app.exception_handler(TTSError)
+    def tts_error_handler(request: Request, exc: TTSError) -> JSONResponse:
+        request_id = _request_id_for(request)
+        status_code = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 502
+        token = set_request_id(request_id)
+        try:
+            log.error(
+                "TTS error (%d) on %s %s: %s",
+                status_code,
+                request.method,
+                request.url.path,
+                exc,
+                exc_info=exc,
+            )
+        finally:
+            reset_request_id(token)
+        return JSONResponse(
+            {"detail": str(exc), "request_id": request_id},
+            status_code=status_code,
+            headers={"X-Request-ID": request_id},
+        )
+
+    @fastapi_app.exception_handler(RequestValidationError)
+    def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        request_id = _request_id_for(request)
+        errors = jsonable_encoder(exc.errors())
+        token = set_request_id(request_id)
+        try:
+            log.warning(
+                "Request validation error on %s %s: %s",
+                request.method,
+                request.url.path,
+                errors,
+            )
+        finally:
+            reset_request_id(token)
+        return JSONResponse(
+            {"detail": errors, "request_id": request_id},
+            status_code=422,
+            headers={"X-Request-ID": request_id},
+        )
+
+    @fastapi_app.exception_handler(Exception)
+    def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        request_id = _request_id_for(request)
+        token = set_request_id(request_id)
+        try:
+            log.error(
+                "Unhandled exception on %s %s",
+                request.method,
+                request.url.path,
+                exc_info=exc,
+            )
+        finally:
+            reset_request_id(token)
+        return JSONResponse(
+            {"detail": "Internal server error", "request_id": request_id},
+            status_code=500,
+            headers={"X-Request-ID": request_id},
+        )
 
     fastapi_app.mount("/static", _RevalidatingStatic(directory=STATIC_DIR), name="static")
     return fastapi_app

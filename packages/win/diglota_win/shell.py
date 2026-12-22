@@ -59,6 +59,7 @@ if not getattr(sys, "frozen", False) and str(CORE) not in sys.path:
 import uvicorn  # noqa: E402
 
 from app.config import Settings, remove_server_info, write_server_info  # noqa: E402
+from app.logging_setup import configure_logging  # noqa: E402
 from app.server import app as asgi_app  # noqa: E402
 from app.server import set_shutdown_hook  # noqa: E402
 
@@ -491,18 +492,15 @@ def _focus_existing() -> None:
 def _setup_logging(settings: Settings) -> Path:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     path = settings.data_dir / "desktop.log"
-    handler = logging.FileHandler(path, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    root.addHandler(handler)
-
-    # A windowed build has no stdout at all, and a stray print would raise rather
-    # than be ignored. Point both at the same file the log uses.
-    if sys.stdout is None or sys.stderr is None:
-        stream = open(path, "a", encoding="utf-8", buffering=1)
-        sys.stdout = sys.stdout or stream
-        sys.stderr = sys.stderr or stream
+    # Route desktop logs through a bounded RotatingFileHandler and redirect
+    # missing stdout/stderr through logging rather than opening a second file
+    # handle (which would prevent rollover on Windows).
+    configure_logging(
+        level=logging.INFO,
+        log_file=path,
+        console=False,
+        redirect_stdio="missing",
+    )
     return path
 
 

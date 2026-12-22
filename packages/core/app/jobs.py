@@ -28,12 +28,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import queue
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Iterable
+
+log = logging.getLogger("diglot.jobs")
 
 # How many jobs run at once. Each import already fans out over its chunks, so
 # this multiplies: two jobs is eight concurrent model calls at the peak, which
@@ -208,7 +211,7 @@ class JobManager:
                 self._jobs[job.id] = job
                 self._order.append(job.id)
         except Exception:  # a broken history must not stop the server booting
-            pass
+            log.warning("failed to load job history from store", exc_info=True)
 
     def _persist(self, job: Job, **overrides: Any) -> None:
         """Write a job's state, with any overrides applied to the record.
@@ -227,7 +230,7 @@ class JobManager:
             record["finished_at"] = _iso(finished) if finished else None
             self._store.save_job(record)
         except Exception:  # persistence is a nicety; the job still runs
-            pass
+            log.warning("failed to persist job %s (%s) to store", job.id, job.kind, exc_info=True)
 
     # -- submission ------------------------------------------------------- #
 
@@ -275,7 +278,7 @@ class JobManager:
             try:
                 self._store.delete_job(job_id)
             except Exception:
-                pass
+                log.warning("failed to prune evicted job %s from store", job_id, exc_info=True)
 
     def _trim(self) -> None:
         with self._lock:
@@ -314,6 +317,7 @@ class JobManager:
             except JobCancelled:
                 self._finish(job, CANCELLED, error="cancelled")
             except Exception as exc:
+                log.exception("background job %s (%s: %s) failed", job.id, job.kind, job.title)
                 self._finish(
                     job,
                     FAILED,
@@ -420,7 +424,7 @@ class JobManager:
             try:
                 self._store.delete_job(job_id)
             except Exception:
-                pass
+                log.warning("failed to delete dismissed job %s from store", job_id, exc_info=True)
         return True
 
     def clear_finished(self) -> None:
@@ -433,7 +437,7 @@ class JobManager:
             try:
                 self._store.clear_finished_jobs()
             except Exception:
-                pass
+                log.warning("failed to clear finished jobs from store", exc_info=True)
 
     @property
     def active(self) -> int:
