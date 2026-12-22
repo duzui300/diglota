@@ -286,8 +286,7 @@ def test_fix04_https_to_http_downgrade_never_retains_or_forwards_api_key(
         json={"role": "default", "base_url": "http://provider.example/v1", "model": "model-a"},
         headers=headers,
     )
-    assert probe.status_code == 200
-    assert probe.json()["ok"] is False
+    assert probe.status_code == 400
     assert "API key" in probe.json()["detail"]
     assert called_keys == []
 

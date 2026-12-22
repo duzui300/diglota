@@ -533,7 +533,9 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
         let inspectedShare = null;
         try {
           inspectedShare = await api('/api/transfer/inspect', { method: 'POST', body: { text: rawText } });
-        } catch {}
+        } catch {
+          inspectedShare = null;
+        }
         const lessonPairId = inspectedShare?.ok ? inspectedShare.language_pair : null;
         const lessonPair = lessonPairId ? findPairById(lessonPairId) : null;
         const activePairId = getLanguagePair().id;
@@ -1197,15 +1199,11 @@ export async function openSettings() {
       if (typedKey) payload.api_key = typedKey;
       try {
         const res = await api('/api/settings/test', { method: 'POST', body: payload });
-        resultEl.className = `settings-test-result ${res.ok ? 'ok' : 'err'}`;
-        if (res.ok) {
-          resultEl.textContent = `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`;
-        } else {
-          resultEl.textContent = `✗ ${res.detail || 'Connection failed'}`;
-        }
+        resultEl.className = 'settings-test-result ok';
+        resultEl.textContent = `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`;
       } catch (err) {
         resultEl.className = 'settings-test-result err';
-        resultEl.textContent = `✗ ${err.message}`;
+        resultEl.textContent = `✗ ${err.message || 'Connection failed'}`;
       } finally {
         btn.disabled = false;
         btn.textContent = label;
@@ -1378,7 +1376,9 @@ async function lookAtShared() {
       accept.addEventListener('click', () => acceptShared(text, { button: accept }));
     }
   } catch (err) {
-    host.innerHTML = `<div class="empty"><h3>Could not read that file</h3><p>${escapeHtml(err.message)}</p></div>`;
+    host.innerHTML = `<div class="panel"><h3>Not a ready-made lesson</h3>
+      <p class="panel-sub">${escapeHtml(err.message || 'This file could not be read as a lesson.')}</p>
+      <p class="small muted">Use <strong>+ Weave</strong> to turn a plain article, text file, or EPUB into a new bilingual lesson.</p></div>`;
   }
 }
 

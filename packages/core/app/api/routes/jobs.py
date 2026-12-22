@@ -8,11 +8,12 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..deps import get_app
+from ..schemas import JobCancelResponse, JobResponse, JobsListResponse, OkResponse
 
 router = APIRouter()
 
 
-@router.get("/api/jobs")
+@router.get("/api/jobs", response_model=JobsListResponse)
 def jobs() -> dict[str, Any]:
     application = get_app()
     return {"jobs": application.jobs.snapshot(), "active": application.jobs.active}
@@ -32,7 +33,7 @@ async def jobs_stream(request: Request) -> StreamingResponse:
     )
 
 
-@router.get("/api/jobs/{job_id}")
+@router.get("/api/jobs/{job_id}", response_model=JobResponse)
 def job_status(job_id: str) -> dict[str, Any]:
     job = get_app().jobs.get(job_id)
     if job is None:
@@ -40,7 +41,7 @@ def job_status(job_id: str) -> dict[str, Any]:
     return job.to_dict()
 
 
-@router.post("/api/jobs/{job_id}/cancel")
+@router.post("/api/jobs/{job_id}/cancel", response_model=JobCancelResponse)
 def job_cancel(job_id: str) -> dict[str, Any]:
     application = get_app()
     if application.jobs.get(job_id) is None:
@@ -48,7 +49,7 @@ def job_cancel(job_id: str) -> dict[str, Any]:
     return {"cancelled": application.jobs.cancel(job_id)}
 
 
-@router.delete("/api/jobs/{job_id}")
+@router.delete("/api/jobs/{job_id}", response_model=OkResponse)
 def job_dismiss(job_id: str) -> dict[str, Any]:
     application = get_app()
     job = application.jobs.get(job_id)
@@ -59,7 +60,7 @@ def job_dismiss(job_id: str) -> dict[str, Any]:
     return {"ok": True}
 
 
-@router.delete("/api/jobs")
+@router.delete("/api/jobs", response_model=OkResponse)
 def job_clear() -> dict[str, Any]:
     get_app().jobs.clear_finished()
     return {"ok": True}

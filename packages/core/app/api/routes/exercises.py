@@ -14,7 +14,7 @@ from ...llm import LLMError
 from ...logging_setup import get_request_id, reset_request_id, set_request_id
 from ...tutor import _trim_answer, cache_key
 from ..deps import require_tutor
-from ..schemas import ExplainBody, TranslateBody
+from ..schemas import ExplainBody, ExplainResponse, TranslateBody, TranslateResponse
 
 log = logging.getLogger("diglot.exercises")
 router = APIRouter()
@@ -24,7 +24,7 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-@router.post("/api/explain")
+@router.post("/api/explain", response_model=ExplainResponse)
 def explain(body: ExplainBody) -> dict[str, Any]:
     """An on-demand grammar explanation of a selected passage."""
     application = require_tutor()
@@ -45,7 +45,7 @@ def explain(body: ExplainBody) -> dict[str, Any]:
     return data or {"explanation": ""}
 
 
-@router.post("/api/translate")
+@router.post("/api/translate", response_model=TranslateResponse)
 def translate(body: TranslateBody) -> dict[str, Any]:
     """Translate a selected passage into the requested language."""
     application = require_tutor()
