@@ -1205,7 +1205,11 @@ console.log('wave5b job-card + server checks passed');
 
 def test_wave5b_popup_selection_threshold_fallback_and_a11y_in_node() -> None:
     node = _require_node()
-    css_text = (EXT_DIR / "popup.css").read_text(encoding="utf-8")
+    css_text = (
+        (EXT_DIR / "vendor" / "components.css").read_text(encoding="utf-8")
+        + "\n"
+        + (EXT_DIR / "popup.css").read_text(encoding="utf-8")
+    )
     assert ":focus-visible" in css_text
     assert "min-height: 24px" in css_text
 
@@ -2023,6 +2027,116 @@ def test_native_node_test_suites() -> None:
         text=True,
     )
     assert proc.returncode == 0, f"node --test failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def _extract_top_level_css_selectors(css_text: str) -> list[str]:
+    """Return every individual top-level selector from a CSS stylesheet."""
+    import re
+
+    clean = re.sub(r"/\*.*?\*/", "", css_text, flags=re.S)
+    selectors: list[str] = []
+    i = 0
+    n = len(clean)
+    while i < n:
+        while i < n and clean[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        j = i
+        in_str: str | None = None
+        while j < n:
+            ch = clean[j]
+            if in_str:
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            else:
+                if ch in ('"', "'"):
+                    in_str = ch
+                elif ch in ("{", ";"):
+                    break
+            j += 1
+        if j >= n:
+            break
+        header = re.sub(r"\s+", " ", clean[i:j]).strip()
+        if clean[j] == ";":
+            i = j + 1
+            continue
+        depth = 1
+        k = j + 1
+        in_str = None
+        while k < n and depth > 0:
+            ch = clean[k]
+            if in_str:
+                if ch == "\\":
+                    k += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            else:
+                if ch in ('"', "'"):
+                    in_str = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+            k += 1
+        if header and not header.startswith("@"):
+            cur: list[str] = []
+            pdepth = 0
+            for ch in header:
+                if ch in "([":
+                    pdepth += 1
+                    cur.append(ch)
+                elif ch in ")]":
+                    pdepth -= 1
+                    cur.append(ch)
+                elif ch == "," and pdepth == 0:
+                    sel = "".join(cur).strip()
+                    if sel:
+                        selectors.append(sel)
+                    cur = []
+                else:
+                    cur.append(ch)
+            sel = "".join(cur).strip()
+            if sel:
+                selectors.append(sel)
+        i = k
+    return selectors
+
+
+def test_components_css_sync_and_style_css_no_duplicate_top_level_selectors() -> None:
+    ui_static = ROOT / "packages" / "ui" / "static"
+    src_components = ui_static / "components.css"
+    dst_components = EXT_DIR / "vendor" / "components.css"
+    assert src_components.is_file(), "packages/ui/static/components.css must exist"
+    assert dst_components.is_file(), "packages/extension/vendor/components.css must exist"
+    assert src_components.read_bytes() == dst_components.read_bytes(), (
+        "vendor/components.css must stay byte-identical to packages/ui/static/components.css"
+    )
+
+    sync_source = SYNC_SCRIPT.read_text(encoding="utf-8")
+    assert '"components.css"' in sync_source, "SYNC_MAP must include components.css"
+    proc = subprocess.run(
+        [sys.executable, str(SYNC_SCRIPT), "--check"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"sync --check failed:\n{proc.stdout}\n{proc.stderr}"
+
+    style_css = (ui_static / "style.css").read_text(encoding="utf-8")
+    selectors = _extract_top_level_css_selectors(style_css)
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for sel in selectors:
+        if sel in seen:
+            duplicates.append(sel)
+        seen.add(sel)
+    assert not duplicates, f"Duplicate top-level selectors in style.css: {duplicates[:20]}"
+
 
 
 
