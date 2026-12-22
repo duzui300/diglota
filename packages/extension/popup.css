@@ -207,18 +207,10 @@ select:focus-visible {
 }
 
 .spinner {
-  width: 14px;
-  height: 14px;
   border-radius: 50%;
-  border: 2px solid var(--line);
-  border-top-color: var(--accent);
-  animation: spin 0.75s linear infinite;
-  display: inline-block;
+  animation-duration: 0.75s;
+  vertical-align: baseline;
   flex: none;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -240,60 +232,38 @@ select:focus-visible {
 .error-inline { color: var(--bad); margin: 8px 0 0; }
 
 .small { font-size: 12px; }
-.muted { color: var(--ink-2); }
-.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.spacer { flex: 1; }
+.row { gap: 8px; }
 
 .field { margin-bottom: 12px; }
-fieldset.field {
-  border: 0;
-  padding: 0;
-  margin: 0 0 12px;
-  min-width: 0;
-}
+fieldset.field { margin: 0 0 12px; }
 .field:last-child { margin-bottom: 0; }
 .field label,
 fieldset.field > legend {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  width: 100%;
-  padding: 0;
   font-size: 12px;
   font-weight: 600;
-  color: var(--ink-2);
-  margin-bottom: 5px;
 }
 
 .field input[type="text"],
 .field input[type="url"],
 .field textarea {
-  width: 100%;
   padding: 7px 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-color: var(--line);
   background: var(--page);
-  color: var(--ink);
   font: inherit;
   font-size: 13px;
 }
 
 .field textarea {
-  resize: vertical;
   min-height: 112px;
   line-height: 1.5;
 }
 
 .field input:focus,
 .field textarea:focus {
-  outline: 2px solid var(--focus-line);
   outline-offset: 2px;
-  border-color: var(--accent);
-}
-
-.field input[aria-invalid="true"],
-.field textarea[aria-invalid="true"] {
-  border-color: var(--bad);
 }
 
 .field input[type="range"] {
@@ -400,103 +370,62 @@ fieldset.field > legend {
   color: var(--ink);
 }
 
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
+.chips { gap: 5px; }
 .chips.tight { margin-top: 6px; }
+.chips .choice { min-height: auto; gap: 1px; }
+.chips .choice.active { color: var(--ink); }
 
 .choice {
   display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
   padding: 5px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
   background: var(--page);
   color: var(--ink);
   font: inherit;
-  cursor: pointer;
+  line-height: inherit;
 }
 
-.choice:hover:not(:disabled) { border-color: var(--ink-3); }
 .choice:disabled { opacity: 0.45; cursor: not-allowed; }
-.choice.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.choice-code { font-weight: 600; font-size: 12.5px; }
-.choice.active .choice-code { color: var(--accent-ink); }
-.choice-name { font-size: 11px; color: var(--ink-2); }
+.choice-code { font-size: 12.5px; }
+.choice-name { font-size: 11px; }
 .choice.sm {
-  flex-direction: row;
-  align-items: center;
   padding: 4px 9px;
   font-size: 12px;
-  font-weight: 540;
 }
 
 .weave-example {
-  margin: 0;
   padding: 7px 9px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-sm);
+  border-color: var(--line-soft);
   background: var(--page);
-  font-family: var(--mono);
   font-size: 11.5px;
   line-height: 1.5;
-  color: var(--ink-2);
-  white-space: pre-wrap;
   word-break: break-word;
 }
 
 .import-preview {
   margin: 8px 0 0;
+  padding: 0;
+  border: 0;
   font-size: 12px;
-  color: var(--ink-2);
   line-height: 1.45;
 }
 
 .submit-row { margin-top: 12px; }
 
 .btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  min-height: auto;
   gap: 6px;
   padding: 7px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
   background: var(--surface);
-  color: var(--ink);
   font: inherit;
   font-size: 13px;
   font-weight: 560;
-  cursor: pointer;
 }
 
-.btn:hover:not(:disabled) { border-color: var(--ink-3); }
-.btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-on);
-}
 .btn.primary:hover:not(:disabled) {
   background: var(--accent-ink);
   border-color: var(--accent-ink);
 }
-.btn.ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--ink-2);
-}
-.btn.ghost:hover:not(:disabled) { color: var(--ink); }
-.btn.sm { padding: 5px 10px; font-size: 12px; }
+.btn.sm { min-height: auto; padding: 5px 10px; }
 .btn.xs { min-width: 24px; min-height: 24px; padding: 3px 7px; font-size: 11.5px; }
 .btn.full { width: 100%; }
 
@@ -504,18 +433,16 @@ fieldset.field > legend {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: auto;
+  height: auto;
   min-width: 24px;
   min-height: 24px;
-  border: none;
-  background: transparent;
   color: var(--ink-3);
-  cursor: pointer;
   font-size: 15px;
   line-height: 1;
   padding: 2px 5px;
   border-radius: var(--radius-sm);
 }
-.icon-btn:hover { color: var(--ink); background: var(--surface-2); }
 
 .jobs-head {
   display: flex;
@@ -536,21 +463,24 @@ fieldset.field > legend {
   padding: 9px 10px;
   background: var(--page);
 }
-.job.running { border-color: var(--accent); }
-.job.failed { border-color: var(--bad); }
-.job.done { border-color: var(--line-soft); }
+
+.job .icon-btn {
+  width: auto;
+  height: auto;
+  display: inline-flex;
+}
 
 .job-head {
-  display: flex;
-  align-items: center;
   gap: 6px;
   margin-bottom: 5px;
 }
 
 .job-title {
+  display: block;
+  -webkit-line-clamp: unset;
   font-size: 12.5px;
   font-weight: 600;
-  overflow: hidden;
+  line-height: inherit;
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 210px;
@@ -566,14 +496,11 @@ fieldset.field > legend {
 
 .job-step {
   font-size: 12px;
-  color: var(--ink-2);
   margin-bottom: 6px;
   line-height: 1.4;
 }
 
 .job-facts {
-  display: flex;
-  flex-wrap: wrap;
   gap: 8px;
   font-variant-numeric: tabular-nums;
 }
@@ -581,25 +508,10 @@ fieldset.field > legend {
 .job-details {
   margin-top: 4px;
   font-size: 11.5px;
-  color: var(--ink-2);
 }
 
 .job-details summary {
   display: flex;
-  align-items: center;
   min-height: 24px;
-  cursor: pointer;
-}
-.job-diag-line.is-warn { color: var(--warn); }
-
-.bar {
-  height: 3px;
-  background: var(--line-soft);
-  overflow: hidden;
-}
-
-.bar > i {
-  display: block;
-  height: 100%;
-  background: var(--accent);
+  color: inherit;
 }
