@@ -737,7 +737,7 @@ def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
             presets = page.locator("#settings-tts-presets [data-tts-preset]").evaluate_all(
                 "els => els.map(e => e.dataset.ttsPreset)"
             )
-            assert presets == ["browser", "kokoro", "openedai", "openai"]
+            assert presets == ["browser", "browser_neural", "kokoro", "openedai", "openai"]
 
             browser.close()
     finally:

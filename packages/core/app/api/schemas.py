@@ -159,6 +159,7 @@ class TTSTestBody(BaseModel):
     base_url: str | None = Field(default=None, max_length=2048)
     api_key: str | None = Field(default=None, max_length=512)
     model: str | None = Field(default=None, max_length=200)
+    role: str = Field(default="target", pattern="^(target|base)$")
     voice: str | None = Field(default=None, max_length=160)
     lang: str | None = Field(default=None, max_length=32)
     text: str | None = Field(default=None, max_length=500)
@@ -385,6 +386,10 @@ class TTSVoicesResponse(BaseModel):
     saved_voices: dict[str, dict[str, str]]
     presets: list[TTSPresetItem]
     cache: TTSCacheStats
+    reachable: bool = True
+    error: str | None = None
+    fallback_used: bool = False
+    latency_ms: int | None = None
 
 
 class TTSCacheClearResponse(BaseModel):

@@ -6,9 +6,17 @@
 import { toast } from './dom.js';
 import { logWarn } from './diag.js';
 import {
+  DEFAULT_BROWSER_NEURAL_MODEL,
+  KOKORO_BROWSER_VOICES,
+  isBrowserNeuralSupported,
+  synthesizeBrowserNeural,
+} from './browser-neural-tts.js';
+import {
+  baseCode,
   baseName,
   getLanguagePair,
   getVoiceOverride,
+  getVoiceOverrides,
   isNonSpacedRole,
   isWordSpaced,
   listVoicesFor,
@@ -72,6 +80,9 @@ export function setSpeechPair(pair) {
 let activeUtterance = null;
 let activeAudio = null;
 let activeAudioUrl = null;
+let activeAudioRole = 'target';
+let activeAudioPair = null;
+let activeAudioSuspended = false;
 let activeFinish = null;
 let activeSpeakTimer = null;
 let activeStartupTimer = null;
@@ -267,19 +278,43 @@ export function getTtsConfig() {
 
 export function updateTtsConfig(config) {
   if (!config || typeof config !== 'object') {
-    return { config: getTtsConfig(), providerChanged: false };
+    return { config: getTtsConfig(), providerChanged: false, configChanged: false };
   }
   const prevProvider = ttsConfig.provider;
+  const prevReady = ttsConfig.ready;
+  const prevModel = ttsConfig.model;
+  const prevBaseUrl = ttsConfig.base_url;
+  const prevVoicesJson = JSON.stringify(getVoiceOverrides());
+
   const provider = String(config.provider || 'browser').trim().toLowerCase() || 'browser';
+  const nextReady = (provider === 'browser' || provider === 'browser_neural')
+    ? true
+    : Boolean(config.ready);
+  const nextModel = provider === 'browser_neural'
+    ? DEFAULT_BROWSER_NEURAL_MODEL
+    : (provider === 'browser'
+      ? ''
+      : (config.model !== undefined ? String(config.model || '') : ttsConfig.model));
+  const nextBaseUrl = (provider === 'browser' || provider === 'browser_neural')
+    ? ''
+    : (config.base_url !== undefined ? String(config.base_url || '') : ttsConfig.base_url);
+
+  let nextRemoteVoices = ttsConfig.remoteVoices;
+  if (Array.isArray(config.voices)) {
+    nextRemoteVoices = config.voices.map((v) => ({ ...v }));
+  } else if (provider === 'browser_neural') {
+    nextRemoteVoices = KOKORO_BROWSER_VOICES.map((v) => ({ ...v }));
+  } else if (provider === 'browser' || prevProvider !== provider) {
+    nextRemoteVoices = [];
+  }
+
   ttsConfig = {
     ...ttsConfig,
     provider,
-    ready: provider === 'browser' ? true : Boolean(config.ready),
-    model: String(config.model || ''),
-    base_url: String(config.base_url || ''),
-    remoteVoices: Array.isArray(config.voices)
-      ? config.voices.map((v) => ({ ...v }))
-      : ttsConfig.remoteVoices,
+    ready: nextReady,
+    model: nextModel,
+    base_url: nextBaseUrl,
+    remoteVoices: nextRemoteVoices,
   };
   if (config.voices && !Array.isArray(config.voices) && typeof config.voices === 'object') {
     setVoiceOverrides(config.voices, { persist: true });
@@ -287,13 +322,21 @@ export function updateTtsConfig(config) {
   if (config.saved_voices && typeof config.saved_voices === 'object') {
     setVoiceOverrides(config.saved_voices, { persist: true });
   }
+
+  const nextVoicesJson = JSON.stringify(getVoiceOverrides());
   const providerChanged = prevProvider !== provider;
-  if (providerChanged) {
+  const configChanged = providerChanged
+    || prevReady !== ttsConfig.ready
+    || prevModel !== ttsConfig.model
+    || prevBaseUrl !== ttsConfig.base_url
+    || prevVoicesJson !== nextVoicesJson;
+
+  if (configChanged) {
     fallbackWarned = false;
     clearPrefetchCache();
   }
   pickVoice();
-  return { config: getTtsConfig(), providerChanged };
+  return { config: getTtsConfig(), providerChanged, configChanged };
 }
 
 export function clearPrefetchCache() {
@@ -327,11 +370,75 @@ function clearActiveTimers() {
   }
 }
 
+function applyAudioPlaybackRate(audio, role, rateMultiplier, pair) {
+  if (!audio) return;
+  const effectivePair = pair || getSpeechPair();
+  const roleKey = role === 'base' ? 'base' : 'target';
+  const rate = Math.min(Math.max(ttsRateFor(roleKey, effectivePair) * (Number(rateMultiplier) || 1.0), 0.5), 2.0);
+  try {
+    audio.playbackRate = rate;
+    if ('preservesPitch' in audio) audio.preservesPitch = true;
+    else audio.preservesPitch = true;
+    if ('mozPreservesPitch' in audio) audio.mozPreservesPitch = true;
+    if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
+  } catch (err) {
+    logWarn('speech', 'Failed to apply audio playbackRate', err);
+  }
+}
+
+export function setActiveAudioRate(rateMultiplier) {
+  if (!activeAudio) return false;
+  applyAudioPlaybackRate(activeAudio, activeAudioRole, rateMultiplier, activeAudioPair);
+  return true;
+}
+
+export function hasActiveAudio() {
+  return Boolean(activeAudio && !activeAudioSuspended);
+}
+
+export function hasSuspendedAudio() {
+  return Boolean(activeAudio && activeAudioSuspended);
+}
+
+export function suspendActiveAudio() {
+  if (!activeAudio || activeAudioSuspended) return false;
+  try {
+    activeAudio.pause();
+    activeAudioSuspended = true;
+    return true;
+  } catch (err) {
+    logWarn('speech', 'Failed to pause active audio element', err);
+    return false;
+  }
+}
+
+export async function resumeActiveAudio(rateMultiplier = null) {
+  if (!activeAudio || !activeAudioSuspended) return false;
+  if (rateMultiplier !== null && rateMultiplier !== undefined) {
+    applyAudioPlaybackRate(activeAudio, activeAudioRole, rateMultiplier, activeAudioPair);
+  }
+  activeAudioSuspended = false;
+  try {
+    const playPromise = activeAudio.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      await playPromise;
+    }
+    return true;
+  } catch (err) {
+    logWarn('speech', 'Failed to resume suspended audio element', err);
+    activeAudioSuspended = false;
+    stopActiveAudio();
+    return false;
+  }
+}
+
 function stopActiveAudio() {
+  activeAudioSuspended = false;
   if (activeAudio) {
     try {
       activeAudio.onended = null;
       activeAudio.onerror = null;
+      activeAudio.ontimeupdate = null;
       activeAudio.pause();
       activeAudio.src = '';
     } catch (err) {
@@ -339,6 +446,8 @@ function stopActiveAudio() {
     }
     activeAudio = null;
   }
+  activeAudioRole = 'target';
+  activeAudioPair = null;
   if (activeAudioUrl && !Array.from(prefetchCache.values()).includes(activeAudioUrl)) {
     try { URL.revokeObjectURL(activeAudioUrl); } catch (err) {
       logWarn('speech', 'Failed to revoke active audio URL', err);
@@ -440,15 +549,17 @@ export function ensureVoicesLoaded(
 }
 
 export function useNeuralTts() {
-  return Boolean(
-    ttsConfig.provider
-    && ttsConfig.provider !== 'browser'
-    && ttsConfig.ready
-    && typeof fetch === 'function'
-    && typeof Audio !== 'undefined'
+  if (!ttsConfig.provider || ttsConfig.provider === 'browser' || !ttsConfig.ready) {
+    return false;
+  }
+  const hasAudio = typeof Audio !== 'undefined'
     && typeof URL !== 'undefined'
-    && typeof URL.createObjectURL === 'function',
-  );
+    && typeof URL.createObjectURL === 'function';
+  if (!hasAudio) return false;
+  if (ttsConfig.provider === 'browser_neural') {
+    return isBrowserNeuralSupported();
+  }
+  return typeof fetch === 'function';
 }
 
 export function resolveSpeakRole(text, role = 'target', pair = null) {
@@ -758,16 +869,17 @@ export function speakChunkWebSpeech(
   });
 }
 
-function prefetchKey(text, role, rateMultiplier, pair = null) {
+export function prefetchKey(text, role, _rateMultiplier = 1.0, pair = null) {
   const effectivePair = pair || getSpeechPair();
-  const voice = getVoiceOverride(role, effectivePair.id);
-  const speed = Math.min(Math.max(ttsRateFor(role, effectivePair) * rateMultiplier, 0.5), 2.0).toFixed(2);
-  return `${ttsConfig.provider}|${effectivePair.id || ''}|${role}|${voice}|${speed}|${text}`;
+  const roleKey = resolveSpeakRole(text, role, effectivePair);
+  const voice = getVoiceOverride(roleKey, effectivePair.id);
+  return `${ttsConfig.provider}|${ttsConfig.base_url || ''}|${ttsConfig.model || ''}|${effectivePair.id || ''}|${roleKey}|${voice}|1.00|${text}`;
 }
 
-export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'active', pair } = {}) {
+export async function fetchTtsAudioUrl(text, role, rateMultiplier = 1.0, { slot = 'active', pair } = {}) {
   const effectivePair = pair || getSpeechPair();
-  const key = prefetchKey(text, role, rateMultiplier, effectivePair);
+  const roleKey = resolveSpeakRole(text, role, effectivePair);
+  const key = prefetchKey(text, roleKey, rateMultiplier, effectivePair);
   if (prefetchCache.has(key)) {
     abortTtsController(slot);
     return prefetchCache.get(key);
@@ -790,9 +902,8 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'act
     return existing.promise;
   }
 
-  const roleKey = resolveSpeakRole(text, role, effectivePair);
-  const speed = Math.min(Math.max(ttsRateFor(roleKey, effectivePair) * rateMultiplier, 0.5), 2.0);
   const voice = getVoiceOverride(roleKey, effectivePair.id) || undefined;
+  const lang = roleKey === 'base' ? baseCode(effectivePair) : targetCode(effectivePair);
   const generation = cacheGeneration;
   const controller = startTtsController(slot);
   const signal = controller?.signal;
@@ -805,35 +916,7 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'act
     slot,
   };
 
-  const req = fetch('/api/tts/speak', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Diglota-Request': '1',
-    },
-    body: JSON.stringify({
-      text,
-      role: roleKey,
-      voice,
-      speed: Number(speed.toFixed(2)),
-      lang: roleKey === 'target' ? targetCode(effectivePair) : undefined,
-      pair: effectivePair?.id || undefined,
-    }),
-    signal,
-  }).then(async (res) => {
-    if (!res.ok) {
-      if (isStale()) throw createAbortError();
-      let detail = `HTTP ${res.status}`;
-      try {
-        const data = await res.json();
-        if (data?.detail) detail = data.detail;
-      } catch (err) {
-        logWarn('speech', 'Failed to parse TTS error response', err, { status: res.status });
-      }
-      if (isStale()) throw createAbortError();
-      throw new Error(detail);
-    }
-    const blob = await res.blob();
+  const cacheBlobUrl = (blob) => {
     const url = URL.createObjectURL(blob);
     if (isStale()) {
       try { URL.revokeObjectURL(url); } catch (err) {
@@ -853,7 +936,47 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'act
     }
     prefetchCache.set(key, url);
     return url;
-  }).finally(() => {
+  };
+
+  const req = (ttsConfig.provider === 'browser_neural'
+    ? synthesizeBrowserNeural(text, {
+      voice,
+      lang,
+      model: DEFAULT_BROWSER_NEURAL_MODEL,
+      signal,
+    }).then(cacheBlobUrl)
+    : fetch('/api/tts/speak', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Diglota-Request': '1',
+      },
+      body: JSON.stringify({
+        text,
+        role: roleKey,
+        voice,
+        speed: 1.0,
+        lang,
+        pair: effectivePair?.id || undefined,
+      }),
+      signal,
+    }).then(async (res) => {
+      if (!res.ok) {
+        if (isStale()) throw createAbortError();
+        let detail = `HTTP ${res.status}`;
+        try {
+          const data = await res.json();
+          if (data?.detail) detail = data.detail;
+        } catch (err) {
+          logWarn('speech', 'Failed to parse TTS error response', err, { status: res.status });
+        }
+        if (isStale()) throw createAbortError();
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      return cacheBlobUrl(blob);
+    })
+  ).finally(() => {
     if (prefetchInflight.get(key) === entry) {
       prefetchInflight.delete(key);
     }
@@ -865,7 +988,16 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'act
   return req;
 }
 
-export function playAudioUrl(url, isValid) {
+export function playAudioUrl(
+  url,
+  isValid,
+  {
+    role = 'target',
+    rateMultiplier = 1.0,
+    pair = null,
+    onProgress = null,
+  } = {},
+) {
   return new Promise((resolve) => {
     if (!isValid()) {
       resolve({ status: 'canceled' });
@@ -879,9 +1011,15 @@ export function playAudioUrl(url, isValid) {
         logWarn('speech', 'Failed to settle previous audio playback', err);
       }
     }
+    const effectivePair = pair || getSpeechPair();
     const audio = new Audio(url);
     activeAudio = audio;
     activeAudioUrl = url;
+    activeAudioRole = role === 'base' ? 'base' : 'target';
+    activeAudioPair = effectivePair;
+    activeAudioSuspended = false;
+    applyAudioPlaybackRate(audio, activeAudioRole, rateMultiplier, effectivePair);
+
     let settled = false;
     const finish = (result) => {
       if (settled) return;
@@ -890,13 +1028,25 @@ export function playAudioUrl(url, isValid) {
       if (activeAudio === audio) {
         audio.onended = null;
         audio.onerror = null;
+        audio.ontimeupdate = null;
         activeAudio = null;
+        activeAudioSuspended = false;
       }
       resolve(result);
     };
     activeFinish = finish;
     audio.onended = () => finish({ status: 'ok' });
     audio.onerror = () => finish({ status: 'error', error: 'audio-playback-failed' });
+    if (typeof onProgress === 'function') {
+      audio.ontimeupdate = () => {
+        if (settled || activeAudio !== audio || activeAudioSuspended || !isValid()) return;
+        try {
+          onProgress(audio.currentTime, audio.duration);
+        } catch (err) {
+          logWarn('speech', 'Audio progress callback failed', err);
+        }
+      };
+    }
     try {
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
@@ -909,6 +1059,33 @@ export function playAudioUrl(url, isValid) {
       finish({ status: 'error', error: err?.message || 'audio-play-threw' });
     }
   });
+}
+
+export function scheduleMissingVoiceWarning(pair = null, synth = null) {
+  const effectivePair = pair || getSpeechPair();
+  const activeSynth = synth || (typeof window !== 'undefined' ? window.speechSynthesis : null);
+  const immediateVoices = activeSynth && typeof activeSynth.getVoices === 'function'
+    ? activeSynth.getVoices()
+    : [];
+  pickVoice(effectivePair);
+
+  const maybeWarn = (voices) => {
+    if (!Array.isArray(voices) || voices.length === 0) return;
+    if (getSpeechPair()?.id && effectivePair?.id && getSpeechPair().id !== effectivePair.id) return;
+    const matched = pickVoiceFor(voices, 'target', '', effectivePair);
+    if (!matched && !missingVoiceWarned) {
+      missingVoiceWarned = true;
+      toast(`No ${targetName(effectivePair)} voice is installed. Using the default.`);
+    }
+  };
+
+  if (Array.isArray(immediateVoices) && immediateVoices.length > 0) {
+    maybeWarn(immediateVoices);
+    return;
+  }
+  ensureVoicesLoaded()
+    .then((loaded) => maybeWarn(loaded))
+    .catch(() => {});
 }
 
 export function speakViaWebSpeech(
@@ -1026,19 +1203,12 @@ export function speakViaWebSpeech(
 
   // Pick voices synchronously and speak immediately within the user gesture
   // call stack (never defer behind ensureVoicesLoaded, which breaks Chromium/
-  // Safari user activation). If getVoices() is empty, utter with voice=null
-  // and lang set so OS default TTS can speak, while loading voices in the
-  // background for future utterances and voice pickers.
-  const immediateVoices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+  // Safari user activation). If getVoices() is empty, defer missing-voice
+  // warnings until ensureVoicesLoaded() resolves.
   pickVoice(effectivePair);
-  if (!Array.isArray(immediateVoices) || immediateVoices.length === 0) {
-    ensureVoicesLoaded().catch(() => {});
-  }
-
   if (!isValid()) return;
   attemptSpeak(voiceOverride, true);
-  if (voiceOverride === undefined && roleKey === 'target' && !targetVoice && !missingVoiceWarned) {
-    missingVoiceWarned = true;
-    toast(`No ${targetName(effectivePair)} voice is installed. Using the default.`);
+  if (voiceOverride === undefined && roleKey === 'target') {
+    scheduleMissingVoiceWarning(effectivePair, synth);
   }
 }

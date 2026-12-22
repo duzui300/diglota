@@ -8,6 +8,15 @@ import {
 } from '../lib/focus.js';
 
 let modalPreviousFocus = null;
+let modalOnClose = null;
+
+function runModalOnClose() {
+  const fn = modalOnClose;
+  modalOnClose = null;
+  if (typeof fn === 'function') {
+    try { fn(); } catch {}
+  }
+}
 
 function trapModalTab(event) {
   const modal = $('#modal');
@@ -17,12 +26,14 @@ function trapModalTab(event) {
   trapTab(event, card);
 }
 
-export function openModal(title, bodyHtml) {
+export function openModal(title, bodyHtml, { onClose = null } = {}) {
   const modal = $('#modal');
   if (!modal) return;
+  runModalOnClose();
   if (modal.hidden) {
     modalPreviousFocus = saveFocus();
   }
+  modalOnClose = typeof onClose === 'function' ? onClose : null;
   $('#modal-title').textContent = title;
   $('#modal-body').innerHTML = bodyHtml;
   modal.hidden = false;
@@ -34,6 +45,7 @@ export function openModal(title, bodyHtml) {
 export function closeModal({ restore = true } = {}) {
   const modal = $('#modal');
   const wasOpen = Boolean(modal && !modal.hidden);
+  runModalOnClose();
   if (modal) {
     modal.hidden = true;
     setBackgroundInert(modal, false);

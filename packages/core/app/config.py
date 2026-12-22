@@ -65,7 +65,7 @@ PANEL_KEYS = (
 )
 
 LLM_ROLES = ("default", "lookup", "weave")
-TTS_PROVIDERS = ("browser", "kokoro", "openedai", "openai", "openai_compat")
+TTS_PROVIDERS = ("browser", "browser_neural", "kokoro", "openedai", "openai", "openai_compat")
 
 def _workspace_root() -> Path:
     """Where the reader's own things live: ``data/``, ``corpus/``, ``.env``.
@@ -623,8 +623,12 @@ class Settings:
         api_key = self.tts_api_key
         model = (self.tts_model or "").strip()
         local = is_local_base_url(base_url)
-        if provider == "browser":
+        if provider in ("browser", "browser_neural"):
+            local = True
             ready = True
+            base_url = ""
+            api_key = ""
+            model = "onnx-community/Kokoro-82M-v1.0-ONNX" if provider == "browser_neural" else ""
         else:
             ready = bool(base_url and (api_key or local))
         return TTSEndpoint(
@@ -640,10 +644,11 @@ class Settings:
     def tts_settings(self) -> dict[str, object]:
         """Safe, non-secret TTS settings view for ``GET /api/settings``."""
         endpoint = self.resolve_tts()
+        is_non_remote = endpoint.provider in ("browser", "browser_neural")
         return {
             "provider": endpoint.provider,
-            "base_url": self.tts_base_url,
-            "model": self.tts_model,
+            "base_url": "" if is_non_remote else self.tts_base_url,
+            "model": endpoint.model if is_non_remote else self.tts_model,
             "ready": endpoint.ready,
             "local": endpoint.local,
             "key_set": bool(self.tts_api_key),

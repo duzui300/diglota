@@ -1,12 +1,14 @@
 /**
- * Read-aloud player bar DOM bindings and UI synchronization.
+ * Read-aloud player bar DOM bindings, bilingual Voices popover, and UI synchronization.
  */
 
 import { $, escapeHtml } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onReadingModeChanged } from '../lib/events.js';
+import { KOKORO_BROWSER_VOICES } from '../lib/browser-neural-tts.js';
 import {
+  baseName,
   buildBrowserVoiceGroups,
   getVoiceOverride,
   isOnlineBrowserVoice,
@@ -15,11 +17,14 @@ import {
   targetName,
 } from '../lib/language.js';
 import {
+  cancelActiveSpeech,
   clearPrefetchCache,
   formatRateLabel,
+  getBaseVoice,
   getSpeechPair,
   getTargetVoice,
   getTtsConfig,
+  hasSuspendedAudio,
   notifyVoicesSynced,
   pickVoice,
   registerVoicesSyncedHook,
@@ -51,14 +56,23 @@ let unloadBound = false;
 let eventsBound = false;
 let voicesChangedBound = false;
 
-export function syncPlayerVoiceOptions() {
-  if (typeof document === 'undefined') return;
-  const select = $('#player-voice');
-  if (!select) return;
+function engineLabelFor(provider) {
+  if (provider === 'browser_neural') return 'Kokoro ONNX';
+  if (provider === 'kokoro') return 'Kokoro';
+  if (provider === 'openedai') return 'OpenedAI';
+  if (provider === 'openai') return 'OpenAI';
+  return 'Neural';
+}
 
-  const ttsConfig = getTtsConfig();
-  const pair = getSpeechPair();
-  const savedTarget = getVoiceOverride('target', pair.id);
+function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices }) {
+  if (!select) return;
+  const isBase = role === 'base';
+  const langLabel = isBase ? baseName(pair) : targetName(pair);
+  const labelEl = isBase ? $('#player-base-voice-label') : $('#player-voice-label');
+  if (labelEl) labelEl.textContent = `${langLabel} voice`;
+  select.setAttribute('aria-label', `${langLabel} voice`);
+
+  const savedVoice = getVoiceOverride(role, pair.id);
   const flatValues = [];
   const htmlParts = [];
   const sigParts = [];
@@ -81,39 +95,39 @@ export function syncPlayerVoiceOptions() {
   };
 
   if (ttsConfig.provider !== 'browser' && ttsConfig.ready) {
-    const engineLabel = ttsConfig.provider === 'kokoro'
-      ? 'Kokoro'
-      : (ttsConfig.provider === 'openedai' ? 'OpenedAI' : (ttsConfig.provider === 'openai' ? 'OpenAI' : 'Neural'));
+    const engineLabel = engineLabelFor(ttsConfig.provider);
     pushOption('', `${engineLabel}: Auto`);
-    const list = ttsConfig.remoteVoices.length ? ttsConfig.remoteVoices : [
-      { id: 'alloy', name: 'Alloy' },
-      { id: 'nova', name: 'Nova' },
-      { id: 'shimmer', name: 'Shimmer' },
-    ];
+    const list = ttsConfig.remoteVoices.length
+      ? ttsConfig.remoteVoices
+      : (ttsConfig.provider === 'browser_neural'
+        ? KOKORO_BROWSER_VOICES
+        : [
+          { id: 'alloy', name: 'Alloy' },
+          { id: 'nova', name: 'Nova' },
+          { id: 'shimmer', name: 'Shimmer' },
+        ]);
     for (const v of list) {
       const id = String(v.id || v.name || '').trim();
       if (!id) continue;
       pushOption(id, `${engineLabel}: ${v.name || id}`);
     }
-    if (savedTarget && !flatValues.includes(savedTarget)) {
-      pushOption(savedTarget, `${engineLabel}: ${savedTarget}`);
+    if (savedVoice && !flatValues.includes(savedVoice)) {
+      pushOption(savedVoice, `${engineLabel}: ${savedVoice}`);
     }
   } else {
-    const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
-    const allVoices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-    const partitioned = partitionVoicesFor(allVoices, 'target', { pair });
-    const targetVoice = getTargetVoice();
-    const autoLabel = targetVoice
-      ? `Auto (${targetVoice.name}${isOnlineBrowserVoice(targetVoice) ? ' · Online' : ''})`
+    const partitioned = partitionVoicesFor(allBrowserVoices, role, { pair });
+    const pickedVoice = isBase ? getBaseVoice() : getTargetVoice();
+    const autoLabel = pickedVoice
+      ? `Auto (${pickedVoice.name}${isOnlineBrowserVoice(pickedVoice) ? ' · Online' : ''})`
       : 'Auto (Browser)';
     pushOption('', autoLabel);
 
-    for (const group of buildBrowserVoiceGroups(partitioned, targetName(pair))) {
+    for (const group of buildBrowserVoiceGroups(partitioned, langLabel)) {
       pushGroup(group.label, group.options);
     }
 
-    if (savedTarget && !flatValues.includes(savedTarget)) {
-      pushOption(savedTarget, savedTarget);
+    if (savedVoice && !flatValues.includes(savedVoice)) {
+      pushOption(savedVoice, savedVoice);
     }
   }
 
@@ -122,7 +136,52 @@ export function syncPlayerVoiceOptions() {
     select.innerHTML = htmlParts.join('');
     select.dataset.sig = signature;
   }
-  select.value = flatValues.includes(savedTarget) ? savedTarget : '';
+  select.value = flatValues.includes(savedVoice) ? savedVoice : '';
+}
+
+export function closeVoicesPopover({ restoreFocus = false } = {}) {
+  const pop = $('#player-voices-popover');
+  const btn = $('#player-voices-btn');
+  if (pop) pop.hidden = true;
+  if (btn) {
+    btn.setAttribute('aria-expanded', 'false');
+    btn.classList.remove('active');
+    if (restoreFocus && typeof btn.focus === 'function') {
+      btn.focus();
+    }
+  }
+}
+
+function toggleVoicesPopover() {
+  const pop = $('#player-voices-popover');
+  const btn = $('#player-voices-btn');
+  if (!pop || !btn) return;
+  const opening = pop.hidden;
+  pop.hidden = !opening;
+  btn.setAttribute('aria-expanded', String(opening));
+  btn.classList.toggle('active', opening);
+  if (opening) {
+    syncPlayerVoiceOptions();
+    const targetSel = $('#player-voice');
+    if (targetSel && typeof targetSel.focus === 'function') {
+      targetSel.focus();
+    }
+  }
+}
+
+export function syncPlayerVoiceOptions() {
+  if (typeof document === 'undefined') return;
+  const targetSel = $('#player-voice');
+  const baseSel = $('#player-base-voice');
+  if (!targetSel && !baseSel) return;
+
+  const ttsConfig = getTtsConfig();
+  const pair = getSpeechPair();
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+  const allBrowserVoices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+
+  populateRoleSelect(targetSel, 'target', { ttsConfig, pair, allBrowserVoices });
+  populateRoleSelect(baseSel, 'base', { ttsConfig, pair, allBrowserVoices });
 }
 
 export function syncPlayerUi() {
@@ -139,6 +198,9 @@ export function syncPlayerUi() {
   const bar = $('#read-player');
   if (bar) bar.hidden = !open;
   document.body.classList.toggle('read-player-open', open);
+  if (!open) {
+    closeVoicesPopover();
+  }
 
   const toggleBtn = $('#player-toggle');
   if (toggleBtn) {
@@ -180,6 +242,23 @@ export function syncPlayerUi() {
   syncPlayerVoiceOptions();
 }
 
+function handleOptimisticVoiceChange(role, selectEl) {
+  const nextVoice = selectEl.value || '';
+  const updated = setVoiceOverride(role, nextVoice, getSpeechPair().id);
+  pickVoice();
+  clearPrefetchCache();
+  if (hasSuspendedAudio()) {
+    reader.token += 1;
+    cancelActiveSpeech();
+  }
+  if (reader.state === 'playing' && reader.node) {
+    readAloud(reader.node, { startRun: reader.runIndex });
+  }
+  api('/api/settings', { method: 'POST', body: { tts_voices: updated } }).catch((err) => {
+    logWarn('speech', 'Failed to persist voice override to server', err);
+  });
+}
+
 export function wirePlayerControls() {
   if (playerWired || typeof document === 'undefined') return;
   playerWired = true;
@@ -188,25 +267,46 @@ export function wirePlayerControls() {
   $('#player-next')?.addEventListener('click', () => stepReading(1));
   $('#player-rate')?.addEventListener('click', cycleReadRate);
   $('#player-target-only')?.addEventListener('click', toggleReadTargetOnly);
-  $('#player-stop')?.addEventListener('click', stopReading);
+  $('#player-stop')?.addEventListener('click', () => {
+    closeVoicesPopover();
+    stopReading();
+  });
+
+  const voicesBtn = $('#player-voices-btn');
+  if (voicesBtn) {
+    voicesBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleVoicesPopover();
+    });
+  }
 
   const voiceSel = $('#player-voice');
   if (voiceSel) {
-    voiceSel.addEventListener('change', async () => {
-      const nextVoice = voiceSel.value || '';
-      const updated = setVoiceOverride('target', nextVoice, getSpeechPair().id);
-      pickVoice();
-      clearPrefetchCache();
-      try {
-        await api('/api/settings', { method: 'POST', body: { tts_voices: updated } });
-      } catch (err) {
-        logWarn('speech', 'Failed to persist voice override to server', err);
-      }
-      if (reader.state === 'playing' && reader.node) {
-        readAloud(reader.node, { startRun: reader.runIndex });
-      }
-    });
+    voiceSel.addEventListener('change', () => handleOptimisticVoiceChange('target', voiceSel));
   }
+  const baseVoiceSel = $('#player-base-voice');
+  if (baseVoiceSel) {
+    baseVoiceSel.addEventListener('change', () => handleOptimisticVoiceChange('base', baseVoiceSel));
+  }
+
+  document.addEventListener?.('click', (event) => {
+    const pop = $('#player-voices-popover');
+    if (!pop || pop.hidden) return;
+    const btn = $('#player-voices-btn');
+    const target = event?.target;
+    if (target && (pop.contains?.(target) || btn?.contains?.(target))) return;
+    closeVoicesPopover();
+  });
+
+  document.addEventListener?.('keydown', (event) => {
+    if (event?.key !== 'Escape') return;
+    const pop = $('#player-voices-popover');
+    if (!pop || pop.hidden) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    closeVoicesPopover({ restoreFocus: true });
+  });
+
   syncPlayerUi();
 }
 

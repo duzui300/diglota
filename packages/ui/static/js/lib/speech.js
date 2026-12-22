@@ -8,6 +8,7 @@ export {
   ONLINE_STARTUP_TIMEOUT_MS,
   RATE_STEPS,
   chunkTextForSpeech,
+  clearPrefetchCache,
   ensureVoicesLoaded,
   formatSpeechErrorMessage,
   getActiveUtterance,

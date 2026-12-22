@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,14 @@ TTS_PRESETS: tuple[dict[str, Any], ...] = (
         "default_voice": "",
     },
     {
+        "id": "browser_neural",
+        "label": "Browser Neural (Kokoro)",
+        "base_url": "",
+        "model": "onnx-community/Kokoro-82M-v1.0-ONNX",
+        "local": True,
+        "default_voice": "af_heart",
+    },
+    {
         "id": "kokoro",
         "label": "Kokoro-FastAPI",
         "base_url": "http://localhost:8880/v1",
@@ -70,6 +79,32 @@ TTS_PRESETS: tuple[dict[str, Any], ...] = (
         "default_voice": "alloy",
     },
 )
+
+KOKORO_LANG_DEFAULT_VOICES: dict[str, str] = {
+    "en": "af_heart",
+    "es": "ef_dora",
+    "fr": "ff_siwis",
+    "ja": "jf_alpha",
+    "zh": "zf_xiaobei",
+    "it": "if_sara",
+    "pt": "pf_dora",
+    "hi": "hf_alpha",
+}
+
+_KOKORO_LANG_PREFIXES: dict[str, tuple[str, ...]] = {
+    "en": ("af_", "am_", "bf_", "bm_"),
+    "es": ("ef_", "em_"),
+    "fr": ("ff_", "fm_"),
+    "ja": ("jf_", "jm_"),
+    "zh": ("zf_", "zm_"),
+    "it": ("if_", "im_"),
+    "pt": ("pf_", "pm_"),
+    "hi": ("hf_", "hm_"),
+}
+
+_REPLACE_MAX_ATTEMPTS = 5
+_REPLACE_BACKOFF_SECONDS = 0.01
+_KNOWN_AUDIO_EXTS = ("mp3", "wav", "ogg", "opus", "flac", "aac")
 
 OPENAI_DEFAULT_VOICES: tuple[dict[str, str], ...] = (
     {"id": "alloy", "name": "Alloy", "lang": ""},
@@ -134,6 +169,56 @@ class TTSResult:
     cache_key: str
 
 
+@dataclass(frozen=True)
+class RemoteVoicesProbe:
+    voices: list[dict[str, str]]
+    reachable: bool
+    error: str | None = None
+    fallback_used: bool = False
+    latency_ms: int | None = None
+
+
+def _norm_lang_code(lang: str | None) -> str:
+    return (lang or "").strip().lower().replace("_", "-").split("-", 1)[0]
+
+
+def default_voice_for_lang(
+    provider: str,
+    lang: str | None = None,
+    *,
+    remote_voices: list[dict[str, str]] | None = None,
+) -> str:
+    """Select a language-appropriate default neural voice when no override is saved."""
+    norm_provider = (provider or "").strip().lower()
+    lang_code = _norm_lang_code(lang)
+
+    if remote_voices and lang_code:
+        # 1. Match explicit voice `lang` metadata first
+        for item in remote_voices:
+            vid = str(item.get("id") or "").strip()
+            vlang = _norm_lang_code(item.get("lang"))
+            if vid and vlang and vlang == lang_code:
+                return vid
+        # 2. For Kokoro, match voice ID prefix (e.g. ef_, ff_, jf_, zf_)
+        if norm_provider in ("kokoro", "browser_neural"):
+            prefixes = _KOKORO_LANG_PREFIXES.get(lang_code, ())
+            if prefixes:
+                for item in remote_voices:
+                    vid = str(item.get("id") or "").strip()
+                    if vid and vid.lower().startswith(prefixes):
+                        return vid
+
+    if norm_provider in ("kokoro", "browser_neural"):
+        if lang_code and lang_code in KOKORO_LANG_DEFAULT_VOICES:
+            return KOKORO_LANG_DEFAULT_VOICES[lang_code]
+        return "af_heart"
+
+    for preset in TTS_PRESETS:
+        if preset["id"] == norm_provider and preset.get("default_voice"):
+            return str(preset["default_voice"])
+    return "alloy"
+
+
 def sample_sentence_for(lang_code: str) -> str:
     code = (lang_code or "en").strip().lower().split("-")[0]
     return SAMPLE_SENTENCES.get(code, SAMPLE_SENTENCES["en"])
@@ -183,174 +268,230 @@ def cache_key_for(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """Atomically replace ``dst`` with ``src``, retrying transient Windows PermissionError."""
+    delay = _REPLACE_BACKOFF_SECONDS
+    for attempt in range(_REPLACE_MAX_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= _REPLACE_MAX_ATTEMPTS:
+                raise
+            time.sleep(delay)
+            delay *= 2.0
+
+
 class TTSDiskCache:
-    """Thread-safe bounded LRU disk cache for synthesized TTS clips."""
+    """Thread-safe bounded LRU disk cache with an in-memory OrderedDict index and lock-free I/O."""
 
     def __init__(self, cache_dir: Path, max_bytes: int = DEFAULT_CACHE_MAX_BYTES) -> None:
         self.cache_dir = Path(cache_dir)
         self.max_bytes = max(1024 * 64, int(max_bytes))
         self._lock = threading.Lock()
         self._initialized = False
+        self._entries: OrderedDict[str, tuple[str, str, int]] = OrderedDict()
+        self._entry_gen: dict[str, int] = {}
         self._total_bytes = 0
-        self._file_count = 0
+        self._generation = 0
 
-    def _ensure_initialized(self) -> None:
-        if self._initialized:
-            return
+    def _scan_dir_unlocked(self) -> list[tuple[float, str, str, str, int]]:
         if not self.cache_dir.is_dir():
-            self._total_bytes = 0
-            self._file_count = 0
-            self._initialized = True
-            return
-        files = 0
-        total = 0
-        for item in self.cache_dir.iterdir():
+            return []
+        scanned: list[tuple[float, str, str, str, int]] = []
+        try:
+            items = list(self.cache_dir.iterdir())
+        except OSError:
+            return []
+        for item in items:
             if not item.is_file() or item.name.startswith("."):
                 continue
-            try:
-                total += item.stat().st_size
-                files += 1
-            except OSError:
+            ext = item.suffix.lstrip(".").lower()
+            if ext not in _KNOWN_AUDIO_EXTS:
                 continue
-        self._total_bytes = total
-        self._file_count = files
-        self._initialized = True
-
-    def _find_entry(self, key: str) -> Path | None:
-        if not self.cache_dir.is_dir():
-            return None
-        for ext in ("mp3", "wav", "ogg", "opus", "flac", "aac"):
-            candidate = self.cache_dir / f"{key}.{ext}"
-            if candidate.is_file():
-                return candidate
-        return None
-
-    def get(self, key: str) -> tuple[bytes, str] | None:
-        with self._lock:
-            path = self._find_entry(key)
-            if path is None:
-                return None
-            try:
-                data = path.read_bytes()
-                now = time.time()
-                os.utime(path, (now, now))
-            except OSError:
-                return None
-            ext = path.suffix.lstrip(".").lower()
-            return data, _FORMAT_MIME.get(ext, "audio/mpeg")
-
-    def put(self, key: str, audio: bytes, content_type: str = "audio/mpeg") -> Path:
-        ext = _MIME_EXT.get((content_type or "").split(";", 1)[0].strip().lower(), "mp3")
-        with self._lock:
-            if not self.cache_dir.is_dir():
-                self._total_bytes = 0
-                self._file_count = 0
-                self._initialized = True
-            else:
-                self._ensure_initialized()
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            target = self.cache_dir / f"{key}.{ext}"
-            prev_size: int | None = None
-            try:
-                if target.is_file():
-                    prev_size = target.stat().st_size
-            except OSError:
-                prev_size = None
-            tmp = self.cache_dir / f".{key}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
-            try:
-                tmp.write_bytes(audio)
-                os.replace(tmp, target)
-            except BaseException:
-                tmp.unlink(missing_ok=True)
-                raise
-            new_size = len(audio)
-            if prev_size is None:
-                self._file_count += 1
-                self._total_bytes += new_size
-            else:
-                self._total_bytes += new_size - prev_size
-            if self._total_bytes > self.max_bytes:
-                self._evict_if_needed(keep=target)
-            return target
-
-    def _evict_if_needed(self, keep: Path | None = None) -> None:
-        if not self.cache_dir.is_dir():
-            self._total_bytes = 0
-            self._file_count = 0
-            self._initialized = True
-            return
-        entries: list[tuple[float, int, Path]] = []
-        total = 0
-        for item in self.cache_dir.iterdir():
-            if not item.is_file() or item.name.startswith("."):
+            key = item.stem
+            if not key:
                 continue
             try:
                 st = item.stat()
             except OSError:
                 continue
-            entries.append((st.st_mtime, st.st_size, item))
-            total += st.st_size
-        count = len(entries)
-        if total <= self.max_bytes:
+            scanned.append((st.st_mtime, key, item.name, ext, st.st_size))
+        scanned.sort(key=lambda row: row[0])
+        return scanned
+
+    def _ensure_initialized(self) -> None:
+        with self._lock:
+            if self._initialized:
+                return
+            start_gen = self._generation
+        scanned = self._scan_dir_unlocked()
+        with self._lock:
+            if self._initialized or self._generation != start_gen:
+                return
+            merged: OrderedDict[str, tuple[str, str, int]] = OrderedDict()
+            merged_gen: dict[str, int] = {}
+            total = 0
+            for _mtime, key, filename, ext, size in scanned:
+                if key in self._entries:
+                    continue
+                if key in merged:
+                    total -= merged[key][2]
+                merged[key] = (filename, ext, size)
+                merged_gen[key] = start_gen
+                total += size
+            for key, entry in self._entries.items():
+                if key in merged:
+                    total -= merged[key][2]
+                    merged.pop(key, None)
+                merged[key] = entry
+                merged_gen[key] = self._entry_gen.get(key, start_gen)
+                total += entry[2]
+            self._entries = merged
+            self._entry_gen = merged_gen
             self._total_bytes = total
-            self._file_count = count
             self._initialized = True
-            return
-        entries.sort(key=lambda row: row[0])  # oldest mtime first
-        for _mtime, size, path in entries:
-            if total <= self.max_bytes:
-                break
-            if keep is not None and path == keep:
-                continue
+
+    def get(self, key: str) -> tuple[bytes, str] | None:
+        self._ensure_initialized()
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            filename, ext, _size = entry
+            self._entries.move_to_end(key)
+            path = self.cache_dir / filename
+
+        try:
+            data = path.read_bytes()
+        except OSError:
+            with self._lock:
+                cur = self._entries.get(key)
+                if cur is not None and cur[0] == filename:
+                    self._entries.pop(key, None)
+                    self._entry_gen.pop(key, None)
+                    self._total_bytes = max(0, self._total_bytes - cur[2])
+            return None
+
+        try:
+            now = time.time()
+            os.utime(path, (now, now))
+        except OSError:
+            pass
+        return data, _FORMAT_MIME.get(ext, "audio/mpeg")
+
+    def put(self, key: str, audio: bytes, content_type: str = "audio/mpeg") -> Path:
+        self._ensure_initialized()
+        ext = _MIME_EXT.get((content_type or "").split(";", 1)[0].strip().lower(), "mp3")
+        filename = f"{key}.{ext}"
+        target = self.cache_dir / filename
+        new_size = len(audio)
+
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.cache_dir / f".{key}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            tmp.write_bytes(audio)
+            _replace_with_retry(tmp, target)
+        except BaseException:
             try:
-                path.unlink(missing_ok=True)
-                total -= size
-                count -= 1
+                tmp.unlink(missing_ok=True)
             except OSError:
-                continue
-        self._total_bytes = total
-        self._file_count = count
-        self._initialized = True
+                pass
+            raise
+
+        to_unlink: list[tuple[str | None, str, str, int, int]] = []
+        with self._lock:
+            gen = self._generation
+            prev = self._entries.get(key)
+            if prev is not None:
+                prev_filename, prev_ext, prev_size = prev
+                self._total_bytes = max(0, self._total_bytes - prev_size)
+                if prev_filename != filename:
+                    to_unlink.append((None, prev_filename, prev_ext, prev_size, gen))
+            self._entries[key] = (filename, ext, new_size)
+            self._entries.move_to_end(key)
+            self._entry_gen[key] = gen
+            self._total_bytes += new_size
+
+            while self._total_bytes > self.max_bytes and len(self._entries) > 1:
+                evict_key = next(iter(self._entries))
+                if evict_key == key:
+                    break
+                evict_filename, evict_ext, evict_size = self._entries.pop(evict_key)
+                evict_gen = self._entry_gen.pop(evict_key, gen)
+                self._total_bytes = max(0, self._total_bytes - evict_size)
+                to_unlink.append((evict_key, evict_filename, evict_ext, evict_size, evict_gen))
+
+        for unlink_key, evict_filename, evict_ext, evict_size, evict_gen in to_unlink:
+            evict_path = self.cache_dir / evict_filename
+            try:
+                evict_path.unlink(missing_ok=True)
+            except OSError:
+                # On Windows a concurrent reader can hold an open handle; re-account if still on disk.
+                if unlink_key is not None and evict_path.is_file():
+                    with self._lock:
+                        if self._generation == evict_gen and unlink_key not in self._entries:
+                            self._entries[unlink_key] = (evict_filename, evict_ext, evict_size)
+                            self._entries.move_to_end(unlink_key, last=False)
+                            self._entry_gen[unlink_key] = evict_gen
+                            self._total_bytes += evict_size
+        return target
 
     def stats(self) -> dict[str, int]:
-        with self._lock:
-            if not self.cache_dir.is_dir():
+        if not self.cache_dir.is_dir():
+            with self._lock:
+                self._entries.clear()
+                self._entry_gen.clear()
                 self._total_bytes = 0
-                self._file_count = 0
                 self._initialized = True
                 return {"files": 0, "bytes": 0, "max_bytes": self.max_bytes}
-            self._ensure_initialized()
-            return {"files": self._file_count, "bytes": self._total_bytes, "max_bytes": self.max_bytes}
+        self._ensure_initialized()
+        with self._lock:
+            return {
+                "files": len(self._entries),
+                "bytes": self._total_bytes,
+                "max_bytes": self.max_bytes,
+            }
 
     def clear(self) -> dict[str, int]:
-        with self._lock:
-            if not self.cache_dir.is_dir():
+        if not self.cache_dir.is_dir():
+            with self._lock:
+                self._generation += 1
+                self._entries.clear()
+                self._entry_gen.clear()
                 self._total_bytes = 0
-                self._file_count = 0
                 self._initialized = True
                 return {"cleared_files": 0, "cleared_bytes": 0}
-            files = 0
-            total = 0
-            had_error = False
-            for item in self.cache_dir.iterdir():
-                if not item.is_file():
+        self._ensure_initialized()
+        with self._lock:
+            clear_gen = self._generation
+            self._generation += 1
+            snapshot = list(self._entries.items())
+            self._entries.clear()
+            self._entry_gen.clear()
+            self._total_bytes = 0
+            self._initialized = True
+
+        files = 0
+        total = 0
+        had_error = False
+        for key, (filename, _ext, size) in snapshot:
+            with self._lock:
+                if key in self._entries and self._entry_gen.get(key, -1) > clear_gen:
                     continue
-                try:
-                    size = item.stat().st_size
-                    item.unlink(missing_ok=True)
-                    if not item.name.startswith("."):
-                        files += 1
-                        total += size
-                except OSError:
-                    had_error = True
-                    continue
-            if had_error:
+            path = self.cache_dir / filename
+            try:
+                path.unlink(missing_ok=True)
+                files += 1
+                total += size
+            except OSError:
+                had_error = True
+                continue
+
+        if had_error:
+            with self._lock:
                 self._initialized = False
-            else:
-                self._total_bytes = 0
-                self._file_count = 0
-                self._initialized = True
-            return {"cleared_files": files, "cleared_bytes": total}
+        return {"cleared_files": files, "cleared_bytes": total}
 
 
 def _tts_http_policy(
@@ -383,15 +524,15 @@ def _tts_http_policy(
 
 
 class _InFlightVoices:
-    __slots__ = ("event", "voices")
+    __slots__ = ("event", "probe")
 
     def __init__(self) -> None:
         self.event = threading.Event()
-        self.voices: list[dict[str, str]] | None = None
+        self.probe: RemoteVoicesProbe | None = None
 
 
 _VOICES_CACHE_LOCK = threading.Lock()
-_VOICES_CACHE: dict[tuple[str, str, str], tuple[float, list[dict[str, str]]]] = {}
+_VOICES_CACHE: dict[tuple[str, str, str], tuple[float, RemoteVoicesProbe]] = {}
 _VOICES_INFLIGHT: dict[tuple[str, str, str], _InFlightVoices] = {}
 _VOICES_CACHE_GENERATION = 0
 
@@ -414,6 +555,7 @@ def synthesize_speech(
     speed: float = 1.0,
     response_format: str = "mp3",
     provider: str = "openai_compat",
+    lang: str | None = None,
     proxy: str | None = None,
     timeout: float = 20.0,
     cache: TTSDiskCache | None = None,
@@ -435,7 +577,7 @@ def synthesize_speech(
         )
 
     eff_model = (model or "").strip() or ("kokoro" if provider == "kokoro" else "tts-1")
-    eff_voice = (voice or "").strip() or ("af_heart" if provider == "kokoro" else "alloy")
+    eff_voice = (voice or "").strip() or default_voice_for_lang(provider, lang)
     eff_speed = max(0.25, min(4.0, float(speed)))
     eff_format = (response_format or "mp3").strip().lower()
     if eff_format not in _FORMAT_MIME:
@@ -521,7 +663,17 @@ def synthesize_speech(
     return TTSResult(audio=audio, content_type=content_type, cached=False, cache_key=key)
 
 
-def fetch_remote_voices(
+def _clone_probe(probe: RemoteVoicesProbe) -> RemoteVoicesProbe:
+    return RemoteVoicesProbe(
+        voices=[dict(v) for v in probe.voices],
+        reachable=probe.reachable,
+        error=probe.error,
+        fallback_used=probe.fallback_used,
+        latency_ms=probe.latency_ms,
+    )
+
+
+def probe_remote_voices(
     *,
     base_url: str,
     api_key: str,
@@ -529,14 +681,28 @@ def fetch_remote_voices(
     proxy: str | None = None,
     timeout: float = 4.0,
     refresh: bool = False,
-) -> list[dict[str, str]]:
-    """Query ``GET <base_url>/audio/voices`` when supported, falling back to defaults."""
+) -> RemoteVoicesProbe:
+    """Query ``GET <base_url>/audio/voices`` and return structured reachability diagnostics."""
     cleaned_url = (base_url or "").strip().rstrip("/")
     norm_provider = (provider or "").strip().lower()
-    if not cleaned_url or norm_provider == "browser":
-        return []
+    if norm_provider in ("browser", "browser_neural"):
+        return RemoteVoicesProbe(voices=[], reachable=True, error=None, fallback_used=False, latency_ms=None)
+    if not cleaned_url:
+        return RemoteVoicesProbe(
+            voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
+            reachable=False,
+            error="TTS base URL is not configured.",
+            fallback_used=True,
+            latency_ms=None,
+        )
     if norm_provider == "openai":
-        return [dict(v) for v in OPENAI_DEFAULT_VOICES]
+        return RemoteVoicesProbe(
+            voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
+            reachable=bool(api_key or is_local_base_url(cleaned_url)),
+            error=None if (api_key or is_local_base_url(cleaned_url)) else "OpenAI API key is not configured.",
+            fallback_used=False,
+            latency_ms=None,
+        )
 
     api_key_hash = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
     cache_key = (norm_provider, cleaned_url, api_key_hash)
@@ -548,9 +714,9 @@ def fetch_remote_voices(
         if not refresh:
             cached = _VOICES_CACHE.get(cache_key)
             if cached is not None:
-                expires_at, cached_voices = cached
+                expires_at, cached_probe = cached
                 if now < expires_at:
-                    return [dict(v) for v in cached_voices]
+                    return _clone_probe(cached_probe)
                 _VOICES_CACHE.pop(cache_key, None)
             existing = _VOICES_INFLIGHT.get(cache_key)
             if existing is not None:
@@ -563,9 +729,15 @@ def fetch_remote_voices(
 
     if wait_inflight is not None:
         wait_inflight.event.wait()
-        if wait_inflight.voices is not None:
-            return [dict(v) for v in wait_inflight.voices]
-        return [dict(v) for v in OPENAI_DEFAULT_VOICES]
+        if wait_inflight.probe is not None:
+            return _clone_probe(wait_inflight.probe)
+        return RemoteVoicesProbe(
+            voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
+            reachable=False,
+            error="Voice discovery did not complete.",
+            fallback_used=True,
+            latency_ms=None,
+        )
 
     headers = {"Accept": "application/json", "User-Agent": _UA}
     if api_key:
@@ -581,8 +753,9 @@ def fetch_remote_voices(
         total_deadline=timeout + 1.0,
     )
 
-    voices: list[dict[str, str]] | None = None
+    probe: RemoteVoicesProbe | None = None
     ttl = REMOTE_VOICES_NEGATIVE_TTL_SECONDS
+    started = time.perf_counter()
     try:
         try:
             response = net.http_request(
@@ -591,34 +764,102 @@ def fetch_remote_voices(
                 headers=headers,
                 policy=policy,
             )
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
             if response.status == 200 and response.body:
-                data = json.loads(response.body.decode("utf-8", errors="replace"))
-                parsed = _normalize_voice_list(data)
+                try:
+                    data = json.loads(response.body.decode("utf-8", errors="replace"))
+                    parsed = _normalize_voice_list(data)
+                except (ValueError, json.JSONDecodeError) as exc:
+                    parsed = []
+                    probe = RemoteVoicesProbe(
+                        voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
+                        reachable=False,
+                        error=f"Invalid voice list response from server: {exc}",
+                        fallback_used=True,
+                        latency_ms=elapsed_ms,
+                    )
                 if parsed:
-                    voices = parsed
+                    probe = RemoteVoicesProbe(
+                        voices=parsed,
+                        reachable=True,
+                        error=None,
+                        fallback_used=False,
+                        latency_ms=elapsed_ms,
+                    )
                     ttl = REMOTE_VOICES_TTL_SECONDS
-        except Exception:
-            pass
-        if voices is None:
-            voices = [dict(v) for v in OPENAI_DEFAULT_VOICES]
-            ttl = REMOTE_VOICES_NEGATIVE_TTL_SECONDS
+                elif probe is None:
+                    probe = RemoteVoicesProbe(
+                        voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
+                        reachable=True,
+                        error="Server responded but returned no voices; showing defaults.",
+                        fallback_used=True,
+                        latency_ms=elapsed_ms,
+                    )
+            else:
+                err_msg = _extract_error_detail(response.body or b"", response.status, api_key)
+                probe = RemoteVoicesProbe(
+                    voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
+                    reachable=False,
+                    error=err_msg,
+                    fallback_used=True,
+                    latency_ms=elapsed_ms,
+                )
+        except net.NetError as exc:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            probe = RemoteVoicesProbe(
+                voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
+                reachable=False,
+                error=_format_tts_error(exc, api_key),
+                fallback_used=True,
+                latency_ms=elapsed_ms,
+            )
+        except Exception as exc:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            probe = RemoteVoicesProbe(
+                voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
+                reachable=False,
+                error=_sanitize_secret(f"{type(exc).__name__}: {exc}", api_key),
+                fallback_used=True,
+                latency_ms=elapsed_ms,
+            )
     finally:
         with _VOICES_CACHE_LOCK:
-            if voices is not None and _VOICES_CACHE_GENERATION == start_generation:
+            if probe is not None and _VOICES_CACHE_GENERATION == start_generation:
                 _VOICES_CACHE.pop(cache_key, None)
                 while len(_VOICES_CACHE) >= REMOTE_VOICES_MAX_ENTRIES:
                     _VOICES_CACHE.pop(next(iter(_VOICES_CACHE)), None)
                 _VOICES_CACHE[cache_key] = (
                     time.monotonic() + ttl,
-                    [dict(v) for v in voices],
+                    _clone_probe(probe),
                 )
             if our_inflight is not None:
-                our_inflight.voices = voices
+                our_inflight.probe = probe
                 if _VOICES_INFLIGHT.get(cache_key) is our_inflight:
                     _VOICES_INFLIGHT.pop(cache_key, None)
                 our_inflight.event.set()
 
-    return [dict(v) for v in voices]
+    assert probe is not None
+    return _clone_probe(probe)
+
+
+def fetch_remote_voices(
+    *,
+    base_url: str,
+    api_key: str,
+    provider: str = "openai_compat",
+    proxy: str | None = None,
+    timeout: float = 4.0,
+    refresh: bool = False,
+) -> list[dict[str, str]]:
+    """Query ``GET <base_url>/audio/voices`` when supported, falling back to defaults."""
+    return probe_remote_voices(
+        base_url=base_url,
+        api_key=api_key,
+        provider=provider,
+        proxy=proxy,
+        timeout=timeout,
+        refresh=refresh,
+    ).voices
 
 
 def _normalize_voice_list(data: Any) -> list[dict[str, str]]:

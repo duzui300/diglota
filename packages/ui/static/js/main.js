@@ -388,7 +388,17 @@ initOverlays();
 initJobs();
 applyPrefs();
 refreshDuePill().finally(() => {
-  if (statusInfo?.tts) syncTtsConfig(statusInfo.tts);
+  if (statusInfo?.tts) {
+    syncTtsConfig(statusInfo.tts);
+    const ttsProvider = statusInfo.tts.provider || 'browser';
+    if (ttsProvider !== 'browser' && ttsProvider !== 'browser_neural' && statusInfo.tts.ready) {
+      api('/api/tts/voices')
+        .then((voicesPayload) => {
+          if (voicesPayload) syncTtsConfig(voicesPayload);
+        })
+        .catch(() => {});
+    }
+  }
   syncLanguageLabels();
   renderReaderAids();
   applyPrefs();
