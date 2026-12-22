@@ -81,6 +81,63 @@ def test_llm_stream_chat_falls_back_to_json_and_raises_on_error(monkeypatch):
         list(client.stream_chat("sys", "hi"))
 
 
+def test_llm_stream_chat_downgrades_max_tokens_on_http_400_and_caches_cap(monkeypatch):
+    import io
+    import urllib.error
+
+    seen_budgets: list[int] = []
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        seen_budgets.append(body["max_tokens"])
+        if body["max_tokens"] > 4096:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                hdrs={},
+                fp=io.BytesIO(b'{"error":{"message":"max_tokens must be <= 4096"}}'),
+            )
+        lines = [
+            b'data: {"choices":[{"delta":{"content":"capped ok"}}]}\n',
+            b"data: [DONE]\n",
+        ]
+        return _FakeHTTPResponse(lines)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    client = LLMClient("https://example.invalid/v1", "sk-test", "demo")
+    assert list(client.stream_chat("sys", "hi", max_tokens=12000)) == ["capped ok"]
+    assert seen_budgets == [12000, 4096]
+
+    # Subsequent calls reuse the learned cap immediately without another 400 round-trip.
+    assert list(client.stream_chat("sys", "again", max_tokens=12000)) == ["capped ok"]
+    assert seen_budgets == [12000, 4096, 4096]
+
+
+def test_llm_stream_chat_propagates_operation_cancelled_and_enforces_size_limit(monkeypatch):
+    from app.errors import OperationCancelled
+    from app.llm import MAX_LLM_RESPONSE_BYTES
+
+    class CustomCancelled(OperationCancelled):
+        pass
+
+    def cancel_urlopen(req, timeout=None):
+        raise CustomCancelled("stream aborted")
+
+    monkeypatch.setattr("urllib.request.urlopen", cancel_urlopen)
+    client = LLMClient("https://example.invalid/v1", "sk-test", "demo")
+    with pytest.raises(CustomCancelled, match="stream aborted"):
+        list(client.stream_chat("sys", "hi"))
+
+    oversized = b'{"choices":[{"message":{"content":"' + (b"a" * (MAX_LLM_RESPONSE_BYTES + 128)) + b'"}}]}'
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=None: _FakeHTTPResponse([oversized], content_type="application/json"),
+    )
+    with pytest.raises(LLMError, match="4 MiB"):
+        list(client.stream_chat("sys", "hi"))
+
+
 def test_explain_and_translate_stream_routes_and_caching(tmp_path: Path):
     corpus_dir = tmp_path / "corpus"
     data_dir = tmp_path / "data"

@@ -97,9 +97,23 @@ def read_bounded(
             if remaining <= 0:
                 raise NetError("request timed out", code="timeout", retryable=True)
             _set_stream_timeout(stream, remaining)
-        chunk = read_fn(_READ_CHUNK_BYTES)
+        try:
+            chunk = read_fn(_READ_CHUNK_BYTES)
+        except TypeError:
+            chunk = read_fn()
+            if not chunk:
+                break
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8")
+            total += len(chunk)
+            if total > limit:
+                raise NetError("the page is too large to import", code="too_large") from None
+            chunks.append(chunk)
+            break
         if not chunk:
             break
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
         total += len(chunk)
         if total > limit:
             raise NetError("the page is too large to import", code="too_large")

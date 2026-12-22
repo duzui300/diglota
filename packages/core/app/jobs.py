@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 from datetime import UTC
 from typing import Any
 
+from .errors import OperationCancelled
+
 log = logging.getLogger("diglot.jobs")
 
 # How many jobs run at once. Each import already fans out over its chunks, so
@@ -57,7 +59,7 @@ CANCELLED = "cancelled"
 _TERMINAL = {DONE, FAILED, CANCELLED}
 
 
-class JobCancelled(RuntimeError):
+class JobCancelled(OperationCancelled):
     """Raised inside a job's own code when it checks in and finds itself cancelled."""
 
 
