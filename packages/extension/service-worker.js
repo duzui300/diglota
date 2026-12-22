@@ -1,7 +1,10 @@
 import { createApiClient } from './vendor/api.js';
+import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { cleanJobTitle } from './vendor/job-card.js';
 import { capSourceUrl, capText, capTitleHint } from './lib/payload.js';
 import { discoverServer, normalizeServerUrl } from './lib/server.js';
+
+installGlobalErrorHandlers('extension-sw');
 
 const STORAGE_KEYS = {
   serverUrl: 'diglota.serverUrl',
@@ -120,8 +123,8 @@ async function notify(id, title, message) {
       title,
       message,
     });
-  } catch {
-    // Notifications may be disabled at the OS or browser level.
+  } catch (err) {
+    logWarn('sw', 'Notification failed', err);
   }
 }
 
@@ -245,6 +248,8 @@ async function pollJobsNow() {
     } catch (err) {
       if (err && err.status === 404) {
         fetched.set(id, { ok: false, expired: true, baseUrl });
+      } else {
+        logWarn('sw', 'Background job poll request failed', err, { jobId: id });
       }
     }
   }));
@@ -391,8 +396,8 @@ async function handleContextMenuWeave(info, tab) {
       if (liveText.trim()) {
         selectionText = liveText;
       }
-    } catch {
-      // Fall back to info.selectionText if script injection is blocked on this frame.
+    } catch (err) {
+      logWarn('sw', 'Selection script injection failed; falling back to context menu text', err);
     }
     if (!selectionText.trim() && info.selectionText) {
       selectionText = String(info.selectionText);
@@ -479,8 +484,8 @@ async function handleContextMenuWeave(info, tab) {
       job = { ...job, ...fresh };
       await trackJob(job, { baseUrl: found.baseUrl, targetLabel });
     }
-  } catch {
-    // Job is already tracked; periodic polling will reconcile status.
+  } catch (err) {
+    logWarn('sw', 'Failed to enrich queued job', err, { jobId: queued.job_id });
   }
 
   if (isActiveStatus(job.status)) {
@@ -512,16 +517,22 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  pollJobsNow().catch(() => {});
+  pollJobsNow().catch((err) => {
+    logWarn('sw', 'Startup job poll failed', err);
+  });
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  handleContextMenuWeave(info, tab).catch(() => {});
+  handleContextMenuWeave(info, tab).catch((err) => {
+    logError('sw', 'Context menu weave failed', err);
+  });
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === POLL_ALARM) {
-    pollJobsNow().catch(() => {});
+    pollJobsNow().catch((err) => {
+      logWarn('sw', 'Alarm job poll failed', err);
+    });
   }
 });
 
@@ -622,6 +633,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   handle()
     .then((result) => sendResponse(result))
-    .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    .catch((err) => {
+      logError('sw', 'Runtime message handler failed', err, { action: message && message.action });
+      sendResponse({ ok: false, error: String(err?.message || err) });
+    });
   return true;
 });

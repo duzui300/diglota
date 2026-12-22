@@ -3,6 +3,7 @@
  */
 
 import { fold } from './dom.js';
+import { logWarn } from './diag.js';
 
 let glossaryIndex = null;
 let glossaryLoading = null;
@@ -107,13 +108,14 @@ export async function preloadArticleGlossary(slug) {
         articleLexiconIndex.set(cleanSlug, entries);
         return entries;
       })
-      .catch(() => {
-        const empty = {};
-        articleLexiconIndex.set(cleanSlug, empty);
-        return empty;
+      .catch((err) => {
+        logWarn('api', 'Failed to preload article glossary', err, { slug: cleanSlug });
+        return {};
       })
       .finally(() => {
-        articleLexiconLoading.delete(cleanSlug);
+        if (articleLexiconLoading.get(cleanSlug) === req) {
+          articleLexiconLoading.delete(cleanSlug);
+        }
       });
     articleLexiconLoading.set(cleanSlug, req);
   }
@@ -125,9 +127,21 @@ export async function ensureGlossary(slug = null) {
   if (activeSlug) preloadArticleGlossary(activeSlug);
   if (glossaryIndex) return glossaryIndex;
   if (!glossaryLoading) {
-    glossaryLoading = api('/api/glossary')
-      .then((data) => { glossaryIndex = data.entries || {}; return glossaryIndex; })
-      .catch(() => { glossaryIndex = {}; return glossaryIndex; });
+    const req = api('/api/glossary')
+      .then((data) => {
+        glossaryIndex = (data && data.entries) || {};
+        return glossaryIndex;
+      })
+      .catch((err) => {
+        logWarn('api', 'Failed to load glossary', err);
+        return {};
+      })
+      .finally(() => {
+        if (glossaryLoading === req) {
+          glossaryLoading = null;
+        }
+      });
+    glossaryLoading = req;
   }
   return glossaryLoading;
 }

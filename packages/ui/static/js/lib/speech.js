@@ -5,6 +5,7 @@
 
 import { $, $$, escapeHtml, extractPlainText, toast } from './dom.js';
 import { api } from './api.js';
+import { logWarn } from './diag.js';
 import {
   baseName,
   getLanguagePair,
@@ -101,7 +102,7 @@ function abortTtsController(slot) {
   const controller = getSlotController(slot);
   if (!controller) return;
   setSlotController(slot, null);
-  try { controller.abort(); } catch {}
+  try { controller.abort(); } catch (err) { logWarn('speech', 'Failed to abort TTS request', err, { slot }); }
 }
 
 function clearTtsControllerIfCurrent(slot, controller) {
@@ -151,7 +152,8 @@ function readStoredRate() {
   try {
     const parsed = JSON.parse(localStorage.getItem('diglot.readRate') || 'null');
     return parsed === null ? 1.0 : closestRateStep(parsed);
-  } catch {
+  } catch (err) {
+    logWarn('speech', 'Failed to read stored playback rate', err);
     return 1.0;
   }
 }
@@ -162,13 +164,16 @@ function readStoredTargetOnly() {
     if (raw !== null) return JSON.parse(raw) === true;
     const mode = JSON.parse(localStorage.getItem('diglot.readingMode') || 'null');
     return mode === 'target';
-  } catch {
+  } catch (err) {
+    logWarn('speech', 'Failed to read stored target-only preference', err);
     return false;
   }
 }
 
 function persistPref(key, value) {
-  try { localStorage.setItem(`diglot.${key}`, JSON.stringify(value)); } catch { /* private mode */ }
+  try { localStorage.setItem(`diglot.${key}`, JSON.stringify(value)); } catch (err) {
+    logWarn('speech', 'Failed to persist speech preference', err, { key });
+  }
 }
 
 export const reader = {
@@ -231,7 +236,7 @@ function clearPrefetchCache() {
   abortAllTtsControllers();
   for (const url of prefetchCache.values()) {
     if (url && url !== activeAudioUrl) {
-      try { URL.revokeObjectURL(url); } catch {}
+      try { URL.revokeObjectURL(url); } catch (err) { logWarn('speech', 'Failed to revoke prefetched audio URL', err); }
     }
   }
   prefetchCache.clear();
@@ -260,11 +265,15 @@ function stopActiveAudio() {
       activeAudio.onerror = null;
       activeAudio.pause();
       activeAudio.src = '';
-    } catch {}
+    } catch (err) {
+      logWarn('speech', 'Failed to stop active audio element', err);
+    }
     activeAudio = null;
   }
   if (activeAudioUrl && !Array.from(prefetchCache.values()).includes(activeAudioUrl)) {
-    try { URL.revokeObjectURL(activeAudioUrl); } catch {}
+    try { URL.revokeObjectURL(activeAudioUrl); } catch (err) {
+      logWarn('speech', 'Failed to revoke active audio URL', err);
+    }
   }
   activeAudioUrl = null;
 }
@@ -277,10 +286,14 @@ function cancelActiveSpeech({ synth = true, audio = true } = {}) {
   activeUtterance = null;
   if (audio) stopActiveAudio();
   if (synth && typeof window !== 'undefined' && window.speechSynthesis) {
-    try { window.speechSynthesis.cancel(); } catch {}
+    try { window.speechSynthesis.cancel(); } catch (err) {
+      logWarn('speech', 'Failed to cancel browser speech synthesis', err);
+    }
   }
   if (typeof settle === 'function') {
-    try { settle({ status: 'canceled' }); } catch {}
+    try { settle({ status: 'canceled' }); } catch (err) {
+      logWarn('speech', 'Failed to settle canceled speech promise', err);
+    }
   }
 }
 
@@ -384,7 +397,9 @@ export function ensureVoicesLoaded(timeoutMs = VOICE_LOAD_TIMEOUT_MS) {
       settled = true;
       if (timer !== null) clearTimeout(timer);
       if (typeof synth.removeEventListener === 'function') {
-        try { synth.removeEventListener('voiceschanged', onChanged); } catch {}
+        try { synth.removeEventListener('voiceschanged', onChanged); } catch (err) {
+          logWarn('speech', 'Failed to remove voiceschanged listener', err);
+        }
       }
       const loaded = typeof synth.getVoices === 'function' ? (synth.getVoices() || []) : [];
       pickVoice();
@@ -393,7 +408,9 @@ export function ensureVoicesLoaded(timeoutMs = VOICE_LOAD_TIMEOUT_MS) {
     };
     const onChanged = () => finish();
     if (typeof synth.addEventListener === 'function') {
-      try { synth.addEventListener('voiceschanged', onChanged); } catch {}
+      try { synth.addEventListener('voiceschanged', onChanged); } catch (err) {
+        logWarn('speech', 'Failed to bind voiceschanged listener', err);
+      }
     }
     timer = setTimeout(finish, Math.max(0, Number(timeoutMs) || VOICE_LOAD_TIMEOUT_MS));
   });
@@ -530,8 +547,8 @@ function wirePlayerControls() {
       clearPrefetchCache();
       try {
         await api('/api/settings', { method: 'POST', body: { tts_voices: updated } });
-      } catch {
-        // Offline or localStorage-only persistence still succeeds.
+      } catch (err) {
+        logWarn('speech', 'Failed to persist voice override to server', err);
       }
       if (reader.state === 'playing' && reader.node) {
         readAloud(reader.node, { startRun: reader.runIndex });
@@ -582,7 +599,9 @@ function bindGlobalSpeechEvents() {
         if (tts.provider && tts.provider !== 'browser' && tts.ready) {
           api('/api/tts/voices').then((data) => {
             if (data) syncTtsConfig(data);
-          }).catch(() => {});
+          }).catch((err) => {
+            logWarn('speech', 'Failed to load remote TTS voices', err);
+          });
         }
       }
     });
@@ -630,7 +649,9 @@ function utteranceFor(text, role, rateMultiplier = 1.0) {
   const voice = roleKey === 'target' ? targetVoice : baseVoice;
   utterance.lang = ttsLangFor(roleKey, voice);
   if (voice) {
-    try { utterance.voice = voice; } catch {}
+    try { utterance.voice = voice; } catch (err) {
+      logWarn('speech', 'Failed to assign speech synthesis voice', err);
+    }
   }
   utterance.rate = Math.min(Math.max(ttsRateFor(roleKey) * rateMultiplier, 0.5), 2.0);
   return utterance;
@@ -699,7 +720,9 @@ export function chunkTextForSpeech(text, { role = 'target', maxChars } = {}) {
 
 function scheduleSpeakWithCancelGuard(synth, isValid, onSpeak) {
   const needsDefer = Boolean(synth.speaking || synth.pending);
-  try { synth.cancel(); } catch {}
+  try { synth.cancel(); } catch (err) {
+    logWarn('speech', 'Failed to cancel pending speech before speaking', err);
+  }
   if (!needsDefer) {
     if (isValid()) onSpeak();
     return;
@@ -769,13 +792,17 @@ function speakChunkWebSpeech(chunkText, role, rateMultiplier, token, { onBoundar
             try {
               synth.pause();
               synth.resume();
-            } catch {}
+            } catch (err) {
+              logWarn('speech', 'Speech keepalive pause/resume failed', err);
+            }
           }
         }, KEEPALIVE_INTERVAL_MS);
       }
       activeWatchdogTimer = setTimeout(() => {
         if (settled) return;
-        try { synth.cancel(); } catch {}
+        try { synth.cancel(); } catch (err) {
+          logWarn('speech', 'Speech watchdog cancel failed', err);
+        }
         finish({ status: 'timeout' });
       }, watchdogMs);
 
@@ -860,14 +887,18 @@ async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'active' } 
       try {
         const data = await res.json();
         if (data?.detail) detail = data.detail;
-      } catch {}
+      } catch (err) {
+        logWarn('speech', 'Failed to parse TTS error response', err, { status: res.status });
+      }
       if (isStale()) throw createAbortError();
       throw new Error(detail);
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     if (isStale()) {
-      try { URL.revokeObjectURL(url); } catch {}
+      try { URL.revokeObjectURL(url); } catch (err) {
+        logWarn('speech', 'Failed to revoke stale TTS audio URL', err);
+      }
       throw createAbortError();
     }
     while (prefetchCache.size >= MAX_PREFETCH_ENTRIES) {
@@ -875,7 +906,9 @@ async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'active' } 
       const oldestUrl = prefetchCache.get(oldestKey);
       prefetchCache.delete(oldestKey);
       if (oldestUrl && oldestUrl !== activeAudioUrl) {
-        try { URL.revokeObjectURL(oldestUrl); } catch {}
+        try { URL.revokeObjectURL(oldestUrl); } catch (err) {
+          logWarn('speech', 'Failed to revoke evicted TTS audio URL', err);
+        }
       }
     }
     prefetchCache.set(key, url);
@@ -902,7 +935,9 @@ function playAudioUrl(url, isValid) {
     activeFinish = null;
     stopActiveAudio();
     if (typeof prevFinish === 'function') {
-      try { prevFinish({ status: 'canceled' }); } catch {}
+      try { prevFinish({ status: 'canceled' }); } catch (err) {
+        logWarn('speech', 'Failed to settle previous audio playback', err);
+      }
     }
     const audio = new Audio(url);
     activeAudio = audio;
@@ -1156,6 +1191,7 @@ function prefetchNextRun(sentences, sentIndex, runIndex, runs) {
   if (nextRun && nextRun.text) {
     fetchTtsAudioUrl(nextRun.text, nextRun.role, reader.rate, { slot: 'prefetch' }).catch((err) => {
       if (isAbortError(err)) return { status: 'canceled' };
+      logWarn('speech', 'TTS prefetch failed', err);
       return null;
     });
   } else {

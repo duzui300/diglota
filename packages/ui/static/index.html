@@ -145,15 +145,18 @@
   </div>
 </div>
 
-<div id="activity-scrim" class="activity-scrim" hidden aria-hidden="true"></div>
-<aside id="activity" class="activity" hidden aria-label="Background activity" tabindex="-1">
-  <div class="activity-head">
-    <h2>Activity</h2>
-    <button type="button" class="btn ghost xs" id="activity-clear" title="Clear finished jobs">Clear</button>
-    <button type="button" class="btn ghost xs" id="activity-close" title="Close (Esc)" aria-label="Close activity (Esc)">Close</button>
-  </div>
-  <div class="activity-list" id="activity-list" role="status" aria-live="polite"></div>
-</aside>
+<div id="activity-layer">
+  <div id="activity-scrim" class="activity-scrim" hidden aria-hidden="true"></div>
+  <aside id="activity" class="activity" hidden role="dialog" aria-modal="true" aria-labelledby="activity-title" tabindex="-1">
+    <div class="activity-head">
+      <h2 id="activity-title">Activity</h2>
+      <button type="button" class="btn ghost xs" id="activity-clear" title="Clear finished jobs">Clear</button>
+      <button type="button" class="btn ghost xs" id="activity-close" title="Close (Esc)" aria-label="Close activity (Esc)">Close</button>
+    </div>
+    <div id="activity-status" class="activity-status" role="status" aria-live="polite" hidden></div>
+    <div class="activity-list" id="activity-list"></div>
+  </aside>
+</div>
 
 <div id="toasts" class="toasts"></div>
 <div id="live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-live-announcer="polite"></div>

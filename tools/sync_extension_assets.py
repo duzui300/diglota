@@ -33,6 +33,7 @@ ICON_MARK_WIDTH = 0.84
 SYNC_MAP: tuple[tuple[Path, Path], ...] = (
     (UI_STATIC / "tokens.css", VENDOR_DIR / "tokens.css"),
     (UI_STATIC / "js" / "lib" / "dom.js", VENDOR_DIR / "dom.js"),
+    (UI_STATIC / "js" / "lib" / "diag.js", VENDOR_DIR / "diag.js"),
     (UI_STATIC / "js" / "lib" / "api.js", VENDOR_DIR / "api.js"),
     (UI_STATIC / "js" / "lib" / "weave-controls.js", VENDOR_DIR / "weave-controls.js"),
     (UI_STATIC / "js" / "lib" / "job-card.js", VENDOR_DIR / "job-card.js"),

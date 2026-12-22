@@ -57,9 +57,10 @@ def test_static_html_landmarks_and_live_regions() -> None:
     index = INDEX_HTML.read_text(encoding="utf-8")
     assert '<main id="view" class="view" tabindex="-1"></main>' in index
     assert '<div id="popover" class="popover" hidden role="dialog" aria-labelledby="pop-term" tabindex="-1">' in index
-    assert '<aside id="activity" class="activity" hidden aria-label="Background activity" tabindex="-1">' in index
+    assert '<aside id="activity" class="activity" hidden role="dialog" aria-modal="true" aria-labelledby="activity-title" tabindex="-1">' in index
     assert '<div id="selection-bar" class="selection-bar" hidden role="toolbar" aria-label="Selection actions">' in index
-    assert '<div class="activity-list" id="activity-list" role="status" aria-live="polite"></div>' in index
+    assert '<div id="activity-status" class="activity-status" role="status" aria-live="polite" hidden></div>' in index
+    assert '<div class="activity-list" id="activity-list"></div>' in index
     assert 'id="live-polite"' in index and 'role="status"' in index and 'aria-live="polite"' in index
     assert 'id="live-assertive"' in index and 'role="alert"' in index and 'aria-live="assertive"' in index
 

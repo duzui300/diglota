@@ -1832,3 +1832,186 @@ console.log('wave6c popup parallel boot + a11y checks passed');
     assert "wave6c popup parallel boot + a11y checks passed" in proc.stdout
 
 
+def test_wave7c_diag_sync_glossary_retry_and_global_handlers() -> None:
+    ui_diag = (UI_JS_DIR / "lib" / "diag.js").read_text(encoding="utf-8")
+    ext_diag = (EXT_DIR / "vendor" / "diag.js").read_text(encoding="utf-8")
+    assert ui_diag == ext_diag, "packages/extension/vendor/diag.js drifted from packages/ui/static/js/lib/diag.js"
+
+    for rel, expected_scope in (
+        ("packages/ui/static/js/main.js", "installGlobalErrorHandlers('ui')"),
+        ("packages/extension/popup.js", "installGlobalErrorHandlers('extension-popup')"),
+        ("packages/extension/service-worker.js", "installGlobalErrorHandlers('extension-sw')"),
+    ):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert expected_scope in src, f"missing {expected_scope} in {rel}"
+
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const {
+  logWarn,
+  logError,
+  getRecentErrors,
+  clearRecentErrors,
+  installGlobalErrorHandlers,
+} = await importLocal('packages/ui/static/js/lib/diag.js');
+const {
+  ensureGlossary,
+  preloadArticleGlossary,
+  invalidateGlossary,
+  localEntry,
+} = await importLocal('packages/ui/static/js/lib/api.js');
+
+const warnLogs = [];
+const errorLogs = [];
+const origWarn = console.warn;
+const origError = console.error;
+console.warn = (...args) => warnLogs.push(args);
+console.error = (...args) => errorLogs.push(args);
+
+try {
+  // 1. diag.js structured logging, sensitive-key stripping, and bounded buffer
+  clearRecentErrors();
+  logWarn('test', 'Transient issue', new Error('boom'), {
+    slug: 'sample-lesson',
+    text: 'SECRET_ARTICLE_BODY',
+    selectionText: 'SECRET_SELECTION',
+    token: 'SECRET_TOKEN',
+  });
+  const recent = getRecentErrors();
+  assert.equal(recent.length, 1);
+  assert.equal(recent[0].level, 'warn');
+  assert.equal(recent[0].scope, 'test');
+  assert.equal(recent[0].error.message, 'boom');
+  assert.equal(recent[0].meta.slug, 'sample-lesson');
+  assert.equal('text' in recent[0].meta, false, 'sensitive key text must be stripped');
+  assert.equal('selectionText' in recent[0].meta, false, 'sensitive key selectionText must be stripped');
+  assert.equal('token' in recent[0].meta, false, 'sensitive key token must be stripped');
+  assert.match(String(warnLogs[0][0]), /^\[diglota\] \[test\] Transient issue$/);
+
+  for (let i = 0; i < 60; i += 1) {
+    logError('stress', `err-${i}`);
+  }
+  assert.equal(getRecentErrors().length, 50, 'recent error buffer must stay bounded at 50');
+
+  // 2. installGlobalErrorHandlers captures error and unhandledrejection idempotently
+  clearRecentErrors();
+  const listeners = new Map();
+  const fakeTarget = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners.get(type) || [];
+      listeners.set(type, arr.filter((item) => item !== fn));
+    },
+  };
+  const uninstall = installGlobalErrorHandlers('unit-scope', fakeTarget);
+  installGlobalErrorHandlers('unit-scope', fakeTarget); // idempotent
+  assert.equal(listeners.get('error').length, 1);
+  assert.equal(listeners.get('unhandledrejection').length, 1);
+
+  listeners.get('error')[0]({
+    error: new TypeError('bad state'),
+    filename: 'http://127.0.0.1:8787/static/js/main.js?secret=1#hash',
+    lineno: 42,
+    colno: 7,
+  });
+  listeners.get('unhandledrejection')[0]({ reason: new Error('async boom') });
+  const captured = getRecentErrors();
+  assert.equal(captured.length, 2);
+  assert.equal(captured[0].message, 'Uncaught error');
+  assert.equal(captured[0].meta.filename, 'http://127.0.0.1:8787/static/js/main.js');
+  assert.equal(captured[1].message, 'Unhandled promise rejection');
+  assert.equal(captured[1].error.message, 'async boom');
+  uninstall();
+  assert.equal(listeners.get('error').length, 0);
+
+  // 3. ensureGlossary and preloadArticleGlossary retry and recover after transient failure
+  invalidateGlossary();
+  clearRecentErrors();
+  let glossaryAttempts = 0;
+  let articleAttempts = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/api/glossary')) {
+      glossaryAttempts += 1;
+      if (glossaryAttempts === 1) {
+        return { ok: false, status: 503, text: async () => JSON.stringify({ detail: 'temporary outage' }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          entries: { 'w:casa': [{ lemma: 'casa', gloss: 'house', article: 'demo' }] },
+        }),
+      };
+    }
+    if (String(url).includes('/api/glossary/article/demo-article')) {
+      articleAttempts += 1;
+      if (articleAttempts === 1) {
+        throw new Error('network hiccup');
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          entries: { 'w:perro': [{ lemma: 'perro', gloss: 'dog', article: 'demo-article' }] },
+        }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const firstGlossary = await ensureGlossary();
+  assert.deepEqual(firstGlossary, {});
+  assert.equal(glossaryAttempts, 1);
+
+  const secondGlossary = await ensureGlossary();
+  assert.equal(glossaryAttempts, 2, 'second ensureGlossary call must retry after transient failure');
+  assert.equal(secondGlossary['w:casa'][0].gloss, 'house');
+  assert.equal(localEntry('casa', 'demo')?.gloss, 'house');
+
+  // Cached now — third call should not refetch
+  await ensureGlossary();
+  assert.equal(glossaryAttempts, 2);
+
+  const firstArticle = await preloadArticleGlossary('demo-article');
+  assert.deepEqual(firstArticle, {});
+  assert.equal(articleAttempts, 1);
+
+  const secondArticle = await preloadArticleGlossary('demo-article');
+  assert.equal(articleAttempts, 2, 'second preloadArticleGlossary call must retry after transient failure');
+  assert.equal(secondArticle['w:perro'][0].gloss, 'dog');
+  assert.equal(localEntry('perro', 'demo-article')?.gloss, 'dog');
+
+  // Cached now — third call should not refetch
+  await preloadArticleGlossary('demo-article');
+  assert.equal(articleAttempts, 2);
+
+  const apiWarns = getRecentErrors().filter((e) => e.scope === 'api' && e.level === 'warn');
+  assert.equal(apiWarns.length, 2, 'both transient glossary failures must be logged via diag.js');
+} finally {
+  console.warn = origWarn;
+  console.error = origError;
+}
+
+console.log('wave7c diag and glossary retry checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Wave 7C diag/glossary checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave7c diag and glossary retry checks passed" in proc.stdout
+
+
+

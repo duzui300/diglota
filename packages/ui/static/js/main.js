@@ -1,4 +1,5 @@
 import { $, $$, escapeHtml, extractSelectionPlainText, toast } from './lib/dom.js';
+import { installGlobalErrorHandlers } from './lib/diag.js';
 import {
   activeReadingAids,
   baseCode,
@@ -510,6 +511,7 @@ window.addEventListener('beforeunload', () => {
 $$('.theme-switch button').forEach((button) =>
   button.addEventListener('click', () => savePref('theme', button.dataset.themeSet)));
 
+installGlobalErrorHandlers('ui');
 initSpeech();
 initOverlays();
 initJobs();
