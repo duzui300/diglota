@@ -1,4 +1,5 @@
 import { $, $$, announce, clearFieldError, escapeHtml, hostOf, setFieldError, syncToggleGroup } from './vendor/dom.js';
+import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
 import { renderJobCardHtml } from './vendor/job-card.js';
@@ -250,7 +251,10 @@ async function handlePairChange(pairId) {
     });
     const [freshStatus, freshOptions] = await Promise.all([
       state.api('/api/status'),
-      state.api('/api/import/options').catch(() => null),
+      state.api('/api/import/options').catch((err) => {
+        logWarn('popup', 'Failed to refresh import options after pair switch', err);
+        return null;
+      }),
     ]);
     state.status = freshStatus;
     if (freshOptions) state.options = freshOptions;
@@ -286,7 +290,9 @@ async function inspectCurrentMode() {
   if (!state.api) return;
   const seq = ++state.inspectSeq;
   if (state.inspectController) {
-    try { state.inspectController.abort(); } catch {}
+    try { state.inspectController.abort(); } catch (err) {
+      logWarn('popup', 'Failed to abort previous inspect request', err);
+    }
     state.inspectController = null;
   }
   $('#submit-error').hidden = true;
@@ -431,7 +437,9 @@ function renderWeaveSection() {
   bindWeaveControls(host, state.options, state.choice, {
     fetchPreview: (body) => state.api('/api/import/preview', { method: 'POST', body }),
     onChange: (choice) => {
-      sendBg({ action: 'saveChoice', choice: { ...choice } }).catch(() => {});
+      sendBg({ action: 'saveChoice', choice: { ...choice } }).catch((err) => {
+        logWarn('popup', 'Failed to persist weave choice', err);
+      });
     },
   });
 }
@@ -546,7 +554,9 @@ function restoreFocusedJobControl(list, focusInfo) {
 function reconcileJobsList(list, renderedEntries) {
   if (!state.jobsListBound) {
     list.addEventListener('click', (event) => {
-      handleJobsListClick(event).catch(() => {});
+      handleJobsListClick(event).catch((err) => {
+        logError('popup', 'Job card action failed', err);
+      });
     });
     state.jobsListBound = true;
   }
@@ -726,8 +736,8 @@ function scheduleNextPopupPoll() {
         state.jobs = res.jobs;
         renderJobs();
       }
-    } catch {
-      // Stop silently if popup or SW is closing.
+    } catch (err) {
+      logWarn('popup', 'Popup job poll failed', err);
     } finally {
       state.pollInFlight = false;
       if (state.pollActive) {
@@ -842,8 +852,8 @@ async function handleSubmit() {
       state.jobs = trackRes.jobs;
       renderJobs();
     }
-  } catch {
-    // Best-effort tracking; enrichment or alarm poll will reconcile.
+  } catch (err) {
+    logWarn('popup', 'Failed to track queued job stub', err, { jobId: queued.job_id });
   }
 
   try {
@@ -860,8 +870,8 @@ async function handleSubmit() {
         renderJobs();
       }
     }
-  } catch {
-    // Transient GET failure must not fail an already-queued weave.
+  } catch (err) {
+    logWarn('popup', 'Failed to enrich queued job', err, { jobId: queued.job_id });
   }
 
   state.submitting = false;
@@ -880,13 +890,20 @@ async function handleSubmit() {
 
 async function boot() {
   const seq = ++state.bootSeq;
-  const themePromise = initTheme().catch(() => {});
-  sendBg({ action: 'clearBadge' }).catch(() => {});
+  const themePromise = initTheme().catch((err) => {
+    logWarn('popup', 'Failed to initialize theme', err);
+  });
+  sendBg({ action: 'clearBadge' }).catch((err) => {
+    logWarn('popup', 'Failed to clear extension badge', err);
+  });
 
   setStatusPill({ online: null, text: 'Connecting…' });
 
   let jobsPolled = false;
-  const bgStatePromise = sendBg({ action: 'getState' }).catch(() => null);
+  const bgStatePromise = sendBg({ action: 'getState' }).catch((err) => {
+    logWarn('popup', 'Failed to read background extension state', err);
+    return null;
+  });
   const bgStateReady = bgStatePromise.then((bgState) => {
     if (seq !== state.bootSeq) return;
     if (bgState && bgState.ok) {
@@ -898,7 +915,10 @@ async function boot() {
     }
   });
 
-  const discoverPromise = sendBg({ action: 'discover' }).catch(() => null);
+  const discoverPromise = sendBg({ action: 'discover' }).catch((err) => {
+    logWarn('popup', 'Failed to discover Diglota server', err);
+    return null;
+  });
   const capturePromise = captureActiveTab().catch((err) => ({
     ok: false,
     code: 'capture_error',
@@ -953,7 +973,10 @@ async function boot() {
   $('#weave-section').hidden = false;
   renderPairSelector();
 
-  const optionsPromise = state.api('/api/import/options').catch(() => null);
+  const optionsPromise = state.api('/api/import/options').catch((err) => {
+    logWarn('popup', 'Failed to load import options', err);
+    return null;
+  });
   const optionsReady = Promise.all([optionsPromise, bgStateReady]).then(([options]) => {
     if (seq !== state.bootSeq) return;
     state.options = options;
@@ -981,7 +1004,10 @@ async function boot() {
     }
   });
 
-  const pollReady = sendBg({ action: 'pollNow' }).catch(() => null).then((polled) => {
+  const pollReady = sendBg({ action: 'pollNow' }).catch((err) => {
+    logWarn('popup', 'Initial background job poll failed', err);
+    return null;
+  }).then((polled) => {
     if (seq !== state.bootSeq) return;
     if (polled && Array.isArray(polled.jobs)) {
       jobsPolled = true;
@@ -1032,4 +1058,5 @@ $('#clip-text')?.addEventListener('input', (event) => {
 
 window.addEventListener('unload', () => stopPopupPolling());
 
+installGlobalErrorHandlers('extension-popup');
 boot();

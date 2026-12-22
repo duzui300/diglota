@@ -1296,6 +1296,14 @@ body.read-player-open .toasts { bottom: calc(var(--read-player-h) + 28px); }
 .activity { top: var(--topbar-h); background: var(--page); border-left: 1px solid var(--line); box-shadow: var(--popover-shadow); }
 .activity-head { border-bottom: 1px solid var(--line); }
 .activity-head h2 { font-family: var(--serif); font-size: 22px; font-weight: 500; }
+.activity-status {
+  padding: 9px 20px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--bad);
+  background: color-mix(in oklab, var(--bad) 10%, var(--page));
+  border-bottom: 1px solid color-mix(in oklab, var(--bad) 30%, var(--line));
+}
 .job { background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 14px 0; }
 .job.running { border-top-color: var(--accent); }
 .job.failed { border-top-color: var(--bad); }
