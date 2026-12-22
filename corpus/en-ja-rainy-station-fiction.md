@@ -26,82 +26,20 @@ Soon a **明るい** (*bright*) **光** (*light*) appeared along the **線路** 
 
 **Recycled Vocabulary Box**
 
-- **夕方** (*evening*)
-1. 夕方 (*evening*) 雨 (*rain*) began to 降る (*fall*).
-- **雨** (*rain*)
-1. listened to the 雨 (*rain*) against the 窓 (*window*).
 - **降る** (*fall*)
-1. 雨 (*rain*) began to 降る (*fall*).
-- **小さな** (*small*)
-1. Leo reached the 小さな (*small*) 駅 (*station*).
-- **ホーム** (*platform*)
-1. The ホーム (*platform*) was nearly 空 (*empty*).
-- **空** (*empty / sky*)
-1. 昨日 (*yesterday*) the 空 (*sky*) was 晴れる (*clear*).
-- **音** (*sound*)
-1. the 音 (*sound*) of 水 (*water*) tapped on the 屋根 (*roof*).
-- **水** (*water*)
-1. the 音 (*sound*) of 水 (*water*) tapped on the 屋根 (*roof*).
-- **屋根** (*roof*)
-1. tapped steadily on the 屋根 (*roof*).
-- **時計** (*watch*)
-1. Leo checked his 時計 (*watch*).
-- **電車** (*train*)
-1. the next 電車 (*train*) would 遅れる (*be delayed*).
+1. 夕方 (*evening*) 雨 (*rain*) began to 降る (*fall*) just as Leo reached the 小さな (*small*) 駅 (*station*).
 - **遅れる** (*be delayed*)
-1. the next 電車 (*train*) would 遅れる (*be delayed*).
-- **ベンチ** (*bench*)
-1. He sat on a ベンチ (*bench*).
-- **女性** (*woman*)
-1. beside an older 女性 (*woman*).
-- **傘** (*umbrella*)
-1. holding a blue 傘 (*umbrella*).
-- **小説** (*novel*)
-1. and a thick 小説 (*novel*).
-- **寒い** (*cold*)
-1. 寒い (*cold*) 夜 (*night*), isn't it?
-- **本当** (*really*)
-1. 本当 (*really*), 昨日 (*yesterday*) the 空 (*sky*) was 晴れる (*clear*).
-- **昨日** (*yesterday*)
-1. 昨日 (*yesterday*) the 空 (*sky*) was 晴れる (*clear*).
-- **晴れる** (*clear*)
-1. the 空 (*sky*) was 晴れる (*clear*).
+1. Leo checked his 時計 (*watch*) and saw that the next 電車 (*train*) would 遅れる (*be delayed*) by ten 分 (*minutes*).
 - **忘れる** (*forgot*)
-1. I 忘れる (*forgot*) my 傘 (*umbrella*) at 仕事 (*work*).
-- **仕事** (*work*)
-1. at 仕事 (*work*).
-- **灯り** (*lights*)
-1. toward the 町 (*town*) 灯り (*lights*).
-- **霧** (*mist*)
-1. shining through the 霧 (*mist*).
+1. 昨日 (*yesterday*) the 空 (*sky*) was 晴れる (*clear*), so I 忘れる (*forgot*) my 傘 (*umbrella*) at 仕事 (*work*).
 - **待つ** (*waiting*)
-1. 待つ (*waiting*) feels 長い (*long*).
-- **長い** (*long*)
-1. 待つ (*waiting*) feels 長い (*long*).
-- **でも** (*but*)
-1. でも (*but*) it gives us 時間 (*time*) to 読む (*read*).
-- **時間** (*time*)
-1. gives us 時間 (*time*) to 読む (*read*).
-- **読む** (*read*)
-1. I 読む (*read*) twenty ページ (*pages*) every 日 (*day*).
+1. On a 雨 (*rain*) 夕方 (*evening*), 待つ (*waiting*) feels 長い (*long*), でも (*but*) it gives us 時間 (*time*) to 読む (*read*).
 - **表紙** (*cover*)
-1. whose 表紙 (*cover*) was worn.
-- **明るい** (*bright*)
-1. a 明るい (*bright*) 光 (*light*) appeared.
-- **線路** (*tracks*)
-1. appeared along the 線路 (*tracks*).
+1. She showed him her 本 (*book*), whose 表紙 (*cover*) was worn from many 旅 (*trips*).
 - **到着** (*arrived*)
-1. the 電車 (*train*) 到着 (*arrived*).
-- **ドア** (*doors*)
-1. The ドア (*doors*) 開く (*opened*).
-- **開く** (*opened*)
-1. The ドア (*doors*) 開く (*opened*).
-- **会話** (*conversation*)
-1. ありがとう (*thank you*) for the 会話 (*conversation*).
+1. Soon a 明るい (*bright*) 光 (*light*) appeared along the 線路 (*tracks*), and the 電車 (*train*) 到着 (*arrived*) with a 静か (*quiet*) sigh.
 - **出発** (*departed*)
-1. As the 電車 (*train*) 出発 (*departed*).
-- **ページ** (*pages*)
-1. twenty ページ (*pages*) every 日 (*day*).
+1. As the 電車 (*train*) 出発 (*departed*), he opened his own 本 (*book*) and listened to the 雨 (*rain*) against the 窓 (*window*).
 
 ---
 

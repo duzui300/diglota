@@ -94,6 +94,9 @@ class LanguageProfile:
     proficiency_levels: tuple[str, ...] = ("A1", "A2", "B1", "B2", "C1")
     lemma_guidance: str = ""
     focus_guidance: str = ""
+    code_aliases: tuple[str, ...] = ()
+    cefr_guidance: dict[str, dict[str, str]] = field(default_factory=dict, repr=False, compare=False)
+    weave_examples: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     stem_rules: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     word_pattern: str = r"[A-Za-z]+"

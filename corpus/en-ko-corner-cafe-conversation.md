@@ -26,72 +26,20 @@ Ten minutes later, Hanna closes her **책** (*book*) and picks up her **가방**
 
 **Recycled Vocabulary Box**
 
-- **아침** (*morning*)
-1. Every Monday 아침 (*morning*), Hanna walks past the 공원 (*park*).
-- **공원** (*park*)
-1. Hanna walks past the 공원 (*park*).
 - **동네** (*neighborhood*)
-1. her favorite 동네 (*neighborhood*) 카페 (*cafe*).
-- **카페** (*cafe*)
-1. 동네 (*neighborhood*) 카페 (*cafe*).
-- **날씨** (*weather*)
-1. The 날씨 (*weather*) is 맑아요 (*clear*).
+1. Every Monday 아침 (*morning*), Hanna walks past the 공원 (*park*) to her favorite 동네 (*neighborhood*) 카페 (*cafe*).
 - **맑아요** (*clear*)
-1. The 날씨 (*weather*) is 맑아요 (*clear*).
-- **음악** (*music*)
-1. 음악 (*music*) plays softly near the 창문 (*window*).
-- **창문** (*window*)
-1. near the 창문 (*window*).
-- **안녕하세요** (*hello*)
-1. 안녕하세요 (*hello*), Minho-ssi!
-- **오늘** (*today*)
-1. 오늘 (*today*) is a 좋은 (*good*) 날 (*day*).
-- **좋은** (*good*)
-1. a 좋은 (*good*) 날 (*day*).
+1. The 날씨 (*weather*) is 맑아요 (*clear*), and 음악 (*music*) plays softly near the 창문 (*window*).
 - **어서 오세요** (*welcome*)
-1. 어서 오세요 (*welcome*), Hanna!
-- **따뜻한** (*warm*)
-1. 따뜻한 (*warm*) 커피 (*coffee*).
-- **커피** (*coffee*)
-1. 따뜻한 (*warm*) 커피 (*coffee*).
-- **빵** (*bread*)
-1. 커피 (*coffee*) one cup and 빵 (*bread*) 주세요 (*please*).
-- **케이크** (*cake*)
-1. 빵 (*bread*) and 케이크 (*cake*).
+1. 어서 오세요 (*welcome*), Hanna! Would you like 따뜻한 (*warm*) 커피 (*coffee*) or 차 (*tea*)?
 - **주세요** (*please*)
-1. 빵 (*bread*) 주세요 (*please*).
-- **시간** (*time*)
-1. a little 시간 (*time*) before 회사 (*work*).
-- **회사** (*work*)
-1. before 회사 (*work*).
-- **작은** (*small*)
-1. a 작은 (*small*) 테이블 (*table*).
-- **테이블** (*table*)
-1. 작은 (*small*) 테이블 (*table*).
-- **친구** (*friend*)
-1. A 친구 (*friend*) waves from the 거리 (*street*).
-- **거리** (*street*)
-1. from the 거리 (*street*) outside.
-- **인사** (*hello*)
-1. steps in to say 인사 (*hello*).
+1. 커피 (*coffee*) one cup and 빵 (*bread*) 주세요 (*please*).
 - **맛있어요** (*delicious*)
 1. The 빵 (*bread*) here is always 맛있어요 (*delicious*)!
 - **자주** (*often*)
-1. I 자주 (*often*) 와요 (*come*) here.
-- **와요** (*come*)
-1. I 자주 (*often*) 와요 (*come*) here.
-- **가방** (*bag*)
-1. picks up her 가방 (*bag*).
-- **정말** (*really*)
-1. 정말 (*really*) 감사합니다 (*thank you*).
-- **감사합니다** (*thank you*)
-1. 정말 (*really*) 감사합니다 (*thank you*).
+1. That is why I 자주 (*often*) 와요 (*come*) here in the 아침 (*morning*).
 - **조심히** (*carefully*)
-1. 조심히 (*carefully*) 가세요 (*go*)!
-- **가세요** (*go*)
-1. 조심히 (*carefully*) 가세요 (*go*)!
-- **내일** (*tomorrow*)
-1. See you 내일 (*tomorrow*) 아침 (*morning*).
+1. 조심히 (*carefully*) 가세요 (*go*)! See you 내일 (*tomorrow*) 아침 (*morning*).
 
 ---
 

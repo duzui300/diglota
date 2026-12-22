@@ -57,6 +57,7 @@ export function syncShellPrefs({
   // Reading aids (capability-driven per language)
   document.body.classList.remove(
     'aid-furigana-adaptive', 'aid-furigana-all', 'aid-furigana-off',
+    'aid-pinyin-adaptive', 'aid-pinyin-all', 'aid-pinyin-off',
     'aid-hanja-all', 'aid-hanja-off',
     'aid-ipa-on', 'has-ruby-active',
   );
@@ -65,6 +66,9 @@ export function syncShellPrefs({
     const mode = getReadingAidMode(aid);
     if (aid.id === 'furigana') {
       document.body.classList.add(`aid-furigana-${mode}`);
+      if (mode !== 'off') rubyActive = true;
+    } else if (aid.id === 'pinyin') {
+      document.body.classList.add(`aid-pinyin-${mode}`);
       if (mode !== 'off') rubyActive = true;
     } else if (aid.id === 'hanja') {
       document.body.classList.add(`aid-hanja-${mode}`);

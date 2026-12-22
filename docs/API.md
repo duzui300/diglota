@@ -18,7 +18,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | Method | Path | Tier | Description |
 |---|---|---|---|
 | `GET` | `/api/status` | Offline | App identity (`app`, `version`, `mode`), server readiness, article, word, and due counts, configured LLM role summaries, active language pair, and registered pair list. Never returns raw API keys. |
-| `GET` | `/api/languages` | Offline | Lists registered language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`), single-language profiles, and the active pair ID. |
+| `GET` | `/api/languages` | Offline | Lists registered language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`), single-language profiles, and the active pair ID. |
 | `GET` | `/api/settings` | Offline | Returns active pair and non-secret settings for `llm` (default), `lookup_llm`, `weave_llm`, and `tts` (`ready`, `local`, `key_set`, masked `key_hint`, `from`, `override`). |
 | `POST` | `/api/settings` | Offline | Saves overrides (`llm_*`, `lookup_llm_*`, `weave_llm_*`, `tts_*`, `active_pair`) atomically to `data/settings.json` and hot-reloads AI clients. An empty string clears an override back to `.env`. |
 | `POST` | `/api/settings/test` | Offline (probes target endpoint) | Sends a short test completion (`Reply with OK.`) against the default, lookup, or weave endpoint and returns `{ok, latency_ms, model, detail}` with secret scrubbing on errors. |

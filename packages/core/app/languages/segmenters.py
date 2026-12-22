@@ -242,6 +242,8 @@ class CrossScriptSegmenter:
             return -2.5
         if self.base_script == "cjk" and self.target_script == "kana" and any(is_base(ch) for ch in word):
             return -0.5
+        if self.base_script == "kana" and self.target_script == "cjk" and any(is_target(ch) for ch in word):
+            return 0.5
         return 0.0
 
     def decode(
@@ -257,6 +259,13 @@ class CrossScriptSegmenter:
         )
 
     def has_target_language(self, text: str) -> bool:
+        src = text or ""
         is_target = script_predicate(self.target_script)
         is_base = script_predicate(self.base_script)
-        return any(is_target(ch) and not is_base(ch) for ch in (text or ""))
+        if any(is_target(ch) and not is_base(ch) for ch in src):
+            return True
+        if self.base_script == "kana" and self.target_script == "cjk":
+            has_cjk = any(is_target(ch) for ch in src)
+            has_kana_only = any(is_base(ch) and not is_target(ch) for ch in src)
+            return has_cjk and not has_kana_only
+        return False

@@ -414,3 +414,39 @@ def test_bundled_lexicons_resolve_audit_words_and_achieve_high_corpus_coverage()
             assert rate >= 0.85, f"{pair.id} offline hit rate {rate:.1%} below 85%"
     finally:
         mgr.close()
+
+
+def test_all_42_compiled_lexicons_open_with_entries() -> None:
+    from app.languages import BUILTIN_PROFILES, get_pair
+
+    lexicons_dir = ROOT / "lexicons"
+    mgr = LexiconManager(lexicons_dir)
+    try:
+        expected_pairs = [
+            f"{b.code}-{t.code}"
+            for b in BUILTIN_PROFILES
+            for t in BUILTIN_PROFILES
+            if b.code != t.code
+        ]
+        assert len(expected_pairs) == 42
+        for pid in expected_pairs:
+            db_path = lexicons_dir / f"{pid}.db"
+            assert db_path.is_file(), f"missing compiled lexicon {db_path}"
+            lex = mgr.get(pid)
+            assert lex is not None, f"{pid} lexicon unavailable"
+            with sqlite3.connect(str(db_path)) as conn:
+                count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+            assert count > 0, f"{pid} lexicon is empty"
+
+        # Spot-check curated, reverse, and English-pivot lookups
+        assert mgr.lookup("時間", pair=get_pair("en-ja")) is not None
+        assert mgr.lookup("시간", pair=get_pair("en-ko")) is not None
+        assert mgr.lookup("Brot", pair=get_pair("en-de")) is not None
+        assert mgr.lookup("时间", pair=get_pair("en-zh")) is not None
+        assert mgr.lookup("wood", pair=get_pair("es-en")) is not None
+        assert mgr.lookup("water", pair=get_pair("ja-en")) is not None
+        assert mgr.lookup("temps", pair=get_pair("es-fr")) is not None
+        assert mgr.lookup("時間", pair=get_pair("de-ja")) is not None
+    finally:
+        mgr.close()
+

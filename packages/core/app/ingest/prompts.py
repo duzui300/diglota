@@ -212,6 +212,12 @@ def _reading_aid_rules(resolved: LanguagePair) -> str:
                 "- For notable Sino-Korean compounds, you may attach inline hanja using {hangul|hanja} "
                 "syntax (e.g. {경제|經濟}). Keep native Korean words plain."
             )
+        elif aid_id == "pinyin":
+            aid_rules.append(
+                "- For Mandarin Chinese Hanzi words (in either base or target text), attach inline "
+                "Pinyin with tone marks using {hanzi|pinyin} syntax (e.g. {市场|shìchǎng}, {茶馆|cháguǎn}). "
+                "Do not annotate Latin words."
+            )
     return ("\n" + "\n".join(aid_rules)) if aid_rules else ""
 
 

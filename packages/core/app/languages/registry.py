@@ -26,18 +26,28 @@ class LanguageRegistry:
         self._pairs: dict[str, LanguagePair] = {}
         self._aliases: dict[str, str] = {}
         self._profiles: dict[str, LanguageProfile] = {}
+        self._profile_aliases: dict[str, str] = {}
         for profile in profiles:
             self.register_profile(profile)
         for pair in initial:
             self.register(pair)
 
+    def _normalize_profile_code(self, code: str) -> str:
+        norm = (code or "").strip().lower()
+        return self._profile_aliases.get(norm, norm)
+
     def register_profile(self, profile: LanguageProfile) -> None:
         with self._lock:
-            self._profiles[profile.code.strip().lower()] = profile
+            canonical = profile.code.strip().lower()
+            self._profiles[canonical] = profile
+            for alias in profile.code_aliases:
+                norm_alias = alias.strip().lower()
+                if norm_alias and norm_alias != canonical:
+                    self._profile_aliases[norm_alias] = canonical
 
     def get_profile(self, code: str) -> LanguageProfile:
-        key = (code or "").strip().lower()
         with self._lock:
+            key = self._normalize_profile_code(code)
             if key in self._profiles:
                 return self._profiles[key]
             raise KeyError(f"unsupported language profile: {code!r}")
@@ -50,8 +60,8 @@ class LanguageRegistry:
         with self._lock:
             key = pair.id.strip().lower()
             self._pairs[key] = pair
-            self._profiles[pair.base.code.strip().lower()] = pair.base
-            self._profiles[pair.target.code.strip().lower()] = pair.target
+            self.register_profile(pair.base)
+            self.register_profile(pair.target)
             for alias in pair.aliases:
                 norm = alias.strip().lower()
                 if norm and norm != key:
@@ -84,7 +94,22 @@ class LanguageRegistry:
             return DEFAULT_PAIR_ID
         if raw in self._pairs:
             return raw
-        return self._aliases.get(raw, raw)
+        if raw in self._aliases:
+            return self._aliases[raw]
+        if "-" in raw:
+            parts = raw.split("-")
+            if len(parts) == 2:
+                base_code = self._normalize_profile_code(parts[0])
+                target_code = self._normalize_profile_code(parts[1])
+                if base_code and target_code:
+                    normalized = f"{base_code}-{target_code}"
+                    if normalized in self._pairs:
+                        return normalized
+                    if normalized in self._aliases:
+                        return self._aliases[normalized]
+                    if base_code != target_code and base_code in self._profiles and target_code in self._profiles:
+                        return normalized
+        return raw
 
     def _parse_composable(self, key: str) -> tuple[str, str] | None:
         if not key or "-" not in key:
@@ -92,7 +117,8 @@ class LanguageRegistry:
         parts = key.split("-")
         if len(parts) != 2:
             return None
-        base_code, target_code = parts[0].strip().lower(), parts[1].strip().lower()
+        base_code = self._normalize_profile_code(parts[0])
+        target_code = self._normalize_profile_code(parts[1])
         if not base_code or not target_code or base_code == target_code:
             return None
         if base_code in self._profiles and target_code in self._profiles:

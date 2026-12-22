@@ -53,14 +53,14 @@ Good morning, **buenos días** (*good morning*).
 
 def test_builtin_pairs_include_en_ja_and_en_ko():
     pair_ids = {p.id for p in BUILTIN_PAIRS}
-    assert {"en-es", "en-fr", "ja-ko", "en-ja", "en-ko"}.issubset(pair_ids)
+    assert {"en-es", "en-fr", "ja-ko", "en-ja", "en-ko", "en-de", "en-zh"}.issubset(pair_ids)
     assert get_pair("en-ja") is EN_JA_PAIR
     assert get_pair("en-ko") is EN_KO_PAIR
 
 
 def test_library_catalogue_non_empty_for_all_builtin_pairs(tmp_path):
     lib = Library(corpus_dir(), tmp_path)
-    for pair_id in ("en-es", "en-fr", "ja-ko", "en-ja", "en-ko"):
+    for pair_id in ("en-es", "en-fr", "ja-ko", "en-ja", "en-ko", "en-de", "en-zh"):
         cat = lib.catalogue([], {}, pair_id=pair_id)
         assert len(cat) >= 3, f"{pair_id} catalogue unexpectedly thin: {len(cat)}"
 
@@ -69,7 +69,7 @@ def test_corpus_passes_strict_segment_qa():
     qa = _load_segment_qa()
     report = qa.run_qa(corpus_dir(), strict=True)
     assert report.errors == [], "Strict corpus QA failed:\n" + "\n".join(report.errors)
-    assert report.lesson_count >= 25
+    assert report.lesson_count >= 35
     assert report.suspect_rate <= qa.TOLERANCE
 
 
@@ -192,4 +192,35 @@ the with them nosotros.
     assert report.total_spans == 3
     assert report.total_bad == 3
     assert any("suspect span rate" in e for e in report.errors), report.errors
+
+
+def test_strict_segment_qa_catches_bloated_vocab_box(tmp_path):
+    qa = _load_segment_qa()
+    items = "\n".join(f"- **palabra{i}** (*word {i}*)" for i in range(1, 15))
+    lesson = tmp_path / "bloated-box.md"
+    lesson.write_text(
+        f"""### Article Identification & Preview
+
+- **Article Title:** Bloated Box
+- **Language Pair:** en-es
+- **Register:** essay
+- **Level:** A1
+- **Weave:** Mixed
+
+# Bloated Box
+
+Good morning, **buenos días** (*good morning*).
+
+---
+
+### POST-READING ANCHORS
+
+**Recycled Vocabulary Box**
+
+{items}
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("Recycled Vocabulary Box" in e for e in report.errors), report.errors
 

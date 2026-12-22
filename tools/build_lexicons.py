@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import re
 import sqlite3
 import sys
 import xml.etree.ElementTree as ET
@@ -41,10 +42,21 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from lexicon_seed_data import SEED_LEXICONS  # noqa: E402
 
-from app.languages import LanguagePair, canonical_pair_id, create_pair, get_pair  # noqa: E402
+from app.languages import (  # noqa: E402
+    BUILTIN_PROFILES,
+    LanguagePair,
+    canonical_pair_id,
+    create_pair,
+    get_pair,
+)
 
 SCHEMA_VERSION = "1"
-DEFAULT_PAIRS = ("en-es", "en-fr", "ja-ko")
+DEFAULT_PAIRS: tuple[str, ...] = tuple(
+    f"{base.code}-{target.code}"
+    for base in BUILTIN_PROFILES
+    for target in BUILTIN_PROFILES
+    if base.code != target.code
+)
 
 RawEntry = tuple[str, str, str, str, int]  # (term, lemma, pos, gloss, freq_rank)
 
@@ -185,10 +197,154 @@ def iter_external_entries(path: Path, fmt: str = "auto") -> Iterator[RawEntry]:
         raise ValueError(f"unsupported dictionary format: {resolved!r}")
 
 
+_PAREN_RE = re.compile(r"\s*\([^)]*\)")
+_SPLIT_GLOSS_RE = re.compile(r"[,;、]+")
+_CLEAN_EN_HEADWORD_RE = re.compile(r"^[A-Za-z][A-Za-z' -]*$")
+
+
+def _extract_gloss_keys(gloss: str, *, english: bool = False) -> list[str]:
+    """Split a gloss into clean, unambiguous candidate headwords or pivot keys."""
+    stripped = _PAREN_RE.sub("", gloss or "").strip()
+    if not stripped:
+        return []
+    keys: list[str] = []
+    seen: set[str] = set()
+    for part in _SPLIT_GLOSS_RE.split(stripped):
+        cand = " ".join(part.strip().split())
+        if not cand or "..." in cand or "…" in cand or "/" in cand or "〜" in cand:
+            continue
+        if english:
+            if cand.lower().startswith("to ") and len(cand) > 3:
+                cand = cand[3:].strip()
+            if not cand or len(cand) > 24 or len(cand.split()) > 2:
+                continue
+            if not _CLEAN_EN_HEADWORD_RE.match(cand):
+                continue
+            norm = cand.lower()
+            if norm not in seen:
+                seen.add(norm)
+                keys.append(norm)
+        else:
+            if len(cand) > 20 or len(cand.split()) > 2:
+                continue
+            if cand not in seen:
+                seen.add(cand)
+                keys.append(cand)
+    return keys
+
+
+def _synthesize_reverse_entries(source_pair_id: str, *, target_is_english: bool) -> list[RawEntry]:
+    """Invert a curated seed lexicon (e.g. en-X -> X-en or ja-ko -> ko-ja)."""
+    rows = SEED_LEXICONS.get(source_pair_id, ())
+    if not rows:
+        return []
+    grouped: dict[str, tuple[str, list[str], int]] = {}
+    for rank, (term, lemma, pos, gloss) in enumerate(rows, start=1):
+        display_gloss = lemma or term
+        if not display_gloss:
+            continue
+        for head in _extract_gloss_keys(gloss, english=target_is_english):
+            if head not in grouped:
+                grouped[head] = (pos, [display_gloss], rank)
+            else:
+                g_pos, translations, g_rank = grouped[head]
+                if display_gloss not in translations and len(translations) < 3:
+                    translations.append(display_gloss)
+                if not g_pos and pos:
+                    grouped[head] = (pos, translations, g_rank)
+    out: list[RawEntry] = []
+    for head, (pos, translations, rank) in sorted(grouped.items(), key=lambda kv: (kv[1][2], kv[0])):
+        out.append((head, head, pos, _clean_gloss(", ".join(translations)), rank))
+    return out
+
+
+def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[RawEntry]:
+    """Synthesize base-target entries by pivoting through shared English glosses."""
+    base_rows = SEED_LEXICONS.get(f"en-{base_code}", ())
+    target_rows = SEED_LEXICONS.get(f"en-{target_code}", ())
+    if not base_rows or not target_rows:
+        return []
+
+    # Map normalized English key -> list of (base_display, pos, rank)
+    en_to_base: dict[str, list[tuple[str, str, int]]] = {}
+    for rank, (term, lemma, pos, gloss) in enumerate(base_rows, start=1):
+        display = lemma or term
+        if not display:
+            continue
+        for en_key in _extract_gloss_keys(gloss, english=True):
+            bucket = en_to_base.setdefault(en_key, [])
+            if all(existing[0] != display for existing in bucket):
+                bucket.append((display, pos, rank))
+
+    synthesized: list[RawEntry] = []
+    for t_rank, (t_term, t_lemma, t_pos, t_gloss) in enumerate(target_rows, start=1):
+        en_keys = _extract_gloss_keys(t_gloss, english=True)
+        if not en_keys:
+            continue
+        matches: list[tuple[int, int, str]] = []  # (pos_mismatch, b_rank, base_display)
+        seen_base: set[str] = set()
+        for en_key in en_keys:
+            for b_display, b_pos, b_rank in en_to_base.get(en_key, ()):
+                if b_display in seen_base:
+                    continue
+                seen_base.add(b_display)
+                pos_mismatch = 0 if (t_pos and b_pos and t_pos == b_pos) else 1
+                matches.append((pos_mismatch, b_rank, b_display))
+        if not matches:
+            continue
+        matches.sort(key=lambda item: (item[0], item[1], item[2]))
+        top_glosses = [m[2] for m in matches[:3]]
+        best_rank = t_rank + matches[0][1]
+        synthesized.append((t_term, t_lemma or t_term, t_pos, _clean_gloss(", ".join(top_glosses)), best_rank))
+    synthesized.sort(key=lambda row: (row[4], row[0]))
+    return synthesized
+
+
 def iter_seed_entries(pair_id: str) -> Iterator[RawEntry]:
     canonical = canonical_pair_id(pair_id)
-    for idx, (term, lemma, pos, gloss) in enumerate(SEED_LEXICONS.get(canonical, ()), start=1):
-        yield (term, lemma or term, pos, _clean_gloss(gloss), idx)
+    if canonical in SEED_LEXICONS:
+        for idx, (term, lemma, pos, gloss) in enumerate(SEED_LEXICONS[canonical], start=1):
+            yield (term, lemma or term, pos, _clean_gloss(gloss), idx)
+        return
+
+    if "-" not in canonical:
+        return
+    base_code, target_code = canonical.split("-", 1)
+    reverse_id = f"{target_code}-{base_code}"
+
+    seen_terms: set[str] = set()
+    rank_counter = 0
+
+    if reverse_id in SEED_LEXICONS:
+        for term, lemma, pos, gloss, _rank in _synthesize_reverse_entries(
+            reverse_id, target_is_english=(target_code == "en")
+        ):
+            rank_counter += 1
+            seen_terms.add(term.lower())
+            yield (term, lemma, pos, gloss, rank_counter)
+
+    if base_code != "en" and target_code != "en":
+        for term, lemma, pos, gloss, _rank in _synthesize_english_pivot_entries(base_code, target_code):
+            if term.lower() in seen_terms:
+                continue
+            rank_counter += 1
+            seen_terms.add(term.lower())
+            yield (term, lemma, pos, gloss, rank_counter)
+
+
+def _seed_source_label(pair_id: str) -> str:
+    canonical = canonical_pair_id(pair_id)
+    if canonical in SEED_LEXICONS:
+        return "diglota-core-seed"
+    if "-" not in canonical:
+        return "diglota-core-seed"
+    base_code, target_code = canonical.split("-", 1)
+    reverse_id = f"{target_code}-{base_code}"
+    if reverse_id in SEED_LEXICONS and (base_code == "en" or target_code == "en"):
+        return f"diglota-reverse-seed:{reverse_id}"
+    if reverse_id in SEED_LEXICONS:
+        return f"diglota-reverse-pivot-seed:{reverse_id}"
+    return "diglota-pivot-seed:en"
 
 
 def compile_lexicon_db(
@@ -313,7 +469,7 @@ def build_pair_lexicon(
         seed_rows = list(iter_seed_entries(pair.id))
         if seed_rows:
             combined.extend(seed_rows)
-            sources.append("diglota-core-seed")
+            sources.append(_seed_source_label(pair.id))
 
     if input_path is not None:
         offset = len(combined)
@@ -342,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--pairs",
         default=",".join(DEFAULT_PAIRS),
-        help="Comma-separated language pair IDs to build (default: en-es,en-fr,ja-ko).",
+        help="Comma-separated language pair IDs to build (default: all ordered built-in profile pairs).",
     )
     parser.add_argument(
         "--output-dir",
