@@ -1,0 +1,222 @@
+import { $, $$, announce, escapeHtml, extractSelectionPlainText, mdBlock } from '../lib/dom.js';
+import { speak } from '../lib/speech.js';
+import { baseName, minWordLength, selectionTarget, targetName } from '../lib/language.js';
+import {
+  currentHeaderHeight,
+  placePopover,
+  runPopoverStream,
+  setLookupPanel,
+  showLookupPanel,
+} from './lookup-popover.js';
+
+let selectionBarBound = false;
+let interactingWithSelectionBar = false;
+let selectionBarTimer = null;
+let cachedSelectionText = '';
+let cachedSelectionRect = null;
+
+export async function streamSelectionExplain(text, anchor) {
+  showLookupPanel(text, anchor, 'Explaining grammar…');
+  let rendered = false;
+  await runPopoverStream({
+    url: '/api/explain/stream',
+    body: { text, sentence: text, question: null },
+    anchor,
+    onFrame(acc) {
+      if (!rendered) {
+        rendered = true;
+        $('#pop-sub').textContent = 'grammar';
+        $('#pop-body').innerHTML = '<div class="explanation" id="pop-stream-out"></div>';
+      }
+      const out = $('#pop-stream-out');
+      if (out) out.innerHTML = mdBlock(acc);
+    },
+    onFinish(payload, acc) {
+      const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
+      setLookupPanel(text, 'grammar', `<div class="explanation">${mdBlock(finalText)}</div>`);
+      announce('Grammar explanation ready.');
+    },
+    onFail(err) {
+      setLookupPanel(text, '', `<div class="muted small">${escapeHtml(err.message)}</div>`);
+      announce(`Explanation failed: ${err.message}`, { politeness: 'assertive' });
+    },
+  });
+}
+
+export async function streamSelectionTranslate(text, target, anchor) {
+  const base = baseName();
+  const otherLang = target.toLowerCase() === base.toLowerCase() ? targetName() : base;
+  showLookupPanel(text, anchor, `Translating into ${target}…`);
+  $('#pop-sub').textContent = `into ${target}`;
+  const actions = $('#pop-actions');
+  if (actions) {
+    actions.innerHTML = `<button type="button" class="btn sm ghost" id="pop-swap-dir">Switch to ${escapeHtml(otherLang)}</button>`;
+    $('#pop-swap-dir')?.addEventListener('click', () => streamSelectionTranslate(text, otherLang, anchor));
+  }
+  placePopover($('#popover'), anchor);
+
+  let rendered = false;
+  await runPopoverStream({
+    url: '/api/translate/stream',
+    body: { text, target },
+    anchor,
+    onFrame(acc) {
+      if (!rendered) {
+        rendered = true;
+        $('#pop-body').innerHTML = `<div class="gloss-big" id="pop-trans-out"></div>
+          <div class="small muted" style="margin-top:6px">translated into ${escapeHtml(target)}</div>`;
+      }
+      const out = $('#pop-trans-out');
+      if (out) out.textContent = acc;
+    },
+    onFinish(payload, acc) {
+      const finalText = (payload && typeof payload.translation === 'string') ? payload.translation : acc;
+      setLookupPanel(
+        text,
+        `into ${target}`,
+        `<div class="gloss-big">${escapeHtml(finalText)}</div>
+         <div class="small muted" style="margin-top:6px">translated into ${escapeHtml(target)}</div>`,
+      );
+      announce(`Translation into ${target} ready.`);
+    },
+    onFail(err) {
+      setLookupPanel(text, '', `<div class="muted small">${escapeHtml(err.message)}</div>`);
+      announce(`Translation failed: ${err.message}`, { politeness: 'assertive' });
+    },
+  });
+}
+
+export function hideSelectionBar() {
+  const bar = $('#selection-bar');
+  if (bar) bar.hidden = true;
+  cachedSelectionText = '';
+  cachedSelectionRect = null;
+  interactingWithSelectionBar = false;
+}
+
+export function focusSelectionBar() {
+  const bar = $('#selection-bar');
+  if (!bar || bar.hidden) return false;
+  const firstBtn = $('button:not([disabled])', bar);
+  if (!firstBtn) return false;
+  interactingWithSelectionBar = true;
+  firstBtn.focus();
+  return true;
+}
+
+function captureSelectionRect() {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+  const r = selection.getRangeAt(0).getBoundingClientRect();
+  if (!r.width && !r.height) return null;
+  return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+}
+
+function hideIfUnfocused(bar) {
+  if (!bar.hidden && bar.contains(document.activeElement)) return;
+  hideSelectionBar();
+}
+
+function showSelectionBar() {
+  const bar = $('#selection-bar');
+  if (!bar) return;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) { hideIfUnfocused(bar); return; }
+  const text = extractSelectionPlainText(selection);
+  const prose = $('#prose');
+  const inProse = Boolean(
+    prose && selection.anchorNode && selection.focusNode
+    && prose.contains(selection.anchorNode) && prose.contains(selection.focusNode),
+  );
+  if (!text || text.length < minWordLength() || !inProse) { hideIfUnfocused(bar); return; }
+  const rect = captureSelectionRect();
+  if (!rect) { hideIfUnfocused(bar); return; }
+
+  cachedSelectionText = text;
+  cachedSelectionRect = rect;
+  bar.hidden = false;
+  const width = bar.offsetWidth || 220;
+  const topbarH = currentHeaderHeight();
+  const left = Math.max(window.scrollX + 12, Math.min(
+    rect.left + window.scrollX + rect.width / 2 - width / 2,
+    window.scrollX + window.innerWidth - width - 12,
+  ));
+  let top = rect.top + window.scrollY - bar.offsetHeight - 8;
+  if (rect.top - bar.offsetHeight - 8 < topbarH + 4) {
+    top = rect.bottom + window.scrollY + 8;
+  }
+  bar.style.left = `${Math.round(left)}px`;
+  bar.style.top = `${Math.round(top)}px`;
+}
+
+function scheduleSelectionBar() {
+  clearTimeout(selectionBarTimer);
+  selectionBarTimer = setTimeout(() => {
+    if (!interactingWithSelectionBar) showSelectionBar();
+  }, 55);
+}
+
+function wireBarFocusAndKeys(bar) {
+  bar.addEventListener('mousedown', () => { interactingWithSelectionBar = true; });
+  bar.addEventListener('focusin', () => { interactingWithSelectionBar = true; });
+  bar.addEventListener('focusout', (event) => {
+    if (event.relatedTarget && bar.contains(event.relatedTarget)) return;
+    interactingWithSelectionBar = false;
+    setTimeout(() => {
+      if (bar.contains(document.activeElement)) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) hideSelectionBar();
+    }, 0);
+  });
+  bar.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    const buttons = $$('button:not([disabled])', bar);
+    const idx = buttons.indexOf(document.activeElement);
+    if (!buttons.length || idx < 0) return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowRight' ? 1 : -1;
+    buttons[(idx + delta + buttons.length) % buttons.length].focus();
+  });
+}
+
+export function wireSelectionBar() {
+  hideSelectionBar();
+  if (selectionBarBound) return;
+  selectionBarBound = true;
+
+  const bar = $('#selection-bar');
+  if (bar) wireBarFocusAndKeys(bar);
+
+  $$('#selection-bar button').forEach((button) => {
+    button.addEventListener('mousedown', (event) => {
+      interactingWithSelectionBar = true;
+      event.preventDefault();
+    });
+    button.addEventListener('click', async () => {
+      const text = extractSelectionPlainText(window.getSelection()) || cachedSelectionText;
+      const anchorRect = captureSelectionRect() || cachedSelectionRect;
+      interactingWithSelectionBar = false;
+      hideSelectionBar();
+      if (!text) return;
+      if (button.dataset.sel === 'speak') { speak(text, 'auto'); return; }
+      const anchor = anchorRect || $('#prose');
+      if (button.dataset.sel === 'translate') {
+        await streamSelectionTranslate(text, selectionTarget(text), anchor);
+      } else {
+        await streamSelectionExplain(text, anchor);
+      }
+    });
+  });
+
+  document.addEventListener('mouseup', () => {
+    interactingWithSelectionBar = false;
+    setTimeout(showSelectionBar, 0);
+  });
+  document.addEventListener('keyup', (event) => {
+    if (event.shiftKey || event.key === 'Shift' || event.key.startsWith('Arrow')) scheduleSelectionBar();
+  });
+  document.addEventListener('selectionchange', () => {
+    if (!interactingWithSelectionBar) scheduleSelectionBar();
+  });
+  document.addEventListener('scroll', hideSelectionBar, { passive: true });
+}
