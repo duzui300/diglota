@@ -73,6 +73,13 @@ export const fold = (text) => String(text ?? '').toLowerCase()
    text can never inject markup. */
 export function mdInline(text) {
   return escapeHtml(text)
+    .replace(/\{([^{}|\n]+)\|([^{}|\n]+)\}/g, (_, base, aid) => {
+      const b = base.trim();
+      const a = aid.trim();
+      if (!b) return '';
+      if (!a) return b;
+      return `<ruby>${b}<rp>(</rp><rt class="reading-aid">${a}</rt><rp>)</rp></ruby>`;
+    })
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
     .replace(/`([^`]+)`/g, '<code>$1</code>');

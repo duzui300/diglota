@@ -1053,3 +1053,50 @@ def test_extract_article_linear_scaling_nested_divs_and_div_br_fallback():
     assert br_elapsed < 1.0, f"nested div/br extraction too slow: {br_elapsed:.3f}s"
 
 
+def test_extract_article_strips_ruby_rt_and_rp_including_omitted_end_tags():
+    # Include both closed and HTML5 optional-end-tag <ruby> markup.
+    body_p1 = (
+        "<p><ruby>日本<rt>にほん</rt></ruby>のニュースを"
+        "<ruby>漢字<rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby>で"
+        "<ruby>読<rt>よ</rt></ruby>む。"
+        " " + filler("japanese reading", 4) + "</p>"
+    )
+    body_p2 = (
+        "<p><ruby><rb>日本<rt>にほん<rb>語<rt>ご</ruby>と"
+        "<ruby>東京<rp>(<rt>とうきょう<rp>)</ruby>の"
+        "<ruby><rb>新聞<rt>しんぶん</ruby>。"
+        " " + filler("ruby parsing", 4) + "</p>"
+    )
+    html = (
+        "<html><head><title>Ruby News</title></head>"
+        f"<body><article>{body_p1}{body_p2}</article></body></html>"
+    )
+    result = extract_article(html)
+    texts = [b["text"] for b in result["blocks"]]
+    joined = " ".join(texts)
+
+    assert "日本のニュースを漢字で読む。" in joined
+    assert "日本語と東京の新聞。" in joined
+    for leaked in ("にほん", "かんじ", "(かんじ)", "とうきょう", "しんぶん"):
+        assert leaked not in joined, f"ruby reading leaked into extracted text: {leaked!r} in {joined!r}"
+
+
+def test_epub_extraction_strips_ruby_rt_and_rp():
+    from app.fetch.local import _extract_epub_xhtml
+
+    xhtml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 1</title></head>'
+        "<body>"
+        "<p><ruby>日本<rp>(</rp><rt>にほん</rt><rp>)</rp></ruby>のニュースを"
+        "<ruby><rb>漢字<rt>かんじ<rb>学習<rt>がくしゅう</ruby>で学ぶ。</p>"
+        "</body></html>"
+    )
+    _title, body_text, _units = _extract_epub_xhtml(xhtml)
+    assert "日本のニュースを漢字学習で学ぶ。" in body_text
+    assert "にほん" not in body_text
+    assert "かんじ" not in body_text
+    assert "がくしゅう" not in body_text
+
+
+

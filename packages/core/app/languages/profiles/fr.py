@@ -158,6 +158,7 @@ FR_PROFILE = LanguageProfile(
     derived_suffixes=_FR_DERIVED_SUFFIXES,
     hmm_words=FR_HMM_WORDS,
     hmm_suffixes=FR_HMM_SUFFIXES,
+    hmm_proclitics=_FR_PROCLITICS,
     sentence_punct=".!?…«»\"'“‘-–—(",
     abbreviations=("M", "Mme", "Mlle", "Dr", "Pr", "St", "Ste", "etc", "env", "ex", "cf"),
     tts_locales=("fr-FR", "fr-CA", "fr-BE", "fr-CH", "fr"),

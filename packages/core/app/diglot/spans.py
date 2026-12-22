@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from typing import Any
 
 from ..languages import (
     EN_ES_PAIR,
@@ -18,19 +16,34 @@ from ..languages import (
     script_predicate,
 )
 from ..languages.pairs import EN_ES_AMBIGUOUS
+from .inline import (
+    _BOLD_RE as _BOLD_RE,
+)
+from .inline import (
+    _GLOSS_PLACEHOLDER_RE,
+    _HAS_WORD_CHAR_RE,
+    _PLACEHOLDER_RE,
+    _UNIT_SPLIT,
+    _extract_annotations,
+    _extract_inline_placeholders,
+    _ExtractedInline,
+    _shift_annotations,
+)
+from .inline import (
+    _ITALIC_GLOSS_RE as _ITALIC_GLOSS_RE,
+)
+from .inline import (
+    _ITALIC_RE as _ITALIC_RE,
+)
+from .inline import (
+    _clean as _clean,
+)
+from .inline import (
+    _clean_gloss as _clean_gloss,
+)
 from .models import Span
 
-_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.S)
-_ITALIC_GLOSS_RE = re.compile(r"\(\*(.+?)\*\)")
-_ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)")
-_RUBY_RE = re.compile(r"\{([^{}|\n]+)\|([^{}|\n]+)\}")
-_MALFORMED_RUBY_RE = re.compile(r"\{([^{}|\n]+)\|\}|\{\|([^{}|\n]+)\}")
-_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
-_SUP_RE = re.compile(r"<sup>(.*?)</sup>", re.S)
-
-# Placeholders are smuggled through word segmentation as single opaque tokens.
-_PLACEHOLDER_RE = re.compile("\x00([BGA])(\\d+)\x00")
-_UNIT_SPLIT = re.compile("(\\s+|\x00[BGA]\\d+\x00)")
+_GLOSS_HOST_PRIOR = 2.0
 
 # Language identification defaults (delegated to ``app.languages``; EN-ES kept as default).
 _ES_WORDS = ES_PROFILE.hmm_words
@@ -74,102 +87,19 @@ def _has_target_language(text: str, *, pair: LanguagePair = EN_ES_PAIR) -> bool:
     return pair.segmenter.has_target_language(text)
 
 
-def _strip_links(text: str) -> str:
-    return _LINK_RE.sub(r"\1", text)
-
-
-def _clean_gloss(text: str) -> str:
-    """Strip whatever a parenthetical gloss was wrapped in."""
-    out = text.strip()
-    while out and out[-1] in "):;,*":
-        out = out[:-1].strip()
-    while out and out[0] in "(*":
-        out = out[1:].strip()
-    return out
-
-
-def _clean(text: str) -> str:
-    return _strip_links(_SUP_RE.sub("", text))
-
-
-def _extract_annotations(text: str) -> tuple[str, list[dict[str, Any]] | None]:
-    """Parse ``{base|aid}`` inline ruby pairs into plain text plus offset annotations."""
-    cleaned = _MALFORMED_RUBY_RE.sub(lambda m: (m.group(1) or "").strip(), text)
-    if "{" not in cleaned or "|" not in cleaned:
-        return cleaned, None
-    out_parts: list[str] = []
-    annotations: list[dict[str, Any]] = []
-    cursor = 0
-    plain_len = 0
-    for match in _RUBY_RE.finditer(cleaned):
-        prefix = cleaned[cursor : match.start()]
-        if prefix:
-            out_parts.append(prefix)
-            plain_len += len(prefix)
-        base, aid = match.group(1).strip(), match.group(2).strip()
-        if base and aid:
-            start = plain_len
-            out_parts.append(base)
-            plain_len += len(base)
-            annotations.append({"base": base, "aid": aid, "start": start, "end": plain_len})
-        elif base:
-            out_parts.append(base)
-            plain_len += len(base)
-        cursor = match.end()
-    if cursor < len(cleaned):
-        out_parts.append(cleaned[cursor:])
-    return "".join(out_parts), (annotations or None)
-
-
 def _soft_breaks(units: Sequence[str]) -> list[bool]:
     """Mark token positions where a language switch is expected to be cheap."""
     flags: list[bool] = []
     previous = ""
     for unit in units:
-        flags.append(bool(previous) and bool(_SWITCH_PUNCT_RE.search(previous)))
+        is_soft = bool(previous) and (
+            bool(_SWITCH_PUNCT_RE.search(previous))
+            or bool(_GLOSS_PLACEHOLDER_RE.fullmatch(previous))
+        )
+        flags.append(is_soft)
         if not unit.isspace():
             previous = unit
     return flags
-
-
-@dataclass
-class _ExtractedInline:
-    text: str
-    bold_spans: list[str]
-    gloss_spans: list[str]
-    ruby_spans: list[tuple[str, str]]
-
-
-def _extract_inline_placeholders(raw: str) -> _ExtractedInline:
-    """Replace inline gloss, bold, and ruby markup with opaque placeholders."""
-    text = _clean(raw)
-    bold_spans: list[str] = []
-    gloss_spans: list[str] = []
-    ruby_spans: list[tuple[str, str]] = []
-
-    def _take_bold(match: re.Match[str]) -> str:
-        bold_spans.append(match.group(1).strip())
-        return f"\x00B{len(bold_spans) - 1}\x00"
-
-    def _take_gloss(match: re.Match[str]) -> str:
-        gloss_spans.append(_clean_gloss(match.group(1)))
-        return f"\x00G{len(gloss_spans) - 1}\x00"
-
-    def _take_ruby(match: re.Match[str]) -> str:
-        base, aid = match.group(1).strip(), match.group(2).strip()
-        if not base:
-            return ""
-        if not aid:
-            return base
-        ruby_spans.append((base, aid))
-        return f"\x00A{len(ruby_spans) - 1}\x00"
-
-    text = _ITALIC_GLOSS_RE.sub(_take_gloss, text)
-    text = _BOLD_RE.sub(_take_bold, text)
-    text = _MALFORMED_RUBY_RE.sub(lambda m: (m.group(1) or "").strip(), text)
-    text = _RUBY_RE.sub(_take_ruby, text)
-    text = _ITALIC_RE.sub(r"\1", text)
-    return _ExtractedInline(text=text, bold_spans=bold_spans, gloss_spans=gloss_spans, ruby_spans=ruby_spans)
 
 
 def _char_script_kind(ch: str, is_target: Callable[[str], bool], is_base: Callable[[str], bool]) -> str:
@@ -246,7 +176,7 @@ def _score_placeholder(
     if kind == "A":
         base_text, _aid = extracted.ruby_spans[placeholder_idx]
         return _score_text_unit(base_text, seg, token_re)
-    return 0.0, 1.0
+    return 0.0, 0.0
 
 
 def _score_units(
@@ -260,6 +190,7 @@ def _score_units(
     scores: list[float] = []
     weights: list[float] = []
     meta: list[tuple[str, int | None]] = []
+    prev_non_ws: int | None = None
 
     for unit in units:
         if unit.isspace():
@@ -270,23 +201,48 @@ def _score_units(
         match = _PLACEHOLDER_RE.fullmatch(unit)
         if match:
             kind, idx = match.group(1), int(match.group(2))
+            if kind == "G" and prev_non_ws is not None:
+                gloss_text = extracted.gloss_spans[idx]
+                prev_kind = meta[prev_non_ws][0]
+                if (
+                    ")" not in gloss_text
+                    and "**" not in gloss_text
+                    and (
+                        (prev_kind == "txt" and _HAS_WORD_CHAR_RE.search(units[prev_non_ws]))
+                        or prev_kind == "A"
+                    )
+                ):
+                    scores[prev_non_ws] += _GLOSS_HOST_PRIOR
+                    weights[prev_non_ws] = 1.0
             score, weight = _score_placeholder(kind, idx, extracted, seg, token_re)
             scores.append(score)
             weights.append(weight)
             meta.append((kind, idx))
+            prev_non_ws = len(scores) - 1
             continue
         score, weight = _score_text_unit(unit, seg, token_re)
         scores.append(score)
         weights.append(weight)
         meta.append(("txt", None))
+        prev_non_ws = len(scores) - 1
 
     return scores, weights, meta
 
 
 def _attach_gloss(spans: list[Span], gloss: str, *, pair: LanguagePair) -> bool:
-    """Attach an inline gloss to the nearest preceding unglossed target span."""
-    host = next((s for s in reversed(spans) if s.lang == pair.target.code), None)
-    if host is not None and host.gloss is None:
+    """Attach an inline gloss to the immediately preceding unglossed target span."""
+    host: Span | None = None
+    for candidate in reversed(spans):
+        if not candidate.text.strip():
+            continue
+        host = candidate
+        break
+    if (
+        host is not None
+        and host.lang == pair.target.code
+        and host.gloss is None
+        and _HAS_WORD_CHAR_RE.search(host.text)
+    ):
         host.gloss = gloss
         host.text = host.text.rstrip() + (" " if pair.base.word_spaced else "")
         return True
@@ -299,7 +255,8 @@ def _append_plain_unit(spans: list[Span], lang: str, unit: str, *, pending_break
         spans
         and spans[-1].lang == lang
         and not spans[-1].target
-        and not spans[-1].annotations
+        and not spans[-1].bold
+        and spans[-1].gloss is None
         and not pending_break
     ):
         spans[-1].text += unit
@@ -332,8 +289,29 @@ def _assemble_spans(
             pending_break = False
         elif kind == "A" and idx is not None:
             base_text, aid_text = extracted.ruby_spans[idx]
-            ann = [{"base": base_text, "aid": aid_text, "start": 0, "end": len(base_text)}]
-            spans.append(Span(lang=lang, text=base_text, annotations=ann))
+            if (
+                spans
+                and spans[-1].lang == lang
+                and not spans[-1].target
+                and not spans[-1].bold
+                and spans[-1].gloss is None
+                and not pending_break
+            ):
+                offset = len(spans[-1].text)
+                spans[-1].text += base_text
+                ann_entry = {
+                    "base": base_text,
+                    "aid": aid_text,
+                    "start": offset,
+                    "end": offset + len(base_text),
+                }
+                if spans[-1].annotations is None:
+                    spans[-1].annotations = [ann_entry]
+                else:
+                    spans[-1].annotations.append(ann_entry)
+            else:
+                ann = [{"base": base_text, "aid": aid_text, "start": 0, "end": len(base_text)}]
+                spans.append(Span(lang=lang, text=base_text, annotations=ann))
             pending_break = False
         elif kind == "G" and idx is not None:
             if _attach_gloss(spans, extracted.gloss_spans[idx], pair=pair):
@@ -348,7 +326,7 @@ def _assemble_spans(
 def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Span]:
     """Turn one line of diglot prose into alternating base / target spans."""
     resolved = pair if isinstance(pair, LanguagePair) else get_pair_or_default(pair)
-    extracted = _extract_inline_placeholders(raw)
+    extracted = _extract_inline_placeholders(raw, pair=resolved)
     units = _split_units(extracted.text, resolved)
     scores, weights, meta = _score_units(units, extracted, resolved)
     labels = resolved.segmenter.decode(scores, weights, _soft_breaks(units))
@@ -387,9 +365,8 @@ def _can_merge_spans(prev: Span, nxt: Span) -> bool:
     return (
         prev.lang == nxt.lang
         and prev.bold == nxt.bold
+        and prev.target == nxt.target
         and prev.gloss is None
-        and not prev.annotations
-        and not nxt.annotations
     )
 
 
@@ -403,7 +380,14 @@ def _tidy(spans: list[Span]) -> list[Span]:
                 merged[-1].text += span.text
             continue
         if merged and _can_merge_spans(merged[-1], span):
+            offset = len(merged[-1].text)
             merged[-1].text += span.text
+            if span.annotations:
+                shifted = _shift_annotations(span.annotations, offset)
+                if merged[-1].annotations is None:
+                    merged[-1].annotations = shifted
+                else:
+                    merged[-1].annotations.extend(shifted)
             if merged[-1].gloss is None:
                 merged[-1].gloss = span.gloss
         else:

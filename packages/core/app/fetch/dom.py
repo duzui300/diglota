@@ -15,10 +15,12 @@ from ..languages import LanguagePair
 # in the tree so article headers and ASP.NET full-page <form> wrappers survive.
 _DROP = {
     "script", "style", "noscript", "svg", "iframe", "nav", "aside",
-    "button", "select", "textarea", "template",
+    "button", "select", "textarea", "template", "rt", "rp",
 }
 _RAW_SKIP_TAGS = {"script", "style", "noscript", "textarea", "template"}
 _CONTAINER_RECOVERY_TAGS = {"article", "main"}
+_RUBY_SKIP_TAGS = frozenset({"rt", "rp"})
+_RUBY_SIBLING_TAGS = frozenset({"rb", "rt", "rp", "rtc"})
 _BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre", "figcaption"}
 _BLOCK_OR_CONTAINER_TAGS = _BLOCK_TAGS | {"div", "article", "main", "section"}
 _WS_RE = re.compile(r"\s+")
@@ -28,7 +30,7 @@ _BREAK_TAGS = _BLOCK_TAGS | {
 }
 _INLINE_TAGS = {
     "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em",
-    "font", "i", "ins", "kbd", "label", "mark", "q", "rp", "rt", "ruby", "s",
+    "font", "i", "ins", "kbd", "label", "mark", "q", "rb", "ruby", "s",
     "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr",
 }
 
@@ -288,6 +290,10 @@ class _TreeBuilder(HTMLParser):
             # An unclosed <nav>/<aside> never legitimately wraps <article> or <main>.
             if top_tag in ("nav", "aside") and tag in _CONTAINER_RECOVERY_TAGS:
                 while self._skip_stack and self._skip_stack[-1][0] in ("nav", "aside"):
+                    self._skip_stack.pop()
+            elif top_tag in _RUBY_SKIP_TAGS and tag in _RUBY_SIBLING_TAGS:
+                # HTML5 allows omitting </rt> and </rp> before sibling ruby tags.
+                while self._skip_stack and self._skip_stack[-1][0] in _RUBY_SKIP_TAGS:
                     self._skip_stack.pop()
             else:
                 if top_tag not in _RAW_SKIP_TAGS and tag == top_tag and tag not in self._VOID:

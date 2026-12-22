@@ -467,3 +467,120 @@ def test_corpus_segmentation_is_plausible():
                     offenders.append(f"[{span.lang}] {span.text[:90]}")
     assert checked >= 200, f"expected a real en-es corpus, only checked {checked} spans"
     assert not offenders, f"{len(offenders)} implausible spans:\n" + "\n".join(offenders[:10])
+
+
+# ----------------------------------------- wave 11b: same-script & glosses --
+
+
+def test_inline_gloss_priors_and_bounded_attachment():
+    from app.languages import get_pair
+
+    en_fr = get_pair("en-fr")
+    spans_fr = diglot.parse_spans(
+        "Yesterday matin (*morning*), after a night of light pluie (*rain*), I walked down.",
+        pair=en_fr,
+    )
+    fr_glosses = [(s.text.strip(), s.gloss) for s in spans_fr if s.lang == "fr" and s.gloss]
+    assert any("matin" in text and gloss == "morning" for text, gloss in fr_glosses), fr_glosses
+    assert any("pluie" in text and gloss == "rain" for text, gloss in fr_glosses), fr_glosses
+    assert all("(morning)" not in s.text and "(rain)" not in s.text for s in spans_fr if s.lang == "en")
+
+    en_es = get_pair("en-es")
+    spans_es = diglot.parse_spans(
+        "Her eyes adjusted to las sombras (*the shadows*) beyond the tracks.",
+        pair=en_es,
+    )
+    assert any(s.lang == "es" and "sombras" in s.text and s.gloss == "the shadows" for s in spans_es)
+    assert all("(the shadows)" not in s.text for s in spans_es if s.lang == "en")
+
+    # Bounded attachment: must never scan backwards across an English clause or attach to punctuation.
+    bounded = diglot.parse_spans(
+        "**el tren** (*the train*) arrived, and the station was quiet (*orphan*).",
+        pair=en_es,
+    )
+    assert not any(s.gloss == "orphan" and not re.search(r"[^\W_]", s.text) for s in bounded)
+    train_span = next(s for s in bounded if "el tren" in s.text)
+    assert train_span.gloss == "the train"
+
+
+def test_bookshop_pure_english_sentence_stays_english():
+    from app.languages import get_pair
+
+    en_fr = get_pair("en-fr")
+    line = (
+        "On each wooden shelf, Claire tapes small white index cards written in blue ink. "
+        "Grâce à (*thanks to*) ces quelques lignes honnêtes, un roman oublié retrouve un nouveau public."
+    )
+    spans = diglot.parse_spans(line, pair=en_fr)
+    en_text = " ".join(s.text.strip() for s in spans if s.lang == "en")
+    assert "Claire tapes small white index cards written in blue ink." in en_text
+
+
+def test_proclitics_and_accented_or_folded_suffixes():
+    from app.languages import get_pair
+
+    en_fr = get_pair("en-fr")
+    fr_en = get_pair("fr-en")
+    en_es = get_pair("en-es")
+    es_fr = get_pair("es-fr")
+
+    for token in ("l'esprit", "c'est", "d'un", "qu'il", "l'eau", "n'est"):
+        assert en_fr.segmenter.word_score(token) > 0, f"expected >0 for {token} in en-fr"
+        assert fr_en.segmenter.word_score(token) < 0, f"expected <0 for {token} in fr-en"
+
+    for token in ("nación", "nacion", "rapidísimo", "rapidisimo", "rapidísima", "rapidisima"):
+        assert en_es.segmenter.word_score(token) > 0, f"expected >0 for {token} in en-es"
+
+    for token in ("qualité", "qualite", "qualités", "qualites"):
+        assert en_fr.segmenter.word_score(token) > 0, f"expected >0 for {token} in en-fr"
+        assert es_fr.segmenter.word_score(token) > 0, f"expected >0 for {token} in es-fr"
+
+
+def test_symmetric_pair_rules_for_dynamic_composition():
+    from app.languages import get_pair
+
+    es_en = get_pair("es-en")
+    for ambig in ("no", "a", "son", "sea"):
+        assert es_en.segmenter.word_score(ambig) == 0.0, f"expected 0.0 for {ambig} in es-en"
+
+    fr_en = get_pair("fr-en")
+    for cognate in ("nation", "action", "situation"):
+        assert fr_en.segmenter.word_score(cognate) < 0.9, f"{cognate} must not score +0.9 in fr-en"
+
+    es_fr = get_pair("es-fr")
+    for shared in ("de", "la", "en", "que", "son"):
+        assert es_fr.segmenter.word_score(shared) == 0.0, f"expected 0.0 for {shared} in es-fr"
+
+
+@pytest.mark.skipif(not has_real_corpus(), reason="no corpus to calibrate against")
+def test_same_script_starter_corpus_has_zero_broken_glosses():
+    from app.diglot.spans import _ITALIC_GLOSS_RE, _clean_gloss
+    from app.languages import get_pair
+
+    for path in sorted(CORPUS.glob("*.md")):
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        article = diglot.parse_article(raw, fallback_slug=path.stem)
+        if not article or article.language_pair not in ("en-es", "en-fr"):
+            continue
+        pair = get_pair(article.language_pair)
+        body_src = raw.split("POST-READING ANCHORS")[0].split("Recycled Vocabulary")[0]
+        src_glosses = []
+        for m in _ITALIC_GLOSS_RE.finditer(body_src):
+            inner = m.group(1)
+            cleaned = _clean_gloss(inner)
+            if inner.startswith("*") and inner.endswith("*") and pair.segmenter.has_target_language(cleaned):
+                continue
+            src_glosses.append(cleaned)
+        parsed_glosses = [s.gloss for b in article.blocks if b.kind == "p" for s in b.spans if s.gloss]
+        punct_hosts = [
+            (s.text, s.gloss)
+            for b in article.blocks
+            if b.kind == "p"
+            for s in b.spans
+            if s.gloss and not re.search(r"[^\W_]", s.text)
+        ]
+        assert not punct_hosts, f"{path.name} has punctuation-only gloss hosts: {punct_hosts}"
+        assert len(parsed_glosses) == len(src_glosses), (
+            f"{path.name}: source glosses ({len(src_glosses)}) != parsed glosses ({len(parsed_glosses)})"
+        )
+

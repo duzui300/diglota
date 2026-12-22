@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -18,15 +17,21 @@ from ..languages import (
     get_registry,
     slugify_text,
 )
+from .anchors import _parse_grammar, _parse_vocab_box, _strip_ruby
 from .models import Article, Block, GrammarNote, Span, VocabAnchor
-from .spans import _BOLD_RE, _ITALIC_RE, _clean, _clean_gloss, _has_target_language, parse_spans
+from .spans import (
+    _BOLD_RE,
+    _ITALIC_RE,
+    _clean,
+    _extract_annotations,
+    _has_target_language,
+    parse_spans,
+)
 
 log = logging.getLogger("diglot.parser")
 
 _HR_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
-_BULLET_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
-_NUMBERED_RE = re.compile(r"^\s*(\d+)[.)]\s+(.*)$")
 _FIELD_RE = re.compile(r"^\s*[-*+]?\s*\*\*(.+?):?\*\*\s*:?\s*(.*)$")
 _ITALIC_DATE_RE = re.compile(r"^[A-Z][a-z]+ \d{1,2},? \d{4}$")
 
@@ -61,7 +66,7 @@ def _is_page_furniture(plain: str) -> bool:
 def _looks_like_heading_line(text: str, *, pair: LanguagePair | None = None) -> bool:
     """Detect unmarked subheadings (short, no closing punctuation, no target-language text)."""
     resolved = pair or EN_ES_PAIR
-    plain = _ITALIC_RE.sub(r"\1", _BOLD_RE.sub(r"\1", text)).strip()
+    plain = _strip_ruby(_ITALIC_RE.sub(r"\1", _BOLD_RE.sub(r"\1", text))).strip()
     if not plain or len(plain) > 64:
         return False
     if resolved.base.count_units(plain) > 9 or len(resolved.target.word_re.findall(plain)) > 9:
@@ -69,108 +74,6 @@ def _looks_like_heading_line(text: str, *, pair: LanguagePair | None = None) -> 
     if plain[-1] in ".,;:—–-。！？、」』":
         return False
     return not _has_target_language(plain, pair=resolved) and not _is_page_furniture(plain)
-
-
-def _item_body(line: str) -> tuple[bool, str] | None:
-    """Split a list item into ``(is_numbered, content)``, or ``None``."""
-    numbered = _NUMBERED_RE.match(line)
-    if numbered:
-        return True, numbered.group(2)
-    bullet = _BULLET_RE.match(line)
-    if bullet:
-        return False, bullet.group(1)
-    return None
-
-
-def _looks_like_example(text: str) -> bool:
-    """Numbered sub-items under a term are usage examples, not new terms."""
-    return text.lstrip().startswith(("“", '"', "'", "*“", "...", "…"))
-
-
-def _parse_vocab_item(content: str) -> VocabAnchor | None:
-    cleaned = _clean(content).strip()
-    term_part, sep, gloss_part = cleaned.partition("(")
-    term = re.sub(r"\s+", " ", _BOLD_RE.sub(r"\1", term_part.strip()).strip()).strip(" ,;:/*")
-    gloss = _clean_gloss(gloss_part.split(")", 1)[0]) if sep else None
-    return VocabAnchor(term=term, gloss=gloss or None) if term else None
-
-
-def _parse_vocab_box(lines: Sequence[str]) -> list[VocabAnchor]:
-    anchors: list[VocabAnchor] = []
-    current: VocabAnchor | None = None
-    for line in lines:
-        if not line.strip():
-            continue
-        item = _item_body(line)
-        if item is not None:
-            is_numbered, content = item
-            if current is not None and (is_numbered or _looks_like_example(content)):
-                example = _clean(content).strip()
-                if example:
-                    current.examples.append(example)
-                continue
-            anchor = _parse_vocab_item(content)
-            if anchor is not None:
-                current = anchor
-                anchors.append(current)
-            continue
-
-        if current is not None:
-            extra = _clean(line.strip())
-            if not current.gloss and "(" in extra:
-                current.gloss = extra.split("(", 1)[1].rstrip(")").strip()
-            elif current.examples:
-                current.examples[-1] += " " + extra
-            else:
-                current.examples.append(extra)
-    return anchors
-
-
-def _start_grammar_note(content: str) -> GrammarNote:
-    title = _clean(content).strip()
-    bold = _BOLD_RE.match(title)
-    if bold:
-        note = GrammarNote(title=bold.group(1).rstrip(":").strip())
-        rest = title[bold.end() :].strip()
-        if rest:
-            note.explanation = rest
-        return note
-    return GrammarNote(title=title.rstrip(":").strip())
-
-
-def _append_grammar_bullet(current: GrammarNote, content: str) -> None:
-    cleaned = _clean(content).strip()
-    label, sep, value = cleaned.partition(":")
-    label_clean = label.strip().strip("*").lower()
-    if sep and label.count("*") % 2 == 1 and value.lstrip().startswith("*"):
-        value = value.lstrip()[1:]
-    value = value.strip()
-    if sep and label_clean in ("example", "examples"):
-        current.example = f"{current.example} {value}".strip() if current.example else value
-    elif sep and label_clean in ("explanation", "why", "note", "grammar concept", "concept", "pattern"):
-        current.explanation = f"{current.explanation} {value}".strip() if current.explanation else value
-    else:
-        current.explanation = f"{current.explanation or ''} {cleaned}".strip()
-
-
-def _parse_grammar(lines: Sequence[str]) -> list[GrammarNote]:
-    notes: list[GrammarNote] = []
-    current: GrammarNote | None = None
-    for line in lines:
-        if not line.strip():
-            continue
-        item = _item_body(line)
-        if item is not None:
-            is_numbered, content = item
-            if is_numbered:
-                current = _start_grammar_note(content)
-                notes.append(current)
-            elif current is not None:
-                _append_grammar_bullet(current, content)
-            continue
-        if current is not None:
-            current.explanation = f"{current.explanation or ''} {_clean(line.strip())}".strip()
-    return notes
 
 
 def _slugify(text: str, fallback: str) -> str:
@@ -249,7 +152,7 @@ _SIMPLE_FRONT_FIELDS: tuple[tuple[tuple[str, ...], str], ...] = (
 
 def _apply_front_matter_field(state: _ArticleParseState, key: str, value: str) -> None:
     if key.startswith("article title") or key == "title":
-        state.title = _BOLD_RE.sub(r"\1", value).strip()
+        state.title = _strip_ruby(_BOLD_RE.sub(r"\1", value)).strip()
     elif key.startswith("author"):
         state.author = value
     elif "weave" in key or "grain" in key:
@@ -287,8 +190,13 @@ def _handle_heading(state: _ArticleParseState, depth: int, text: str) -> None:
     state.section = "body"
     if state.day and state.day.lower() in low:
         return
+    heading_text, heading_anns = _extract_annotations(_clean(text).strip())
     state.body.append(
-        Block(kind="h", level=depth, spans=[Span(lang=state.resolved_pair.base.code, text=_clean(text))])
+        Block(
+            kind="h",
+            level=depth,
+            spans=[Span(lang=state.resolved_pair.base.code, text=heading_text, annotations=heading_anns)],
+        )
     )
 
 
@@ -339,9 +247,12 @@ def _handle_bold_body_line(state: _ArticleParseState, inner: str) -> bool:
             state.section = "grammar"
         return True
 
-    if not _has_target_language(inner, pair=state.resolved_pair) and not state.paragraph:
+    if not _has_target_language(_strip_ruby(inner), pair=state.resolved_pair) and not state.paragraph:
         _flush_paragraph(state)
-        state.body.append(Block(kind="h", level=3, spans=[Span(lang=base_code, text=_clean(inner).strip())]))
+        heading_text, heading_anns = _extract_annotations(_clean(inner).strip())
+        state.body.append(
+            Block(kind="h", level=3, spans=[Span(lang=base_code, text=heading_text, annotations=heading_anns)])
+        )
         return True
     return False
 
@@ -362,7 +273,10 @@ def _handle_body_line(state: _ArticleParseState, stripped: str) -> None:
             return
     if not state.paragraph and _looks_like_heading_line(stripped, pair=state.resolved_pair):
         _flush_paragraph(state)
-        state.body.append(Block(kind="h", level=3, spans=[Span(lang=base_code, text=_clean(stripped).strip())]))
+        heading_text, heading_anns = _extract_annotations(_clean(stripped).strip())
+        state.body.append(
+            Block(kind="h", level=3, spans=[Span(lang=base_code, text=heading_text, annotations=heading_anns)])
+        )
         return
     if _looks_like_reference(stripped):
         _flush_paragraph(state)

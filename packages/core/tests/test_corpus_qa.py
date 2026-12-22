@@ -94,3 +94,102 @@ Hello **hola** (*hello*) world.
     assert any("missing required front-matter key 'Register'" in e for e in report.errors)
     assert any("missing CEFR levels" in e for e in report.errors)
     assert any("missing shelves" in e for e in report.errors)
+
+
+def test_strict_segment_qa_catches_gloss_dumps_and_punctuation_hosts(tmp_path):
+    qa = _load_segment_qa()
+    lesson = tmp_path / "dumped-gloss.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Gloss Dump
+- **Language Pair:** en-es
+- **Register:** essay
+- **Level:** A1
+- **Weave:** Mixed
+
+# Gloss Dump
+
+This is the (*dumped gloss*) sentence in English.
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("literal dumped gloss" in e or "gloss count mismatch" in e for e in report.errors), report.errors
+
+    # Also verify punctuation-only gloss host detection directly via _audit_article_glosses.
+    pair = get_pair("en-es")
+    fake_article = diglot.Article(
+        slug="punct-host",
+        title="Punct Host",
+        author=None,
+        url=None,
+        preview=None,
+        date=None,
+        day=None,
+        blocks=[diglot.Block(kind="p", spans=[diglot.Span(lang="es", text=", ", gloss="broken")])],
+        vocab=[],
+        grammar=[],
+        source="punct-host",
+        language_pair="en-es",
+        base_lang="en",
+        target_lang="es",
+    )
+    errs = qa._audit_article_glosses(fake_article, pair, None)
+    assert any("punctuation-only gloss host" in e for e in errs), errs
+
+
+def test_strict_segment_qa_audits_short_1_and_2_word_spans(tmp_path, monkeypatch):
+    qa = _load_segment_qa()
+    assert qa.SAME_SCRIPT_MIN_WORDS == 1
+
+    # Construct a lesson whose parsed spans contain mislabeled 1-word and 2-word spans.
+    mislabeled_article = diglot.Article(
+        slug="short-span-bad",
+        title="Short Span Bad",
+        author=None,
+        url=None,
+        preview=None,
+        date=None,
+        day=None,
+        blocks=[
+            diglot.Block(
+                kind="p",
+                spans=[
+                    diglot.Span(lang="es", text="the "),
+                    diglot.Span(lang="es", text="with them "),
+                    diglot.Span(lang="en", text="nosotros "),
+                ],
+            )
+        ],
+        vocab=[],
+        grammar=[],
+        source="short-span-bad",
+        language_pair="en-es",
+        base_lang="en",
+        target_lang="es",
+        level="A1",
+        register="essay",
+    )
+    lesson = tmp_path / "short-span-bad.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Short Span Bad
+- **Language Pair:** en-es
+- **Register:** essay
+- **Level:** A1
+- **Weave:** Mixed
+
+# Short Span Bad
+
+the with them nosotros.
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(diglot, "parse_corpus", lambda _p: [mislabeled_article])
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert report.total_spans == 3
+    assert report.total_bad == 3
+    assert any("suspect span rate" in e for e in report.errors), report.errors
+
