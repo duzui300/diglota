@@ -19,7 +19,6 @@ twice:
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes
 import json
 import os
 import shutil
@@ -28,7 +27,9 @@ import sys
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
+
+from win32_process import executable_basename, window_process_image
 
 APP_NAME = "Diglota"
 APP_EXE = "Diglota.exe"
@@ -310,39 +311,11 @@ def _find_window(title: str) -> int | None:
 
 def _process_image(handle: int) -> str:
     """The executable behind a window, or an empty string if it cannot be read."""
-    if sys.platform != "win32":
-        return ""
-    user32 = ctypes.windll.user32
-    kernel = ctypes.windll.kernel32
-    user32.GetWindowThreadProcessId.argtypes = [
-        ctypes.c_void_p, ctypes.POINTER(ctypes.wintypes.DWORD)]
-    user32.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
-    kernel.OpenProcess.argtypes = [
-        ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    kernel.QueryFullProcessImageNameW.argtypes = [
-        ctypes.c_void_p, ctypes.wintypes.DWORD, ctypes.c_wchar_p,
-        ctypes.POINTER(ctypes.wintypes.DWORD)]
-    kernel.QueryFullProcessImageNameW.restype = ctypes.wintypes.BOOL
-    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-
-    pid = ctypes.wintypes.DWORD()
-    user32.GetWindowThreadProcessId(ctypes.c_void_p(handle), ctypes.byref(pid))
-    process = kernel.OpenProcess(0x1000, False, pid.value)   # QUERY_LIMITED_INFORMATION
-    if not process:
-        return ""
-    try:
-        buffer = ctypes.create_unicode_buffer(1024)
-        size = ctypes.wintypes.DWORD(len(buffer))
-        if not kernel.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(size)):
-            return ""
-        return buffer.value
-    finally:
-        kernel.CloseHandle(process)
+    return window_process_image(handle)
 
 
 def _is_app_executable(path: str) -> bool:
-    return PureWindowsPath(path).name.casefold() == APP_EXE.casefold()
+    return executable_basename(path) == APP_EXE.casefold()
 
 
 def _find_app_window() -> int | None:
