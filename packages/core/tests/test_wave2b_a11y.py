@@ -416,7 +416,10 @@ def test_wave2b_browser_e2e() -> None:
                 )
                 assert page.locator("#pop-body").get_attribute("aria-busy") == "false"
                 page.locator("#pop-save").click()
-                page.wait_for_timeout(150)
+                page.wait_for_function(
+                    "() => (document.getElementById('live-polite')?.textContent || '').includes('Saved')",
+                    timeout=5000,
+                )
                 assert "Saved" in (page.locator("#live-polite").text_content() or "")
                 page.keyboard.press("Escape")
                 page.wait_for_selector("#popover", state="hidden", timeout=5000)
@@ -431,7 +434,10 @@ def test_wave2b_browser_e2e() -> None:
                 page.wait_for_selector("#pop-save", timeout=5000)
                 if not page.locator("#pop-save").is_disabled():
                     page.locator("#pop-save").click()
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "() => document.getElementById('pop-save')?.textContent?.trim() === 'Saved'",
+                        timeout=5000,
+                    )
                 page.keyboard.press("Escape")
 
                 # Reload reader so coverage-line & unknown-words render
@@ -573,7 +579,10 @@ def test_wave2b_browser_e2e() -> None:
                 page.wait_for_selector("#review-undo", state="visible", timeout=5000)
                 assert page.evaluate("() => document.activeElement?.id") in ("review-reveal", "cloze-answer")
                 page.locator("#review-undo").click()
-                page.wait_for_timeout(200)
+                page.wait_for_function(
+                    "() => document.activeElement?.id === 'review-reveal'",
+                    timeout=5000,
+                )
                 assert page.evaluate("() => document.activeElement?.id") == "review-reveal"
 
                 # Produce mode: checkCloze -> focus first grade button

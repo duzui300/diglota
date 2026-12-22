@@ -1020,7 +1020,7 @@ def test_extract_article_tokenizes_each_paragraph_once_and_bounds_byline_scan(mo
     assert len(result["blocks"]) == 10
     # 10 in _compute_dom_metrics + 10 in _extract_candidate + 10 in normalize_blocks = 30.
     # Quadratic scoring would have called count_source_units > 800 times for depth=40.
-    assert count_calls <= 35, f"expected linear count_source_units calls, got {count_calls}"
+    assert 0 < count_calls <= 35, f"expected linear count_source_units calls, got {count_calls}"
 
 
 def test_extract_article_linear_scaling_nested_divs_and_div_br_fallback():
