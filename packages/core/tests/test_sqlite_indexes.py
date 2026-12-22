@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.storage.schema import SCHEMA, SCHEMA_VERSION, migrate  # noqa: E402
-from app.store import Store  # noqa: E402
+from app.storage.schema import SCHEMA, SCHEMA_VERSION, migrate
+from app.store import Store
 
 COMPOSITE_INDEXES = {
     "idx_events_pair_at",
@@ -48,7 +48,7 @@ def _query_plan_lines(conn: sqlite3.Connection, sql: str, params: tuple = ()) ->
 
 def _seed_multi_pair_data(store: Store) -> dict[str, int]:
     """Populate realistic multi-pair data across words, cards, reviews, events, and lookups."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with store.db.write() as conn:
         first_word_id = 0
         first_card_id = 0
@@ -169,7 +169,7 @@ def test_explain_query_plans_use_composite_indexes(tmp_path: Path) -> None:
     try:
         ids = _seed_multi_pair_data(store)
         conn = store.conn
-        since = (datetime.now(timezone.utc) - timedelta(days=29)).date().isoformat()
+        since = (datetime.now(UTC) - timedelta(days=29)).date().isoformat()
 
         # 1. ReadingRepo.streak()
         streak_plan = _query_plan_lines(

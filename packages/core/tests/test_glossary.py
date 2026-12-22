@@ -13,8 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.diglot import parse_article  # noqa: E402
-from app.glossary import Glossary  # noqa: E402
+from app.diglot import parse_article
+from app.glossary import Glossary
 
 ARTICLE = """### Article Identification & Preview
 

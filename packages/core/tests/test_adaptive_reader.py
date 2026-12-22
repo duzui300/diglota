@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import server, vocab  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.languages import EN_ES_PAIR, EN_FR_PAIR  # noqa: E402
-
+from app import server, vocab
+from app.config import Settings
+from app.languages import EN_ES_PAIR, EN_FR_PAIR
 
 _ES_ARTICLE = """### Article Identification & Preview
 
@@ -41,7 +40,7 @@ transforment notre regard sur l'art contemporain.
 
 
 def test_known_stage_map_stages_due_and_precedence_en_es():
-    ref_now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    ref_now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
     past = (ref_now - timedelta(hours=3)).isoformat(timespec="seconds")
     future = (ref_now + timedelta(days=5)).isoformat(timespec="seconds")
 
@@ -124,8 +123,8 @@ def test_article_endpoint_returns_pair_scoped_known_stages(tmp_path: Path):
         w_new = store.add_word(term="la cuestión", lemma="cuestión", gloss="question", language_pair="en-es")
         w_fr = store.add_word(term="peinture", lemma="peinture", gloss="painting", language_pair="en-fr")
 
-        past_due = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
-        future_due = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(timespec="seconds")
+        past_due = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="seconds")
+        future_due = (datetime.now(UTC) + timedelta(days=30)).isoformat(timespec="seconds")
         with store.write() as conn:
             conn.execute(
                 "UPDATE cards SET interval_days = 25.0, reps = 4, lapses = 0, due_at = ? WHERE word_id = ?",

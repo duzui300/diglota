@@ -16,8 +16,9 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol, Sequence
+from typing import Any, Protocol
 
 # --------------------------------------------------------------------------- #
 # Canonical script-aware text utilities
@@ -377,8 +378,11 @@ class LanguageProfile:
 class DiglotSegmenter(Protocol):
     """Classifies token runs inside a mixed base/target diglot passage."""
 
-    base_code: str
-    target_code: str
+    @property
+    def base_code(self) -> str: ...
+
+    @property
+    def target_code(self) -> str: ...
 
     def word_score(self, word: str) -> float:
         """Positive leans target language, negative leans base language, 0 undecided."""
@@ -464,7 +468,7 @@ class SameScriptHMMSegmenter:
         w_list = list(weights) if weights is not None else [1.0] * len(scores)
         sb_list = list(soft_break) if soft_break is not None else [False] * len(scores)
 
-        emit = [s * w for s, w in zip(scores, w_list)]
+        emit = [s * w for s, w in zip(scores, w_list, strict=False)]
         penalty = [
             0.0,
             *(
@@ -564,7 +568,7 @@ class CrossScriptSegmenter:
         if not scores:
             return []
         w_list = list(weights) if weights is not None else [1.0] * len(scores)
-        emit = [s * w for s, w in zip(scores, w_list)]
+        emit = [s * w for s, w in zip(scores, w_list, strict=False)]
         cost = [emit[0], -emit[0]]
         back: list[tuple[int, int]] = [(0, 0)]
         sw = self.switch_penalty

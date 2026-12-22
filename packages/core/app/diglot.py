@@ -37,9 +37,10 @@ import hashlib
 import logging
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Literal
 
 from .languages import (
     DEFAULT_PAIR,
@@ -244,6 +245,9 @@ class Article:
     target_lang: str = DEFAULT_PAIR.target.code
     _stats_cache: dict[str, Any] | None = field(default=None, init=False, compare=False, repr=False)
     _focus_pairs_cache: tuple[VocabPair, ...] | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    _vocab_profile_cache: dict[str, Any] | None = field(
         default=None, init=False, compare=False, repr=False
     )
 
@@ -548,25 +552,25 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
             continue
         match = _PLACEHOLDER_RE.fullmatch(unit)
         if match:
-            kind, index = match.group(1), int(match.group(2))
+            kind, placeholder_idx = match.group(1), int(match.group(2))
             if kind == "B":
-                inner_text, _ = _extract_annotations(bold_spans[index])  # type: ignore[index]
+                inner_text, _ = _extract_annotations(bold_spans[placeholder_idx])
                 if token_re is not None:
-                    inner = token_re.findall(inner_text)
-                    own = sum(seg.word_score(w) for w in inner)
+                    inner_words = token_re.findall(inner_text)
+                    own = sum(seg.word_score(w) for w in inner_words)
                 else:
                     own = seg.word_score(inner_text)
                 scores.append(3.0 if own >= 0 else max(own, -_MAX_SPAN_EVIDENCE))
                 weights.append(1.0)
             elif kind == "A":
-                base_text, _aid = ruby_spans[index]
+                base_text, _aid = ruby_spans[placeholder_idx]
                 score, weight = _score_text_unit(base_text)
                 scores.append(score)
                 weights.append(weight)
             else:
                 scores.append(0.0)
                 weights.append(1.0)
-            meta.append((kind, index))
+            meta.append((kind, placeholder_idx))
             continue
         score, weight = _score_text_unit(unit)
         scores.append(score)
@@ -577,15 +581,15 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
 
     spans: list[Span] = []
     pending_break = False
-    for unit, label, (kind, index) in zip(units, labels, meta):
+    for unit, label, (kind, idx) in zip(units, labels, meta, strict=True):
         if kind == "ws":
             if spans:
                 spans[-1].text += unit
             continue
 
         lang = target_code if label == 1 else base_code
-        if kind == "B":
-            inner, anns = _extract_annotations(bold_spans[index])  # type: ignore[index]
+        if kind == "B" and idx is not None:
+            inner, anns = _extract_annotations(bold_spans[idx])
             spans.append(
                 Span(
                     lang=lang,
@@ -597,8 +601,8 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
             )
             pending_break = False
             continue
-        if kind == "A":
-            base_text, aid_text = ruby_spans[index]
+        if kind == "A" and idx is not None:
+            base_text, aid_text = ruby_spans[idx]
             spans.append(
                 Span(
                     lang=lang,
@@ -608,8 +612,8 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
             )
             pending_break = False
             continue
-        if kind == "G":
-            gloss = gloss_spans[index]  # type: ignore[index]
+        if kind == "G" and idx is not None:
+            gloss = gloss_spans[idx]
             host = next((s for s in reversed(spans) if s.lang == target_code), None)
             if host is not None and host.gloss is None:
                 host.gloss = gloss

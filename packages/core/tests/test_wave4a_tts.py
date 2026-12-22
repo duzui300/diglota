@@ -15,7 +15,8 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 
-from app import net, tts as tts_mod
+from app import net
+from app import tts as tts_mod
 from app.api import create_app
 from app.config import Settings, is_local_base_url
 from app.net import HttpResponse
@@ -30,7 +31,6 @@ from app.tts import (
     fetch_remote_voices,
     synthesize_speech,
 )
-
 
 ROOT = Path(__file__).resolve().parents[3]
 

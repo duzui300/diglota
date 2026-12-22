@@ -20,8 +20,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from .glossary import Entry
 from .languages import LanguagePair, canonical_pair_id

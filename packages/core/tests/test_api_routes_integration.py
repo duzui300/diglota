@@ -25,11 +25,11 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import levels, transfer  # noqa: E402
-from app.api import create_app  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.jobs import CANCELLED, DONE, JobContext  # noqa: E402
-from app.runtime import App  # noqa: E402
+from app import levels, transfer
+from app.api import create_app
+from app.config import Settings
+from app.jobs import CANCELLED, DONE, JobContext
+from app.runtime import App
 
 CSRF_HEADERS = {"X-Diglota-Request": "1"}
 

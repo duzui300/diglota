@@ -6,13 +6,14 @@ import logging
 import re
 import threading
 import urllib.parse
-from datetime import datetime, timezone
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 
 from . import vocab
 from .config import Settings
 from .glossary import Glossary
-from .ingest import HtmlSource, ImportSource, TextSource, UrlSource, import_article
+from .ingest import HtmlSource, ImportSource, TextSource, import_article
 from .jobs import Job, JobManager
 from .languages import LanguagePair, get_pair_or_default
 from .levels import clamp_ratio, resolve_level, resolve_weave
@@ -464,7 +465,7 @@ class App:
         rows = self.store.list_words(
             limit=DECK_PAGE_LIMIT, include_preview=False, language_pair=target_pair
         )
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         mature: list[str] = []
         mature_seen: set[str] = set()
         review_candidates: list[tuple[int, int, str]] = []
@@ -490,7 +491,7 @@ class App:
                 try:
                     parsed = datetime.fromisoformat(str(due_at))
                     if parsed.tzinfo is None:
-                        parsed = parsed.replace(tzinfo=timezone.utc)
+                        parsed = parsed.replace(tzinfo=UTC)
                     is_due = parsed <= now
                 except ValueError:
                     is_due = False

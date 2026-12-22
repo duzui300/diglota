@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -12,12 +13,24 @@ from fastapi.responses import StreamingResponse
 from ...languages import resolve_language_name
 from ...llm import LLMError
 from ...logging_setup import get_request_id, reset_request_id, set_request_id
-from ...tutor import _trim_answer, cache_key
+from ...runtime import App
+from ...tutor import Tutor, _trim_answer, cache_key
 from ..deps import require_tutor
 from ..schemas import ExplainBody, ExplainResponse, TranslateBody, TranslateResponse
 
 log = logging.getLogger("diglot.exercises")
 router = APIRouter()
+
+
+def _require_tutor_context() -> tuple[App, Tutor]:
+    application = require_tutor()
+    tutor = application.tutor
+    if tutor is None:
+        raise HTTPException(
+            503,
+            "the tutor is not configured; set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL",
+        )
+    return application, tutor
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -27,7 +40,7 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
 @router.post("/api/explain", response_model=ExplainResponse)
 def explain(body: ExplainBody) -> dict[str, Any]:
     """An on-demand grammar explanation of a selected passage."""
-    application = require_tutor()
+    application, tutor = _require_tutor_context()
     if not body.text.strip():
         raise HTTPException(400, "text is required")
     pair_id = application.active_pair.id
@@ -37,7 +50,7 @@ def explain(body: ExplainBody) -> dict[str, Any]:
     data = application.cached(
         key,
         lambda: {
-            "explanation": application.tutor.explain(
+            "explanation": tutor.explain(
                 text=body.text, sentence=body.sentence, question=body.question
             )
         },
@@ -48,7 +61,7 @@ def explain(body: ExplainBody) -> dict[str, Any]:
 @router.post("/api/translate", response_model=TranslateResponse)
 def translate(body: TranslateBody) -> dict[str, Any]:
     """Translate a selected passage into the requested language."""
-    application = require_tutor()
+    application, tutor = _require_tutor_context()
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
@@ -59,7 +72,7 @@ def translate(body: TranslateBody) -> dict[str, Any]:
     key = cache_key("translate", target, text.lower(), pair=pair.id)
     data = application.cached(
         key,
-        lambda: {"translation": application.tutor.sentence_translation(sentence=text, target=target)},
+        lambda: {"translation": tutor.sentence_translation(sentence=text, target=target)},
     )
     return data or {"translation": ""}
 
@@ -67,12 +80,11 @@ def translate(body: TranslateBody) -> dict[str, Any]:
 @router.post("/api/explain/stream")
 def explain_stream(body: ExplainBody) -> StreamingResponse:
     """Stream a grammar explanation token by token over SSE."""
-    application = require_tutor()
+    application, tutor = _require_tutor_context()
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
     pair_id = application.active_pair.id
-    tutor = application.tutor
     key = cache_key("explain", text.lower(), (body.question or "").strip().lower(), pair=pair_id)
     cached = application.store.cache_get(key)
     request_id = get_request_id()
@@ -121,14 +133,13 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
 @router.post("/api/translate/stream")
 def translate_stream(body: TranslateBody) -> StreamingResponse:
     """Stream a sentence translation token by token over SSE."""
-    application = require_tutor()
+    application, tutor = _require_tutor_context()
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "text is required")
     if len(text) > 1200:
         text = text[:1200]
     pair = application.active_pair
-    tutor = application.tutor
     target = resolve_language_name(body.target, default_pair=pair)
     key = cache_key("translate", target, text.lower(), pair=pair.id)
     cached = application.store.cache_get(key)

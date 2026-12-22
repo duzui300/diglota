@@ -14,19 +14,17 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot, fetch, ingest, levels, server, vocab  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.glossary import Glossary  # noqa: E402
-from app.languages import (  # noqa: E402
-    CrossScriptSegmenter,
+from app import diglot, fetch, ingest, levels, server, vocab
+from app.config import Settings
+from app.glossary import Glossary
+from app.languages import (
     EN_ES_PAIR,
-    EN_FR_PAIR,
-    EN_PROFILE,
     ES_PROFILE,
     FR_PROFILE,
     JA_KO_PAIR,
     JA_PROFILE,
     KO_PROFILE,
+    CrossScriptSegmenter,
     LanguageRegistry,
     SameScriptHMMSegmenter,
     build_pair,
@@ -39,8 +37,8 @@ from app.languages import (  # noqa: E402
     list_profiles,
     slugify_text,
 )
-from app.library import Library  # noqa: E402
-from app.llm import LLMResult  # noqa: E402
+from app.library import Library
+from app.llm import LLMResult
 
 CORPUS_DIR = Path(__file__).resolve().parents[3] / "corpus"
 

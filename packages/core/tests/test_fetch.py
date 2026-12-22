@@ -17,9 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.fetch import (FetchError, _looks_like_citation,  # noqa: E402
-                       blocks_from_text, extract_article)
-
+from app.fetch import FetchError, _looks_like_citation, blocks_from_text, extract_article
 
 # ------------------------------------------------------------- citations --
 
@@ -457,6 +455,7 @@ def test_title_hint_preserves_short_non_punctuated_first_line():
 
 def test_import_article_html_source_skips_network_fetch_and_weaves(tmp_path: Path, monkeypatch):
     import types
+
     from app import ingest
     from app.config import Settings
 
@@ -538,6 +537,7 @@ def test_div_br_prose_fallback_extracts_articles_without_p_tags():
 
 def test_build_anchors_reraises_job_cancelled_instead_of_swallowing(tmp_path: Path, monkeypatch):
     import types
+
     from app import ingest
     from app.config import Settings
 
@@ -578,6 +578,7 @@ def test_parallel_weave_cancellation_exits_promptly_without_hanging(tmp_path: Pa
     import threading
     import time
     import types
+
     from app import ingest
     from app.config import Settings
 
@@ -648,7 +649,8 @@ def test_parallel_weave_cancellation_exits_promptly_without_hanging(tmp_path: Pa
 def test_llm_bounded_response_cap_and_fast_cancel_during_backoff(monkeypatch):
     import io
     import time
-    from app.llm import LLMClient, LLMError, MAX_LLM_RESPONSE_BYTES
+
+    from app.llm import MAX_LLM_RESPONSE_BYTES, LLMClient, LLMError
 
     class JobCancelled(RuntimeError):
         pass
@@ -683,13 +685,13 @@ def test_llm_bounded_response_cap_and_fast_cancel_during_backoff(monkeypatch):
 
 def test_llm_sse_enforces_response_size_cap_and_propagates_abort_weave(monkeypatch):
     import io
-    from app.ingest import _AbortWeave, _AbortableProgress
-    from app.llm import LLMClient, LLMError, MAX_LLM_RESPONSE_BYTES
+
+    from app.ingest import _AbortableProgress, _AbortWeave
+    from app.llm import MAX_LLM_RESPONSE_BYTES, LLMClient, LLMError
 
     class FakeSSEResponse:
-        headers = {"Content-Type": "text/event-stream"}
-
         def __init__(self, payload: bytes) -> None:
+            self.headers = {"Content-Type": "text/event-stream"}
             self._buf = io.BytesIO(payload)
 
         def readline(self, size: int = -1) -> bytes:
@@ -747,6 +749,7 @@ def test_parallel_weave_does_not_cache_after_abort(tmp_path: Path, monkeypatch):
     import threading
     import time
     import types
+
     from app import ingest
     from app.config import Settings
 
@@ -839,7 +842,7 @@ def test_decode_html_bytes_rejects_non_text_codecs_handles_utf32_and_meta_sniffi
     desc_trap = (
         '<html><head><meta name="description" content="How charset=shift_jis works">'
         '<meta charset="utf-8"></head><body><p>Café 東京</p></body></html>'
-    ).encode("utf-8")
+    ).encode()
     assert "Café 東京" in decode_html_bytes(desc_trap)
 
     # Invalid/non-text first <meta charset> must keep scanning to the valid <meta charset>.
@@ -934,7 +937,7 @@ def test_canonical_url_sanitization_and_jsonld_whitespace_body_ranking():
 
 
 def test_dom_metrics_exact_equivalence_on_nested_inline_br_break_and_links():
-    from app.fetch import _TreeBuilder, _compute_dom_metrics, _link_density
+    from app.fetch import _compute_dom_metrics, _link_density, _TreeBuilder
 
     html = """
     <html><body>
@@ -968,7 +971,7 @@ def test_dom_metrics_exact_equivalence_on_nested_inline_br_break_and_links():
 
 def test_extract_article_tokenizes_each_paragraph_once_and_bounds_byline_scan(monkeypatch):
     from app import fetch as fetch_module
-    from app.fetch import _Node, _TreeBuilder, _compute_dom_metrics, _find_byline
+    from app.fetch import _compute_dom_metrics, _find_byline, _Node, _TreeBuilder
 
     # Build a deeply nested div document with 10 paragraphs and no meta author.
     paragraphs = "\n".join(f"<p>{filler(f'topic-{i}', 2)}</p>" for i in range(10))

@@ -42,7 +42,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -119,10 +119,10 @@ def body_digest(article: Article) -> str:
         digest.update(block.plain.encode("utf-8"))
     for anchor in article.vocab:
         digest.update(b"\x1e")
-        digest.update(f"{anchor.term}|{anchor.gloss or ''}".encode("utf-8"))
+        digest.update(f"{anchor.term}|{anchor.gloss or ''}".encode())
     for note in article.grammar:
         digest.update(b"\x1d")
-        digest.update(f"{note.title}|{note.example or ''}".encode("utf-8"))
+        digest.update(f"{note.title}|{note.example or ''}".encode())
     return digest.hexdigest()[:12]
 
 
@@ -270,12 +270,12 @@ def share_text(
     ]
     if creator:
         stamp.append(f"- **{LABEL_FROM}:** {creator}")
-    stamp.append(f"- **{LABEL_ON}:** {created or datetime.now(timezone.utc).date().isoformat()}")
+    stamp.append(f"- **{LABEL_ON}:** {created or datetime.now(UTC).date().isoformat()}")
     if origin:
         stamp.append(f"- **{LABEL_ORIGIN}:** {origin}")
     stamp.append(f"- **{LABEL_DIGEST}:** {body_digest(article)}")
 
-    lines = _front_matter_lines(article) + [""] + stamp + [""]
+    lines = [*_front_matter_lines(article), "", *stamp, ""]
     lines += [f"# {article.title}", ""]
     if article.author:
         lines += [f"**By {article.author}**", ""]
@@ -350,7 +350,7 @@ def _stamp_lines(
     out = [f"- **{LABEL_FORMAT}:** {FORMAT}"]
     if creator:
         out.append(f"- **{LABEL_FROM}:** {creator}")
-    out.append(f"- **{LABEL_ON}:** {created or datetime.now(timezone.utc).date().isoformat()}")
+    out.append(f"- **{LABEL_ON}:** {created or datetime.now(UTC).date().isoformat()}")
     if origin:
         out.append(f"- **{LABEL_ORIGIN}:** {origin}")
     out.append(f"- **{LABEL_DIGEST}:** {body_digest(article)}")
@@ -393,8 +393,8 @@ def stamp_text(
     stamp = _stamp_lines(article, creator=creator, origin=origin, created=created)
     trailing = "\n" if source.endswith("\n") else ""
 
-    if first is None:
-        head = _front_matter_lines(article) + [""] + stamp + [""]
+    if first is None or last is None:
+        head = [*_front_matter_lines(article), "", *stamp, ""]
         return "\n".join(head + lines) + trailing
 
     kept = [line for line in lines[first:last + 1] if not _is_stamp_line(line)]

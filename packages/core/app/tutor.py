@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 from .languages import DEFAULT_PAIR, DEFAULT_PAIR_ID, LanguagePair
 from .llm import LLMClient, LLMError

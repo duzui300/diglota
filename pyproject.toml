@@ -1,0 +1,26 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["packages/core", "packages/win"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "I", "UP", "RUF"]
+ignore = [
+    "E501",    # line length handled pragmatically to avoid churning existing prompts/prose
+    "RUF001",  # intentional multilingual/Unicode punctuation in strings
+    "RUF002",  # intentional multilingual/Unicode punctuation in docstrings
+    "RUF003",  # intentional multilingual/Unicode punctuation in comments
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "diglota_win"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = ["packages/core", "packages/win"]
+files = ["packages/core/app"]
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["brotli", "compression", "compression.*", "zstandard"]
+ignore_missing_imports = true

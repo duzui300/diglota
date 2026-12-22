@@ -252,7 +252,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
         return None
 
     if version == 4:
-        if has_disk_file:
+        if has_disk_file and db_path is not None:
             backup_path = _backup_legacy(conn, db_path, version)
             log.warning(
                 "SQLite schema v4 backed up to %s; migrating in place to v%d",
@@ -267,7 +267,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
             conn.execute("PRAGMA foreign_keys=ON")
         _ensure_v6_word_columns(conn)
     elif (0 < version < 4) or (version == 0 and bool(tables)):
-        if has_disk_file:
+        if has_disk_file and db_path is not None:
             backup_path = _backup_legacy(conn, db_path, version)
             log.warning(
                 "legacy SQLite schema v%d backed up to %s; recreating clean v%d schema",

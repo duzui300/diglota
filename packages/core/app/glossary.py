@@ -26,8 +26,9 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 
 from .diglot import Article
 from .languages import DEFAULT_PAIR, LanguagePair, fold_text, get_pair_or_default
@@ -85,11 +86,14 @@ class Glossary:
     # and ranking them at read time lets the lesson being read win, which is the same
     # argument as the inflection check: the lookup has to be right about *this* word in
     # *this* passage, or the reader learns to distrust it.
-    entries: dict[str, list["Entry"]] = field(default_factory=dict)
+    entries: dict[str, list[Entry]] = field(default_factory=dict)
     pair: LanguagePair = field(default=DEFAULT_PAIR, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     _compact_keys_cache: frozenset[str] | None = field(default=None, init=False, repr=False, compare=False)
     _entry_count_cache: int | None = field(default=None, init=False, repr=False, compare=False)
+    _build_seen: dict[str, set[tuple[str, str, str | None]]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     # -- indexing --------------------------------------------------------- #
 
@@ -156,9 +160,9 @@ class Glossary:
 
     # -- building --------------------------------------------------------- #
 
-    def build(self, articles: Iterable[Article], deck: Iterable[dict]) -> "Glossary":
+    def build(self, articles: Iterable[Article], deck: Iterable[dict]) -> Glossary:
         fresh = Glossary(pair=self.pair)
-        fresh._build_seen: dict[str, set[tuple[str, str, str | None]]] = {}
+        fresh._build_seen = {}
         for article in articles:
             fresh._absorb_article(article)
         for word in deck:

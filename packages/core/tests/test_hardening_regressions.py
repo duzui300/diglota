@@ -19,15 +19,15 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot, fetch, transfer  # noqa: E402
-from app.api import create_app  # noqa: E402
-from app.config import Settings, url_origin  # noqa: E402
-from app.languages import get_pair_or_default  # noqa: E402
-from app.llm import LLMClient, LLMError  # noqa: E402
-from app.runtime import App  # noqa: E402
-from app.storage.db import Database  # noqa: E402
-from app.storage.schema import SCHEMA_VERSION, migrate  # noqa: E402
-from app.tutor import Tutor, cache_key  # noqa: E402
+from app import diglot, fetch, transfer
+from app.api import create_app
+from app.config import Settings, url_origin
+from app.languages import get_pair_or_default
+from app.llm import LLMClient, LLMError
+from app.runtime import App
+from app.storage.db import Database
+from app.storage.schema import SCHEMA_VERSION, migrate
+from app.tutor import cache_key
 
 ES_LESSON = """### Article Identification & Preview
 
@@ -205,7 +205,7 @@ def test_fix03_stream_chat_strips_split_think_tags_and_preserves_prefix_suffix(m
         def __init__(self, chunks: list[str]) -> None:
             self.headers = {"Content-Type": "text/event-stream"}
             self._lines = [
-                f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n".encode("utf-8")
+                f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n".encode()
                 for c in chunks
             ] + [b"data: [DONE]\n"]
 
@@ -595,6 +595,7 @@ def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
     import socket
     import threading
     import time
+
     import uvicorn
 
     with socket.socket() as sock:
@@ -754,6 +755,7 @@ def test_wave7b2_mobile_tablet_layout_bar_offsets_and_rtl_isolation(tmp_path: Pa
     import threading
     import time
     import urllib.request
+
     import uvicorn
 
     with socket.socket() as sock:

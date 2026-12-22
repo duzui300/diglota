@@ -31,14 +31,10 @@ from app.llm import LLMError  # noqa: E402
 from app.logging_setup import (  # noqa: E402
     DEFAULT_BACKUP_COUNT,
     DEFAULT_MAX_BYTES,
-    DiglotFormatter,
-    RequestIdFilter,
     StreamToLogger,
     build_uvicorn_log_config,
     close_managed_handlers,
     configure_logging,
-    generate_request_id,
-    get_request_id,
     reset_request_id,
     set_request_id,
 )

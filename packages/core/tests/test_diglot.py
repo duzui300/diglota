@@ -18,10 +18,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.config import corpus_dir  # noqa: E402
-from corpus_support import has_real_corpus, real_corpus  # noqa: E402
+from corpus_support import has_real_corpus, real_corpus
 
-from app import diglot  # noqa: E402
+from app import diglot
+from app.config import corpus_dir
 
 CORPUS = corpus_dir()
 
@@ -93,7 +93,7 @@ def test_bold_english_label_is_not_spanish():
     labels = [s for s in spans if s.bold and not s.target]
     assert labels, "the English label should be bold but not a Spanish target"
     assert "In-context" in labels[0].text
-    assert any(s.target and s.text.strip() == "adquirieren" or s.text.strip() == "adquieren" for s in spans)
+    assert any((s.target and s.text.strip() == "adquirieren") or s.text.strip() == "adquieren" for s in spans)
 
 
 def test_a_bold_word_touching_punctuation_is_not_lost():

@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.config import Settings  # noqa: E402
+from app.config import Settings
 
 SECRET = "sk-test-1234567890abcdef"
 
@@ -232,6 +232,7 @@ def test_runtime_routes_lookup_and_weave_to_separate_clients(tmp_path, monkeypat
 
 def test_local_llm_client_omits_authorization_header_when_key_empty(monkeypatch):
     import io
+
     from app.llm import LLMClient
 
     captured_headers: dict[str, str] = {}
