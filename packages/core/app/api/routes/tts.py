@@ -19,7 +19,12 @@ from ...tts import (
     synthesize_speech,
 )
 from ..deps import get_app
-from ..schemas import TTSSpeakBody, TTSTestBody
+from ..schemas import (
+    TTSCacheClearResponse,
+    TTSSpeakBody,
+    TTSTestBody,
+    TTSVoicesResponse,
+)
 
 router = APIRouter()
 
@@ -48,7 +53,7 @@ def _resolve_voice(application: Any, role: str, requested_voice: str | None) -> 
     return "alloy"
 
 
-@router.get("/api/tts/voices")
+@router.get("/api/tts/voices", response_model=TTSVoicesResponse)
 def tts_voices(refresh: bool = False) -> dict[str, Any]:
     """Return active TTS provider info, available remote voices, presets, and cache stats."""
     application = get_app()
@@ -183,7 +188,7 @@ def tts_test(body: TTSTestBody) -> Response:
     )
 
 
-@router.post("/api/tts/cache/clear")
+@router.post("/api/tts/cache/clear", response_model=TTSCacheClearResponse)
 def tts_cache_clear() -> dict[str, int]:
     """Delete all cached TTS audio clips from ``data/tts_cache/``."""
     application = get_app()

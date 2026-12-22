@@ -6,7 +6,7 @@ from typing import Callable
 
 from .api import create_app, lifespan
 from .api.deps import require_tutor as _require_tutor
-from .api.routes.exercises import explain, translate
+from .api.routes.exercises import explain, explain_stream, translate, translate_stream
 from .api.routes.imports import (
     _free_slug,
     _origin,
@@ -18,6 +18,7 @@ from .api.routes.imports import (
     import_share,
     import_url,
     inspect_share,
+    switch_import_pair,
 )
 from .api.routes.jobs import (
     job_cancel,
@@ -41,8 +42,16 @@ from .api.routes.system import (
     reset_progress,
     save_settings,
     status,
+    test_settings,
+)
+from .api.routes.tts import (
+    tts_cache_clear,
+    tts_speak,
+    tts_test,
+    tts_voices,
 )
 from .api.routes.vocabulary import (
+    article_glossary,
     delete_word,
     export_csv,
     glossary,
@@ -53,6 +62,7 @@ from .api.routes.vocabulary import (
     save_word,
     submit_review,
     undo_review,
+    update_word,
     vocabulary_index,
     words,
 )
@@ -61,6 +71,7 @@ from .api.schemas import (
     ExplainBody,
     ExtractFileBody,
     ImportBody,
+    ImportPairBody,
     InspectBody,
     LookupWordBody,
     PreviewBody,
@@ -68,10 +79,14 @@ from .api.schemas import (
     ReviewBody,
     SaveWordBody,
     SettingsBody,
+    SettingsPatch,
     ShareBody,
+    TTSSpeakBody,
+    TTSTestBody,
     TestSettingsBody,
     TranslateBody,
     UndoReviewBody,
+    UpdateWordBody,
 )
 from .runtime import (
     DECK_PAGE_LIMIT,
@@ -105,6 +120,7 @@ __all__ = [
     "ExtractFileBody",
     "FAILURE_TTL",
     "ImportBody",
+    "ImportPairBody",
     "InspectBody",
     "LookupWordBody",
     "PreviewBody",
@@ -112,10 +128,14 @@ __all__ = [
     "ReviewBody",
     "SaveWordBody",
     "SettingsBody",
+    "SettingsPatch",
     "ShareBody",
+    "TTSSpeakBody",
+    "TTSTestBody",
     "TestSettingsBody",
     "TranslateBody",
     "UndoReviewBody",
+    "UpdateWordBody",
     "_WeaveCache",
     "_free_slug",
     "_job_title",
@@ -125,11 +145,13 @@ __all__ = [
     "_shutdown",
     "app",
     "article",
+    "article_glossary",
     "create_app",
     "ctx",
     "delete_article",
     "delete_word",
     "explain",
+    "explain_stream",
     "export_csv",
     "export_passage",
     "get_settings",
@@ -163,8 +185,16 @@ __all__ = [
     "stats",
     "status",
     "submit_review",
+    "switch_import_pair",
+    "test_settings",
     "translate",
+    "translate_stream",
+    "tts_cache_clear",
+    "tts_speak",
+    "tts_test",
+    "tts_voices",
     "undo_review",
+    "update_word",
     "vocabulary_index",
     "words",
 ]

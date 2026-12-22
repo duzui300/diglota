@@ -315,8 +315,7 @@ def test_settings_connection_probe_success_and_failure(offline_client, monkeypat
             "model": "gpt-4o-mini",
         },
     )
-    assert fail_resp.status_code == 200
+    assert fail_resp.status_code == 401
     fail_data = fail_resp.json()
-    assert fail_data["ok"] is False
     assert "401" in fail_data["detail"]
     assert "sk-secret-probe-key-9999" not in fail_data["detail"]

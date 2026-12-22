@@ -20,13 +20,22 @@ from ...config import (
 from ...languages import get_registry, list_pairs, list_profiles
 from ...llm import LLMClient, LLMError
 from ..deps import get_app
-from ..schemas import SettingsBody, TestSettingsBody
+from ..schemas import (
+    LanguagesResponse,
+    QuitResponse,
+    ResetProgressResponse,
+    SettingsBody,
+    SettingsResponse,
+    SettingsTestResponse,
+    StatusResponse,
+    TestSettingsBody,
+)
 
 log = logging.getLogger("diglot")
 router = APIRouter()
 
 
-@router.post("/api/quit")
+@router.post("/api/quit", response_model=QuitResponse)
 def quit_app() -> dict[str, Any]:
     """Stop the server, because the reader asked it to."""
     from ... import server
@@ -40,7 +49,7 @@ def quit_app() -> dict[str, Any]:
     return {"stopping": True}
 
 
-@router.get("/api/status")
+@router.get("/api/status", response_model=StatusResponse)
 def status() -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
@@ -60,7 +69,7 @@ def status() -> dict[str, Any]:
     return describe
 
 
-@router.get("/api/languages")
+@router.get("/api/languages", response_model=LanguagesResponse)
 def language_pairs() -> dict[str, Any]:
     """Registered language pairs, profiles, and the currently active pair."""
     application = get_app()
@@ -71,7 +80,7 @@ def language_pairs() -> dict[str, Any]:
     }
 
 
-@router.get("/api/settings")
+@router.get("/api/settings", response_model=SettingsResponse)
 def get_settings() -> dict[str, Any]:
     """What the app is configured with, and where each value came from."""
     application = get_app()
@@ -87,7 +96,7 @@ def get_settings() -> dict[str, Any]:
     }
 
 
-@router.post("/api/settings")
+@router.post("/api/settings", response_model=SettingsResponse)
 def save_settings(body: SettingsBody) -> dict[str, Any]:
     """Write the panel's values and put them to work immediately."""
     application = get_app()
@@ -162,7 +171,7 @@ def _sanitize_probe_error(detail: str, secret: str) -> str:
     return cleaned[:220]
 
 
-@router.post("/api/settings/test")
+@router.post("/api/settings/test", response_model=SettingsTestResponse)
 def test_settings(body: TestSettingsBody) -> dict[str, Any]:
     """Send a tiny low-token probe to verify an LLM endpoint before saving."""
     application = get_app()
@@ -173,7 +182,7 @@ def test_settings(body: TestSettingsBody) -> dict[str, Any]:
         try:
             base_url = validate_base_url(raw_url)
         except ValueError as exc:
-            return {"ok": False, "latency_ms": 0, "model": "", "detail": str(exc)}
+            raise HTTPException(400, str(exc)) from None
     else:
         base_url = endpoint.base_url
 
@@ -187,16 +196,14 @@ def test_settings(body: TestSettingsBody) -> dict[str, Any]:
         api_key = ""
 
     if not base_url:
-        return {"ok": False, "latency_ms": 0, "model": model, "detail": "Enter an API base URL first."}
+        raise HTTPException(400, "Enter an API base URL first.")
     if not model:
-        return {"ok": False, "latency_ms": 0, "model": "", "detail": "Enter a model name first."}
+        raise HTTPException(400, "Enter a model name first.")
     if not api_key and not is_local_base_url(base_url):
-        return {
-            "ok": False,
-            "latency_ms": 0,
-            "model": model,
-            "detail": "Enter an API key (keys are optional only for localhost endpoints).",
-        }
+        raise HTTPException(
+            400,
+            "Enter an API key (keys are optional only for localhost endpoints).",
+        )
 
     started = time.perf_counter()
     try:
@@ -225,7 +232,7 @@ def test_settings(body: TestSettingsBody) -> dict[str, Any]:
             "detail": f"Connected in {latency_ms} ms",
         }
     except LLMError as exc:
-        latency_ms = int((time.perf_counter() - started) * 1000)
+        status_code = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 502
         if exc.status_code == 401:
             detail = "Authentication failed (HTTP 401): check your API key."
         elif exc.status_code == 403:
@@ -234,18 +241,15 @@ def test_settings(body: TestSettingsBody) -> dict[str, Any]:
             detail = "Not found (HTTP 404): verify the base URL and model name."
         else:
             detail = _sanitize_probe_error(str(exc), api_key)
-        return {"ok": False, "latency_ms": latency_ms, "model": model, "detail": detail}
+        raise HTTPException(status_code, detail) from None
     except Exception as exc:
-        latency_ms = int((time.perf_counter() - started) * 1000)
-        return {
-            "ok": False,
-            "latency_ms": latency_ms,
-            "model": model,
-            "detail": _sanitize_probe_error(f"{type(exc).__name__}: {exc}", api_key),
-        }
+        raise HTTPException(
+            502,
+            _sanitize_probe_error(f"{type(exc).__name__}: {exc}", api_key),
+        ) from None
 
 
-@router.post("/api/reset")
+@router.post("/api/reset", response_model=ResetProgressResponse)
 def reset_progress() -> dict[str, Any]:
     """Clear everything the reader has accumulated, keeping their lessons."""
     application = get_app()

@@ -10,13 +10,20 @@ from fastapi import APIRouter, HTTPException
 from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
 from ..deps import get_app, require_article
-from ..schemas import ProgressBody
+from ..schemas import (
+    ArticleDetailResponse,
+    DeleteArticleResponse,
+    LibraryResponse,
+    OkResponse,
+    ProgressBody,
+    StatsResponse,
+)
 
 log = logging.getLogger("diglot")
 router = APIRouter()
 
 
-@router.get("/api/library")
+@router.get("/api/library", response_model=LibraryResponse)
 def library() -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
@@ -59,7 +66,7 @@ def _pick_next_lesson(
     return None
 
 
-@router.get("/api/article/{slug}")
+@router.get("/api/article/{slug}", response_model=ArticleDetailResponse)
 def article(slug: str) -> dict[str, Any]:
     application = get_app()
     entry = require_article(application, slug)
@@ -95,7 +102,7 @@ def article(slug: str) -> dict[str, Any]:
     return data
 
 
-@router.delete("/api/article/{slug}")
+@router.delete("/api/article/{slug}", response_model=DeleteArticleResponse)
 def delete_article(slug: str) -> dict[str, Any]:
     """Remove a lesson this app made, and what the reader accumulated on it."""
     application = get_app()
@@ -135,16 +142,12 @@ def delete_article(slug: str) -> dict[str, Any]:
     }
 
 
-@router.post("/api/article/{slug}/progress")
+@router.post("/api/article/{slug}/progress", response_model=OkResponse)
 def save_progress(slug: str, body: ProgressBody) -> dict[str, Any]:
     """Save reading position and completion state for an article."""
     application = get_app()
-    entry = application.library.get(slug)
-    art_pair = (
-        get_pair_or_default(getattr(entry.article, "language_pair", None))
-        if entry is not None
-        else application.active_pair
-    )
+    entry = require_article(application, slug)
+    art_pair = get_pair_or_default(getattr(entry.article, "language_pair", None))
     pair_id = art_pair.id
     seconds = max(0, int(body.seconds or 0))
     position = min(max(body.position, 0.0), 1.0) if body.position is not None else None
@@ -158,7 +161,7 @@ def save_progress(slug: str, body: ProgressBody) -> dict[str, Any]:
     return {"ok": True}
 
 
-@router.get("/api/stats")
+@router.get("/api/stats", response_model=StatsResponse)
 def stats() -> dict[str, Any]:
     """Lightweight reading and vocabulary progress summary for the active language pair."""
     application = get_app()
