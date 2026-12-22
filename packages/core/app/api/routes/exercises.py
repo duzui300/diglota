@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Iterator
 
 from fastapi import APIRouter, HTTPException
@@ -10,10 +11,12 @@ from fastapi.responses import StreamingResponse
 
 from ...languages import resolve_language_name
 from ...llm import LLMError
+from ...logging_setup import get_request_id, reset_request_id, set_request_id
 from ...tutor import _trim_answer, cache_key
 from ..deps import require_tutor
 from ..schemas import ExplainBody, TranslateBody
 
+log = logging.getLogger("diglot.exercises")
 router = APIRouter()
 
 
@@ -72,6 +75,7 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
     tutor = application.tutor
     key = cache_key("explain", text.lower(), (body.question or "").strip().lower(), pair=pair_id)
     cached = application.store.cache_get(key)
+    request_id = get_request_id()
 
     def generate() -> Iterator[str]:
         if isinstance(cached, dict) and cached.get("explanation"):
@@ -93,9 +97,19 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
                 application.store.cache_put(key, payload)
             yield _sse("done", {**payload, "cached": False})
         except LLMError as exc:
-            yield _sse("error", {"detail": str(exc)})
-        except Exception as exc:
-            yield _sse("error", {"detail": f"Explanation stream failed: {exc}"})
+            token = set_request_id(request_id)
+            try:
+                log.exception("explain_stream LLM error for pair=%s", pair_id)
+            finally:
+                reset_request_id(token)
+            yield _sse("error", {"detail": str(exc), "request_id": request_id})
+        except Exception:
+            token = set_request_id(request_id)
+            try:
+                log.exception("explain_stream unexpected error for pair=%s", pair_id)
+            finally:
+                reset_request_id(token)
+            yield _sse("error", {"detail": "Explanation stream failed.", "request_id": request_id})
 
     return StreamingResponse(
         generate(),
@@ -118,6 +132,7 @@ def translate_stream(body: TranslateBody) -> StreamingResponse:
     target = resolve_language_name(body.target, default_pair=pair)
     key = cache_key("translate", target, text.lower(), pair=pair.id)
     cached = application.store.cache_get(key)
+    request_id = get_request_id()
 
     def generate() -> Iterator[str]:
         if isinstance(cached, dict) and cached.get("translation"):
@@ -137,9 +152,19 @@ def translate_stream(body: TranslateBody) -> StreamingResponse:
                 application.store.cache_put(key, payload)
             yield _sse("done", {**payload, "target": target, "cached": False})
         except LLMError as exc:
-            yield _sse("error", {"detail": str(exc)})
-        except Exception as exc:
-            yield _sse("error", {"detail": f"Translation stream failed: {exc}"})
+            token = set_request_id(request_id)
+            try:
+                log.exception("translate_stream LLM error for pair=%s target=%s", pair.id, target)
+            finally:
+                reset_request_id(token)
+            yield _sse("error", {"detail": str(exc), "request_id": request_id})
+        except Exception:
+            token = set_request_id(request_id)
+            try:
+                log.exception("translate_stream unexpected error for pair=%s target=%s", pair.id, target)
+            finally:
+                reset_request_id(token)
+            yield _sse("error", {"detail": "Translation stream failed.", "request_id": request_id})
 
     return StreamingResponse(
         generate(),

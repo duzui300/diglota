@@ -26,6 +26,11 @@ sys.path.insert(0, str(_WORKSPACE / "packages" / "core"))
 import uvicorn  # noqa: E402
 
 from app.config import Settings, remove_server_info, write_server_info  # noqa: E402
+from app.logging_setup import (  # noqa: E402
+    build_uvicorn_log_config,
+    close_managed_handlers,
+    configure_logging,
+)
 from app.server import set_shutdown_hook  # noqa: E402
 
 
@@ -43,6 +48,11 @@ class _DiglotaServer(uvicorn.Server):
                 except (OSError, IndexError, TypeError, ValueError):
                     continue
         return int(self.config.port)
+
+    def run(self, sockets: list | None = None) -> None:
+        if self.config.log_config is not None:
+            close_managed_handlers()
+        super().run(sockets=sockets)
 
     async def startup(self, sockets: list | None = None) -> None:
         await super().startup(sockets=sockets)
@@ -67,15 +77,15 @@ def main() -> None:
                              "(needed when there is no console to print to)")
     args = parser.parse_args()
 
-    if args.log:
-        log_path = Path(args.log)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        # Line buffered, and appended: a restart should not erase why the last one
-        # failed. Set before uvicorn is configured so its StreamHandler -- which
-        # resolves sys.stderr when it is built -- picks this up too.
-        stream = open(log_path, "a", encoding="utf-8", buffering=1)
-        sys.stdout = stream
-        sys.stderr = stream
+    log_path = Path(args.log) if args.log else None
+    has_console = sys.stderr is not None
+    redirect_mode = "always" if log_path is not None else "missing"
+    configure_logging(
+        level="INFO",
+        log_file=log_path,
+        console=has_console,
+        redirect_stdio=redirect_mode,
+    )
 
     settings = Settings.load()
     print(f"env file : {settings.env_path or '(none found)'}")
@@ -92,8 +102,15 @@ def main() -> None:
     # Built by hand rather than with ``uvicorn.run`` so the server object exists to
     # be stopped: the reader can quit from the app, which matters because the
     # launcher starts it with no console and no window to close.
+    log_config = build_uvicorn_log_config(
+        level="INFO",
+        log_file=log_path,
+        console=has_console,
+        stdio_redirected=(redirect_mode == "always" or not has_console),
+    )
     config = uvicorn.Config("app.server:app", host=args.host, port=args.port,
-                            reload=args.reload, log_level="info")
+                            reload=args.reload, log_level="info",
+                            log_config=log_config)
     server = _DiglotaServer(config, server_file=settings.server_file)
     set_shutdown_hook(lambda: setattr(server, "should_exit", True))
     try:
