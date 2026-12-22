@@ -31,6 +31,7 @@ from .registry import (
     register_profile,
     resolve_language_name,
 )
+from .scripts import script_predicate
 from .types import (
     CrossScriptSegmenter,
     DiglotSegmenter,
@@ -86,6 +87,7 @@ __all__ = [
     "register_pair",
     "register_profile",
     "resolve_language_name",
+    "script_predicate",
     "slugify_text",
     "spanish_stem",
 ]
