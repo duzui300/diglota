@@ -80,6 +80,7 @@ def test_all_frontend_and_extension_js_pass_node_syntax_check() -> None:
             cwd=ROOT,
             capture_output=True,
             text=True,
+            timeout=30,
         )
         assert proc.returncode == 0, f"syntax error in {js_file.relative_to(ROOT)}:\n{proc.stderr}"
 
@@ -442,6 +443,7 @@ console.log('node extension unit checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node unit tests failed:\n{proc.stdout}\n{proc.stderr}"
     assert "node extension unit checks passed" in proc.stdout
@@ -760,6 +762,7 @@ console.log('node race and concurrency checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node race tests failed:\n{proc.stdout}\n{proc.stderr}"
     assert "node race and concurrency checks passed" in proc.stdout
@@ -1048,6 +1051,7 @@ console.log('node popup checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node popup tests failed:\n{proc.stdout}\n{proc.stderr}"
     assert "node popup checks passed" in proc.stdout
@@ -1198,6 +1202,7 @@ console.log('wave5b job-card + server checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 5B node checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave5b job-card + server checks passed" in proc.stdout
@@ -1409,6 +1414,7 @@ console.log('wave5b popup checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 5B popup node checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave5b popup checks passed" in proc.stdout
@@ -1571,6 +1577,7 @@ console.log('wave6c discovery fast-path checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 6C discovery checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave6c discovery fast-path checks passed" in proc.stdout
@@ -1831,6 +1838,7 @@ console.log('wave6c popup parallel boot + a11y checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 6C popup checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave6c popup parallel boot + a11y checks passed" in proc.stdout
@@ -2013,6 +2021,7 @@ console.log('wave7c diag and glossary retry checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 7C diag/glossary checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave7c diag and glossary retry checks passed" in proc.stdout
@@ -2025,6 +2034,7 @@ def test_native_node_test_suites() -> None:
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=60,
     )
     assert proc.returncode == 0, f"node --test failed:\n{proc.stdout}\n{proc.stderr}"
 
