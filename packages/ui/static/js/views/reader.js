@@ -12,7 +12,7 @@ import {
   safeHttpUrl,
   toast,
 } from '../lib/dom.js';
-import { api, ensureGlossary, localEntry, preloadArticleGlossary } from '../lib/api.js';
+import { api, cacheLocalEntry, ensureGlossary, localEntry, preloadArticleGlossary } from '../lib/api.js';
 import { emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import {
   applyPrefs,
@@ -202,7 +202,7 @@ function renderAnnotatedText(text, annotations, { isTarget, lang, knownStages, s
       const stageAttr = stage ? ` data-stage="${escapeHtml(stage)}"` : '';
       parts.push(`<span class="${classes.join(' ')}" data-word="${escapeHtml(cleanWord)}"${stageAttr} tabindex="0" role="button">${rubyHtml}</span>`);
     } else {
-      parts.push(rubyHtml);
+      parts.push(`<ruby class="aid-${aidKind}" tabindex="0">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
     }
     cursor = ann.end;
   }
@@ -607,15 +607,95 @@ function refreshAdaptiveGlosses() {
   invalidateSectionOffsets();
 }
 
-function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
-  if (!readerState) return;
-  const pair = readerState.pair || null;
+export function applySavedWordToProse({
+  term,
+  lemma,
+  word,
+  stage = 'new',
+  entry = null,
+  ipa = null,
+  reading = null,
+  hanja = null,
+  gloss = null,
+  pos = null,
+  pronunciation_note: pronunciationNote = null,
+} = {}, options = {}) {
+  const activeState = options.state || readerState;
+  if (!activeState) return;
+  const pair = activeState.pair || null;
+  const slug = activeState.article?.slug || null;
+  const activePairId = getLanguagePair().id;
+  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
+  const entryMeta = (entry && typeof entry === 'object')
+    ? entry
+    : ((ipa || reading || hanja || gloss || pos || pronunciationNote)
+      ? {
+          term: term || word || lemma,
+          lemma: lemma || term || word,
+          gloss,
+          pos,
+          reading,
+          hanja,
+          ipa,
+          pronunciation_note: pronunciationNote,
+        }
+      : null);
   const forms = [term, lemma, word].filter(Boolean);
-  const stages = readerState.knownStages;
+  if (entryMeta) {
+    const cacheOpts = {
+      pair: pair?.id,
+      activePair: activePairId,
+      skipGlobalGlossary: isCrossPair,
+    };
+    const surfaceRef = entryMeta.display || entryMeta.term || term || word || lemma;
+    const surfaceKey = surfaceRef ? foldForCompare(surfaceRef, pair || undefined) : '';
+    const cachedKeys = new Set();
+    for (const form of [term, word].filter(Boolean)) {
+      const formKey = foldForCompare(form, pair || undefined);
+      if (!formKey || cachedKeys.has(formKey)) continue;
+      if (!surfaceKey || formKey === surfaceKey) {
+        cacheLocalEntry(form, entryMeta, slug, cacheOpts);
+        cachedKeys.add(formKey);
+      }
+    }
+    if (lemma) {
+      const lemmaKey = foldForCompare(lemma, pair || undefined);
+      if (lemmaKey && !cachedKeys.has(lemmaKey)) {
+        if (surfaceKey && lemmaKey === surfaceKey) {
+          cacheLocalEntry(lemma, entryMeta, slug, cacheOpts);
+        } else {
+          const existingLemma = localEntry(lemma, slug, cacheOpts);
+          const existingMatchesLemma = Boolean(
+            existingLemma
+            && (!existingLemma.term
+              || foldForCompare(existingLemma.term, pair || undefined) === lemmaKey),
+          );
+          const lemmaMeta = {
+            term: lemma,
+            lemma,
+            gloss: entryMeta.gloss || (existingMatchesLemma ? existingLemma.gloss : '') || '',
+            ...(entryMeta.pos || (existingMatchesLemma && existingLemma.pos)
+              ? { pos: entryMeta.pos || existingLemma.pos }
+              : {}),
+            source: entryMeta.source || 'your deck',
+            ...(existingMatchesLemma && existingLemma.reading ? { reading: existingLemma.reading } : {}),
+            ...(existingMatchesLemma && existingLemma.hanja ? { hanja: existingLemma.hanja } : {}),
+            ...(existingMatchesLemma && existingLemma.ipa ? { ipa: existingLemma.ipa } : {}),
+            ...(existingMatchesLemma && existingLemma.pronunciation_note
+              ? { pronunciation_note: existingLemma.pronunciation_note }
+              : {}),
+          };
+          cacheLocalEntry(lemma, lemmaMeta, slug, cacheOpts);
+        }
+        cachedKeys.add(lemmaKey);
+      }
+    }
+  }
+  const stages = activeState.knownStages;
   const minStem = minStemLength(pair || undefined);
   for (const form of forms) {
     const lower = String(form).toLowerCase();
-    readerState.saved.add(lower);
+    activeState.saved.add(lower);
     const folded = foldForCompare(form, pair || undefined);
     if (folded) {
       promoteStage(stages.lemmas, folded, stage);
@@ -638,12 +718,12 @@ function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
     }
   }
 
-  const prose = $('#prose');
+  const prose = options.prose || $('#prose');
   if (!prose) return;
   $$('.w', prose).forEach((el) => {
     const w = el.dataset.word;
     if (!w) return;
-    const mastery = wordMastery(w, stages, readerState.saved, pair);
+    const mastery = wordMastery(w, stages, activeState.saved, pair);
     if (!mastery.stage) return;
     el.classList.add('saved');
     const prevStage = el.dataset.stage;
@@ -654,7 +734,10 @@ function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
     el.dataset.stage = mastery.stage;
     el.classList.toggle('stage-due', mastery.due);
   });
-  refreshAdaptiveGlosses();
+  if (!options.prose) refreshAdaptiveGlosses();
+  if (slug) {
+    hydrateInlineIpaCues(slug, options.prose ? { pair, prose } : {});
+  }
 }
 
 export async function quickSaveWord(wordEl, slug, options = {}) {
@@ -703,8 +786,8 @@ export async function quickSaveWord(wordEl, slug, options = {}) {
         context: sentence,
       },
     });
-    applySavedWordToProse({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
-    emitWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
+    applySavedWordToProse({ term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry });
+    emitWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry });
     toast(`Saved “${lemmaToSave || word}”`, 'ok');
     refreshDuePill();
   } catch (err) {

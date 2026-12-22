@@ -1738,7 +1738,11 @@ SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
     ],
 }
 
-from lexicon_seed_expansion import EXPANSION_SEED_LEXICONS  # noqa: E402
+from lexicon_seed_expansion import EXPANSION_SEED_LEXICONS, EXPANSION_TERM_READING_AIDS  # noqa: E402
 
 SEED_LEXICONS.update(EXPANSION_SEED_LEXICONS)
+
+TERM_READING_AIDS: dict[str, dict[str, str]] = {
+    lang: dict(entries) for lang, entries in EXPANSION_TERM_READING_AIDS.items()
+}
 

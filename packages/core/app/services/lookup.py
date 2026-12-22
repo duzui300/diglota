@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..glossary import Glossary
-from ..languages import LanguagePair, get_pair_or_default, normalize_ipa, spanish_to_ipa
+from ..languages import LanguagePair, deterministic_ipa, get_pair_or_default, normalize_ipa
 from ..lexicon import LexiconManager
 from ..library import Library
 from ..llm import LLMError
@@ -110,8 +110,8 @@ class LookupService:
                 payload["ipa"] = normalized
             else:
                 payload.pop("ipa", None)
-        if pair.target.code == "es" and not payload.get("ipa"):
-            det = spanish_to_ipa(term)
+        if not payload.get("ipa"):
+            det = deterministic_ipa(term, pair.target.code)
             if det:
                 payload["ipa"] = det
         return payload

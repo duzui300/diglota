@@ -3,6 +3,10 @@
 Provides:
 - ``spanish_to_ipa(text)``: deterministic broad phonemic IPA transcription for
   Spanish words and phrases (Latin American broad standard).
+- ``french_to_ipa(text)``: deterministic broad phonemic IPA transcription for
+  French words and phrases (Standard Metropolitan French).
+- ``deterministic_ipa(text, lang_code)``: shared dispatcher returning
+  normalized ``/.../`` IPA for supported languages (``es``, ``fr``).
 - ``normalize_ipa(raw)``: validates and normalizes IPA strings into ``/.../``
   form, rejecting English respellings, prose explanations, and garbage.
 """
@@ -302,4 +306,18 @@ def spanish_to_ipa(text: str | None) -> str | None:
     if not words:
         return None
     transcribed = [t for w in words if (t := _transcribe_spanish_word(w))]
-    return f"/{' '.join(transcribed)}/" if transcribed else None
+    return normalize_ipa(f"/{' '.join(transcribed)}/") if transcribed else None
+
+
+
+from .phonetics_fr import french_to_ipa  # noqa: E402
+
+
+def deterministic_ipa(text: str | None, lang_code: str | None) -> str | None:
+    """Return deterministic normalized ``/.../`` IPA for supported languages."""
+    code = (lang_code or "").strip().lower()
+    if code == "es":
+        return normalize_ipa(spanish_to_ipa(text))
+    if code == "fr":
+        return normalize_ipa(french_to_ipa(text))
+    return None

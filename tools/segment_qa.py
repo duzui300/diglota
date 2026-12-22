@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "core"
 
 from app import diglot
 from app.config import corpus_dir
+from app.diglot.inline import _MALFORMED_RUBY_RE, _RUBY_RE
 from app.diglot.spans import _ITALIC_GLOSS_RE, _clean_gloss
 from app.languages import LanguagePair, get_pair_or_default, script_predicate
 from app.languages.builder import SAME_SCRIPT_AMBIGUOUS_WORDS, _pair_key
@@ -210,6 +211,75 @@ def _extract_body_source_glosses(text: str, pair: LanguagePair) -> list[str]:
     return glosses
 
 
+def _audit_article_ruby(
+    article: diglot.Article,
+    pair: LanguagePair,
+    source_text: str | None,
+) -> list[str]:
+    """Verify ruby delimiter hygiene and required ruby annotations for ruby-aid pairs."""
+    errors: list[str] = []
+
+    if source_text is not None:
+        anchor_match = _ANCHOR_SPLIT_RE.search(source_text)
+        body_text = source_text[: anchor_match.start()] if anchor_match else source_text
+        in_front = False
+        in_code = False
+        for line_no, raw_line in enumerate(body_text.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if stripped.startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code or not stripped:
+                continue
+            if stripped.startswith("#"):
+                in_front = bool(_FRONT_MATTER_HEADING_RE.match(stripped))
+                continue
+            if in_front:
+                if _FRONT_FIELD_RE.match(raw_line):
+                    continue
+                in_front = False
+            if _MALFORMED_RUBY_RE.search(raw_line):
+                errors.append(f"{article.slug}: malformed ruby delimiter on line {line_no}")
+            without_valid = _RUBY_RE.sub("", raw_line)
+            if "{" in without_valid or "}" in without_valid:
+                errors.append(f"{article.slug}: unmatched ruby brace on line {line_no}")
+
+    ann_counts_by_lang: Counter[str] = Counter()
+    for block in article.blocks:
+        if block.kind != "p":
+            continue
+        for span in block.spans:
+            if "{" in span.text or "}" in span.text:
+                errors.append(
+                    f"{article.slug}: leaked ruby delimiter in parsed span {span.text.strip()[:80]!r}"
+                )
+            for ann in span.annotations or ():
+                base = str(ann.get("base") or "").strip()
+                aid = str(ann.get("aid") or "").strip()
+                start = int(ann.get("start", -1))
+                end = int(ann.get("end", -1))
+                if not base or not aid or start < 0 or end <= start or end > len(span.text):
+                    errors.append(f"{article.slug}: invalid parsed ruby annotation {ann!r}")
+                    continue
+                if span.text[start:end] != base:
+                    errors.append(
+                        f"{article.slug}: ruby offset mismatch ({span.text[start:end]!r} != {base!r})"
+                    )
+                    continue
+                ann_counts_by_lang[span.lang] += 1
+
+    for aid in pair.active_reading_aids():
+        if aid.get("kind") != "ruby":
+            continue
+        aid_lang = str(aid.get("lang") or "")
+        if aid_lang and ann_counts_by_lang[aid_lang] <= 0:
+            errors.append(
+                f"{article.slug}: missing {aid.get('id', 'ruby')} ruby annotations for language '{aid_lang}'"
+            )
+
+    return errors
+
+
 def _audit_article_glosses(
     article: diglot.Article,
     pair: LanguagePair,
@@ -363,6 +433,9 @@ def run_qa(
             if strict:
                 report.errors.extend(
                     _audit_article_glosses(article, pair, source_by_stem.get(article.source))
+                )
+                report.errors.extend(
+                    _audit_article_ruby(article, pair, source_by_stem.get(article.source))
                 )
 
             if spans > 0 and (bad / spans) > TOLERANCE:

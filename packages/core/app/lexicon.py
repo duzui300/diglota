@@ -50,13 +50,24 @@ def _strip_proclitic(folded: str, target) -> str | None:
     return None
 
 
-def _row_to_entry(row: sqlite3.Row) -> Entry:
+_OPTIONAL_ENTRY_COLS = ("reading", "hanja", "ipa", "pronunciation_note")
+
+
+def _row_to_entry(row: sqlite3.Row, available_optional: tuple[str, ...] = ()) -> Entry:
+    kwargs: dict[str, str | None] = {}
+    for col in available_optional:
+        val = row[col]
+        kwargs[col] = str(val) if val else None
     return Entry(
         term=str(row["term"]),
         gloss=str(row["gloss"]),
         source="lexicon",
         lemma=str(row["lemma"]) if row["lemma"] else None,
         pos=str(row["pos"]) if row["pos"] else None,
+        reading=kwargs.get("reading"),
+        hanja=kwargs.get("hanja"),
+        ipa=kwargs.get("ipa"),
+        pronunciation_note=kwargs.get("pronunciation_note"),
     )
 
 
@@ -70,6 +81,14 @@ class PairLexicon:
         self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA query_only = ON")
+        table_cols = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(entries)").fetchall()
+        }
+        self._optional_cols: tuple[str, ...] = tuple(
+            col for col in _OPTIONAL_ENTRY_COLS if col in table_cols
+        )
+        self._select_cols: str = ", ".join(("term", "gloss", "lemma", "pos", *self._optional_cols))
 
     def close(self) -> None:
         with self._lock:
@@ -93,26 +112,26 @@ class PairLexicon:
         with self._lock:
             for candidate_key in (folded, bare) if bare else (folded,):
                 row = self._conn.execute(
-                    "SELECT term, gloss, lemma, pos FROM entries "
+                    f"SELECT {self._select_cols} FROM entries "
                     "WHERE folded = ? ORDER BY freq_rank ASC, id ASC LIMIT 1",
                     (candidate_key,),
                 ).fetchone()
                 if row is not None:
-                    return _row_to_entry(row)
+                    return _row_to_entry(row, self._optional_cols)
 
             for candidate_key in (folded, bare) if bare else (folded,):
                 row = self._conn.execute(
-                    "SELECT term, gloss, lemma, pos FROM entries "
+                    f"SELECT {self._select_cols} FROM entries "
                     "WHERE lemma_folded = ? ORDER BY freq_rank ASC, id ASC LIMIT 1",
                     (candidate_key,),
                 ).fetchone()
                 if row is not None:
-                    return _row_to_entry(row)
+                    return _row_to_entry(row, self._optional_cols)
 
             stem = target.stem(cleaned)
             if len(stem) >= target.min_stem_length:
                 rows = self._conn.execute(
-                    "SELECT term, gloss, lemma, pos FROM entries "
+                    f"SELECT {self._select_cols} FROM entries "
                     "WHERE stem = ? ORDER BY freq_rank ASC, id ASC LIMIT 12",
                     (stem,),
                 ).fetchall()
@@ -120,7 +139,7 @@ class PairLexicon:
                     if target.is_inflection(cleaned, str(candidate["term"])) or (
                         candidate["lemma"] and target.is_inflection(cleaned, str(candidate["lemma"]))
                     ):
-                        return _row_to_entry(candidate)
+                        return _row_to_entry(candidate, self._optional_cols)
         return None
 
     def lookup_many(self, terms: Iterable[str], *, pair: LanguagePair) -> dict[str, Entry]:
@@ -183,7 +202,7 @@ class PairLexicon:
                     chunk = stems[start : start + _SQLITE_IN_BATCH]
                     placeholders = ",".join("?" for _ in chunk)
                     rows = self._conn.execute(
-                        f"SELECT term, gloss, lemma, pos, stem FROM entries "
+                        f"SELECT {self._select_cols}, stem FROM entries "
                         f"WHERE stem IN ({placeholders}) ORDER BY freq_rank ASC, id ASC",
                         chunk,
                     ).fetchall()
@@ -201,7 +220,7 @@ class PairLexicon:
                                     candidate["lemma"]
                                     and target.is_inflection(raw, str(candidate["lemma"]))
                                 ):
-                                    hits[key] = _row_to_entry(candidate)
+                                    hits[key] = _row_to_entry(candidate, self._optional_cols)
                                     break
         return hits
 
@@ -216,14 +235,14 @@ class PairLexicon:
             chunk = keys[start : start + _SQLITE_IN_BATCH]
             placeholders = ",".join("?" for _ in chunk)
             rows = self._conn.execute(
-                f"SELECT term, gloss, lemma, pos, {column} AS match_key FROM entries "
+                f"SELECT {self._select_cols}, {column} AS match_key FROM entries "
                 f"WHERE {column} IN ({placeholders}) ORDER BY freq_rank ASC, id ASC",
                 chunk,
             ).fetchall()
             for row in rows:
                 match_key = str(row["match_key"])
                 if match_key in remaining:
-                    hits[f"w:{match_key}"] = _row_to_entry(row)
+                    hits[f"w:{match_key}"] = _row_to_entry(row, self._optional_cols)
                     remaining.pop(match_key, None)
 
 

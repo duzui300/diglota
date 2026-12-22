@@ -58,7 +58,7 @@ export function syncShellPrefs({
   document.body.classList.remove(
     'aid-furigana-adaptive', 'aid-furigana-all', 'aid-furigana-off',
     'aid-pinyin-adaptive', 'aid-pinyin-all', 'aid-pinyin-off',
-    'aid-hanja-all', 'aid-hanja-off',
+    'aid-hanja-adaptive', 'aid-hanja-all', 'aid-hanja-off',
     'aid-ipa-on', 'has-ruby-active',
   );
   let rubyActive = false;

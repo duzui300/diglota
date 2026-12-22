@@ -11,7 +11,7 @@ from .pairs import (
     EN_ZH_PAIR,
     JA_KO_PAIR,
 )
-from .phonetics import normalize_ipa, spanish_to_ipa
+from .phonetics import deterministic_ipa, french_to_ipa, normalize_ipa, spanish_to_ipa
 from .profiles import (
     BUILTIN_PROFILES,
     DE_PROFILE,
@@ -95,9 +95,11 @@ __all__ = [
     "default_content_word",
     "default_head_word",
     "default_shelves",
+    "deterministic_ipa",
     "english_stem",
     "fold_text",
     "french_stem",
+    "french_to_ipa",
     "german_stem",
     "get_pair",
     "get_pair_or_default",
