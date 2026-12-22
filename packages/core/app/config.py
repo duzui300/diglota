@@ -30,6 +30,20 @@ from .languages import DEFAULT_PAIR_ID
 log = logging.getLogger("diglot")
 _SETTINGS_LOCK = threading.Lock()
 
+
+def _write_private_text(path: Path, text: str) -> None:
+    """Create ``path`` exclusively with owner-only 0o600 permissions and write UTF-8 text."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        if os.name == "posix":
+            os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        handle.write(text)
+
 # The settings the panel owns, in the order it shows them. Anything not listed here
 # comes from the environment alone.
 PANEL_KEYS = (
@@ -437,7 +451,7 @@ class Settings:
                     f"{self.settings_file.name}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
                 )
                 try:
-                    tmp.write_text(payload, encoding="utf-8")
+                    _write_private_text(tmp, payload)
                     os.replace(tmp, self.settings_file)
                 except BaseException:
                     tmp.unlink(missing_ok=True)

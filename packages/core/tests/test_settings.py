@@ -16,8 +16,12 @@ that gets added back by a well-meaning refactor.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -251,3 +255,20 @@ def test_local_llm_client_omits_authorization_header_when_key_empty(monkeypatch)
     result = client.complete("hi")
     assert result.text == "ok"
     assert "Authorization" not in captured_headers
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions only")
+def test_settings_file_uses_owner_only_permissions_on_posix(tmp_path):
+    settings = a_settings(tmp_path)
+    old_umask = os.umask(0o022)
+    try:
+        settings.update_saved({"llm_api_key": SECRET})
+        assert stat.S_IMODE(settings.settings_file.stat().st_mode) == 0o600
+
+        # Replacing an existing permissive file must also produce a 0o600 file.
+        os.chmod(settings.settings_file, 0o644)
+        assert stat.S_IMODE(settings.settings_file.stat().st_mode) == 0o644
+        settings.update_saved({"llm_model": "a-model"})
+        assert stat.S_IMODE(settings.settings_file.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_umask)
