@@ -81,10 +81,12 @@ function syncRouteTitleAndFocus(path, isReading) {
   }
 
   if (!view) return;
+  const active = document.activeElement;
+  if (active && active !== view && view.contains(active)) return;
   if (h1) {
     if (!h1.hasAttribute('tabindex')) h1.setAttribute('tabindex', '-1');
     try { h1.focus({ preventScroll: true }); } catch { h1.focus(); }
-  } else if (!view.contains(document.activeElement)) {
+  } else if (active !== view) {
     try { view.focus({ preventScroll: true }); } catch { view.focus(); }
   }
 }
@@ -130,9 +132,30 @@ onJobUpdate((job, { justSettled }) => {
   if (justSettled && job.status === 'done' && job.kind === 'import') {
     invalidateLibraryCache();
     invalidatePaletteCache();
-    if (location.hash === '' || location.hash === '#/library') viewLibrary();
+    if (location.hash === '' || location.hash === '#/library') {
+      viewLibrary({ backgroundRefresh: true });
+    }
   }
 });
+
+const INTERACTIVE_SPACE_SELECTOR = [
+  'button',
+  'a',
+  'summary',
+  '[role="button"]',
+  '[role="tab"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="option"]',
+].join(', ');
+
+function isInteractiveSpaceTarget(target) {
+  if (!target || typeof target.closest !== 'function') return false;
+  return Boolean(target.closest(INTERACTIVE_SPACE_SELECTOR));
+}
 
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
@@ -183,7 +206,13 @@ document.addEventListener('keydown', (event) => {
   }
 
   if (location.hash.startsWith('#/review')) {
-    if (event.key === ' ') { event.preventDefault(); revealCard(); return; }
+    if (event.key === ' ') {
+      if (!isInteractiveSpaceTarget(event.target) && !isReviewRevealed() && currentReviewCard()) {
+        event.preventDefault();
+        revealCard();
+      }
+      return;
+    }
     if (['1', '2', '3', '4'].includes(event.key) && isReviewRevealed()) {
       event.preventDefault();
       gradeCard(['again', 'hard', 'good', 'easy'][+event.key - 1]);

@@ -56,7 +56,7 @@ def _wait_for_server(base_url: str, timeout: float = 15.0) -> None:
 def test_static_html_landmarks_and_live_regions() -> None:
     index = INDEX_HTML.read_text(encoding="utf-8")
     assert '<main id="view" class="view" tabindex="-1"></main>' in index
-    assert '<div id="popover" class="popover" hidden tabindex="-1">' in index
+    assert '<div id="popover" class="popover" hidden role="dialog" aria-labelledby="pop-term" tabindex="-1">' in index
     assert '<aside id="activity" class="activity" hidden aria-label="Background activity" tabindex="-1">' in index
     assert '<div id="selection-bar" class="selection-bar" hidden role="toolbar" aria-label="Selection actions">' in index
     assert '<div class="activity-list" id="activity-list" role="status" aria-live="polite"></div>' in index
