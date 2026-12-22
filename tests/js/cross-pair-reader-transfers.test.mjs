@@ -8,6 +8,7 @@ import {
   pickVoiceFor,
   proseDirection,
   resolveLanguagePair,
+  setVoiceOverride,
   targetCode,
   targetDirAttr,
   targetLangAttr,
@@ -16,11 +17,23 @@ import {
   ttsProfile,
 } from '../../packages/ui/static/js/lib/language.js';
 import {
+  clearPrefetchCache,
+  fetchTtsAudioUrl,
   getSpeechPair,
   setSpeechPair,
   utteranceFor,
 } from '../../packages/ui/static/js/lib/speech-engine.js';
-import { renderSentence } from '../../packages/ui/static/js/views/reader.js';
+import {
+  ensureGlossary,
+  invalidateGlossary,
+  localEntry,
+  preloadArticleGlossary,
+} from '../../packages/ui/static/js/lib/api.js';
+import {
+  hydrateInlineIpaCues,
+  quickSaveWord,
+  renderSentence,
+} from '../../packages/ui/static/js/views/reader.js';
 import {
   acceptShared,
   buildShareTeachesHtml,
@@ -513,6 +526,194 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
       globalThis.fetch = origFetch;
       globalThis.document = origDoc;
       globalThis.window = origWin;
+    }
+  });
+
+  it('bypasses active-pair glossary in localEntry, quickSaveWord, and hydrateInlineIpaCues for cross-pair articles', async () => {
+    const origFetch = globalThis.fetch;
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+
+    hydrateLanguage({
+      active: 'en-es',
+      pairs: [
+        EN_ES,
+        {
+          ...EN_FR,
+          reading_aids: [{ id: 'ipa', label: 'IPA', default_mode: 'on', applies_to: 'target', modes: ['on', 'off'] }],
+        },
+      ],
+      profiles: [EN_PROFILE, ES_PROFILE, FR_PROFILE, AR_PROFILE],
+    });
+    invalidateGlossary();
+
+    const apiCalls = [];
+    let articleLexiconEntries = {};
+    globalThis.fetch = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      apiCalls.push({ url, body });
+      if (url === '/api/glossary') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            entries: {
+              'w:sale': [{ term: 'sale', lemma: 'salir', gloss: 'he/she leaves', ipa: '/ˈsa.le/', article: 'es-lesson' }],
+            },
+          }),
+        };
+      }
+      if (url === '/api/glossary/article/fr-lesson') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ slug: 'fr-lesson', entries: articleLexiconEntries }),
+        };
+      }
+      if (url === '/api/word/lookup') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            term: 'sale',
+            lemma: 'sale',
+            gloss: 'dirty',
+            ipa: '/sal/',
+            pos: 'adj',
+          }),
+        };
+      }
+      if (url === '/api/word/save') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ ok: true, word: body, total: 1 }),
+        };
+      }
+      if (url === '/api/due') {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ due: 0 }) };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+
+    const makeWordEl = (word) => {
+      const el = {
+        dataset: { word },
+        nextElementSibling: null,
+        classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
+        closest: () => null,
+        insertAdjacentElement(_pos, node) {
+          el.nextElementSibling = node;
+        },
+      };
+      return el;
+    };
+
+    const wordElForQuickSave = makeWordEl('sale');
+    const wordElForIpa = makeWordEl('sale');
+    const prose = {
+      querySelectorAll(sel) {
+        return sel === '.w' ? [wordElForIpa] : [];
+      },
+    };
+    globalThis.window = { dispatchEvent() {} };
+    globalThis.document = {
+      body: { classList: { contains: () => false }, appendChild() {} },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      createElement(tag) {
+        return {
+          tagName: tag.toUpperCase(),
+          className: '',
+          textContent: '',
+          setAttribute() {},
+          appendChild() {},
+          classList: {
+            contains(cls) { return this.className.split(/\s+/).includes(cls); },
+          },
+        };
+      },
+    };
+
+    try {
+      await ensureGlossary();
+      const frPair = resolveLanguagePair('en-fr');
+
+      // Same-pair lookup still uses active-pair glossary.
+      assert.equal(localEntry('sale', 'es-lesson', { pair: 'en-es', activePair: 'en-es' })?.gloss, 'he/she leaves');
+
+      // Cross-pair localEntry skips active-pair glossary when article lexicon has no entry.
+      assert.equal(localEntry('sale', 'fr-lesson', { pair: 'en-fr', activePair: 'en-es' }), null);
+
+      // quickSaveWord on cross-pair French word must call /api/word/lookup (not save Spanish gloss).
+      await quickSaveWord(wordElForQuickSave, 'fr-lesson', { pair: frPair });
+      const lookupCall = apiCalls.find((c) => c.url === '/api/word/lookup');
+      const saveCall = apiCalls.find((c) => c.url === '/api/word/save');
+      assert.ok(lookupCall, 'quickSaveWord must call /api/word/lookup for uncovered cross-pair word');
+      assert.equal(lookupCall.body.pair, 'en-fr');
+      assert.equal(lookupCall.body.slug, 'fr-lesson');
+      assert.ok(saveCall, 'quickSaveWord must call /api/word/save');
+      assert.equal(saveCall.body.gloss, 'dirty');
+      assert.equal(saveCall.body.ipa, '/sal/');
+
+      // hydrateInlineIpaCues must not attach Spanish IPA when French article lexicon has no entry.
+      hydrateInlineIpaCues('fr-lesson', { pair: frPair, prose });
+      assert.equal(wordElForIpa.nextElementSibling, null);
+
+      // Once French article lexicon has an entry for 'sale', cross-pair IPA cue uses French IPA.
+      articleLexiconEntries = {
+        'w:sale': [{ term: 'sale', lemma: 'sale', gloss: 'dirty', ipa: '/sal/' }],
+      };
+      await preloadArticleGlossary('fr-lesson');
+      assert.equal(localEntry('sale', 'fr-lesson', { pair: 'en-fr', activePair: 'en-es' })?.ipa, '/sal/');
+      hydrateInlineIpaCues('fr-lesson', { pair: frPair, prose });
+      assert.equal(wordElForIpa.nextElementSibling?.textContent, '/sal/');
+    } finally {
+      invalidateGlossary();
+      globalThis.fetch = origFetch;
+      globalThis.document = origDoc;
+      globalThis.window = origWin;
+    }
+  });
+
+  it('fetchTtsAudioUrl sends article pair and omits active-pair voice override for cross-pair TTS', async () => {
+    const origFetch = globalThis.fetch;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    seedLanguages();
+    clearPrefetchCache();
+    setVoiceOverride('target', 'spanish_voice', 'en-es');
+    setVoiceOverride('target', '', 'en-fr');
+
+    const ttsCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      ttsCalls.push({ url, body: init.body ? JSON.parse(init.body) : null });
+      return {
+        ok: true,
+        status: 200,
+        blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mpeg' }),
+      };
+    };
+    URL.createObjectURL = () => 'blob:mock-tts';
+    URL.revokeObjectURL = () => {};
+
+    try {
+      const frPair = resolveLanguagePair('en-fr');
+      setSpeechPair(frPair);
+      await fetchTtsAudioUrl('Bonjour tout le monde', 'target', 1.0);
+      assert.equal(ttsCalls.length, 1);
+      assert.equal(ttsCalls[0].url, '/api/tts/speak');
+      assert.equal(ttsCalls[0].body.lang, 'fr');
+      assert.equal(ttsCalls[0].body.pair, 'en-fr');
+      assert.equal(ttsCalls[0].body.voice, undefined);
+    } finally {
+      clearPrefetchCache();
+      setSpeechPair(null);
+      setVoiceOverride('target', '', 'en-es');
+      globalThis.fetch = origFetch;
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
     }
   });
 });

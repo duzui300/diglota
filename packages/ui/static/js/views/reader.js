@@ -12,7 +12,7 @@ import {
   safeHttpUrl,
   toast,
 } from '../lib/dom.js';
-import { api, ensureGlossary, localEntry } from '../lib/api.js';
+import { api, ensureGlossary, localEntry, preloadArticleGlossary } from '../lib/api.js';
 import { emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import {
   applyPrefs,
@@ -657,20 +657,29 @@ function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
   refreshAdaptiveGlosses();
 }
 
-async function quickSaveWord(wordEl, slug) {
+export async function quickSaveWord(wordEl, slug, options = {}) {
   const word = wordEl.dataset.word;
   if (!word) return;
   const sentence = sentenceAround(wordEl);
-  let entry = localEntry(word, slug);
+  const pair = options.pair || readerState?.pair || null;
+  const activePairId = getLanguagePair().id;
+  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
+  let entry = localEntry(word, slug, {
+    pair: pair?.id,
+    activePair: activePairId,
+    skipGlobalGlossary: isCrossPair,
+  });
   if (!entry) {
     try {
+      const lookupBody = {
+        term: word,
+        sentence: sentence || '',
+        slug: slug || null,
+      };
+      if (pair?.id) lookupBody.pair = pair.id;
       const looked = await api('/api/word/lookup', {
         method: 'POST',
-        body: {
-          term: word,
-          sentence: sentence || '',
-          slug: slug || null,
-        },
+        body: lookupBody,
       });
       if (looked && !looked.error) entry = looked;
     } catch {}
@@ -1060,7 +1069,11 @@ export async function viewReader(slug) {
     scrollRestored: false,
   };
   setSpeechPair(articlePair);
-  ensureGlossary();
+  if (isCrossPair) {
+    preloadArticleGlossary(slug);
+  } else {
+    ensureGlossary(slug);
+  }
   $('#reader-bar').hidden = false;
   const fadeBtn = $('#btn-mode-fade');
   if (fadeBtn) {
@@ -1130,20 +1143,29 @@ export async function viewReader(slug) {
     </div>`;
 
   wireReader(article, articlePair);
-  ensureGlossary().then(() => hydrateInlineIpaCues(slug)).catch(() => {});
+  (isCrossPair ? preloadArticleGlossary(slug) : ensureGlossary(slug))
+    .then(() => hydrateInlineIpaCues(slug))
+    .catch(() => {});
   restoreScroll(progress.position);
   updateProgressBar();
 }
 
-function hydrateInlineIpaCues(slug) {
-  if (!readerState || !activeReadingAids(readerState.pair).some((aid) => aid.id === 'ipa')) return;
-  const prose = $('#prose');
-  if (!prose || !readerState || readerState.article?.slug !== slug) return;
+export function hydrateInlineIpaCues(slug, options = {}) {
+  const pair = options.pair || readerState?.pair || null;
+  if (!pair || !activeReadingAids(pair).some((aid) => aid.id === 'ipa')) return;
+  const prose = options.prose || $('#prose');
+  if (!prose || (!options.prose && (!readerState || readerState.article?.slug !== slug))) return;
+  const activePairId = getLanguagePair().id;
+  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
   $$('.w', prose).forEach((el) => {
     if (el.nextElementSibling && el.nextElementSibling.classList.contains('ipa-cue')) return;
     const word = el.dataset.word;
     if (!word) return;
-    const entry = localEntry(word, slug);
+    const entry = localEntry(word, slug, {
+      pair: pair?.id,
+      activePair: activePairId,
+      skipGlobalGlossary: isCrossPair,
+    });
     if (!entry || !entry.ipa) return;
     const cue = document.createElement('span');
     cue.className = 'ipa-cue';

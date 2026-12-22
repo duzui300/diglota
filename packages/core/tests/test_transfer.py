@@ -741,6 +741,91 @@ and a quiet **chat** watched the rain.
         app_instance.store.close()
 
 
+def test_api_tts_speak_cross_pair_falls_back_to_provider_default_not_active_pair(tmp_path, monkeypatch):
+    """Cross-pair /api/tts/speak must never inherit the active pair's saved voice."""
+    from fastapi.testclient import TestClient
+
+    from app import server
+    from app.api.routes import tts as tts_routes
+    from app.config import Settings
+    from app.tts import TTSResult
+
+    data_dir = tmp_path / "data"
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    settings = Settings(corpus_dir=corpus_dir, data_dir=data_dir, active_pair="en-es")
+    app_instance = server.App(settings)
+    try:
+        client = TestClient(server.create_app(app_instance))
+        save_res = client.post(
+            "/api/settings",
+            json={
+                "active_pair": "en-es",
+                "tts_provider": "openai_compat",
+                "tts_base_url": "http://127.0.0.1:8880/v1",
+                "tts_api_key": "",
+                "tts_model": "tts-1",
+                "tts_voices": {"en-es": {"target": "spanish_voice"}},
+            },
+        )
+        assert save_res.status_code == 200, save_res.text
+
+        voices_seen: list[str] = []
+
+        def fake_synthesize(**kwargs):
+            voices_seen.append(str(kwargs.get("voice")))
+            return TTSResult(audio=b"ID3", content_type="audio/mpeg", cached=False, cache_key="test")
+
+        monkeypatch.setattr(tts_routes, "synthesize_speech", fake_synthesize)
+
+        # 1. Cross-pair request with lang="fr" and no pair/voice -> provider default ("alloy"), not "spanish_voice".
+        r1 = client.post(
+            "/api/tts/speak",
+            json={"text": "Bonjour", "role": "target", "lang": "fr", "speed": 1.0},
+        )
+        assert r1.status_code == 200, r1.text
+        assert voices_seen[-1] == "alloy"
+
+        # 2. Cross-pair request with explicit pair="en-fr" and no saved en-fr voice -> provider default ("alloy").
+        r2 = client.post(
+            "/api/tts/speak",
+            json={"text": "Bonjour", "role": "target", "lang": "fr", "pair": "en-fr", "speed": 1.0},
+        )
+        assert r2.status_code == 200, r2.text
+        assert voices_seen[-1] == "alloy"
+
+        # 3. Active-pair request still uses the active pair's configured voice.
+        r3 = client.post(
+            "/api/tts/speak",
+            json={"text": "Hola", "role": "target", "lang": "es", "speed": 1.0},
+        )
+        assert r3.status_code == 200, r3.text
+        assert voices_seen[-1] == "spanish_voice"
+
+        # 4. Once en-fr has its own configured voice, cross-pair request uses en-fr's voice.
+        save_res2 = client.post(
+            "/api/settings",
+            json={
+                "tts_voices": {
+                    "en-es": {"target": "spanish_voice"},
+                    "en-fr": {"target": "french_voice"},
+                }
+            },
+        )
+        assert save_res2.status_code == 200, save_res2.text
+        r4 = client.post(
+            "/api/tts/speak",
+            json={"text": "Bonsoir", "role": "target", "lang": "fr", "pair": "en-fr", "speed": 1.0},
+        )
+        assert r4.status_code == 200, r4.text
+        assert voices_seen[-1] == "french_voice"
+
+        # Global active_pair must remain untouched.
+        assert app_instance.active_pair.id == "en-es"
+    finally:
+        app_instance.store.close()
+
+
 def test_a_genuinely_new_lesson_is_not_a_duplicate():
     report = transfer.inspect(
         transfer.share_text(parsed()), library=FakeLibrary([Entry(parsed(

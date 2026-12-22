@@ -150,6 +150,7 @@ class TTSSpeakBody(BaseModel):
     voice: str | None = Field(default=None, max_length=160)
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
     lang: str | None = Field(default=None, max_length=32)
+    pair: str | None = Field(default=None, max_length=64)
     response_format: str = Field(default="mp3", max_length=16)
 
 

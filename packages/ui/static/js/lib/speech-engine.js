@@ -817,6 +817,7 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'act
       voice,
       speed: Number(speed.toFixed(2)),
       lang: roleKey === 'target' ? targetCode(effectivePair) : undefined,
+      pair: effectivePair?.id || undefined,
     }),
     signal,
   }).then(async (res) => {

@@ -170,6 +170,9 @@ export function syncPlayerUi() {
 
   const targetBtn = $('#player-target-only');
   if (targetBtn) {
+    const tName = targetName(getSpeechPair());
+    targetBtn.textContent = `${tName} only`;
+    targetBtn.title = `Read only ${tName} phrases aloud`;
     targetBtn.classList.toggle('active', reader.targetOnly);
     targetBtn.setAttribute('aria-pressed', String(reader.targetOnly));
   }
