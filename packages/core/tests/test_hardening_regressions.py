@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -557,9 +558,41 @@ def test_fix13_review_offline_produce_guard_checks_nested_llm_ready():
     assert "statusInfo.llm_ready" not in review_js
 
 
+def _find_chromium_executable() -> str | None:
+    """Locate a preinstalled Chromium-based browser executable without Playwright downloads."""
+    candidates: list[str] = []
+    env_path = os.environ.get("CHROME_PATH", "").strip()
+    if env_path:
+        candidates.append(env_path)
+    for name in ("google-chrome", "chromium", "chromium-browser", "chrome", "msedge"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    candidates.extend(
+        [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        ]
+    )
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
 def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
     """Playwright browser regression test with stubbed window.speechSynthesis."""
     playwright = pytest.importorskip("playwright.sync_api")
+    chrome_path = _find_chromium_executable()
+    if not chrome_path:
+        pytest.skip("Preinstalled Chrome/Chromium/Edge binary not available")
     import socket
     import threading
     import time
@@ -598,7 +631,11 @@ def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
 
     try:
         with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            browser = p.chromium.launch(
+                executable_path=chrome_path,
+                headless=True,
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+            )
             page = browser.new_page(viewport={"width": 1280, "height": 800})
             page.add_init_script("""
               window.__spoken = [];
