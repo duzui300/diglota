@@ -27,6 +27,7 @@ import {
   pauseReading,
   readAloud,
   reader as speechReader,
+  setSpeechPair,
   speak,
   stepReadRate,
   stepReading,
@@ -38,14 +39,18 @@ import {
   activeReadingAids,
   baseName,
   foldForCompare,
+  getLanguagePair,
   isTargetLang,
   isTargetStopword,
   minStemLength,
   minWordLength,
+  pairLabel,
   proseDirection,
+  resolveLanguagePair,
   splitSentencePieces,
   splitTargetTokens,
   stemWord,
+  syncLanguageLabels,
   targetDirAttr,
   targetLangAttr,
   targetName,
@@ -61,10 +66,10 @@ import { invalidateLibraryCache } from './library.js';
 let readerState = null;
 let activeScrollCleanup = null;
 
-function splitIntoRuns(spans) {
+function splitIntoRuns(spans, pair = null) {
   const runs = [];
   for (const span of spans) {
-    const pieces = splitSentencePieces(span.text);
+    const pieces = splitSentencePieces(span.text, pair || undefined);
     let cursor = 0;
     pieces.forEach((piece, index) => {
       const idx = span.text.indexOf(piece, cursor);
@@ -102,11 +107,12 @@ function normalizeKnownStages(raw) {
   };
 }
 
-function wordMastery(word, knownStages, savedSet) {
-  const folded = foldForCompare(word);
+function wordMastery(word, knownStages, savedSet, pair = null) {
+  const p = pair || undefined;
+  const folded = foldForCompare(word, p);
   if (!folded) return { stage: null, due: false };
-  const minStem = minStemLength();
-  const s = folded.length >= (minStem + 1) ? stemWord(word) : '';
+  const minStem = minStemLength(p);
+  const s = folded.length >= (minStem + 1) ? stemWord(word, p) : '';
   const validStem = s.length >= minStem ? s : '';
 
   if (knownStages) {
@@ -124,20 +130,22 @@ function wordMastery(word, knownStages, savedSet) {
   return { stage: null, due: false };
 }
 
-function isSpanMature(spanText, knownStages, savedSet) {
-  const minLen = minWordLength();
-  const words = splitTargetTokens(spanText)
+function isSpanMature(spanText, knownStages, savedSet, pair = null) {
+  const p = pair || undefined;
+  const minLen = minWordLength(p);
+  const words = splitTargetTokens(spanText, p)
     .filter((seg) => seg.isWord && seg.word)
     .map((seg) => seg.word)
-    .filter((w) => foldForCompare(w).length >= minLen && !isTargetStopword(w));
+    .filter((w) => foldForCompare(w, p).length >= minLen && !isTargetStopword(w, p));
   if (!words.length) return false;
-  return words.every((w) => wordMastery(w, knownStages, savedSet).stage === 'mature');
+  return words.every((w) => wordMastery(w, knownStages, savedSet, p).stage === 'mature');
 }
 
-function targetWordsHtml(text, knownStages, savedSet) {
-  return splitTargetTokens(text).map((seg) => {
+function targetWordsHtml(text, knownStages, savedSet, pair = null) {
+  const p = pair || undefined;
+  return splitTargetTokens(text, p).map((seg) => {
     if (!seg.isWord) return escapeHtml(seg.text);
-    const { stage, due } = wordMastery(seg.word, knownStages, savedSet);
+    const { stage, due } = wordMastery(seg.word, knownStages, savedSet, p);
     const classes = ['w'];
     if (stage) {
       classes.push('saved', `stage-${stage}`);
@@ -148,8 +156,8 @@ function targetWordsHtml(text, knownStages, savedSet) {
   }).join('');
 }
 
-function aidClassForLang(lang) {
-  const rubyAid = activeReadingAids().find((aid) => aid.kind === 'ruby' && aid.lang === lang);
+function aidClassForLang(lang, pair = null) {
+  const rubyAid = activeReadingAids(pair || undefined).find((aid) => aid.kind === 'ruby' && aid.lang === lang);
   return rubyAid ? rubyAid.id : 'ruby';
 }
 
@@ -170,24 +178,24 @@ function sliceRunAnnotations(span, runOffset, runLength) {
   return out;
 }
 
-function renderAnnotatedText(text, annotations, { isTarget, lang, knownStages, savedSet }) {
+function renderAnnotatedText(text, annotations, { isTarget, lang, knownStages, savedSet, pair = null }) {
   if (!annotations.length) {
-    return isTarget ? targetWordsHtml(text, knownStages, savedSet) : escapeHtml(text);
+    return isTarget ? targetWordsHtml(text, knownStages, savedSet, pair) : escapeHtml(text);
   }
-  const aidKind = aidClassForLang(lang);
+  const aidKind = aidClassForLang(lang, pair);
   const parts = [];
   let cursor = 0;
   for (const ann of annotations) {
     if (ann.start < cursor) continue;
     if (ann.start > cursor) {
       const plain = text.slice(cursor, ann.start);
-      parts.push(isTarget ? targetWordsHtml(plain, knownStages, savedSet) : escapeHtml(plain));
+      parts.push(isTarget ? targetWordsHtml(plain, knownStages, savedSet, pair) : escapeHtml(plain));
     }
     const baseText = text.slice(ann.start, ann.end);
     const rubyHtml = `<ruby class="aid-${aidKind}">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`;
     if (isTarget) {
       const cleanWord = baseText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || baseText.trim();
-      const { stage, due } = wordMastery(cleanWord, knownStages, savedSet);
+      const { stage, due } = wordMastery(cleanWord, knownStages, savedSet, pair);
       const classes = ['w'];
       if (stage) classes.push('saved', `stage-${stage}`);
       if (due) classes.push('stage-due');
@@ -200,25 +208,26 @@ function renderAnnotatedText(text, annotations, { isTarget, lang, knownStages, s
   }
   if (cursor < text.length) {
     const tail = text.slice(cursor);
-    parts.push(isTarget ? targetWordsHtml(tail, knownStages, savedSet) : escapeHtml(tail));
+    parts.push(isTarget ? targetWordsHtml(tail, knownStages, savedSet, pair) : escapeHtml(tail));
   }
   return parts.join('');
 }
 
-function renderSentence(runs, knownStages, savedSet) {
+export function renderSentence(runs, knownStages, savedSet, pair = null) {
+  const p = pair || undefined;
   const html = runs.map((run) => {
     const span = run.span;
     const runAnnotations = sliceRunAnnotations(span, run.offset, run.text.length);
-    if (!isTargetLang(span.lang)) {
+    if (!isTargetLang(span.lang, p)) {
       const body = renderAnnotatedText(run.text, runAnnotations, {
-        isTarget: false, lang: span.lang, knownStages, savedSet,
+        isTarget: false, lang: span.lang, knownStages, savedSet, pair: p,
       });
       return `<span class="en">${body}</span>`;
     }
     const classes = `es${span.target ? ' target' : ''}${span.bold ? ' bold' : ''}`;
     let gloss = '';
     if (run.endsSpan && span.gloss) {
-      const known = isSpanMature(span.text, knownStages, savedSet);
+      const known = isSpanMature(span.text, knownStages, savedSet, p);
       const glossClass = known ? 'gloss gloss-known' : 'gloss';
       const wordLabel = String(span.text || '').trim();
       const glossExtra = known
@@ -227,19 +236,19 @@ function renderSentence(runs, knownStages, savedSet) {
       gloss = `<span class="${glossClass}"${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
     }
     const body = renderAnnotatedText(run.text, runAnnotations, {
-      isTarget: true, lang: span.lang, knownStages, savedSet,
+      isTarget: true, lang: span.lang, knownStages, savedSet, pair: p,
     });
-    return `<bdi class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</bdi>${gloss}`;
+    return `<bdi class="${classes}" ${targetLangAttr(p)}${targetDirAttr(p)}>${body}</bdi>${gloss}`;
   }).join('');
   return `<span class="sent"><button type="button" class="sent-play" aria-label="Read aloud from this sentence" title="Read aloud from here (or Alt+Click)">▸</button>${html}</span>`;
 }
 
-function renderParagraph(block, knownStages, savedSet) {
-  const sentences = groupSentences(splitIntoRuns(block.spans));
-  return sentences.map((runs) => renderSentence(runs, knownStages, savedSet)).join('');
+function renderParagraph(block, knownStages, savedSet, pair = null) {
+  const sentences = groupSentences(splitIntoRuns(block.spans, pair));
+  return sentences.map((runs) => renderSentence(runs, knownStages, savedSet, pair)).join('');
 }
 
-function renderBlock(block, index, knownStages, savedSet) {
+function renderBlock(block, index, knownStages, savedSet, pair = null) {
   if (block.kind === 'h') {
     const tag = block.level <= 2 ? 'h2' : 'h3';
     return `<${tag} id="sec-${index}" data-block="${index}" tabindex="-1">${escapeHtml(block.spans.map((s) => s.text).join(''))}</${tag}>`;
@@ -247,7 +256,7 @@ function renderBlock(block, index, knownStages, savedSet) {
   if (block.kind === 'byline') return `<p class="byline-line" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
   if (block.kind === 'date') return `<p class="byline-line" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
   if (block.kind === 'ref') return `<p class="ref" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
-  return `<p data-block="${index}">${renderParagraph(block, knownStages, savedSet)}</p>`;
+  return `<p data-block="${index}">${renderParagraph(block, knownStages, savedSet, pair)}</p>`;
 }
 
 function articleSections(article) {
@@ -377,7 +386,9 @@ function markCurrentSection() {
   applyCurrentSection(nextIndex);
 }
 
-function renderRail(article) {
+function renderRail(article, pair = null) {
+  const p = pair || undefined;
+  const langDir = `${targetLangAttr(p)}${targetDirAttr(p)}`;
   const vocab = article.vocab || [];
   const focus = article.focus || [];
   const grammar = article.grammar || [];
@@ -388,20 +399,20 @@ function renderRail(article) {
     ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
         <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}>Save</button>
       </div>`).join('')}</section>` : ''}
     ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(v.term)}</span> <span class="g">${escapeHtml(v.gloss || '')}</span></div>
-          ${(v.examples || []).length ? `<div class="g vocab-example" ${targetLangAttr()}>${mdInline(v.examples[0])}</div>` : ''}
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span> <span class="g">${escapeHtml(v.gloss || '')}</span></div>
+          ${(v.examples || []).length ? `<div class="g vocab-example" ${langDir}>${mdInline(v.examples[0])}</div>` : ''}
         </div>
       </div>`).join('')}</section>` : ''}
     ${grammar.length ? `<section><h2>Grammar</h2>${grammar.map((g) => `
       <div class="grammar-note"><strong>${mdInline(g.title)}</strong>
-        ${g.example ? `<p ${targetLangAttr()} style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example)}</p>` : ''}
+        ${g.example ? `<p ${langDir} style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example)}</p>` : ''}
         ${g.explanation ? `<p>${mdInline(g.explanation)}</p>` : ''}
       </div>`).join('')}</section>` : ''}
   </aside>`;
@@ -570,11 +581,12 @@ function promoteStage(map, key, stage) {
 function refreshAdaptiveGlosses() {
   const prose = $('#prose');
   if (!prose || !readerState) return;
+  const pair = readerState.pair || null;
   $$('.gloss', prose).forEach((glossEl) => {
     const prev = glossEl.previousElementSibling;
     if (!prev || !prev.classList.contains('es')) return;
     const plainPrev = extractPlainText(prev);
-    const known = isSpanMature(plainPrev, readerState.knownStages, readerState.saved);
+    const known = isSpanMature(plainPrev, readerState.knownStages, readerState.saved, pair);
     glossEl.classList.toggle('gloss-known', known);
     if (known) {
       const wordLabel = plainPrev.trim();
@@ -597,29 +609,30 @@ function refreshAdaptiveGlosses() {
 
 function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
   if (!readerState) return;
+  const pair = readerState.pair || null;
   const forms = [term, lemma, word].filter(Boolean);
   const stages = readerState.knownStages;
-  const minStem = minStemLength();
+  const minStem = minStemLength(pair || undefined);
   for (const form of forms) {
     const lower = String(form).toLowerCase();
     readerState.saved.add(lower);
-    const folded = foldForCompare(form);
+    const folded = foldForCompare(form, pair || undefined);
     if (folded) {
       promoteStage(stages.lemmas, folded, stage);
       if (folded.length >= (minStem + 1)) {
-        const s = stemWord(form);
+        const s = stemWord(form, pair || undefined);
         if (s.length >= minStem) promoteStage(stages.stems, s, stage);
       }
     }
-    const tokens = splitTargetTokens(String(form))
+    const tokens = splitTargetTokens(String(form), pair || undefined)
       .filter((seg) => seg.isWord && seg.word)
       .map((seg) => seg.word)
-      .filter((w) => !isTargetStopword(w));
+      .filter((w) => !isTargetStopword(w, pair || undefined));
     for (const token of tokens) {
-      const f = foldForCompare(token);
+      const f = foldForCompare(token, pair || undefined);
       if (f) promoteStage(stages.lemmas, f, stage);
       if (f.length >= (minStem + 1)) {
-        const s = stemWord(token);
+        const s = stemWord(token, pair || undefined);
         if (s.length >= minStem) promoteStage(stages.stems, s, stage);
       }
     }
@@ -630,7 +643,7 @@ function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
   $$('.w', prose).forEach((el) => {
     const w = el.dataset.word;
     if (!w) return;
-    const mastery = wordMastery(w, stages, readerState.saved);
+    const mastery = wordMastery(w, stages, readerState.saved, pair);
     if (!mastery.stage) return;
     el.classList.add('saved');
     const prevStage = el.dataset.stage;
@@ -693,16 +706,17 @@ async function quickSaveWord(wordEl, slug) {
 function findWordInProse(word) {
   const prose = $('#prose');
   if (!prose || !word) return null;
-  const targetFolded = foldForCompare(word);
-  const minStem = minStemLength();
-  const targetStem = targetFolded.length >= (minStem + 1) ? stemWord(word) : '';
+  const pair = readerState?.pair || undefined;
+  const targetFolded = foldForCompare(word, pair);
+  const minStem = minStemLength(pair);
+  const targetStem = targetFolded.length >= (minStem + 1) ? stemWord(word, pair) : '';
   const words = $$('.w', prose);
-  const exact = words.find((el) => foldForCompare(el.dataset.word) === targetFolded);
+  const exact = words.find((el) => foldForCompare(el.dataset.word, pair) === targetFolded);
   if (exact) return exact;
   if (targetStem.length >= minStem) {
     return words.find((el) => {
-      const f = foldForCompare(el.dataset.word);
-      return f.length >= (minStem + 1) && stemWord(el.dataset.word) === targetStem;
+      const f = foldForCompare(el.dataset.word, pair);
+      return f.length >= (minStem + 1) && stemWord(el.dataset.word, pair) === targetStem;
     }) || null;
   }
   return null;
@@ -716,7 +730,7 @@ function pickNextLesson(articles, currentSlug) {
   }) || others.find((a) => !(a.progress || {}).completed) || null;
 }
 
-function wireReader(article) {
+function wireReader(article, pair = null) {
   const slug = article.slug;
   const prose = $('#prose');
 
@@ -762,7 +776,7 @@ function wireReader(article) {
 
     if (speechReader.active) pauseReading();
     const sentence = sentenceAround(wordEl);
-    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse });
+    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse, pair });
   });
 
   prose.addEventListener('keydown', (event) => {
@@ -785,7 +799,7 @@ function wireReader(article) {
     }
     if (speechReader.active) pauseReading();
     const sentence = sentenceAround(wordEl);
-    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse });
+    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse, pair });
   });
 
   $$('.rail [data-save-term]').forEach((button) => button.addEventListener('click', async (event) => {
@@ -816,10 +830,10 @@ function wireReader(article) {
   $$('[data-look]', $('#view')).forEach((chip) => chip.addEventListener('click', () => {
     const matchEl = findWordInProse(chip.dataset.look);
     const context = matchEl ? sentenceAround(matchEl) : '';
-    lookupWord(chip.dataset.look, context, slug, chip, readerState.saved, { onSaved: applySavedWordToProse });
+    lookupWord(chip.dataset.look, context, slug, chip, readerState.saved, { onSaved: applySavedWordToProse, pair });
   }));
 
-  wireSelectionBar(slug);
+  wireSelectionBar(slug, pair);
   wireToc(article);
 
   $('#btn-done').addEventListener('click', async () => {
@@ -916,7 +930,7 @@ function wireReader(article) {
   // Subscribe to diglota:reading-mode-changed via typed events helper.
   const handleReadingModeChanged = (event) => {
     const mode = event?.detail?.readingMode || prefs.readingMode;
-    prose.setAttribute('dir', proseDirection(mode));
+    prose.setAttribute('dir', proseDirection(mode, pair || undefined));
   };
 
   const handleReaderKeydown = (event) => {
@@ -927,8 +941,8 @@ function wireReader(article) {
     if (typing || (palette && !palette.hidden) || (modal && !modal.hidden)) return;
     if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
 
-    const langLabel = targetName();
-    const baseLabel = baseName();
+    const langLabel = targetName(pair || undefined);
+    const baseLabel = baseName(pair || undefined);
     const key = event.key.toLowerCase();
     if (key === 'r') { toggleReading(); return; }
     if (key === 'g') {
@@ -955,7 +969,7 @@ function wireReader(article) {
     if (key === 's') {
       const selection = window.getSelection();
       const plain = extractSelectionPlainText(selection);
-      if (plain) speak(plain, 'auto');
+      if (plain) speak(plain, pair ? { role: 'auto', pair } : 'auto');
       return;
     }
     if (speechReader.active || speechReader.paused) {
@@ -994,6 +1008,8 @@ function wireReader(article) {
     document.removeEventListener?.('keydown', handleReaderKeydown);
     window.removeEventListener('scroll', onScroll);
     stopReading();
+    setSpeechPair(null);
+    syncLanguageLabels();
     hideSelectionBar();
     activeScrollCleanup = null;
   });
@@ -1026,31 +1042,53 @@ export async function viewReader(slug) {
   }
 
   const progress = article.progress || {};
+  const globalPair = getLanguagePair();
+  const articlePair = resolveLanguagePair(article.language_pair);
+  const isCrossPair = Boolean(
+    article.language_pair
+    && String(articlePair.id || '').toLowerCase() !== String(globalPair.id || '').toLowerCase(),
+  );
   const knownStages = normalizeKnownStages(article.known_stages);
   const savedSet = new Set((article.known || []).map((w) => String(w).toLowerCase()));
   readerState = {
     article,
+    pair: articlePair,
     startedAt: Date.now(),
     saved: savedSet,
     knownStages,
     lastPosition: Number(progress.position || 0),
     scrollRestored: false,
   };
+  setSpeechPair(articlePair);
   ensureGlossary();
   $('#reader-bar').hidden = false;
+  const fadeBtn = $('#btn-mode-fade');
+  if (fadeBtn) {
+    fadeBtn.textContent = `Fade ${baseName(articlePair)}`;
+    fadeBtn.title = `Fade ${baseName(articlePair)} (F)`;
+  }
+  const targetOnlyBtn = $('#btn-mode-target');
+  if (targetOnlyBtn) {
+    targetOnlyBtn.textContent = `${targetName(articlePair)} only`;
+    targetOnlyBtn.title = `Read ${targetName(articlePair)} only (E)`;
+  }
   clearReadingModeClasses();
   applyPrefs();
 
-  const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet)).join('');
-  const rail = renderRail(article);
+  const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet, articlePair)).join('');
+  const rail = renderRail(article, articlePair);
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const knownPct = Math.round((text.token_ratio || 0) * 100);
-  const langLabel = targetName();
+  const langLabel = targetName(articlePair);
   const safeArticleUrl = safeHttpUrl(article.url);
   const ratio = Math.round((article.stats?.target_ratio ?? article.stats?.spanish_ratio ?? 0) * 100);
   const next = article.next_lesson || null;
   const isFinished = Boolean(progress.completed_at);
+  const crossPairBadge = isCrossPair
+    ? `<span class="chip accent" data-reader-pair="${escapeHtml(articlePair.id)}" title="Reading in ${escapeHtml(pairLabel(articlePair))} while your active pair remains ${escapeHtml(pairLabel(globalPair))}">${escapeHtml(pairLabel(articlePair))}</span>`
+    : '';
+  const unknownChipAttrs = `${targetLangAttr(articlePair)}${targetDirAttr(articlePair)}`;
 
   view.innerHTML = `
     <div class="reader-wrap ${rail ? 'has-rail' : ''}">
@@ -1059,6 +1097,7 @@ export async function viewReader(slug) {
           <h1>${escapeHtml(article.title)}</h1>
           ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
           <div class="source">
+            ${crossPairBadge}
             ${safeArticleUrl ? `<a href="${escapeHtml(safeArticleUrl)}" target="_blank" rel="noopener">${escapeHtml(hostOf(safeArticleUrl))}</a>` : ''}
             <span>${article.stats.words} words</span>
             <span>${ratio}% ${escapeHtml(langLabel)}</span>
@@ -1067,11 +1106,11 @@ export async function viewReader(slug) {
             <strong>${knownPct}%</strong> of the ${escapeHtml(langLabel)} words here are already in your deck.
             ${escapeHtml(coverage.advice || '')}
             ${(text.unknown || []).length ? `<div class="unknown-words"><span class="muted">New to you</span>
-              ${text.unknown.slice(0, 10).map((word) => `<button type="button" class="chip" ${targetLangAttr()} data-look="${escapeHtml(word)}">${escapeHtml(word)}</button>`).join('')}
+              ${text.unknown.slice(0, 10).map((word) => `<button type="button" class="chip" ${unknownChipAttrs} data-look="${escapeHtml(word)}">${escapeHtml(word)}</button>`).join('')}
             </div>` : ''}
           </div>` : ''}
         </div>
-        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode)}">${blocks}</div>
+        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}">${blocks}</div>
 
         <div class="article-foot">
           <div class="row article-foot-actions">
@@ -1090,14 +1129,14 @@ export async function viewReader(slug) {
       ${rail}
     </div>`;
 
-  wireReader(article);
+  wireReader(article, articlePair);
   ensureGlossary().then(() => hydrateInlineIpaCues(slug)).catch(() => {});
   restoreScroll(progress.position);
   updateProgressBar();
 }
 
 function hydrateInlineIpaCues(slug) {
-  if (!activeReadingAids().some((aid) => aid.id === 'ipa')) return;
+  if (!readerState || !activeReadingAids(readerState.pair).some((aid) => aid.id === 'ipa')) return;
   const prose = $('#prose');
   if (!prose || !readerState || readerState.article?.slug !== slug) return;
   $$('.w', prose).forEach((el) => {

@@ -97,14 +97,16 @@ export function setVoiceOverrides(map, { persist = true } = {}) {
 
 export function getVoiceOverride(role = 'target', pairId = activePair.id) {
   const key = String(pairId || activePair.id || '').toLowerCase();
-  const roleKey = (role === 'base' || role === baseCode()) ? 'base' : 'target';
+  const resolved = pairId ? resolveLanguagePair(pairId) : activePair;
+  const roleKey = (role === 'base' || role === baseCode(resolved)) ? 'base' : 'target';
   return (voiceOverrides[key] && voiceOverrides[key][roleKey]) || '';
 }
 
 export function setVoiceOverride(role = 'target', voiceId = '', pairId = activePair.id) {
   const key = String(pairId || activePair.id || '').toLowerCase();
   if (!key) return getVoiceOverrides();
-  const roleKey = (role === 'base' || role === baseCode()) ? 'base' : 'target';
+  const resolved = pairId ? resolveLanguagePair(pairId) : activePair;
+  const roleKey = (role === 'base' || role === baseCode(resolved)) ? 'base' : 'target';
   const next = getVoiceOverrides();
   const entry = { ...(next[key] || {}) };
   const cleaned = String(voiceId || '').trim();
@@ -192,6 +194,40 @@ function mergeProfile(fallback, incoming) {
 
 export function getLanguagePair() {
   return activePair;
+}
+
+export function resolveLanguagePair(pairOrId, { fallback = activePair } = {}) {
+  if (!pairOrId) return fallback;
+  if (typeof pairOrId === 'object' && pairOrId.base && pairOrId.target) {
+    return pairOrId;
+  }
+  const id = String(pairOrId).trim().toLowerCase();
+  if (!id) return fallback;
+
+  const matchesId = (pair) => {
+    if (!pair) return false;
+    if (String(pair.id || '').toLowerCase() === id) return true;
+    return Array.isArray(pair.aliases)
+      && pair.aliases.some((alias) => String(alias || '').toLowerCase() === id);
+  };
+
+  if (matchesId(activePair)) return activePair;
+  const known = availablePairs.find(matchesId);
+  if (known) return clonePair(known);
+
+  const parts = id.split('-');
+  if (parts.length === 2 && parts[0] && parts[1] && parts[0] !== parts[1]) {
+    const baseProfile = availableProfiles.find((p) => String(p.code || '').toLowerCase() === parts[0]);
+    const targetProfile = availableProfiles.find((p) => String(p.code || '').toLowerCase() === parts[1]);
+    if (baseProfile && targetProfile) {
+      return {
+        id: `${baseProfile.code}-${targetProfile.code}`,
+        base: cloneProfile(baseProfile),
+        target: cloneProfile(targetProfile),
+      };
+    }
+  }
+  return fallback;
 }
 
 export function setLanguagePair(pair) {
@@ -332,45 +368,45 @@ export async function loadLanguagePair(fetcher, url = '/api/languages') {
 
 export { syncLanguageLabels } from '../components/shell.js';
 
-export const targetCode = () => activePair.target.code || 'es';
-export const baseCode = () => activePair.base.code || 'en';
-export const targetName = () => activePair.target.name || 'Spanish';
-export const baseName = () => activePair.base.name || 'English';
-export const targetDirection = () => (activePair.target.direction === 'rtl' ? 'rtl' : 'ltr');
-export const baseDirection = () => (activePair.base.direction === 'rtl' ? 'rtl' : 'ltr');
-export const minWordLength = () => {
-  const n = Number(activePair.target.min_word_length);
+export const targetCode = (pair = activePair) => (pair || activePair).target?.code || 'es';
+export const baseCode = (pair = activePair) => (pair || activePair).base?.code || 'en';
+export const targetName = (pair = activePair) => (pair || activePair).target?.name || 'Spanish';
+export const baseName = (pair = activePair) => (pair || activePair).base?.name || 'English';
+export const targetDirection = (pair = activePair) => ((pair || activePair).target?.direction === 'rtl' ? 'rtl' : 'ltr');
+export const baseDirection = (pair = activePair) => ((pair || activePair).base?.direction === 'rtl' ? 'rtl' : 'ltr');
+export const minWordLength = (pair = activePair) => {
+  const n = Number((pair || activePair).target?.min_word_length);
   return Number.isFinite(n) && n >= 1 ? n : 2;
 };
-export const minStemLength = () => {
-  const n = Number(activePair.target.min_stem_length);
+export const minStemLength = (pair = activePair) => {
+  const n = Number((pair || activePair).target?.min_stem_length);
   return Number.isFinite(n) && n >= 1 ? n : 3;
 };
-export function isWordSpaced(role = 'target') {
-  return ttsProfile(role).word_spaced !== false;
+export function isWordSpaced(role = 'target', pair = activePair) {
+  return ttsProfile(role, pair).word_spaced !== false;
 }
 
-export function targetDirAttr() {
-  return targetDirection() === 'rtl' ? ' dir="rtl"' : '';
+export function targetDirAttr(pair = activePair) {
+  return targetDirection(pair) === 'rtl' ? ' dir="rtl"' : '';
 }
 
-export function proseDirection(readingMode = 'bilingual') {
-  if (baseDirection() === 'rtl') return 'rtl';
-  if (readingMode === 'target' && targetDirection() === 'rtl') return 'rtl';
+export function proseDirection(readingMode = 'bilingual', pair = activePair) {
+  if (baseDirection(pair) === 'rtl') return 'rtl';
+  if (readingMode === 'target' && targetDirection(pair) === 'rtl') return 'rtl';
   return 'ltr';
 }
 
-export function targetLangAttr() {
-  return `lang="${escapeHtml(targetCode())}"`;
+export function targetLangAttr(pair = activePair) {
+  return `lang="${escapeHtml(targetCode(pair))}"`;
 }
 
-export function baseLangAttr() {
-  return `lang="${escapeHtml(baseCode())}"`;
+export function baseLangAttr(pair = activePair) {
+  return `lang="${escapeHtml(baseCode(pair))}"`;
 }
 
-export function setTargetLang(el) {
+export function setTargetLang(el, pair = activePair) {
   if (el && typeof el.setAttribute === 'function') {
-    el.setAttribute('lang', targetCode());
+    el.setAttribute('lang', targetCode(pair));
   }
   return el;
 }
@@ -605,7 +641,9 @@ function applyStemRules(rawWord, rules, profile) {
   const irregular = lookupIrregular(text, r);
   if (irregular !== null) return irregular;
 
-  const minStem = Number.isFinite(Number(r.min_stem)) ? Number(r.min_stem) : minStemLength();
+  const profileMinStem = Number(profile?.min_stem_length);
+  const fallbackMinStem = Number.isFinite(profileMinStem) && profileMinStem >= 1 ? profileMinStem : minStemLength();
+  const minStem = Number.isFinite(Number(r.min_stem)) ? Number(r.min_stem) : fallbackMinStem;
   const minWordForSuffix = Number.isFinite(Number(r.min_word_len_for_suffix))
     ? Number(r.min_word_len_for_suffix)
     : (minStem + 1);
@@ -616,28 +654,31 @@ function applyStemRules(rawWord, rules, profile) {
   return applyStemReplacements(adjusted, r, maxLen);
 }
 
-export function stemWord(word) {
+export function stemWord(word, pair = activePair) {
   const raw = String(word || '').trim();
   if (!raw) return '';
-  return applyStemRules(raw, activePair.target.stem_rules, activePair.target);
+  const target = (pair || activePair).target;
+  return applyStemRules(raw, target.stem_rules, target);
 }
 
-export function isTargetStopword(word) {
-  const folded = foldForCompare(word);
+export function isTargetStopword(word, pair = activePair) {
+  const p = pair || activePair;
+  const folded = foldForCompare(word, p);
   if (!folded) return true;
-  const stops = Array.isArray(activePair.target.stopwords) ? activePair.target.stopwords : [];
+  const stops = Array.isArray(p.target.stopwords) ? p.target.stopwords : [];
   for (const stop of stops) {
-    if (foldForCompare(stop) === folded) return true;
+    if (foldForCompare(stop, p) === folded) return true;
   }
   return false;
 }
 
-export function isTargetLang(lang) {
-  return String(lang || '') === targetCode();
+export function isTargetLang(lang, pair = activePair) {
+  return String(lang || '') === targetCode(pair);
 }
 
-function ttsProfile(role) {
-  return (role === 'base' || role === baseCode()) ? activePair.base : activePair.target;
+export function ttsProfile(role, pair = activePair) {
+  const p = pair || activePair;
+  return (role === 'base' || role === baseCode(p)) ? p.base : p.target;
 }
 
 const VOICE_NATURAL_RE = /\b(neural|natural)\b/i;
@@ -733,7 +774,7 @@ export function scoreVoice(voice, roleOrProfile = 'target', options = {}) {
 export function listVoicesFor(voices, role = 'target', options = {}) {
   const list = Array.isArray(voices) ? voices : [];
   if (!list.length) return [];
-  const profile = ttsProfile(role);
+  const profile = ttsProfile(role, options?.pair || activePair);
   return list
     .map((voice, index) => ({ voice, score: scoreVoice(voice, profile, options), index }))
     .filter((item) => item.score >= 0)
@@ -744,7 +785,7 @@ export function listVoicesFor(voices, role = 'target', options = {}) {
 export function partitionVoicesFor(voices, role = 'target', options = {}) {
   const list = Array.isArray(voices) ? voices : [];
   if (!list.length) return { matching: [], matchingLocal: [], matchingOnline: [], other: [] };
-  const profile = ttsProfile(role);
+  const profile = ttsProfile(role, options?.pair || activePair);
   const preferOnline = options && typeof options.preferOnline === 'boolean'
     ? options.preferOnline
     : preferOnlineBrowserVoices;
@@ -815,11 +856,12 @@ export function buildBrowserVoiceGroups(partitioned, langLabel, { preferOnline =
   return groups;
 }
 
-export function pickVoiceFor(voices, role, preferredName = '') {
+export function pickVoiceFor(voices, role, preferredName = '', pair = activePair) {
   const list = Array.isArray(voices) ? voices : [];
   if (!list.length) return null;
+  const p = pair || activePair;
 
-  const override = String(preferredName || getVoiceOverride(role) || '').trim();
+  const override = String(preferredName || getVoiceOverride(role, p.id) || '').trim();
   if (override) {
     const lower = override.toLowerCase();
     const normOverride = normalizeLocaleTag(override).toLowerCase();
@@ -831,22 +873,22 @@ export function pickVoiceFor(voices, role, preferredName = '') {
     if (byLang) return byLang;
   }
 
-  const ranked = listVoicesFor(list, role);
+  const ranked = listVoicesFor(list, role, { pair: p });
   return ranked.length ? ranked[0] : null;
 }
 
-export function ttsLangFor(role, voice) {
+export function ttsLangFor(role, voice, pair = activePair) {
   const voiceLang = normalizeLocaleTag(voice?.lang);
   if (voiceLang) return voiceLang;
-  const profile = ttsProfile(role);
+  const profile = ttsProfile(role, pair);
   const firstLocale = normalizeLocaleTag(profile.tts_locales && profile.tts_locales[0]);
   return firstLocale || normalizeLocaleTag(profile.code) || 'en-US';
 }
 
-export function ttsRateFor(role) {
-  const profile = ttsProfile(role);
+export function ttsRateFor(role, pair = activePair) {
+  const profile = ttsProfile(role, pair);
   if (typeof profile.tts_rate === 'number') return profile.tts_rate;
-  return (role === 'base' || role === baseCode()) ? 1.0 : 0.92;
+  return (role === 'base' || role === baseCode(pair)) ? 1.0 : 0.92;
 }
 
 export const SENTENCE_END = /(?:[.!?…]["'”’)\]]*|[。！？][」』”’"')】）\]]*)\s*$/;
@@ -910,17 +952,18 @@ export function isNonSpacedProfile(profile, text = '') {
   return profile?.script !== 'hangul' && NON_SPACED_CHAR_RE.test(text);
 }
 
-export function isNonSpacedRole(role = 'target', text = '') {
-  return isNonSpacedProfile(ttsProfile(role), text);
+export function isNonSpacedRole(role = 'target', text = '', pair = activePair) {
+  return isNonSpacedProfile(ttsProfile(role, pair), text);
 }
 
-export function splitTargetTokens(text) {
+export function splitTargetTokens(text, pair = activePair) {
   const raw = String(text ?? '');
   if (!raw) return [];
+  const p = pair || activePair;
 
-  if (isNonSpacedProfile(activePair.target, raw)) {
+  if (isNonSpacedProfile(p.target, raw)) {
     if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-      const seg = new Intl.Segmenter(targetCode() || 'ja', { granularity: 'word' });
+      const seg = new Intl.Segmenter(targetCode(p) || 'ja', { granularity: 'word' });
       const out = [];
       for (const part of seg.segment(raw)) {
         if (!part.segment) continue;
@@ -941,7 +984,7 @@ export function splitTargetTokens(text) {
     });
   }
 
-  if (activePair.target.script === 'hangul' || HANGUL_CHAR_RE.test(raw) || NON_SPACED_CHAR_RE.test(raw)) {
+  if (p.target.script === 'hangul' || HANGUL_CHAR_RE.test(raw) || NON_SPACED_CHAR_RE.test(raw)) {
     const parts = raw.match(MIXED_SCRIPT_TOKEN_RE) || [raw];
     return parts.map((part) => {
       if (!part.trim()) return { text: part, isWord: false, word: '' };
@@ -958,8 +1001,8 @@ export function splitTargetTokens(text) {
   }).filter(Boolean);
 }
 
-export function tokenizeWords(text, role = 'target') {
-  const profile = ttsProfile(role);
+export function tokenizeWords(text, role = 'target', pair = activePair) {
+  const profile = ttsProfile(role, pair);
   const raw = String(text ?? '');
   if (!raw.trim()) return [];
   if (isNonSpacedProfile(profile, raw)) {
@@ -982,10 +1025,11 @@ export function tokenizeWords(text, role = 'target') {
     .filter(Boolean);
 }
 
-export function selectionTarget(text) {
+export function selectionTarget(text, pair = activePair) {
   const sample = String(text || '');
-  const target = activePair.target;
-  const base = activePair.base;
+  const p = pair || activePair;
+  const target = p.target;
+  const base = p.base;
 
   if (target.script && base.script && target.script !== base.script) {
     const hanOverlap = (target.script === 'cjk' && base.script === 'kana')
@@ -1132,8 +1176,8 @@ export function blankOut(sentence, term) {
   return null;
 }
 
-export function foldForCompare(text) {
-  const script = activePair.target.script;
+export function foldForCompare(text, pair = activePair) {
+  const script = (pair || activePair).target?.script;
   if (script === 'cjk' || script === 'kana' || script === 'hangul') {
     return String(text ?? '').trim().toLowerCase().normalize('NFKC');
   }

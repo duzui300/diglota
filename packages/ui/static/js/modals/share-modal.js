@@ -2,19 +2,70 @@ import { $, clearFieldError, escapeHtml, safeHttpUrl, setFieldError, toast } fro
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
-import { getLanguagePair, pairLabel, targetLangAttr, targetName } from '../lib/language.js';
+import {
+  getLanguagePair,
+  pairLabel,
+  resolveLanguagePair,
+  targetDirAttr,
+  targetLangAttr,
+  targetName,
+} from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 import { findPairById } from './import-modal.js';
 
-export function downloadShare(slug) {
+function extractDispositionFilename(header, fallback) {
+  const raw = String(header || '');
+  if (!raw) return fallback;
+  const starMatch = raw.match(/filename\*\s*=\s*(?:UTF-8'')?([^;\r\n]+)/i);
+  if (starMatch && starMatch[1]) {
+    try {
+      const decoded = decodeURIComponent(starMatch[1].trim().replace(/^"|"$/g, ''));
+      const clean = decoded.replace(/[/\\]/g, '').trim();
+      if (clean) return clean;
+    } catch { /* fall through */ }
+  }
+  const plainMatch = raw.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)/i);
+  const candidate = (plainMatch && (plainMatch[1] || plainMatch[2]) || '').trim().replace(/[/\\]/g, '');
+  return candidate || fallback;
+}
+
+export async function downloadShare(slug) {
   const url = `/api/transfer/export/${encodeURIComponent(slug)}`;
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = '';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  toast('Exported lesson as .md');
+  try {
+    const response = await fetch(url, {
+      headers: { 'X-Diglota-Request': '1' },
+    });
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const payload = await response.json();
+        detail = payload?.detail || payload?.error || '';
+      } catch { /* non-JSON error body */ }
+      toast(detail || response.statusText || `Could not export lesson (HTTP ${response.status})`, 'err');
+      return false;
+    }
+    const blob = await response.blob();
+    const filename = extractDispositionFilename(
+      response.headers?.get?.('content-disposition'),
+      `${slug}.md`,
+    );
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    const revokeTimer = setTimeout(() => {
+      try { URL.revokeObjectURL(objectUrl); } catch { /* ignore */ }
+    }, 1000);
+    if (typeof revokeTimer?.unref === 'function') revokeTimer.unref();
+    toast('Exported lesson as .md');
+    return true;
+  } catch (err) {
+    toast(err?.message || 'Could not export lesson', 'err');
+    return false;
+  }
 }
 
 export function openSharedLesson() {
@@ -104,10 +155,12 @@ function buildShareWarnings(report, { isCrossPair, lessonPairName, activePair })
   return warnings.join('');
 }
 
-function buildShareTeachesHtml(teaches) {
+export function buildShareTeachesHtml(teaches, lessonPair = null) {
   if (!teaches.length) return '';
+  const pair = lessonPair || getLanguagePair();
+  const attrs = `${targetLangAttr(pair)}${targetDirAttr(pair)}`;
   const chips = teaches.slice(0, 14)
-    .map((t) => `<span class="chip"><span ${targetLangAttr()}>${escapeHtml(t.es)}</span>${t.en ? ` <span class="muted">${escapeHtml(t.en)}</span>` : ''}</span>`)
+    .map((t) => `<span class="chip"><span ${attrs}>${escapeHtml(t.es)}</span>${t.en ? ` <span class="muted">${escapeHtml(t.en)}</span>` : ''}</span>`)
     .join('');
   return `<div class="share-teaches"><div class="small muted">Focus vocabulary</div><div class="row">${chips}</div></div>`;
 }
@@ -135,7 +188,9 @@ export function shareReport(report) {
   const stats = report.stats || {};
   const known = report.known || {};
   const lessonPairId = report.language_pair || null;
-  const lessonPair = lessonPairId ? findPairById(lessonPairId) : null;
+  const lessonPair = lessonPairId
+    ? (findPairById(lessonPairId) || resolveLanguagePair(lessonPairId, { fallback: null }))
+    : null;
   const langLabel = lessonPair?.target?.name || targetName();
   const lessonPairName = lessonPair ? pairLabel(lessonPair) : (lessonPairId || '');
   const activePair = getLanguagePair();
@@ -161,16 +216,24 @@ export function shareReport(report) {
     ${buildShareFactsHtml(report, stats, lessonPairName, langLabel)}
     ${authorHtml}
     ${report.preview ? `<p class="share-preview">${escapeHtml(report.preview)}</p>` : ''}
-    ${buildShareTeachesHtml(report.teaches || [])}
+    ${buildShareTeachesHtml(report.teaches || [], lessonPair)}
     ${taught}
     ${buildShareWarnings(report, { isCrossPair, lessonPairName, activePair })}
     <div class="row share-actions">${actionsHtml}</div>
   </div>`;
 }
 
-async function acceptShared(text, { button = null, switchToPair = null } = {}) {
+export async function acceptShared(text, { button = null, switchToPair = null, siblingButtons = null } = {}) {
   const btn = button || $('#share-accept');
-  if (btn) btn.disabled = true;
+  const containerButtons = btn?.closest?.('.share-actions')?.querySelectorAll?.('button');
+  const buttons = Array.from(new Set([
+    ...(Array.isArray(siblingButtons) ? siblingButtons : []),
+    ...(containerButtons ? Array.from(containerButtons) : []),
+    btn,
+    $('#share-accept'),
+    $('#share-accept-switch'),
+  ].filter(Boolean)));
+  for (const item of buttons) item.disabled = true;
   try {
     const result = await api('/api/transfer/import', { method: 'POST', body: { text } });
     if (switchToPair) await switchLanguagePair(switchToPair);
@@ -179,7 +242,7 @@ async function acceptShared(text, { button = null, switchToPair = null } = {}) {
     toast(`Added “${result.title}” to your library`, 'ok');
     location.hash = `#/read/${encodeURIComponent(result.slug)}`;
   } catch (err) {
-    if (btn) btn.disabled = false;
+    for (const item of buttons) item.disabled = false;
     toast(err.message, 'err');
   }
 }

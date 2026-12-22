@@ -7,6 +7,7 @@ import { toast } from './dom.js';
 import { logWarn } from './diag.js';
 import {
   baseName,
+  getLanguagePair,
   getVoiceOverride,
   isNonSpacedRole,
   isWordSpaced,
@@ -43,10 +44,29 @@ export function startupTimeoutForVoice(voice, explicitTimeoutMs) {
 
 let targetVoice = null;
 let baseVoice = null;
+let speechPair = null;
 let missingVoiceWarned = false;
 let fallbackWarned = false;
 let onVoicesSynced = null;
 const voicesSyncedListeners = new Set();
+
+export function getSpeechPair() {
+  return speechPair || getLanguagePair();
+}
+
+export function setSpeechPair(pair) {
+  const next = (pair && typeof pair === 'object' && pair.base && pair.target) ? pair : null;
+  const prevId = getSpeechPair()?.id || '';
+  speechPair = next;
+  const nextId = getSpeechPair()?.id || '';
+  if (prevId !== nextId) {
+    missingVoiceWarned = false;
+    clearPrefetchCache();
+  }
+  pickVoice();
+  notifyVoicesSynced();
+  return getSpeechPair();
+}
 
 // Retained references to prevent GC from dropping onend/onerror callbacks.
 let activeUtterance = null;
@@ -346,11 +366,12 @@ export function cancelActiveSpeech({ synth = true, audio = true } = {}) {
   }
 }
 
-export function pickVoice() {
+export function pickVoice(pair = null) {
+  const effectivePair = pair || getSpeechPair();
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   const voices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-  targetVoice = pickVoiceFor(voices, 'target');
-  baseVoice = pickVoiceFor(voices, 'base');
+  targetVoice = pickVoiceFor(voices, 'target', '', effectivePair);
+  baseVoice = pickVoiceFor(voices, 'base', '', effectivePair);
   return { targetVoice, baseVoice };
 }
 
@@ -430,39 +451,45 @@ export function useNeuralTts() {
   );
 }
 
-export function resolveSpeakRole(text, role = 'target') {
+export function resolveSpeakRole(text, role = 'target', pair = null) {
   if (role === 'base' || role === 'target') return role;
   if (role === 'es') return 'target';
   if (role === 'auto') {
-    const translateInto = selectionTarget(text);
-    const bName = baseName().toLowerCase();
+    const effectivePair = pair || getSpeechPair();
+    const translateInto = selectionTarget(text, effectivePair);
+    const bName = baseName(effectivePair).toLowerCase();
     return String(translateInto || '').toLowerCase() === bName ? 'target' : 'base';
   }
   return 'target';
 }
 
-export function utteranceFor(text, role, rateMultiplier = 1.0, { voiceOverride } = {}) {
+export function utteranceFor(text, role, rateMultiplier = 1.0, { voiceOverride, pair } = {}) {
   const Utterance = typeof SpeechSynthesisUtterance !== 'undefined'
     ? SpeechSynthesisUtterance
     : window.SpeechSynthesisUtterance;
   const utterance = new Utterance(text);
-  const roleKey = resolveSpeakRole(text, role);
+  const effectivePair = pair || getSpeechPair();
+  const roleKey = resolveSpeakRole(text, role, effectivePair);
   let voice;
   if (voiceOverride !== undefined) {
     voice = voiceOverride;
+  } else if (pair && pair.id && pair.id !== getSpeechPair()?.id) {
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+    const voices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+    voice = pickVoiceFor(voices, roleKey, '', effectivePair);
   } else {
     if ((!targetVoice && roleKey === 'target') || (!baseVoice && roleKey === 'base')) {
-      pickVoice();
+      pickVoice(effectivePair);
     }
     voice = roleKey === 'target' ? targetVoice : baseVoice;
   }
-  utterance.lang = ttsLangFor(roleKey, voice);
+  utterance.lang = ttsLangFor(roleKey, voice, effectivePair);
   if (voice) {
     try { utterance.voice = voice; } catch (err) {
       logWarn('speech', 'Failed to assign speech synthesis voice', err);
     }
   }
-  utterance.rate = Math.min(Math.max(ttsRateFor(roleKey) * rateMultiplier, 0.5), 2.0);
+  utterance.rate = Math.min(Math.max(ttsRateFor(roleKey, effectivePair) * rateMultiplier, 0.5), 2.0);
   return utterance;
 }
 
@@ -470,10 +497,11 @@ export function utteranceFor(text, role, rateMultiplier = 1.0, { voiceOverride }
  * Split long runs into clause-bounded chunks to avoid Chromium's ~15-second
  * silent synthesis cutoff.
  */
-export function chunkTextForSpeech(text, { role = 'target', maxChars } = {}) {
+export function chunkTextForSpeech(text, { role = 'target', maxChars, pair } = {}) {
   const raw = String(text ?? '').trim();
   if (!raw) return [];
-  const nonSpaced = !isWordSpaced(role) || isNonSpacedRole(role, raw);
+  const effectivePair = pair || getSpeechPair();
+  const nonSpaced = !isWordSpaced(role, effectivePair) || isNonSpacedRole(role, raw, effectivePair);
   const limit = Number.isFinite(maxChars) && maxChars > 20
     ? Math.floor(maxChars)
     : (nonSpaced ? 90 : 140);
@@ -534,11 +562,12 @@ function isSameVoice(a, b) {
   return Boolean(a.name && b.name && a.name === b.name && a.lang === b.lang);
 }
 
-function pickFallbackVoice(role, failedVoice) {
+function pickFallbackVoice(role, failedVoice, pair = null) {
   if (!failedVoice) return { canFallback: false, voice: null };
+  const effectivePair = pair || getSpeechPair();
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   const voices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-  const ranked = listVoicesFor(voices, role);
+  const ranked = listVoicesFor(voices, role, { pair: effectivePair });
   const localAlt = ranked.find((v) => v && v.localService === true && !isSameVoice(v, failedVoice));
   if (localAlt) return { canFallback: true, voice: localAlt };
   return { canFallback: true, voice: null };
@@ -585,7 +614,7 @@ export function speakChunkWebSpeech(
   role,
   rateMultiplier,
   isTokenValid,
-  { onBoundary, needsCancel = false, startupTimeoutMs } = {},
+  { onBoundary, needsCancel = false, startupTimeoutMs, pair } = {},
 ) {
   return new Promise((resolve) => {
     const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
@@ -594,7 +623,8 @@ export function speakChunkWebSpeech(
       return;
     }
 
-    const roleKey = resolveSpeakRole(chunkText, role);
+    const effectivePair = pair || getSpeechPair();
+    const roleKey = resolveSpeakRole(chunkText, role, effectivePair);
 
     let settled = false;
     let currentUtterance = null;
@@ -616,7 +646,7 @@ export function speakChunkWebSpeech(
         return;
       }
 
-      const utterance = utteranceFor(chunkText, roleKey, rateMultiplier, { voiceOverride });
+      const utterance = utteranceFor(chunkText, roleKey, rateMultiplier, { voiceOverride, pair: effectivePair });
       currentUtterance = utterance;
       activeUtterance = utterance;
 
@@ -630,7 +660,7 @@ export function speakChunkWebSpeech(
 
       const tryFallback = (reasonError) => {
         if (!allowFallback || settled || !isTokenValid()) return false;
-        const fb = pickFallbackVoice(roleKey, utterance.voice);
+        const fb = pickFallbackVoice(roleKey, utterance.voice, effectivePair);
         if (!fb.canFallback) return false;
         logWarn('speech', 'Web Speech utterance failed; retrying with local/default voice', null, {
           role: roleKey,
@@ -728,14 +758,16 @@ export function speakChunkWebSpeech(
   });
 }
 
-function prefetchKey(text, role, rateMultiplier) {
-  const voice = getVoiceOverride(role);
-  const speed = Math.min(Math.max(ttsRateFor(role) * rateMultiplier, 0.5), 2.0).toFixed(2);
-  return `${ttsConfig.provider}|${role}|${voice}|${speed}|${text}`;
+function prefetchKey(text, role, rateMultiplier, pair = null) {
+  const effectivePair = pair || getSpeechPair();
+  const voice = getVoiceOverride(role, effectivePair.id);
+  const speed = Math.min(Math.max(ttsRateFor(role, effectivePair) * rateMultiplier, 0.5), 2.0).toFixed(2);
+  return `${ttsConfig.provider}|${effectivePair.id || ''}|${role}|${voice}|${speed}|${text}`;
 }
 
-export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'active' } = {}) {
-  const key = prefetchKey(text, role, rateMultiplier);
+export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'active', pair } = {}) {
+  const effectivePair = pair || getSpeechPair();
+  const key = prefetchKey(text, role, rateMultiplier, effectivePair);
   if (prefetchCache.has(key)) {
     abortTtsController(slot);
     return prefetchCache.get(key);
@@ -758,9 +790,9 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'act
     return existing.promise;
   }
 
-  const roleKey = resolveSpeakRole(text, role);
-  const speed = Math.min(Math.max(ttsRateFor(roleKey) * rateMultiplier, 0.5), 2.0);
-  const voice = getVoiceOverride(roleKey) || undefined;
+  const roleKey = resolveSpeakRole(text, role, effectivePair);
+  const speed = Math.min(Math.max(ttsRateFor(roleKey, effectivePair) * rateMultiplier, 0.5), 2.0);
+  const voice = getVoiceOverride(roleKey, effectivePair.id) || undefined;
   const generation = cacheGeneration;
   const controller = startTtsController(slot);
   const signal = controller?.signal;
@@ -784,7 +816,7 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'act
       role: roleKey,
       voice,
       speed: Number(speed.toFixed(2)),
-      lang: roleKey === 'target' ? targetCode() : undefined,
+      lang: roleKey === 'target' ? targetCode(effectivePair) : undefined,
     }),
     signal,
   }).then(async (res) => {
@@ -886,6 +918,7 @@ export function speakViaWebSpeech(
   {
     startupTimeoutMs,
     voiceOverride,
+    pair,
     onStart = null,
     onEnd = null,
     onError = null,
@@ -899,18 +932,19 @@ export function speakViaWebSpeech(
     return;
   }
 
-  const roleKey = resolveSpeakRole(cleaned, role);
+  const effectivePair = pair || getSpeechPair();
+  const roleKey = resolveSpeakRole(cleaned, role, effectivePair);
 
   const attemptSpeak = (overrideVoice, allowFallback) => {
     if (!isValid()) return;
-    const utterance = utteranceFor(cleaned, roleKey, rate, { voiceOverride: overrideVoice });
+    const utterance = utteranceFor(cleaned, roleKey, rate, { voiceOverride: overrideVoice, pair: effectivePair });
     const attemptStartupMs = startupTimeoutForVoice(utterance.voice, startupTimeoutMs);
     activeUtterance = utterance;
     let started = false;
 
     const tryFallback = (reasonError) => {
       if (!allowFallback || !isValid()) return false;
-      const fb = pickFallbackVoice(roleKey, utterance.voice);
+      const fb = pickFallbackVoice(roleKey, utterance.voice, effectivePair);
       if (!fb.canFallback) return false;
       logWarn('speech', 'Web Speech snippet failed; retrying with local/default voice', null, {
         role: roleKey,
@@ -995,7 +1029,7 @@ export function speakViaWebSpeech(
   // and lang set so OS default TTS can speak, while loading voices in the
   // background for future utterances and voice pickers.
   const immediateVoices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-  pickVoice();
+  pickVoice(effectivePair);
   if (!Array.isArray(immediateVoices) || immediateVoices.length === 0) {
     ensureVoicesLoaded().catch(() => {});
   }
@@ -1004,6 +1038,6 @@ export function speakViaWebSpeech(
   attemptSpeak(voiceOverride, true);
   if (voiceOverride === undefined && roleKey === 'target' && !targetVoice && !missingVoiceWarned) {
     missingVoiceWarned = true;
-    toast(`No ${targetName()} voice is installed. Using the default.`);
+    toast(`No ${targetName(effectivePair)} voice is installed. Using the default.`);
   }
 }

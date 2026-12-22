@@ -428,7 +428,9 @@ class FakeLibrary:
     def __init__(self, entries=()):
         self._entries = list(entries)
 
-    def all(self):
+    def all(self, *, pair_id: str | None = None):
+        if pair_id:
+            return [e for e in self._entries if e.article.language_pair == pair_id]
         return self._entries
 
     def coverage(self, article, deck):
@@ -457,6 +459,105 @@ def test_the_same_source_under_a_different_weave_is_still_a_duplicate():
         transfer.share_text(other), library=FakeLibrary([Entry(existing)])
     )
     assert report["duplicate"]["match"] == "same source"
+
+
+def test_same_source_url_in_another_language_pair_is_not_a_duplicate():
+    """Importing the same source URL in a second language pair must not warn as duplicate."""
+    es_article = parsed()
+    assert es_article.language_pair == "en-es"
+
+    fr_markdown = """### Article Identification & Preview
+
+- **Article Title:** A Woven Lesson (French)
+- **Author:** Someone
+- **Direct URL:** https://example.com/a
+- **Language Pair:** en-fr
+- **Preview:** A short preview of what this is about.
+
+# A Woven Lesson (French)
+
+**By Someone**
+
+Art becomes **plus personnel** (*more personal*) every time, and the annals
+of art history **peignent** (*they paint*) a different panorama.
+"""
+    fr_article = parse_article(fr_markdown, fallback_slug="a-woven-lesson-fr")
+    assert fr_article is not None
+    assert fr_article.language_pair == "en-fr"
+
+    report = transfer.inspect(
+        transfer.share_text(fr_article),
+        library=FakeLibrary([Entry(es_article)]),
+    )
+    assert report["ok"] is True
+    assert report["language_pair"] == "en-fr"
+    assert report["duplicate"] is None
+
+
+def test_api_transfer_inspect_and_word_save_scope_by_article_pair(tmp_path):
+    """End-to-end check: /api/transfer/inspect scopes duplicates by pair, and
+    /api/word/save targets the article's language_pair without mutating active_pair."""
+    from fastapi.testclient import TestClient
+
+    from app import server
+    from app.config import Settings
+
+    corpus_dir = tmp_path / "corpus"
+    data_dir = tmp_path / "data"
+    corpus_dir.mkdir()
+    (corpus_dir / "es-lesson.md").write_text(LESSON, encoding="utf-8")
+
+    fr_lesson = """### Article Identification & Preview
+
+- **Article Title:** French Same Source
+- **Author:** Someone
+- **Direct URL:** https://example.com/a
+- **Language Pair:** en-fr
+- **Preview:** Same source URL woven for French.
+
+# French Same Source
+
+**By Someone**
+
+Art becomes **plus personnel** (*more personal*) every time, and critics
+**peignent** (*they paint*) a new picture.
+"""
+    settings = Settings(corpus_dir=corpus_dir, data_dir=data_dir, active_pair="en-es")
+    app_instance = server.App(settings)
+    client = TestClient(server.create_app(app_instance))
+
+    # Inspecting a French lesson with the same source URL as an en-es lesson has no duplicate.
+    inspect_resp = client.post("/api/transfer/inspect", json={"text": fr_lesson})
+    assert inspect_resp.status_code == 200, inspect_resp.text
+    inspect_data = inspect_resp.json()
+    assert inspect_data["language_pair"] == "en-fr"
+    assert inspect_data["duplicate"] is None
+
+    # Importing without switching keeps active_pair on en-es.
+    import_resp = client.post("/api/transfer/import", json={"text": fr_lesson})
+    assert import_resp.status_code == 200, import_resp.text
+    fr_slug = import_resp.json()["slug"]
+    assert app_instance.active_pair.id == "en-es"
+
+    # Re-inspecting the same French lesson now detects the duplicate within en-fr.
+    re_inspect = client.post("/api/transfer/inspect", json={"text": fr_lesson})
+    assert re_inspect.status_code == 200
+    assert re_inspect.json()["duplicate"] is not None
+
+    # Saving a word from the French article targets en-fr deck, not en-es.
+    save_resp = client.post(
+        "/api/word/save",
+        json={
+            "term": "peignent",
+            "lemma": "peindre",
+            "gloss": "to paint",
+            "article_slug": fr_slug,
+        },
+    )
+    assert save_resp.status_code == 200, save_resp.text
+    assert app_instance.store.word_count(language_pair="en-fr") == 1
+    assert app_instance.store.word_count(language_pair="en-es") == 0
+    assert app_instance.active_pair.id == "en-es"
 
 
 def test_a_genuinely_new_lesson_is_not_a_duplicate():
