@@ -17,6 +17,7 @@ import {
   closestRateStep,
   ensureVoicesLoaded,
   fetchTtsAudioUrl,
+  formatSpeechErrorMessage,
   getFallbackWarned,
   getMissingVoiceWarned,
   getSpeakSeq,
@@ -434,8 +435,14 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
   notifyPlayerUi();
 
   if (!neural) {
-    await ensureVoicesLoaded();
-    if (reader.token !== myToken) return;
+    // Pick voices synchronously and start speaking within the user gesture call
+    // stack. If getVoices() is empty, trigger non-blocking background loading
+    // while speaking immediately with utterance.voice = null and utterance.lang set.
+    const immediateVoices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+    pickVoice();
+    if (!Array.isArray(immediateVoices) || immediateVoices.length === 0) {
+      ensureVoicesLoaded().catch(() => {});
+    }
     if (!getTargetVoice() && !getMissingVoiceWarned()) {
       markMissingVoiceWarned();
       toast(`No ${targetName()} voice is installed. Using the default.`);
@@ -479,9 +486,9 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
         highlight(sentence, { paused: true });
         notifyPlayerUi();
         const detail = result.status === 'timeout'
-          ? (result.error || 'timed out')
-          : (result.error || 'audio failed');
-        toast(`Speech synthesis error (${detail}). Playback paused.`, 'err');
+          ? (result.error || 'startup-timeout')
+          : (result.error || 'synthesis-failed');
+        toast(`${formatSpeechErrorMessage(detail)} Playback paused.`, 'err');
         return;
       }
       if (result.status === 'canceled') return;
@@ -523,7 +530,15 @@ export function speak(text, roleOrOptions = 'target') {
   const mySeq = bumpSpeakSeq();
   const isValid = () => getSpeakSeq() === mySeq;
 
-  if (useNeuralTts()) {
+  const webSpeechOpts = {
+    voiceOverride: opts.voiceOverride,
+    onStart: opts.onStart,
+    onEnd: opts.onEnd,
+    onError: opts.onError,
+    startupTimeoutMs: opts.startupTimeoutMs,
+  };
+
+  if (opts.provider !== 'browser' && useNeuralTts()) {
     cancelActiveSpeech();
     fetchTtsAudioUrl(cleaned, role, rate, { slot: 'snippet' })
       .then((url) => {
@@ -540,10 +555,10 @@ export function speak(text, roleOrOptions = 'target') {
           markFallbackWarned();
           toast(`Neural TTS unavailable (${err.message}); using browser voice.`);
         }
-        speakViaWebSpeech(cleaned, role, rate, isValid);
+        speakViaWebSpeech(cleaned, role, rate, isValid, webSpeechOpts);
       });
     return;
   }
 
-  speakViaWebSpeech(cleaned, role, rate, isValid);
+  speakViaWebSpeech(cleaned, role, rate, isValid, webSpeechOpts);
 }

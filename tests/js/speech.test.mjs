@@ -44,6 +44,11 @@ class FakeEl {
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
   addEventListener(evt, fn) { (this._listeners[evt] ||= []).push(fn); }
+  dispatchEvent(evt) {
+    const type = typeof evt === 'string' ? evt : evt?.type;
+    for (const fn of this._listeners[type] || []) fn(evt);
+  }
+  click() { this.dispatchEvent({ type: 'click', currentTarget: this, target: this }); }
   querySelectorAll(sel) {
     const out = [];
     const walk = (node) => {
@@ -65,6 +70,15 @@ class FakeEl {
 
 const toasts = [];
 let proseSentences = [];
+const mockElements = new Map();
+const localStore = new Map();
+
+globalThis.localStorage = {
+  getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+  setItem: (k, v) => { localStore.set(k, String(v)); },
+  removeItem: (k) => { localStore.delete(k); },
+  clear: () => { localStore.clear(); },
+};
 
 const toastBox = {
   append(el) {
@@ -78,12 +92,12 @@ const toastBox = {
 
 globalThis.document = {
   body: new FakeEl('body'),
-  getElementById() {
-    return null;
+  getElementById(id) {
+    return mockElements.get(`#${id}`) || null;
   },
   querySelector(sel) {
     if (sel === '#toasts') return toastBox;
-    return null;
+    return mockElements.get(sel) || null;
   },
   querySelectorAll(sel) {
     if (sel === '#prose .sent') return proseSentences;
@@ -156,6 +170,9 @@ function createMockSynth(initialVoices = []) {
       const idx = list.indexOf(fn);
       if (idx >= 0) list.splice(idx, 1);
     },
+    dispatchVoicesChanged() {
+      for (const fn of [...(listeners.get('voiceschanged') || [])]) fn();
+    },
   };
   return { synth, state };
 }
@@ -166,15 +183,21 @@ globalThis.window = {
 };
 
 const {
+  getVoiceOverride,
   listVoicesFor,
+  normalizeLocaleTag,
+  partitionVoicesFor,
   pickVoiceFor,
   scoreVoice,
   setLanguagePair,
   setVoiceOverride,
+  ttsLangFor,
 } = await import('../../packages/ui/static/js/lib/language.js');
 
 const {
   chunkTextForSpeech,
+  ensureVoicesLoaded,
+  formatSpeechErrorMessage,
   pickVoice,
   speakChunkWebSpeech,
   speakViaWebSpeech,
@@ -189,6 +212,7 @@ const {
 
 const speechBarrel = await import('../../packages/ui/static/js/lib/speech.js');
 const readPlayer = await import('../../packages/ui/static/js/components/read-player.js');
+const settingsTts = await import('../../packages/ui/static/js/modals/settings-tts.js');
 
 const EN_ES_PAIR = {
   id: 'en-es',
@@ -201,6 +225,8 @@ beforeEach(() => {
   stopReading();
   toasts.length = 0;
   proseSentences = [];
+  mockElements.clear();
+  localStore.clear();
   setLanguagePair(EN_ES_PAIR);
   setVoiceOverride('target', '');
   setVoiceOverride('base', '');
@@ -505,5 +531,264 @@ describe('speech.js / read-player.js acyclic module graph', () => {
     assert.equal(speechBarrel.PLAYER_TOGGLE_ARIA_LABELS.play, 'Play read aloud (R)');
     assert.equal(speechBarrel.PLAYER_TOGGLE_ARIA_LABELS.pause, 'Pause read aloud (R)');
     assert.equal(speechBarrel.formatPlaybackSpeedAriaLabel('1.2×'), 'Playback speed 1.2×');
+  });
+});
+
+describe('locale normalization, voice partitioning, and async voice loading', () => {
+  it('normalizes underscore/mixed-case locale tags and exposes both matching and other browser voices', () => {
+    assert.equal(normalizeLocaleTag(' es_ES '), 'es-ES');
+    assert.equal(ttsLangFor('target', { name: 'Paulina', lang: 'es_MX' }), 'es-MX');
+
+    const voices = [
+      { name: 'Paulina', lang: 'es_MX', voiceURI: 'paulina-es-mx', localService: true },
+      { name: 'Google Spanish', lang: 'ES-es', voiceURI: 'google-es-es', localService: false },
+      { name: 'Samantha', lang: 'en_US', voiceURI: 'samantha-en', localService: true },
+      { name: 'Generic System', lang: '', voiceURI: 'generic-sys', localService: true },
+    ];
+
+    const part = partitionVoicesFor(voices, 'target');
+    assert.deepEqual(
+      part.matching.map((v) => v.voiceURI),
+      ['paulina-es-mx', 'google-es-es'],
+    );
+    assert.deepEqual(
+      part.other.map((v) => v.voiceURI),
+      ['generic-sys', 'samantha-en'],
+    );
+
+    // User can pick a voice from "Other browser voices" and have pickVoiceFor honor it.
+    setVoiceOverride('target', 'samantha-en');
+    assert.equal(getVoiceOverride('target'), 'samantha-en');
+    assert.equal(pickVoiceFor(voices, 'target').voiceURI, 'samantha-en');
+    assert.ok(localStore.get('diglot.ttsVoices').includes('samantha-en'));
+  });
+
+  it('ensureVoicesLoaded resolves via voiceschanged and via bounded polling when voiceschanged never fires', async () => {
+    // 1. Resolves on voiceschanged
+    const m1 = createMockSynth([]);
+    globalThis.window.speechSynthesis = m1.synth;
+    const p1 = ensureVoicesLoaded(300, { pollIntervalMs: 100 });
+    setTimeout(() => {
+      m1.state.voices = [{ name: 'Monica', lang: 'es-ES', voiceURI: 'monica-local', localService: true }];
+      m1.synth.dispatchVoicesChanged();
+    }, 15);
+    const loaded1 = await p1;
+    assert.equal(loaded1.length, 1);
+    assert.equal(loaded1[0].voiceURI, 'monica-local');
+
+    // 2. Resolves via bounded poll even when voiceschanged is NOT fired
+    const m2 = createMockSynth([]);
+    globalThis.window.speechSynthesis = m2.synth;
+    const p2 = ensureVoicesLoaded(300, { pollIntervalMs: 20 });
+    setTimeout(() => {
+      m2.state.voices = [{ name: 'Paulina', lang: 'es_MX', voiceURI: 'paulina-mx', localService: true }];
+    }, 25);
+    const loaded2 = await p2;
+    assert.equal(loaded2.length, 1);
+    assert.equal(loaded2[0].voiceURI, 'paulina-mx');
+  });
+});
+
+describe('Settings TTS & read-player voice selectors, refresh, preview, and empty-voices hint', () => {
+  function mountSettingsTtsDom() {
+    const targetSel = new FakeEl('select');
+    targetSel.value = '';
+    targetSel.innerHTML = '';
+    const baseSel = new FakeEl('select');
+    baseSel.value = '';
+    baseSel.innerHTML = '';
+    const noteEl = new FakeEl('div');
+    noteEl.hidden = true;
+    const testResultEl = new FakeEl('div');
+    testResultEl.hidden = true;
+    const testBtn = new FakeEl('button', [], 'Test voice');
+    const previewTargetBtn = new FakeEl('button', [], 'Preview');
+    const previewBaseBtn = new FakeEl('button', [], 'Preview');
+    const refreshBtn = new FakeEl('button', [], 'Refresh voices');
+
+    mockElements.set('#set-tts-target-voice', targetSel);
+    mockElements.set('#set-tts-base-voice', baseSel);
+    mockElements.set('#settings-tts-voice-note', noteEl);
+    mockElements.set('#settings-tts-test-result', testResultEl);
+    mockElements.set('#settings-tts-test', testBtn);
+    mockElements.set('#settings-tts-preview-target', previewTargetBtn);
+    mockElements.set('#settings-tts-preview-base', previewBaseBtn);
+    mockElements.set('#settings-tts-refresh-voices', refreshBtn);
+
+    return { targetSel, baseSel, noteEl, testResultEl, testBtn, previewTargetBtn, previewBaseBtn, refreshBtn };
+  }
+
+  it('populates Settings and player dropdowns with matching + other optgroups and updates on voiceschanged', async () => {
+    const dom = mountSettingsTtsDom();
+    const playerSel = new FakeEl('select');
+    playerSel.value = '';
+    playerSel.innerHTML = '';
+    mockElements.set('#player-voice', playerSel);
+
+    const { synth, state } = createMockSynth([]);
+    globalThis.window.speechSynthesis = synth;
+
+    settingsTts.wireTtsSection({
+      tts: { provider: 'browser', ready: true, voices: {} },
+      activePair: EN_ES_PAIR,
+      ttsVoicesPayload: { voices: [] },
+    });
+
+    // Initially empty -> shows checking hint
+    assert.equal(dom.noteEl.hidden, false);
+
+    // Simulate async browser voices arriving via voiceschanged
+    state.voices = [
+      { name: 'Paulina', lang: 'es_MX', voiceURI: 'paulina-mx', localService: true },
+      { name: 'Samantha', lang: 'en-US', voiceURI: 'samantha-en', localService: true },
+      { name: 'Generic', lang: '', voiceURI: 'generic-voice', localService: true },
+    ];
+    synth.dispatchVoicesChanged();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.ok(dom.targetSel.innerHTML.includes('<optgroup label="Spanish voices">'));
+    assert.ok(dom.targetSel.innerHTML.includes('paulina-mx'));
+    assert.ok(dom.targetSel.innerHTML.includes('<optgroup label="Other browser voices">'));
+    assert.ok(dom.targetSel.innerHTML.includes('samantha-en'));
+    assert.ok(dom.targetSel.innerHTML.includes('generic-voice'));
+    assert.ok(dom.baseSel.innerHTML.includes('<optgroup label="English voices">'));
+    assert.ok(dom.baseSel.innerHTML.includes('<optgroup label="Other browser voices">'));
+    assert.equal(dom.noteEl.hidden, true);
+
+    // Player dropdown also exposes both optgroups
+    readPlayer.syncPlayerVoiceOptions();
+    assert.ok(playerSel.innerHTML.includes('<optgroup label="Spanish voices">'));
+    assert.ok(playerSel.innerHTML.includes('<optgroup label="Other browser voices">'));
+    assert.ok(playerSel.innerHTML.includes('samantha-en'));
+  });
+
+  it('shows actionable inline hint when 0 browser voices are reported and refreshes on button click', async () => {
+    const dom = mountSettingsTtsDom();
+    const { synth, state } = createMockSynth([]);
+    globalThis.window.speechSynthesis = synth;
+
+    await settingsTts.populateVoiceSelects('browser', {
+      tts: { provider: 'browser', ready: true, voices: {} },
+      activePair: EN_ES_PAIR,
+      remoteVoices: [],
+      timeoutMs: 30,
+    });
+
+    assert.equal(dom.noteEl.hidden, false);
+    assert.ok(dom.noteEl.textContent.includes('0 Web Speech voices'));
+
+    // Wire section and click Refresh voices after voices become available
+    settingsTts.wireTtsSection({
+      tts: { provider: 'browser', ready: true, voices: {} },
+      activePair: EN_ES_PAIR,
+      ttsVoicesPayload: { voices: [] },
+    });
+    state.voices = [
+      { name: 'Samantha', lang: 'en-US', voiceURI: 'samantha-en', localService: true },
+    ];
+    dom.refreshBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Only English voice installed -> Spanish select still exposes it in "Other browser voices" + info note
+    assert.ok(dom.targetSel.innerHTML.includes('<optgroup label="Other browser voices">'));
+    assert.ok(dom.targetSel.innerHTML.includes('samantha-en'));
+    assert.equal(dom.noteEl.hidden, false);
+    assert.ok(dom.noteEl.textContent.includes('Other browser voices'));
+    assert.ok(dom.testResultEl.textContent.includes('Found 1 browser voice'));
+  });
+
+  it('previews chosen target and base voices and surfaces real playback errors', () => {
+    const dom = mountSettingsTtsDom();
+    const esVoice = { name: 'Monica', lang: 'es-ES', voiceURI: 'monica-local', localService: true };
+    const enVoice = { name: 'Samantha', lang: 'en-US', voiceURI: 'samantha-local', localService: true };
+    const { synth, state } = createMockSynth([esVoice, enVoice]);
+    globalThis.window.speechSynthesis = synth;
+
+    settingsTts.wireTtsSection({
+      tts: { provider: 'browser', ready: true, voices: {} },
+      activePair: EN_ES_PAIR,
+      ttsVoicesPayload: { voices: [] },
+    });
+
+    // Pick Monica for target and Samantha for base
+    dom.targetSel.value = 'monica-local';
+    dom.baseSel.value = 'samantha-local';
+
+    dom.previewTargetBtn.click();
+    assert.equal(state.spoken.length, 1);
+    assert.equal(state.spoken[0].voice.voiceURI, 'monica-local');
+    state.spoken[0].onstart?.();
+    assert.ok(dom.testResultEl.textContent.includes('Playing Spanish voice'));
+    state.spoken[0].onend?.();
+    assert.ok(dom.testResultEl.textContent.includes('Played Spanish voice'));
+
+    // Preview base voice and simulate not-allowed error
+    state.speaking = false;
+    dom.previewBaseBtn.click();
+    assert.equal(state.spoken.length, 2);
+    assert.equal(state.spoken[1].voice.voiceURI, 'samantha-local');
+    // Force error on primary and fallback (if any)
+    state.spoken[1].onerror?.({ error: 'not-allowed' });
+    if (state.spoken.length === 3) {
+      state.spoken[2].onerror?.({ error: 'not-allowed' });
+    }
+    assert.ok(dom.testResultEl.className.includes('err'));
+    assert.ok(dom.testResultEl.textContent.includes('not-allowed'));
+  });
+});
+
+describe('synchronous user-gesture speak() and readAloud() when getVoices() is empty', () => {
+  it('calls synth.speak() synchronously when idle even if getVoices() returns [] (voice=null, lang set)', () => {
+    const { synth, state } = createMockSynth([]);
+    globalThis.window.speechSynthesis = synth;
+
+    // 1. Single-word / snippet speak()
+    speak('Hola mundo', 'target');
+    assert.equal(state.spoken.length, 1, 'speak() must invoke synth.speak() synchronously within user gesture');
+    assert.equal(state.spoken[0].voice, null);
+    assert.equal(state.spoken[0].lang, 'es-ES');
+    state.spoken[0].onend?.();
+    state.speaking = false;
+
+    // 2. Full-article readAloud()
+    const s1 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Buenos días')]);
+    proseSentences = [s1];
+    const readPromise = readAloud(s1);
+    assert.equal(state.spoken.length, 2, 'readAloud() must invoke first synth.speak() synchronously when idle');
+    assert.equal(state.spoken[1].voice, null);
+    assert.equal(state.spoken[1].lang, 'es-ES');
+    state.spoken[1].onstart?.();
+    state.spoken[1].onend?.();
+    return readPromise.then(() => {
+      assert.equal(reader.state, 'idle');
+    });
+  });
+
+  it('uses user-selected voice in both speak() and readAloud() and formats error codes clearly', async () => {
+    const esVoice = { name: 'Paulina', lang: 'es_MX', voiceURI: 'paulina-mx', localService: true };
+    const { synth, state } = createMockSynth([esVoice]);
+    globalThis.window.speechSynthesis = synth;
+    setVoiceOverride('target', 'paulina-mx');
+    pickVoice();
+
+    speak('Gracias', 'target');
+    assert.equal(state.spoken.length, 1);
+    assert.equal(state.spoken[0].voice.voiceURI, 'paulina-mx');
+    assert.equal(state.spoken[0].lang, 'es-MX');
+    state.spoken[0].onend?.();
+    state.speaking = false;
+
+    const s1 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Hasta luego')]);
+    proseSentences = [s1];
+    const p = readAloud(s1);
+    assert.equal(state.spoken.length, 2);
+    assert.equal(state.spoken[1].voice.voiceURI, 'paulina-mx');
+    state.spoken[1].onstart?.();
+    state.spoken[1].onend?.();
+    await p;
+
+    assert.ok(formatSpeechErrorMessage('not-allowed').includes('not-allowed'));
+    assert.ok(formatSpeechErrorMessage('synthesis-failed').includes('synthesis-failed'));
+    assert.ok(formatSpeechErrorMessage('startup-timeout').includes('startup-timeout'));
   });
 });

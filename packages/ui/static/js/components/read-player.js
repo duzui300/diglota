@@ -9,14 +9,17 @@ import { onReadingModeChanged } from '../lib/events.js';
 import {
   getLanguagePair,
   getVoiceOverride,
-  listVoicesFor,
+  normalizeLocaleTag,
+  partitionVoicesFor,
   setVoiceOverride,
+  targetName,
 } from '../lib/language.js';
 import {
   clearPrefetchCache,
   formatRateLabel,
   getTargetVoice,
   getTtsConfig,
+  notifyVoicesSynced,
   pickVoice,
   registerVoicesSyncedHook,
 } from '../lib/speech-engine.js';
@@ -55,13 +58,32 @@ export function syncPlayerVoiceOptions() {
   const ttsConfig = getTtsConfig();
   const pair = getLanguagePair();
   const savedTarget = getVoiceOverride('target', pair.id);
-  const options = [];
+  const flatValues = [];
+  const htmlParts = [];
+  const sigParts = [];
+
+  const pushOption = (value, label) => {
+    flatValues.push(value);
+    sigParts.push(`${value}=${label}`);
+    htmlParts.push(`<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`);
+  };
+
+  const pushGroup = (groupLabel, items) => {
+    if (!items.length) return;
+    sigParts.push(`[${groupLabel}]`);
+    const optsHtml = items.map((item) => {
+      flatValues.push(item.value);
+      sigParts.push(`${item.value}=${item.label}`);
+      return `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`;
+    }).join('');
+    htmlParts.push(`<optgroup label="${escapeHtml(groupLabel)}">${optsHtml}</optgroup>`);
+  };
 
   if (ttsConfig.provider !== 'browser' && ttsConfig.ready) {
     const engineLabel = ttsConfig.provider === 'kokoro'
       ? 'Kokoro'
       : (ttsConfig.provider === 'openedai' ? 'OpenedAI' : (ttsConfig.provider === 'openai' ? 'OpenAI' : 'Neural'));
-    options.push({ value: '', label: `${engineLabel}: Auto` });
+    pushOption('', `${engineLabel}: Auto`);
     const list = ttsConfig.remoteVoices.length ? ttsConfig.remoteVoices : [
       { id: 'alloy', name: 'Alloy' },
       { id: 'nova', name: 'Nova' },
@@ -70,34 +92,42 @@ export function syncPlayerVoiceOptions() {
     for (const v of list) {
       const id = String(v.id || v.name || '').trim();
       if (!id) continue;
-      options.push({ value: id, label: `${engineLabel}: ${v.name || id}` });
+      pushOption(id, `${engineLabel}: ${v.name || id}`);
     }
-    if (savedTarget && !options.some((o) => o.value === savedTarget)) {
-      options.push({ value: savedTarget, label: `${engineLabel}: ${savedTarget}` });
+    if (savedTarget && !flatValues.includes(savedTarget)) {
+      pushOption(savedTarget, `${engineLabel}: ${savedTarget}`);
     }
   } else {
     const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
     const allVoices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-    const ranked = listVoicesFor(allVoices, 'target');
+    const { matching, other } = partitionVoicesFor(allVoices, 'target');
     const targetVoice = getTargetVoice();
     const autoLabel = targetVoice ? `Auto (${targetVoice.name})` : 'Auto (Browser)';
-    options.push({ value: '', label: autoLabel });
-    for (const v of ranked.slice(0, 24)) {
+    pushOption('', autoLabel);
+
+    const toVoiceOption = (v) => {
       const val = v.voiceURI || v.name;
-      if (!val) continue;
-      const langTag = v.lang ? ` (${v.lang})` : '';
-      options.push({ value: val, label: `${v.name}${langTag}` });
+      if (!val) return null;
+      const normLang = normalizeLocaleTag(v.lang);
+      const langTag = normLang ? ` (${normLang})` : '';
+      return { value: val, label: `${v.name || val}${langTag}` };
+    };
+    const matchingOpts = matching.slice(0, 32).map(toVoiceOption).filter(Boolean);
+    const otherOpts = other.slice(0, 48).map(toVoiceOption).filter(Boolean);
+    pushGroup(`${targetName()} voices`, matchingOpts);
+    pushGroup('Other browser voices', otherOpts);
+
+    if (savedTarget && !flatValues.includes(savedTarget)) {
+      pushOption(savedTarget, savedTarget);
     }
   }
 
-  const signature = options.map((o) => `${o.value}=${o.label}`).join('|');
+  const signature = sigParts.join('|');
   if (select.dataset.sig !== signature) {
-    select.innerHTML = options
-      .map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`)
-      .join('');
+    select.innerHTML = htmlParts.join('');
     select.dataset.sig = signature;
   }
-  select.value = options.some((o) => o.value === savedTarget) ? savedTarget : '';
+  select.value = flatValues.includes(savedTarget) ? savedTarget : '';
 }
 
 export function syncPlayerUi() {
@@ -213,7 +243,7 @@ export function initSpeech() {
       voicesChangedBound = true;
       window.speechSynthesis.addEventListener?.('voiceschanged', () => {
         pickVoice();
-        syncPlayerVoiceOptions();
+        notifyVoicesSynced(window.speechSynthesis.getVoices?.() || []);
       });
     }
   }

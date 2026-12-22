@@ -23,9 +23,11 @@ import {
 export const RATE_STEPS = [0.6, 0.75, 0.9, 1.0, 1.2, 1.5];
 
 const CANCELED_ERRORS = new Set(['interrupted', 'canceled', 'cancelled']);
-const VOICE_LOAD_TIMEOUT_MS = 400;
+const NO_FALLBACK_ERRORS = new Set(['not-allowed', 'audio-busy', 'audio-hardware']);
+const VOICE_LOAD_TIMEOUT_MS = 1200;
+const VOICE_POLL_INTERVAL_MS = 120;
 const POST_CANCEL_DELAY_MS = 40;
-const STARTUP_TIMEOUT_MS = 2800;
+const STARTUP_TIMEOUT_MS = 4500;
 const MAX_PREFETCH_ENTRIES = 6;
 
 let targetVoice = null;
@@ -33,6 +35,7 @@ let baseVoice = null;
 let missingVoiceWarned = false;
 let fallbackWarned = false;
 let onVoicesSynced = null;
+const voicesSyncedListeners = new Set();
 
 // Retained references to prevent GC from dropping onend/onerror callbacks.
 let activeUtterance = null;
@@ -65,6 +68,52 @@ let snippetTtsController = null;
 
 export function registerVoicesSyncedHook(fn) {
   onVoicesSynced = typeof fn === 'function' ? fn : null;
+}
+
+export function subscribeVoicesChanged(fn) {
+  if (typeof fn !== 'function') return () => {};
+  voicesSyncedListeners.add(fn);
+  return () => {
+    voicesSyncedListeners.delete(fn);
+  };
+}
+
+export function notifyVoicesSynced(voices = null) {
+  onVoicesSynced?.(voices);
+  for (const fn of Array.from(voicesSyncedListeners)) {
+    try { fn(voices); } catch (err) {
+      logWarn('speech', 'Voice sync listener failed', err);
+    }
+  }
+}
+
+export function formatSpeechErrorMessage(errorCode) {
+  const code = String(errorCode || '').trim().toLowerCase();
+  if (code === 'not-allowed') {
+    return 'Browser blocked speech playback (not-allowed). Click Play again or check browser audio permissions.';
+  }
+  if (code === 'audio-busy' || code === 'audio-hardware') {
+    return `Audio output is unavailable (${code}). Check your system audio device and try again.`;
+  }
+  if (code === 'voice-unavailable' || code === 'language-unavailable') {
+    return `Selected browser voice is unavailable (${code}). Choose another voice in Settings.`;
+  }
+  if (code === 'network') {
+    return 'Network voice failed (network). Try a local browser voice in Settings.';
+  }
+  if (code === 'synthesis-unavailable' || code === 'synthesis-failed') {
+    return `Browser speech synthesis failed (${code}). Check OS TTS voices or configure a TTS server in Settings.`;
+  }
+  if (code === 'startup-timeout' || code === 'timed out') {
+    return 'Browser speech did not start (startup-timeout). Check OS TTS voices or choose another voice in Settings.';
+  }
+  if (code === 'playback-timeout') {
+    return 'Browser speech stalled before finishing (playback-timeout). Try another voice in Settings.';
+  }
+  if (code) {
+    return `Speech synthesis error (${code}).`;
+  }
+  return 'Speech synthesis error.';
 }
 
 export function isAbortError(err) {
@@ -294,40 +343,67 @@ export function pickVoice() {
   return { targetVoice, baseVoice };
 }
 
-export function ensureVoicesLoaded(timeoutMs = VOICE_LOAD_TIMEOUT_MS) {
+export function ensureVoicesLoaded(
+  timeoutMs = VOICE_LOAD_TIMEOUT_MS,
+  { pollIntervalMs = VOICE_POLL_INTERVAL_MS } = {},
+) {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   if (!synth || typeof synth.getVoices !== 'function') {
     return Promise.resolve([]);
   }
-  const immediate = synth.getVoices();
-  if (Array.isArray(immediate) && immediate.length > 0) {
+  const readVoices = () => {
+    try {
+      const list = synth.getVoices();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  };
+  const immediate = readVoices();
+  if (immediate.length > 0) {
     pickVoice();
     return Promise.resolve(immediate);
   }
+  const maxWait = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) >= 0
+    ? Number(timeoutMs)
+    : VOICE_LOAD_TIMEOUT_MS;
+  const pollMs = Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) > 0
+    ? Math.min(Number(pollIntervalMs), Math.max(20, maxWait || 20))
+    : VOICE_POLL_INTERVAL_MS;
+
   return new Promise((resolve) => {
     let settled = false;
     let timer = null;
+    let pollTimer = null;
     const finish = () => {
       if (settled) return;
       settled = true;
       if (timer !== null) clearTimeout(timer);
+      if (pollTimer !== null) clearInterval(pollTimer);
       if (typeof synth.removeEventListener === 'function') {
         try { synth.removeEventListener('voiceschanged', onChanged); } catch (err) {
           logWarn('speech', 'Failed to remove voiceschanged listener', err);
         }
       }
-      const loaded = typeof synth.getVoices === 'function' ? (synth.getVoices() || []) : [];
+      const loaded = readVoices();
       pickVoice();
-      onVoicesSynced?.();
+      notifyVoicesSynced(loaded);
       resolve(loaded);
     };
-    const onChanged = () => finish();
+    const onChanged = () => {
+      if (readVoices().length > 0) finish();
+    };
     if (typeof synth.addEventListener === 'function') {
       try { synth.addEventListener('voiceschanged', onChanged); } catch (err) {
         logWarn('speech', 'Failed to bind voiceschanged listener', err);
       }
     }
-    timer = setTimeout(finish, Math.max(0, Number(timeoutMs) || VOICE_LOAD_TIMEOUT_MS));
+    if (maxWait > 0) {
+      pollTimer = setInterval(() => {
+        if (readVoices().length > 0) finish();
+      }, pollMs);
+    }
+    timer = setTimeout(finish, maxWait);
   });
 }
 
@@ -471,6 +547,8 @@ function detachUtteranceHandlers(utterance) {
   utterance.onend = null;
   utterance.onerror = null;
   utterance.onboundary = null;
+  utterance.onmark = null;
+  utterance.onresume = null;
 }
 
 function scheduleSpeakWithCancelGuard(synth, isValid, onSpeak) {
@@ -554,11 +632,14 @@ export function speakChunkWebSpeech(
         return true;
       };
 
-      utterance.onstart = () => {
+      const markStarted = () => {
         if (utterance !== currentUtterance || settled) return;
         started = true;
         clearStartupTimer();
       };
+      utterance.onstart = markStarted;
+      utterance.onmark = markStarted;
+      utterance.onresume = markStarted;
       utterance.onend = () => {
         if (utterance !== currentUtterance) return;
         finish({ status: 'ok' });
@@ -570,20 +651,16 @@ export function speakChunkWebSpeech(
           finish({ status: 'canceled', error: errCode });
           return;
         }
-        if (tryFallback(errCode || 'synthesis-failed')) return;
+        if (!NO_FALLBACK_ERRORS.has(errCode) && tryFallback(errCode || 'synthesis-failed')) return;
         finish({ status: 'error', error: errCode || 'synthesis-failed' });
       };
-      if (typeof onBoundary === 'function') {
-        utterance.onboundary = (event) => {
-          if (utterance !== currentUtterance || !isTokenValid()) return;
-          if (!started) {
-            started = true;
-            clearStartupTimer();
-          }
-          if (!event || (event.name && event.name !== 'word')) return;
-          if (typeof event.charIndex === 'number') onBoundary(event.charIndex);
-        };
-      }
+      utterance.onboundary = (event) => {
+        if (utterance !== currentUtterance || !isTokenValid()) return;
+        if (!started) markStarted();
+        if (typeof onBoundary !== 'function') return;
+        if (!event || (event.name && event.name !== 'word')) return;
+        if (typeof event.charIndex === 'number') onBoundary(event.charIndex);
+      };
 
       const startChunk = () => {
         if (utterance !== currentUtterance || settled || !isTokenValid()) {
@@ -794,11 +871,19 @@ export function speakViaWebSpeech(
   role,
   rate,
   isValid,
-  { startupTimeoutMs = STARTUP_TIMEOUT_MS } = {},
+  {
+    startupTimeoutMs = STARTUP_TIMEOUT_MS,
+    voiceOverride,
+    onStart = null,
+    onEnd = null,
+    onError = null,
+  } = {},
 ) {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   if (!synth) {
-    toast('This browser has no speech synthesis', 'err');
+    const msg = 'This browser has no speech synthesis';
+    toast(msg, 'err');
+    onError?.('unsupported', msg);
     return;
   }
 
@@ -807,9 +892,9 @@ export function speakViaWebSpeech(
     ? startupTimeoutMs
     : STARTUP_TIMEOUT_MS;
 
-  const attemptSpeak = (voiceOverride, allowFallback) => {
+  const attemptSpeak = (overrideVoice, allowFallback) => {
     if (!isValid()) return;
-    const utterance = utteranceFor(cleaned, roleKey, rate, { voiceOverride });
+    const utterance = utteranceFor(cleaned, roleKey, rate, { voiceOverride: overrideVoice });
     activeUtterance = utterance;
     let started = false;
 
@@ -829,15 +914,23 @@ export function speakViaWebSpeech(
       return true;
     };
 
-    utterance.onstart = () => {
+    const markStarted = () => {
       if (activeUtterance !== utterance) return;
-      started = true;
-      clearStartupTimer();
+      if (!started) {
+        started = true;
+        clearStartupTimer();
+        onStart?.(utterance);
+      }
     };
+    utterance.onstart = markStarted;
+    utterance.onboundary = markStarted;
+    utterance.onmark = markStarted;
+    utterance.onresume = markStarted;
     utterance.onend = () => {
       if (activeUtterance === utterance) {
         clearStartupTimer();
         activeUtterance = null;
+        onEnd?.(utterance);
       }
     };
     utterance.onerror = (event) => {
@@ -846,10 +939,11 @@ export function speakViaWebSpeech(
       activeUtterance = null;
       const errCode = String(event?.error || '').toLowerCase();
       if (!isValid() || CANCELED_ERRORS.has(errCode)) return;
-      if (tryFallback(errCode || 'synthesis-failed')) return;
-      if (errCode) {
-        toast(`Speech error (${errCode})`, 'err');
-      }
+      if (!NO_FALLBACK_ERRORS.has(errCode) && tryFallback(errCode || 'synthesis-failed')) return;
+      const detail = errCode || 'synthesis-failed';
+      const msg = formatSpeechErrorMessage(detail);
+      toast(msg, 'err');
+      onError?.(detail, msg);
     };
 
     scheduleSpeakWithCancelGuard(synth, () => isValid() && activeUtterance === utterance, () => {
@@ -864,7 +958,9 @@ export function speakViaWebSpeech(
           }
         }
         activeUtterance = null;
-        toast('Speech error (timed out)', 'err');
+        const msg = formatSpeechErrorMessage('startup-timeout');
+        toast(msg, 'err');
+        onError?.('startup-timeout', msg);
       }, effectiveStartupMs);
       if (typeof activeStartupTimer?.unref === 'function') {
         activeStartupTimer.unref();
@@ -874,30 +970,30 @@ export function speakViaWebSpeech(
       } catch (err) {
         clearStartupTimer();
         activeUtterance = null;
-        const msg = err?.message || 'speak-threw';
-        if (tryFallback(msg)) return;
-        toast(`Speech error (${msg})`, 'err');
+        const detail = err?.message || 'speak-threw';
+        if (tryFallback(detail)) return;
+        const msg = formatSpeechErrorMessage(detail);
+        toast(msg, 'err');
+        onError?.(detail, msg);
       }
     });
   };
 
-  const runSpeak = () => {
-    if (!isValid()) return;
-    attemptSpeak(undefined, true);
-    if (roleKey === 'target' && !targetVoice && !missingVoiceWarned) {
-      missingVoiceWarned = true;
-      toast(`No ${targetName()} voice is installed. Using the default.`);
-    }
-  };
-
+  // Pick voices synchronously and speak immediately within the user gesture
+  // call stack (never defer behind ensureVoicesLoaded, which breaks Chromium/
+  // Safari user activation). If getVoices() is empty, utter with voice=null
+  // and lang set so OS default TTS can speak, while loading voices in the
+  // background for future utterances and voice pickers.
   const immediateVoices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-  if (Array.isArray(immediateVoices) && immediateVoices.length > 0) {
-    pickVoice();
-    runSpeak();
-    return;
+  pickVoice();
+  if (!Array.isArray(immediateVoices) || immediateVoices.length === 0) {
+    ensureVoicesLoaded().catch(() => {});
   }
 
-  ensureVoicesLoaded().then(() => {
-    runSpeak();
-  });
+  if (!isValid()) return;
+  attemptSpeak(voiceOverride, true);
+  if (voiceOverride === undefined && roleKey === 'target' && !targetVoice && !missingVoiceWarned) {
+    missingVoiceWarned = true;
+    toast(`No ${targetName()} voice is installed. Using the default.`);
+  }
 }

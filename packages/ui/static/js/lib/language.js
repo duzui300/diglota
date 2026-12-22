@@ -616,8 +616,14 @@ const VOICE_ENHANCED_RE = /\b(premium|enhanced|siri|wavenet|studio|hd)\b/i;
 const VOICE_PROVIDER_RE = /\b(google|microsoft|apple|aria|jenny|guy|dalia|elena|alvaro|nanami|keita|sunhi|injoon)\b/i;
 const VOICE_COMPACT_RE = /\b(compact|espeak|festival|mbrola|flite|pico|eloquence)\b/i;
 
+export function normalizeLocaleTag(tag) {
+  return String(tag || '').trim().replace(/_/g, '-');
+}
+
 export function scoreVoice(voice, roleOrProfile = 'target') {
-  if (!voice || !voice.lang) return -1;
+  if (!voice) return -1;
+  const rawLang = normalizeLocaleTag(voice.lang);
+  if (!rawLang) return -1;
   const profile = (roleOrProfile && typeof roleOrProfile === 'object')
     ? roleOrProfile
     : ttsProfile(roleOrProfile);
@@ -625,8 +631,8 @@ export function scoreVoice(voice, roleOrProfile = 'target') {
     ? profile.tts_locales
     : [profile.code].filter(Boolean);
 
-  const normalize = (tag) => String(tag || '').replace(/_/g, '-').toLowerCase();
-  const vLang = normalize(voice.lang);
+  const normalize = (tag) => normalizeLocaleTag(tag).toLowerCase();
+  const vLang = normalize(rawLang);
   const code = normalize(profile.code || '');
   const specific = locales.filter((loc) => loc.includes('-') || loc.includes('_')).map(normalize);
 
@@ -647,6 +653,7 @@ export function scoreVoice(voice, roleOrProfile = 'target') {
   if (localeScore < 0) {
     for (let i = 0; i < locales.length; i += 1) {
       const want = normalize(locales[i]);
+      if (!want) continue;
       const re = new RegExp(`^${escapeRegExp(want)}(?:$|-)`, 'i');
       if (re.test(vLang)) {
         localeScore = 55 - Math.min(i * 4, 20);
@@ -679,6 +686,41 @@ export function listVoicesFor(voices, role = 'target') {
     .map((item) => item.voice);
 }
 
+export function partitionVoicesFor(voices, role = 'target') {
+  const list = Array.isArray(voices) ? voices : [];
+  if (!list.length) return { matching: [], other: [] };
+  const profile = ttsProfile(role);
+  const matchingItems = [];
+  const otherItems = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const voice = list[index];
+    if (!voice || (!voice.voiceURI && !voice.name)) continue;
+    const score = scoreVoice(voice, profile);
+    if (score >= 0) {
+      matchingItems.push({ voice, score, index });
+    } else {
+      otherItems.push({ voice, index });
+    }
+  }
+  matchingItems.sort((a, b) => (b.score - a.score) || (a.index - b.index));
+  otherItems.sort((a, b) => {
+    const aLocal = a.voice.localService === true ? 1 : 0;
+    const bLocal = b.voice.localService === true ? 1 : 0;
+    if (aLocal !== bLocal) return bLocal - aLocal;
+    const aLang = normalizeLocaleTag(a.voice.lang).toLowerCase();
+    const bLang = normalizeLocaleTag(b.voice.lang).toLowerCase();
+    if (aLang !== bLang) return aLang.localeCompare(bLang);
+    const aName = String(a.voice.name || a.voice.voiceURI || '').toLowerCase();
+    const bName = String(b.voice.name || b.voice.voiceURI || '').toLowerCase();
+    if (aName !== bName) return aName.localeCompare(bName);
+    return a.index - b.index;
+  });
+  return {
+    matching: matchingItems.map((item) => item.voice),
+    other: otherItems.map((item) => item.voice),
+  };
+}
+
 export function pickVoiceFor(voices, role, preferredName = '') {
   const list = Array.isArray(voices) ? voices : [];
   if (!list.length) return null;
@@ -686,11 +728,12 @@ export function pickVoiceFor(voices, role, preferredName = '') {
   const override = String(preferredName || getVoiceOverride(role) || '').trim();
   if (override) {
     const lower = override.toLowerCase();
+    const normOverride = normalizeLocaleTag(override).toLowerCase();
     const byUri = list.find((v) => v && v.voiceURI && String(v.voiceURI).toLowerCase() === lower);
     if (byUri) return byUri;
     const byName = list.find((v) => v && v.name && String(v.name).toLowerCase() === lower);
     if (byName) return byName;
-    const byLang = list.find((v) => v && v.lang && String(v.lang).replace(/_/g, '-').toLowerCase() === lower);
+    const byLang = list.find((v) => v && v.lang && normalizeLocaleTag(v.lang).toLowerCase() === normOverride);
     if (byLang) return byLang;
   }
 
@@ -699,9 +742,11 @@ export function pickVoiceFor(voices, role, preferredName = '') {
 }
 
 export function ttsLangFor(role, voice) {
-  if (voice && voice.lang) return voice.lang;
+  const voiceLang = normalizeLocaleTag(voice?.lang);
+  if (voiceLang) return voiceLang;
   const profile = ttsProfile(role);
-  return (profile.tts_locales && profile.tts_locales[0]) || profile.code || 'en-US';
+  const firstLocale = normalizeLocaleTag(profile.tts_locales && profile.tts_locales[0]);
+  return firstLocale || normalizeLocaleTag(profile.code) || 'en-US';
 }
 
 export function ttsRateFor(role) {
