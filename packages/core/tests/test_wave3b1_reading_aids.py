@@ -314,3 +314,145 @@ def test_prompts_reflect_pair_reading_aids() -> None:
     assert "pronunciation_note" in tutor._GLOSS_SYSTEM_TEMPLATE
     assert "reading" in tutor._GLOSS_SYSTEM_TEMPLATE
     assert "hanja" in tutor._GLOSS_SYSTEM_TEMPLATE
+
+
+# --------------------------------------------------------------------------- #
+# 6. Wave 11B: Ruby span merging, Korean Hanja routing, and non-body {base|aid}
+# --------------------------------------------------------------------------- #
+
+
+def test_ruby_okurigana_merging_preserves_offsets_gloss_and_roundtrip() -> None:
+    en_ja = get_pair("en-ja")
+    samples = [
+        ("I like to {食|た}べる (*eat*) here.", "食べる", "eat", [("食", "た", 0, 1)]),
+        ("Drink お{茶|ちゃ} (*tea*) daily.", "お茶", "tea", [("茶", "ちゃ", 1, 2)]),
+        (
+            "Good {食|た}べ{物|もの} (*food*) is nice.",
+            "食べ物",
+            "food",
+            [("食", "た", 0, 1), ("物", "もの", 2, 3)],
+        ),
+    ]
+    for raw, expected_text, expected_gloss, expected_anns in samples:
+        spans = diglot.parse_spans(raw, pair=en_ja)
+        ja_spans = [s for s in spans if s.lang == "ja"]
+        assert len(ja_spans) == 1, f"expected 1 merged ja span for {raw!r}, got {ja_spans}"
+        ja = ja_spans[0]
+        assert ja.text.strip() == expected_text
+        assert ja.gloss == expected_gloss
+        assert ja.annotations is not None
+        assert [
+            (a["base"], a["aid"], a["start"], a["end"]) for a in ja.annotations
+        ] == expected_anns
+        for ann in ja.annotations:
+            assert ja.text[ann["start"] : ann["end"]] == ann["base"]
+
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Ruby Okurigana\n"
+        "- **Language Pair:** en-ja\n\n"
+        "# Ruby Okurigana\n\n"
+        "We like {食|た}べる (*eat*) and お{茶|ちゃ} (*tea*) with {食|た}べ{物|もの} (*food*).\n"
+    )
+    art = diglot.parse_article(md, fallback_slug="ruby-okurigana", pair=en_ja)
+    assert art is not None
+    exported = transfer.lesson_markdown(art)
+    assert "{食|た}べる" in exported
+    assert "お{茶|ちゃ}" in exported
+    assert "{食|た}べ{物|もの}" in exported
+
+
+def test_korean_hanja_routed_to_hanja_in_focus_pairs_glossary_and_api(tmp_path: Path) -> None:
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Korean Economy\n"
+        "- **Language Pair:** en-ko\n"
+        "- **Register:** essay\n"
+        "- **Level:** B1\n"
+        "- **Weave:** Mixed\n\n"
+        "# Korean Economy\n\n"
+        "Modern **{경제|經濟}** (*economy*) policy shapes **{사회|社會}** (*society*).\n"
+    )
+    en_ko = get_pair("en-ko")
+    article = diglot.parse_article(md, fallback_slug="ko-econ", pair=en_ko)
+    assert article is not None
+
+    focus = article.focus_pairs()
+    assert len(focus) == 2
+    by_term = {f.es: f for f in focus}
+    assert by_term["경제"].hanja == "經濟"
+    assert by_term["경제"].reading is None
+    assert by_term["경제"].to_dict().get("hanja") == "經濟"
+    assert "reading" not in by_term["경제"].to_dict()
+
+    g = glossary.Glossary(pair=en_ko).build([article], [])
+    entry = g.lookup("경제")
+    assert entry is not None
+    assert entry.hanja == "經濟"
+    assert entry.reading is None
+
+    app_state = server.App(Settings(corpus_dir=tmp_path / "corpus", data_dir=tmp_path / "data"))
+    client = TestClient(server.create_app(app_state))
+    try:
+        assert client.post("/api/settings", json={"active_pair": "en-ko"}).status_code == 200
+        res = client.post(
+            "/api/word/save",
+            json={
+                "term": "경제",
+                "gloss": "economy",
+                "hanja": "經濟",
+                "article_slug": "ko-econ",
+            },
+        )
+        assert res.status_code == 200
+        word = res.json()["word"]
+        assert word["hanja"] == "經濟"
+        assert word["reading"] is None
+    finally:
+        app_state.store.close()
+
+
+def test_non_body_ruby_stripping_heading_annotations_and_malformed_cleanup() -> None:
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** {東京|とうきょう} Morning\n"
+        "- **Language Pair:** en-ja\n\n"
+        "# {東京|とうきょう} Morning\n\n"
+        "## {商店街|しょうてんがい} Walk\n\n"
+        "We visited **{商店街|しょうてんがい}** (*shopping street*).\n\n"
+        "---\n\n"
+        "### POST-READING ANCHORS\n\n"
+        "**Recycled Vocabulary Box**\n\n"
+        "- **{新鮮|しんせん}** (*fresh*)\n"
+        "1. {新鮮|しんせん}な {魚|} and {|かな} market.\n\n"
+        "**Grammar Breakdown**\n\n"
+        "1. **{丁寧|ていねい}な {形|}:** Polite form.\n"
+        "- *Example:* {食|た}べる {例|} and {|だめ}\n"
+        "- *Explanation:* Uses {形|} cleanly.\n"
+    )
+    en_ja = get_pair("en-ja")
+    article = diglot.parse_article(md, fallback_slug="tokyo-morning", pair=en_ja)
+    assert article is not None
+    assert article.title == "東京 Morning"
+    assert "{" not in article.title and "|" not in article.title
+    assert "{" not in article.slug and "|" not in article.slug
+
+    headings = [b for b in article.blocks if b.kind == "h"]
+    assert len(headings) == 1
+    assert headings[0].plain == "商店街 Walk"
+    h_span = headings[0].spans[0]
+    assert h_span.annotations == [{"base": "商店街", "aid": "しょうてんがい", "start": 0, "end": 3}]
+
+    assert len(article.vocab) == 1
+    assert article.vocab[0].term == "新鮮"
+    assert "{" not in article.vocab[0].term
+    assert article.vocab[0].examples == ["{新鮮|しんせん}な 魚 and  market."]
+
+    assert len(article.grammar) == 1
+    assert "{形|}" not in article.grammar[0].title
+    assert "{丁寧|ていねい}" in article.grammar[0].title
+    assert "{例|}" not in (article.grammar[0].example or "")
+    assert "{|だめ}" not in (article.grammar[0].example or "")
+    assert "{食|た}べる" in (article.grammar[0].example or "")
+    assert "{形|}" not in (article.grammar[0].explanation or "")
+

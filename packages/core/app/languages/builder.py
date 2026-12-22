@@ -13,6 +13,36 @@ from .types import (
     union_word_patterns,
 )
 
+EN_ES_AMBIGUOUS = frozenset("no a me he son as has sea da la di mi si an".split())
+
+EN_FR_AMBIGUOUS = frozenset(
+    "a an on or as me son par pour art air fin plan point "
+    "simple general real possible impossible important culture history".split()
+)
+
+ES_FR_AMBIGUOUS = frozenset(
+    "a de en entre la le les me ni que se si son te tu un bien mal fin plan "
+    "real simple general social total final natural local central normal "
+    "original material cultural capital animal hotel base art air par sur".split()
+)
+
+EN_SUFFIXES_FOR_FR: tuple[str, ...] = ("ing", "ough", "ness", "ship", "ight", "ould")
+
+SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
+    ("en", "es"): EN_ES_AMBIGUOUS,
+    ("en", "fr"): EN_FR_AMBIGUOUS,
+    ("es", "fr"): ES_FR_AMBIGUOUS,
+}
+
+SAME_SCRIPT_SUFFIX_OVERRIDES: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
+    ("en", "fr"): {"en": EN_SUFFIXES_FOR_FR},
+}
+
+
+def _pair_key(code_a: str, code_b: str) -> tuple[str, str]:
+    a, b = code_a.strip().lower(), code_b.strip().lower()
+    return (a, b) if a <= b else (b, a)
+
 
 def default_shelves(
     base: LanguageProfile, target: LanguageProfile
@@ -74,16 +104,32 @@ def build_pair(
                 target_script=target.script,
             )
         else:
+            key = _pair_key(base.code, target.code)
+            default_ambig = SAME_SCRIPT_AMBIGUOUS_WORDS.get(key, frozenset())
+            resolved_ambig = default_ambig | ambiguous_words
+            suffix_overrides = SAME_SCRIPT_SUFFIX_OVERRIDES.get(key, {})
+            resolved_base_suffixes = (
+                suffix_overrides.get(base.code.strip().lower(), base.hmm_suffixes)
+                if base_suffixes is None
+                else base_suffixes
+            )
+            resolved_target_suffixes = (
+                suffix_overrides.get(target.code.strip().lower(), target.hmm_suffixes)
+                if target_suffixes is None
+                else target_suffixes
+            )
             segmenter = SameScriptHMMSegmenter(
                 base_code=base.code,
                 target_code=target.code,
                 base_words=base.hmm_words or base.stopwords,
                 target_words=target.hmm_words or target.stopwords,
-                ambiguous_words=ambiguous_words,
+                ambiguous_words=resolved_ambig,
                 target_accents=target.accent_chars,
                 base_accents=base.accent_chars,
-                target_suffixes=target.hmm_suffixes if target_suffixes is None else target_suffixes,
-                base_suffixes=base.hmm_suffixes if base_suffixes is None else base_suffixes,
+                target_suffixes=resolved_target_suffixes,
+                base_suffixes=resolved_base_suffixes,
+                target_proclitics=target.hmm_proclitics,
+                base_proclitics=base.hmm_proclitics,
                 word_re=union_word_patterns(base.word_pattern, target.word_pattern),
             )
 

@@ -22,12 +22,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "core"
 
 from app import diglot
 from app.config import corpus_dir
-from app.languages import LanguagePair, get_pair_or_default
+from app.diglot.spans import _ITALIC_GLOSS_RE, _clean_gloss
+from app.languages import LanguagePair, get_pair_or_default, script_predicate
+from app.languages.builder import SAME_SCRIPT_AMBIGUOUS_WORDS, _pair_key
+from app.lexicon import PairLexicon
 
 CORPUS = corpus_dir()
-SAME_SCRIPT_MIN_WORDS = 3
+LEXICONS = Path(__file__).resolve().parents[1] / "lexicons"
+SAME_SCRIPT_MIN_WORDS = 1
 CROSS_SCRIPT_MIN_WORDS = 1
 TOLERANCE = 0.34
+_HAS_WORD_CHAR_RE = re.compile(r"[^\W_]", re.UNICODE)
+_ANCHOR_SPLIT_RE = re.compile(
+    r"(?im)^(?:#{1,6}\s*(?:post[- ]reading\s+anchors|anchors)\b|\*\*\s*(?:recycled\s+vocabulary|grammar\s+breakdown)\b)"
+)
+_FRONT_MATTER_HEADING_RE = re.compile(
+    r"(?i)^#{1,6}\s+.*(?:article identification|article confirmation|article preview|article info)"
+)
 
 REQUIRED_FRONT_MATTER_KEYS: tuple[str, ...] = (
     "Article Title",
@@ -68,9 +79,176 @@ class CorpusQAReport:
 
 def _span_words(text: str, pair: LanguagePair) -> list[str]:
     if pair.base.script == pair.target.script:
-        return pair.target.word_re.findall(text)
+        word_re = pair.same_script_word_re or pair.target.word_re
+        return word_re.findall(text)
     combined = re.compile(f"(?:{pair.target.word_pattern})|(?:{pair.base.word_pattern})")
     return combined.findall(text)
+
+
+def _open_pair_lexicon(pair_id: str) -> PairLexicon | None:
+    db_path = LEXICONS / f"{pair_id}.db"
+    if not db_path.is_file():
+        return None
+    try:
+        return PairLexicon(db_path)
+    except Exception:
+        return None
+
+
+def _independent_word_signal(
+    word: str,
+    pair: LanguagePair,
+    lexicon: PairLexicon | None,
+) -> int:
+    """Return +1 for target evidence, -1 for base evidence, 0 for neutral/ambiguous.
+
+    Avoids self-grading with ``pair.segmenter.word_score()`` by relying on script
+    predicates (cross-script), unique accents, profile stopwords, proclitics, and
+    the independent offline SQLite pair lexicon.
+    """
+    if not word:
+        return 0
+    if pair.base.script != pair.target.script:
+        is_target = script_predicate(pair.target.script)
+        is_base = script_predicate(pair.base.script)
+        t_count = sum(1 for ch in word if is_target(ch) and not is_base(ch))
+        b_count = sum(1 for ch in word if is_base(ch) and not is_target(ch))
+        if t_count > b_count:
+            return 1
+        if b_count > t_count:
+            return -1
+        return 0
+
+    target_only_accents = pair.target.accent_chars - pair.base.accent_chars
+    base_only_accents = pair.base.accent_chars - pair.target.accent_chars
+    has_t_acc = any(ch in target_only_accents for ch in word)
+    has_b_acc = any(ch in base_only_accents for ch in word)
+    if has_t_acc and not has_b_acc:
+        return 1
+    if has_b_acc and not has_t_acc:
+        return -1
+
+    folded = pair.target.fold(word)
+    if not folded:
+        return 0
+
+    ambiguous = SAME_SCRIPT_AMBIGUOUS_WORDS.get(
+        _pair_key(pair.base.code, pair.target.code), frozenset()
+    )
+    if folded in ambiguous:
+        return 0
+
+    in_t_stop = folded in pair.target.folded_stopwords
+    in_b_stop = folded in pair.base.folded_stopwords
+    if in_t_stop and in_b_stop:
+        return 0
+    if in_t_stop:
+        return 1
+    if in_b_stop:
+        return -1
+
+    norm = folded.replace("’", "'")
+    base_proclitics = frozenset(p.replace("’", "'") for p in pair.base.hmm_proclitics)
+    target_proclitics = frozenset(p.replace("’", "'") for p in pair.target.hmm_proclitics)
+    for prefix in target_proclitics - base_proclitics:
+        if prefix and norm.startswith(prefix) and len(norm) > len(prefix):
+            return 1
+    for prefix in base_proclitics - target_proclitics:
+        if prefix and norm.startswith(prefix) and len(norm) > len(prefix):
+            return -1
+
+    in_b_hmm = folded in pair.base.hmm_words
+    in_t_hmm = folded in pair.target.hmm_words
+    if lexicon is not None and not in_b_hmm:
+        if lexicon.lookup(word, pair=pair) is not None:
+            return 1
+    if in_b_hmm and not in_t_hmm:
+        return -1
+    if in_t_hmm and not in_b_hmm:
+        return 1
+    return 0
+
+
+def _extract_body_source_glosses(text: str, pair: LanguagePair) -> list[str]:
+    """Extract inline ``(*gloss*)`` strings from the body portion of a Markdown lesson."""
+    anchor_match = _ANCHOR_SPLIT_RE.search(text)
+    body_text = text[: anchor_match.start()] if anchor_match else text
+    glosses: list[str] = []
+    in_front = False
+    in_code = False
+    for raw_line in body_text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or not stripped:
+            continue
+        if stripped.startswith("#"):
+            if _FRONT_MATTER_HEADING_RE.match(stripped):
+                in_front = True
+            else:
+                in_front = False
+            continue
+        if in_front:
+            if _FRONT_FIELD_RE.match(raw_line):
+                continue
+            in_front = False
+        for match in _ITALIC_GLOSS_RE.finditer(raw_line):
+            raw_inner = match.group(1)
+            cleaned = _clean_gloss(raw_inner)
+            if (
+                raw_inner.startswith("*")
+                and raw_inner.endswith("*")
+                and pair.segmenter.has_target_language(cleaned)
+            ):
+                continue
+            if cleaned:
+                glosses.append(cleaned)
+    return glosses
+
+
+def _audit_article_glosses(
+    article: diglot.Article,
+    pair: LanguagePair,
+    source_text: str | None,
+) -> list[str]:
+    """Check gloss hosts, dumped literal ``(gloss)`` text, and source-to-parsed counts."""
+    errors: list[str] = []
+    parsed_glosses: list[str] = []
+    base_span_texts: list[str] = []
+
+    for block in article.blocks:
+        if block.kind != "p":
+            continue
+        for span in block.spans:
+            if span.gloss:
+                parsed_glosses.append(span.gloss)
+                if not _HAS_WORD_CHAR_RE.search(span.text):
+                    errors.append(
+                        f"{article.slug}: punctuation-only gloss host {span.text!r} for gloss {span.gloss!r}"
+                    )
+            if span.lang == pair.base.code:
+                base_span_texts.append(span.text)
+
+    if source_text is not None:
+        source_glosses = _extract_body_source_glosses(source_text, pair)
+        if len(parsed_glosses) != len(source_glosses):
+            errors.append(
+                f"{article.slug}: gloss count mismatch (source={len(source_glosses)}, parsed={len(parsed_glosses)})"
+            )
+        remaining_attached = Counter(parsed_glosses)
+        for g in source_glosses:
+            if remaining_attached[g] > 0:
+                remaining_attached[g] -= 1
+                continue
+            needle = f"({g})"
+            for base_text in base_span_texts:
+                if needle in base_text:
+                    errors.append(
+                        f"{article.slug}: literal dumped gloss {needle!r} in base span {base_text.strip()[:80]!r}"
+                    )
+                    break
+    return errors
 
 
 def extract_front_matter_headers(text: str) -> dict[str, str]:
@@ -123,8 +301,11 @@ def run_qa(
     report = CorpusQAReport()
 
     md_files = sorted(target_dir.glob("*.md"))
-    if strict:
-        for md_path in md_files:
+    source_by_stem: dict[str, str] = {}
+    for md_path in md_files:
+        raw_text = md_path.read_text(encoding="utf-8", errors="replace")
+        source_by_stem[md_path.stem] = raw_text
+        if strict:
             report.errors.extend(validate_front_matter(md_path))
 
     articles = diglot.parse_corpus(target_dir)
@@ -133,60 +314,74 @@ def run_qa(
     levels_by_pair: dict[str, set[str]] = defaultdict(set)
     shelves_by_pair: dict[str, set[str]] = defaultdict(set)
     registers_by_pair_level: dict[tuple[str, str], set[str]] = defaultdict(set)
+    lexicons: dict[str, PairLexicon | None] = {}
 
-    for article in articles:
-        pair = get_pair_or_default(article.language_pair)
-        min_words = (
-            SAME_SCRIPT_MIN_WORDS
-            if pair.base.script == pair.target.script
-            else CROSS_SCRIPT_MIN_WORDS
-        )
-        bad = 0
-        spans = 0
-        for block in article.blocks:
-            if block.kind != "p":
-                continue
-            for span in block.spans:
-                words = _span_words(span.text, pair)
-                if len(words) < min_words:
-                    continue
-                spans += 1
-                is_target = pair.is_target_span(span.lang)
-                wrong = [
-                    w
-                    for w in words
-                    if (
-                        pair.segmenter.word_score(w) < 0
-                        if is_target
-                        else pair.segmenter.word_score(w) > 0
-                    )
-                ]
-                ratio = len(wrong) / len(words)
-                if ratio > TOLERANCE:
-                    bad += 1
-                    report.offenders.append(
-                        (article.slug, pair.id, span.lang, span.text.strip()[:110], ratio)
-                    )
-        report.total_bad += bad
-        report.total_spans += spans
-        report.lesson_rows.append((pair.id, article.slug, spans, bad))
-
-        if spans > 0 and (bad / spans) > TOLERANCE:
-            report.errors.append(
-                f"{article.slug}: suspect span rate {bad}/{spans} ({bad / spans:.1%}) exceeds tolerance {TOLERANCE:.0%}"
+    try:
+        for article in articles:
+            pair = get_pair_or_default(article.language_pair)
+            if pair.id not in lexicons:
+                lexicons[pair.id] = _open_pair_lexicon(pair.id)
+            lexicon = lexicons[pair.id]
+            min_words = (
+                SAME_SCRIPT_MIN_WORDS
+                if pair.base.script == pair.target.script
+                else CROSS_SCRIPT_MIN_WORDS
             )
+            bad = 0
+            spans = 0
+            for block in article.blocks:
+                if block.kind != "p":
+                    continue
+                for span in block.spans:
+                    words = _span_words(span.text, pair)
+                    if len(words) < min_words:
+                        continue
+                    spans += 1
+                    is_target = pair.is_target_span(span.lang)
+                    wrong = [
+                        w
+                        for w in words
+                        if (
+                            _independent_word_signal(w, pair, lexicon) < 0
+                            if is_target
+                            else _independent_word_signal(w, pair, lexicon) > 0
+                        )
+                    ]
+                    ratio = len(wrong) / len(words)
+                    if ratio > TOLERANCE:
+                        bad += 1
+                        report.offenders.append(
+                            (article.slug, pair.id, span.lang, span.text.strip()[:110], ratio)
+                        )
+            report.total_bad += bad
+            report.total_spans += spans
+            report.lesson_rows.append((pair.id, article.slug, spans, bad))
 
-        level_norm = (article.level or "").strip().upper()
-        if level_norm:
-            levels_by_pair[pair.id].add(level_norm)
-        shelf_name = pair.shelf_for(article.stats()["target_ratio"])[0]
-        shelves_by_pair[pair.id].add(shelf_name)
-        reg_norm = (article.register or "").strip().lower()
-        if level_norm and reg_norm:
-            registers_by_pair_level[(pair.id, level_norm)].add(reg_norm)
+            if strict:
+                report.errors.extend(
+                    _audit_article_glosses(article, pair, source_by_stem.get(article.source))
+                )
 
-        if strict and not reg_norm:
-            report.errors.append(f"{article.slug}: Article.register is empty after parsing")
+            if spans > 0 and (bad / spans) > TOLERANCE:
+                report.errors.append(
+                    f"{article.slug}: suspect span rate {bad}/{spans} ({bad / spans:.1%}) exceeds tolerance {TOLERANCE:.0%}"
+                )
+
+            level_norm = (article.level or "").strip().upper()
+            if level_norm:
+                levels_by_pair[pair.id].add(level_norm)
+            shelf_name = pair.shelf_for(article.stats()["target_ratio"])[0]
+            shelves_by_pair[pair.id].add(shelf_name)
+            reg_norm = (article.register or "").strip().lower()
+            if level_norm and reg_norm:
+                registers_by_pair_level[(pair.id, level_norm)].add(reg_norm)
+
+            if strict and not reg_norm:
+                report.errors.append(f"{article.slug}: Article.register is empty after parsing")
+    finally:
+        for lex in lexicons.values():
+            if lex is not None:
+                lex.close()
 
     if strict:
         if report.total_spans > 0 and report.suspect_rate > TOLERANCE:

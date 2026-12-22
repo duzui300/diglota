@@ -2,15 +2,8 @@
 
 from __future__ import annotations
 
-from ..builder import build_pair
+from ..builder import EN_FR_AMBIGUOUS, EN_SUFFIXES_FOR_FR, build_pair
 from ..profiles import EN_PROFILE, FR_PROFILE
-
-EN_FR_AMBIGUOUS = frozenset(
-    "a an on or in to as at by me he son par pour art air fin plan point "
-    "simple general real possible impossible important culture history".split()
-)
-
-EN_SUFFIXES_FOR_FR = ("ing", "ough", "ness", "ship", "ight", "ould")
 
 EN_FR_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
     "A1": {

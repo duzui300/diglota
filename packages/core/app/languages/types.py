@@ -103,6 +103,7 @@ class LanguageProfile:
     derived_suffixes: tuple[str, ...] = ()
     hmm_words: frozenset[str] = frozenset()
     hmm_suffixes: tuple[str, ...] = ()
+    hmm_proclitics: tuple[str, ...] = ()
 
     sentence_end_pattern: str = r"[.!?…]+[\"”'’)\]]*"
     sentence_punct: str = ".!?…\"'“‘-–—("

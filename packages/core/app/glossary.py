@@ -206,7 +206,7 @@ class Glossary:
             if item.en:
                 self._add(Entry(term=item.es, gloss=item.en, source="focus",
                                 article=article.slug, article_title=article.title,
-                                reading=item.reading), pair=pair)
+                                reading=item.reading, hanja=item.hanja), pair=pair)
 
         # 2. The post-reading vocabulary box.
         min_word_len = target.min_word_length

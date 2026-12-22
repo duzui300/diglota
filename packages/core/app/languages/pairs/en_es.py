@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from ..builder import build_pair
+from ..builder import EN_ES_AMBIGUOUS, build_pair
 from ..profiles import EN_PROFILE, ES_PROFILE
-
-EN_ES_AMBIGUOUS = frozenset("no a me he son as has sea da la di mi si an".split())
 
 EN_ES_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
     "A1": {

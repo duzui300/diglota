@@ -2148,6 +2148,196 @@ def test_components_css_sync_and_style_css_no_duplicate_top_level_selectors() ->
     assert not duplicates, f"Duplicate top-level selectors in style.css: {duplicates[:20]}"
 
 
+def test_wave11b_ruby_mdinline_hanja_and_capture_stripping_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+// 1. mdInline ruby rendering and XSS escaping (both ui/static and extension/vendor)
+for (const rel of ['packages/ui/static/js/lib/dom.js', 'packages/extension/vendor/dom.js']) {
+  const { mdInline } = await importLocal(rel);
+  assert.equal(
+    mdInline('{食|た}べる and **{経済|けいざい}**'),
+    '<ruby>食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる and <strong><ruby>経済<rp>(</rp><rt class="reading-aid">けいざい</rt><rp>)</rp></ruby></strong>',
+  );
+  const xss = mdInline('{<img src=x onerror=1>|<script>alert(1)</script>}');
+  assert.ok(!xss.includes('<script>'));
+  assert.ok(!xss.includes('<img'));
+  assert.ok(xss.includes('&lt;img src=x onerror=1&gt;'));
+  assert.ok(xss.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(xss.includes('<ruby>') && xss.includes('<rt class="reading-aid">'));
+}
+
+// 2. reader.js wires f.hanja, data-save-hanja, and posts hanja to /api/word/save
+const readerSrc = fs.readFileSync(path.join(root, 'packages/ui/static/js/views/reader.js'), 'utf8');
+assert.ok(readerSrc.includes('f.hanja'), 'renderRail must display f.hanja');
+assert.ok(readerSrc.includes('data-save-hanja='), 'renderRail must bind data-save-hanja');
+assert.ok(readerSrc.includes('hanja: button.dataset.saveHanja || null'), 'save handler must send hanja');
+
+// 3. capture.js strips <rt> and <rp> from selectionText and fallbackText, with safe fallback
+const captureSource = fs.readFileSync(path.join(root, 'packages/extension/capture.js'), 'utf8');
+const sandbox = { TextEncoder, URL };
+sandbox.globalThis = sandbox;
+vm.runInNewContext(captureSource, sandbox);
+
+function makeText(value) {
+  return {
+    nodeType: 3,
+    nodeValue: String(value),
+    get textContent() { return this.nodeValue; },
+    cloneNode() { return makeText(this.nodeValue); },
+  };
+}
+
+function makeEl(tag, attrs = {}, children = []) {
+  const attrMap = new Map(Object.entries(attrs));
+  const el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    childNodes: [],
+    parentNode: null,
+    get attributes() {
+      return [...attrMap.entries()].map(([name, value]) => ({ name, value }));
+    },
+    getAttribute(name) {
+      const key = [...attrMap.keys()].find((k) => k.toLowerCase() === name.toLowerCase());
+      return key !== undefined ? attrMap.get(key) : null;
+    },
+    setAttribute(name, value) { attrMap.set(name, String(value)); },
+    appendChild(child) {
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    },
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    },
+    cloneNode(deep = false) {
+      const copy = makeEl(tag, Object.fromEntries(attrMap.entries()));
+      if (deep) {
+        for (const c of this.childNodes) copy.appendChild(c.cloneNode(true));
+      }
+      return copy;
+    },
+    querySelectorAll(selector) {
+      const wanted = new Set(selector.split(',').map((s) => s.trim().toLowerCase()));
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.childNodes || []) {
+          if (child.nodeType === 1) {
+            if (wanted.has(child.tagName.toLowerCase())) out.push(child);
+            walk(child);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    },
+    get textContent() {
+      return this.childNodes.map((c) => c.textContent || c.nodeValue || '').join('');
+    },
+    set textContent(v) {
+      this.childNodes = v ? [makeText(v)] : [];
+    },
+    get innerText() { return this.textContent; },
+    get outerHTML() {
+      const lower = tag.toLowerCase();
+      const inner = this.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.outerHTML)).join('');
+      return `<${lower}>${inner}</${lower}>`;
+    },
+  };
+  for (const child of children) {
+    el.appendChild(typeof child === 'string' ? makeText(child) : child);
+  }
+  return el;
+}
+
+const rubyWord = () => makeEl('ruby', {}, [
+  '日本',
+  makeEl('rp', {}, ['(']),
+  makeEl('rt', {}, ['にほん']),
+  makeEl('rp', {}, [')']),
+]);
+
+const selFragment = makeEl('p', {}, [
+  rubyWord(),
+  'のニュースを毎日読む習慣は語学学習においてとても大切です。',
+]);
+
+// Large body (> 3.5MB) to trigger fallbackText path
+const hugeBody = makeEl('body', {}, [
+  makeEl('p', {}, [rubyWord(), 'のニュースを読む。']),
+  makeEl('div', {}, ['A'.repeat(4 * 1024 * 1024)]),
+]);
+const head = makeEl('head', {}, [makeEl('title', {}, ['Ruby Page'])]);
+const rootEl = makeEl('html', {}, [head, hugeBody]);
+
+const doc = {
+  title: 'Ruby Page',
+  contentType: 'text/html',
+  documentElement: rootEl,
+  head,
+  body: hugeBody,
+  createElement: (tag) => makeEl(tag),
+  createTextNode: (v) => makeText(v),
+  querySelectorAll: () => [],
+};
+const win = {
+  location: { href: 'https://example.com/jp', protocol: 'https:' },
+  getComputedStyle: () => ({}),
+  getSelection: () => ({
+    rangeCount: 1,
+    getRangeAt: () => ({ cloneContents: () => selFragment.cloneNode(true) }),
+    toString: () => '日本(にほん)のニュースを毎日読む習慣は語学学習においてとても大切です。',
+  }),
+};
+
+const captured = sandbox.__diglotaCapture(doc, win);
+assert.equal(captured.ok, true);
+assert.equal(captured.selectionText, '日本のニュースを毎日読む習慣は語学学習においてとても大切です。');
+assert.ok(!captured.selectionText.includes('にほん'));
+assert.ok(!captured.selectionText.includes('('));
+assert.ok(captured.fallbackText.startsWith('日本のニュースを読む。'));
+assert.ok(!captured.fallbackText.includes('にほん'));
+
+// Safe fallback when cloneNode / rangeCount is unavailable
+const fallbackWin = {
+  ...win,
+  getSelection: () => ({ toString: () => 'Plain selection without range cloning support.' }),
+};
+const fallbackRes = sandbox.__diglotaCapture(
+  { ...doc, body: { innerText: 'Plain body without cloneNode' } },
+  fallbackWin,
+);
+assert.equal(fallbackRes.ok, true);
+assert.equal(fallbackRes.selectionText, 'Plain selection without range cloning support.');
+
+console.log('wave11b node parity checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Wave 11B Node parity tests failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave11b node parity checks passed" in proc.stdout
+
+
+
 
 
 

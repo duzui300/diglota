@@ -294,10 +294,53 @@
   }
 
   function serializeDocumentForDiglota(doc, win) {
+    function stripRubyAnnotations(root) {
+      if (!root) return;
+      if (typeof root.querySelectorAll === 'function') {
+        const nodes = root.querySelectorAll('rt, rp');
+        for (let i = 0; i < nodes.length; i += 1) {
+          const el = nodes[i];
+          if (el && typeof el.remove === 'function') {
+            el.remove();
+          } else if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
+            el.parentNode.removeChild(el);
+          }
+        }
+        return;
+      }
+      if (Array.isArray(root.childNodes)) {
+        for (let i = root.childNodes.length - 1; i >= 0; i -= 1) {
+          const child = root.childNodes[i];
+          const tag = child && child.nodeType === 1 ? String(child.tagName || '').toLowerCase() : '';
+          if (tag === 'rt' || tag === 'rp') {
+            root.childNodes.splice(i, 1);
+          } else if (child && child.nodeType === 1) {
+            stripRubyAnnotations(child);
+          }
+        }
+      }
+    }
+
+    function extractTextWithoutRuby(node) {
+      if (!node) return '';
+      if (typeof node.cloneNode === 'function') {
+        try {
+          const clone = node.cloneNode(true);
+          if (clone) {
+            stripRubyAnnotations(clone);
+            return String(clone.innerText || clone.textContent || '').trim();
+          }
+        } catch {
+          // Fall back to direct text extraction when cloning fails.
+        }
+      }
+      return String(node.innerText || node.textContent || '').trim();
+    }
+
     let cachedBodyText = null;
     function getBodyText() {
       if (cachedBodyText === null) {
-        cachedBodyText = String((doc.body && (doc.body.innerText || doc.body.textContent)) || '').trim();
+        cachedBodyText = extractTextWithoutRuby(doc.body);
       }
       return cachedBodyText;
     }
@@ -381,11 +424,64 @@
       };
     }
 
+    function stripSelectionRuby(root) {
+      if (!root) return;
+      if (typeof root.querySelectorAll === 'function') {
+        const nodes = root.querySelectorAll('rt, rp');
+        for (let i = 0; i < nodes.length; i += 1) {
+          const el = nodes[i];
+          if (el && typeof el.remove === 'function') {
+            el.remove();
+          } else if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
+            el.parentNode.removeChild(el);
+          }
+        }
+        return;
+      }
+      if (Array.isArray(root.childNodes)) {
+        for (let i = root.childNodes.length - 1; i >= 0; i -= 1) {
+          const child = root.childNodes[i];
+          const tag = child && child.nodeType === 1 ? String(child.tagName || '').toLowerCase() : '';
+          if (tag === 'rt' || tag === 'rp') {
+            root.childNodes.splice(i, 1);
+          } else if (child && child.nodeType === 1) {
+            stripSelectionRuby(child);
+          }
+        }
+      }
+    }
+
+    function extractSelectionText(sel, docRef) {
+      if (!sel) return '';
+      if (
+        typeof sel.rangeCount === 'number'
+        && sel.rangeCount > 0
+        && typeof sel.getRangeAt === 'function'
+        && docRef
+        && typeof docRef.createElement === 'function'
+      ) {
+        try {
+          const container = docRef.createElement('div');
+          for (let i = 0; i < sel.rangeCount; i += 1) {
+            const range = sel.getRangeAt(i);
+            if (range && typeof range.cloneContents === 'function') {
+              container.appendChild(range.cloneContents());
+            }
+          }
+          stripSelectionRuby(container);
+          return String(container.innerText || container.textContent || '').trim();
+        } catch {
+          // Fall through to sel.toString()
+        }
+      }
+      return String(sel.toString ? sel.toString() : sel).trim();
+    }
+
     let selectionText = '';
     let selectionCharCount = 0;
     try {
       const sel = typeof targetWin.getSelection === 'function' ? targetWin.getSelection() : null;
-      const text = sel ? String(sel.toString ? sel.toString() : sel).trim() : '';
+      const text = extractSelectionText(sel, targetDoc);
       selectionCharCount = text.length;
       if (text.length >= MIN_SELECTION_CHARS) {
         selectionText = text.slice(0, MAX_SELECTION_CHARS);
