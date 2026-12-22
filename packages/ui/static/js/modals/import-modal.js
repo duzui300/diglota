@@ -1,0 +1,337 @@
+import { $, $$, clearFieldError, escapeHtml, setFieldError, syncToggleGroup, toast } from '../lib/dom.js';
+import { api } from '../lib/api.js';
+import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
+import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
+import { openModal } from '../components/overlays.js';
+import { updateJob } from '../components/jobs.js';
+import {
+  importChoice,
+  importControlsHtml,
+  invalidateImportOptions,
+  loadImportOptions,
+  wireImportControls,
+} from '../components/import-controls.js';
+import { openSettings } from './settings-modal.js';
+import { createFileImportController, MIN_SOURCE_WORDS } from './import-file.js';
+import {
+  createPreflightRunner,
+  findPairById,
+  primaryLangSubtag,
+  renderPreflightResult,
+} from './import-preflight.js';
+
+export { findPairById, primaryLangSubtag };
+
+let importMode = store.get('importMode', 'link');
+let switchToPasteBound = false;
+
+function bindSwitchToPasteEvent() {
+  if (switchToPasteBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  switchToPasteBound = true;
+  window.addEventListener('diglota:switch-to-paste', (event) => {
+    const detail = event?.detail || {};
+    const url = detail.url || '';
+    const title = detail.title || '';
+    const modal = $('#modal');
+    const form = $('#import-form');
+    if (modal && !modal.hidden && form && $('#import-text')) {
+      applyImportMode('paste');
+      const srcInput = $('#import-source-url');
+      if (srcInput && url) srcInput.value = url;
+      const titleInput = $('#import-title');
+      if (titleInput && title && !titleInput.value.trim()) titleInput.value = title;
+      $('#import-text')?.focus();
+      form.dispatchEvent(new CustomEvent('diglota:reset-import-go'));
+      return;
+    }
+    openImport('', title, { mode: 'paste', sourceUrl: url });
+  });
+}
+
+bindSwitchToPasteEvent();
+
+function linkFieldsHtml(prefill, visible) {
+  return `<div class="field" id="import-link-fields" ${visible ? '' : 'hidden'}>
+    <label for="import-url">Article URL</label>
+    <div class="import-url-row">
+      <input type="url" id="import-url" placeholder="https://…" value="${escapeHtml(prefill)}">
+      <button type="button" class="btn sm" id="import-preview-btn">Preview</button>
+    </div>
+    <p class="field-error" id="import-url-error" role="alert" hidden></p>
+    <div id="import-link-preflight" hidden></div>
+  </div>`;
+}
+
+function fileFieldsHtml(visible) {
+  return `<div class="field" id="import-file-fields" ${visible ? '' : 'hidden'}>
+    <label for="import-file-input">Local file <span class="muted">(.epub, .txt, .md)</span></label>
+    <div class="dropzone" id="import-dropzone" tabindex="0" role="button" aria-label="Drop or choose an .epub, .txt, or .md file">
+      <input type="file" id="import-file-input" accept=".epub,.txt,.md,.markdown,application/epub+zip,text/plain,text/markdown" hidden>
+      <div class="dropzone-title">Drop or choose a file (<code>.epub</code>, <code>.txt</code>, <code>.md</code>)</div>
+      <div class="small muted" id="import-file-status">Pick a book chapter, plain text, or a ready-made lesson file.</div>
+    </div>
+    <p class="field-error" id="import-file-error" role="alert" hidden></p>
+    <div id="import-diglot-callout" hidden></div>
+    <div class="field" id="import-chapter-field" hidden style="margin-top:12px">
+      <label for="import-chapter">Chapter</label>
+      <select id="import-chapter"></select>
+      <p class="small muted" id="import-chapter-preview" style="margin:6px 0 0"></p>
+    </div>
+  </div>`;
+}
+
+function pasteFieldsHtml(visible) {
+  return `<div class="field" id="import-paste-fields" ${visible ? '' : 'hidden'}>
+    <div class="row" style="justify-content:space-between;margin-bottom:4px">
+      <label for="import-text" style="margin:0">Article text</label>
+      <button type="button" class="btn ghost sm" id="import-paste-preview-btn">Preview text</button>
+    </div>
+    <textarea id="import-text" rows="9"
+              placeholder="Copy an article from your browser and paste it here, headline and all."></textarea>
+    <p class="field-error" id="import-text-error" role="alert" hidden></p>
+    <p class="small muted" style="margin:6px 0 0">Keep blank lines between paragraphs so each paragraph weaves cleanly.</p>
+    <div id="import-paste-preflight" hidden></div>
+  </div>`;
+}
+
+function importSourceHtml(prefill, titleHint, sourceUrl = '') {
+  const link = importMode === 'link';
+  const file = importMode === 'file';
+  const paste = importMode === 'paste';
+  const active = getLanguagePair();
+  const pairs = getAvailablePairs();
+  const pairOptions = (pairs.length ? pairs : [active])
+    .map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === active.id ? 'selected' : ''}>${escapeHtml(pairLabel(p))}</option>`)
+    .join('');
+
+  return `
+    <div class="import-pair-bar">
+      <label for="import-pair-select">Active language pair</label>
+      <select id="import-pair-select" aria-label="Active language pair">${pairOptions}</select>
+    </div>
+    <p class="small muted" style="margin-top:0" id="import-lede"></p>
+    <div class="chips" id="import-modes" role="group" aria-label="Import source">
+      <button type="button" class="choice sm ${link ? 'active' : ''}" data-way="link" aria-pressed="${link ? 'true' : 'false'}">From a link</button>
+      <button type="button" class="choice sm ${file ? 'active' : ''}" data-way="file" aria-pressed="${file ? 'true' : 'false'}">From a file</button>
+      <button type="button" class="choice sm ${paste ? 'active' : ''}" data-way="paste" aria-pressed="${paste ? 'true' : 'false'}">Paste the text</button>
+    </div>
+    ${linkFieldsHtml(prefill, link)}
+    ${fileFieldsHtml(file)}
+    ${pasteFieldsHtml(paste)}
+    <div class="field">
+      <label for="import-title">Title <span class="muted" id="import-title-note"></span></label>
+      <input type="text" id="import-title" value="${escapeHtml(titleHint)}">
+    </div>
+    <div class="field" id="import-source-field" ${paste ? '' : 'hidden'}>
+      <label for="import-source-url">Original URL (optional)</label>
+      <input type="url" id="import-source-url" placeholder="https://…, kept with the lesson for reference" value="${escapeHtml(sourceUrl)}">
+    </div>`;
+}
+
+function modeLedeText(mode, baseLabel, langLabel) {
+  if (mode === 'link') {
+    return `Fetch a ${baseLabel} web article and weave it into ${langLabel} with vocabulary and grammar notes. Runs in the background so you can keep reading.`;
+  }
+  if (mode === 'file') {
+    return `Drop a local .epub book, .txt, or .md file. Pick a chapter to weave into ${langLabel}, or import a pre-woven .md lesson offline in one click.`;
+  }
+  return `Paste any ${baseLabel} article text to weave into ${langLabel} without fetching a URL. Works great for paywalled or reader-view articles.`;
+}
+
+function applyImportMode(mode) {
+  const valid = mode === 'link' || mode === 'file' || mode === 'paste' ? mode : 'link';
+  importMode = valid;
+  store.set('importMode', valid);
+  syncToggleGroup($$('[data-way]'), (b) => b.dataset.way === valid);
+  clearFieldError($('#import-url'), $('#import-url-error'));
+  clearFieldError($('#import-dropzone'), $('#import-file-error'));
+  clearFieldError($('#import-text'), $('#import-text-error'));
+  const link = valid === 'link';
+  const file = valid === 'file';
+  const paste = valid === 'paste';
+  $('#import-link-fields').hidden = !link;
+  $('#import-file-fields').hidden = !file;
+  $('#import-paste-fields').hidden = !paste;
+  $('#import-source-field').hidden = !paste;
+  const lede = $('#import-lede');
+  if (lede) lede.textContent = modeLedeText(valid, baseName(), targetName());
+  const note = $('#import-title-note');
+  if (note) {
+    note.textContent = link
+      ? '(optional, overrides the fetched headline)'
+      : file
+        ? '(filled from the file or selected chapter)'
+        : '(optional, if the headline is not the first line)';
+  }
+  const focus = link ? $('#import-url') : (paste ? $('#import-text') : null);
+  if (focus && !focus.value) focus.focus();
+}
+
+function wirePairSelector(preflightState, resetSubmitButton) {
+  const pairSelect = $('#import-pair-select');
+  if (!pairSelect) return;
+  pairSelect.addEventListener('change', async () => {
+    pairSelect.disabled = true;
+    try {
+      await switchLanguagePair(pairSelect.value);
+      invalidateImportOptions();
+      const nextOptions = await loadImportOptions();
+      const controlsHost = $('#import-controls-host');
+      if (controlsHost) {
+        controlsHost.innerHTML = importControlsHtml(nextOptions);
+        wireImportControls();
+      }
+      applyImportMode(importMode);
+      resetSubmitButton();
+      if (preflightState.lastData) {
+        renderPreflightResult(preflightState.lastData.mode, preflightState.lastData.inspected);
+      }
+    } catch (err) {
+      pairSelect.value = getLanguagePair().id;
+      toast(err.message, 'err');
+    } finally {
+      pairSelect.disabled = false;
+    }
+  });
+}
+
+function validateImportInput(fileCtrl) {
+  const link = importMode === 'link';
+  const file = importMode === 'file';
+  const urlInput = $('#import-url');
+  const textInput = $('#import-text');
+  const url = link ? urlInput.value.trim() : '';
+  const text = link ? '' : (file ? fileCtrl.getSelectedText().trim() : textInput.value.trim());
+  if (link && !url) {
+    setFieldError(urlInput, $('#import-url-error'), 'Paste a URL first, or switch to a file or pasted text.');
+    return null;
+  }
+  if (file && !text) {
+    setFieldError(fileCtrl.dropzone, $('#import-file-error'), 'Drop or choose an .epub, .txt, or .md file first.');
+    return null;
+  }
+  if (file && fileCtrl.isChapterTooShort()) {
+    setFieldError(fileCtrl.dropzone, $('#import-file-error'), `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick a longer chapter.`);
+    return null;
+  }
+  if (!link && !file && !text) {
+    setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
+    return null;
+  }
+  return { link, url, text };
+}
+
+async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmitButton }) {
+  if (preflightState.inFlight) return;
+  const validated = validateImportInput(fileCtrl);
+  if (!validated) return;
+  const button = $('#import-go');
+  button.disabled = true;
+  button.innerHTML = '<span class="spinner"></span> queueing';
+  if (validated.link && preflightState.lastKey !== `link:${validated.url}`) {
+    button.innerHTML = '<span class="spinner"></span> checking…';
+    const inspected = await runPreflight('link', { fromSubmit: true });
+    if (!inspected) { resetSubmitButton(); return; }
+    button.innerHTML = '<span class="spinner"></span> queueing';
+  }
+  try {
+    const response = await api('/api/import', {
+      method: 'POST',
+      body: {
+        url: validated.url || null,
+        text: validated.text || null,
+        source_url: importMode === 'paste' ? ($('#import-source-url').value.trim() || null) : null,
+        title_hint: $('#import-title').value.trim() || null,
+        level: importChoice.level,
+        ratio: importChoice.ratio,
+        weave: importChoice.weave,
+      },
+    });
+    $('#import-job').innerHTML = `<div data-job-detail="${escapeHtml(response.job_id)}" style="margin-top:16px"></div>`;
+    const job = await api(`/api/jobs/${encodeURIComponent(response.job_id)}`);
+    updateJob(job);
+    button.textContent = 'Weaving in background';
+    button.classList.remove('primary');
+    button.disabled = true;
+  } catch (err) {
+    toast(err.message, 'err');
+    resetSubmitButton();
+  }
+}
+
+export async function openImport(prefill = '', titleHint = '', opts = {}) {
+  bindSwitchToPasteEvent();
+  openModal('Weave a lesson', '<div id="import-form"><div class="empty"><span class="spinner"></span></div></div>');
+  let options;
+  try {
+    options = await loadImportOptions();
+  } catch (err) {
+    $('#import-form').innerHTML = `<p class="small" style="color:var(--bad)">${escapeHtml(err.message)}</p>`;
+    return;
+  }
+
+  if (opts && (opts.mode === 'link' || opts.mode === 'file' || opts.mode === 'paste')) {
+    importMode = opts.mode;
+  } else if (prefill) {
+    importMode = 'link';
+  }
+  const weaveReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
+  const preflightState = { inFlight: false, lastKey: '', lastData: null };
+  const noticeHtml = weaveReady ? '' : `
+    <div class="llm-notice-banner" id="import-llm-banner">
+      <div>
+        <strong>Connect an AI model in Settings to weave links, text, or EPUBs.</strong>
+        <span class="small muted">You can still import pre-woven <code>.md</code> lessons offline.</span>
+      </div>
+      <button type="button" class="btn sm" id="import-open-settings">Open Settings</button>
+    </div>`;
+
+  $('#import-form').innerHTML = `
+    ${noticeHtml}
+    ${importSourceHtml(prefill, titleHint, opts?.sourceUrl || '')}
+    <div id="import-controls-host">${importControlsHtml(options)}</div>
+    <div class="row"><button type="button" class="btn primary" id="import-go">Weave into ${escapeHtml(targetName())}</button>
+      <span class="small muted">Best with long-form prose: essays, Wikipedia, features, book chapters.</span></div>
+    <div id="import-job"></div>`;
+
+  $('#import-open-settings')?.addEventListener('click', () => openSettings());
+  wireImportControls();
+  applyImportMode(importMode);
+
+  let fileCtrl = null;
+  const isFileBlocked = () => importMode === 'file' && Boolean(fileCtrl?.isChapterTooShort());
+  const resetSubmitButton = () => {
+    const button = $('#import-go');
+    if (!button) return;
+    button.classList.add('primary');
+    button.textContent = `Weave into ${targetName()}`;
+    button.disabled = preflightState.inFlight || isFileBlocked();
+  };
+
+  fileCtrl = createFileImportController({ applyImportMode, resetSubmitButton, findPairById });
+  const runPreflight = createPreflightRunner({ preflightState, applyImportMode, resetSubmitButton, isFileBlocked });
+
+  $('#import-form')?.addEventListener('diglota:reset-import-go', () => resetSubmitButton());
+  $('#import-preview-btn')?.addEventListener('click', () => runPreflight('link'));
+  $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
+  wirePairSelector(preflightState, resetSubmitButton);
+
+  $$('[data-way]').forEach((button) => button.addEventListener('click', () => {
+    applyImportMode(button.dataset.way);
+    resetSubmitButton();
+  }));
+
+  const clearPreflight = (inputSel, errSel, hostSel) => {
+    clearFieldError($(inputSel), $(errSel));
+    preflightState.lastKey = '';
+    preflightState.lastData = null;
+    const host = $(hostSel);
+    if (host) { host.hidden = true; host.innerHTML = ''; }
+    resetSubmitButton();
+  };
+  $('#import-url')?.addEventListener('input', () => clearPreflight('#import-url', '#import-url-error', '#import-link-preflight'));
+  $('#import-text')?.addEventListener('input', () => clearPreflight('#import-text', '#import-text-error', '#import-paste-preflight'));
+  $('#import-title')?.addEventListener('input', () => resetSubmitButton());
+  $('#import-go').addEventListener('click', () =>
+    submitImport({ preflightState, fileCtrl, runPreflight, resetSubmitButton }));
+}

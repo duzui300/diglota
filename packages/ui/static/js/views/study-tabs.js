@@ -1,0 +1,274 @@
+import { escapeHtml } from '../lib/dom.js';
+import { accentChars, baseName, highlightIn, targetDirAttr, targetLangAttr, targetName } from '../lib/language.js';
+
+export function subTabsHtml(active, { dueCount, savedCount } = {}) {
+  const dueBadge = Number(dueCount || 0) > 0
+    ? ` <span class="sub-tab-count" id="sub-tab-due-count">${Number(dueCount)}</span>`
+    : '';
+  const savedBadge = savedCount != null
+    ? ` <span class="sub-tab-count" id="sub-tab-saved-count">${Number(savedCount)}</span>`
+    : '';
+  return `<nav class="sub-tabs" aria-label="Study views">
+    <a href="#/review"${active === 'review' ? ' aria-current="page"' : ''}
+       class="sub-tab ${active === 'review' ? 'active' : ''}">Review${dueBadge}</a>
+    <a href="#/cards"${active === 'cards' ? ' aria-current="page"' : ''}
+       class="sub-tab ${active === 'cards' ? 'active' : ''}">Saved words${savedBadge}</a>
+  </nav>`;
+}
+
+export function formatDuration(ms) {
+  const totalSec = Math.max(1, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+export function daysUntil(iso) {
+  if (!iso) return null;
+  const due = new Date(iso).getTime();
+  if (Number.isNaN(due)) return null;
+  return (due - Date.now()) / 86400000;
+}
+
+export function dueText(iso, stage) {
+  if (stage === 'new') return { text: 'new', late: false };
+  const days = daysUntil(iso);
+  if (days === null) return { text: 'never reviewed', late: false };
+  if (days < 0) return { text: days > -1 ? 'due now' : `${Math.round(-days)} days overdue`, late: true };
+  if (days < 1) return { text: 'due today', late: false };
+  if (days < 14) return { text: `in ${Math.round(days)} day${Math.round(days) === 1 ? '' : 's'}`, late: false };
+  if (days < 60) return { text: `in ${Math.round(days / 7)} weeks`, late: false };
+  return { text: `in ${Math.round(days / 30)} months`, late: false };
+}
+
+export function leechBadgeHtml(card) {
+  return card.leech
+    ? `<span class="chip leech" title="Missed ${escapeHtml(card.lapses)} times — re-read it in context">Needs practice</span>`
+    : '';
+}
+
+export function aidChipsHtml(card, cls = 'card-aid-chip', ipaCls = 'card-aid-ipa') {
+  return [
+    card.reading ? `<span class="${cls}" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>` : '',
+    card.hanja ? `<span class="${cls}" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
+    card.ipa ? `<span class="${cls} ${ipaCls}">${escapeHtml(card.ipa)}</span>` : '',
+  ].filter(Boolean).join('');
+}
+
+export function reviewEmptyHtml({ dueCount, savedCount, langLabel }) {
+  const hasWords = savedCount !== 0 && (savedCount > 0 || dueCount > 0);
+  const emptyTitle = hasWords ? 'All caught up' : 'No words saved yet';
+  const emptyBody = hasWords
+    ? 'Every saved word is scheduled for later. Come back when cards are due, or keep reading to add new ones.'
+    : `Click any ${escapeHtml(langLabel)} word while reading to save it for spaced review.`;
+  return `${subTabsHtml('review', { dueCount, savedCount })}
+    <div class="empty">
+      <h1>${emptyTitle}</h1>
+      <p>${emptyBody}</p>
+      <p style="margin-top:16px">
+        <a class="btn primary" href="#/library">Read a lesson</a>
+        <a class="btn ghost" href="#/cards">Browse saved words</a>
+      </p>
+    </div>`;
+}
+
+export function reviewShellHtml({ dueCount, savedCount, langLabel, reviewMode, reviewAutoAudio, queueLength }) {
+  return `${subTabsHtml('review', { dueCount, savedCount })}
+    <h1 class="sr-only">Review</h1>
+    <div class="review-stage">
+      <div class="row review-header" style="margin-bottom:14px">
+        <div class="segmented" role="group" aria-label="Review mode">
+          <button type="button" data-mode="recognise" class="${reviewMode === 'recognise' ? 'active' : ''}"
+            aria-pressed="${reviewMode === 'recognise' ? 'true' : 'false'}"
+            title="See the ${escapeHtml(langLabel)}, recall the meaning">Recognise</button>
+          <button type="button" data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
+            aria-pressed="${reviewMode === 'produce' ? 'true' : 'false'}"
+            title="Recall and type the ${escapeHtml(langLabel)} word">Produce</button>
+        </div>
+        <label class="toggle review-auto-audio" title="Speak each word automatically">
+          <input type="checkbox" id="review-auto-audio" ${reviewAutoAudio ? 'checked' : ''}>
+          <span>Auto-play</span>
+        </label>
+        <span class="chip practice-mode" id="review-practice-badge" hidden title="Practice ratings do not affect your spaced repetition schedule">Practice mode</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost sm" id="review-undo" hidden title="Undo last rating (Z)">
+          Undo <kbd class="kbd">Z</kbd>
+        </button>
+        <span class="small muted" id="review-count">${queueLength} left</span>
+      </div>
+      <div id="review-stage"></div>
+    </div>
+    <section class="page-adjunct review-adjunct">
+      <div class="adjunct-lead">
+        <h2>How spaced review works</h2>
+        <p>Spaced review schedules each word right before you would forget it. Recalling a word
+        stretches its interval; missing one brings it back in this session.</p>
+      </div>
+      <div class="stage-ladder">
+        <div class="stage-step"><span class="name">New</span><span class="when">not yet reviewed</span></div>
+        <div class="stage-step"><span class="name">Learning</span><span class="when">back within a day</span></div>
+        <div class="stage-step"><span class="name">Young</span><span class="when">under three weeks</span></div>
+        <div class="stage-step"><span class="name">Mature</span><span class="when">three weeks or more</span></div>
+      </div>
+    </section>`;
+}
+
+export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practice }) {
+  const heading = practice ? 'Practice complete' : 'Session complete';
+  const missedHtml = missed.length ? `
+    <div class="review-missed">
+      <div class="review-missed-head">
+        <h3>Missed words (${missed.length})</h3>
+        <button type="button" class="btn primary sm" id="review-practice-missed">Practice missed words</button>
+      </div>
+      <ul class="review-missed-list">
+        ${missed.map((card) => `<li>
+          <button type="button" class="btn-link es" ${targetLangAttr()} data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
+          <span class="muted">${escapeHtml(card.gloss || 'no gloss')}</span>
+        </li>`).join('')}
+      </ul>
+    </div>` : '<p class="muted small">Clean sweep — no missed cards this session.</p>';
+
+  return `<div class="review-summary">
+    <h2>${heading}</h2>
+    ${practice ? '<p class="small muted" style="margin:-10px 0 16px">Practice drill only — your spaced repetition schedule was not changed.</p>' : ''}
+    <div class="review-summary-stats">
+      <div class="summary-stat"><span class="k">Reviewed</span><span class="v">${reviewed}</span></div>
+      <div class="summary-stat"><span class="k">Accuracy</span><span class="v">${accuracy}%</span></div>
+      <div class="summary-stat"><span class="k">Time</span><span class="v">${escapeHtml(elapsed)}</span></div>
+    </div>
+    ${missedHtml}
+    <div class="row review-summary-actions">
+      <a class="btn primary" href="#/library">Back to library</a>
+      <a class="btn ghost" href="#/cards">Saved words</a>
+      <a class="btn ghost" href="#/stats">See progress</a>
+    </div>
+  </div>`;
+}
+
+export function cardsShellHtml({ dueCount, savedCount, query }) {
+  return `${subTabsHtml('cards', { dueCount, savedCount })}
+    <div class="page-head cards-head">
+      <div>
+        <h1>Saved words</h1>
+        <p class="muted" id="cards-summary" role="status" aria-live="polite"></p>
+      </div>
+      <div class="row"><a class="btn ghost sm" href="/api/export.csv">Export for Anki</a></div>
+    </div>
+    <div class="cards-tools">
+      <label class="sr-only" for="cards-search">Search saved words</label>
+      <input type="search" id="cards-search" placeholder="Search ${escapeHtml(targetName())}, ${escapeHtml(baseName())}, context sentence, or article"
+             value="${escapeHtml(query)}">
+      <div class="chips" id="cards-stages" role="group" aria-label="Filter by stage"></div>
+      <label class="cards-sort">Order
+        <select id="cards-sort">
+          <option value="recent">recently saved</option>
+          <option value="alpha">A–Z</option>
+          <option value="due">due first</option>
+          <option value="stuck">needs practice</option>
+        </select>
+      </label>
+    </div>
+    <div id="cards-list"><div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading saved words…</span></div></div>`;
+}
+
+function renderDiacriticBar() {
+  const chars = accentChars();
+  if (!chars.length) return '';
+  return `<div class="diacritic-bar" role="group" aria-label="Insert accented character">
+    ${chars.map((ch) => `<button type="button" class="diacritic-btn" data-char="${escapeHtml(ch)}"
+      title="Insert ${escapeHtml(ch)} (Shift for uppercase)">${escapeHtml(ch)}</button>`).join('')}
+  </div>`;
+}
+
+function buildProducePromptHtml(card, blank, langLabel) {
+  if (blank) {
+    const wanted = blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`;
+    return `<div class="cloze-sentence" id="produce-prompt" ${targetLangAttr()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
+      <div class="small muted" style="margin-top:10px">Type ${escapeHtml(wanted)}</div>`;
+  }
+  return `<div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')}${card.gloss ? '' : ' for <strong>this card</strong>'}</div>
+    ${card.note ? '<div class="small muted" style="margin-top:6px">Hint available after checking</div>' : ''}`;
+}
+
+function recogniseHintHtml(card) {
+  const hintBits = [
+    card.reading ? `<span class="card-aid-chip" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>` : '',
+    card.hanja ? `<span class="card-aid-chip" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
+  ].filter(Boolean).join('');
+  if (!hintBits) return '';
+  return `<div class="card-aid-hint-wrap">
+    <button type="button" class="btn ghost xs card-aid-hint-btn" id="card-aid-hint-btn" aria-expanded="false">Show reading hint</button>
+    <div class="card-aid-hint" id="card-aid-hint" hidden>${hintBits}</div></div>`;
+}
+
+function buildRecognisePromptHtml(card) {
+  const context = card.context ? highlightIn(card.context, card.term) : '';
+  return `<div class="prompt" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
+    ${card.ipa ? `<div class="card-ipa">${escapeHtml(card.ipa)}</div>` : ''}
+    ${recogniseHintHtml(card)}
+    ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
+    ${context ? `<div class="context-row"><div class="context" ${targetLangAttr()}>${context}</div>
+      <button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" aria-label="Hear context sentence" title="Hear context sentence">Hear</button></div>` : ''}`;
+}
+
+export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, total }) {
+  const promptHtml = isProduce ? buildProducePromptHtml(card, blank, langLabel) : buildRecognisePromptHtml(card);
+  const relearningBadge = card._relearning
+    ? '<span class="chip relearning" title="Missed earlier in this session">Relearning</span>'
+    : '';
+  const sourceLink = card.article_slug
+    ? `<a class="card-source" href="#/read/${encodeURIComponent(card.article_slug)}" title="Re-read in source article">From article ↗</a>`
+    : '';
+  const meaningHintHtml = isProduce && card.gloss
+    ? `<div class="produce-meaning-hint" id="produce-meaning-hint"><span class="produce-meaning-label">Meaning</span><span class="produce-meaning-text">${escapeHtml(card.gloss)}</span></div>`
+    : '';
+  const shortcutLineHtml = isProduce
+    ? '<span><kbd class="kbd">Enter</kbd> check</span><span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> rate</span><span><kbd class="kbd">Alt+S</kbd> hear</span><span><kbd class="kbd">Z</kbd> undo</span>'
+    : '<span><kbd class="kbd">Space</kbd> reveal</span><span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> rate</span><span><kbd class="kbd">S</kbd> hear</span><span><kbd class="kbd">Z</kbd> undo</span>';
+  const controlsHtml = isProduce
+    ? `<div class="cloze-input">
+        <label class="sr-only" for="cloze-answer">Type your answer in ${escapeHtml(langLabel)}</label>
+        <input type="text" id="cloze-answer" ${targetLangAttr()} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type in ${escapeHtml(langLabel)}">
+        <button type="button" class="btn primary sm" id="cloze-check">Check</button>
+      </div>
+      ${renderDiacriticBar()}
+      <div class="card-reveal-wrap"><button type="button" class="btn ghost sm" id="review-reveal">Show answer</button></div>`
+    : '<div class="card-reveal-wrap"><button type="button" class="btn primary" id="review-reveal">Show answer <kbd class="kbd">Space</kbd></button></div>';
+
+  return `<div class="row card-meta-row" style="margin-bottom:12px">
+      <span class="small muted">${index + 1} of ${total}</span>
+      ${sourceLink}<span class="spacer"></span>${relearningBadge}${leechBadgeHtml(card)}
+      <span class="chip">${escapeHtml(card.stage)}</span>
+    </div>
+    <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face"${targetDirAttr()}>
+      <div class="card-face-tools">
+        <button type="button" class="btn ghost sm card-hear" id="card-hear"
+                title="${isProduce ? 'Hear pronunciation hint (Alt+S)' : 'Hear pronunciation (S)'}">
+          Hear <kbd class="kbd">${isProduce ? 'Alt+S' : 'S'}</kbd>
+        </button>
+      </div>
+      ${promptHtml}${meaningHintHtml}${controlsHtml}
+      <div id="card-answer" role="status" aria-live="polite"></div>
+    </div>
+    <div id="card-grades"></div>
+    <p class="shortcut-line small muted">${shortcutLineHtml}</p>`;
+}
+
+export function cardAidsAnswerHtml(card) {
+  const chips = aidChipsHtml(card);
+  const row = chips ? `<div class="card-aids">${chips}</div>` : '';
+  const pronNote = card.pronunciation_note ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>` : '';
+  return `${row}${pronNote}`;
+}
+
+export function reviewGradesHtml(card, practice) {
+  const order = [['again', 'Again', '1'], ['hard', 'Hard', '2'], ['good', 'Good', '3'], ['easy', 'Easy', '4']];
+  const preview = practice ? {} : (card.preview || {});
+  return `<div class="grades">${order.map(([key, label, num]) => `
+    <button type="button" data-rating="${escapeHtml(key)}">
+      <span class="grade-top"><kbd class="kbd">${num}</kbd><span class="label">${escapeHtml(label)}</span></span>
+      ${practice ? '' : `<span class="when">${escapeHtml(preview[key] || preview[num] || '')}</span>`}
+    </button>`).join('')}</div>`;
+}
