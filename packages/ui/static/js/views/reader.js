@@ -5,6 +5,7 @@ import {
   announce,
   escapeHtml,
   extractPlainText,
+  extractSelectionPlainText,
   fold,
   hostOf,
   mdInline,
@@ -12,17 +13,30 @@ import {
   toast,
 } from '../lib/dom.js';
 import { api, ensureGlossary, localEntry } from '../lib/api.js';
+import { emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import {
   applyPrefs,
   prefs,
   refreshDuePill,
   registerRouteCleanup,
+  savePref,
   setActiveTab,
 } from '../lib/state.js';
-import { pauseReading, readAloud, reader as speechReader, stopReading } from '../lib/speech.js';
+import { clearReadingModeClasses } from '../components/shell.js';
+import {
+  pauseReading,
+  readAloud,
+  reader as speechReader,
+  speak,
+  stepReadRate,
+  stepReading,
+  stopReading,
+  toggleReading,
+} from '../lib/speech.js';
 import {
   SENTENCE_END,
   activeReadingAids,
+  baseName,
   foldForCompare,
   isTargetLang,
   isTargetStopword,
@@ -668,11 +682,7 @@ async function quickSaveWord(wordEl, slug) {
       },
     });
     applySavedWordToProse({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('diglota:word-saved', {
-        detail: { term: termToSave, lemma: lemmaToSave, word, stage: 'new' },
-      }));
-    }
+    emitWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
     toast(`Saved “${lemmaToSave || word}”`, 'ok');
     refreshDuePill();
   } catch (err) {
@@ -793,11 +803,7 @@ function wireReader(article) {
       });
       if (term) {
         applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('diglota:word-saved', {
-            detail: { term, lemma: term, word: term, stage: 'new' },
-          }));
-        }
+        emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
       }
       button.textContent = 'Saved';
       button.disabled = true;
@@ -906,18 +912,85 @@ function wireReader(article) {
     }
   };
 
-  const onReadingModeChanged = (event) => {
+  // Subscribe to diglota:reading-mode-changed via typed events helper.
+  const handleReadingModeChanged = (event) => {
     const mode = event?.detail?.readingMode || prefs.readingMode;
     prose.setAttribute('dir', proseDirection(mode));
   };
 
-  window.addEventListener('diglota:reading-mode-changed', onReadingModeChanged);
+  const handleReaderKeydown = (event) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || '')
+      || Boolean(event.target && event.target.isContentEditable);
+    const palette = $('#palette');
+    const modal = $('#modal');
+    if (typing || (palette && !palette.hidden) || (modal && !modal.hidden)) return;
+    if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const langLabel = targetName();
+    const baseLabel = baseName();
+    const key = event.key.toLowerCase();
+    if (key === 'r') { toggleReading(); return; }
+    if (key === 'g') {
+      if (prefs.readingMode === 'target') return;
+      const order = ['adaptive', 'all', 'off'];
+      const next = order[(order.indexOf(prefs.glossMode) + 1) % order.length];
+      savePref('glossMode', next);
+      const label = next === 'adaptive' ? 'Glosses: adaptive' : (next === 'all' ? 'Glosses: all' : 'Glosses: off');
+      toast(label);
+      return;
+    }
+    if (key === 'f') {
+      const next = prefs.readingMode === 'fade' ? 'bilingual' : 'fade';
+      savePref('readingMode', next);
+      toast(next === 'fade' ? `Fading ${baseLabel}` : `${baseLabel} at full strength`);
+      return;
+    }
+    if (key === 'e') {
+      const next = prefs.readingMode === 'target' ? 'bilingual' : 'target';
+      savePref('readingMode', next);
+      toast(next === 'target' ? `${langLabel} only` : 'Diglot mode');
+      return;
+    }
+    if (key === 's') {
+      const selection = window.getSelection();
+      const plain = extractSelectionPlainText(selection);
+      if (plain) speak(plain, 'auto');
+      return;
+    }
+    if (speechReader.active || speechReader.paused) {
+      if (event.key === '[') {
+        event.preventDefault();
+        stepReading(-1);
+        return;
+      }
+      if (event.key === ']') {
+        event.preventDefault();
+        stepReading(1);
+        return;
+      }
+      if (event.key === '-' || event.key === '_') {
+        event.preventDefault();
+        const next = stepReadRate(-1);
+        toast(`Speed: ${next}×`);
+        return;
+      }
+      if (event.key === '=' || event.key === '+') {
+        event.preventDefault();
+        const next = stepReadRate(1);
+        toast(`Speed: ${next}×`);
+      }
+    }
+  };
+
+  const unsubscribeReadingMode = onReadingModeChanged(handleReadingModeChanged);
+  document.addEventListener?.('keydown', handleReaderKeydown);
   window.addEventListener('scroll', onScroll, { passive: true });
   const unregister = registerRouteCleanup(() => {
     cancelScrollFrame();
     cleanupToc();
     saveProgress(slug, false);
-    window.removeEventListener('diglota:reading-mode-changed', onReadingModeChanged);
+    unsubscribeReadingMode();
+    document.removeEventListener?.('keydown', handleReaderKeydown);
     window.removeEventListener('scroll', onScroll);
     stopReading();
     hideSelectionBar();
@@ -926,7 +999,8 @@ function wireReader(article) {
   activeScrollCleanup = () => {
     cancelScrollFrame();
     cleanupToc();
-    window.removeEventListener('diglota:reading-mode-changed', onReadingModeChanged);
+    unsubscribeReadingMode();
+    document.removeEventListener?.('keydown', handleReaderKeydown);
     window.removeEventListener('scroll', onScroll);
     unregister();
   };
@@ -963,7 +1037,7 @@ export async function viewReader(slug) {
   };
   ensureGlossary();
   $('#reader-bar').hidden = false;
-  document.body.classList.remove('dim-english', 'es-only');
+  clearReadingModeClasses();
   applyPrefs();
 
   const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet)).join('');

@@ -1,5 +1,6 @@
 import { $, clearFieldError, escapeHtml, safeHttpUrl, setFieldError, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
 import { getLanguagePair, pairLabel, targetLangAttr, targetName } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
@@ -174,7 +175,7 @@ async function acceptShared(text, { button = null, switchToPair = null } = {}) {
     const result = await api('/api/transfer/import', { method: 'POST', body: { text } });
     if (switchToPair) await switchLanguagePair(switchToPair);
     closeModal();
-    window.dispatchEvent(new CustomEvent('diglota:library-changed'));
+    emitLibraryChanged();
     toast(`Added “${result.title}” to your library`, 'ok');
     location.hash = `#/read/${encodeURIComponent(result.slug)}`;
   } catch (err) {

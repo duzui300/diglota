@@ -1,0 +1,546 @@
+/**
+ * Sentence-by-sentence read-along playback, run segmentation, and prose
+ * highlighting backed by speech-engine.js and state.js:store.
+ */
+
+import { $$, extractPlainText, toast } from './dom.js';
+import { logWarn } from './diag.js';
+import { isNonSpacedRole, isWordSpaced, targetName } from './language.js';
+import { store } from './state.js';
+import {
+  RATE_STEPS,
+  abortTtsController,
+  bumpSpeakSeq,
+  cancelActiveSpeech,
+  chunkTextForSpeech,
+  clearPrefetchCache,
+  closestRateStep,
+  ensureVoicesLoaded,
+  fetchTtsAudioUrl,
+  getFallbackWarned,
+  getMissingVoiceWarned,
+  getSpeakSeq,
+  getTargetVoice,
+  isAbortError,
+  markFallbackWarned,
+  markMissingVoiceWarned,
+  pickVoice,
+  playAudioUrl,
+  resetMissingVoiceWarned,
+  resolveSpeakRole,
+  speakChunkWebSpeech,
+  speakViaWebSpeech,
+  updateTtsConfig,
+  useNeuralTts,
+} from './speech-engine.js';
+
+const PUNCT_ONLY_RE = /^[\p{P}\p{S}\s]+$/u;
+const CLOSING_PUNCT_RE = /^[.,!?;:)\]}”’»。、！？）」』】）…]+/;
+const OPENING_PUNCT_RE = /[([{“‘«（「『【（¡¿]$/;
+
+let activeRunNodes = [];
+let activeWordNode = null;
+let onPlayerUiSync = null;
+let onPlayerVoicesSync = null;
+
+export function registerPlayerHooks({ onUiSync = null, onVoicesSync = null } = {}) {
+  if (typeof onUiSync === 'function') onPlayerUiSync = onUiSync;
+  if (typeof onVoicesSync === 'function') onPlayerVoicesSync = onVoicesSync;
+}
+
+function notifyPlayerUi() {
+  onPlayerUiSync?.();
+}
+
+function notifyPlayerVoices() {
+  onPlayerVoicesSync?.();
+}
+
+function readStoredRate() {
+  const parsed = store.get('readRate', null);
+  return parsed === null ? 1.0 : closestRateStep(parsed);
+}
+
+function readStoredTargetOnly() {
+  const saved = store.get('readTargetOnly', null);
+  if (saved !== null) return saved === true;
+  return store.get('readingMode', null) === 'target';
+}
+
+export const reader = {
+  state: 'idle',
+  get active() { return this.state === 'playing'; },
+  set active(value) { this.state = value ? 'playing' : 'idle'; },
+  get paused() { return this.state === 'paused'; },
+  token: 0,
+  node: null,
+  index: -1,
+  runIndex: 0,
+  total: 0,
+  rate: readStoredRate(),
+  targetOnly: readStoredTargetOnly(),
+};
+
+export function syncTtsConfig(config) {
+  const { config: nextConfig, providerChanged } = updateTtsConfig(config);
+  notifyPlayerVoices();
+  if (providerChanged && reader.state === 'playing' && reader.node) {
+    readAloud(reader.node, { startRun: reader.runIndex });
+  }
+  return nextConfig;
+}
+
+export function refreshVoices() {
+  resetMissingVoiceWarned();
+  const picked = pickVoice();
+  notifyPlayerVoices();
+  return picked;
+}
+
+function clearRunAndWordHighlights() {
+  for (const node of activeRunNodes) {
+    node?.classList?.remove('speaking-run');
+  }
+  activeRunNodes = [];
+  if (activeWordNode) {
+    activeWordNode.classList?.remove('speaking-word');
+    activeWordNode = null;
+  }
+}
+
+function highlightRun(run) {
+  clearRunAndWordHighlights();
+  if (!run || !Array.isArray(run.nodes)) return;
+  for (const node of run.nodes) {
+    if (node && node.classList) {
+      node.classList.add('speaking-run');
+      activeRunNodes.push(node);
+    }
+  }
+}
+
+function buildWordRanges(run) {
+  if (!run || !Array.isArray(run.nodes) || !run.text) return [];
+  const wordEls = [];
+  for (const node of run.nodes) {
+    if (!node) continue;
+    if (node.classList?.contains('w')) {
+      wordEls.push(node);
+    } else if (typeof node.querySelectorAll === 'function') {
+      node.querySelectorAll('.w').forEach((el) => wordEls.push(el));
+    }
+  }
+  if (!wordEls.length) return [];
+  const ranges = [];
+  let cursor = 0;
+  for (const el of wordEls) {
+    const label = extractPlainText(el);
+    if (!label) continue;
+    const idx = run.text.indexOf(label, cursor);
+    if (idx >= 0) {
+      ranges.push({ el, start: idx, end: idx + label.length });
+      cursor = idx + label.length;
+    }
+  }
+  return ranges;
+}
+
+function highlightWordAt(wordRanges, charIndex) {
+  if (!wordRanges || !wordRanges.length || typeof charIndex !== 'number') return;
+  let hit = null;
+  for (const item of wordRanges) {
+    if (charIndex >= item.start && charIndex < item.end) {
+      hit = item.el;
+      break;
+    }
+    if (charIndex < item.start) {
+      if (item.start - charIndex <= 2) hit = item.el;
+      break;
+    }
+  }
+  if (hit === activeWordNode) return;
+  if (activeWordNode) activeWordNode.classList?.remove('speaking-word');
+  activeWordNode = hit;
+  if (activeWordNode) activeWordNode.classList?.add('speaking-word');
+}
+
+function highlight(node, { paused = false } = {}) {
+  if (reader.node && reader.node !== node) {
+    reader.node.classList.remove('speaking', 'speaking-paused');
+  }
+  if (!node || paused) {
+    clearRunAndWordHighlights();
+  }
+  reader.node = node;
+  if (node) {
+    node.classList.add('speaking');
+    node.classList.toggle('speaking-paused', paused);
+  }
+}
+
+function joinRunText(existing, addition, role) {
+  if (!existing) return addition;
+  if (!addition) return existing;
+  const nonSpaced = !isWordSpaced(role) || isNonSpacedRole(role, `${existing}${addition}`);
+  if (nonSpaced) return `${existing}${addition}`;
+  if (CLOSING_PUNCT_RE.test(addition) || OPENING_PUNCT_RE.test(existing)) {
+    return `${existing}${addition}`;
+  }
+  return `${existing} ${addition}`;
+}
+
+/* Join adjacent same-language spans cleanly: no ASCII spaces in non-spaced scripts,
+ * merge punctuation-only spans into adjacent runs, and skip standalone punctuation. */
+export function sentenceRuns(sentence, { targetOnly = false } = {}) {
+  const runs = [];
+  let pendingLeadingText = '';
+  let pendingLeadingNodes = [];
+
+  const children = sentence && sentence.children ? Array.from(sentence.children) : [];
+  for (const child of children) {
+    if (
+      child.classList?.contains('gloss')
+      || child.classList?.contains('sent-play')
+      || child.classList?.contains('reading-aid')
+      || child.classList?.contains('ipa-cue')
+    ) continue;
+
+    const role = child.classList?.contains('es') ? 'target' : 'base';
+    if (targetOnly && role !== 'target') continue;
+
+    const text = extractPlainText(child);
+    if (!text) continue;
+
+    if (PUNCT_ONLY_RE.test(text)) {
+      const last = runs[runs.length - 1];
+      if (last) {
+        last.text = joinRunText(last.text, text, last.role);
+        last.nodes.push(child);
+      } else {
+        pendingLeadingText = pendingLeadingText ? `${pendingLeadingText}${text}` : text;
+        pendingLeadingNodes.push(child);
+      }
+      continue;
+    }
+
+    let piece = text;
+    const nodes = [child];
+    if (pendingLeadingText) {
+      piece = joinRunText(pendingLeadingText, piece, role);
+      nodes.unshift(...pendingLeadingNodes);
+      pendingLeadingText = '';
+      pendingLeadingNodes = [];
+    }
+
+    const last = runs[runs.length - 1];
+    if (last && last.role === role) {
+      last.text = joinRunText(last.text, piece, role);
+      last.nodes.push(...nodes);
+    } else {
+      runs.push({ role, text: piece, nodes });
+    }
+  }
+
+  return runs.filter((run) => run.text && !PUNCT_ONLY_RE.test(run.text));
+}
+
+async function speakRunAsync(run, token, { needsCancel = false } = {}) {
+  const text = String(run?.text || '').trim();
+  if (!text || reader.token !== token) return { status: 'canceled' };
+  const role = run.role || 'target';
+
+  if (useNeuralTts()) {
+    try {
+      const url = await fetchTtsAudioUrl(text, role, reader.rate, { slot: 'active' });
+      if (reader.token !== token) return { status: 'canceled' };
+      const res = await playAudioUrl(url, () => reader.token === token);
+      if (res.status === 'ok' || res.status === 'canceled') return res;
+      throw new Error(res.error || 'audio playback error');
+    } catch (err) {
+      if (reader.token !== token || isAbortError(err)) return { status: 'canceled' };
+      if (!getFallbackWarned()) {
+        markFallbackWarned();
+        toast(`Neural TTS unavailable (${err.message}); using browser voice.`);
+      }
+    }
+  }
+
+  const wordRanges = buildWordRanges(run);
+  const chunks = chunkTextForSpeech(text, { role });
+  for (let c = 0; c < chunks.length; c += 1) {
+    if (reader.token !== token) return { status: 'canceled' };
+    const chunk = chunks[c];
+    const res = await speakChunkWebSpeech(chunk.text, role, reader.rate, () => reader.token === token, {
+      needsCancel: needsCancel && c === 0,
+      onBoundary: (charIdx) => highlightWordAt(wordRanges, chunk.offset + charIdx),
+    });
+    if (res.status === 'error' || res.status === 'canceled') {
+      return res;
+    }
+  }
+  return { status: 'ok' };
+}
+
+function prefetchNextRun(sentences, sentIndex, runIndex, runs) {
+  if (!useNeuralTts()) return;
+  let nextRun = null;
+  if (runIndex + 1 < runs.length) {
+    nextRun = runs[runIndex + 1];
+  } else {
+    for (let j = sentIndex + 1; j < sentences.length; j += 1) {
+      const nextRuns = sentenceRuns(sentences[j], { targetOnly: reader.targetOnly });
+      if (nextRuns.length) {
+        nextRun = nextRuns[0];
+        break;
+      }
+    }
+  }
+  if (nextRun && nextRun.text) {
+    fetchTtsAudioUrl(nextRun.text, nextRun.role, reader.rate, { slot: 'prefetch' }).catch((err) => {
+      if (isAbortError(err)) return { status: 'canceled' };
+      logWarn('speech', 'TTS prefetch failed', err);
+      return null;
+    });
+  } else {
+    abortTtsController('prefetch');
+  }
+}
+
+export function handlePageUnload() {
+  reader.token += 1;
+  bumpSpeakSeq();
+  reader.state = 'idle';
+  reader.index = -1;
+  reader.runIndex = 0;
+  reader.total = 0;
+  cancelActiveSpeech();
+  clearPrefetchCache();
+}
+
+export function pauseReading() {
+  if (reader.state !== 'playing') return;
+  reader.state = 'paused';
+  reader.token += 1;
+  bumpSpeakSeq();
+  cancelActiveSpeech();
+  if (reader.node) highlight(reader.node, { paused: true });
+  notifyPlayerUi();
+}
+
+export function resumeReading() {
+  if (reader.state === 'playing') return;
+  const sentences = $$('#prose .sent');
+  if (!sentences.length) { toast('Nothing to read here'); return; }
+  const target = reader.node && sentences.includes(reader.node) ? reader.node : sentences[0];
+  const startRun = target === reader.node ? reader.runIndex : 0;
+  readAloud(target, { startRun });
+}
+
+export function stopReading() {
+  reader.state = 'idle';
+  reader.token += 1;
+  bumpSpeakSeq();
+  reader.index = -1;
+  reader.runIndex = 0;
+  reader.total = 0;
+  cancelActiveSpeech();
+  highlight(null);
+  notifyPlayerUi();
+}
+
+export function stepReading(delta) {
+  const sentences = $$('#prose .sent');
+  if (!sentences.length) return;
+  const current = reader.node ? sentences.indexOf(reader.node) : 0;
+  const base = current >= 0 ? current : 0;
+  const next = Math.max(0, Math.min(sentences.length - 1, base + delta));
+  const sentence = sentences[next];
+  reader.index = next;
+  reader.runIndex = 0;
+  reader.total = sentences.length;
+
+  if (reader.state === 'paused') {
+    highlight(sentence, { paused: true });
+    sentence.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    notifyPlayerUi();
+    return;
+  }
+  readAloud(sentence, { startRun: 0 });
+}
+
+export function stepReadRate(delta) {
+  const idx = RATE_STEPS.indexOf(reader.rate);
+  const current = idx >= 0 ? idx : RATE_STEPS.indexOf(1.0);
+  const nextIdx = Math.max(0, Math.min(RATE_STEPS.length - 1, current + delta));
+  if (nextIdx === current) return reader.rate;
+  reader.rate = RATE_STEPS[nextIdx];
+  store.set('readRate', reader.rate);
+  clearPrefetchCache();
+  notifyPlayerUi();
+  if (reader.state === 'playing' && reader.node) {
+    readAloud(reader.node, { startRun: reader.runIndex });
+  }
+  return reader.rate;
+}
+
+export function cycleReadRate() {
+  const idx = RATE_STEPS.indexOf(reader.rate);
+  reader.rate = RATE_STEPS[(idx + 1) % RATE_STEPS.length];
+  store.set('readRate', reader.rate);
+  clearPrefetchCache();
+  notifyPlayerUi();
+  if (reader.state === 'playing' && reader.node) {
+    readAloud(reader.node, { startRun: reader.runIndex });
+  }
+}
+
+export function setReadTargetOnly(value) {
+  const next = Boolean(value);
+  if (next === reader.targetOnly) return;
+  reader.targetOnly = next;
+  store.set('readTargetOnly', reader.targetOnly);
+  notifyPlayerUi();
+  if (reader.state === 'playing' && reader.node) {
+    readAloud(reader.node, { startRun: reader.runIndex });
+  }
+}
+
+export function toggleReadTargetOnly() {
+  setReadTargetOnly(!reader.targetOnly);
+}
+
+export async function readAloud(fromNode, { startRun = 0 } = {}) {
+  const sentences = $$('#prose .sent');
+  if (!sentences.length) { toast('Nothing to read here'); return; }
+
+  const neural = useNeuralTts();
+  if (!neural && (typeof window === 'undefined' || !window.speechSynthesis)) {
+    toast('This browser has no speech synthesis', 'err');
+    return;
+  }
+
+  reader.token += 1;
+  bumpSpeakSeq();
+  const myToken = reader.token;
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+  const hadActiveSynth = Boolean(synth && (synth.speaking || synth.pending));
+  cancelActiveSpeech({ synth: !hadActiveSynth, audio: true });
+
+  const start = fromNode ? Math.max(sentences.indexOf(fromNode), 0) : 0;
+  reader.state = 'playing';
+  reader.total = sentences.length;
+  reader.index = start;
+  reader.runIndex = Math.max(0, Number(startRun) || 0);
+  notifyPlayerUi();
+
+  if (!neural) {
+    await ensureVoicesLoaded();
+    if (reader.token !== myToken) return;
+    if (!getTargetVoice() && !getMissingVoiceWarned()) {
+      markMissingVoiceWarned();
+      toast(`No ${targetName()} voice is installed. Using the default.`);
+    }
+  }
+
+  let spokeAnyRun = false;
+  let needsCancel = hadActiveSynth;
+
+  for (let i = start; i < sentences.length; i += 1) {
+    if (reader.state !== 'playing' || reader.token !== myToken) return;
+    const sentence = sentences[i];
+    const runs = sentenceRuns(sentence, { targetOnly: reader.targetOnly });
+    if (!runs.length) continue;
+
+    reader.index = i;
+    const initialRun = i === start
+      ? Math.min(Math.max(0, reader.runIndex), runs.length - 1)
+      : 0;
+    reader.runIndex = initialRun;
+
+    highlight(sentence, { paused: false });
+    notifyPlayerUi();
+    sentence.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+
+    for (let r = initialRun; r < runs.length; r += 1) {
+      if (reader.token !== myToken || reader.state !== 'playing') return;
+      reader.runIndex = r;
+      const run = runs[r];
+      highlightRun(run);
+      spokeAnyRun = true;
+
+      const speakPromise = speakRunAsync(run, myToken, { needsCancel });
+      prefetchNextRun(sentences, i, r, runs);
+      const result = await speakPromise;
+      needsCancel = false;
+      if (reader.token !== myToken) return;
+
+      if (result.status === 'error') {
+        reader.state = 'paused';
+        highlight(sentence, { paused: true });
+        notifyPlayerUi();
+        toast(`Speech synthesis error (${result.error || 'audio failed'}). Playback paused.`, 'err');
+        return;
+      }
+      if (result.status === 'canceled') return;
+    }
+
+    clearRunAndWordHighlights();
+    reader.runIndex = 0;
+    if (reader.token !== myToken) return;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+
+  if (reader.token !== myToken) return;
+  if (!spokeAnyRun && reader.targetOnly) {
+    toast(`No ${targetName()} phrases to read here`);
+  }
+  stopReading();
+}
+
+export function toggleReading() {
+  if (reader.state === 'playing') pauseReading();
+  else if (reader.state === 'paused') resumeReading();
+  else readAloud(reader.node || null, { startRun: reader.runIndex });
+}
+
+export function speak(text, roleOrOptions = 'target') {
+  const cleaned = String(text ?? '').trim();
+  if (!cleaned) return;
+
+  const opts = typeof roleOrOptions === 'string'
+    ? { role: roleOrOptions }
+    : (roleOrOptions && typeof roleOrOptions === 'object' ? roleOrOptions : {});
+  const role = resolveSpeakRole(cleaned, opts.role || 'target');
+  const rate = Number.isFinite(Number(opts.rate)) ? Number(opts.rate) : reader.rate;
+
+  if (reader.state === 'playing') {
+    pauseReading();
+  }
+
+  const mySeq = bumpSpeakSeq();
+  const isValid = () => getSpeakSeq() === mySeq;
+
+  if (useNeuralTts()) {
+    cancelActiveSpeech();
+    fetchTtsAudioUrl(cleaned, role, rate, { slot: 'snippet' })
+      .then((url) => {
+        if (!isValid()) return null;
+        return playAudioUrl(url, isValid);
+      })
+      .then((res) => {
+        if (!isValid() || !res || res.status === 'ok' || res.status === 'canceled') return;
+        throw new Error(res.error || 'audio error');
+      })
+      .catch((err) => {
+        if (!isValid() || isAbortError(err)) return;
+        if (!getFallbackWarned()) {
+          markFallbackWarned();
+          toast(`Neural TTS unavailable (${err.message}); using browser voice.`);
+        }
+        speakViaWebSpeech(cleaned, role, rate, isValid);
+      });
+    return;
+  }
+
+  speakViaWebSpeech(cleaned, role, rate, isValid);
+}

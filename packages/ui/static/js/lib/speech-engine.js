@@ -1,0 +1,726 @@
+/**
+ * Speech transport engine: Web Speech synthesis workarounds, voice selection,
+ * and pluggable neural TTS request/cache/playback management.
+ */
+
+import { toast } from './dom.js';
+import { logWarn } from './diag.js';
+import {
+  baseName,
+  getVoiceOverride,
+  isNonSpacedRole,
+  isWordSpaced,
+  pickVoiceFor,
+  selectionTarget,
+  setVoiceOverrides,
+  targetCode,
+  targetName,
+  ttsLangFor,
+  ttsRateFor,
+} from './language.js';
+
+export const RATE_STEPS = [0.6, 0.75, 0.9, 1.0, 1.2, 1.5];
+
+const CANCELED_ERRORS = new Set(['interrupted', 'canceled', 'cancelled']);
+const VOICE_LOAD_TIMEOUT_MS = 400;
+const POST_CANCEL_DELAY_MS = 40;
+const KEEPALIVE_INTERVAL_MS = 10000;
+const MAX_PREFETCH_ENTRIES = 6;
+
+let targetVoice = null;
+let baseVoice = null;
+let missingVoiceWarned = false;
+let fallbackWarned = false;
+let onVoicesSynced = null;
+
+// Retained references to prevent GC from dropping onend/onerror callbacks.
+let activeUtterance = null;
+let activeAudio = null;
+let activeAudioUrl = null;
+let activeFinish = null;
+let activeSpeakTimer = null;
+let activeKeepaliveTimer = null;
+let activeWatchdogTimer = null;
+let speakSeq = 0;
+
+// Pluggable TTS backend state synced from /api/status and /api/settings.
+let ttsConfig = {
+  provider: 'browser',
+  ready: true,
+  model: '',
+  base_url: '',
+  remoteVoices: [],
+};
+
+// In-memory audio blob URL prefetch cache keyed by `${provider}|${role}|${voice}|${speed}|${text}`.
+const prefetchCache = new Map();
+const prefetchInflight = new Map();
+let cacheGeneration = 0;
+
+// Per-slot AbortControllers for neural TTS requests.
+let activeTtsController = null;
+let prefetchTtsController = null;
+let snippetTtsController = null;
+
+export function registerVoicesSyncedHook(fn) {
+  onVoicesSynced = typeof fn === 'function' ? fn : null;
+}
+
+export function isAbortError(err) {
+  return Boolean(err && err.name === 'AbortError');
+}
+
+function createAbortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function getSlotController(slot) {
+  if (slot === 'active') return activeTtsController;
+  if (slot === 'prefetch') return prefetchTtsController;
+  if (slot === 'snippet') return snippetTtsController;
+  return null;
+}
+
+function setSlotController(slot, controller) {
+  if (slot === 'active') activeTtsController = controller;
+  else if (slot === 'prefetch') prefetchTtsController = controller;
+  else if (slot === 'snippet') snippetTtsController = controller;
+}
+
+export function abortTtsController(slot) {
+  const controller = getSlotController(slot);
+  if (!controller) return;
+  setSlotController(slot, null);
+  try { controller.abort(); } catch (err) { logWarn('speech', 'Failed to abort TTS request', err, { slot }); }
+}
+
+function clearTtsControllerIfCurrent(slot, controller) {
+  if (controller && getSlotController(slot) === controller) {
+    setSlotController(slot, null);
+  }
+}
+
+function startTtsController(slot) {
+  abortTtsController(slot);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  setSlotController(slot, controller);
+  return controller;
+}
+
+export function abortAllTtsControllers() {
+  abortTtsController('active');
+  abortTtsController('prefetch');
+  abortTtsController('snippet');
+}
+
+export function closestRateStep(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 1.0;
+  if (RATE_STEPS.includes(num)) return num;
+  let best = 1.0;
+  let bestDiff = Infinity;
+  for (const step of RATE_STEPS) {
+    const diff = Math.abs(step - num);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = step;
+    }
+  }
+  return best;
+}
+
+export function formatRateLabel(rate) {
+  const num = Number(rate) || 1.0;
+  const fixed = Math.abs(num * 10 - Math.round(num * 10)) < 1e-6
+    ? num.toFixed(1)
+    : num.toFixed(2);
+  return `${fixed}×`;
+}
+
+export function getActiveUtterance() {
+  return activeUtterance;
+}
+
+export function getTargetVoice() {
+  return targetVoice;
+}
+
+export function getBaseVoice() {
+  return baseVoice;
+}
+
+export function getMissingVoiceWarned() {
+  return missingVoiceWarned;
+}
+
+export function markMissingVoiceWarned() {
+  missingVoiceWarned = true;
+}
+
+export function resetMissingVoiceWarned() {
+  missingVoiceWarned = false;
+}
+
+export function getFallbackWarned() {
+  return fallbackWarned;
+}
+
+export function markFallbackWarned() {
+  fallbackWarned = true;
+}
+
+export function bumpSpeakSeq() {
+  speakSeq += 1;
+  return speakSeq;
+}
+
+export function getSpeakSeq() {
+  return speakSeq;
+}
+
+export function getTtsConfig() {
+  return { ...ttsConfig, remoteVoices: [...ttsConfig.remoteVoices] };
+}
+
+export function updateTtsConfig(config) {
+  if (!config || typeof config !== 'object') {
+    return { config: getTtsConfig(), providerChanged: false };
+  }
+  const prevProvider = ttsConfig.provider;
+  const provider = String(config.provider || 'browser').trim().toLowerCase() || 'browser';
+  ttsConfig = {
+    ...ttsConfig,
+    provider,
+    ready: provider === 'browser' ? true : Boolean(config.ready),
+    model: String(config.model || ''),
+    base_url: String(config.base_url || ''),
+    remoteVoices: Array.isArray(config.voices)
+      ? config.voices.map((v) => ({ ...v }))
+      : ttsConfig.remoteVoices,
+  };
+  if (config.voices && !Array.isArray(config.voices) && typeof config.voices === 'object') {
+    setVoiceOverrides(config.voices, { persist: true });
+  }
+  if (config.saved_voices && typeof config.saved_voices === 'object') {
+    setVoiceOverrides(config.saved_voices, { persist: true });
+  }
+  const providerChanged = prevProvider !== provider;
+  if (providerChanged) {
+    fallbackWarned = false;
+    clearPrefetchCache();
+  }
+  pickVoice();
+  return { config: getTtsConfig(), providerChanged };
+}
+
+export function clearPrefetchCache() {
+  cacheGeneration += 1;
+  abortAllTtsControllers();
+  for (const url of prefetchCache.values()) {
+    if (url && url !== activeAudioUrl) {
+      try { URL.revokeObjectURL(url); } catch (err) { logWarn('speech', 'Failed to revoke prefetched audio URL', err); }
+    }
+  }
+  prefetchCache.clear();
+  prefetchInflight.clear();
+}
+
+function clearActiveTimers() {
+  if (activeSpeakTimer !== null) {
+    clearTimeout(activeSpeakTimer);
+    activeSpeakTimer = null;
+  }
+  if (activeKeepaliveTimer !== null) {
+    clearInterval(activeKeepaliveTimer);
+    activeKeepaliveTimer = null;
+  }
+  if (activeWatchdogTimer !== null) {
+    clearTimeout(activeWatchdogTimer);
+    activeWatchdogTimer = null;
+  }
+}
+
+function stopActiveAudio() {
+  if (activeAudio) {
+    try {
+      activeAudio.onended = null;
+      activeAudio.onerror = null;
+      activeAudio.pause();
+      activeAudio.src = '';
+    } catch (err) {
+      logWarn('speech', 'Failed to stop active audio element', err);
+    }
+    activeAudio = null;
+  }
+  if (activeAudioUrl && !Array.from(prefetchCache.values()).includes(activeAudioUrl)) {
+    try { URL.revokeObjectURL(activeAudioUrl); } catch (err) {
+      logWarn('speech', 'Failed to revoke active audio URL', err);
+    }
+  }
+  activeAudioUrl = null;
+}
+
+export function cancelActiveSpeech({ synth = true, audio = true } = {}) {
+  clearActiveTimers();
+  abortAllTtsControllers();
+  const settle = activeFinish;
+  activeFinish = null;
+  activeUtterance = null;
+  if (audio) stopActiveAudio();
+  if (synth && typeof window !== 'undefined' && window.speechSynthesis) {
+    try { window.speechSynthesis.cancel(); } catch (err) {
+      logWarn('speech', 'Failed to cancel browser speech synthesis', err);
+    }
+  }
+  if (typeof settle === 'function') {
+    try { settle({ status: 'canceled' }); } catch (err) {
+      logWarn('speech', 'Failed to settle canceled speech promise', err);
+    }
+  }
+}
+
+export function pickVoice() {
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+  const voices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+  targetVoice = pickVoiceFor(voices, 'target');
+  baseVoice = pickVoiceFor(voices, 'base');
+  return { targetVoice, baseVoice };
+}
+
+export function ensureVoicesLoaded(timeoutMs = VOICE_LOAD_TIMEOUT_MS) {
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+  if (!synth || typeof synth.getVoices !== 'function') {
+    return Promise.resolve([]);
+  }
+  const immediate = synth.getVoices();
+  if (Array.isArray(immediate) && immediate.length > 0) {
+    pickVoice();
+    return Promise.resolve(immediate);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      if (typeof synth.removeEventListener === 'function') {
+        try { synth.removeEventListener('voiceschanged', onChanged); } catch (err) {
+          logWarn('speech', 'Failed to remove voiceschanged listener', err);
+        }
+      }
+      const loaded = typeof synth.getVoices === 'function' ? (synth.getVoices() || []) : [];
+      pickVoice();
+      onVoicesSynced?.();
+      resolve(loaded);
+    };
+    const onChanged = () => finish();
+    if (typeof synth.addEventListener === 'function') {
+      try { synth.addEventListener('voiceschanged', onChanged); } catch (err) {
+        logWarn('speech', 'Failed to bind voiceschanged listener', err);
+      }
+    }
+    timer = setTimeout(finish, Math.max(0, Number(timeoutMs) || VOICE_LOAD_TIMEOUT_MS));
+  });
+}
+
+export function useNeuralTts() {
+  return Boolean(
+    ttsConfig.provider
+    && ttsConfig.provider !== 'browser'
+    && ttsConfig.ready
+    && typeof fetch === 'function'
+    && typeof Audio !== 'undefined'
+    && typeof URL !== 'undefined'
+    && typeof URL.createObjectURL === 'function',
+  );
+}
+
+export function resolveSpeakRole(text, role = 'target') {
+  if (role === 'base' || role === 'target') return role;
+  if (role === 'es') return 'target';
+  if (role === 'auto') {
+    const translateInto = selectionTarget(text);
+    const bName = baseName().toLowerCase();
+    return String(translateInto || '').toLowerCase() === bName ? 'target' : 'base';
+  }
+  return 'target';
+}
+
+export function utteranceFor(text, role, rateMultiplier = 1.0) {
+  const Utterance = typeof SpeechSynthesisUtterance !== 'undefined'
+    ? SpeechSynthesisUtterance
+    : window.SpeechSynthesisUtterance;
+  const utterance = new Utterance(text);
+  const roleKey = resolveSpeakRole(text, role);
+  if ((!targetVoice && roleKey === 'target') || (!baseVoice && roleKey === 'base')) {
+    pickVoice();
+  }
+  const voice = roleKey === 'target' ? targetVoice : baseVoice;
+  utterance.lang = ttsLangFor(roleKey, voice);
+  if (voice) {
+    try { utterance.voice = voice; } catch (err) {
+      logWarn('speech', 'Failed to assign speech synthesis voice', err);
+    }
+  }
+  utterance.rate = Math.min(Math.max(ttsRateFor(roleKey) * rateMultiplier, 0.5), 2.0);
+  return utterance;
+}
+
+/**
+ * Split long runs into clause-bounded chunks to avoid Chromium's ~15-second
+ * silent synthesis cutoff.
+ */
+export function chunkTextForSpeech(text, { role = 'target', maxChars } = {}) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return [];
+  const nonSpaced = !isWordSpaced(role) || isNonSpacedRole(role, raw);
+  const limit = Number.isFinite(maxChars) && maxChars > 20
+    ? Math.floor(maxChars)
+    : (nonSpaced ? 110 : 180);
+  if (raw.length <= limit) return [{ text: raw, offset: 0 }];
+
+  const chunks = [];
+  let cursor = 0;
+
+  while (cursor < raw.length) {
+    while (cursor < raw.length && /\s/.test(raw[cursor])) cursor += 1;
+    if (cursor >= raw.length) break;
+    const remaining = raw.length - cursor;
+    if (remaining <= limit) {
+      const piece = raw.slice(cursor).trim();
+      if (piece) chunks.push({ text: piece, offset: cursor });
+      break;
+    }
+
+    const slice = raw.slice(cursor, cursor + limit);
+    let cut = -1;
+
+    // 1. Prefer sentence-ending punctuation
+    for (let i = slice.length - 1; i >= Math.floor(limit * 0.35); i -= 1) {
+      if (/[.!?。！？]/.test(slice[i])) {
+        cut = i + 1;
+        break;
+      }
+    }
+    // 2. Fall back to clause punctuation
+    if (cut < 0) {
+      for (let i = slice.length - 1; i >= Math.floor(limit * 0.35); i -= 1) {
+        if (/[,;:，；：、—–]/.test(slice[i])) {
+          cut = i + 1;
+          break;
+        }
+      }
+    }
+    // 3. Fall back to whitespace for spaced scripts
+    if (cut < 0 && !nonSpaced) {
+      const ws = slice.lastIndexOf(' ');
+      if (ws >= Math.floor(limit * 0.3)) cut = ws;
+    }
+    // 4. Hard boundary fallback
+    if (cut <= 0) cut = limit;
+
+    const piece = raw.slice(cursor, cursor + cut).trim();
+    if (piece) chunks.push({ text: piece, offset: cursor });
+    cursor += cut;
+  }
+
+  return chunks;
+}
+
+function scheduleSpeakWithCancelGuard(synth, isValid, onSpeak) {
+  const needsDefer = Boolean(synth.speaking || synth.pending);
+  try { synth.cancel(); } catch (err) {
+    logWarn('speech', 'Failed to cancel pending speech before speaking', err);
+  }
+  if (!needsDefer) {
+    if (isValid()) onSpeak();
+    return;
+  }
+  activeSpeakTimer = setTimeout(() => {
+    activeSpeakTimer = null;
+    if (!isValid()) return;
+    onSpeak();
+  }, POST_CANCEL_DELAY_MS);
+}
+
+export function speakChunkWebSpeech(chunkText, role, rateMultiplier, isTokenValid, { onBoundary, needsCancel = false } = {}) {
+  return new Promise((resolve) => {
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+    if (!synth || !isTokenValid() || !chunkText.trim()) {
+      resolve({ status: 'canceled' });
+      return;
+    }
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearActiveTimers();
+      if (activeFinish === finish) activeFinish = null;
+      if (activeUtterance === utterance) activeUtterance = null;
+      resolve(result);
+    };
+
+    const utterance = utteranceFor(chunkText, role, rateMultiplier);
+    activeUtterance = utterance;
+    activeFinish = finish;
+
+    const effectiveRate = Math.max(0.5, utterance.rate || 1.0);
+    const watchdogMs = Math.max(4500, Math.min(35000, Math.round((chunkText.length * 170) / effectiveRate) + 4500));
+
+    utterance.onend = () => finish({ status: 'ok' });
+    utterance.onerror = (event) => {
+      const errCode = String(event?.error || '').toLowerCase();
+      if (!isTokenValid() || CANCELED_ERRORS.has(errCode)) {
+        finish({ status: 'canceled', error: errCode });
+      } else {
+        finish({ status: 'error', error: errCode || 'synthesis-failed' });
+      }
+    };
+    if (typeof onBoundary === 'function') {
+      utterance.onboundary = (event) => {
+        if (!isTokenValid()) return;
+        if (!event || (event.name && event.name !== 'word')) return;
+        if (typeof event.charIndex === 'number') onBoundary(event.charIndex);
+      };
+    }
+
+    const startChunk = () => {
+      if (settled || !isTokenValid()) {
+        finish({ status: 'canceled' });
+        return;
+      }
+      // Chromium keepalive prevents ~15s silent cutoff on long chunks.
+      if (typeof synth.pause === 'function' && typeof synth.resume === 'function') {
+        activeKeepaliveTimer = setInterval(() => {
+          if (settled || !isTokenValid()) {
+            clearActiveTimers();
+            return;
+          }
+          if (synth.speaking && !synth.paused) {
+            try {
+              synth.pause();
+              synth.resume();
+            } catch (err) {
+              logWarn('speech', 'Speech keepalive pause/resume failed', err);
+            }
+          }
+        }, KEEPALIVE_INTERVAL_MS);
+      }
+      activeWatchdogTimer = setTimeout(() => {
+        if (settled) return;
+        try { synth.cancel(); } catch (err) {
+          logWarn('speech', 'Speech watchdog cancel failed', err);
+        }
+        finish({ status: 'timeout' });
+      }, watchdogMs);
+
+      try {
+        synth.speak(utterance);
+      } catch (err) {
+        finish({ status: 'error', error: err?.message || 'speak-threw' });
+      }
+    };
+
+    if (needsCancel) {
+      scheduleSpeakWithCancelGuard(synth, () => !settled && isTokenValid(), startChunk);
+    } else {
+      startChunk();
+    }
+  });
+}
+
+function prefetchKey(text, role, rateMultiplier) {
+  const voice = getVoiceOverride(role);
+  const speed = Math.min(Math.max(ttsRateFor(role) * rateMultiplier, 0.5), 2.0).toFixed(2);
+  return `${ttsConfig.provider}|${role}|${voice}|${speed}|${text}`;
+}
+
+export async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'active' } = {}) {
+  const key = prefetchKey(text, role, rateMultiplier);
+  if (prefetchCache.has(key)) {
+    abortTtsController(slot);
+    return prefetchCache.get(key);
+  }
+
+  const existing = prefetchInflight.get(key);
+  if (existing && existing.generation === cacheGeneration && !existing.controller?.signal?.aborted) {
+    if (slot === 'active' && existing.slot === 'prefetch') {
+      if (activeTtsController && activeTtsController !== existing.controller) {
+        abortTtsController('active');
+      }
+      if (prefetchTtsController === existing.controller) {
+        prefetchTtsController = null;
+      }
+      activeTtsController = existing.controller;
+      existing.slot = 'active';
+    } else if (slot !== existing.slot && getSlotController(slot) !== existing.controller) {
+      abortTtsController(slot);
+    }
+    return existing.promise;
+  }
+
+  const roleKey = resolveSpeakRole(text, role);
+  const speed = Math.min(Math.max(ttsRateFor(roleKey) * rateMultiplier, 0.5), 2.0);
+  const voice = getVoiceOverride(roleKey) || undefined;
+  const generation = cacheGeneration;
+  const controller = startTtsController(slot);
+  const signal = controller?.signal;
+  const isStale = () => Boolean(signal?.aborted) || generation !== cacheGeneration;
+
+  const entry = {
+    promise: null,
+    controller,
+    generation,
+    slot,
+  };
+
+  const req = fetch('/api/tts/speak', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Diglota-Request': '1',
+    },
+    body: JSON.stringify({
+      text,
+      role: roleKey,
+      voice,
+      speed: Number(speed.toFixed(2)),
+      lang: roleKey === 'target' ? targetCode() : undefined,
+    }),
+    signal,
+  }).then(async (res) => {
+    if (!res.ok) {
+      if (isStale()) throw createAbortError();
+      let detail = `HTTP ${res.status}`;
+      try {
+        const data = await res.json();
+        if (data?.detail) detail = data.detail;
+      } catch (err) {
+        logWarn('speech', 'Failed to parse TTS error response', err, { status: res.status });
+      }
+      if (isStale()) throw createAbortError();
+      throw new Error(detail);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    if (isStale()) {
+      try { URL.revokeObjectURL(url); } catch (err) {
+        logWarn('speech', 'Failed to revoke stale TTS audio URL', err);
+      }
+      throw createAbortError();
+    }
+    while (prefetchCache.size >= MAX_PREFETCH_ENTRIES) {
+      const oldestKey = prefetchCache.keys().next().value;
+      const oldestUrl = prefetchCache.get(oldestKey);
+      prefetchCache.delete(oldestKey);
+      if (oldestUrl && oldestUrl !== activeAudioUrl) {
+        try { URL.revokeObjectURL(oldestUrl); } catch (err) {
+          logWarn('speech', 'Failed to revoke evicted TTS audio URL', err);
+        }
+      }
+    }
+    prefetchCache.set(key, url);
+    return url;
+  }).finally(() => {
+    if (prefetchInflight.get(key) === entry) {
+      prefetchInflight.delete(key);
+    }
+    clearTtsControllerIfCurrent(entry.slot, controller);
+  });
+
+  entry.promise = req;
+  prefetchInflight.set(key, entry);
+  return req;
+}
+
+export function playAudioUrl(url, isValid) {
+  return new Promise((resolve) => {
+    if (!isValid()) {
+      resolve({ status: 'canceled' });
+      return;
+    }
+    const prevFinish = activeFinish;
+    activeFinish = null;
+    stopActiveAudio();
+    if (typeof prevFinish === 'function') {
+      try { prevFinish({ status: 'canceled' }); } catch (err) {
+        logWarn('speech', 'Failed to settle previous audio playback', err);
+      }
+    }
+    const audio = new Audio(url);
+    activeAudio = audio;
+    activeAudioUrl = url;
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (activeFinish === finish) activeFinish = null;
+      if (activeAudio === audio) {
+        audio.onended = null;
+        audio.onerror = null;
+        activeAudio = null;
+      }
+      resolve(result);
+    };
+    activeFinish = finish;
+    audio.onended = () => finish({ status: 'ok' });
+    audio.onerror = () => finish({ status: 'error', error: 'audio-playback-failed' });
+    try {
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch((err) => {
+          if (!isValid()) finish({ status: 'canceled' });
+          else finish({ status: 'error', error: err?.message || 'audio-play-rejected' });
+        });
+      }
+    } catch (err) {
+      finish({ status: 'error', error: err?.message || 'audio-play-threw' });
+    }
+  });
+}
+
+export function speakViaWebSpeech(cleaned, role, rate, isValid) {
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+  if (!synth) {
+    toast('This browser has no speech synthesis', 'err');
+    return;
+  }
+
+  const runSpeak = () => {
+    if (!isValid()) return;
+    const utterance = utteranceFor(cleaned, role, rate);
+    activeUtterance = utterance;
+    utterance.onend = () => {
+      if (activeUtterance === utterance) activeUtterance = null;
+    };
+    utterance.onerror = (event) => {
+      if (activeUtterance === utterance) activeUtterance = null;
+      const errCode = String(event?.error || '').toLowerCase();
+      if (errCode && !CANCELED_ERRORS.has(errCode)) {
+        toast(`Speech error (${errCode})`, 'err');
+      }
+    };
+    scheduleSpeakWithCancelGuard(synth, isValid, () => {
+      synth.speak(utterance);
+    });
+    if (role === 'target' && !targetVoice && !missingVoiceWarned) {
+      missingVoiceWarned = true;
+      toast(`No ${targetName()} voice is installed. Using the default.`);
+    }
+  };
+
+  const immediateVoices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+  if (Array.isArray(immediateVoices) && immediateVoices.length > 0) {
+    pickVoice();
+    runSpeak();
+    return;
+  }
+
+  ensureVoicesLoaded().then(() => {
+    runSpeak();
+  });
+}
