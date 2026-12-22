@@ -219,7 +219,7 @@ def level_for(level: Level | str | None, *, pair: LanguagePair | None = None) ->
     )
 
 
-def weave_for(weave: "Weave | str | None", *, pair: LanguagePair | None = None) -> Weave:
+def weave_for(weave: Weave | str | None, *, pair: LanguagePair | None = None) -> Weave:
     """Return a weave grain adapted to ``pair``'s languages and worked example."""
     resolved = pair or DEFAULT_PAIR
     code = resolve_weave(weave).code
@@ -285,7 +285,7 @@ def clamp_ratio(value: float | None, level: Level) -> float:
     return max(MIN_RATIO, min(MAX_RATIO, number))
 
 
-def resolve_weave(code: "Weave | str | None") -> Weave:
+def resolve_weave(code: Weave | str | None) -> Weave:
     """Look up a weave grain by instance, code, or human-readable name."""
     if isinstance(code, Weave):
         return code
@@ -305,7 +305,7 @@ def weave_options(*, pair: LanguagePair | None = None) -> list[dict[str, str]]:
     ]
 
 
-def tolerance_for(target: float, weave: "Weave | str | None" = None) -> float:
+def tolerance_for(target: float, weave: Weave | str | None = None) -> float:
     """How far the measured weave may drift before it is regenerated."""
     resolved = resolve_weave(weave)
     if not resolved.mixes_within_a_sentence:
@@ -316,7 +316,7 @@ def tolerance_for(target: float, weave: "Weave | str | None" = None) -> float:
 def describe(
     level: Level,
     ratio: float,
-    weave: "Weave | str | None" = None,
+    weave: Weave | str | None = None,
     what: str = "article",
     *,
     pair: LanguagePair | None = None,

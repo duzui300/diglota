@@ -12,11 +12,11 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import fetch, ingest  # noqa: E402
-from app.api import create_app  # noqa: E402
-from app.config import Settings, remove_server_info, write_server_info  # noqa: E402
-from app.jobs import DONE  # noqa: E402
-from app.runtime import App  # noqa: E402
+from app import fetch, ingest
+from app.api import create_app
+from app.config import Settings, remove_server_info, write_server_info
+from app.jobs import DONE
+from app.runtime import App
 
 CHROME_ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
 OTHER_CHROME_ORIGIN = "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba"
@@ -520,6 +520,7 @@ def test_server_info_write_and_pid_guarded_remove(tmp_path: Path):
 
 def test_host_header_rejects_unicode_digits_and_whitespace(ext_env):
     import asyncio
+
     from app.api import _is_loopback_host
 
     application, _ = ext_env
@@ -623,6 +624,7 @@ def test_web_server_publishes_server_info_only_after_bind(tmp_path: Path):
     import asyncio
     import importlib.util
     import socket
+
     import uvicorn
 
     run_path = Path(__file__).resolve().parents[2] / "web" / "run.py"

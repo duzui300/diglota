@@ -20,7 +20,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.llm import LLMClient, LLMError  # noqa: E402
+from app.llm import LLMClient, LLMError
 
 
 class FakeHTTP:
@@ -56,7 +56,7 @@ def test_a_truncated_answer_is_asked_for_again_with_more_room(client):
     """The retry is the whole point: the content was fine, it simply stopped."""
     llm, fake = client(('{"vocab": [{"term": "el río"', "length"),
                        ('{"vocab": [{"term": "el río"}], "grammar": []}', "stop"))
-    data, result = llm.complete_json("give me JSON", max_tokens=1000)
+    data, _result = llm.complete_json("give me JSON", max_tokens=1000)
     assert data == {"vocab": [{"term": "el río"}], "grammar": []}
     assert len(fake.asked) == 2
     assert fake.asked[0]["max_tokens"] == 1000

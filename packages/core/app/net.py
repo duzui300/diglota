@@ -19,10 +19,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from collections.abc import Callable, MutableMapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Callable
+from datetime import UTC, datetime
+from typing import IO, Any, cast
 
 try:
     import brotli as _brotli
@@ -52,6 +53,7 @@ _DEFAULT_MAX_CONTENT_ENCODING_LAYERS = 3
 _POOL_MAX_PER_KEY = 4
 _POOL_MAX_TOTAL = 32
 _POOL_IDLE_TTL_SECONDS = 60.0
+_GLOBAL_DEFAULT_TIMEOUT: Any = cast(Any, socket)._GLOBAL_DEFAULT_TIMEOUT
 
 _SSL_CONTEXT_LOCK = threading.Lock()
 _DEFAULT_SSL_CONTEXT: ssl.SSLContext | None = None
@@ -338,7 +340,7 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         self,
         host: str,
         port: int | None = None,
-        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+        timeout: Any = _GLOBAL_DEFAULT_TIMEOUT,
         *,
         pinned_targets: dict[tuple[str, int], tuple[tuple[int, tuple[Any, ...]], ...]],
         deadline: float | None = None,
@@ -350,7 +352,7 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         self._pinned_ip: str | None = None
 
     def connect(self) -> None:
-        timeout = None if self.timeout is socket._GLOBAL_DEFAULT_TIMEOUT else self.timeout
+        timeout = None if self.timeout is _GLOBAL_DEFAULT_TIMEOUT else self.timeout
         self.sock, self._pinned_ip = _connect_pinned_with_ip(
             self.host,
             self.port,
@@ -365,7 +367,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self,
         host: str,
         port: int | None = None,
-        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+        timeout: Any = _GLOBAL_DEFAULT_TIMEOUT,
         *,
         context: ssl.SSLContext | None = None,
         pinned_targets: dict[tuple[str, int], tuple[tuple[int, tuple[Any, ...]], ...]],
@@ -374,12 +376,13 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     ) -> None:
         ssl_ctx = context or _get_default_ssl_context()
         super().__init__(host, port=port, timeout=timeout, context=ssl_ctx, **kwargs)
+        self._ssl_context = ssl_ctx
         self._pinned_targets = pinned_targets
         self._deadline = deadline
         self._pinned_ip: str | None = None
 
     def connect(self) -> None:
-        timeout = None if self.timeout is socket._GLOBAL_DEFAULT_TIMEOUT else self.timeout
+        timeout = None if self.timeout is _GLOBAL_DEFAULT_TIMEOUT else self.timeout
         raw_sock, pinned_ip = _connect_pinned_with_ip(
             self.host,
             self.port,
@@ -391,7 +394,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             eff_timeout = _remaining_timeout(timeout, self._deadline)
             if eff_timeout is not None:
                 raw_sock.settimeout(eff_timeout)
-            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+            self.sock = self._ssl_context.wrap_socket(raw_sock, server_hostname=self.host)
             self._pinned_ip = pinned_ip
         except BaseException:
             try:
@@ -434,6 +437,7 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
     ) -> None:
         ctx = context or _get_default_ssl_context()
         super().__init__(context=ctx)
+        self._ssl_context = ctx
         self._pinned_targets = pinned_targets
         self._deadline = deadline
 
@@ -446,10 +450,12 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
                 **kwargs,
             )
 
-        return self.do_open(factory, req, context=self._context)
+        return self.do_open(factory, req, context=self._ssl_context)
 
 
-def _strip_headers_case_insensitive(header_dict: dict[str, str], names: frozenset[str]) -> None:
+def _strip_headers_case_insensitive(
+    header_dict: MutableMapping[str, str], names: frozenset[str]
+) -> None:
     for key in [k for k in header_dict if k.lower() in names]:
         header_dict.pop(key, None)
 
@@ -469,7 +475,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._policy = policy
         self._pinned_targets = pinned_targets
         self._deadline = deadline
-        self.max_redirections = max(policy.max_redirects + 2, 10)
+        self.__dict__["max_redirections"] = max(policy.max_redirects + 2, 10)
 
     def http_error_302(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any) -> Any:
         if "location" in headers:
@@ -511,12 +517,12 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
                 code="too_many_redirects",
                 status_code=code,
             )
-        setattr(new_req, "_diglota_redirects", hop_count)
+        cast(Any, new_req)._diglota_redirects = hop_count
 
         visited = getattr(req, "redirect_dict", None)
         if visited is None:
             visited = {}
-        new_req.redirect_dict = visited
+        cast(Any, new_req).redirect_dict = visited
         visited[newurl] = visited.get(newurl, 0) + 1
         if visited[newurl] >= self.max_repeats:
             raise NetError("redirect loop detected", code="too_many_redirects", status_code=code)
@@ -540,7 +546,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         msg: str,
         headers: Any,
         newurl: str,
-    ) -> urllib.request.Request:
+    ) -> urllib.request.Request | None:
         old_origin = _url_origin(req.full_url)
         new_origin = _url_origin(newurl)
 
@@ -574,6 +580,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             )
 
         newurl_clean = newurl.replace(" ", "%20")
+        new_req: urllib.request.Request | None
         if code in (307, 308):
             new_headers = dict(req.headers)
             new_req = urllib.request.Request(
@@ -586,6 +593,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             )
         else:
             new_req = super().redirect_request(req, fp, code, msg, headers, newurl_clean)
+            if new_req is None:
+                return None
 
         if self._policy.strip_auth_on_cross_origin and old_origin != new_origin:
             _strip_headers_case_insensitive(new_req.headers, _CROSS_ORIGIN_STRIP_HEADERS)
@@ -955,7 +964,7 @@ def _send_pooled_hop(
     target: str,
     *,
     method: str,
-    body: bytes | None,
+    body: Any,
     headers: dict[str, str],
     policy: HttpPolicy,
     pinned_targets: dict[tuple[str, int], tuple[tuple[int, tuple[Any, ...]], ...]],
@@ -994,7 +1003,7 @@ def _send_pooled_hop(
         eff_timeout = _remaining_timeout(timeout, deadline)
         conn.timeout = eff_timeout
         if hasattr(conn, "_deadline"):
-            setattr(conn, "_deadline", deadline)
+            conn._deadline = deadline
         if conn.sock is not None:
             try:
                 conn.sock.settimeout(eff_timeout)
@@ -1063,7 +1072,7 @@ def _open_pooled_stream(
         current_url = current_req.full_url
         scheme, host, port, target = _parse_direct_target(current_url)
         method = current_req.get_method().upper()
-        body = current_req.data if isinstance(current_req.data, (bytes, bytearray)) else current_req.data
+        body = current_req.data
         send_headers = dict(current_req.headers)
         for key, value in current_req.unredirected_hdrs.items():
             send_headers[key] = value
@@ -1084,7 +1093,7 @@ def _open_pooled_stream(
         pooled_resp = _PooledHTTPResponse(raw_resp, conn, _CONNECTION_POOL, pool_key, current_url)
 
         if cookiejar is not None:
-            cookiejar.extract_cookies(pooled_resp, current_req)
+            cookiejar.extract_cookies(raw_resp, current_req)
 
         status = pooled_resp.status
         location = raw_resp.getheader("location") or raw_resp.getheader("uri")
@@ -1210,7 +1219,7 @@ def _open_pooled_stream(
                 status,
                 pooled_resp.reason,
                 pooled_resp.headers,
-                pooled_resp,
+                cast(IO[bytes], pooled_resp),
             )
 
         return pooled_resp
@@ -1555,8 +1564,8 @@ def _parse_retry_after(value: str | None) -> float | None:
     try:
         target_dt = email.utils.parsedate_to_datetime(stripped)
         if target_dt.tzinfo is None:
-            target_dt = target_dt.replace(tzinfo=timezone.utc)
-        now = datetime.now(timezone.utc)
+            target_dt = target_dt.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
         return max(0.0, (target_dt - now).total_seconds())
     except Exception:
         return None
@@ -1787,14 +1796,7 @@ def http_request(
                     continue
             raise
 
-        except (
-            urllib.error.URLError,
-            TimeoutError,
-            socket.timeout,
-            ConnectionError,
-            http.client.HTTPException,
-            OSError,
-        ) as exc:
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, OSError) as exc:
             if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, NetError):
                 inner = exc.reason
                 if inner.retryable and attempt < max_attempts:

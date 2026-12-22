@@ -35,21 +35,19 @@ import re
 import textwrap
 import threading
 import uuid
+from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable, Literal, Sequence
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from .diglot import parse_article, parse_spans
-from .fetch import (MIN_SOURCE_WORDS, FetchError, blocks_from_text,
-                    count_source_units, extract_article, fetch_url)
+from .fetch import MIN_SOURCE_WORDS, FetchError, blocks_from_text, count_source_units, extract_article, fetch_url
 from .languages import DEFAULT_PAIR, LanguagePair, get_pair_or_default, slugify_text
 from .levels import (
-    DEFAULT_LEVEL,
     Level,
     Weave,
     clamp_ratio,
-    describe,
     level_for,
     resolve_level,
     resolve_weave,
@@ -57,7 +55,7 @@ from .levels import (
     weave_for,
 )
 from .llm import LLMError, LLMResult, _strip_thinking
-from .tutor import SYSTEM, Tutor, cache_key
+from .tutor import Tutor, cache_key
 
 log = logging.getLogger("diglot.ingest")
 
@@ -208,7 +206,7 @@ class ImportError_(RuntimeError):
         self.suggest_extension = bool(suggest_extension)
 
     @classmethod
-    def from_fetch_error(cls, exc: FetchError) -> "ImportError_":
+    def from_fetch_error(cls, exc: FetchError) -> ImportError_:
         return cls(
             str(exc),
             code=getattr(exc, "code", None),
@@ -290,13 +288,13 @@ class WovenChunk:
                 "reused": False}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "WovenChunk":
+    def from_dict(cls, data: dict[str, Any]) -> WovenChunk:
         return cls(
             paragraphs=list(data.get("paragraphs") or []),
             attempts=int(data.get("attempts") or 0),
             ratio=float(data.get("ratio") or 0.0),
             spread=float(data.get("spread") or 0.0),
-            notes=["reused a passage woven earlier"] + list(data.get("notes") or []),
+            notes=["reused a passage woven earlier", *list(data.get("notes") or [])],
         )
 
 
@@ -332,16 +330,16 @@ def weave_cache_key(
     digest.update(chunk.encode("utf-8"))
     digest.update(b"|")
     digest.update("|".join(sorted(_focus_target(item) for item in focus)).encode("utf-8"))
-    digest.update(f"|{target:.3f}|{level.code}|{resolve_weave(weave).code}".encode("utf-8"))
+    digest.update(f"|{target:.3f}|{level.code}|{resolve_weave(weave).code}".encode())
     if model:
-        digest.update(f"|{model}".encode("utf-8"))
+        digest.update(f"|{model}".encode())
     mature = _clean_deck_words(mature_words, limit=30)
     review = _clean_deck_words(review_words, limit=15)
     if mature or review:
         deck_sig = hashlib.sha1(
             ("|".join(sorted(w.lower() for w in mature)) + "||" + "|".join(sorted(w.lower() for w in review))).encode("utf-8")
         ).hexdigest()[:10]
-        digest.update(f"|deck:{deck_sig}".encode("utf-8"))
+        digest.update(f"|deck:{deck_sig}".encode())
     return cache_key("weave", digest.hexdigest()[:24], pair=pair)
 
 
@@ -351,7 +349,7 @@ def focus_cache_key(
     """Cache key for article focus-vocabulary selection so retries keep the same focus list."""
     digest = hashlib.sha256()
     digest.update(text.encode("utf-8"))
-    digest.update(f"|{level.code}|{model}".encode("utf-8"))
+    digest.update(f"|{level.code}|{model}".encode())
     return cache_key("focus", digest.hexdigest()[:24], pair=pair)
 
 
@@ -364,7 +362,7 @@ def anchors_cache_key(
     digest.update(b"|")
     digest.update("|".join(sorted(_focus_target(item) for item in focus)).encode("utf-8"))
     if model:
-        digest.update(f"|{model}".encode("utf-8"))
+        digest.update(f"|{model}".encode())
     return cache_key("anchors", digest.hexdigest()[:24], pair=pair)
 
 
@@ -1191,7 +1189,7 @@ def assemble_markdown(
     lines += [
         f"- **Direct URL:** {url}" if url else f"- **Source:** {source_note or 'pasted text'}",
         f"- **Preview:** {preview}",
-        f"- **Imported:** {datetime.now(timezone.utc).date().isoformat()}",
+        f"- **Imported:** {datetime.now(UTC).date().isoformat()}",
         f"- **Language Pair:** {resolved.id}",
     ]
     if level:
@@ -1289,7 +1287,7 @@ def import_article(
     progress: Any = None,
     level_code: str | None = None,
     ratio: float | None = None,
-    weave: "Weave | str | None" = None,
+    weave: Weave | str | None = None,
     cache: Any = None,
     text: str | None = None,
     html: str | None = None,
@@ -1559,7 +1557,7 @@ def import_article(
     # where the paragraphs they came from used to be.
     woven_by_group: list[list[str]] = []
     notes: list[str] = []
-    for group, result in zip(groups, woven):
+    for group, result in zip(groups, woven, strict=True):
         notes += result.notes
         if result.paragraphs and len(result.paragraphs) == len(group):
             woven_by_group.append(result.paragraphs)

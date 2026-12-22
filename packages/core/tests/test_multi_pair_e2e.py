@@ -13,11 +13,10 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import diglot, ingest, levels, server, tutor  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.languages import EN_ES_PAIR, EN_FR_PAIR  # noqa: E402
-from app.store import Store  # noqa: E402
-
+from app import diglot, ingest, levels, server, tutor
+from app.config import Settings
+from app.languages import EN_ES_PAIR, EN_FR_PAIR
+from app.store import Store
 
 _ES_ARTICLE = """### Article Identification & Preview
 

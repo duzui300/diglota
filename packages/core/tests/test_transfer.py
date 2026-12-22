@@ -24,11 +24,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.config import corpus_dir  # noqa: E402
-from corpus_support import has_real_corpus  # noqa: E402
 
-from app import transfer  # noqa: E402
-from app.diglot import content_fingerprint, parse_article, parse_file  # noqa: E402
+from app import transfer
+from app.config import corpus_dir
+from app.diglot import content_fingerprint, parse_article, parse_file
 
 CORPUS = corpus_dir()
 # The reader's library lives at the workspace root, not beside the engine package.

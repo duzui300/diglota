@@ -358,7 +358,7 @@ class Settings:
         )
 
     @classmethod
-    def load(cls) -> "Settings":
+    def load(cls) -> Settings:
         env_path = load_env()
         settings = cls()
         settings.env_path = env_path

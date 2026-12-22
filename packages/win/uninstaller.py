@@ -209,7 +209,7 @@ class UninstallerApp:
             self.events.put(("done", self.kept, existed))
         except common.SetupError as exc:
             self.events.put(("error", str(exc)))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.events.put(("error", f"{type(exc).__name__}: {exc}"))
 
     def _poll(self) -> None:
@@ -357,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ui.set_dpi_awareness()
     root = tk.Tk()
-    app = UninstallerApp(root, target, delete_library=not keep)
+    _app = UninstallerApp(root, target, delete_library=not keep)
     root.mainloop()
 
     # Only a copy we put in %TEMP% is ours to delete; the installed one may be

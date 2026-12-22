@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,14 +12,14 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import library as library_module  # noqa: E402
-from app import vocab as vocab_module  # noqa: E402
-from app.api import create_app  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.diglot import parse_article  # noqa: E402
-from app.library import Library  # noqa: E402
-from app.runtime import App  # noqa: E402
-from app.store import Store  # noqa: E402
+from app import library as library_module
+from app import vocab as vocab_module
+from app.api import create_app
+from app.config import Settings
+from app.diglot import parse_article
+from app.library import Library
+from app.runtime import App
+from app.store import Store
 
 SAMPLE_ARTICLE = """### Article Identification & Preview
 
@@ -239,7 +239,7 @@ def test_article_due_sets_refresh_when_clock_passes_next_due_at(tmp_path, monkey
         reviewed = application.store.review_card(card_id, "good")
         due_at = datetime.fromisoformat(reviewed["due_at"])
         if due_at.tzinfo is None:
-            due_at = due_at.replace(tzinfo=timezone.utc)
+            due_at = due_at.replace(tzinfo=UTC)
 
         current_time = [due_at - timedelta(hours=2)]
         monkeypatch.setattr(vocab_module, "_utcnow", lambda: current_time[0])

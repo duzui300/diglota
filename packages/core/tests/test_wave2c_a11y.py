@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -326,7 +327,7 @@ def test_wave2c_browser_e2e() -> None:
                     }""")
                     h1s = [h for h in info if h["level"] == 1]
                     assert len(h1s) == 1, f"[{label}] Expected exactly 1 h1, got {info}"
-                    for prev, curr in zip(info, info[1:]):
+                    for prev, curr in pairwise(info):
                         assert curr["level"] <= prev["level"] + 1, (
                             f"[{label}] Skipped heading level from h{prev['level']} ({prev['text']}) "
                             f"to h{curr['level']} ({curr['text']}): {info}"

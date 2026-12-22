@@ -163,11 +163,11 @@ def close_managed_handlers() -> None:
             root.removeHandler(handler)
             try:
                 handler.flush()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             try:
                 handler.close()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
 

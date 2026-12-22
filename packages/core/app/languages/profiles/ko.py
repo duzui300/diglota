@@ -118,7 +118,7 @@ def korean_stem(word: str) -> str:
 _KO_STEM_RULES = {
     "normalize": "nfkc",
     "irregulars": dict(_KO_IRREGULARS),
-    "suffixes": list(_KO_VERB_ENDINGS) + ["다"] + list(_KO_COMPOUND_PARTICLES),
+    "suffixes": [*_KO_VERB_ENDINGS, "다", *_KO_COMPOUND_PARTICLES],
     "single_char_suffixes": list(_KO_SINGLE_PARTICLES),
     "preserve_words": ["바다"],
     "min_stem": 2,

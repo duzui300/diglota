@@ -19,10 +19,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.config import Settings  # noqa: E402
-from app.llm import LLMError  # noqa: E402
-from app.server import App, _job_title  # noqa: E402
-from app.tutor import PROMPT_VERSION, cache_key  # noqa: E402
+from app.config import Settings
+from app.llm import LLMError
+from app.server import App, _job_title
+from app.tutor import PROMPT_VERSION, cache_key
 
 CORPUS_ARTICLE = """### Article Identification & Preview
 
@@ -171,7 +171,6 @@ def test_a_failure_is_remembered_rather_than_retried_every_click(server):
 
 def test_a_remembered_failure_expires(server):
     """...but the app has to heal itself once the endpoint comes back."""
-    from app.store import now_iso
 
     key = cache_key("gloss", "hipopótamo")
     server.store.cache_put(key, {"gloss": None, "failed": True})
@@ -553,6 +552,7 @@ def test_ensure_glossary_builds_outside_lock_and_drops_stale_swap(server, monkey
     """Rebuilding the glossary must not block readers or publish an empty index mid-build,
     and must drop a stale build if invalidate_pair_caches() ran concurrently."""
     import threading
+
     from app.glossary import Glossary
 
     # Warm initial glossary so readers have a populated index before the rebuild.

@@ -25,8 +25,9 @@ have enjoyed.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
-from typing import Any, Iterable
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Any
 
 from .diglot import Article
 from .languages import (
@@ -59,7 +60,7 @@ _STAGE_RANK: dict[str, int] = {
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _card_due_info(word: dict[str, Any], now: datetime) -> tuple[bool, datetime | None]:
@@ -78,7 +79,7 @@ def _card_due_info(word: dict[str, Any], now: datetime) -> tuple[bool, datetime 
     except ValueError:
         return False, None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     if parsed <= now:
         return True, None
     return False, parsed
@@ -242,7 +243,7 @@ def _article_vocab_profile(
     cache = getattr(article, "_vocab_profile_cache", None)
     if cache is None:
         cache = {}
-        setattr(article, "_vocab_profile_cache", cache)
+        article._vocab_profile_cache = cache
     hit = cache.get(resolved.id)
     if hit is not None:
         return hit

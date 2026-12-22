@@ -38,7 +38,6 @@ from app.languages import (  # noqa: E402
 from app.languages.types import _script_predicate  # noqa: E402
 from app.llm import LLMResult  # noqa: E402
 
-
 # --------------------------------------------------------------------------- #
 # 1. Lazy Pair Composition & Settings / DIGLOT_PAIR (ba3dc7ff)
 # --------------------------------------------------------------------------- #

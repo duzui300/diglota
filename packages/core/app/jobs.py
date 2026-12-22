@@ -33,8 +33,10 @@ import queue
 import threading
 import time
 import uuid
+from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, Iterable
+from datetime import UTC
+from typing import Any
 
 log = logging.getLogger("diglot.jobs")
 
@@ -124,7 +126,7 @@ class Job:
 class JobContext:
     """What a job's code uses to report progress and notice cancellation."""
 
-    def __init__(self, job: Job, manager: "JobManager") -> None:
+    def __init__(self, job: Job, manager: JobManager) -> None:
         self._job = job
         self._manager = manager
 
@@ -454,10 +456,10 @@ class JobManager:
                 channel.put_nowait(None)
             except queue.Full:
                 pass
-        for loop, channel in async_channels:
+        for loop, async_channel in async_channels:
             if not loop.is_closed():
                 try:
-                    loop.call_soon_threadsafe(_async_put, channel, None)
+                    loop.call_soon_threadsafe(_async_put, async_channel, None)
                 except RuntimeError:
                     pass
 
@@ -496,10 +498,10 @@ class JobManager:
                 channel.put_nowait(payload)
             except queue.Full:
                 pass
-        for loop, channel in async_channels:
+        for loop, async_channel in async_channels:
             if not loop.is_closed():
                 try:
-                    loop.call_soon_threadsafe(_async_put, channel, payload)
+                    loop.call_soon_threadsafe(_async_put, async_channel, payload)
                 except RuntimeError:
                     pass
 
@@ -535,7 +537,7 @@ class JobManager:
                     break
                 try:
                     msg = await asyncio.wait_for(channel.get(), timeout=heartbeat)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     if self._stopping:
                         break
                     if request is not None and await request.is_disconnected():
@@ -559,9 +561,9 @@ def _async_put(channel: asyncio.Queue[str | None], item: str | None) -> None:
 def _iso(stamp: float | None) -> str | None:
     if stamp is None:
         return None
-    from datetime import datetime, timezone
+    from datetime import datetime
 
-    return datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
 
 
 def _parse_ts(value: str | float | int | None) -> float | None:
@@ -569,12 +571,12 @@ def _parse_ts(value: str | float | int | None) -> float | None:
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     try:
         parsed = datetime.fromisoformat(str(value))
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed.timestamp()

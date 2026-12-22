@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Callable, Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from .. import srs
 from ..languages import DEFAULT_PAIR_ID, fold_text
@@ -479,6 +480,8 @@ class VocabularyRepo:
                 "INSERT INTO reviews (card_id, rating, reviewed_at, elapsed_ms, prev_state) VALUES (?, ?, ?, ?, ?)",
                 (card_id, rating_name, stamp, elapsed_ms, snapshot),
             )
+            if rev_cur.lastrowid is None:
+                raise RuntimeError("INSERT INTO reviews did not return a rowid")
             review_id = int(rev_cur.lastrowid)
             pair_id = row["language_pair"]
 

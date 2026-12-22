@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 
 from ..languages import DEFAULT_PAIR_ID
@@ -126,7 +127,7 @@ class ReadingRepo:
             )
 
     def activity(self, days: int = 30, *, language_pair: str = DEFAULT_PAIR_ID) -> list[dict[str, Any]]:
-        since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).date()
+        since = (datetime.now(UTC) - timedelta(days=days - 1)).date()
         buckets: dict[str, dict[str, Any]] = {}
         for row in self._db.conn.execute(
             "SELECT at, kind, amount FROM events WHERE at >= ? AND language_pair = ?",
@@ -157,7 +158,7 @@ class ReadingRepo:
         }
         if not days:
             return {"current": 0, "longest": 0}
-        today = datetime.now(timezone.utc).date()
+        today = datetime.now(UTC).date()
         start = today if today.isoformat() in days else today - timedelta(days=1)
         current = 0
         cursor = start
@@ -166,7 +167,7 @@ class ReadingRepo:
             cursor -= timedelta(days=1)
         ordered = sorted(days)
         longest = run = 1
-        for previous, day in zip(ordered, ordered[1:]):
+        for previous, day in pairwise(ordered):
             gap = (datetime.fromisoformat(day) - datetime.fromisoformat(previous)).days
             run = run + 1 if gap == 1 else 1
             longest = max(longest, run)
@@ -190,7 +191,7 @@ class ReadingRepo:
             (language_pair,),
         ).fetchall()
         stages = {r["stage"]: r["n"] for r in stage_rows}
-        today = datetime.now(timezone.utc).date()
+        today = datetime.now(UTC).date()
         today_start = today.isoformat()
         tomorrow_start = (today + timedelta(days=1)).isoformat()
         reviews_today = self._db.conn.execute(

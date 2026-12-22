@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,9 +11,9 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.api import create_app  # noqa: E402
-from app.config import Settings  # noqa: E402
-from app.runtime import App  # noqa: E402
+from app.api import create_app
+from app.config import Settings
+from app.runtime import App
 
 
 @pytest.fixture()
@@ -56,8 +56,8 @@ def test_patch_word_updates_fields_and_preserves_fsrs_card_state(wave5a_client):
     word_id = saved["id"]
 
     # Seed non-default FSRS state on the recall card.
-    past = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds")
-    future = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(timespec="seconds")
+    past = (datetime.now(UTC) - timedelta(days=2)).isoformat(timespec="seconds")
+    future = (datetime.now(UTC) + timedelta(days=5)).isoformat(timespec="seconds")
     with application.store.write() as conn:
         conn.execute(
             """UPDATE cards
@@ -185,12 +185,12 @@ def test_review_and_status_expose_new_ready_and_total_words(wave5a_client):
     assert empty_status["new_ready"] == 0
 
     # Add two new words and one reviewed future word.
-    w1 = application.store.add_word(term="madrugada", lemma="madrugada", gloss="dawn")
+    application.store.add_word(term="madrugada", lemma="madrugada", gloss="dawn")
     w2 = application.store.add_word(term="velada", lemma="velada", gloss="evening")
     w3 = application.store.add_word(term="trasnochar", lemma="trasnochar", gloss="stay up late")
 
-    future = (datetime.now(timezone.utc) + timedelta(days=10)).isoformat(timespec="seconds")
-    past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
+    future = (datetime.now(UTC) + timedelta(days=10)).isoformat(timespec="seconds")
+    past = (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")
     with application.store.write() as conn:
         # w2 is reviewed and scheduled in the future -> neither due nor new_ready.
         conn.execute(

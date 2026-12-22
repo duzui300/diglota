@@ -1,6 +1,8 @@
-# What the *tests* need, on top of requirements.txt.
+# What the *tests* and static analysis need, on top of requirements.txt.
 #
 #     pip install -r requirements.txt -r requirements-dev.txt
+#     ruff check packages/ tools/          # lint and import sorting
+#     mypy packages/core/app/              # static type checking
 #     python -m pytest -q                  # core + win unit tests
 #     node tools/ui_verify.mjs             # zero-dep headless CDP smoke suite
 #     python tools/ui_import_test.py       # live browser import check (requires running server)
@@ -10,6 +12,8 @@
 
 pytest>=8.0
 httpx>=0.27
+ruff>=0.8
+mypy>=1.13
 
 # tools/ui_import_test.py drives the Chrome already installed on the machine
 # (`channel="chrome"`), so there is nothing to download -- playwright is the

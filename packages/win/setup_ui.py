@@ -85,7 +85,7 @@ class Kit:
         self.scale = dpi_scale()
 
     def px(self, value: float) -> int:
-        return int(round(value * self.scale))
+        return round(value * self.scale)
 
     def font(self, family: str, size: int, weight: str = "normal") -> tuple:
         face = {"serif": SERIF, "sans": SANS, "mono": MONO}.get(family, family)

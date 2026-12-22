@@ -9,19 +9,20 @@ from __future__ import annotations
 
 import codecs
 import io
-import ipaddress
+import ipaddress as ipaddress
 import json
 import posixpath
 import re
-import socket
+import socket as socket
 import textwrap
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from . import net
 from .languages import DEFAULT_PAIR, LanguagePair
@@ -451,16 +452,16 @@ class _DomMetrics:
 class _Node:
     tag: str
     attrs: dict[str, str]
-    parent: "_Node | None" = None
-    content: list["_Node | str"] = field(default_factory=list)
-    _metrics: "_DomMetrics | None" = field(default=None, init=False, repr=False, compare=False)
+    parent: _Node | None = None
+    content: list[_Node | str] = field(default_factory=list)
+    _metrics: _DomMetrics | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def classes(self) -> str:
         return f"{self.attrs.get('class', '')} {self.attrs.get('id', '')}"
 
     @property
-    def children(self) -> list["_Node"]:
+    def children(self) -> list[_Node]:
         return [item for item in self.content if isinstance(item, _Node)]
 
     def _raw_text(self) -> str:
@@ -486,7 +487,7 @@ class _Node:
     def all_text(self) -> str:
         return _WS_RE.sub(" ", self._raw_text()).strip()
 
-    def find_all(self, tags: set[str]) -> Iterable["_Node"]:
+    def find_all(self, tags: set[str]) -> Iterable[_Node]:
         for child in self.children:
             if child.tag in tags:
                 yield child
@@ -621,10 +622,10 @@ def _is_hidden_element(attrs: dict[str, str]) -> bool:
 
 
 class _TreeBuilder(HTMLParser):
-    _VOID = {
+    _VOID = frozenset({
         "br", "img", "hr", "meta", "link", "input", "source",
         "area", "base", "col", "embed", "track", "wbr",
-    }
+    })
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -884,7 +885,7 @@ def _parse_json_ld(blocks: list[str]) -> dict[str, Any]:
                     "headline": _clean_text(headline) if isinstance(headline, str) and headline.strip() else None,
                     "author": _jsonld_author(obj.get("author")),
                     "url": _jsonld_url(obj),
-                    "article_body": body.strip() if has_body else None,
+                    "article_body": body.strip() if isinstance(body, str) and has_body else None,
                 }
 
     best["is_accessible_for_free"] = accessible
@@ -1548,11 +1549,11 @@ def _extract_epub_xhtml(
         raise FetchError(f"could not parse EPUB chapter markup: {exc}", code="parse_error") from None
 
     root = builder.root
-    body = next(root.find_all({"body"}), root)
+    body = next(iter(root.find_all({"body"})), root)
 
     heading_title: str | None = None
     for htag in ("h1", "h2", "h3"):
-        found = next(body.find_all({htag}), None)
+        found = next(iter(body.find_all({htag})), None)
         if found is not None:
             candidate = _clean_text(found.all_text())
             if candidate and len(candidate) <= 180:

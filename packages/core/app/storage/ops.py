@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from ..languages import DEFAULT_PAIR_ID
@@ -23,7 +23,7 @@ class OpsRepo:
         if max_age_seconds is not None:
             stored = parse_iso(row["created_at"])
             if stored is not None:
-                age = (datetime.now(timezone.utc) - stored).total_seconds()
+                age = (datetime.now(UTC) - stored).total_seconds()
                 if age > max_age_seconds:
                     return None
         return json.loads(row["value"])

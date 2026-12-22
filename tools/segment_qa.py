@@ -20,9 +20,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "core"))
 
-from app import diglot  # noqa: E402
-from app.config import corpus_dir  # noqa: E402
-from app.languages import LanguagePair, get_pair_or_default  # noqa: E402
+from app import diglot
+from app.config import corpus_dir
+from app.languages import LanguagePair, get_pair_or_default
 
 CORPUS = corpus_dir()
 SAME_SCRIPT_MIN_WORDS = 3

@@ -26,9 +26,9 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Callable
 
 APP_NAME = "Diglota"
 APP_EXE = "Diglota.exe"

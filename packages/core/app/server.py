@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 from .api import create_app, lifespan
 from .api.deps import require_tutor as _require_tutor
@@ -81,10 +81,10 @@ from .api.schemas import (
     SettingsBody,
     SettingsPatch,
     ShareBody,
-    TTSSpeakBody,
-    TTSTestBody,
     TestSettingsBody,
     TranslateBody,
+    TTSSpeakBody,
+    TTSTestBody,
     UndoReviewBody,
     UpdateWordBody,
 )
@@ -92,9 +92,9 @@ from .runtime import (
     DECK_PAGE_LIMIT,
     FAILURE_TTL,
     App,
-    _WeaveCache,
     _job_title,
     _paste_title,
+    _WeaveCache,
 )
 
 app = create_app()
@@ -113,12 +113,12 @@ def set_shutdown_hook(hook: Callable[[], None] | None) -> None:
 
 
 __all__ = [
+    "DECK_PAGE_LIMIT",
+    "FAILURE_TTL",
     "App",
     "ClozeBody",
-    "DECK_PAGE_LIMIT",
     "ExplainBody",
     "ExtractFileBody",
-    "FAILURE_TTL",
     "ImportBody",
     "ImportPairBody",
     "InspectBody",

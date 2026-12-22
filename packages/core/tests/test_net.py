@@ -16,8 +16,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import net  # noqa: E402
-from app.net import (  # noqa: E402
+from app import net
+from app.net import (
     HttpPolicy,
     NetError,
     _PinnedHTTPSConnection,
@@ -844,6 +844,7 @@ def test_http_request_does_not_retry_decompression_timeout_past_total_deadline(m
 
 def test_import_inspect_rejects_25_layer_gzip_with_422_decode_error(monkeypatch):
     from fastapi.testclient import TestClient
+
     from app.api import create_app
 
     html = b"<html><head><title>Deep</title></head><body><p>" + (b"word " * 80) + b"</p></body></html>"

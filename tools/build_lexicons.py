@@ -28,9 +28,9 @@ import json
 import sqlite3
 import sys
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable, Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "packages" / "core"
@@ -39,8 +39,9 @@ if str(CORE) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from app.languages import LanguagePair, canonical_pair_id, create_pair, get_pair  # noqa: E402
 from lexicon_seed_data import SEED_LEXICONS  # noqa: E402
+
+from app.languages import LanguagePair, canonical_pair_id, create_pair, get_pair  # noqa: E402
 
 SCHEMA_VERSION = "1"
 DEFAULT_PAIRS = ("en-es", "en-fr", "ja-ko")
@@ -272,7 +273,7 @@ def compile_lexicon_db(
             CREATE INDEX idx_entries_stem ON entries(stem, freq_rank);
             """
         )
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         conn.executemany(
             "INSERT INTO meta (key, value) VALUES (?, ?)",
             [

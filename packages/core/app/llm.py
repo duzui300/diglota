@@ -25,8 +25,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from . import net
 from .config import is_local_base_url
@@ -192,7 +193,7 @@ def _read_bounded_bytes(response: Any, limit: int = MAX_LLM_RESPONSE_BYTES) -> b
             if isinstance(chunk, str):
                 chunk = chunk.encode("utf-8")
             if len(chunk) > limit:
-                raise LLMError(f"LLM response exceeded {limit // (1024 * 1024)} MiB limit")
+                raise LLMError(f"LLM response exceeded {limit // (1024 * 1024)} MiB limit") from None
             return chunk
         if not chunk:
             break
@@ -822,8 +823,8 @@ class LLMClient:
                             raise LLMError(f"malformed completion payload ({type(data).__name__})")
                         if data.get("error"):
                             err = data["error"]
-                            detail = err.get("message") if isinstance(err, dict) else str(err)
-                            raise LLMError(f"upstream error in response: {detail or err}")
+                            err_detail = err.get("message") if isinstance(err, dict) else str(err)
+                            raise LLMError(f"upstream error in response: {err_detail or err}")
                         choices = data.get("choices")
                         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                             raise LLMError("malformed completion response: missing choices")
@@ -859,8 +860,8 @@ class LLMClient:
                         continue
                     if chunk.get("error"):
                         err = chunk["error"]
-                        detail = err.get("message") if isinstance(err, dict) else str(err)
-                        raise LLMError(f"upstream error in stream: {detail or err}")
+                        err_detail = err.get("message") if isinstance(err, dict) else str(err)
+                        raise LLMError(f"upstream error in stream: {err_detail or err}")
                     choices = chunk.get("choices") or []
                     if not choices or not isinstance(choices[0], dict):
                         continue

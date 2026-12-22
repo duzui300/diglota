@@ -68,7 +68,7 @@ def test_library_catalogue_non_empty_for_all_builtin_pairs(tmp_path):
 def test_corpus_passes_strict_segment_qa():
     qa = _load_segment_qa()
     report = qa.run_qa(corpus_dir(), strict=True)
-    assert report.errors == [], f"Strict corpus QA failed:\n" + "\n".join(report.errors)
+    assert report.errors == [], "Strict corpus QA failed:\n" + "\n".join(report.errors)
     assert report.lesson_count >= 25
     assert report.suspect_rate <= qa.TOLERANCE
 

@@ -10,7 +10,6 @@ import json
 import sys
 import zipfile
 from pathlib import Path
-from typing import Optional
 
 try:
     from tools.sync_extension_assets import EXT_DIR, ROOT, check_assets
@@ -29,7 +28,7 @@ def _should_skip(path: Path) -> bool:
     return path.suffix.lower() in EXCLUDED_SUFFIXES
 
 
-def _manifest_for_browser(manifest: dict, browser: Optional[str]) -> dict:
+def _manifest_for_browser(manifest: dict, browser: str | None) -> dict:
     if not browser:
         return manifest
     copy = json.loads(json.dumps(manifest))
@@ -42,7 +41,7 @@ def _manifest_for_browser(manifest: dict, browser: Optional[str]) -> dict:
     return copy
 
 
-def build_extension_zip(output_dir: Path = DIST_DIR, browser: Optional[str] = None) -> Path:
+def build_extension_zip(output_dir: Path = DIST_DIR, browser: str | None = None) -> Path:
     if browser is not None and browser not in VALID_BROWSERS:
         raise ValueError(f"Unsupported browser target: {browser!r} (expected one of {VALID_BROWSERS})")
 
@@ -80,7 +79,7 @@ def build_extension_zip(output_dir: Path = DIST_DIR, browser: Optional[str] = No
     return archive_path
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Package the Diglota Clipper browser extension.")
     parser.add_argument(
         "--browser",
@@ -89,7 +88,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Optional browser-specific manifest target (default: universal archive).",
     )
     args = parser.parse_args(argv)
-    targets: list[Optional[str]] = list(VALID_BROWSERS) if args.browser == "all" else [args.browser]
+    targets: list[str | None] = list(VALID_BROWSERS) if args.browser == "all" else [args.browser]
     for target in targets:
         archive = build_extension_zip(browser=target)
         print(f"built {archive.relative_to(ROOT)} ({archive.stat().st_size} bytes)")

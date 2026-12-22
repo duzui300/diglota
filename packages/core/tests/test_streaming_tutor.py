@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.api import create_app
@@ -20,6 +19,8 @@ from app.config import Settings
 from app.llm import LLMClient, LLMError
 from app.runtime import App
 from app.tutor import Tutor
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 class _FakeHTTPResponse:
