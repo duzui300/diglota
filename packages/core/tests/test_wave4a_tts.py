@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import http.server
 import os
 import shutil
+import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from unittest import mock
@@ -12,14 +15,31 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 
+from app import net, tts as tts_mod
 from app.api import create_app
-from app.config import Settings
+from app.config import Settings, is_local_base_url
 from app.net import HttpResponse
 from app.runtime import App
-from app.tts import TTSDiskCache, synthesize_speech
+from app.tts import (
+    OPENAI_DEFAULT_VOICES,
+    REMOTE_VOICES_MAX_ENTRIES,
+    REMOTE_VOICES_NEGATIVE_TTL_SECONDS,
+    REMOTE_VOICES_TTL_SECONDS,
+    TTSDiskCache,
+    clear_remote_voices_cache,
+    fetch_remote_voices,
+    synthesize_speech,
+)
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture(autouse=True)
+def _reset_remote_voices_cache():
+    clear_remote_voices_cache()
+    yield
+    clear_remote_voices_cache()
 
 
 def _make_client(tmp_path: Path) -> tuple[TestClient, App]:
@@ -76,6 +96,403 @@ def test_tts_disk_cache_lru_hit_miss_eviction_and_clear(tmp_path: Path):
     cleared = cache.clear()
     assert cleared["cleared_files"] == 2
     assert cache.stats()["files"] == 0
+    assert cache.stats()["bytes"] == 0
+
+
+def test_tts_disk_cache_counters_overwrite_lazy_init_and_no_iterdir(tmp_path: Path):
+    cache_dir = tmp_path / "tts_cache_perf"
+    cache_dir.mkdir(parents=True)
+    # Pre-populate directory before creating TTSDiskCache to verify lazy init
+    (cache_dir / "existing_a.mp3").write_bytes(b"A" * 1024)
+    (cache_dir / "existing_b.mp3").write_bytes(b"B" * 2048)
+    (cache_dir / ".hidden.tmp").write_bytes(b"X" * 512)
+
+    cache = TTSDiskCache(cache_dir, max_bytes=64 * 1024)
+    assert cache.stats() == {"files": 2, "bytes": 3072, "max_bytes": 64 * 1024}
+
+    # Once initialized, put() and stats() below max_bytes must NOT call iterdir()
+    with mock.patch.object(Path, "iterdir", side_effect=AssertionError("unexpected iterdir() scan")):
+        cache.put("key_new", b"C" * 4096, "audio/mpeg")
+        assert cache.stats() == {"files": 3, "bytes": 7168, "max_bytes": 64 * 1024}
+
+        # Overwriting an existing key adjusts total bytes by delta without incrementing file count
+        cache.put("key_new", b"D" * 1000, "audio/mpeg")
+        assert cache.stats() == {"files": 3, "bytes": 4072, "max_bytes": 64 * 1024}
+
+        cache.put("key_new", b"E" * 5000, "audio/mpeg")
+        assert cache.stats() == {"files": 3, "bytes": 8072, "max_bytes": 64 * 1024}
+
+    # External deletion of cache_dir resets counters cleanly in stats()
+    shutil.rmtree(cache_dir)
+    assert cache.stats() == {"files": 0, "bytes": 0, "max_bytes": 64 * 1024}
+
+    # Subsequent put recreates directory and tracks accurately without scanning
+    cache.put("after_delete", b"F" * 512, "audio/mpeg")
+    assert cache.stats() == {"files": 1, "bytes": 512, "max_bytes": 64 * 1024}
+
+
+def test_tts_http_policy_scopes_private_access_to_local_urls():
+    captured_policies = []
+
+    def fake_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        captured_policies.append((method, url, policy))
+        if url.endswith("/audio/voices"):
+            return HttpResponse(
+                url=url,
+                status=200,
+                headers={"content-type": "application/json"},
+                body=b'{"voices": ["v1"]}',
+                content_type="application/json",
+                charset_hint="utf-8",
+            )
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_http_request):
+        # 1. Remote endpoint without proxy -> allow_private=False, pin_dns=True
+        synthesize_speech(
+            base_url="https://remote-tts.example/v1",
+            api_key="sk-test-remote",
+            model="tts-1",
+            voice="alloy",
+            text="hello",
+            provider="openai_compat",
+        )
+        fetch_remote_voices(
+            base_url="https://remote-tts.example/v1",
+            api_key="sk-test-remote",
+            provider="openai_compat",
+        )
+
+        # 2. Remote endpoint with proxy -> allow_private=False, pin_dns=False, proxy preserved
+        synthesize_speech(
+            base_url="https://remote-tts.example/v1",
+            api_key="sk-test-remote",
+            model="tts-1",
+            voice="alloy",
+            text="hello proxy",
+            provider="openai_compat",
+            proxy="http://proxy.example:8080",
+        )
+
+        # 3. Local endpoint even with proxy set -> allow_private=True, pin_dns=False, proxy=None
+        synthesize_speech(
+            base_url="http://localhost:8880/v1",
+            api_key="",
+            model="kokoro",
+            voice="af_heart",
+            text="hello local",
+            provider="kokoro",
+            proxy="http://proxy.example:8080",
+        )
+
+    assert len(captured_policies) == 4
+    remote_speak_policy = captured_policies[0][2]
+    assert remote_speak_policy.allow_private is False
+    assert remote_speak_policy.pin_dns is True
+    assert remote_speak_policy.proxy is None
+    assert remote_speak_policy.allow_https_downgrade is False
+    assert remote_speak_policy.strip_auth_on_cross_origin is True
+    assert remote_speak_policy.reject_post_body_drop_redirect is True
+
+    remote_voices_policy = captured_policies[1][2]
+    assert remote_voices_policy.allow_private is False
+    assert remote_voices_policy.pin_dns is True
+    assert remote_voices_policy.proxy is None
+    assert remote_voices_policy.allow_https_downgrade is False
+
+    remote_proxy_policy = captured_policies[2][2]
+    assert remote_proxy_policy.allow_private is False
+    assert remote_proxy_policy.pin_dns is False
+    assert remote_proxy_policy.proxy == "http://proxy.example:8080"
+
+    local_policy = captured_policies[3][2]
+    assert local_policy.allow_private is True
+    assert local_policy.pin_dns is False
+    assert local_policy.proxy is None
+    assert local_policy.allow_https_downgrade is True
+
+
+def test_tts_ssrf_blocks_307_redirect_to_loopback_across_endpoints(tmp_path: Path, monkeypatch):
+    sink_hits: list[tuple[str, str]] = []
+    mock_hits: list[tuple[str, str]] = []
+
+    class SinkHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            sink_hits.append(("GET", self.path))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ssrf-reached")
+
+        def do_POST(self):
+            sink_hits.append(("POST", self.path))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ssrf-reached")
+
+        def log_message(self, format, *args):
+            pass
+
+    sink_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SinkHandler)
+    sink_port = sink_server.server_address[1]
+    sink_thread = threading.Thread(target=sink_server.serve_forever, daemon=True)
+    sink_thread.start()
+
+    class RedirectTTSHandler(http.server.BaseHTTPRequestHandler):
+        def _redirect(self, method: str):
+            mock_hits.append((method, self.path))
+            length = int(self.headers.get("Content-Length") or "0")
+            if length > 0:
+                self.rfile.read(length)
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{sink_port}/ssrf-probe-marker")
+            self.end_headers()
+
+        def do_GET(self):
+            self._redirect("GET")
+
+        def do_POST(self):
+            self._redirect("POST")
+
+        def log_message(self, format, *args):
+            pass
+
+    mock_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectTTSHandler)
+    mock_port = mock_server.server_address[1]
+    mock_thread = threading.Thread(target=mock_server.serve_forever, daemon=True)
+    mock_thread.start()
+
+    pinned_ip = "93.184.216.34"
+    real_getaddrinfo = socket.getaddrinfo
+    real_connect = socket.socket.connect
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == "remote-tts.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (pinned_ip, int(port)))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fake_connect(sock, addr):
+        if addr == (pinned_ip, mock_port):
+            return real_connect(sock, ("127.0.0.1", mock_port))
+        return real_connect(sock, addr)
+
+    monkeypatch.setattr(net.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(socket.socket, "connect", fake_connect)
+
+    try:
+        remote_base_url = f"http://remote-tts.example:{mock_port}/v1"
+        assert not is_local_base_url(remote_base_url)
+
+        client, _app = _make_client(tmp_path)
+        save_res = client.post(
+            "/api/settings",
+            json={
+                "tts_provider": "openai_compat",
+                "tts_base_url": remote_base_url,
+                "tts_api_key": "test-key-inert",
+                "tts_model": "tts-1",
+            },
+        )
+        assert save_res.status_code == 200
+
+        test_res = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "openai_compat",
+                "base_url": remote_base_url,
+                "api_key": "test-key-inert",
+                "model": "tts-1",
+                "text": "hello",
+            },
+        )
+        assert test_res.status_code == 502
+
+        speak_res = client.post(
+            "/api/tts/speak",
+            json={"text": "hello", "role": "target", "speed": 1.0},
+        )
+        assert speak_res.status_code == 502
+
+        voices_res = client.get("/api/tts/voices")
+        assert voices_res.status_code == 200
+        assert voices_res.json()["voices"] == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+
+        assert len(mock_hits) == 3
+        assert len(sink_hits) == 0
+    finally:
+        mock_server.shutdown()
+        mock_server.server_close()
+        sink_server.shutdown()
+        sink_server.server_close()
+
+
+def test_tts_voices_ttl_cache_refresh_negative_cache_and_isolation(tmp_path: Path, monkeypatch):
+    client, _app = _make_client(tmp_path)
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "kokoro",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+        },
+    )
+
+    clock = [1000.0]
+    monkeypatch.setattr(tts_mod.time, "monotonic", lambda: clock[0])
+
+    upstream_calls = []
+    mode = ["ok_v1"]
+
+    def fake_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        upstream_calls.append((url, headers.get("Authorization", "") if headers else ""))
+        if mode[0] == "fail":
+            raise net.NetError("upstream unreachable")
+        payload = b'{"voices": ["ef_dora", "af_heart"]}' if mode[0] == "ok_v1" else b'{"voices": ["bf_emma"]}'
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "application/json"},
+            body=payload,
+            content_type="application/json",
+            charset_hint="utf-8",
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_http_request):
+        # 3 consecutive GET /api/tts/voices calls -> only 1 upstream call
+        r1 = client.get("/api/tts/voices")
+        r2 = client.get("/api/tts/voices")
+        r3 = client.get("/api/tts/voices")
+        assert r1.status_code == r2.status_code == r3.status_code == 200
+        assert [v["id"] for v in r1.json()["voices"]] == ["ef_dora", "af_heart"]
+        assert [v["id"] for v in r3.json()["voices"]] == ["ef_dora", "af_heart"]
+        assert len(upstream_calls) == 1
+
+        # ?refresh=1 bypasses cache and updates cached voices
+        mode[0] = "ok_v2"
+        r_ref = client.get("/api/tts/voices?refresh=1")
+        assert r_ref.status_code == 200
+        assert [v["id"] for v in r_ref.json()["voices"]] == ["bf_emma"]
+        assert len(upstream_calls) == 2
+
+        # Subsequent normal call serves refreshed cache without upstream I/O
+        r_cached = client.get("/api/tts/voices")
+        assert [v["id"] for v in r_cached.json()["voices"]] == ["bf_emma"]
+        assert len(upstream_calls) == 2
+
+        # POST /api/tts/cache/clear clears remote voice cache too
+        c_res = client.post("/api/tts/cache/clear")
+        assert c_res.status_code == 200
+        mode[0] = "ok_v1"
+        r_after_clear = client.get("/api/tts/voices")
+        assert [v["id"] for v in r_after_clear.json()["voices"]] == ["ef_dora", "af_heart"]
+        assert len(upstream_calls) == 3
+
+        # Positive TTL expiration triggers fresh fetch
+        clock[0] += REMOTE_VOICES_TTL_SECONDS + 1.0
+        mode[0] = "ok_v2"
+        r_expired = client.get("/api/tts/voices")
+        assert [v["id"] for v in r_expired.json()["voices"]] == ["bf_emma"]
+        assert len(upstream_calls) == 4
+
+        # Negative caching on upstream failure
+        clear_remote_voices_cache()
+        mode[0] = "fail"
+        f1 = client.get("/api/tts/voices")
+        f2 = client.get("/api/tts/voices")
+        assert f1.json()["voices"] == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+        assert f2.json()["voices"] == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+        assert len(upstream_calls) == 5
+
+        # Negative cache expires after REMOTE_VOICES_NEGATIVE_TTL_SECONDS
+        clock[0] += REMOTE_VOICES_NEGATIVE_TTL_SECONDS + 1.0
+        mode[0] = "ok_v1"
+        f3 = client.get("/api/tts/voices")
+        assert [v["id"] for v in f3.json()["voices"]] == ["ef_dora", "af_heart"]
+        assert len(upstream_calls) == 6
+
+        # Mutation safety: mutating returned list does not corrupt cached entry
+        got = fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="", provider="kokoro")
+        got[0]["id"] = "mutated"
+        got_again = fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="", provider="kokoro")
+        assert got_again[0]["id"] == "ef_dora"
+
+        # Key isolation across provider, URL, and API key (and secret is hashed, not raw)
+        calls_before = len(upstream_calls)
+        fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="secret-alpha", provider="kokoro")
+        fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="secret-beta", provider="kokoro")
+        fetch_remote_voices(base_url="http://localhost:8880/v1", api_key="secret-alpha", provider="openedai")
+        fetch_remote_voices(base_url="http://localhost:8881/v1", api_key="secret-alpha", provider="kokoro")
+        assert len(upstream_calls) == calls_before + 4
+        assert all("secret-alpha" not in str(k) and "secret-beta" not in str(k) for k in tts_mod._VOICES_CACHE)
+
+        # Bounded eviction caps _VOICES_CACHE at REMOTE_VOICES_MAX_ENTRIES
+        for idx in range(REMOTE_VOICES_MAX_ENTRIES + 10):
+            fetch_remote_voices(
+                base_url=f"http://localhost:{9000 + idx}/v1",
+                api_key="",
+                provider="kokoro",
+            )
+        assert len(tts_mod._VOICES_CACHE) <= REMOTE_VOICES_MAX_ENTRIES
+
+
+def test_tts_voices_concurrent_request_coalescing():
+    started = threading.Event()
+    release = threading.Event()
+    upstream_calls = []
+
+    def slow_http_request(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        upstream_calls.append(url)
+        started.set()
+        release.wait(timeout=5.0)
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "application/json"},
+            body=b'{"voices": ["coalesced_voice"]}',
+            content_type="application/json",
+            charset_hint="utf-8",
+        )
+
+    results: list[list[dict[str, str]]] = []
+    errors: list[BaseException] = []
+
+    def worker():
+        try:
+            results.append(
+                fetch_remote_voices(
+                    base_url="http://localhost:8880/v1",
+                    api_key="",
+                    provider="kokoro",
+                )
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    with mock.patch("app.tts.net.http_request", side_effect=slow_http_request):
+        t1 = threading.Thread(target=worker)
+        t1.start()
+        assert started.wait(timeout=3.0)
+
+        waiters = [threading.Thread(target=worker) for _ in range(4)]
+        for t in waiters:
+            t.start()
+        time.sleep(0.05)
+        release.set()
+        t1.join(timeout=5.0)
+        for t in waiters:
+            t.join(timeout=5.0)
+
+    assert not errors
+    assert len(upstream_calls) == 1
+    assert len(results) == 5
+    for res in results:
+        assert [v["id"] for v in res] == ["coalesced_voice"]
 
 
 def test_tts_settings_masking_origin_clear_and_voices(tmp_path: Path):
