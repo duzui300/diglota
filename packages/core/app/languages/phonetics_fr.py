@@ -26,7 +26,7 @@ _FR_EXCEPTIONS: dict[str, str] = {
     'a': 'a', 'à': 'a', 'ai': 'e', 'au': 'o',
     'aux': 'o', "aujourd'hui": 'oʒuʁdɥi', 'beaucoup': 'boku', 'bien': 'bjɛ̃',
     'ce': 'sə', 'ces': 'se', 'cette': 'sɛt', 'clé': 'kle',
-    'clef': 'kle', 'clefs': 'kle', 'cœur': 'kœʁ', 'coeur': 'kœʁ',
+    'clef': 'kle', 'clefs': 'kle', 'client': 'klijɑ̃', 'cœur': 'kœʁ', 'coeur': 'kœʁ',
     'comme': 'kɔm', 'dans': 'dɑ̃', 'de': 'də', 'des': 'de',
     'deux': 'dø', 'dix': 'dis', 'donc': 'dɔ̃k', 'du': 'dy',
     'eau': 'o', 'eaux': 'o', 'elle': 'ɛl', 'elles': 'ɛl',
@@ -34,7 +34,7 @@ _FR_EXCEPTIONS: dict[str, str] = {
     'été': 'ete', 'être': 'ɛtʁ', 'femme': 'fam', 'femmes': 'fam',
     'fils': 'fis', 'gens': 'ʒɑ̃', 'heure': 'œʁ', 'heures': 'œʁ',
     'hier': 'jɛʁ', 'homme': 'ɔm', 'hommes': 'ɔm', 'huit': 'ɥit',
-    'il': 'il', 'ils': 'il', 'je': 'ʒə', 'la': 'la',
+    'il': 'il', 'ils': 'il', 'impatient': 'ɛ̃pasjɑ̃', 'je': 'ʒə', 'la': 'la',
     'là': 'la', 'le': 'lə', 'les': 'le', 'leur': 'lœʁ',
     'leurs': 'lœʁ', 'lui': 'lɥi', 'ma': 'ma', 'mais': 'mɛ',
     'me': 'mə', 'mer': 'mɛʁ', 'mes': 'me', 'mille': 'mil',
@@ -42,9 +42,9 @@ _FR_EXCEPTIONS: dict[str, str] = {
     'neuf': 'nœf', 'non': 'nɔ̃', 'nos': 'no', 'nous': 'nu',
     'nuit': 'nɥi', 'œil': 'œj', 'oeil': 'œj', 'on': 'ɔ̃',
     'ont': 'ɔ̃', 'ou': 'u', 'où': 'u', 'oui': 'wi',
-    'par': 'paʁ', 'pas': 'pa', 'pays': 'pei', 'peu': 'pø',
+    'par': 'paʁ', 'pas': 'pa', 'patient': 'pasjɑ̃', 'pays': 'pei', 'peu': 'pø',
     'plus': 'ply', 'pour': 'puʁ', 'puis': 'pɥi', 'quand': 'kɑ̃',
-    'que': 'kə', 'quel': 'kɛl', 'quelle': 'kɛl', 'qui': 'ki',
+    'que': 'kə', 'quel': 'kɛl', 'quelle': 'kɛl', 'qui': 'ki', 'quotient': 'kɔsjɑ̃',
     'rien': 'ʁjɛ̃', 'sa': 'sa', 'sans': 'sɑ̃', 'se': 'sə',
     'seconde': 'səɡɔ̃d', 'sept': 'sɛt', 'ses': 'se', 'si': 'si',
     'six': 'sis', 'sœur': 'sœʁ', 'soeur': 'sœʁ', 'soi': 'swa',
@@ -62,6 +62,32 @@ _FR_LATERAL_ILL_WORDS = frozenset({
     "ville", "villes", "village", "villages", "mille", "million", "millions",
     "milliard", "milliards", "tranquille", "tranquilles", "tranquillement",
     "lille", "osciller", "distiller",
+})
+
+# Polysyllabic non-verb words ending in -ent (not -ment) where final -ent is
+# pronounced /ɑ̃/ rather than being the silent 3rd-person plural verb ending.
+_FR_PRONOUNCED_ENT_WORDS = frozenset({
+    "absent", "accent", "accident", "adjacent", "adolescent", "agent", "ardent",
+    "argent", "client", "clément", "cohérent", "compétent", "conscient",
+    "conséquent", "content", "continent", "contingent", "couvent", "décent",
+    "détergent", "différent", "diligent", "divergent", "efficient", "éloquent",
+    "éminent", "évident", "excellent", "exigent", "fréquent", "imminent",
+    "impatient", "imprudent", "incident", "incompétent", "inconscient",
+    "inconvénient", "indifférent", "indulgent", "ingrédient", "inhérent",
+    "innocent", "insolent", "intelligent", "latent", "laurent", "mécontent",
+    "négligent", "omnipotent", "opulent", "orient", "parent", "patient",
+    "permanent", "pertinent", "polyvalent", "précédent", "présent",
+    "président", "proéminent", "prudent", "quotient", "récent", "récurrent",
+    "résident", "résilient", "sergent", "serpent", "souvent", "strident",
+    "subséquent", "talent", "torrent", "transparent", "turbulent", "urgent",
+    "véhément", "vincent", "violent",
+})
+
+# Common 3rd-person plural verbs ending in -ment where -ent is silent.
+_FR_SILENT_MENT_VERBS = frozenset({
+    "aiment", "allument", "assument", "calment", "confirment", "consomment",
+    "dorment", "estiment", "expriment", "ferment", "forment", "fument",
+    "impriment", "informent", "nomment", "résument", "suppriment", "transforment",
 })
 
 
@@ -97,9 +123,31 @@ def _transcribe_french_simple(word: str) -> str:
             break
         if rem == "es" and i > 0 and len(out) >= 1:
             break
-        # Final -ent: adverbial -ment -> mɑ̃; otherwise verbal/adjective -ent -> ɑ̃ unless preceded by vowel
-        if rem == "ment" and i > 0:
+        # Final -aient: imperfect/conditional 3rd-person plural verb ending -> /ɛ/
+        if rem == "aient":
+            out.append("ɛ")
+            break
+        # Final -ment: adverbial/nominal -ment -> mɑ̃ (except common -ment 3pl verbs)
+        if rem == "ment" and i > 0 and word not in _FR_SILENT_MENT_VERBS:
             out.append("mɑ̃")
+            break
+        # Final -ient: -tient/-vient fall through to ien -> jɛ̃; pronounced nouns -> jɑ̃;
+        # -ier 3rd-person plural verbs (étudient, crient, oublient) -> /i/
+        if rem == "ient" and i > 0 and not word.endswith(("tient", "vient")):
+            if word in _FR_PRONOUNCED_ENT_WORDS:
+                out.append("jɑ̃")
+            else:
+                out.append("i")
+            break
+        # Final -ent: silent 3rd-person plural verbal ending in polysyllabic words
+        # (monosyllables like cent/vent/lent/dent have no preceding vowel and stay /ɑ̃/;
+        # non-verb nouns/adjectives/adverbs in _FR_PRONOUNCED_ENT_WORDS stay /ɑ̃/).
+        if (
+            rem == "ent"
+            and i > 0
+            and any(c in _FR_VOWELS for c in word[:i])
+            and word not in _FR_PRONOUNCED_ENT_WORDS
+        ):
             break
         if rem == "er" and i >= 2 and n >= 4:
             out.append("e")
@@ -205,6 +253,10 @@ def _transcribe_french_simple(word: str) -> str:
             continue
         if rem.startswith("gu") and i + 2 < n and word[i + 2] in _FR_FRONT_VOWELS:
             out.append("ɡ")
+            i += 2
+            continue
+        if rem.startswith("ge") and i + 2 < n and word[i + 2] in ("a", "à", "â", "o", "ô"):
+            out.append("ʒ")
             i += 2
             continue
         if rem.startswith("cc") and i + 2 < n and word[i + 2] in _FR_FRONT_VOWELS:

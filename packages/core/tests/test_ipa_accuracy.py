@@ -568,6 +568,77 @@ def test_french_to_ipa_produces_valid_normalized_ipa(word: str, expected_substri
         assert sub in ipa, f"Expected {sub!r} in french_to_ipa({word!r}) -> {ipa!r}"
 
 
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        # Verbal 3rd-person plural -ent and imperfect/conditional -aient (silent -ent)
+        ("parlent", "/paʁl/"),
+        ("étaient", "/etɛ/"),
+        ("lisaient", "/lizɛ/"),
+        ("mangeaient", "/mɑ̃ʒɛ/"),
+        ("mangeons", "/mɑ̃ʒɔ̃/"),
+        ("mangeait", "/mɑ̃ʒɛ/"),
+        ("entrent", "/ɑ̃tʁ/"),
+        ("offrent", "/ɔfʁ/"),
+        ("ouvrent", "/uvʁ/"),
+        ("fournissent", "/fuʁnis/"),
+        ("répondent", "/ʁepɔ̃d/"),
+        ("cédaient", "/sedɛ/"),
+        ("rentraient", "/ʁɑ̃tʁɛ/"),
+        ("arrivent", "/aʁiv/"),
+        ("prennent", "/pʁɛn/"),
+        ("étudient", "/etydi/"),
+        ("aiment", "/ɛm/"),
+        ("dorment", "/dɔʁm/"),
+        # Pronounced -ent exceptions (monosyllables, -ment adverbs/nouns, non-verb -ent)
+        ("souvent", "/suvɑ̃/"),
+        ("cent", "/sɑ̃/"),
+        ("vent", "/vɑ̃/"),
+        ("lent", "/lɑ̃/"),
+        ("dent", "/dɑ̃/"),
+        ("précédent", "/pʁesedɑ̃/"),
+        ("récent", "/ʁesɑ̃/"),
+        ("cohérent", "/kɔeʁɑ̃/"),
+        ("argent", "/aʁʒɑ̃/"),
+        ("moment", "/mɔmɑ̃/"),
+        ("seulement", "/sœləmɑ̃/"),
+        ("patient", "/pasjɑ̃/"),
+        ("impatient", "/ɛ̃pasjɑ̃/"),
+        ("convient", "/kɔ̃vjɛ̃/"),
+        ("client", "/klijɑ̃/"),
+    ],
+)
+def test_french_to_ipa_verbal_ent_aient_and_pronounced_exceptions(word: str, expected_ipa: str) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa == expected_ipa, f"french_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+def test_compiled_en_fr_lexicon_has_accurate_verbal_ent_aient_ipa() -> None:
+    import sqlite3
+
+    db_path = Path(__file__).resolve().parents[3] / "lexicons" / "en-fr.db"
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = dict(
+            conn.execute(
+                "SELECT term, ipa FROM entries WHERE term IN "
+                "('lisaient', 'cédaient', 'rentraient', 'entrent', 'fournissent', 'répondent', 'souvent', 'précédent', 'récent')"
+            ).fetchall()
+        )
+    finally:
+        conn.close()
+    assert rows["lisaient"] == "/lizɛ/"
+    assert rows["cédaient"] == "/sedɛ/"
+    assert rows["rentraient"] == "/ʁɑ̃tʁɛ/"
+    assert rows["entrent"] == "/ɑ̃tʁ/"
+    assert rows["fournissent"] == "/fuʁnis/"
+    assert rows["répondent"] == "/ʁepɔ̃d/"
+    assert rows["souvent"] == "/suvɑ̃/"
+    assert rows["précédent"] == "/pʁesedɑ̃/"
+    assert rows["récent"] == "/ʁesɑ̃/"
+
+
 def test_deterministic_ipa_dispatches_es_and_fr_and_returns_none_for_others() -> None:
     assert deterministic_ipa("café", "es") == "/kaˈfe/"
     assert deterministic_ipa("bonjour", "fr") == french_to_ipa("bonjour")

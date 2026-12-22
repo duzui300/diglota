@@ -619,10 +619,11 @@ export function applySavedWordToProse({
   gloss = null,
   pos = null,
   pronunciation_note: pronunciationNote = null,
-} = {}) {
-  if (!readerState) return;
-  const pair = readerState.pair || null;
-  const slug = readerState.article?.slug || null;
+} = {}, options = {}) {
+  const activeState = options.state || readerState;
+  if (!activeState) return;
+  const pair = activeState.pair || null;
+  const slug = activeState.article?.slug || null;
   const activePairId = getLanguagePair().id;
   const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
   const entryMeta = (entry && typeof entry === 'object')
@@ -646,15 +647,55 @@ export function applySavedWordToProse({
       activePair: activePairId,
       skipGlobalGlossary: isCrossPair,
     };
-    for (const form of forms) {
-      cacheLocalEntry(form, entryMeta, slug, cacheOpts);
+    const surfaceRef = entryMeta.display || entryMeta.term || term || word || lemma;
+    const surfaceKey = surfaceRef ? foldForCompare(surfaceRef, pair || undefined) : '';
+    const cachedKeys = new Set();
+    for (const form of [term, word].filter(Boolean)) {
+      const formKey = foldForCompare(form, pair || undefined);
+      if (!formKey || cachedKeys.has(formKey)) continue;
+      if (!surfaceKey || formKey === surfaceKey) {
+        cacheLocalEntry(form, entryMeta, slug, cacheOpts);
+        cachedKeys.add(formKey);
+      }
+    }
+    if (lemma) {
+      const lemmaKey = foldForCompare(lemma, pair || undefined);
+      if (lemmaKey && !cachedKeys.has(lemmaKey)) {
+        if (surfaceKey && lemmaKey === surfaceKey) {
+          cacheLocalEntry(lemma, entryMeta, slug, cacheOpts);
+        } else {
+          const existingLemma = localEntry(lemma, slug, cacheOpts);
+          const existingMatchesLemma = Boolean(
+            existingLemma
+            && (!existingLemma.term
+              || foldForCompare(existingLemma.term, pair || undefined) === lemmaKey),
+          );
+          const lemmaMeta = {
+            term: lemma,
+            lemma,
+            gloss: entryMeta.gloss || (existingMatchesLemma ? existingLemma.gloss : '') || '',
+            ...(entryMeta.pos || (existingMatchesLemma && existingLemma.pos)
+              ? { pos: entryMeta.pos || existingLemma.pos }
+              : {}),
+            source: entryMeta.source || 'your deck',
+            ...(existingMatchesLemma && existingLemma.reading ? { reading: existingLemma.reading } : {}),
+            ...(existingMatchesLemma && existingLemma.hanja ? { hanja: existingLemma.hanja } : {}),
+            ...(existingMatchesLemma && existingLemma.ipa ? { ipa: existingLemma.ipa } : {}),
+            ...(existingMatchesLemma && existingLemma.pronunciation_note
+              ? { pronunciation_note: existingLemma.pronunciation_note }
+              : {}),
+          };
+          cacheLocalEntry(lemma, lemmaMeta, slug, cacheOpts);
+        }
+        cachedKeys.add(lemmaKey);
+      }
     }
   }
-  const stages = readerState.knownStages;
+  const stages = activeState.knownStages;
   const minStem = minStemLength(pair || undefined);
   for (const form of forms) {
     const lower = String(form).toLowerCase();
-    readerState.saved.add(lower);
+    activeState.saved.add(lower);
     const folded = foldForCompare(form, pair || undefined);
     if (folded) {
       promoteStage(stages.lemmas, folded, stage);
@@ -677,12 +718,12 @@ export function applySavedWordToProse({
     }
   }
 
-  const prose = $('#prose');
+  const prose = options.prose || $('#prose');
   if (!prose) return;
   $$('.w', prose).forEach((el) => {
     const w = el.dataset.word;
     if (!w) return;
-    const mastery = wordMastery(w, stages, readerState.saved, pair);
+    const mastery = wordMastery(w, stages, activeState.saved, pair);
     if (!mastery.stage) return;
     el.classList.add('saved');
     const prevStage = el.dataset.stage;
@@ -693,8 +734,10 @@ export function applySavedWordToProse({
     el.dataset.stage = mastery.stage;
     el.classList.toggle('stage-due', mastery.due);
   });
-  refreshAdaptiveGlosses();
-  if (slug) hydrateInlineIpaCues(slug);
+  if (!options.prose) refreshAdaptiveGlosses();
+  if (slug) {
+    hydrateInlineIpaCues(slug, options.prose ? { pair, prose } : {});
+  }
 }
 
 export async function quickSaveWord(wordEl, slug, options = {}) {

@@ -167,17 +167,19 @@ export function cacheLocalEntry(term, entry, slug = null, options = null) {
     opts.skipGlobalGlossary
     || (requestedPair && activePair && requestedPair !== activePair),
   );
+  const entrySurface = entry.display || entry.term || '';
+  const sameSurface = !entrySurface || fold(entrySurface) === fold(term);
   const record = {
-    term: entry.display || entry.term || term,
+    term: sameSurface ? (entrySurface || term) : term,
     gloss: entry.gloss || '',
     source: entry.source || 'your deck',
     ...(slug ? { article: slug } : {}),
     ...(entry.lemma ? { lemma: entry.lemma } : {}),
     ...(entry.pos ? { pos: entry.pos } : {}),
-    ...(entry.reading ? { reading: entry.reading } : {}),
-    ...(entry.hanja ? { hanja: entry.hanja } : {}),
-    ...(entry.ipa ? { ipa: entry.ipa } : {}),
-    ...(entry.pronunciation_note ? { pronunciation_note: entry.pronunciation_note } : {}),
+    ...(sameSurface && entry.reading ? { reading: entry.reading } : {}),
+    ...(sameSurface && entry.hanja ? { hanja: entry.hanja } : {}),
+    ...(sameSurface && entry.ipa ? { ipa: entry.ipa } : {}),
+    ...(sameSurface && entry.pronunciation_note ? { pronunciation_note: entry.pronunciation_note } : {}),
   };
   const activeSlug = slug || currentReaderSlug();
   if (activeSlug) {
