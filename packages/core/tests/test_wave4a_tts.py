@@ -939,9 +939,15 @@ assert.equal(reader.runIndex, 1);
 const u2 = spoken[spoken.length - 1];
 assert.equal(u2.text, 'sleeps');
 
-// Real synthesis error pauses on current sentence and shows error toast
+// Real synthesis error triggers one fallback voice retry; if fallback also fails, pauses and shows error toast
 const toastsBefore = toasts.length;
+const spokenBeforeErr = spoken.length;
 u2.onerror({ error: 'synthesis-failed' });
+await new Promise((r) => setTimeout(r, 60));
+assert.equal(spoken.length, spokenBeforeErr + 1);
+const u2Fallback = spoken[spoken.length - 1];
+assert.equal(u2Fallback.voice?.voiceURI, 'en-compact');
+u2Fallback.onerror({ error: 'synthesis-failed' });
 await new Promise((r) => setTimeout(r, 20));
 assert.equal(reader.state, 'paused');
 assert.equal(reader.index, 0);

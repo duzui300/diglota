@@ -10,6 +10,7 @@ import {
   getVoiceOverride,
   isNonSpacedRole,
   isWordSpaced,
+  listVoicesFor,
   pickVoiceFor,
   selectionTarget,
   setVoiceOverrides,
@@ -24,7 +25,7 @@ export const RATE_STEPS = [0.6, 0.75, 0.9, 1.0, 1.2, 1.5];
 const CANCELED_ERRORS = new Set(['interrupted', 'canceled', 'cancelled']);
 const VOICE_LOAD_TIMEOUT_MS = 400;
 const POST_CANCEL_DELAY_MS = 40;
-const KEEPALIVE_INTERVAL_MS = 10000;
+const STARTUP_TIMEOUT_MS = 2800;
 const MAX_PREFETCH_ENTRIES = 6;
 
 let targetVoice = null;
@@ -39,7 +40,7 @@ let activeAudio = null;
 let activeAudioUrl = null;
 let activeFinish = null;
 let activeSpeakTimer = null;
-let activeKeepaliveTimer = null;
+let activeStartupTimer = null;
 let activeWatchdogTimer = null;
 let speakSeq = 0;
 
@@ -227,15 +228,19 @@ export function clearPrefetchCache() {
   prefetchInflight.clear();
 }
 
+function clearStartupTimer() {
+  if (activeStartupTimer !== null) {
+    clearTimeout(activeStartupTimer);
+    activeStartupTimer = null;
+  }
+}
+
 function clearActiveTimers() {
   if (activeSpeakTimer !== null) {
     clearTimeout(activeSpeakTimer);
     activeSpeakTimer = null;
   }
-  if (activeKeepaliveTimer !== null) {
-    clearInterval(activeKeepaliveTimer);
-    activeKeepaliveTimer = null;
-  }
+  clearStartupTimer();
   if (activeWatchdogTimer !== null) {
     clearTimeout(activeWatchdogTimer);
     activeWatchdogTimer = null;
@@ -349,16 +354,21 @@ export function resolveSpeakRole(text, role = 'target') {
   return 'target';
 }
 
-export function utteranceFor(text, role, rateMultiplier = 1.0) {
+export function utteranceFor(text, role, rateMultiplier = 1.0, { voiceOverride } = {}) {
   const Utterance = typeof SpeechSynthesisUtterance !== 'undefined'
     ? SpeechSynthesisUtterance
     : window.SpeechSynthesisUtterance;
   const utterance = new Utterance(text);
   const roleKey = resolveSpeakRole(text, role);
-  if ((!targetVoice && roleKey === 'target') || (!baseVoice && roleKey === 'base')) {
-    pickVoice();
+  let voice;
+  if (voiceOverride !== undefined) {
+    voice = voiceOverride;
+  } else {
+    if ((!targetVoice && roleKey === 'target') || (!baseVoice && roleKey === 'base')) {
+      pickVoice();
+    }
+    voice = roleKey === 'target' ? targetVoice : baseVoice;
   }
-  const voice = roleKey === 'target' ? targetVoice : baseVoice;
   utterance.lang = ttsLangFor(roleKey, voice);
   if (voice) {
     try { utterance.voice = voice; } catch (err) {
@@ -379,7 +389,7 @@ export function chunkTextForSpeech(text, { role = 'target', maxChars } = {}) {
   const nonSpaced = !isWordSpaced(role) || isNonSpacedRole(role, raw);
   const limit = Number.isFinite(maxChars) && maxChars > 20
     ? Math.floor(maxChars)
-    : (nonSpaced ? 110 : 180);
+    : (nonSpaced ? 90 : 140);
   if (raw.length <= limit) return [{ text: raw, offset: 0 }];
 
   const chunks = [];
@@ -430,23 +440,64 @@ export function chunkTextForSpeech(text, { role = 'target', maxChars } = {}) {
   return chunks;
 }
 
-function scheduleSpeakWithCancelGuard(synth, isValid, onSpeak) {
-  const needsDefer = Boolean(synth.speaking || synth.pending);
-  try { synth.cancel(); } catch (err) {
-    logWarn('speech', 'Failed to cancel pending speech before speaking', err);
+function isSameVoice(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.voiceURI && b.voiceURI && a.voiceURI === b.voiceURI) return true;
+  return Boolean(a.name && b.name && a.name === b.name && a.lang === b.lang);
+}
+
+function pickFallbackVoice(role, failedVoice) {
+  if (!failedVoice) return { canFallback: false, voice: null };
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+  const voices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+  const ranked = listVoicesFor(voices, role);
+  const localAlt = ranked.find((v) => v && v.localService === true && !isSameVoice(v, failedVoice));
+  if (localAlt) return { canFallback: true, voice: localAlt };
+  return { canFallback: true, voice: null };
+}
+
+function ensureSynthResumed(synth) {
+  if (synth && synth.paused && typeof synth.resume === 'function') {
+    try { synth.resume(); } catch (err) {
+      logWarn('speech', 'Failed to resume paused speech synthesis', err);
+    }
   }
-  if (!needsDefer) {
+}
+
+function detachUtteranceHandlers(utterance) {
+  if (!utterance) return;
+  utterance.onstart = null;
+  utterance.onend = null;
+  utterance.onerror = null;
+  utterance.onboundary = null;
+}
+
+function scheduleSpeakWithCancelGuard(synth, isValid, onSpeak) {
+  const hasActive = Boolean(synth.speaking || synth.pending);
+  if (!hasActive) {
+    ensureSynthResumed(synth);
     if (isValid()) onSpeak();
     return;
+  }
+  try { synth.cancel(); } catch (err) {
+    logWarn('speech', 'Failed to cancel pending speech before speaking', err);
   }
   activeSpeakTimer = setTimeout(() => {
     activeSpeakTimer = null;
     if (!isValid()) return;
+    ensureSynthResumed(synth);
     onSpeak();
   }, POST_CANCEL_DELAY_MS);
 }
 
-export function speakChunkWebSpeech(chunkText, role, rateMultiplier, isTokenValid, { onBoundary, needsCancel = false } = {}) {
+export function speakChunkWebSpeech(
+  chunkText,
+  role,
+  rateMultiplier,
+  isTokenValid,
+  { onBoundary, needsCancel = false, startupTimeoutMs = STARTUP_TIMEOUT_MS } = {},
+) {
   return new Promise((resolve) => {
     const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
     if (!synth || !isTokenValid() || !chunkText.trim()) {
@@ -454,82 +505,137 @@ export function speakChunkWebSpeech(chunkText, role, rateMultiplier, isTokenVali
       return;
     }
 
+    const roleKey = resolveSpeakRole(chunkText, role);
+    const effectiveStartupMs = Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
+      ? startupTimeoutMs
+      : STARTUP_TIMEOUT_MS;
+
     let settled = false;
+    let currentUtterance = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       clearActiveTimers();
       if (activeFinish === finish) activeFinish = null;
-      if (activeUtterance === utterance) activeUtterance = null;
+      if (activeUtterance === currentUtterance) activeUtterance = null;
+      detachUtteranceHandlers(currentUtterance);
       resolve(result);
     };
 
-    const utterance = utteranceFor(chunkText, role, rateMultiplier);
-    activeUtterance = utterance;
     activeFinish = finish;
 
-    const effectiveRate = Math.max(0.5, utterance.rate || 1.0);
-    const watchdogMs = Math.max(4500, Math.min(35000, Math.round((chunkText.length * 170) / effectiveRate) + 4500));
-
-    utterance.onend = () => finish({ status: 'ok' });
-    utterance.onerror = (event) => {
-      const errCode = String(event?.error || '').toLowerCase();
-      if (!isTokenValid() || CANCELED_ERRORS.has(errCode)) {
-        finish({ status: 'canceled', error: errCode });
-      } else {
-        finish({ status: 'error', error: errCode || 'synthesis-failed' });
-      }
-    };
-    if (typeof onBoundary === 'function') {
-      utterance.onboundary = (event) => {
-        if (!isTokenValid()) return;
-        if (!event || (event.name && event.name !== 'word')) return;
-        if (typeof event.charIndex === 'number') onBoundary(event.charIndex);
-      };
-    }
-
-    const startChunk = () => {
+    const attemptSpeak = (voiceOverride, allowFallback, shouldCancel) => {
       if (settled || !isTokenValid()) {
         finish({ status: 'canceled' });
         return;
       }
-      // Chromium keepalive prevents ~15s silent cutoff on long chunks.
-      if (typeof synth.pause === 'function' && typeof synth.resume === 'function') {
-        activeKeepaliveTimer = setInterval(() => {
-          if (settled || !isTokenValid()) {
-            clearActiveTimers();
+
+      const utterance = utteranceFor(chunkText, roleKey, rateMultiplier, { voiceOverride });
+      currentUtterance = utterance;
+      activeUtterance = utterance;
+
+      let started = false;
+      const effectiveRate = Math.max(0.5, utterance.rate || 1.0);
+      const watchdogMs = Math.max(4500, Math.min(35000, Math.round((chunkText.length * 170) / effectiveRate) + 4500));
+
+      const tryFallback = (reasonError) => {
+        if (!allowFallback || settled || !isTokenValid()) return false;
+        const fb = pickFallbackVoice(roleKey, utterance.voice);
+        if (!fb.canFallback) return false;
+        logWarn('speech', 'Web Speech utterance failed; retrying with local/default voice', null, {
+          role: roleKey,
+          error: reasonError,
+          fromVoice: utterance.voice?.name || '',
+          toVoice: fb.voice?.name || 'default',
+        });
+        detachUtteranceHandlers(utterance);
+        clearActiveTimers();
+        attemptSpeak(fb.voice, false, true);
+        return true;
+      };
+
+      utterance.onstart = () => {
+        if (utterance !== currentUtterance || settled) return;
+        started = true;
+        clearStartupTimer();
+      };
+      utterance.onend = () => {
+        if (utterance !== currentUtterance) return;
+        finish({ status: 'ok' });
+      };
+      utterance.onerror = (event) => {
+        if (utterance !== currentUtterance || settled) return;
+        const errCode = String(event?.error || '').toLowerCase();
+        if (!isTokenValid() || CANCELED_ERRORS.has(errCode)) {
+          finish({ status: 'canceled', error: errCode });
+          return;
+        }
+        if (tryFallback(errCode || 'synthesis-failed')) return;
+        finish({ status: 'error', error: errCode || 'synthesis-failed' });
+      };
+      if (typeof onBoundary === 'function') {
+        utterance.onboundary = (event) => {
+          if (utterance !== currentUtterance || !isTokenValid()) return;
+          if (!started) {
+            started = true;
+            clearStartupTimer();
+          }
+          if (!event || (event.name && event.name !== 'word')) return;
+          if (typeof event.charIndex === 'number') onBoundary(event.charIndex);
+        };
+      }
+
+      const startChunk = () => {
+        if (utterance !== currentUtterance || settled || !isTokenValid()) {
+          if (!settled) finish({ status: 'canceled' });
+          return;
+        }
+        ensureSynthResumed(synth);
+
+        activeStartupTimer = setTimeout(() => {
+          activeStartupTimer = null;
+          if (utterance !== currentUtterance || settled || started) return;
+          if (!isTokenValid()) {
+            finish({ status: 'canceled' });
             return;
           }
-          if (synth.speaking && !synth.paused) {
-            try {
-              synth.pause();
-              synth.resume();
-            } catch (err) {
-              logWarn('speech', 'Speech keepalive pause/resume failed', err);
+          if (tryFallback('startup-timeout')) return;
+          if (synth.speaking || synth.pending) {
+            try { synth.cancel(); } catch (err) {
+              logWarn('speech', 'Speech startup-timeout cancel failed', err);
             }
           }
-        }, KEEPALIVE_INTERVAL_MS);
-      }
-      activeWatchdogTimer = setTimeout(() => {
-        if (settled) return;
-        try { synth.cancel(); } catch (err) {
-          logWarn('speech', 'Speech watchdog cancel failed', err);
-        }
-        finish({ status: 'timeout' });
-      }, watchdogMs);
+          finish({ status: 'timeout', error: 'startup-timeout' });
+        }, effectiveStartupMs);
 
-      try {
-        synth.speak(utterance);
-      } catch (err) {
-        finish({ status: 'error', error: err?.message || 'speak-threw' });
+        activeWatchdogTimer = setTimeout(() => {
+          activeWatchdogTimer = null;
+          if (utterance !== currentUtterance || settled) return;
+          if (synth.speaking || synth.pending) {
+            try { synth.cancel(); } catch (err) {
+              logWarn('speech', 'Speech watchdog cancel failed', err);
+            }
+          }
+          finish({ status: 'timeout', error: 'playback-timeout' });
+        }, watchdogMs);
+
+        try {
+          synth.speak(utterance);
+        } catch (err) {
+          const msg = err?.message || 'speak-threw';
+          if (tryFallback(msg)) return;
+          finish({ status: 'error', error: msg });
+        }
+      };
+
+      if (shouldCancel) {
+        scheduleSpeakWithCancelGuard(synth, () => utterance === currentUtterance && !settled && isTokenValid(), startChunk);
+      } else {
+        startChunk();
       }
     };
 
-    if (needsCancel) {
-      scheduleSpeakWithCancelGuard(synth, () => !settled && isTokenValid(), startChunk);
-    } else {
-      startChunk();
-    }
+    attemptSpeak(undefined, true, needsCancel);
   });
 }
 
@@ -683,31 +789,102 @@ export function playAudioUrl(url, isValid) {
   });
 }
 
-export function speakViaWebSpeech(cleaned, role, rate, isValid) {
+export function speakViaWebSpeech(
+  cleaned,
+  role,
+  rate,
+  isValid,
+  { startupTimeoutMs = STARTUP_TIMEOUT_MS } = {},
+) {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   if (!synth) {
     toast('This browser has no speech synthesis', 'err');
     return;
   }
 
-  const runSpeak = () => {
+  const roleKey = resolveSpeakRole(cleaned, role);
+  const effectiveStartupMs = Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
+    ? startupTimeoutMs
+    : STARTUP_TIMEOUT_MS;
+
+  const attemptSpeak = (voiceOverride, allowFallback) => {
     if (!isValid()) return;
-    const utterance = utteranceFor(cleaned, role, rate);
+    const utterance = utteranceFor(cleaned, roleKey, rate, { voiceOverride });
     activeUtterance = utterance;
+    let started = false;
+
+    const tryFallback = (reasonError) => {
+      if (!allowFallback || !isValid()) return false;
+      const fb = pickFallbackVoice(roleKey, utterance.voice);
+      if (!fb.canFallback) return false;
+      logWarn('speech', 'Web Speech snippet failed; retrying with local/default voice', null, {
+        role: roleKey,
+        error: reasonError,
+        fromVoice: utterance.voice?.name || '',
+        toVoice: fb.voice?.name || 'default',
+      });
+      detachUtteranceHandlers(utterance);
+      clearActiveTimers();
+      attemptSpeak(fb.voice, false);
+      return true;
+    };
+
+    utterance.onstart = () => {
+      if (activeUtterance !== utterance) return;
+      started = true;
+      clearStartupTimer();
+    };
     utterance.onend = () => {
-      if (activeUtterance === utterance) activeUtterance = null;
+      if (activeUtterance === utterance) {
+        clearStartupTimer();
+        activeUtterance = null;
+      }
     };
     utterance.onerror = (event) => {
-      if (activeUtterance === utterance) activeUtterance = null;
+      if (activeUtterance !== utterance) return;
+      clearStartupTimer();
+      activeUtterance = null;
       const errCode = String(event?.error || '').toLowerCase();
-      if (errCode && !CANCELED_ERRORS.has(errCode)) {
+      if (!isValid() || CANCELED_ERRORS.has(errCode)) return;
+      if (tryFallback(errCode || 'synthesis-failed')) return;
+      if (errCode) {
         toast(`Speech error (${errCode})`, 'err');
       }
     };
-    scheduleSpeakWithCancelGuard(synth, isValid, () => {
-      synth.speak(utterance);
+
+    scheduleSpeakWithCancelGuard(synth, () => isValid() && activeUtterance === utterance, () => {
+      clearStartupTimer();
+      activeStartupTimer = setTimeout(() => {
+        activeStartupTimer = null;
+        if (activeUtterance !== utterance || started || !isValid()) return;
+        if (tryFallback('startup-timeout')) return;
+        if (synth.speaking || synth.pending) {
+          try { synth.cancel(); } catch (err) {
+            logWarn('speech', 'Speech snippet startup-timeout cancel failed', err);
+          }
+        }
+        activeUtterance = null;
+        toast('Speech error (timed out)', 'err');
+      }, effectiveStartupMs);
+      if (typeof activeStartupTimer?.unref === 'function') {
+        activeStartupTimer.unref();
+      }
+      try {
+        synth.speak(utterance);
+      } catch (err) {
+        clearStartupTimer();
+        activeUtterance = null;
+        const msg = err?.message || 'speak-threw';
+        if (tryFallback(msg)) return;
+        toast(`Speech error (${msg})`, 'err');
+      }
     });
-    if (role === 'target' && !targetVoice && !missingVoiceWarned) {
+  };
+
+  const runSpeak = () => {
+    if (!isValid()) return;
+    attemptSpeak(undefined, true);
+    if (roleKey === 'target' && !targetVoice && !missingVoiceWarned) {
       missingVoiceWarned = true;
       toast(`No ${targetName()} voice is installed. Using the default.`);
     }
