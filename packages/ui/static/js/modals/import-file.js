@@ -1,5 +1,6 @@
 import { $, clearFieldError, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
 import { getLanguagePair, pairLabel } from '../lib/language.js';
 import { closeModal } from '../components/overlays.js';
@@ -27,7 +28,7 @@ async function doOfflineDiglotImport(btn, rawText, { switchPair = false, lessonP
     }
     closeModal();
     toast(`Added “${res.title}” to your library`, 'ok');
-    window.dispatchEvent(new CustomEvent('diglota:library-changed'));
+    emitLibraryChanged();
     location.hash = `#/read/${encodeURIComponent(res.slug)}`;
   } catch (err) {
     btn.disabled = false;

@@ -1,14 +1,11 @@
-import { $, $$, escapeHtml, extractSelectionPlainText, toast } from './lib/dom.js';
+import { $, $$, escapeHtml, toast } from './lib/dom.js';
 import { installGlobalErrorHandlers } from './lib/diag.js';
+import { onLibraryChanged, onPairChanged, onWordSaved } from './lib/events.js';
 import {
   activeReadingAids,
   baseCode,
-  baseName,
-  dictionaryForm,
   pairLabel,
-  syncLanguageLabels,
   targetCode,
-  targetName,
 } from './lib/language.js';
 import {
   applyPrefs,
@@ -21,14 +18,12 @@ import {
   statusInfo,
   switchLanguagePair,
 } from './lib/state.js';
+import { syncLanguageLabels } from './components/shell.js';
 import { invalidateImportOptions } from './components/import-controls.js';
 import {
   initSpeech,
   reader,
   refreshVoices,
-  speak,
-  stepReadRate,
-  stepReading,
   stopReading,
   syncTtsConfig,
   toggleReading,
@@ -50,19 +45,9 @@ import {
 import { closeActivity, connectJobStream, initJobs, loadJobs, onJobUpdate } from './components/jobs.js';
 import { invalidateLibraryCache, viewLibrary } from './views/library.js';
 import { currentReaderProgress, saveProgress, viewReader } from './views/reader.js';
-import {
-  currentReviewCard,
-  gradeCard,
-  isReviewRevealed,
-  revealCard,
-  undoLastReview,
-  viewCards,
-  viewReview,
-} from './views/review.js';
+import { viewCards, viewReview } from './views/review.js';
 import { viewStats } from './views/stats.js';
 import { openImport, openSettings } from './modals/modals.js';
-
-window.dictionaryForm = dictionaryForm;
 
 function syncRouteTitleAndFocus(path, isReading) {
   const view = $('#view');
@@ -153,25 +138,6 @@ onJobUpdate((job, { justSettled }) => {
   }
 });
 
-const INTERACTIVE_SPACE_SELECTOR = [
-  'button',
-  'a',
-  'summary',
-  '[role="button"]',
-  '[role="tab"]',
-  '[role="link"]',
-  '[role="menuitem"]',
-  '[role="checkbox"]',
-  '[role="radio"]',
-  '[role="switch"]',
-  '[role="option"]',
-].join(', ');
-
-function isInteractiveSpaceTarget(target) {
-  if (!target || typeof target.closest !== 'function') return false;
-  return Boolean(target.closest(INTERACTIVE_SPACE_SELECTOR));
-}
-
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
     event.preventDefault();
@@ -199,107 +165,12 @@ document.addEventListener('keydown', (event) => {
     }
   }
 
-  if (location.hash.startsWith('#/review')
-    && event.altKey && !event.ctrlKey && !event.metaKey
-    && (event.key.toLowerCase() === 's' || event.code === 'KeyS')
-    && !isPaletteOpen() && $('#modal').hidden && prefs.shortcutsEnabled) {
-    const card = currentReviewCard();
-    if (card) {
-      event.preventDefault();
-      speak(card.term, 'target');
-      return;
-    }
-  }
-
   if (typing || isPaletteOpen() || !$('#modal').hidden) return;
   if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
 
   if (event.key === '?') {
     event.preventDefault();
     openShortcutsModal();
-    return;
-  }
-
-  if (location.hash.startsWith('#/review')) {
-    if (event.key === ' ') {
-      if (!isInteractiveSpaceTarget(event.target) && !isReviewRevealed() && currentReviewCard()) {
-        event.preventDefault();
-        revealCard();
-      }
-      return;
-    }
-    if (['1', '2', '3', '4'].includes(event.key) && isReviewRevealed()) {
-      event.preventDefault();
-      gradeCard(['again', 'hard', 'good', 'easy'][+event.key - 1]);
-      return;
-    }
-    if (event.key.toLowerCase() === 's') {
-      const card = currentReviewCard();
-      if (card) speak(card.term);
-      return;
-    }
-    if (event.key.toLowerCase() === 'z') {
-      event.preventDefault();
-      undoLastReview();
-      return;
-    }
-  }
-
-  if (location.hash.startsWith('#/read/')) {
-    const langLabel = targetName();
-    const baseLabel = baseName();
-    const key = event.key.toLowerCase();
-    if (key === 'r') { toggleReading(); return; }
-    if (key === 'g') {
-      if (prefs.readingMode === 'target') return;
-      const order = ['adaptive', 'all', 'off'];
-      const next = order[(order.indexOf(prefs.glossMode) + 1) % order.length];
-      savePref('glossMode', next);
-      const label = next === 'adaptive' ? 'Glosses: adaptive' : (next === 'all' ? 'Glosses: all' : 'Glosses: off');
-      toast(label);
-      return;
-    }
-    if (key === 'f') {
-      const next = prefs.readingMode === 'fade' ? 'bilingual' : 'fade';
-      savePref('readingMode', next);
-      toast(next === 'fade' ? `Fading ${baseLabel}` : `${baseLabel} at full strength`);
-      return;
-    }
-    if (key === 'e') {
-      const next = prefs.readingMode === 'target' ? 'bilingual' : 'target';
-      savePref('readingMode', next);
-      toast(next === 'target' ? `${langLabel} only` : 'Diglot mode');
-      return;
-    }
-    if (key === 's') {
-      const selection = window.getSelection();
-      const plain = extractSelectionPlainText(selection);
-      if (plain) speak(plain, 'auto');
-      return;
-    }
-    if (reader.active || reader.paused) {
-      if (event.key === '[') {
-        event.preventDefault();
-        stepReading(-1);
-        return;
-      }
-      if (event.key === ']') {
-        event.preventDefault();
-        stepReading(1);
-        return;
-      }
-      if (event.key === '-' || event.key === '_') {
-        event.preventDefault();
-        const next = stepReadRate(-1);
-        toast(`Speed: ${next}×`);
-        return;
-      }
-      if (event.key === '=' || event.key === '+') {
-        event.preventDefault();
-        const next = stepReadRate(1);
-        toast(`Speed: ${next}×`);
-      }
-    }
   }
 });
 
@@ -471,7 +342,7 @@ if (pairSwap) {
   });
 }
 
-window.addEventListener('diglota:pair-changed', () => {
+onPairChanged(() => {
   invalidateImportOptions();
   invalidateLibraryCache();
   invalidatePaletteCache();
@@ -486,8 +357,8 @@ window.addEventListener('diglota:pair-changed', () => {
   }
 });
 
-window.addEventListener('diglota:word-saved', () => invalidatePaletteCache('words'));
-window.addEventListener('diglota:library-changed', () => invalidatePaletteCache('lessons'));
+onWordSaved(() => invalidatePaletteCache('words'));
+onLibraryChanged(() => invalidatePaletteCache('lessons'));
 
 $('#reader-back').addEventListener('click', async () => {
   const slug = location.hash.replace('#/read/', '');

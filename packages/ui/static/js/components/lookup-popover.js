@@ -1,5 +1,6 @@
 import { $, $$, announce, escapeHtml, mdBlock, toast } from '../lib/dom.js';
 import { api, localEntry } from '../lib/api.js';
+import { emitWordSaved } from '../lib/events.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
 import { setTargetLang, targetLangAttr } from '../lib/language.js';
@@ -228,9 +229,7 @@ function notifyWordSaved(payload, onSaved) {
       if (el.dataset.word?.toLowerCase() === String(payload.term).toLowerCase()) el.classList.add('saved');
     });
   }
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('diglota:word-saved', { detail: payload }));
-  }
+  emitWordSaved(payload);
 }
 
 function buildSavePayload(data, { termToSave, lemmaToSave, slug, sentence }) {

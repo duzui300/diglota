@@ -1,11 +1,13 @@
 import { $, $$, announce, escapeHtml, fold, hostOf, shortenText, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { emitLibraryChanged, onLibraryChanged, onPairChanged } from '../lib/events.js';
 import {
   refreshDuePill,
   setActiveTab,
   statusInfo,
   store,
 } from '../lib/state.js';
+import { clearReadingModeClasses } from '../components/shell.js';
 import { baseName, targetLangAttr, targetName } from '../lib/language.js';
 import { restoreFocus } from '../lib/focus.js';
 import { openImport, openSettings, openSharedLesson } from '../modals/modals.js';
@@ -36,10 +38,8 @@ export function invalidateLibraryCache() {
   cachedData = null;
 }
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('diglota:library-changed', invalidateLibraryCache);
-  window.addEventListener('diglota:pair-changed', invalidateLibraryCache);
-}
+onLibraryChanged(invalidateLibraryCache);
+onPairChanged(invalidateLibraryCache);
 
 function targetRatioOf(article) {
   const stats = article.stats || {};
@@ -396,7 +396,7 @@ export async function viewLibrary(options = {}) {
   const focusTarget = options && options.focusTarget ? options.focusTarget : null;
   setActiveTab('library');
   $('#reader-bar').hidden = true;
-  document.body.classList.remove('dim-english', 'es-only');
+  clearReadingModeClasses();
   const view = $('#view');
   view.className = 'view';
   if (!backgroundRefresh) {
@@ -559,9 +559,7 @@ export async function viewLibrary(options = {}) {
         const result = await api(`/api/article/${encodeURIComponent(slug)}`,
           { method: 'DELETE' });
         invalidateLibraryCache();
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('diglota:library-changed'));
-        }
+        emitLibraryChanged();
         toast(`Removed. Your ${result.words_kept} saved words stay in the deck.`);
         await viewLibrary({
           backgroundRefresh: true,

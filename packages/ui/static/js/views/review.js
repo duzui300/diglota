@@ -1,6 +1,6 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { refreshDuePill, registerRouteCleanup, setActiveTab, statusInfo, store } from '../lib/state.js';
+import { prefs, refreshDuePill, registerRouteCleanup, setActiveTab, statusInfo, store } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
 import {
   blankOut, dictionaryForm, foldForCompare, setTargetLang, targetLangAttr, targetName,
@@ -38,6 +38,71 @@ function clearRequeueTimer() {
 
 export const isReviewRevealed = () => session.revealed;
 export const currentReviewCard = () => session.queue[session.index] || null;
+
+const INTERACTIVE_SPACE_SELECTOR = [
+  'button',
+  'a',
+  'summary',
+  '[role="button"]',
+  '[role="tab"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="option"]',
+].join(', ');
+
+function isInteractiveSpaceTarget(target) {
+  if (!target || typeof target.closest !== 'function') return false;
+  return Boolean(target.closest(INTERACTIVE_SPACE_SELECTOR));
+}
+
+function isOverlayOpen() {
+  const palette = $('#palette');
+  const modal = $('#modal');
+  return Boolean((palette && !palette.hidden) || (modal && !modal.hidden));
+}
+
+function onReviewKeydown(event) {
+  if (!prefs.shortcutsEnabled || isOverlayOpen()) return;
+
+  if (event.altKey && !event.ctrlKey && !event.metaKey
+    && (event.key.toLowerCase() === 's' || event.code === 'KeyS')) {
+    const card = currentReviewCard();
+    if (card) {
+      event.preventDefault();
+      speak(card.term, 'target');
+    }
+    return;
+  }
+
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || '')
+    || Boolean(event.target && event.target.isContentEditable);
+  if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+
+  if (event.key === ' ') {
+    if (!isInteractiveSpaceTarget(event.target) && !isReviewRevealed() && currentReviewCard()) {
+      event.preventDefault();
+      revealCard();
+    }
+    return;
+  }
+  if (['1', '2', '3', '4'].includes(event.key) && isReviewRevealed()) {
+    event.preventDefault();
+    gradeCard(['again', 'hard', 'good', 'easy'][+event.key - 1]);
+    return;
+  }
+  if (event.key.toLowerCase() === 's') {
+    const card = currentReviewCard();
+    if (card) speak(card.term);
+    return;
+  }
+  if (event.key.toLowerCase() === 'z') {
+    event.preventDefault();
+    undoLastReview();
+  }
+}
 
 function updateHeaderControls() {
   const undoBtn = $('#review-undo');
@@ -94,7 +159,9 @@ export async function viewReview() {
   });
   $('#review-undo').addEventListener('click', () => undoLastReview());
 
+  document.addEventListener?.('keydown', onReviewKeydown);
   registerRouteCleanup(() => {
+    document.removeEventListener?.('keydown', onReviewKeydown);
     renderGeneration += 1;
     clearRequeueTimer();
   });

@@ -464,7 +464,7 @@ async function runSuite(cdp, baseUrl) {
     JSON.stringify(readerCheck.selButtons));
 
   await cdp.evalJson(`document.querySelector('#seg-reading-mode [data-reading-mode="fade"]').click()`);
-  const fadeActive = await cdp.evalJson(`document.body.classList.contains('dim-english')`);
+  const fadeActive = await cdp.evalJson(`document.body.classList.contains('reading-mode-fade')`);
   check('Fade base reading mode activates cleanly', fadeActive);
   await cdp.evalJson(`document.querySelector('#seg-reading-mode [data-reading-mode="bilingual"]').click()`);
 

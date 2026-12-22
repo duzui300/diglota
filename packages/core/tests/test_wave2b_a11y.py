@@ -503,12 +503,12 @@ def test_wave2b_browser_e2e() -> None:
                 # 4. Shortcuts toggle & modifier-key guards
                 # Modifier keys must NOT trigger reader shortcuts (Ctrl+F must not fade base)
                 page.keyboard.press("Control+f")
-                assert page.evaluate("() => document.body.classList.contains('dim-english')") is False
+                assert page.evaluate("() => document.body.classList.contains('reading-mode-fade')") is False
                 # Unmodified 'f' DOES trigger fade when shortcutsEnabled is true
                 page.keyboard.press("f")
-                assert page.evaluate("() => document.body.classList.contains('dim-english')") is True
+                assert page.evaluate("() => document.body.classList.contains('reading-mode-fade')") is True
                 page.keyboard.press("f")
-                assert page.evaluate("() => document.body.classList.contains('dim-english')") is False
+                assert page.evaluate("() => document.body.classList.contains('reading-mode-fade')") is False
 
                 # Open Shortcuts modal with '?' and disable single-key shortcuts
                 page.keyboard.press("Shift+?")
@@ -522,7 +522,7 @@ def test_wave2b_browser_e2e() -> None:
 
                 # Single-key shortcuts are now blocked ('f' and '?' do nothing)
                 page.keyboard.press("f")
-                assert page.evaluate("() => document.body.classList.contains('dim-english')") is False
+                assert page.evaluate("() => document.body.classList.contains('reading-mode-fade')") is False
                 page.keyboard.press("Shift+?")
                 page.wait_for_timeout(100)
                 assert page.locator("#modal").is_hidden()

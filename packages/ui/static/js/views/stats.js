@@ -1,5 +1,6 @@
 import { $, $$, announce, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { emitWordSaved } from '../lib/events.js';
 import {
   STAGE_ORDER,
   refreshDuePill,
@@ -289,9 +290,7 @@ export async function viewStats() {
       });
       button.textContent = 'Saved';
       button.classList.add('ghost');
-      window.dispatchEvent(new CustomEvent('diglota:word-saved', {
-        detail: { term, lemma: button.dataset.saveLookup, stage: 'new' },
-      }));
+      emitWordSaved({ term, lemma: button.dataset.saveLookup, stage: 'new' });
       toast(`Saved “${term}”. Deck now holds ${result.total} words.`, 'ok');
       refreshDuePill();
     } catch (err) {

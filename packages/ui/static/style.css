@@ -1790,9 +1790,9 @@ body.gloss-adaptive .prose .gloss.gloss-known:hover::after, body.gloss-adaptive 
 body.gloss-adaptive .prose .gloss.gloss-known:hover .gloss-text, body.gloss-adaptive .prose .gloss.gloss-known:focus-visible .gloss-text, body.gloss-adaptive .prose .gloss.gloss-known.gloss-peek .gloss-text {
   display: inline;
 }
-body.dim-english .prose .en { color: var(--ink-3); opacity: 1; transition: color .15s ease; }
-body.dim-english .prose .en:hover { color: var(--ink); }
-body.es-only .prose .en, body.es-only .prose .gloss { display: none; }
+body.reading-mode-fade .prose .en { color: var(--ink-3); opacity: 1; transition: color .15s ease; }
+body.reading-mode-fade .prose .en:hover { color: var(--ink); }
+body.reading-mode-target .prose .en, body.reading-mode-target .prose .gloss { display: none; }
 .sent-play {
   display: inline-flex;
   align-items: center;
