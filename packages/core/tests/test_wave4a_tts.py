@@ -802,6 +802,9 @@ const {
   sentenceRuns,
   speak,
   stepReadRate,
+  stepReading,
+  stopReading,
+  syncTtsConfig,
 } = await import('./packages/ui/static/js/lib/speech.js');
 
 // 1. RATE_STEPS expanded
@@ -953,6 +956,386 @@ assert.equal(reader.state, 'idle');
 
 await readPromise;
 await resumePromise;
+
+// 10. Neural TTS: per-slot AbortControllers, cacheGeneration guards, blob revocation, and prefetch promotion
+let blobCounter = 0;
+const createdBlobUrls = [];
+const revokedBlobUrls = [];
+URL.createObjectURL = () => {
+  blobCounter += 1;
+  const url = `blob:tts-${blobCounter}`;
+  createdBlobUrls.push(url);
+  return url;
+};
+URL.revokeObjectURL = (url) => {
+  revokedBlobUrls.push(url);
+};
+
+const audioInstances = [];
+globalThis.Audio = class FakeAudio {
+  constructor(src) {
+    this.src = src;
+    this.onended = null;
+    this.onerror = null;
+    this.paused = false;
+    audioInstances.push(this);
+  }
+  play() { return Promise.resolve(); }
+  pause() { this.paused = true; }
+};
+
+let fetchMode = 'respect-abort';
+let inflightCount = 0;
+let maxConcurrentInflight = 0;
+let completedFetchCount = 0;
+const fetchLog = [];
+
+globalThis.fetch = (url, opts = {}) => {
+  const body = JSON.parse(opts.body || '{}');
+  const signal = opts.signal;
+  assert.ok(signal, 'fetch /api/tts/speak must receive an AbortSignal');
+  inflightCount += 1;
+  if (inflightCount > maxConcurrentInflight) maxConcurrentInflight = inflightCount;
+
+  const rec = {
+    id: fetchLog.length + 1,
+    url,
+    text: body.text,
+    role: body.role,
+    speed: body.speed,
+    signal,
+    settled: false,
+    aborted: false,
+    completed: false,
+    resolve: null,
+    reject: null,
+  };
+  fetchLog.push(rec);
+
+  const decrement = () => {
+    if (!rec.settled) {
+      rec.settled = true;
+      inflightCount -= 1;
+    }
+  };
+
+  return new Promise((resolve, reject) => {
+    rec.resolve = (res) => {
+      decrement();
+      rec.completed = true;
+      completedFetchCount += 1;
+      resolve(res);
+    };
+    rec.reject = (err) => {
+      decrement();
+      reject(err);
+    };
+    const onAbort = () => {
+      rec.aborted = true;
+      if (fetchMode === 'respect-abort' && !rec.settled) {
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        rec.reject(err);
+      }
+    };
+    if (signal.aborted) {
+      onAbort();
+    } else if (typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+};
+
+const flushMicrotasks = () => new Promise((r) => setTimeout(r, 10));
+
+syncTtsConfig({ provider: 'kokoro', ready: true, model: 'kokoro', base_url: 'http://localhost:8880/v1' });
+
+// 10a. Rapid 5-step stepReading + stopReading aborts superseded active & prefetch requests and bounds concurrency <= 2
+proseSentences.length = 0;
+for (let i = 0; i < 7; i += 1) {
+  proseSentences.push(new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], `oracion ${i}`)]));
+}
+const spokenBeforeNeural = spoken.length;
+const toastsBeforeNeural = toasts.length;
+maxConcurrentInflight = 0;
+completedFetchCount = 0;
+
+const skipP0 = readAloud(proseSentences[0]);
+await flushMicrotasks();
+assert.equal(inflightCount, 2); // active oracion 0 + prefetch oracion 1
+
+for (let s = 0; s < 5; s += 1) {
+  stepReading(1);
+  await flushMicrotasks();
+  assert.ok(inflightCount <= 2, `expected <= 2 concurrent fetches after step ${s + 1}, got ${inflightCount}`);
+}
+assert.ok(maxConcurrentInflight <= 2, `maxConcurrentInflight=${maxConcurrentInflight} exceeded 2`);
+assert.equal(completedFetchCount, 0); // all superseded fetches aborted before completion
+
+const allBeforeStop = [...fetchLog];
+stopReading();
+await flushMicrotasks();
+await skipP0;
+
+assert.equal(inflightCount, 0);
+assert.ok(allBeforeStop.length >= 12);
+assert.ok(allBeforeStop.every((r) => r.signal.aborted), 'all superseded & stopped fetches must be aborted');
+assert.equal(spoken.length, spokenBeforeNeural, 'aborts must not fall back to Web Speech');
+assert.equal(toasts.length, toastsBeforeNeural, 'aborts must not emit fallback toasts');
+
+// 10b. Rapid speak() snippet calls abort previous snippet signals and only play latest without fallback
+const fetchStartSnippet = fetchLog.length;
+const audioStartSnippet = audioInstances.length;
+speak('palabra uno');
+speak('palabra dos');
+speak('palabra tres');
+await flushMicrotasks();
+
+const snippetReqs = fetchLog.slice(fetchStartSnippet);
+assert.equal(snippetReqs.length, 3);
+assert.equal(snippetReqs[0].signal.aborted, true);
+assert.equal(snippetReqs[1].signal.aborted, true);
+assert.equal(snippetReqs[2].signal.aborted, false);
+
+snippetReqs[2].resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartSnippet + 1);
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+audioInstances[audioInstances.length - 1].onended();
+
+// 10c. Late-resolving fetch (ignoring AbortSignal) after stepReadRate & syncTtsConfig revokes stale blob URL and does not repopulate prefetchCache
+fetchMode = 'ignore-abort';
+const fetchStartRate = fetchLog.length;
+const createdBeforeLate = createdBlobUrls.length;
+const revokedBeforeLate = revokedBlobUrls.length;
+
+speak('cambio velocidad');
+await flushMicrotasks();
+const lateRateReq = fetchLog[fetchStartRate];
+assert.equal(lateRateReq.text, 'cambio velocidad');
+
+// stepReadRate triggers clearPrefetchCache() -> bumps cacheGeneration & aborts controllers
+const prevRate = reader.rate;
+stepReadRate(1);
+assert.notEqual(reader.rate, prevRate);
+assert.equal(lateRateReq.signal.aborted, true);
+
+// Resolve stale fetch late despite abort
+lateRateReq.resolve({ ok: true, blob: async () => ({ size: 32 }) });
+await flushMicrotasks();
+
+assert.equal(createdBlobUrls.length, createdBeforeLate + 1);
+const staleRateUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeLate).includes(staleRateUrl), 'stale blob URL after stepReadRate must be revoked');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// Switch back to original rate and request same text -> must issue a fresh fetch (not served from stale cache)
+fetchMode = 'respect-abort';
+stepReadRate(-1);
+assert.equal(reader.rate, prevRate);
+const fetchCountBeforeRecheck = fetchLog.length;
+speak('cambio velocidad');
+await flushMicrotasks();
+assert.equal(fetchLog.length, fetchCountBeforeRecheck + 1, 'prefetchCache must not contain stale entry');
+fetchLog[fetchLog.length - 1].resolve({ ok: true, blob: async () => ({ size: 32 }) });
+await flushMicrotasks();
+audioInstances[audioInstances.length - 1].onended();
+
+// Late-resolving fetch after syncTtsConfig provider change also revokes orphaned blob URL without caching
+fetchMode = 'ignore-abort';
+const fetchStartProvider = fetchLog.length;
+const revokedBeforeProvider = revokedBlobUrls.length;
+speak('cambio proveedor');
+await flushMicrotasks();
+const lateProviderReq = fetchLog[fetchStartProvider];
+assert.equal(lateProviderReq.text, 'cambio proveedor');
+
+syncTtsConfig({ provider: 'openai', ready: true, model: 'tts-1', base_url: 'https://api.openai.com/v1' });
+assert.equal(lateProviderReq.signal.aborted, true);
+
+lateProviderReq.resolve({ ok: true, blob: async () => ({ size: 48 }) });
+await flushMicrotasks();
+const staleProviderUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeProvider).includes(staleProviderUrl), 'stale blob URL after provider switch must be revoked');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10d. Prefetch promotion reuses single in-flight request without aborting it when advancing runs
+fetchMode = 'respect-abort';
+proseSentences.length = 0;
+const promoSent = new FakeEl('span', ['sent'], '', [
+  new FakeEl('span', ['es'], 'primero'),
+  new FakeEl('span', ['en'], 'second'),
+  new FakeEl('span', ['es'], 'tercero'),
+]);
+proseSentences.push(promoSent);
+
+const fetchStartPromo = fetchLog.length;
+const audioStartPromo = audioInstances.length;
+const promoPromise = readAloud(promoSent);
+await flushMicrotasks();
+
+// Active 'primero' + speculative prefetch 'second'
+assert.equal(fetchLog.length, fetchStartPromo + 2);
+const reqPrimero = fetchLog[fetchStartPromo];
+const reqSecond = fetchLog[fetchStartPromo + 1];
+assert.equal(reqPrimero.text, 'primero');
+assert.equal(reqSecond.text, 'second');
+assert.equal(reqSecond.signal.aborted, false);
+
+// Resolve 'primero' and finish playing it while 'second' prefetch is STILL in flight
+reqPrimero.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartPromo + 1);
+audioInstances[audioInstances.length - 1].onended();
+await flushMicrotasks();
+
+// 'second' must be promoted (not aborted, no duplicate fetch) while 'tercero' starts prefetching
+assert.equal(reqSecond.signal.aborted, false, 'promoted prefetch must not be aborted');
+const secondFetches = fetchLog.slice(fetchStartPromo).filter((r) => r.text === 'second');
+assert.equal(secondFetches.length, 1, 'promoted prefetch must reuse the single HTTP request');
+const terceroFetches = fetchLog.slice(fetchStartPromo).filter((r) => r.text === 'tercero');
+assert.equal(terceroFetches.length, 1, 'next run should prefetch in parallel with promoted active run');
+assert.equal(inflightCount, 2);
+
+// Resolve promoted 'second' -> plays audio; resolve 'tercero' and finish cleanly
+reqSecond.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartPromo + 2);
+stopReading();
+await flushMicrotasks();
+await promoPromise;
+assert.equal(terceroFetches[0].signal.aborted, true);
+assert.equal(inflightCount, 0);
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10e. Snippet-in-flight -> readAloud() and stopReading() abort & invalidate snippet even if fetch resolves late
+fetchMode = 'ignore-abort';
+proseSentences.length = 0;
+const raceSent = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'oracion lectura')]);
+proseSentences.push(raceSent);
+
+const fetchStartRace = fetchLog.length;
+const audioStartRace = audioInstances.length;
+const revokedBeforeRace = revokedBlobUrls.length;
+
+speak('palabra en vuelo');
+await flushMicrotasks();
+const raceSnippetReq = fetchLog[fetchStartRace];
+assert.equal(raceSnippetReq.text, 'palabra en vuelo');
+assert.equal(raceSnippetReq.signal.aborted, false);
+
+let raceReadSettled = false;
+const raceReadPromise = readAloud(raceSent).then(() => { raceReadSettled = true; });
+await flushMicrotasks();
+
+assert.equal(raceSnippetReq.signal.aborted, true, 'readAloud() must abort in-flight snippet request');
+const raceActiveReq = fetchLog[fetchStartRace + 1];
+assert.equal(raceActiveReq.text, 'oracion lectura');
+assert.equal(raceActiveReq.signal.aborted, false);
+
+// Start read-aloud audio
+raceActiveReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartRace + 1);
+const raceReadAudio = audioInstances[audioInstances.length - 1];
+assert.equal(raceReadAudio.paused, false);
+assert.equal(reader.state, 'playing');
+
+// Late snippet resolution despite abort must revoke blob, leave read-aloud audio untouched, and never clobber activeFinish
+const createdBeforeLateSnippet = createdBlobUrls.length;
+raceSnippetReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(createdBlobUrls.length, createdBeforeLateSnippet + 1);
+const lateSnippetUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeRace).includes(lateSnippetUrl), 'late snippet blob URL must be revoked');
+assert.equal(audioInstances.length, audioStartRace + 1, 'late snippet must not start Audio over read-aloud');
+assert.equal(raceReadAudio.paused, false, 'late snippet must not pause read-aloud Audio');
+assert.equal(reader.state, 'playing');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// Finishing read-aloud audio settles readAloud() cleanly
+raceReadAudio.onended();
+await new Promise((r) => setTimeout(r, 150));
+await raceReadPromise;
+assert.equal(raceReadSettled, true, 'readAloud() promise must settle after audio ends');
+assert.equal(reader.state, 'idle');
+
+// stopReading() also aborts & invalidates an in-flight snippet even if fetch resolves late
+const fetchStartStopSnippet = fetchLog.length;
+const audioStartStopSnippet = audioInstances.length;
+const revokedBeforeStopSnippet = revokedBlobUrls.length;
+speak('palabra detenida');
+await flushMicrotasks();
+const stopSnippetReq = fetchLog[fetchStartStopSnippet];
+assert.equal(stopSnippetReq.signal.aborted, false);
+
+stopReading();
+assert.equal(stopSnippetReq.signal.aborted, true, 'stopReading() must abort in-flight snippet request');
+stopSnippetReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+const lateStopSnippetUrl = createdBlobUrls[createdBlobUrls.length - 1];
+assert.ok(revokedBlobUrls.slice(revokedBeforeStopSnippet).includes(lateStopSnippetUrl), 'late stopped snippet blob URL must be revoked');
+assert.equal(audioInstances.length, audioStartStopSnippet, 'late stopped snippet must not start Audio');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10f. syncTtsConfig() provider switch mid-playback aborts old fetch and restarts readAloud at current runIndex
+fetchMode = 'respect-abort';
+proseSentences.length = 0;
+const switchSent = new FakeEl('span', ['sent'], '', [
+  new FakeEl('span', ['es'], 'uno'),
+  new FakeEl('span', ['en'], 'two'),
+]);
+proseSentences.push(switchSent);
+
+const fetchStartSwitch = fetchLog.length;
+const audioStartSwitch = audioInstances.length;
+const switchReadPromise = readAloud(switchSent, { startRun: 1 });
+await flushMicrotasks();
+
+assert.equal(reader.state, 'playing');
+assert.equal(reader.runIndex, 1);
+assert.equal(fetchLog.length, fetchStartSwitch + 1);
+const oldProviderReq = fetchLog[fetchStartSwitch];
+assert.equal(oldProviderReq.text, 'two');
+assert.equal(oldProviderReq.signal.aborted, false);
+
+syncTtsConfig({ provider: 'kokoro', ready: true, model: 'kokoro', base_url: 'http://localhost:8880/v1' });
+await flushMicrotasks();
+await switchReadPromise;
+
+assert.equal(oldProviderReq.signal.aborted, true, 'provider switch must abort in-flight active fetch');
+assert.equal(reader.state, 'playing', 'provider switch mid-playback must restart playback');
+assert.equal(reader.runIndex, 1, 'restarted playback must preserve current runIndex');
+assert.equal(fetchLog.length, fetchStartSwitch + 2, 'restarted playback must issue a fresh fetch under new provider');
+const newProviderReq = fetchLog[fetchStartSwitch + 1];
+assert.equal(newProviderReq.text, 'two');
+assert.equal(newProviderReq.signal.aborted, false);
+
+newProviderReq.resolve({ ok: true, blob: async () => ({ size: 16 }) });
+await flushMicrotasks();
+assert.equal(audioInstances.length, audioStartSwitch + 1);
+audioInstances[audioInstances.length - 1].onended();
+await new Promise((r) => setTimeout(r, 150));
+assert.equal(reader.state, 'idle', 'restarted playback must finish cleanly to idle');
+assert.equal(spoken.length, spokenBeforeNeural);
+assert.equal(toasts.length, toastsBeforeNeural);
+
+// 10g. Real non-abort HTTP error still falls back to Web Speech and emits fallback toast
+fetchMode = 'respect-abort';
+const fetchStartErr = fetchLog.length;
+speak('error real');
+await flushMicrotasks();
+fetchLog[fetchStartErr].resolve({ ok: false, status: 502, json: async () => ({ detail: 'upstream down' }) });
+await flushMicrotasks();
+assert.equal(spoken.length, spokenBeforeNeural + 1, 'real HTTP error must still fall back to Web Speech');
+assert.ok(toasts.slice(toastsBeforeNeural).some((t) => t.text.includes('Neural TTS unavailable')));
+spoken[spoken.length - 1].onend();
 """
     proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr or proc.stdout

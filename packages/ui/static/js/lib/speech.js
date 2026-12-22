@@ -64,9 +64,64 @@ let ttsConfig = {
   remoteVoices: [],
 };
 
-// In-memory audio blob URL prefetch cache keyed by `${role}|${voice}|${speed}|${text}`.
+// In-memory audio blob URL prefetch cache keyed by `${provider}|${role}|${voice}|${speed}|${text}`.
 const prefetchCache = new Map();
 const prefetchInflight = new Map();
+let cacheGeneration = 0;
+
+// Per-slot AbortControllers for neural TTS requests.
+let activeTtsController = null;
+let prefetchTtsController = null;
+let snippetTtsController = null;
+
+function isAbortError(err) {
+  return Boolean(err && err.name === 'AbortError');
+}
+
+function createAbortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function getSlotController(slot) {
+  if (slot === 'active') return activeTtsController;
+  if (slot === 'prefetch') return prefetchTtsController;
+  if (slot === 'snippet') return snippetTtsController;
+  return null;
+}
+
+function setSlotController(slot, controller) {
+  if (slot === 'active') activeTtsController = controller;
+  else if (slot === 'prefetch') prefetchTtsController = controller;
+  else if (slot === 'snippet') snippetTtsController = controller;
+}
+
+function abortTtsController(slot) {
+  const controller = getSlotController(slot);
+  if (!controller) return;
+  setSlotController(slot, null);
+  try { controller.abort(); } catch {}
+}
+
+function clearTtsControllerIfCurrent(slot, controller) {
+  if (controller && getSlotController(slot) === controller) {
+    setSlotController(slot, null);
+  }
+}
+
+function startTtsController(slot) {
+  abortTtsController(slot);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  setSlotController(slot, controller);
+  return controller;
+}
+
+function abortAllTtsControllers() {
+  abortTtsController('active');
+  abortTtsController('prefetch');
+  abortTtsController('snippet');
+}
 
 function closestRateStep(value) {
   const num = Number(value);
@@ -158,18 +213,26 @@ export function syncTtsConfig(config) {
   if (config.saved_voices && typeof config.saved_voices === 'object') {
     setVoiceOverrides(config.saved_voices, { persist: true });
   }
-  if (prevProvider !== provider) {
+  const providerChanged = prevProvider !== provider;
+  if (providerChanged) {
     fallbackWarned = false;
     clearPrefetchCache();
   }
   pickVoice();
   syncPlayerVoiceOptions();
+  if (providerChanged && reader.state === 'playing' && reader.node) {
+    readAloud(reader.node, { startRun: reader.runIndex });
+  }
   return getTtsConfig();
 }
 
 function clearPrefetchCache() {
+  cacheGeneration += 1;
+  abortAllTtsControllers();
   for (const url of prefetchCache.values()) {
-    try { URL.revokeObjectURL(url); } catch {}
+    if (url && url !== activeAudioUrl) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
   }
   prefetchCache.clear();
   prefetchInflight.clear();
@@ -208,6 +271,7 @@ function stopActiveAudio() {
 
 function cancelActiveSpeech({ synth = true, audio = true } = {}) {
   clearActiveTimers();
+  abortAllTtsControllers();
   const settle = activeFinish;
   activeFinish = null;
   activeUtterance = null;
@@ -732,14 +796,44 @@ function prefetchKey(text, role, rateMultiplier) {
   return `${ttsConfig.provider}|${role}|${voice}|${speed}|${text}`;
 }
 
-async function fetchTtsAudioUrl(text, role, rateMultiplier) {
+async function fetchTtsAudioUrl(text, role, rateMultiplier, { slot = 'active' } = {}) {
   const key = prefetchKey(text, role, rateMultiplier);
-  if (prefetchCache.has(key)) return prefetchCache.get(key);
-  if (prefetchInflight.has(key)) return prefetchInflight.get(key);
+  if (prefetchCache.has(key)) {
+    abortTtsController(slot);
+    return prefetchCache.get(key);
+  }
+
+  const existing = prefetchInflight.get(key);
+  if (existing && existing.generation === cacheGeneration && !existing.controller?.signal?.aborted) {
+    if (slot === 'active' && existing.slot === 'prefetch') {
+      if (activeTtsController && activeTtsController !== existing.controller) {
+        abortTtsController('active');
+      }
+      if (prefetchTtsController === existing.controller) {
+        prefetchTtsController = null;
+      }
+      activeTtsController = existing.controller;
+      existing.slot = 'active';
+    } else if (slot !== existing.slot && getSlotController(slot) !== existing.controller) {
+      abortTtsController(slot);
+    }
+    return existing.promise;
+  }
 
   const roleKey = resolveSpeakRole(text, role);
   const speed = Math.min(Math.max(ttsRateFor(roleKey) * rateMultiplier, 0.5), 2.0);
   const voice = getVoiceOverride(roleKey) || undefined;
+  const generation = cacheGeneration;
+  const controller = startTtsController(slot);
+  const signal = controller?.signal;
+  const isStale = () => Boolean(signal?.aborted) || generation !== cacheGeneration;
+
+  const entry = {
+    promise: null,
+    controller,
+    generation,
+    slot,
+  };
 
   const req = fetch('/api/tts/speak', {
     method: 'POST',
@@ -754,17 +848,24 @@ async function fetchTtsAudioUrl(text, role, rateMultiplier) {
       speed: Number(speed.toFixed(2)),
       lang: roleKey === 'target' ? targetCode() : undefined,
     }),
+    signal,
   }).then(async (res) => {
     if (!res.ok) {
+      if (isStale()) throw createAbortError();
       let detail = `HTTP ${res.status}`;
       try {
         const data = await res.json();
         if (data?.detail) detail = data.detail;
       } catch {}
+      if (isStale()) throw createAbortError();
       throw new Error(detail);
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
+    if (isStale()) {
+      try { URL.revokeObjectURL(url); } catch {}
+      throw createAbortError();
+    }
     while (prefetchCache.size >= MAX_PREFETCH_ENTRIES) {
       const oldestKey = prefetchCache.keys().next().value;
       const oldestUrl = prefetchCache.get(oldestKey);
@@ -776,10 +877,14 @@ async function fetchTtsAudioUrl(text, role, rateMultiplier) {
     prefetchCache.set(key, url);
     return url;
   }).finally(() => {
-    prefetchInflight.delete(key);
+    if (prefetchInflight.get(key) === entry) {
+      prefetchInflight.delete(key);
+    }
+    clearTtsControllerIfCurrent(entry.slot, controller);
   });
 
-  prefetchInflight.set(key, req);
+  entry.promise = req;
+  prefetchInflight.set(key, entry);
   return req;
 }
 
@@ -789,7 +894,12 @@ function playAudioUrl(url, isValid) {
       resolve({ status: 'canceled' });
       return;
     }
+    const prevFinish = activeFinish;
+    activeFinish = null;
     stopActiveAudio();
+    if (typeof prevFinish === 'function') {
+      try { prevFinish({ status: 'canceled' }); } catch {}
+    }
     const audio = new Audio(url);
     activeAudio = audio;
     activeAudioUrl = url;
@@ -829,13 +939,13 @@ async function speakRunAsync(run, token, { needsCancel = false } = {}) {
 
   if (useNeuralTts()) {
     try {
-      const url = await fetchTtsAudioUrl(text, role, reader.rate);
+      const url = await fetchTtsAudioUrl(text, role, reader.rate, { slot: 'active' });
       if (reader.token !== token) return { status: 'canceled' };
       const res = await playAudioUrl(url, () => reader.token === token);
       if (res.status === 'ok' || res.status === 'canceled') return res;
       throw new Error(res.error || 'audio playback error');
     } catch (err) {
-      if (reader.token !== token) return { status: 'canceled' };
+      if (reader.token !== token || isAbortError(err)) return { status: 'canceled' };
       if (!fallbackWarned) {
         fallbackWarned = true;
         toast(`Neural TTS unavailable (${err.message}); using browser voice.`);
@@ -943,6 +1053,7 @@ export function pauseReading() {
   if (reader.state !== 'playing') return;
   reader.state = 'paused';
   reader.token += 1;
+  speakSeq += 1;
   cancelActiveSpeech();
   if (reader.node) highlight(reader.node, { paused: true });
   syncPlayerUi();
@@ -960,6 +1071,7 @@ export function resumeReading() {
 export function stopReading() {
   reader.state = 'idle';
   reader.token += 1;
+  speakSeq += 1;
   reader.index = -1;
   reader.runIndex = 0;
   reader.total = 0;
@@ -1038,7 +1150,12 @@ function prefetchNextRun(sentences, sentIndex, runIndex, runs) {
     }
   }
   if (nextRun && nextRun.text) {
-    fetchTtsAudioUrl(nextRun.text, nextRun.role, reader.rate).catch(() => {});
+    fetchTtsAudioUrl(nextRun.text, nextRun.role, reader.rate, { slot: 'prefetch' }).catch((err) => {
+      if (isAbortError(err)) return { status: 'canceled' };
+      return null;
+    });
+  } else {
+    abortTtsController('prefetch');
   }
 }
 
@@ -1053,6 +1170,7 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
   }
 
   reader.token += 1;
+  speakSeq += 1;
   const myToken = reader.token;
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   const hadActiveSynth = Boolean(synth && (synth.speaking || synth.pending));
@@ -1098,10 +1216,11 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
       reader.runIndex = r;
       const run = runs[r];
       highlightRun(run);
-      prefetchNextRun(sentences, i, r, runs);
       spokeAnyRun = true;
 
-      const result = await speakRunAsync(run, myToken, { needsCancel });
+      const speakPromise = speakRunAsync(run, myToken, { needsCancel });
+      prefetchNextRun(sentences, i, r, runs);
+      const result = await speakPromise;
       needsCancel = false;
       if (reader.token !== myToken) return;
 
@@ -1154,7 +1273,7 @@ export function speak(text, roleOrOptions = 'target') {
 
   if (useNeuralTts()) {
     cancelActiveSpeech();
-    fetchTtsAudioUrl(cleaned, role, rate)
+    fetchTtsAudioUrl(cleaned, role, rate, { slot: 'snippet' })
       .then((url) => {
         if (!isValid()) return null;
         return playAudioUrl(url, isValid);
@@ -1164,7 +1283,7 @@ export function speak(text, roleOrOptions = 'target') {
         throw new Error(res.error || 'audio error');
       })
       .catch((err) => {
-        if (!isValid()) return;
+        if (!isValid() || isAbortError(err)) return;
         if (!fallbackWarned) {
           fallbackWarned = true;
           toast(`Neural TTS unavailable (${err.message}); using browser voice.`);
