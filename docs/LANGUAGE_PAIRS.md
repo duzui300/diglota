@@ -2,11 +2,13 @@
 
 Diglota uses a modular profile-first language architecture in [`packages/core/app/languages/`](../packages/core/app/languages/) paired with a lightweight client helper in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
 
-Built-in pairs out of the box:
+Built-in pairs out of the box (25 starter lessons total):
 
-- **`en-es`** (English to Spanish). Default pair with 7 starter lessons.
-- **`en-fr`** (English to French). Same-script pair with 4 starter lessons.
-- **`ja-ko`** (Japanese to Korean, alias `jp-kr`). Cross-script pair with 2 starter lessons.
+- **`en-es`** (English to Spanish). Default same-script pair with 8 starter lessons.
+- **`en-fr`** (English to French). Same-script pair with 6 starter lessons.
+- **`ja-ko`** (Japanese to Korean, alias `jp-kr`). Cross-script pair with 5 starter lessons.
+- **`en-ja`** (English to Japanese). Cross-script pair with 3 starter lessons.
+- **`en-ko`** (English to Korean). Cross-script pair with 3 starter lessons.
 
 ---
 
@@ -19,7 +21,7 @@ Language rules are separated into single-language profiles and thin pair builder
 | [`languages/types.py`](../packages/core/app/languages/types.py) | `LanguageProfile`, `LanguagePair`, `SameScriptHMMSegmenter`, `CrossScriptSegmenter`, Unicode-safe `slugify_text()`, and script-aware `split_sentences()` / `count_units()`. |
 | [`languages/profiles/`](../packages/core/app/languages/profiles/) | One file per language (`en.py`, `es.py`, `fr.py`, `ja.py`, `ko.py`). Defined once and reusable as either base or target language. |
 | [`languages/builder.py`](../packages/core/app/languages/builder.py) | `build_pair(base, target, ...)` automatically picks `CrossScriptSegmenter` when `base.script != target.script` or `SameScriptHMMSegmenter` when same-script, and generates default shelves if omitted. |
-| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
+| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
 | [`languages/registry.py`](../packages/core/app/languages/registry.py) | Thread-safe `LanguageRegistry` supporting `register_profile()`, `register_pair()`, `create_pair(base_code, target_code)`, and alias resolution (such as `jp-kr` -> `ja-ko`). |
 
 All registered pairs and profiles are served to the frontend via `GET /api/languages`.
@@ -94,7 +96,7 @@ Lessons default to `en-es` when no language pair is declared. Declare any pair (
 
 `diglot.parse_article()` resolves the pair (logging a warning if unknown), splits unspaced script boundaries cleanly, and attaches inline glosses in `(*...*)` to the preceding target-language span. Non-ASCII titles automatically generate collision-free ASCII slugs with a deterministic short hash.
 
-### SQLite schema (`user_version = 5`)
+### SQLite schema (`user_version = 6`)
 
 All 8 core tables (`words`, `cards`, `reviews`, `article_progress`, `events`, `cache`, `lookups`, `jobs`) are isolated by `language_pair` (`UNIQUE(language_pair, lemma)` on `words`, `PRIMARY KEY(language_pair, slug)` on `article_progress`) in [`packages/core/app/storage/schema.py`](../packages/core/app/storage/schema.py).
 

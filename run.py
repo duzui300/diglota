@@ -1,7 +1,7 @@
 """Run the web app. The entry point itself lives in ``packages/web/run.py``.
 
 Kept at the root so the command everyone already knows -- ``python run.py`` -- and
-``Open Diglot.vbs`` keep working after the move into a monorepo. Two lines, no
+``Open Diglota.vbs`` keep working after the move into a monorepo. Two lines, no
 logic: the arguments, the banner and the server are the package's.
 """
 
