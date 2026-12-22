@@ -38,13 +38,13 @@ const MIN_SOURCE_WORDS = 120;
 let importMode = store.get('importMode', 'link');
 let switchToPasteBound = false;
 
-function primaryLangSubtag(tag) {
+export function primaryLangSubtag(tag) {
   const cleaned = String(tag || '').trim().toLowerCase().replace(/_/g, '-');
   if (!cleaned) return '';
   return cleaned.split('-')[0];
 }
 
-function findPairById(pairId) {
+export function findPairById(pairId) {
   const id = String(pairId || '').trim().toLowerCase();
   if (!id) return null;
   const available = getAvailablePairs();
@@ -1382,7 +1382,7 @@ async function lookAtShared() {
   }
 }
 
-function shareReport(report) {
+export function shareReport(report) {
   if (!report.ok) {
     return `<div class="panel"><h3>Not a ready-made lesson</h3>
       <p class="panel-sub">${escapeHtml(report.error || 'This file could not be read as a lesson.')}</p>

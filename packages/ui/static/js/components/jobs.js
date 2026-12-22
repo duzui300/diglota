@@ -57,8 +57,59 @@ export function targetLabelForJob(job) {
   return targetName();
 }
 
+export function isActiveJobStatus(status) {
+  return status === 'running' || status === 'queued';
+}
+
+export function isSettledJobStatus(status) {
+  return status === 'done' || status === 'failed' || status === 'cancelled';
+}
+
+export function classifyJobTransition(prevJob, nextJob, { alreadyNotified = false } = {}) {
+  const status = nextJob?.status || '';
+  const settled = isSettledJobStatus(status);
+  const justSettled = Boolean(settled && !alreadyNotified);
+  const justStarted = Boolean(!justSettled && !prevJob && isActiveJobStatus(status));
+  const notificationKind = justSettled ? status : (justStarted ? 'started' : null);
+  return { settled, justSettled, justStarted, notificationKind };
+}
+
+export function formatJobSettlementMessage(job, targetLabel = targetLabelForJob(job)) {
+  const status = job?.status || '';
+  if (status === 'done') {
+    const ratio = Math.round((job.result?.target_ratio ?? job.result?.spanish_ratio ?? 0) * 100);
+    const detail = job.kind === 'import' && job.result
+      ? `${job.result.words} words, ${ratio}% ${targetLabel}`
+      : 'ready';
+    return {
+      message: `Done. ${cleanJobTitle(job.title).slice(0, 60)}. ${detail}`,
+      kind: 'ok',
+    };
+  }
+  if (status === 'failed') {
+    return {
+      message: `Failed. ${cleanJobTitle(job.title).slice(0, 50)}. ${(job.error || 'failed').slice(0, 140)}`,
+      kind: 'err',
+    };
+  }
+  return {
+    message: `Cancelled: ${cleanJobTitle(job.title).slice(0, 50)}`,
+    kind: '',
+  };
+}
+
+export function collectFinishedJobIds(jobsMap) {
+  const ids = [];
+  for (const [id, job] of jobsMap) {
+    if (!isActiveJobStatus(job?.status)) {
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
 function activeJobCount() {
-  return [...jobState.values()].filter((j) => j.status === 'running' || j.status === 'queued').length;
+  return [...jobState.values()].filter((j) => isActiveJobStatus(j.status)).length;
 }
 
 function getActivityInertRoot() {
@@ -102,27 +153,20 @@ export function refreshJobPill() {
 function applyJobUpdate(job, { render = true } = {}) {
   const prev = jobState.get(job.id);
   jobState.set(job.id, job);
-  const settled = job.status === 'done' || job.status === 'failed' || job.status === 'cancelled';
-  let justSettled = false;
+  const transition = classifyJobTransition(prev, job, {
+    alreadyNotified: notifiedJobs.has(job.id),
+  });
+  const { justSettled, justStarted } = transition;
 
-  if (settled && !notifiedJobs.has(job.id)) {
+  if (justSettled) {
     notifiedJobs.add(job.id);
-    justSettled = true;
-    if (job.status === 'done') {
-      if (job.kind === 'import') {
-        invalidateGlossary();
-      }
-      const ratio = Math.round((job.result?.target_ratio ?? job.result?.spanish_ratio ?? 0) * 100);
-      const detail = job.kind === 'import' && job.result
-        ? `${job.result.words} words, ${ratio}% ${targetLabelForJob(job)}`
-        : 'ready';
-      toast(`Done. ${cleanJobTitle(job.title).slice(0, 60)}. ${detail}`, 'ok');
-    } else if (job.status === 'failed') {
-      toast(`Failed. ${cleanJobTitle(job.title).slice(0, 50)}. ${(job.error || 'failed').slice(0, 140)}`, 'err');
-    } else {
-      toast(`Cancelled: ${cleanJobTitle(job.title).slice(0, 50)}`);
+    if (job.status === 'done' && job.kind === 'import') {
+      invalidateGlossary();
     }
-  } else if (!prev && (job.status === 'queued' || job.status === 'running')) {
+    const { message, kind } = formatJobSettlementMessage(job, targetLabelForJob(job));
+    if (kind) toast(message, kind);
+    else toast(message);
+  } else if (justStarted) {
     const title = cleanJobTitle(job.title).slice(0, 60) || 'Diglota lesson';
     announce(`Weaving started: ${title}`, { politeness: 'polite' });
   }
@@ -537,13 +581,11 @@ export function initJobs() {
   $('#activity-clear')?.addEventListener('click', async () => {
     try {
       await api('/api/jobs', { method: 'DELETE' });
-      let removed = 0;
-      for (const [id, job] of jobState) {
-        if (job.status !== 'running' && job.status !== 'queued') {
-          jobState.delete(id);
-          removed += 1;
-        }
+      const finishedIds = collectFinishedJobIds(jobState);
+      for (const id of finishedIds) {
+        jobState.delete(id);
       }
+      const removed = finishedIds.length;
       renderActivity();
       refreshJobPill();
       if (removed > 0) {
@@ -584,7 +626,7 @@ export function connectJobStream() {
     clearJobStreamDegraded();
     if (message.type === 'snapshot') {
       (message.jobs || []).forEach((job) => {
-        if (job.status !== 'running' && job.status !== 'queued') notifiedJobs.add(job.id);
+        if (!isActiveJobStatus(job.status)) notifiedJobs.add(job.id);
         jobState.set(job.id, job);
       });
       renderActivity();
@@ -621,7 +663,7 @@ export function pollJobs() {
       const jobs = data.jobs || [];
       jobs.forEach((job) => {
         const known = jobState.get(job.id);
-        if (job.status !== 'running' && job.status !== 'queued' && !known) notifiedJobs.add(job.id);
+        if (!isActiveJobStatus(job.status) && !known) notifiedJobs.add(job.id);
         applyJobUpdate(job, { render: false });
       });
       renderActivity();
@@ -647,7 +689,7 @@ export async function loadJobs() {
     const data = await api('/api/jobs');
     clearJobStreamDegraded();
     (data.jobs || []).forEach((job) => {
-      if (job.status !== 'running' && job.status !== 'queued') notifiedJobs.add(job.id);
+      if (!isActiveJobStatus(job.status)) notifiedJobs.add(job.id);
       jobState.set(job.id, job);
     });
   } catch (err) {

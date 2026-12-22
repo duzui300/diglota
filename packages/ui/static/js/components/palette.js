@@ -77,7 +77,7 @@ function ensurePaletteEl() {
   return el;
 }
 
-function scoreMatch(queryFolded, titleFolded, haystackFolded) {
+export function scoreMatch(queryFolded, titleFolded, haystackFolded) {
   if (!queryFolded) return 1;
   const tokens = queryFolded.split(/\s+/).filter(Boolean);
   if (!tokens.length) return 1;

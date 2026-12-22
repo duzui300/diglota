@@ -2014,4 +2014,16 @@ console.log('wave7c diag and glossary retry checks passed');
     assert "wave7c diag and glossary retry checks passed" in proc.stdout
 
 
+def test_native_node_test_suites() -> None:
+    node = _require_node()
+    proc = subprocess.run(
+        [node, "--test"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"node --test failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+
 
