@@ -124,7 +124,21 @@ async function route() {
   }
 }
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#view') return;
+  route();
+});
+
+const skipLink = $('a.skip');
+if (skipLink) {
+  skipLink.addEventListener('click', (event) => {
+    event.preventDefault();
+    const view = $('#view');
+    if (view) {
+      try { view.focus({ preventScroll: false }); } catch { view.focus(); }
+    }
+  });
+}
 
 onJobUpdate((job, { justSettled }) => {
   if (justSettled && job.status === 'done' && job.kind === 'import') {
