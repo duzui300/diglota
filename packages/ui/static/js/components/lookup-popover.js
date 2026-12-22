@@ -262,7 +262,7 @@ function wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved }) {
       activeBtn.disabled = true;
       activeBtn.textContent = 'Saved';
       activeBtn.classList.remove('primary');
-      notifyWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' }, onSaved);
+      notifyWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry: data }, onSaved);
       toast(`Saved “${data.lemma || word}”. Your deck now holds ${result.total} ${result.total === 1 ? 'word' : 'words'}.`);
       refreshDuePill();
     } catch (err) {

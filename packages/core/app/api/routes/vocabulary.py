@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
-from ...languages import get_pair_or_default
+from ...languages import deterministic_ipa, get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
 from ...storage.vocabulary import UndoReviewStatus
 from ...tutor import cache_key
@@ -102,24 +102,33 @@ def _article_lexicon_entries(
     target_code = getattr(article, "target_lang", target.code)
 
     tokens: list[str] = []
-    seen_folded: set[str] = set()
+    folded_to_token: dict[str, str] = {}
     for block in article.blocks:
         for span in block.spans:
             if span.lang != target_code:
                 continue
             for token in target.tokenize(span.text):
                 folded = target.fold(token)
-                if not folded or len(folded) < target.min_word_length or folded in seen_folded:
+                if not folded or len(folded) < target.min_word_length or folded in folded_to_token:
                     continue
                 if exclude_keys and f"w:{folded}" in exclude_keys:
                     continue
-                seen_folded.add(folded)
+                folded_to_token[folded] = token
                 tokens.append(token)
 
     if not tokens:
         return {}
     hits = application.lexicons.lookup_many(tokens, pair=pair)
-    return {key: [entry.to_dict()] for key, entry in hits.items()}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for key, entry in hits.items():
+        payload = entry.to_dict()
+        if not payload.get("ipa"):
+            surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
+            det = deterministic_ipa(surface or entry.term, target.code)
+            if det:
+                payload["ipa"] = det
+        out[key] = [payload]
+    return out
 
 
 @router.get("/api/glossary", response_model=GlossaryResponse, response_model_exclude_unset=True)

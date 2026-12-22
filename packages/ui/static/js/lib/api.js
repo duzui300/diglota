@@ -124,26 +124,29 @@ export async function preloadArticleGlossary(slug) {
 
 export async function ensureGlossary(slug = null) {
   const activeSlug = slug || currentReaderSlug();
-  if (activeSlug) preloadArticleGlossary(activeSlug);
-  if (glossaryIndex) return glossaryIndex;
-  if (!glossaryLoading) {
-    const req = api('/api/glossary')
-      .then((data) => {
-        glossaryIndex = (data && data.entries) || {};
-        return glossaryIndex;
-      })
-      .catch((err) => {
-        logWarn('api', 'Failed to load glossary', err);
-        return {};
-      })
-      .finally(() => {
-        if (glossaryLoading === req) {
-          glossaryLoading = null;
-        }
-      });
-    glossaryLoading = req;
+  const articlePromise = activeSlug ? preloadArticleGlossary(activeSlug) : null;
+  if (!glossaryIndex) {
+    if (!glossaryLoading) {
+      const req = api('/api/glossary')
+        .then((data) => {
+          glossaryIndex = (data && data.entries) || {};
+          return glossaryIndex;
+        })
+        .catch((err) => {
+          logWarn('api', 'Failed to load glossary', err);
+          return {};
+        })
+        .finally(() => {
+          if (glossaryLoading === req) {
+            glossaryLoading = null;
+          }
+        });
+      glossaryLoading = req;
+    }
+    await glossaryLoading;
   }
-  return glossaryLoading;
+  if (articlePromise) await articlePromise;
+  return glossaryIndex || {};
 }
 
 function normalizePairId(pair) {
@@ -151,6 +154,42 @@ function normalizePairId(pair) {
   if (typeof pair === 'string') return pair.trim().toLowerCase();
   if (typeof pair === 'object' && pair.id) return String(pair.id).trim().toLowerCase();
   return '';
+}
+
+export function cacheLocalEntry(term, entry, slug = null, options = null) {
+  if (!term || !entry || typeof entry !== 'object') return;
+  const key = `w:${fold(term)}`;
+  if (key === 'w:') return;
+  const opts = options && typeof options === 'object' ? options : {};
+  const requestedPair = normalizePairId(opts.pair);
+  const activePair = normalizePairId(opts.activePair);
+  const skipGlobalGlossary = Boolean(
+    opts.skipGlobalGlossary
+    || (requestedPair && activePair && requestedPair !== activePair),
+  );
+  const record = {
+    term: entry.display || entry.term || term,
+    gloss: entry.gloss || '',
+    source: entry.source || 'your deck',
+    ...(slug ? { article: slug } : {}),
+    ...(entry.lemma ? { lemma: entry.lemma } : {}),
+    ...(entry.pos ? { pos: entry.pos } : {}),
+    ...(entry.reading ? { reading: entry.reading } : {}),
+    ...(entry.hanja ? { hanja: entry.hanja } : {}),
+    ...(entry.ipa ? { ipa: entry.ipa } : {}),
+    ...(entry.pronunciation_note ? { pronunciation_note: entry.pronunciation_note } : {}),
+  };
+  const activeSlug = slug || currentReaderSlug();
+  if (activeSlug) {
+    const existingArticle = articleLexiconIndex.get(activeSlug) || {};
+    const prev = Array.isArray(existingArticle[key]) ? existingArticle[key] : [];
+    existingArticle[key] = [record, ...prev.filter((item) => item !== record)];
+    articleLexiconIndex.set(activeSlug, existingArticle);
+  }
+  if (!skipGlobalGlossary && glossaryIndex) {
+    const prev = Array.isArray(glossaryIndex[key]) ? glossaryIndex[key] : [];
+    glossaryIndex[key] = [record, ...prev.filter((item) => item !== record)];
+  }
 }
 
 export function localEntry(term, slug, options = null) {

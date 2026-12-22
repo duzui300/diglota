@@ -7,11 +7,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
+from app.api import create_app
 from app.config import Settings
 from app.diglot import parse_article
 from app.glossary import Glossary
-from app.languages import EN_ES_PAIR, EN_FR_PAIR, normalize_ipa, spanish_to_ipa
+from app.languages import (
+    EN_ES_PAIR,
+    EN_FR_PAIR,
+    deterministic_ipa,
+    french_to_ipa,
+    normalize_ipa,
+    spanish_to_ipa,
+)
 from app.lexicon import LexiconManager
 from app.runtime import App
 from app.services import LookupService
@@ -257,22 +266,24 @@ También **esta** (*this*) casa **está** (*is*) cerca.
     esta_accented = g.lookup("está")
     assert esta_accented is not None and esta_accented.ipa == "/esˈta/"
 
-    # Different inflections sharing stem s:habl must NOT receive hablar's or habló's IPA.
+    # Different inflections sharing stem s:habl must NOT receive hablar's or habló's IPA;
+    # they receive their own deterministic surface IPA and no stale pronunciation note.
     hablaba = g.lookup("hablaba")
     assert hablaba is not None
     assert hablaba.term == "hablaba"
-    assert hablaba.ipa is None
+    assert hablaba.ipa == "/aˈblaba/"
+    assert hablaba.ipa not in {hablar.ipa, hablo_accented.ipa}
     assert hablaba.pronunciation_note is None
 
     # Accent minimal pairs sharing folded key w:hablo / w:esta must NOT contaminate each other.
     hablo_entries = [e for e in g.entries["w:hablo"] if e.term.lower() == "hablo"]
     assert hablo_entries
-    assert all(e.ipa is None for e in hablo_entries)
+    assert all(e.ipa == "/ˈablo/" for e in hablo_entries)
     assert all(e.pronunciation_note is None for e in hablo_entries)
 
     esta_entries = [e for e in g.entries["w:esta"] if e.term.lower() == "esta"]
     assert esta_entries
-    assert all(e.ipa is None for e in esta_entries)
+    assert all(e.ipa == "/ˈesta/" for e in esta_entries)
     assert all(e.pronunciation_note is None for e in esta_entries)
 
 
@@ -291,7 +302,8 @@ def test_glossary_absorb_deck_word_does_not_copy_inflected_ipa_to_lemma() -> Non
     lemma = g.lookup("hablar")
     assert inflected is not None and inflected.ipa == "/aˈblaba/"
     assert lemma is not None and lemma.term == "hablar"
-    assert lemma.ipa is None
+    assert lemma.ipa == "/aˈblaɾ/"
+    assert lemma.ipa != inflected.ipa
     assert lemma.pronunciation_note is None
 
 
@@ -422,9 +434,11 @@ def test_lookup_service_does_not_overwrite_lemma_cache_with_inflection_and_strip
         assert lemma_cached is not None
         assert lemma_cached["ipa"] == "/paʁ.le/"
 
-        # Looking up another inflection "parlent" via stem cache must strip parlons's stale IPA/note.
+        # Looking up another inflection "parlent" via stem cache must strip parlons's stale IPA/note
+        # and recompute deterministic French surface IPA for "parlent".
         res_other = service.resolve_word("parlent", "Ils parlent.", None)
-        assert "ipa" not in res_other
+        assert res_other["ipa"] == french_to_ipa("parlent")
+        assert res_other["ipa"] != "/paʁ.lɔ̃/"
         assert "pronunciation_note" not in res_other
     finally:
         application.store.close()
@@ -521,3 +535,87 @@ def test_tutor_gloss_word_overrides_spanish_ipa_and_sanitizes_french_ipa() -> No
         word="oiseau", sentence="Un oiseau.", article_title=""
     )
     assert fr_bad["ipa"] == ""
+
+
+# --------------------------------------------------------------------------- #
+# 6. Deterministic French IPA (french_to_ipa / deterministic_ipa) & API hydration
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_substrings"),
+    [
+        ("bonjour", ("bɔ̃", "ʒuʁ")),
+        ("oiseau", ("w", "zo")),
+        ("château", ("ʃ", "to")),
+        ("mémoire", ("me", "mwaʁ")),
+        ("beaucoup", ("bo", "ku")),
+        ("parler", ("paʁ", "le")),
+        ("parlent", ("paʁl",)),
+        ("nation", ("na", "sjɔ̃")),
+        ("temps", ("tɑ̃",)),
+        ("fleur", ("fl", "ʁ")),
+        ("lecture", ("lɛk", "tyʁ")),
+        ("fenêtre", ("f", "nɛtʁ")),
+    ],
+)
+def test_french_to_ipa_produces_valid_normalized_ipa(word: str, expected_substrings: tuple[str, ...]) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa is not None
+    assert ipa.startswith("/") and ipa.endswith("/")
+    assert normalize_ipa(ipa) == ipa
+    for sub in expected_substrings:
+        assert sub in ipa, f"Expected {sub!r} in french_to_ipa({word!r}) -> {ipa!r}"
+
+
+def test_deterministic_ipa_dispatches_es_and_fr_and_returns_none_for_others() -> None:
+    assert deterministic_ipa("café", "es") == "/kaˈfe/"
+    assert deterministic_ipa("bonjour", "fr") == french_to_ipa("bonjour")
+    assert deterministic_ipa("时间", "zh") is None
+    assert deterministic_ipa("시간", "ko") is None
+    assert deterministic_ipa("", "fr") is None
+
+
+def test_glossary_and_article_glossary_endpoints_expose_ipa_for_es_and_fr(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    (corpus_dir / "fr-rain.md").write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Rainy Cafe
+- **Language Pair:** en-fr
+- **Register:** conversation
+- **Level:** A1
+- **Weave:** Mixed
+
+# Rainy Cafe
+
+We ordered **bonjour** (*hello*) and **mémoire** (*memory*). Nous aimons la lecture au café.
+""",
+        encoding="utf-8",
+    )
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        corpus_dir=corpus_dir,
+        active_pair="en-fr",
+    )
+    application = App(settings)
+    try:
+        client = TestClient(create_app(application))
+
+        # Global glossary exposes deterministic French IPA
+        g_res = client.get("/api/glossary")
+        assert g_res.status_code == 200
+        entries = g_res.json()["entries"]
+        assert entries["w:bonjour"][0]["ipa"] == french_to_ipa("bonjour")
+        assert entries["w:memoire"][0]["ipa"] == french_to_ipa("mémoire")
+
+        # Article-scoped glossary exposes deterministic French IPA for uncovered lexicon words
+        art_res = client.get("/api/glossary/article/fr-rain")
+        assert art_res.status_code == 200
+        art_entries = art_res.json()["entries"]
+        assert art_entries["w:lecture"][0]["ipa"] == french_to_ipa("lecture")
+    finally:
+        application.lexicons.close()
+        application.jobs.stop()
+        application.store.close()

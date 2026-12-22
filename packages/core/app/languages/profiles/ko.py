@@ -235,7 +235,7 @@ KO_PROFILE = LanguageProfile(
             kind="ruby",
             default_mode="off",
             applies_to="both",
-            modes=("all", "off"),
+            modes=("adaptive", "all", "off"),
             prompt_hint="Sino-Korean hanja characters for Sino-Korean compounds (e.g. {경제|經濟})",
         ),
     ),

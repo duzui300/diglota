@@ -28,7 +28,13 @@ def test_reading_aids_profiles_and_pairs() -> None:
     en = get_profile("en")
 
     assert any(a.id == "furigana" and a.kind == "ruby" and a.default_mode == "adaptive" for a in ja.reading_aids)
-    assert any(a.id == "hanja" and a.kind == "ruby" and a.default_mode == "off" for a in ko.reading_aids)
+    assert any(
+        a.id == "hanja"
+        and a.kind == "ruby"
+        and a.default_mode == "off"
+        and a.modes == ("adaptive", "all", "off")
+        for a in ko.reading_aids
+    )
     assert any(a.id == "ipa" and a.kind == "phonetic" and a.default_mode == "off" for a in es.reading_aids)
     assert any(a.id == "ipa" and a.kind == "phonetic" and a.default_mode == "off" for a in fr.reading_aids)
     assert any(a.id == "ipa" and a.kind == "phonetic" and a.default_mode == "off" for a in en.reading_aids)

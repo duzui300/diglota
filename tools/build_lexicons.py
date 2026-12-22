@@ -40,17 +40,18 @@ if str(CORE) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lexicon_seed_data import SEED_LEXICONS  # noqa: E402
+from lexicon_seed_data import SEED_LEXICONS, TERM_READING_AIDS  # noqa: E402
 
 from app.languages import (  # noqa: E402
     BUILTIN_PROFILES,
     LanguagePair,
     canonical_pair_id,
     create_pair,
+    deterministic_ipa,
     get_pair,
 )
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 DEFAULT_PAIRS: tuple[str, ...] = tuple(
     f"{base.code}-{target.code}"
     for base in BUILTIN_PROFILES
@@ -58,7 +59,10 @@ DEFAULT_PAIRS: tuple[str, ...] = tuple(
     if base.code != target.code
 )
 
-RawEntry = tuple[str, str, str, str, int]  # (term, lemma, pos, gloss, freq_rank)
+RawEntry = (
+    tuple[str, str, str, str, int]
+    | tuple[str, str, str, str, int, str, str, str, str]
+)  # (term, lemma, pos, gloss, freq_rank[, reading, hanja, ipa, pronunciation_note])
 
 
 def _resolve_pair(pair_id: str) -> LanguagePair:
@@ -347,6 +351,31 @@ def _seed_source_label(pair_id: str) -> str:
     return "diglota-pivot-seed:en"
 
 
+def _resolve_reading_aids(
+    target_code: str,
+    term: str,
+    lemma: str,
+    reading: str,
+    hanja: str,
+    ipa: str,
+    pronunciation_note: str,
+) -> tuple[str, str, str, str]:
+    """Fill missing reading-aid fields from curated term maps and deterministic IPA."""
+    code = (target_code or "").strip().lower()
+    lang_map = TERM_READING_AIDS.get(code)
+    if lang_map:
+        aid_val = lang_map.get(term) or lang_map.get(lemma) or ""
+        if aid_val:
+            if code == "ko":
+                if not hanja:
+                    hanja = aid_val
+            elif not reading:
+                reading = aid_val
+    if not ipa:
+        ipa = deterministic_ipa(term, code) or ""
+    return reading.strip(), hanja.strip(), ipa.strip(), pronunciation_note.strip()
+
+
 def compile_lexicon_db(
     pair: LanguagePair,
     entries: Iterable[RawEntry],
@@ -357,9 +386,17 @@ def compile_lexicon_db(
 ) -> int:
     """Compile normalized, frequency-ranked entries into a compact SQLite DB."""
     target = pair.target
-    deduped: dict[tuple[str, str], tuple[str, str, str, str, str, str, str, int]] = {}
+    deduped: dict[
+        tuple[str, str],
+        tuple[str, str, str, str, str, str, str, int, str, str, str, str],
+    ] = {}
 
-    for term, lemma, pos, gloss, freq_rank in entries:
+    for raw_row in entries:
+        if len(raw_row) >= 9:
+            term, lemma, pos, gloss, freq_rank, reading, hanja, ipa, pron_note = raw_row[:9]
+        else:
+            term, lemma, pos, gloss, freq_rank = raw_row[:5]
+            reading = hanja = ipa = pron_note = ""
         clean_term = (term or "").strip()
         clean_lemma = (lemma or clean_term).strip()
         clean_gloss = _clean_gloss(gloss)
@@ -370,6 +407,15 @@ def compile_lexicon_db(
         if not folded:
             continue
         stem = target.stem(clean_term)
+        clean_reading, clean_hanja, clean_ipa, clean_pron = _resolve_reading_aids(
+            target.code,
+            clean_term,
+            clean_lemma,
+            reading or "",
+            hanja or "",
+            ipa or "",
+            pron_note or "",
+        )
         key = (folded, lemma_folded)
         existing = deduped.get(key)
         if existing is None or freq_rank < existing[7]:
@@ -382,6 +428,10 @@ def compile_lexicon_db(
                 clean_gloss,
                 (pos or "").strip(),
                 int(freq_rank),
+                clean_reading,
+                clean_hanja,
+                clean_ipa,
+                clean_pron,
             )
 
     ranked = sorted(deduped.values(), key=lambda row: (row[7], row[1], row[3]))
@@ -403,22 +453,29 @@ def compile_lexicon_db(
                 value TEXT NOT NULL
             );
             CREATE TABLE entries (
-                id           INTEGER PRIMARY KEY,
-                term         TEXT NOT NULL,
-                folded       TEXT NOT NULL,
-                lemma        TEXT NOT NULL,
-                lemma_folded TEXT NOT NULL,
-                stem         TEXT NOT NULL,
-                gloss        TEXT NOT NULL,
-                pos          TEXT NOT NULL DEFAULT '',
-                freq_rank    INTEGER NOT NULL DEFAULT 999999
+                id                 INTEGER PRIMARY KEY,
+                term               TEXT NOT NULL,
+                folded             TEXT NOT NULL,
+                lemma              TEXT NOT NULL,
+                lemma_folded       TEXT NOT NULL,
+                stem               TEXT NOT NULL,
+                gloss              TEXT NOT NULL,
+                pos                TEXT NOT NULL DEFAULT '',
+                freq_rank          INTEGER NOT NULL DEFAULT 999999,
+                reading            TEXT NOT NULL DEFAULT '',
+                hanja              TEXT NOT NULL DEFAULT '',
+                ipa                TEXT NOT NULL DEFAULT '',
+                pronunciation_note TEXT NOT NULL DEFAULT ''
             );
             """
         )
         conn.executemany(
             """
-            INSERT INTO entries (term, folded, lemma, lemma_folded, stem, gloss, pos, freq_rank)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO entries (
+                term, folded, lemma, lemma_folded, stem, gloss, pos, freq_rank,
+                reading, hanja, ipa, pronunciation_note
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             ranked,
         )

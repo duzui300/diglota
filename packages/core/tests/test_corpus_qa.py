@@ -224,3 +224,46 @@ Good morning, **buenos días** (*good morning*).
     report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
     assert any("Recycled Vocabulary Box" in e for e in report.errors), report.errors
 
+
+def test_strict_segment_qa_enforces_ruby_annotations_and_catches_malformed(tmp_path):
+    qa = _load_segment_qa()
+    missing_ruby = tmp_path / "en-ja-no-ruby.md"
+    missing_ruby.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** No Ruby Lesson
+- **Language Pair:** en-ja
+- **Register:** conversation
+- **Level:** A1
+- **Weave:** Mixed
+
+# No Ruby Lesson
+
+Every morning I walk to the **駅** (*station*).
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("ruby annotations" in e for e in report.errors), report.errors
+
+    malformed = tmp_path / "en-ko-bad-ruby.md"
+    malformed.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Bad Ruby Lesson
+- **Language Pair:** en-ko
+- **Register:** conversation
+- **Level:** A1
+- **Weave:** Mixed
+
+# Bad Ruby Lesson
+
+We walked past **{공원|公園}** (*park*) and **{시간|}** (*time*).
+""",
+        encoding="utf-8",
+    )
+    missing_ruby.unlink()
+    report2 = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("malformed ruby delimiter" in e for e in report2.errors), report2.errors
+
+

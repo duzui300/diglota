@@ -12,7 +12,7 @@ import {
   safeHttpUrl,
   toast,
 } from '../lib/dom.js';
-import { api, ensureGlossary, localEntry, preloadArticleGlossary } from '../lib/api.js';
+import { api, cacheLocalEntry, ensureGlossary, localEntry, preloadArticleGlossary } from '../lib/api.js';
 import { emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import {
   applyPrefs,
@@ -202,7 +202,7 @@ function renderAnnotatedText(text, annotations, { isTarget, lang, knownStages, s
       const stageAttr = stage ? ` data-stage="${escapeHtml(stage)}"` : '';
       parts.push(`<span class="${classes.join(' ')}" data-word="${escapeHtml(cleanWord)}"${stageAttr} tabindex="0" role="button">${rubyHtml}</span>`);
     } else {
-      parts.push(rubyHtml);
+      parts.push(`<ruby class="aid-${aidKind}" tabindex="0">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
     }
     cursor = ann.end;
   }
@@ -607,10 +607,49 @@ function refreshAdaptiveGlosses() {
   invalidateSectionOffsets();
 }
 
-function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
+export function applySavedWordToProse({
+  term,
+  lemma,
+  word,
+  stage = 'new',
+  entry = null,
+  ipa = null,
+  reading = null,
+  hanja = null,
+  gloss = null,
+  pos = null,
+  pronunciation_note: pronunciationNote = null,
+} = {}) {
   if (!readerState) return;
   const pair = readerState.pair || null;
+  const slug = readerState.article?.slug || null;
+  const activePairId = getLanguagePair().id;
+  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
+  const entryMeta = (entry && typeof entry === 'object')
+    ? entry
+    : ((ipa || reading || hanja || gloss || pos || pronunciationNote)
+      ? {
+          term: term || word || lemma,
+          lemma: lemma || term || word,
+          gloss,
+          pos,
+          reading,
+          hanja,
+          ipa,
+          pronunciation_note: pronunciationNote,
+        }
+      : null);
   const forms = [term, lemma, word].filter(Boolean);
+  if (entryMeta) {
+    const cacheOpts = {
+      pair: pair?.id,
+      activePair: activePairId,
+      skipGlobalGlossary: isCrossPair,
+    };
+    for (const form of forms) {
+      cacheLocalEntry(form, entryMeta, slug, cacheOpts);
+    }
+  }
   const stages = readerState.knownStages;
   const minStem = minStemLength(pair || undefined);
   for (const form of forms) {
@@ -655,6 +694,7 @@ function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
     el.classList.toggle('stage-due', mastery.due);
   });
   refreshAdaptiveGlosses();
+  if (slug) hydrateInlineIpaCues(slug);
 }
 
 export async function quickSaveWord(wordEl, slug, options = {}) {
@@ -703,8 +743,8 @@ export async function quickSaveWord(wordEl, slug, options = {}) {
         context: sentence,
       },
     });
-    applySavedWordToProse({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
-    emitWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
+    applySavedWordToProse({ term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry });
+    emitWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry });
     toast(`Saved “${lemmaToSave || word}”`, 'ok');
     refreshDuePill();
   } catch (err) {
