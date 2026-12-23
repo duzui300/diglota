@@ -7,7 +7,7 @@ import threading
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 from .languages import DEFAULT_PAIR_ID
 from .storage import (
@@ -15,6 +15,8 @@ from .storage import (
     Database,
     OpsRepo,
     ReadingRepo,
+    ReviewRepo,
+    UndoReviewResult,
     VocabularyRepo,
     now_iso,
     parse_iso,
@@ -40,6 +42,7 @@ class Store:
             on_change=self._bump_deck_revision,
             on_vocab_change=self._bump_vocab_revision,
         )
+        self.reviews = ReviewRepo(self.db, on_change=self._bump_deck_revision)
         self.reading = ReadingRepo(self.db)
         self.ops = OpsRepo(self.db)
 
@@ -150,7 +153,7 @@ class Store:
         return self.vocab.word_count(language_pair=language_pair)
 
     def review_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
-        return self.vocab.review_count(language_pair=language_pair)
+        return self.reviews.review_count(language_pair=language_pair)
 
     def known_terms(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> set[str]:
         return self.vocab.known_terms(language_pair=language_pair)
@@ -165,22 +168,36 @@ class Store:
         self, *, limit: int = 40, include_new: int = 12,
         language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> list[dict[str, Any]]:
-        return self.vocab.due_cards(limit=limit, include_new=include_new, language_pair=language_pair)
+        return self.reviews.due_cards(limit=limit, include_new=include_new, language_pair=language_pair)
 
     def review_card(self, card_id: int, rating: int | str, *, elapsed_ms: int = 0) -> dict[str, Any]:
-        return self.vocab.review_card(card_id, rating, elapsed_ms=elapsed_ms)
+        return self.reviews.review_card(card_id, rating, elapsed_ms=elapsed_ms)
 
     def record_review(self, card_id: int, rating: int | str, *, elapsed_ms: int = 0) -> dict[str, Any]:
-        return self.vocab.record_review(card_id, rating, elapsed_ms=elapsed_ms)
+        return self.reviews.record_review(card_id, rating, elapsed_ms=elapsed_ms)
 
-    def undo_review(self, review_id: int) -> dict[str, Any] | None:
-        return self.vocab.undo_review(review_id)
+    @overload
+    def undo_review(
+        self, review_id: int, *, with_status: Literal[False] = False
+    ) -> dict[str, Any] | None: ...
+
+    @overload
+    def undo_review(
+        self, review_id: int, *, with_status: Literal[True]
+    ) -> UndoReviewResult: ...
+
+    def undo_review(
+        self, review_id: int, *, with_status: bool = False
+    ) -> dict[str, Any] | UndoReviewResult | None:
+        if with_status:
+            return self.reviews.undo_review(review_id, with_status=True)
+        return self.reviews.undo_review(review_id, with_status=False)
 
     def due_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
-        return self.vocab.due_count(language_pair=language_pair)
+        return self.reviews.due_count(language_pair=language_pair)
 
     def new_ready_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
-        return self.vocab.new_ready_count(language_pair=language_pair)
+        return self.reviews.new_ready_count(language_pair=language_pair)
 
     def export_rows(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> Sequence[sqlite3.Row]:
         return self.vocab.export_rows(language_pair=language_pair)

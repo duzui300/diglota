@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from ... import vocab
 from ...languages import deterministic_ipa, get_pair_or_default, resolve_surface_ipa
 from ...runtime import DECK_PAGE_LIMIT
-from ...storage.vocabulary import UndoReviewStatus
+from ...storage import UndoReviewStatus
 from ...tutor import cache_key
 from ..deps import get_app
 from ..schemas.vocabulary import (
@@ -362,7 +362,7 @@ def review_queue(
 @router.post("/api/review/undo", response_model=UndoReviewResponse)
 def undo_review(body: UndoReviewBody) -> dict[str, Any]:
     application = get_app()
-    result = application.store.vocab.undo_review(body.review_id, with_status=True)
+    result = application.store.undo_review(body.review_id, with_status=True)
     if result.status is UndoReviewStatus.NOT_LATEST:
         raise HTTPException(409, "only the latest review for a card can be undone")
     if result.status is UndoReviewStatus.NOT_FOUND or result.card is None:
