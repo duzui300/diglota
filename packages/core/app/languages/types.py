@@ -253,6 +253,15 @@ class LanguageProfile:
             return sum(max(1, (len(tok) + 1) // 2) for tok in tokens)
         return len(tokens)
 
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "name": self.name,
+            "native_name": self.native_name,
+            "script": self.script,
+            "direction": self.direction,
+        }
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "code": self.code,
@@ -368,6 +377,17 @@ class LanguagePair:
                 entry["role"] = role
                 aids.append(entry)
         return aids
+
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": f"{self.target.name} in {self.base.name}",
+            "aliases": list(self.aliases),
+            "base_code": self.base.code,
+            "target_code": self.target.code,
+            "base": {"code": self.base.code, "name": self.base.name},
+            "target": {"code": self.target.code, "name": self.target.name},
+        }
 
     def to_dict(self) -> dict[str, Any]:
         return {

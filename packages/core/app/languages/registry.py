@@ -24,6 +24,7 @@ class LanguageRegistry:
     ) -> None:
         self._lock = threading.RLock()
         self._pairs: dict[str, LanguagePair] = {}
+        self._composed_pairs: dict[str, LanguagePair] = {}
         self._aliases: dict[str, str] = {}
         self._profiles: dict[str, LanguageProfile] = {}
         self._profile_aliases: dict[str, str] = {}
@@ -40,6 +41,13 @@ class LanguageRegistry:
         with self._lock:
             canonical = profile.code.strip().lower()
             self._profiles[canonical] = profile
+            if self._composed_pairs:
+                self._composed_pairs = {
+                    pair_key: pair
+                    for pair_key, pair in self._composed_pairs.items()
+                    if pair.base.code.strip().lower() != canonical
+                    and pair.target.code.strip().lower() != canonical
+                }
             for alias in profile.code_aliases:
                 norm_alias = alias.strip().lower()
                 if norm_alias and norm_alias != canonical:
@@ -60,6 +68,7 @@ class LanguageRegistry:
         with self._lock:
             key = pair.id.strip().lower()
             self._pairs[key] = pair
+            self._composed_pairs.pop(key, None)
             self.register_profile(pair.base)
             self.register_profile(pair.target)
             for alias in pair.aliases:
@@ -143,9 +152,13 @@ class LanguageRegistry:
             key = self._resolve_key(pair_id)
             if key in self._pairs:
                 return self._pairs[key]
+            if key in self._composed_pairs:
+                return self._composed_pairs[key]
             composable = self._parse_composable(key)
             if composable is not None:
-                return self.create_pair(composable[0], composable[1], register=True)
+                pair = self.create_pair(composable[0], composable[1], register=False)
+                self._composed_pairs[key] = pair
+                return pair
             raise KeyError(f"unsupported language pair: {pair_id!r}")
 
     def get_or_default(self, pair_id: str | None = None) -> LanguagePair:
@@ -156,9 +169,13 @@ class LanguageRegistry:
             key = self._resolve_key(pair_id)
             if key in self._pairs:
                 return self._pairs[key]
+            if key in self._composed_pairs:
+                return self._composed_pairs[key]
             composable = self._parse_composable(key)
             if composable is not None:
-                return self.create_pair(composable[0], composable[1], register=True)
+                pair = self.create_pair(composable[0], composable[1], register=False)
+                self._composed_pairs[key] = pair
+                return pair
             return DEFAULT_PAIR
 
     def list_pairs(self) -> list[LanguagePair]:

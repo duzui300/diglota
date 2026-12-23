@@ -135,10 +135,11 @@ class Glossary:
     def _add(self, entry: Entry, *, pair: LanguagePair | None = None) -> None:
         if not entry.gloss or not entry.term:
             return
+        resolved_pair = pair or self.pair
         dedup_key = (entry.term, entry.gloss, entry.article)
         build_seen = getattr(self, "_build_seen", None)
         mutated = False
-        for key in self.keys_for(entry.term, pair=pair or self.pair):
+        for key in self.keys_for(entry.term, pair=resolved_pair):
             bucket = self.entries.setdefault(key, [])
             if build_seen is not None:
                 seen = build_seen.setdefault(key, set())
@@ -155,6 +156,8 @@ class Glossary:
                 bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
                 mutated = True
         if mutated:
+            if not entry.ipa:
+                entry.ipa = deterministic_ipa(entry.term, resolved_pair.target.code)
             self._compact_keys_cache = None
             self._entry_count_cache = None
 
@@ -206,8 +209,7 @@ class Glossary:
             if item.en:
                 self._add(Entry(term=item.es, gloss=item.en, source="focus",
                                 article=article.slug, article_title=article.title,
-                                reading=item.reading, hanja=item.hanja,
-                                ipa=deterministic_ipa(item.es, target.code)), pair=pair)
+                                reading=item.reading, hanja=item.hanja), pair=pair)
 
         # 2. The post-reading vocabulary box.
         min_word_len = target.min_word_length
@@ -219,8 +221,7 @@ class Glossary:
                 if len(form) < min_word_len:
                     continue
                 self._add(Entry(term=form, gloss=anchor.gloss, source="vocabulary box",
-                                article=article.slug, article_title=article.title,
-                                ipa=deterministic_ipa(form, target.code)), pair=pair)
+                                article=article.slug, article_title=article.title), pair=pair)
 
         # 3. Inline glosses.
         joiner = " " if target.word_spaced else ""
@@ -239,16 +240,14 @@ class Glossary:
                         word = words[0]
                         if len(word) >= min_word_len and target.fold(word) not in target.folded_function_words:
                             self._add(Entry(term=word, gloss=span.gloss, source="article",
-                                            article=article.slug, article_title=article.title,
-                                            ipa=deterministic_ipa(word, target.code)), pair=pair)
+                                            article=article.slug, article_title=article.title), pair=pair)
                     continue
 
                 if not pair.base.word_spaced:
                     if len(words) <= 4 and gloss_units <= 4:
                         phrase = joiner.join(words)
                         self._add(Entry(term=phrase, gloss=span.gloss, source="article",
-                                        article=article.slug, article_title=article.title,
-                                        ipa=deterministic_ipa(phrase, target.code)), pair=pair)
+                                        article=article.slug, article_title=article.title), pair=pair)
                     continue
 
                 gloss_tokens = pair.base.tokenize(span.gloss)
@@ -260,13 +259,11 @@ class Glossary:
                     last = words[-1]
                     if len(last) >= min_word_len and target.fold(last) not in target.folded_function_words:
                         self._add(Entry(term=last, gloss=span.gloss, source="article",
-                                        article=article.slug, article_title=article.title,
-                                        ipa=deterministic_ipa(last, target.code)), pair=pair)
+                                        article=article.slug, article_title=article.title), pair=pair)
                 elif 2 <= gloss_units <= 4 and len(words) >= gloss_units:
                     phrase = joiner.join(words[-gloss_units:])
                     self._add(Entry(term=phrase, gloss=span.gloss, source="article",
-                                    article=article.slug, article_title=article.title,
-                                    ipa=deterministic_ipa(phrase, target.code)), pair=pair)
+                                    article=article.slug, article_title=article.title), pair=pair)
 
     def _absorb_deck_word(self, word: dict) -> None:
         gloss = (word.get("gloss") or "").strip()
@@ -282,7 +279,7 @@ class Glossary:
             pair = get_pair_or_default(word_pair_id)
         reading = (word.get("reading") or None)
         hanja = (word.get("hanja") or None)
-        ipa = (word.get("ipa") or None) or deterministic_ipa(term, pair.target.code)
+        ipa = word.get("ipa") or None
         pronunciation_note = (word.get("pronunciation_note") or None)
         entry = Entry(
             term=term, gloss=gloss, source="your deck",
@@ -297,7 +294,6 @@ class Glossary:
                 Entry(
                     term=lemma, gloss=gloss, source="your deck", pos=entry.pos,
                     reading=reading, hanja=hanja,
-                    ipa=deterministic_ipa(lemma, pair.target.code),
                 ),
                 pair=pair,
             )

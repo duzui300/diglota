@@ -341,7 +341,10 @@ export function syncLanguageLabels() {
   }
   const switcher = document.getElementById('pair-switcher');
   if (switcher) {
-    const pairs = availablePairs.length ? availablePairs : [activePair];
+    const pairs = availablePairs.length ? [...availablePairs] : [activePair];
+    if (activePair?.id && !pairs.some((p) => p && p.id === activePair.id)) {
+      pairs.push(activePair);
+    }
     const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
     if (switcher.dataset.pairs !== desired) {
       switcher.innerHTML = pairs.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`).join('');

@@ -64,6 +64,35 @@ class StatusTTSInfo(BaseModel):
     voices: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
+class LanguageProfileStub(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    name: str
+
+
+class LanguageProfileSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    name: str
+    native_name: str
+    script: str
+    direction: str
+
+
+class LanguagePairSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    label: str
+    aliases: list[str] = Field(default_factory=list)
+    base_code: str
+    target_code: str
+    base: LanguageProfileStub
+    target: LanguageProfileStub
+
+
 class StatusResponse(BaseModel):
     env_file: str | None = None
     corpus_dir: str
@@ -80,8 +109,8 @@ class StatusResponse(BaseModel):
     new_ready: int
     language: LanguagePairInfo
     active_pair: str
-    languages: list[LanguagePairInfo]
-    profiles: list[LanguageProfileInfo]
+    languages: list[LanguagePairSummary]
+    profiles: list[LanguageProfileSummary]
 
 
 class LanguagesResponse(BaseModel):
