@@ -1,8 +1,13 @@
 import { api, invalidateGlossary } from './api.js';
 import { $ } from './dom.js';
 import { logWarn } from './diag.js';
-import { emitPairChanged, emitReadingModeChanged } from './events.js';
-import { activeReadingAids, hydrateLanguage, syncLanguageLabels as defaultSyncLanguageLabels } from './language-state.js';
+import { emitPairChanged, emitReaderPairChanged, emitReadingModeChanged } from './events.js';
+import {
+  activeReadingAids,
+  getLanguagePair,
+  hydrateLanguage,
+  syncLanguageLabels as defaultSyncLanguageLabels,
+} from './language-state.js';
 import { normalizeTheme } from './theme.js';
 
 function defaultSyncDuePill(status) {
@@ -124,6 +129,24 @@ export const STAGE_ORDER = [
 ];
 
 let lastAppliedReadingMode = null;
+let readerPairOverride = null;
+
+export function getReaderPair() {
+  return readerPairOverride;
+}
+
+export function getEffectiveReadingAidPair() {
+  return readerPairOverride || getLanguagePair();
+}
+
+export function setReaderPair(pair) {
+  const next = (pair && typeof pair === 'object') ? pair : null;
+  const prev = readerPairOverride;
+  if (prev === next && (!prev || prev.id === next?.id)) return readerPairOverride;
+  readerPairOverride = next;
+  emitReaderPairChanged(next);
+  return readerPairOverride;
+}
 
 export function applyPrefs() {
   if (typeof document === 'undefined') return;
@@ -136,7 +159,7 @@ export function applyPrefs() {
     size: prefs.size,
     readingMode,
     glossMode,
-    readingAids: activeReadingAids(),
+    readingAids: activeReadingAids(getEffectiveReadingAidPair()),
     getReadingAidMode,
   });
 

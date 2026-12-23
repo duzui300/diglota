@@ -113,6 +113,7 @@ export function closeVoicesPopover({ restoreFocus = false } = {}) {
   const pop = $('#player-voices-popover');
   const btn = $('#player-voices-btn');
   if (pop) pop.hidden = true;
+  document.body?.classList?.remove('voices-popover-open');
   if (btn) {
     btn.setAttribute('aria-expanded', 'false');
     btn.classList.remove('active');
@@ -128,6 +129,7 @@ function toggleVoicesPopover() {
   if (!pop || !btn) return;
   const opening = pop.hidden;
   pop.hidden = !opening;
+  document.body?.classList?.toggle('voices-popover-open', opening);
   btn.setAttribute('aria-expanded', String(opening));
   btn.classList.toggle('active', opening);
   if (opening) {
@@ -209,14 +211,13 @@ export function syncPlayerUi() {
     targetBtn.classList.toggle('active', reader.targetOnly);
     targetBtn.setAttribute('aria-pressed', String(reader.targetOnly));
   }
-
-  syncPlayerVoiceOptions();
 }
 
 function handleOptimisticVoiceChange(role, selectEl) {
   const nextVoice = selectEl.value || '';
   const updated = setVoiceOverride(role, nextVoice, getSpeechPair().id);
   pickVoice();
+  syncPlayerVoiceOptions();
   clearPrefetchCache();
   if (hasSuspendedAudio()) {
     reader.token += 1;
@@ -279,6 +280,7 @@ export function wirePlayerControls() {
   });
 
   syncPlayerUi();
+  syncPlayerVoiceOptions();
 }
 
 function bindGlobalSpeechEvents() {

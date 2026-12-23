@@ -1,7 +1,7 @@
 import { $, $$, escapeHtml, toast } from './lib/dom.js';
 import { api } from './lib/api.js';
 import { installGlobalErrorHandlers } from './lib/diag.js';
-import { onLibraryChanged, onPairChanged, onWordSaved } from './lib/events.js';
+import { onLibraryChanged, onPairChanged, onReaderPairChanged, onWordSaved } from './lib/events.js';
 import { hasOpenOverlay } from './lib/focus.js';
 import {
   activeReadingAids,
@@ -12,6 +12,7 @@ import {
 } from './lib/language.js';
 import {
   applyPrefs,
+  getEffectiveReadingAidPair,
   getReadingAidMode,
   prefs,
   refreshDuePill,
@@ -199,7 +200,7 @@ const AID_MODE_LABELS = {
 function renderReaderAids() {
   const host = $('#reader-aids');
   if (!host) return;
-  const aids = activeReadingAids();
+  const aids = activeReadingAids(getEffectiveReadingAidPair());
   if (!aids.length) {
     host.hidden = true;
     host.innerHTML = '';
@@ -228,9 +229,10 @@ function renderReaderAids() {
 const readerAidsHost = $('#reader-aids');
 if (readerAidsHost) {
   readerAidsHost.addEventListener('click', (event) => {
+    const currentAids = activeReadingAids(getEffectiveReadingAidPair());
     const segBtn = event.target.closest('[data-aid-mode]');
     if (segBtn) {
-      const aid = activeReadingAids().find(
+      const aid = currentAids.find(
         (item) => item.id === segBtn.dataset.aidId && (item.lang || '') === (segBtn.dataset.aidLang || ''),
       );
       if (aid) setReadingAidMode(aid, segBtn.dataset.aidMode);
@@ -238,7 +240,7 @@ if (readerAidsHost) {
     }
     const toggleBtn = event.target.closest('[data-aid-toggle]');
     if (toggleBtn) {
-      const aid = activeReadingAids().find(
+      const aid = currentAids.find(
         (item) => item.id === toggleBtn.dataset.aidToggle && (item.lang || '') === (toggleBtn.dataset.aidLang || ''),
       );
       if (aid) {
@@ -361,6 +363,11 @@ onPairChanged(() => {
   } else {
     route();
   }
+});
+
+onReaderPairChanged(() => {
+  renderReaderAids();
+  applyPrefs();
 });
 
 onWordSaved(() => invalidatePaletteCache('words'));

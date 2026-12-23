@@ -3,7 +3,7 @@
  * classes, due-pill counters, and active language-pair labels.
  */
 
-import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, escapeHtml, extractPlainText, syncToggleGroup } from '../lib/dom.js';
 import { registerShellHooks } from '../lib/state.js';
 import { applyThemeToDocument } from '../lib/theme.js';
 import {
@@ -20,6 +20,45 @@ import {
 export function clearReadingModeClasses() {
   if (typeof document === 'undefined' || !document.body?.classList) return;
   document.body.classList.remove('reading-mode-fade', 'reading-mode-target');
+}
+
+const RUBY_AID_KINDS = ['furigana', 'pinyin', 'hanja'];
+
+function rubyAidKindOf(rubyEl) {
+  const fromData = rubyEl?.dataset?.aidKind;
+  if (fromData) return fromData;
+  for (const kind of RUBY_AID_KINDS) {
+    if (rubyEl?.classList?.contains(`aid-${kind}`)) return kind;
+  }
+  return '';
+}
+
+export function syncAdaptiveRubyTriggers(root = typeof document !== 'undefined' ? document : null) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : null;
+  const adaptiveKinds = new Set(
+    RUBY_AID_KINDS.filter((kind) => Boolean(bodyClasses?.contains?.(`aid-${kind}-adaptive`))),
+  );
+  root.querySelectorAll('#prose .en ruby').forEach((rubyEl) => {
+    const kind = rubyAidKindOf(rubyEl);
+    const adaptive = Boolean(kind && adaptiveKinds.has(kind));
+    if (adaptive) {
+      const baseText = String(rubyEl.dataset?.aidBase || extractPlainText(rubyEl) || '').trim();
+      rubyEl.setAttribute?.('tabindex', '0');
+      rubyEl.setAttribute?.('role', 'button');
+      rubyEl.setAttribute?.('aria-expanded', String(Boolean(rubyEl.classList?.contains?.('aid-peek'))));
+      rubyEl.setAttribute?.(
+        'aria-label',
+        baseText ? `Toggle ${kind} reading for ${baseText}` : `Toggle ${kind} reading`,
+      );
+    } else {
+      rubyEl.removeAttribute?.('tabindex');
+      rubyEl.removeAttribute?.('role');
+      rubyEl.removeAttribute?.('aria-expanded');
+      rubyEl.removeAttribute?.('aria-label');
+      rubyEl.classList?.remove?.('aid-peek');
+    }
+  });
 }
 
 export function syncShellPrefs({
@@ -89,6 +128,7 @@ export function syncShellPrefs({
     }
   }
   document.body.classList.toggle('has-ruby-active', rubyActive);
+  syncAdaptiveRubyTriggers();
 }
 
 export function syncDuePill(status) {

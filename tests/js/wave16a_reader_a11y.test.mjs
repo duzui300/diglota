@@ -1,0 +1,370 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { APP_EVENTS, onReaderPairChanged } from '../../packages/ui/static/js/lib/events.js';
+import { hydrateLanguage, activeReadingAids } from '../../packages/ui/static/js/lib/language.js';
+import {
+  applyPrefs,
+  getEffectiveReadingAidPair,
+  setReaderPair,
+} from '../../packages/ui/static/js/lib/state.js';
+import { syncAdaptiveRubyTriggers, syncShellPrefs } from '../../packages/ui/static/js/components/shell.js';
+import { renderAnnotatedText, renderRail } from '../../packages/ui/static/js/views/reader/prose-renderer.js';
+import {
+  applyFocusSaveButtonState,
+  focusSaveButtonState,
+  hydrateInlineIpaCuesForState,
+  normalizeKnownStages,
+  syncSavedFocusButtons,
+} from '../../packages/ui/static/js/views/reader/vocab-actions.js';
+import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/api.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '../..');
+
+const EN_PROFILE = {
+  code: 'en',
+  name: 'English',
+  script: 'latin',
+  direction: 'ltr',
+  word_spaced: true,
+  tts_locales: ['en-US'],
+  reading_aids: [],
+};
+
+const ES_PROFILE = {
+  code: 'es',
+  name: 'Spanish',
+  script: 'latin',
+  direction: 'ltr',
+  word_spaced: true,
+  tts_locales: ['es-ES'],
+  reading_aids: [],
+};
+
+const JA_PROFILE = {
+  code: 'ja',
+  name: 'Japanese',
+  script: 'cjk',
+  direction: 'ltr',
+  word_spaced: false,
+  tts_locales: ['ja-JP'],
+  reading_aids: [
+    {
+      id: 'furigana',
+      kind: 'ruby',
+      label: 'Furigana',
+      default_mode: 'adaptive',
+      modes: ['adaptive', 'all', 'off'],
+      lang: 'ja',
+      role: 'target',
+    },
+  ],
+};
+
+const FR_PROFILE = {
+  code: 'fr',
+  name: 'French',
+  script: 'latin',
+  direction: 'ltr',
+  word_spaced: true,
+  tts_locales: ['fr-FR'],
+  reading_aids: [
+    {
+      id: 'ipa',
+      kind: 'phonetic',
+      label: 'IPA',
+      default_mode: 'off',
+      modes: ['on', 'off'],
+      lang: 'fr',
+      role: 'target',
+    },
+  ],
+};
+
+const EN_ES = { id: 'en-es', base: EN_PROFILE, target: ES_PROFILE, reading_aids: [] };
+const EN_JA = { id: 'en-ja', base: EN_PROFILE, target: JA_PROFILE, reading_aids: JA_PROFILE.reading_aids };
+const JA_EN = {
+  id: 'ja-en',
+  base: JA_PROFILE,
+  target: EN_PROFILE,
+  reading_aids: [{ ...JA_PROFILE.reading_aids[0], role: 'base' }],
+};
+const EN_FR = { id: 'en-fr', base: EN_PROFILE, target: FR_PROFILE, reading_aids: FR_PROFILE.reading_aids };
+
+function createMockClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    set,
+    add(...names) { names.forEach((n) => set.add(n)); },
+    remove(...names) { names.forEach((n) => set.delete(n)); },
+    toggle(name, force) {
+      const next = force === undefined ? !set.has(name) : Boolean(force);
+      if (next) set.add(name); else set.delete(name);
+      return next;
+    },
+    contains(name) { return set.has(name); },
+  };
+}
+
+describe('Wave 16A: reader aids accessibility, cross-pair context, and shared peek controls', () => {
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+
+  beforeEach(() => {
+    hydrateLanguage({
+      active: 'en-es',
+      pairs: [EN_ES, EN_JA, JA_EN, EN_FR],
+      profiles: [EN_PROFILE, ES_PROFILE, JA_PROFILE, FR_PROFILE],
+    });
+    setReaderPair(null);
+    invalidateGlossary();
+  });
+
+  afterEach(() => {
+    setReaderPair(null);
+    invalidateGlossary();
+    if (origDoc === undefined) delete globalThis.document;
+    else globalThis.document = origDoc;
+    if (origWin === undefined) delete globalThis.window;
+    else globalThis.window = origWin;
+  });
+
+  it('sets WCAG 2.5.3 matching aria-label and title on Focus Rail Saved buttons across renderRail and syncSavedFocusButtons', () => {
+    assert.deepEqual(focusSaveButtonState('el barrio', false), {
+      text: 'Save',
+      title: 'Save to your deck',
+      ariaLabel: 'Save el barrio to your deck',
+      disabled: false,
+    });
+    assert.deepEqual(focusSaveButtonState('el barrio', true), {
+      text: 'Saved',
+      title: 'Saved in your deck',
+      ariaLabel: 'Saved el barrio in your deck',
+      disabled: true,
+    });
+
+    const stages = normalizeKnownStages({ lemmas: { 'el barrio': 'young' } });
+    const savedSet = new Set(['el barrio']);
+    const railHtml = renderRail(
+      {
+        slug: 'demo',
+        blocks: [],
+        focus: [
+          { es: 'el barrio', en: 'the neighborhood' },
+          { es: 'la ventana', en: 'the window' },
+        ],
+      },
+      EN_ES,
+      stages,
+      savedSet,
+    );
+
+    assert.ok(
+      railHtml.includes('title="Saved in your deck" aria-label="Saved el barrio in your deck"'),
+      'Saved button must have aria-label starting with Saved',
+    );
+    assert.ok(
+      railHtml.includes('title="Save to your deck" aria-label="Save la ventana to your deck"'),
+      'Unsaved button must have aria-label starting with Save',
+    );
+
+    // syncSavedFocusButtons updates aria-label, title, disabled, and textContent together
+    const attrs = new Map([['aria-label', 'Save la ventana to your deck']]);
+    const btn = {
+      disabled: false,
+      textContent: 'Save',
+      title: 'Save to your deck',
+      dataset: { saveTerm: 'la ventana' },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+    };
+    const root = { querySelectorAll: () => [btn] };
+    syncSavedFocusButtons(
+      { knownStages: normalizeKnownStages({ lemmas: { 'la ventana': 'new' } }), saved: new Set(['la ventana']) },
+      EN_ES,
+      root,
+    );
+    assert.equal(btn.disabled, true);
+    assert.equal(btn.textContent, 'Saved');
+    assert.equal(btn.title, 'Saved in your deck');
+    assert.equal(btn.getAttribute('aria-label'), 'Saved la ventana in your deck');
+
+    // applyFocusSaveButtonState helper works cleanly
+    applyFocusSaveButtonState(btn, 'casa', true);
+    assert.equal(btn.getAttribute('aria-label'), 'Saved casa in your deck');
+  });
+
+  it('exposes setReaderPair, getEffectiveReadingAidPair, READER_PAIR_CHANGED, and applies body.has-ruby-active for cross-pair CJK articles', () => {
+    const events = [];
+    const listeners = new Map();
+    globalThis.window = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev) {
+        events.push(ev);
+        for (const fn of [...(listeners.get(ev.type) || [])]) fn(ev);
+      },
+    };
+    const bodyClasses = createMockClassList();
+    globalThis.document = {
+      documentElement: { style: { setProperty() {} } },
+      body: { classList: bodyClasses },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+
+    const observed = [];
+    const unsub = onReaderPairChanged((ev) => observed.push(ev.detail));
+
+    assert.equal(APP_EVENTS.READER_PAIR_CHANGED, 'diglota:reader-pair-changed');
+    assert.equal(getEffectiveReadingAidPair().id, 'en-es');
+    assert.equal(activeReadingAids(getEffectiveReadingAidPair()).length, 0);
+
+    // Mount cross-pair Japanese article while global pair remains en-es
+    setReaderPair(EN_JA);
+    assert.equal(getEffectiveReadingAidPair().id, 'en-ja');
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].pairId, 'en-ja');
+
+    applyPrefs();
+    assert.equal(bodyClasses.contains('aid-furigana-adaptive'), true);
+    assert.equal(bodyClasses.contains('has-ruby-active'), true);
+
+    // Leave cross-pair article -> restores global en-es pair and clears has-ruby-active
+    setReaderPair(null);
+    assert.equal(getEffectiveReadingAidPair().id, 'en-es');
+    assert.equal(observed.length, 2);
+    assert.equal(observed[1].pairId, null);
+
+    applyPrefs();
+    assert.equal(bodyClasses.contains('aid-furigana-adaptive'), false);
+    assert.equal(bodyClasses.contains('has-ruby-active'), false);
+
+    unsub();
+  });
+
+  it('omits bare tabindex="0" on base <ruby> unless adaptive hiding is active, and syncs button role/aria attributes dynamically', () => {
+    const bodyClasses = createMockClassList();
+    const attrs = new Map();
+    const rubyClasses = createMockClassList(['aid-furigana']);
+    const baseRubyEl = {
+      classList: rubyClasses,
+      textContent: '東京',
+      dataset: {},
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+    };
+
+    globalThis.document = {
+      documentElement: { style: { setProperty() {} } },
+      body: { classList: bodyClasses },
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel === '#prose .en ruby' ? [baseRubyEl] : []),
+    };
+
+    // Non-adaptive mode: no tabindex="0" on base <ruby>
+    const htmlOff = renderAnnotatedText('東京', [{ start: 0, end: 2, aid: 'とうきょう' }], {
+      isTarget: false,
+      lang: 'ja',
+      knownStages: null,
+      savedSet: new Set(),
+      pair: JA_EN,
+    });
+    assert.ok(!htmlOff.includes('tabindex="0"'), 'base ruby must not carry bare tabindex="0" when adaptive hiding is off');
+    assert.ok(!htmlOff.includes('role="button"'));
+
+    // Adaptive mode active: base <ruby> exposes tabindex="0", role="button", aria-expanded, and aria-label
+    bodyClasses.add('aid-furigana-adaptive');
+    const htmlAdaptive = renderAnnotatedText('東京', [{ start: 0, end: 2, aid: 'とうきょう' }], {
+      isTarget: false,
+      lang: 'ja',
+      knownStages: null,
+      savedSet: new Set(),
+      pair: JA_EN,
+    });
+    assert.ok(htmlAdaptive.includes('tabindex="0"'));
+    assert.ok(htmlAdaptive.includes('role="button"'));
+    assert.ok(htmlAdaptive.includes('aria-expanded="false"'));
+    assert.ok(htmlAdaptive.includes('aria-label="Toggle furigana reading for 東京"'));
+
+    // Dynamic sync via syncShellPrefs / syncAdaptiveRubyTriggers
+    syncAdaptiveRubyTriggers(globalThis.document);
+    assert.equal(attrs.get('tabindex'), '0');
+    assert.equal(attrs.get('role'), 'button');
+    assert.equal(attrs.get('aria-expanded'), 'false');
+    assert.equal(attrs.get('aria-label'), 'Toggle furigana reading for 東京');
+
+    // Switching back to non-adaptive removes focusability and role
+    syncShellPrefs({
+      theme: 'paper',
+      size: 19.5,
+      readingMode: 'bilingual',
+      glossMode: 'adaptive',
+      readingAids: JA_EN.reading_aids,
+      getReadingAidMode: () => 'all',
+    });
+    assert.equal(attrs.has('tabindex'), false);
+    assert.equal(attrs.has('role'), false);
+    assert.equal(attrs.has('aria-expanded'), false);
+    assert.equal(attrs.has('aria-label'), false);
+  });
+
+  it('sets aria-hidden="true" on injected .ipa-cue elements in hydrateInlineIpaCuesForState', () => {
+    const inserted = [];
+    const wordEl = {
+      dataset: { word: 'bonjour' },
+      nextElementSibling: null,
+      insertAdjacentElement(pos, el) { inserted.push({ pos, el }); },
+    };
+    const proseEl = {
+      querySelectorAll: (sel) => (sel === '.w' ? [wordEl] : []),
+    };
+
+    globalThis.document = {
+      createElement(tag) {
+        const attrs = new Map();
+        return {
+          tagName: tag.toUpperCase(),
+          className: '',
+          textContent: '',
+          setAttribute(k, v) { attrs.set(k, String(v)); },
+          getAttribute(k) { return attrs.get(k) ?? null; },
+        };
+      },
+    };
+
+    cacheLocalEntry(
+      'bonjour',
+      { term: 'bonjour', lemma: 'bonjour', gloss: 'hello', ipa: '/bɔ̃ʒuʁ/', source: 'your deck' },
+      'fr-demo',
+      { pair: 'en-fr', activePair: 'en-es', skipGlobalGlossary: true },
+    );
+
+    hydrateInlineIpaCuesForState('fr-demo', { pair: EN_FR, article: { slug: 'fr-demo' } }, { pair: EN_FR, prose: proseEl });
+    assert.equal(inserted.length, 1);
+    assert.equal(inserted[0].el.className, 'ipa-cue');
+    assert.equal(inserted[0].el.getAttribute('aria-hidden'), 'true');
+  });
+
+  it('includes CSS rules for .aid-peek and top-anchored voices-popover-open toasts', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'packages/ui/static/style.css'), 'utf8');
+    assert.ok(css.includes('body.gloss-adaptive .prose .gloss.gloss-known.aid-peek'));
+    assert.ok(css.includes('body.aid-furigana-adaptive .w.stage-mature.aid-peek ruby.aid-furigana rt'));
+    assert.ok(css.includes('body.aid-pinyin-adaptive .w.stage-mature.aid-peek ruby.aid-pinyin rt'));
+    assert.ok(css.includes('body.aid-hanja-adaptive .w.stage-mature.aid-peek ruby.aid-hanja rt'));
+    assert.ok(css.includes('body.aid-furigana-adaptive .en ruby.aid-furigana.aid-peek rt'));
+    assert.ok(css.includes('body.voices-popover-open .toasts'));
+    assert.ok(css.includes('body.is-reading.voices-popover-open .toasts'));
+  });
+});

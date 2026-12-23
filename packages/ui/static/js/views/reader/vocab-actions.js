@@ -112,14 +112,44 @@ export function promoteStage(map, key, stage) {
   return { changed: false, crossedMature: false };
 }
 
+export function focusSaveButtonState(term, saved) {
+  const cleanTerm = String(term || '').trim();
+  if (saved) {
+    return {
+      text: 'Saved',
+      title: 'Saved in your deck',
+      ariaLabel: cleanTerm ? `Saved ${cleanTerm} in your deck` : 'Saved in your deck',
+      disabled: true,
+    };
+  }
+  return {
+    text: 'Save',
+    title: 'Save to your deck',
+    ariaLabel: cleanTerm ? `Save ${cleanTerm} to your deck` : 'Save to your deck',
+    disabled: false,
+  };
+}
+
+export function applyFocusSaveButtonState(button, term, saved) {
+  if (!button) return;
+  const state = focusSaveButtonState(term, saved);
+  button.disabled = state.disabled;
+  button.textContent = state.text;
+  button.title = state.title;
+  button.setAttribute?.('aria-label', state.ariaLabel);
+}
+
 export function syncSavedFocusButtons(activeState, pair, root = null) {
   const scope = root || (typeof document !== 'undefined' ? document : null);
   if (!scope || typeof scope.querySelectorAll !== 'function') return;
   $$('.rail [data-save-term]', scope).forEach((button) => {
-    if (button.disabled) return;
-    if (isFocusTermSaved(button.dataset?.saveTerm, activeState.knownStages, activeState.saved, pair)) {
-      button.disabled = true;
-      button.textContent = 'Saved';
+    const term = button.dataset?.saveTerm || '';
+    if (button.disabled) {
+      applyFocusSaveButtonState(button, term, true);
+      return;
+    }
+    if (isFocusTermSaved(term, activeState.knownStages, activeState.saved, pair)) {
+      applyFocusSaveButtonState(button, term, true);
     }
   });
 }
@@ -136,9 +166,10 @@ export function refreshAdaptiveGlosses(activeState, proseEl = null, onInvalidate
     glossEl.classList.toggle('gloss-known', known);
     if (known) {
       const wordLabel = plainPrev.trim();
+      const expanded = glossEl.classList.contains('gloss-peek') || glossEl.classList.contains('aid-peek');
       glossEl.setAttribute('tabindex', '0');
       glossEl.setAttribute('role', 'button');
-      glossEl.setAttribute('aria-expanded', String(glossEl.classList.contains('gloss-peek')));
+      glossEl.setAttribute('aria-expanded', String(expanded));
       glossEl.setAttribute('aria-label', `Toggle gloss for ${wordLabel}`);
       glossEl.title = 'Known word — hover or tap to peek';
     } else {
@@ -147,7 +178,7 @@ export function refreshAdaptiveGlosses(activeState, proseEl = null, onInvalidate
       glossEl.removeAttribute('aria-expanded');
       glossEl.removeAttribute('aria-label');
       glossEl.removeAttribute('title');
-      glossEl.classList.remove('gloss-peek');
+      glossEl.classList.remove('gloss-peek', 'aid-peek');
     }
   });
   onInvalidateOffsets?.();
@@ -424,6 +455,7 @@ export function hydrateInlineIpaCuesForState(slug, readerState, options = {}) {
     if (!entry || !entry.ipa) return;
     const cue = document.createElement('span');
     cue.className = 'ipa-cue';
+    cue.setAttribute?.('aria-hidden', 'true');
     cue.textContent = String(entry.ipa);
     el.insertAdjacentElement('afterend', cue);
     inserted += 1;

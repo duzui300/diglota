@@ -4,6 +4,7 @@
 
 export const APP_EVENTS = Object.freeze({
   PAIR_CHANGED: 'diglota:pair-changed',
+  READER_PAIR_CHANGED: 'diglota:reader-pair-changed',
   WORD_SAVED: 'diglota:word-saved',
   LIBRARY_CHANGED: 'diglota:library-changed',
   READING_MODE_CHANGED: 'diglota:reading-mode-changed',
@@ -33,6 +34,14 @@ export function emitPairChanged(pairId) {
 
 export function onPairChanged(handler) {
   return subscribeEvent(APP_EVENTS.PAIR_CHANGED, handler);
+}
+
+export function emitReaderPairChanged(pair) {
+  emitEvent(APP_EVENTS.READER_PAIR_CHANGED, { pair: pair || null, pairId: pair?.id || null });
+}
+
+export function onReaderPairChanged(handler) {
+  return subscribeEvent(APP_EVENTS.READER_PAIR_CHANGED, handler);
 }
 
 export function emitWordSaved(detail) {
