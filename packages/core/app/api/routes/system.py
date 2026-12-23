@@ -56,8 +56,8 @@ def status() -> dict[str, Any]:
     describe["new_ready"] = application.store.new_ready_count(language_pair=pair_id)
     describe["language"] = pair.to_dict()
     describe["active_pair"] = pair_id
-    describe["languages"] = [p.to_dict() for p in list_pairs()]
-    describe["profiles"] = [p.to_dict() for p in list_profiles()]
+    describe["languages"] = [p.to_summary_dict() for p in list_pairs()]
+    describe["profiles"] = [p.to_summary_dict() for p in list_profiles()]
     return describe
 
 

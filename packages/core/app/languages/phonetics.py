@@ -13,6 +13,7 @@ Provides:
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 
@@ -33,6 +34,9 @@ _PROSE_WORDS = frozenset({
 
 _NON_ASCII_RE = re.compile(r"[^\x00-\x7f]")
 _HAS_PHONETIC_LETTER_RE = re.compile(r"[a-z\u0250-\u02af\u1d00-\u1dbfæçðøħŋœβθχʎ]")
+_VALID_IPA_RE = re.compile(
+    rf"[a-z\u0250-\u02ff\u0300-\u036f\u1d00-\u1dbf{re.escape(''.join(sorted(_EXTRA_IPA_CHARS)))}]+"
+)
 
 
 def _is_valid_ipa_char(ch: str) -> bool:
@@ -65,7 +69,7 @@ def normalize_ipa(raw: str | None) -> str | None:
     text = " ".join(text.split())
     if not text or len(text) > _MAX_IPA_LEN:
         return None
-    if not all(_is_valid_ipa_char(ch) for ch in text):
+    if _VALID_IPA_RE.fullmatch(text) is None:
         return None
     if not _HAS_PHONETIC_LETTER_RE.search(text):
         return None
@@ -312,12 +316,25 @@ def spanish_to_ipa(text: str | None) -> str | None:
 
 from .phonetics_fr import french_to_ipa  # noqa: E402
 
+_MAX_CACHEABLE_INPUT_LEN = 256
+
+
+@functools.lru_cache(maxsize=8192)
+def _deterministic_ipa_cached(text: str, lang_code: str) -> str | None:
+    if lang_code == "es":
+        return spanish_to_ipa(text)
+    if lang_code == "fr":
+        return french_to_ipa(text)
+    return None
+
 
 def deterministic_ipa(text: str | None, lang_code: str | None) -> str | None:
     """Return deterministic normalized ``/.../`` IPA for supported languages."""
-    code = (lang_code or "").strip().lower()
-    if code == "es":
-        return normalize_ipa(spanish_to_ipa(text))
-    if code == "fr":
-        return normalize_ipa(french_to_ipa(text))
-    return None
+    if not text or not isinstance(text, str) or not lang_code or not isinstance(lang_code, str):
+        return None
+    code = lang_code.strip().lower()
+    if code not in ("es", "fr"):
+        return None
+    if len(text) > _MAX_CACHEABLE_INPUT_LEN:
+        return spanish_to_ipa(text) if code == "es" else french_to_ipa(text)
+    return _deterministic_ipa_cached(text, code)

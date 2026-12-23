@@ -20,10 +20,10 @@ import {
 import {
   baseName,
   baseTextAttrs,
+  ensureLanguagePairDetails,
   getLanguagePair,
   pairLabel,
   proseDirection,
-  resolveLanguagePair,
   targetName,
   targetTextAttrs,
 } from '../lib/language.js';
@@ -386,11 +386,14 @@ export async function viewReader(slug) {
   });
 
   let article;
+  let articlePair;
   try {
     article = await api(
       `/api/article/${encodeURIComponent(slug)}`,
       controller ? { signal: controller.signal } : {},
     );
+    if (gen !== readerFetchGen) return;
+    articlePair = await ensureLanguagePairDetails(article.language_pair, api);
   } catch (err) {
     if (err?.name === 'AbortError' || gen !== readerFetchGen) return;
     view.setAttribute('aria-busy', 'false');
@@ -404,7 +407,6 @@ export async function viewReader(slug) {
 
   const progress = article.progress || {};
   const globalPair = getLanguagePair();
-  const articlePair = resolveLanguagePair(article.language_pair);
   const isCrossPair = Boolean(
     article.language_pair
     && String(articlePair.id || '').toLowerCase() !== String(globalPair.id || '').toLowerCase(),

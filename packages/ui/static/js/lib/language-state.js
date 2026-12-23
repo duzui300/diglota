@@ -4,6 +4,9 @@ import { DEFAULT_PAIR } from './default-pair.js';
 let activePair = clonePair(DEFAULT_PAIR);
 let availablePairs = [clonePair(DEFAULT_PAIR)];
 let availableProfiles = [cloneProfile(DEFAULT_PAIR.base), cloneProfile(DEFAULT_PAIR.target)];
+const fullProfilesByCode = new Map();
+let fullProfilesLoaded = false;
+let fullProfilesPromise = null;
 
 const pairChangeListeners = new Set();
 
@@ -81,6 +84,129 @@ function mergeProfile(fallback, incoming) {
   };
 }
 
+function normalizeCode(code) {
+  return String(code || '').trim().toLowerCase();
+}
+
+function isFullProfilePayload(profile) {
+  if (!profile || typeof profile !== 'object') return false;
+  return (
+    Array.isArray(profile.stopwords)
+    && Array.isArray(profile.abbreviations)
+    && typeof profile.accent_chars === 'string'
+    && Boolean(profile.stem_rules && typeof profile.stem_rules === 'object')
+  );
+}
+
+function recordFullProfile(profile) {
+  if (!isFullProfilePayload(profile)) return;
+  const code = normalizeCode(profile.code);
+  if (code) fullProfilesByCode.set(code, cloneProfile(profile));
+}
+
+function hydrateProfileEntry(profile) {
+  if (!profile || typeof profile !== 'object') return profile;
+  const code = normalizeCode(profile.code);
+  if (isFullProfilePayload(profile)) {
+    recordFullProfile(profile);
+    return cloneProfile(profile);
+  }
+  const cachedFull = code ? fullProfilesByCode.get(code) : null;
+  return cachedFull ? mergeProfile(cachedFull, profile) : cloneProfile(profile);
+}
+
+function findAvailableProfile(code) {
+  const needle = normalizeCode(code);
+  if (!needle) return null;
+  return availableProfiles.find((p) => normalizeCode(p?.code) === needle) || null;
+}
+
+function enrichProfileFromAvailable(profile) {
+  if (!profile || typeof profile !== 'object') return profile;
+  if (isFullProfilePayload(profile)) {
+    recordFullProfile(profile);
+    return cloneProfile(profile);
+  }
+  const match = findAvailableProfile(profile.code);
+  if (match) return mergeProfile(match, profile);
+  const cachedFull = fullProfilesByCode.get(normalizeCode(profile.code));
+  return cachedFull ? mergeProfile(cachedFull, profile) : cloneProfile(profile);
+}
+
+function hydratePairFromProfiles(pair) {
+  return {
+    ...pair,
+    base: enrichProfileFromAvailable(pair.base),
+    target: enrichProfileFromAvailable(pair.target),
+    reading_aids: Array.isArray(pair.reading_aids) ? cloneAids(pair.reading_aids) : undefined,
+  };
+}
+
+export function resetFullProfileCache() {
+  fullProfilesByCode.clear();
+  fullProfilesLoaded = false;
+  fullProfilesPromise = null;
+}
+
+export function hasFullLanguagePairMetadata(pairOrId) {
+  const resolved = resolveLanguagePair(pairOrId, { fallback: null });
+  if (!resolved || !resolved.base?.code || !resolved.target?.code) return false;
+  return (
+    fullProfilesByCode.has(normalizeCode(resolved.base.code))
+    && fullProfilesByCode.has(normalizeCode(resolved.target.code))
+  );
+}
+
+function hydrateFullProfiles(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  let sawFullProfile = false;
+  if (Array.isArray(payload.profiles) && payload.profiles.length) {
+    const valid = payload.profiles.filter((p) => p && typeof p === 'object' && p.code && p.name);
+    for (const p of valid) {
+      if (isFullProfilePayload(p)) sawFullProfile = true;
+    }
+    if (valid.length) {
+      availableProfiles = valid.map(hydrateProfileEntry);
+    }
+  }
+  const list = Array.isArray(payload.pairs)
+    ? payload.pairs
+    : (Array.isArray(payload.languages) ? payload.languages : null);
+  if (list && list.length) {
+    for (const pair of list) {
+      if (pair?.base) recordFullProfile(pair.base);
+      if (pair?.target) recordFullProfile(pair.target);
+    }
+    availablePairs = list
+      .filter((p) => p && typeof p === 'object' && p.id && p.target && p.base)
+      .map(hydratePairFromProfiles);
+  } else if (availablePairs.length) {
+    availablePairs = availablePairs.map(hydratePairFromProfiles);
+  }
+  if (sawFullProfile) fullProfilesLoaded = true;
+}
+
+export async function ensureLanguagePairDetails(pairOrId, fetcher, { url = '/api/languages' } = {}) {
+  if (!pairOrId || typeof pairOrId === 'object') return resolveLanguagePair(pairOrId);
+  if (hasFullLanguagePairMetadata(pairOrId) || fullProfilesLoaded) {
+    return resolveLanguagePair(pairOrId);
+  }
+  if (typeof fetcher !== 'function') return resolveLanguagePair(pairOrId);
+
+  if (!fullProfilesPromise) {
+    fullProfilesPromise = (async () => {
+      const payload = await fetcher(url);
+      hydrateFullProfiles(payload);
+    })().catch(() => {
+      // Non-fatal: fall back to slim profile metadata when /api/languages is unavailable.
+    }).finally(() => {
+      fullProfilesPromise = null;
+    });
+  }
+  await fullProfilesPromise;
+  return resolveLanguagePair(pairOrId);
+}
+
 export function getLanguagePair() {
   return activePair;
 }
@@ -129,6 +255,8 @@ function emptyProfileDefaults(overrides) {
 
 export function setLanguagePair(pair) {
   if (!pair || typeof pair !== 'object') return activePair;
+  recordFullProfile(pair.base);
+  recordFullProfile(pair.target);
   const baseDefaults = pair.base && pair.base.code && pair.base.code !== DEFAULT_PAIR.base.code
     ? emptyProfileDefaults({ code: 'en', name: 'English', native_name: 'English', tts_rate: 1.0 })
     : DEFAULT_PAIR.base;
@@ -194,16 +322,30 @@ export function pairLabel(pair = activePair) {
 
 export function hydrateLanguage(payload) {
   if (!payload || typeof payload !== 'object') return activePair;
+  for (const rawPair of [payload.active, payload.language, payload.pair, payload.language_pair, payload]) {
+    if (rawPair && typeof rawPair === 'object' && (rawPair.base || rawPair.target)) {
+      recordFullProfile(rawPair.base);
+      recordFullProfile(rawPair.target);
+    }
+  }
+  if (Array.isArray(payload.profiles) && payload.profiles.length) {
+    const valid = payload.profiles.filter((p) => p && typeof p === 'object' && p.code && p.name);
+    if (valid.some((p) => isFullProfilePayload(p))) {
+      fullProfilesLoaded = true;
+    }
+    availableProfiles = valid.map(hydrateProfileEntry);
+  }
   const list = Array.isArray(payload.pairs)
     ? payload.pairs
     : (Array.isArray(payload.languages) ? payload.languages : null);
   if (list && list.length) {
-    availablePairs = list.filter((p) => p && typeof p === 'object' && p.id && p.target && p.base);
-  }
-  if (Array.isArray(payload.profiles) && payload.profiles.length) {
-    availableProfiles = payload.profiles
-      .filter((p) => p && typeof p === 'object' && p.code && p.name)
-      .map(cloneProfile);
+    for (const p of list) {
+      if (p?.base) recordFullProfile(p.base);
+      if (p?.target) recordFullProfile(p.target);
+    }
+    availablePairs = list
+      .filter((p) => p && typeof p === 'object' && p.id && p.target && p.base)
+      .map(hydratePairFromProfiles);
   }
 
   let candidate = null;
@@ -341,7 +483,10 @@ export function syncLanguageLabels() {
   }
   const switcher = document.getElementById('pair-switcher');
   if (switcher) {
-    const pairs = availablePairs.length ? availablePairs : [activePair];
+    const pairs = availablePairs.length ? [...availablePairs] : [activePair];
+    if (activePair?.id && !pairs.some((p) => p && p.id === activePair.id)) {
+      pairs.push(activePair);
+    }
     const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
     if (switcher.dataset.pairs !== desired) {
       switcher.innerHTML = pairs.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`).join('');

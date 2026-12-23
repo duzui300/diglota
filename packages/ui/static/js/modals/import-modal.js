@@ -102,7 +102,11 @@ function importSourceHtml(prefill, titleHint, sourceUrl = '') {
   const paste = importMode === 'paste';
   const active = getLanguagePair();
   const pairs = getAvailablePairs();
-  const pairOptions = (pairs.length ? pairs : [active])
+  const optionPairs = pairs.length ? [...pairs] : [active];
+  if (active?.id && !optionPairs.some((p) => p && p.id === active.id)) {
+    optionPairs.push(active);
+  }
+  const pairOptions = optionPairs
     .map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === active.id ? 'selected' : ''}>${escapeHtml(pairLabel(p))}</option>`)
     .join('');
 
