@@ -8,13 +8,29 @@
  */
 
 const DEFAULT_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
-const KOKORO_CDN_URL = 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm';
+const KOKORO_VENDOR_DIR_URL = new URL('../../vendor/kokoro/', import.meta.url).href;
+const KOKORO_MODULE_URL = new URL('../../vendor/kokoro/index.js', import.meta.url).href;
 
 let ttsInstance = null;
 let loadedModelId = '';
 let activeDevice = 'wasm';
 let loadPromise = null;
 let loadGeneration = 0;
+let runtimeLoaderOverride = null;
+
+/**
+ * Test-only dependency injection hook so unit tests can mock the Kokoro
+ * runtime without passing untrusted module URLs over postMessage.
+ */
+export function setKokoroRuntimeLoaderForTests(loader) {
+  runtimeLoaderOverride = typeof loader === 'function' ? loader : null;
+}
+
+function assertNoCustomModuleUrl(msg) {
+  if (msg && msg.moduleUrl !== undefined && msg.moduleUrl !== null && String(msg.moduleUrl).trim() !== '') {
+    throw new Error('Custom moduleUrl overrides are not permitted.');
+  }
+}
 
 function encodePcmToWav(float32Samples, sampleRate) {
   const numSamples = float32Samples.length;
@@ -64,7 +80,7 @@ async function detectDevice() {
   return 'wasm';
 }
 
-function ensureModelLoaded(modelId, moduleUrl) {
+function ensureModelLoaded(modelId) {
   const targetModel = String(modelId || DEFAULT_MODEL_ID).trim() || DEFAULT_MODEL_ID;
   if (ttsInstance && loadedModelId === targetModel) {
     return Promise.resolve(ttsInstance);
@@ -93,9 +109,14 @@ function ensureModelLoaded(modelId, moduleUrl) {
       device: preferredDevice,
     });
 
-    const mod = await import(/* @vite-ignore */ moduleUrl || KOKORO_CDN_URL);
+    const mod = runtimeLoaderOverride
+      ? await runtimeLoaderOverride()
+      : await import(/* @vite-ignore */ KOKORO_MODULE_URL);
     if (gen !== loadGeneration) {
       throw new Error('Model download canceled.');
+    }
+    if (mod?.env && typeof mod.env === 'object') {
+      mod.env.wasmPaths = KOKORO_VENDOR_DIR_URL;
     }
     const KokoroTTS = mod?.KokoroTTS || mod?.default?.KokoroTTS || mod?.default;
     if (!KokoroTTS || typeof KokoroTTS.from_pretrained !== 'function') {
@@ -184,7 +205,8 @@ self.addEventListener('message', async (event) => {
 
   if (type === 'load') {
     try {
-      await ensureModelLoaded(msg.model, msg.moduleUrl);
+      assertNoCustomModuleUrl(msg);
+      await ensureModelLoaded(msg.model);
       self.postMessage({
         type: 'loaded',
         id,
@@ -203,7 +225,8 @@ self.addEventListener('message', async (event) => {
 
   if (type === 'synthesize') {
     try {
-      const instance = await ensureModelLoaded(msg.model, msg.moduleUrl);
+      assertNoCustomModuleUrl(msg);
+      const instance = await ensureModelLoaded(msg.model);
       const voice = String(msg.voice || 'af_heart').trim() || 'af_heart';
       const text = String(msg.text || '').trim();
       if (!text) {

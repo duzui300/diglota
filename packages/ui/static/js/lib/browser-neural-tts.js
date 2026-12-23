@@ -42,6 +42,8 @@ let worker = null;
 let workerFactory = null;
 let reqSeq = 0;
 const pendingRequests = new Map();
+const synthesisQueue = [];
+let activeSynthesis = null;
 const stateListeners = new Set();
 
 let state = {
@@ -107,9 +109,62 @@ function createAbortError(message = 'The operation was aborted.') {
 }
 
 function rejectAllPending(err) {
+  while (synthesisQueue.length > 0) {
+    const queued = synthesisQueue.shift();
+    queued.cleanup?.();
+    try { queued.reject(err); } catch {}
+  }
+  if (activeSynthesis) {
+    const current = activeSynthesis;
+    activeSynthesis = null;
+    current.cleanup?.();
+    if (!current.abandoned) {
+      try { current.reject(err); } catch {}
+    }
+  }
   for (const [id, entry] of pendingRequests.entries()) {
     pendingRequests.delete(id);
     try { entry.reject(err); } catch {}
+  }
+}
+
+function pickNextQueuedSynthesisIndex() {
+  for (let i = 0; i < synthesisQueue.length; i += 1) {
+    if (synthesisQueue[i].priority === 'active') return i;
+  }
+  return synthesisQueue.length > 0 ? 0 : -1;
+}
+
+function drainSynthesisQueue() {
+  while (!activeSynthesis && synthesisQueue.length > 0) {
+    const idx = pickNextQueuedSynthesisIndex();
+    if (idx < 0) return;
+    const entry = synthesisQueue.splice(idx, 1)[0];
+    if (entry.signal?.aborted) {
+      entry.cleanup?.();
+      try { entry.reject(createAbortError()); } catch {}
+      continue;
+    }
+    let w;
+    try {
+      w = ensureWorker();
+    } catch (err) {
+      entry.cleanup?.();
+      try { entry.reject(err); } catch {}
+      continue;
+    }
+    const id = ++reqSeq;
+    entry.id = id;
+    entry.dispatched = true;
+    activeSynthesis = entry;
+    try {
+      w.postMessage({ ...entry.payload, id });
+      return;
+    } catch (err) {
+      activeSynthesis = null;
+      entry.cleanup?.();
+      try { entry.reject(err); } catch {}
+    }
   }
 }
 
@@ -157,6 +212,32 @@ function ensureWorker() {
         device: String(msg.device || state.device || 'wasm'),
         error: '',
       });
+      return;
+    }
+    if (activeSynthesis && msg.id === activeSynthesis.id) {
+      const current = activeSynthesis;
+      activeSynthesis = null;
+      current.cleanup?.();
+      if (!current.abandoned) {
+        if (msg.type === 'audio') {
+          const wavBuffer = msg.wavBuffer;
+          const blob = new Blob([wavBuffer], { type: 'audio/wav' });
+          current.resolve({
+            blob,
+            sampleRate: Number(msg.sampleRate) || 24000,
+            duration: Number(msg.duration) || 0,
+          });
+        } else if (msg.type === 'canceled') {
+          current.reject(createAbortError('Model download canceled.'));
+        } else if (msg.type === 'error') {
+          const errMsg = String(msg.error || 'Browser neural TTS failed.');
+          if (state.status !== 'ready') {
+            setState({ status: 'error', error: errMsg });
+          }
+          current.reject(new Error(errMsg));
+        }
+      }
+      drainSynthesisQueue();
       return;
     }
     const entry = msg.id ? pendingRequests.get(msg.id) : null;
@@ -340,20 +421,65 @@ export async function clearBrowserNeuralCache() {
   return { cleared: deleted };
 }
 
-export async function synthesizeBrowserNeural(text, { voice = '', lang = '', model = DEFAULT_BROWSER_NEURAL_MODEL, signal } = {}) {
+function enqueueSynthesisRequest(payload, { signal, priority = 'active' } = {}) {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  ensureWorker();
+  const normPriority = priority === 'prefetch' ? 'prefetch' : 'active';
+  return new Promise((resolve, reject) => {
+    const entry = {
+      id: 0,
+      payload,
+      priority: normPriority,
+      signal: signal || null,
+      dispatched: false,
+      abandoned: false,
+      resolve,
+      reject,
+      cleanup: null,
+    };
+    const onAbort = () => {
+      entry.cleanup?.();
+      if (!entry.dispatched) {
+        const idx = synthesisQueue.indexOf(entry);
+        if (idx >= 0) synthesisQueue.splice(idx, 1);
+        reject(createAbortError());
+        return;
+      }
+      if (activeSynthesis === entry && !entry.abandoned) {
+        entry.abandoned = true;
+        reject(createAbortError());
+      }
+    };
+    entry.cleanup = () => {
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    synthesisQueue.push(entry);
+    drainSynthesisQueue();
+  });
+}
+
+export async function synthesizeBrowserNeural(
+  text,
+  { voice = '', lang = '', model = DEFAULT_BROWSER_NEURAL_MODEL, signal, priority = 'active' } = {},
+) {
   const cleaned = String(text || '').trim();
   if (!cleaned) {
     throw new Error('Text to synthesize must not be empty.');
   }
   const effVoice = String(voice || '').trim() || defaultKokoroVoiceForLang(lang);
-  const result = await sendWorkerRequest(
+  const result = await enqueueSynthesisRequest(
     {
       type: 'synthesize',
       text: cleaned,
       voice: effVoice,
       model: model || DEFAULT_BROWSER_NEURAL_MODEL,
     },
-    { signal },
+    { signal, priority },
   );
   return result.blob;
 }

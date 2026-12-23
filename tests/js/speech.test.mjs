@@ -1,6 +1,7 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -1407,12 +1408,13 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
       },
     });
 
-    // Dynamic mock kokoro-js module that fails on webgpu and succeeds on wasm
-    const mockModuleCode = `
-      globalThis.__kokoroWorkerCalls = [];
-      export const KokoroTTS = {
+    const loadCalls = [];
+    const mockEnv = { wasmPaths: '' };
+    const mockRuntime = {
+      env: mockEnv,
+      KokoroTTS: {
         async from_pretrained(modelId, opts) {
-          globalThis.__kokoroWorkerCalls.push({ modelId, device: opts.device, dtype: opts.dtype });
+          loadCalls.push({ modelId, device: opts.device, dtype: opts.dtype });
           if (opts.device === 'webgpu') {
             throw new Error('WebGPU OOM');
           }
@@ -1423,12 +1425,13 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
             },
           };
         },
-      };
-    `;
-    const moduleUrl = `data:text/javascript;base64,${Buffer.from(mockModuleCode, 'utf8').toString('base64')}`;
+      },
+    };
 
+    let workerMod;
     try {
-      await import(`../../packages/ui/static/js/lib/kokoro-worker.js?test=${Date.now()}`);
+      workerMod = await import(`../../packages/ui/static/js/lib/kokoro-worker.js?test=${Date.now()}`);
+      workerMod.setKokoroRuntimeLoaderForTests(async () => mockRuntime);
       const onMessage = listeners.get('message')?.[0];
       assert.equal(typeof onMessage, 'function', 'worker must register message listener');
 
@@ -1440,7 +1443,6 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
           text: 'Primera oración',
           voice: 'ef_dora',
           model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
-          moduleUrl,
         },
       });
       const p2 = onMessage({
@@ -1450,19 +1452,19 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
           text: 'Segunda oración',
           voice: 'ef_dora',
           model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
-          moduleUrl,
         },
       });
       await Promise.all([p1, p2]);
 
       assert.deepEqual(
-        globalThis.__kokoroWorkerCalls,
+        loadCalls,
         [
           { modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX', device: 'webgpu', dtype: 'fp32' },
           { modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX', device: 'wasm', dtype: 'q8' },
         ],
         'must coalesce concurrent loads and retry with wasm/q8 when webgpu fails',
       );
+      assert.match(mockEnv.wasmPaths, /\/vendor\/kokoro\/$/, 'worker must point ONNX wasmPaths at local vendor directory');
       const errors = workerMessages.filter((m) => m.type === 'error');
       assert.equal(errors.length, 0, `unexpected worker errors: ${JSON.stringify(errors)}`);
       const audios = workerMessages.filter((m) => m.type === 'audio');
@@ -1470,7 +1472,7 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
       const readyMsg = workerMessages.find((m) => m.type === 'ready');
       assert.equal(readyMsg?.device, 'wasm');
     } finally {
-      delete globalThis.__kokoroWorkerCalls;
+      workerMod?.setKokoroRuntimeLoaderForTests(null);
       if (origSelf === undefined) delete globalThis.self;
       else globalThis.self = origSelf;
       if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
@@ -1838,6 +1840,426 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
       globalThis.fetch = prevFetch;
       globalThis.document = prevDoc;
       globalThis.window = prevWin;
+    }
+  });
+});
+
+describe('Wave 15B: Kokoro local bundling, moduleUrl rejection, single-flight queue, and deferred prefetch', () => {
+  it('rejects https://, http://, and data: moduleUrl overrides in kokoro-worker and never imports external CDN URLs', async () => {
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const workerMessages = [];
+    const listeners = new Map();
+    const interceptedExternalUrls = [];
+    const resolvedVendorUrls = [];
+
+    // Confirm vendored local assets exist on disk
+    const vendorDir = path.join(ROOT, 'packages/ui/static/vendor/kokoro');
+    assert.equal(fs.existsSync(path.join(vendorDir, 'index.js')), true, 'vendored kokoro index.js must exist');
+    assert.equal(
+      fs.existsSync(path.join(vendorDir, 'ort-wasm-simd-threaded.jsep.mjs')),
+      true,
+      'vendored ort-wasm .mjs must exist',
+    );
+    assert.equal(
+      fs.existsSync(path.join(vendorDir, 'ort-wasm-simd-threaded.jsep.wasm')),
+      true,
+      'vendored ort-wasm .wasm must exist',
+    );
+
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      postMessage(msg) {
+        workerMessages.push(msg);
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+
+    const hook = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier.startsWith('https://') || specifier.startsWith('http://') || specifier.startsWith('data:')) {
+          interceptedExternalUrls.push(specifier);
+          throw new Error(`Blocked external import: ${specifier}`);
+        }
+        if (specifier.endsWith('/vendor/kokoro/index.js')) {
+          resolvedVendorUrls.push(specifier);
+          return { url: 'kokoro-local-stub://index.js', shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      },
+      load(url, context, nextLoad) {
+        if (url === 'kokoro-local-stub://index.js') {
+          return {
+            format: 'module',
+            shortCircuit: true,
+            source: `
+              export const env = { wasmPaths: '' };
+              export const KokoroTTS = {
+                async from_pretrained() {
+                  return {
+                    async generate() {
+                      return { audio: new Float32Array([0.1, -0.1]), sampling_rate: 24000 };
+                    },
+                  };
+                },
+              };
+            `,
+          };
+        }
+        return nextLoad(url, context);
+      },
+    });
+
+    try {
+      await import(`../../packages/ui/static/js/lib/kokoro-worker.js?wave15b=${Date.now()}`);
+      const onMessage = listeners.get('message')?.[0];
+      assert.equal(typeof onMessage, 'function');
+
+      // Default load resolves local vendor bundle and never hits CDN
+      await onMessage({ data: { type: 'load', id: 1 } });
+      assert.equal(interceptedExternalUrls.length, 0, 'default load must never import http/https/data URLs');
+      assert.equal(resolvedVendorUrls.length, 1, 'default load must import local vendor/kokoro/index.js');
+      assert.ok(
+        workerMessages.some((m) => m.type === 'loaded' && m.id === 1),
+        'default load should succeed via local vendor bundle',
+      );
+
+      // Malicious moduleUrl overrides on load & synthesize must be rejected without calling import()
+      const maliciousUrls = [
+        'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm',
+        'http://127.0.0.1:9999/evil.js',
+        'data:text/javascript;base64,ZXhwb3J0IGNvbnN0IEtva29yb1RUUyA9IHt9Ow==',
+      ];
+      let nextId = 10;
+      for (const badUrl of maliciousUrls) {
+        const loadId = nextId++;
+        await onMessage({ data: { type: 'load', id: loadId, model: 'canary', moduleUrl: badUrl } });
+        const loadErr = workerMessages.find((m) => m.type === 'error' && m.id === loadId);
+        assert.ok(loadErr, `load must reject moduleUrl=${badUrl}`);
+        assert.match(loadErr.error, /not permitted/i);
+
+        const synthId = nextId++;
+        await onMessage({
+          data: { type: 'synthesize', id: synthId, text: 'hola', voice: 'ef_dora', moduleUrl: badUrl },
+        });
+        const synthErr = workerMessages.find((m) => m.type === 'error' && m.id === synthId);
+        assert.ok(synthErr, `synthesize must reject moduleUrl=${badUrl}`);
+        assert.match(synthErr.error, /not permitted/i);
+      }
+      assert.equal(interceptedExternalUrls.length, 0, 'rejected moduleUrl overrides must never reach import()');
+    } finally {
+      hook.deregister();
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+
+  it('drops aborted queued synthesizeBrowserNeural calls with zero postMessage calls and resolves active request', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const posted = [];
+    const inflight = [];
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'synthesize') {
+            inflight.push({
+              msg,
+              finish: () => emit('message', {
+                type: 'audio',
+                id: msg.id,
+                wavBuffer: new ArrayBuffer(64),
+                sampleRate: 24000,
+                duration: 0.2,
+              }),
+            });
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    try {
+      const c0 = new AbortController();
+      const p0 = neural.synthesizeBrowserNeural('Sentence 0', { lang: 'es', signal: c0.signal, priority: 'active' });
+      assert.equal(posted.length, 1, 'first active request dispatches immediately');
+
+      // Enqueue 5 intermediate requests and abort them before Sentence 0 finishes
+      const abortedControllers = [];
+      const abortedPromises = [];
+      for (let i = 1; i <= 5; i += 1) {
+        const ctrl = new AbortController();
+        abortedControllers.push(ctrl);
+        abortedPromises.push(
+          neural.synthesizeBrowserNeural(`Sentence ${i}`, { lang: 'es', signal: ctrl.signal, priority: 'active' }),
+        );
+      }
+      const cFinal = new AbortController();
+      const pFinal = neural.synthesizeBrowserNeural('Sentence final', {
+        lang: 'es',
+        signal: cFinal.signal,
+        priority: 'active',
+      });
+
+      // Abort the in-flight request and all 5 queued intermediate requests
+      c0.abort();
+      for (const ctrl of abortedControllers) ctrl.abort();
+
+      await assert.rejects(p0, (err) => err?.name === 'AbortError');
+      for (const p of abortedPromises) {
+        await assert.rejects(p, (err) => err?.name === 'AbortError');
+      }
+
+      // Single-flight: worker still only received Sentence 0
+      assert.deepEqual(posted.map((m) => m.text), ['Sentence 0']);
+
+      // Complete Sentence 0 in worker -> abandoned reply discarded, Sentence final dispatches next
+      inflight.shift().finish();
+      assert.deepEqual(
+        posted.map((m) => m.text),
+        ['Sentence 0', 'Sentence final'],
+        'aborted queued entries must never be posted to worker',
+      );
+
+      inflight.shift().finish();
+      const finalBlob = await pFinal;
+      assert.equal(finalBlob.type, 'audio/wav');
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('preempts queued prefetch requests when an active synthesis request is queued', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const posted = [];
+    const inflight = [];
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'synthesize') {
+            inflight.push({
+              msg,
+              finish: () => emit('message', {
+                type: 'audio',
+                id: msg.id,
+                wavBuffer: new ArrayBuffer(48),
+                sampleRate: 24000,
+                duration: 0.1,
+              }),
+            });
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    try {
+      const pFirst = neural.synthesizeBrowserNeural('First', { lang: 'es', priority: 'active' });
+      const pPrefetch = neural.synthesizeBrowserNeural('Prefetch next', { lang: 'es', priority: 'prefetch' });
+      const pActive = neural.synthesizeBrowserNeural('Active jump', { lang: 'es', priority: 'active' });
+
+      assert.deepEqual(posted.map((m) => m.text), ['First']);
+
+      inflight.shift().finish();
+      await pFirst;
+      assert.deepEqual(
+        posted.map((m) => m.text),
+        ['First', 'Active jump'],
+        'active request must dispatch ahead of queued prefetch request',
+      );
+
+      inflight.shift().finish();
+      await pActive;
+      assert.deepEqual(posted.map((m) => m.text), ['First', 'Active jump', 'Prefetch next']);
+
+      inflight.shift().finish();
+      await pPrefetch;
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('rejects both in-flight and queued requests cleanly on cancelBrowserNeuralDownload and worker errors', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    let emitError = null;
+    let terminatedCount = 0;
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      emitError = (message) => {
+        for (const fn of listeners.get('error') || []) fn({ message });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage() {},
+        terminate() { terminatedCount += 1; },
+      };
+    });
+
+    try {
+      // 1. cancelBrowserNeuralDownload rejects both in-flight and queued requests with AbortError
+      const pInflight = neural.synthesizeBrowserNeural('In-flight 1', { lang: 'es' });
+      const pQueued = neural.synthesizeBrowserNeural('Queued 1', { lang: 'es', priority: 'prefetch' });
+      neural.cancelBrowserNeuralDownload();
+      await assert.rejects(pInflight, (err) => err?.name === 'AbortError');
+      await assert.rejects(pQueued, (err) => err?.name === 'AbortError');
+      assert.equal(terminatedCount, 1);
+
+      // 2. Worker error rejects both in-flight and queued requests with Error
+      const pInflight2 = neural.synthesizeBrowserNeural('In-flight 2', { lang: 'es' });
+      const pQueued2 = neural.synthesizeBrowserNeural('Queued 2', { lang: 'es', priority: 'prefetch' });
+      emitError('WASM runtime crashed');
+      await assert.rejects(pInflight2, /WASM runtime crashed/);
+      await assert.rejects(pQueued2, /WASM runtime crashed/);
+      assert.equal(terminatedCount, 2);
+      assert.equal(neural.getBrowserNeuralState().status, 'error');
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('defers prefetchNextRun in readAloud until active synthesis resolves and caches next sentence during playback', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+
+    const origAudio = globalThis.Audio;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+
+    const posted = [];
+    const inflight = [];
+    const audios = [];
+    let blobSeq = 0;
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'synthesize') {
+            inflight.push({
+              msg,
+              finish: () => emit('message', {
+                type: 'audio',
+                id: msg.id,
+                wavBuffer: new ArrayBuffer(64),
+                sampleRate: 24000,
+                duration: 0.5,
+              }),
+            });
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    globalThis.Audio = class FakeAudio {
+      constructor(src) {
+        this.src = src;
+        this.paused = true;
+        this.playbackRate = 1.0;
+        audios.push(this);
+      }
+      play() {
+        this.paused = false;
+        return Promise.resolve();
+      }
+      pause() {
+        this.paused = true;
+      }
+    };
+    URL.createObjectURL = () => `blob:wave15b-${++blobSeq}`;
+    URL.revokeObjectURL = () => {};
+
+    const s1 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Primera frase.')]);
+    const s2 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Segunda frase.')]);
+    const prevProseSentences = proseSentences;
+    proseSentences = [s1, s2];
+
+    try {
+      engine.setSpeechPair(EN_ES_PAIR);
+      readerMod.syncTtsConfig({ provider: 'browser_neural', ready: true });
+
+      const readPromise = readerMod.readAloud(s1);
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Before active synthesis resolves, ONLY sentence 1 should be requested (no prefetch yet)
+      assert.deepEqual(
+        posted.map((m) => m.text),
+        ['Primera frase.'],
+        'prefetchNextRun must not compete with active synthesis before active URL resolves',
+      );
+      assert.equal(audios.length, 0);
+
+      // Resolve sentence 1 -> audio starts playing AND prefetch for sentence 2 starts during playback
+      inflight.shift().finish();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(audios.length, 1, 'sentence 1 should begin playing');
+      assert.deepEqual(
+        posted.map((m) => m.text),
+        ['Primera frase.', 'Segunda frase.'],
+        'prefetchNextRun should start after active synthesis resolves while audio plays',
+      );
+
+      // Complete prefetch for sentence 2 while sentence 1 is still playing
+      inflight.shift().finish();
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Finish sentence 1 playback -> sentence 2 plays from cache with zero additional synthesize calls
+      audios[0].onended?.();
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(audios.length, 2, 'sentence 2 should play from prefetch cache');
+      assert.equal(posted.length, 2, 'sentence 2 must reuse cached audio without re-synthesizing');
+
+      audios[1].onended?.();
+      await readPromise;
+      assert.equal(readerMod.reader.state, 'idle');
+    } finally {
+      proseSentences = prevProseSentences;
+      readerMod.stopReading({ announceStatus: false });
+      readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      neural.resetBrowserNeuralForTests();
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
     }
   });
 });

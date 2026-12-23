@@ -382,6 +382,7 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier = 1.0, { slot 
       lang,
       model: DEFAULT_BROWSER_NEURAL_MODEL,
       signal,
+      priority: slot === 'prefetch' ? 'prefetch' : 'active',
     }).then(cacheBlobUrl)
     : fetch('/api/tts/speak', {
       method: 'POST',
