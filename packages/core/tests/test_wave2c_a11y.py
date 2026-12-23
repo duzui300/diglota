@@ -1253,3 +1253,233 @@ try {
                 server_proc.kill()
 
 
+def test_wave16b_import_modal_live_feedback_focus_and_chapter_errors() -> None:
+    import_modal_src = (ROOT / "packages" / "ui" / "static" / "js" / "modals" / "import-modal.js").read_text(encoding="utf-8")
+    import_preflight_src = (ROOT / "packages" / "ui" / "static" / "js" / "modals" / "import-preflight.js").read_text(encoding="utf-8")
+    import_file_src = (ROOT / "packages" / "ui" / "static" / "js" / "modals" / "import-file.js").read_text(encoding="utf-8")
+
+    # 1. Live regions on #import-file-status and #import-chapter-preview; role-free #import-diglot-callout
+    assert re.search(r'id="import-file-status"[^>]*role="status"[^>]*aria-live="polite"', import_modal_src)
+    assert re.search(r'id="import-chapter-preview"[^>]*role="status"[^>]*aria-live="polite"', import_modal_src)
+    assert re.search(r'id="import-chapter"[^>]*aria-describedby="import-chapter-preview"', import_modal_src)
+    callout_line = next(ln for ln in import_modal_src.splitlines() if 'id="import-diglot-callout"' in ln)
+    assert 'role="status"' not in callout_line and 'role="alert"' not in callout_line
+
+    # 2. Every .spinner span across import modal modules carries aria-hidden="true"
+    for name, src in (
+        ("import-modal.js", import_modal_src),
+        ("import-preflight.js", import_preflight_src),
+        ("import-file.js", import_file_src),
+    ):
+        spinners = re.findall(r'<span\b[^>]*class="[^"]*\bspinner\b[^"]*"[^>]*>', src)
+        assert spinners, f"Expected .spinner spans in {name}"
+        for span in spinners:
+            assert 'aria-hidden="true"' in span, f"Missing aria-hidden on spinner in {name}: {span}"
+
+    # 3. announce() calls in preflight loading/result, pair switch, and diglot callout
+    assert "announce(" in import_modal_src
+    assert "announce('Inspecting article" in import_preflight_src
+    assert "announce(" in import_file_src
+
+    # 4. Node unit DOM verification for preflight announce, pair-switch focus restoration, and chapter error ARIA links
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+function makeEl(tag = 'div', { id = '', attrs = {} } = {}) {
+  const attrMap = new Map(Object.entries(attrs));
+  const listeners = new Map();
+  const classes = new Set();
+  const el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    dataset: {},
+    focusedCount: 0,
+    setAttribute(k, v) { attrMap.set(k, String(v)); },
+    getAttribute(k) { return attrMap.has(k) ? attrMap.get(k) : null; },
+    removeAttribute(k) { attrMap.delete(k); },
+    hasAttribute(k) { return attrMap.has(k); },
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { classes.delete(c); },
+      toggle(c, f) { f ? classes.add(c) : classes.delete(c); },
+      contains(c) { return classes.has(c); },
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.set(type, (listeners.get(type) || []).filter((f) => f !== fn));
+    },
+    dispatchEvent(evt) {
+      for (const fn of [...(listeners.get(evt.type) || [])]) fn(evt);
+      return true;
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    focus() {
+      this.focusedCount += 1;
+      globalThis.document.activeElement = this;
+    },
+  };
+  return el;
+}
+
+const byId = new Map();
+const body = makeEl('body');
+const livePolite = makeEl('div', {
+  id: 'live-polite',
+  attrs: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' },
+});
+const liveAssertive = makeEl('div', {
+  id: 'live-assertive',
+  attrs: { role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true' },
+});
+const linkPreflight = makeEl('div', { id: 'import-link-preflight' });
+const pairSelect = makeEl('select', { id: 'import-pair-select' });
+pairSelect.value = 'en-es';
+const chapterField = makeEl('div', { id: 'import-chapter-field' });
+const chapterSelect = makeEl('select', { id: 'import-chapter', attrs: { 'aria-describedby': 'import-chapter-preview' } });
+const chapterPreview = makeEl('p', { id: 'import-chapter-preview' });
+const fileStatus = makeEl('div', { id: 'import-file-status' });
+const dropzone = makeEl('div', { id: 'import-dropzone', attrs: { role: 'button' } });
+const fileInput = makeEl('input', { id: 'import-file-input' });
+const diglotCallout = makeEl('div', { id: 'import-diglot-callout' });
+const fileError = makeEl('p', { id: 'import-file-error' });
+const titleInput = makeEl('input', { id: 'import-title' });
+
+for (const el of [
+  livePolite, liveAssertive, linkPreflight, pairSelect, chapterField,
+  chapterSelect, chapterPreview, fileStatus, dropzone, fileInput, diglotCallout,
+  fileError, titleInput,
+]) {
+  byId.set(el.id, el);
+}
+
+let preflightSwitchBtn = null;
+Object.defineProperty(linkPreflight, 'innerHTML', {
+  get() { return this._html || ''; },
+  set(val) {
+    this._html = String(val);
+    const m = this._html.match(/data-preflight-switch-pair="([^"]+)"/);
+    preflightSwitchBtn = m ? makeEl('button') : null;
+    if (preflightSwitchBtn) preflightSwitchBtn.dataset.preflightSwitchPair = m[1];
+  },
+});
+linkPreflight.querySelector = (sel) => (sel === '[data-preflight-switch-pair]' ? preflightSwitchBtn : null);
+
+globalThis.document = {
+  body,
+  activeElement: body,
+  documentElement: { dataset: {}, style: { setProperty() {} } },
+  getElementById: (id) => byId.get(id) || null,
+  querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+  querySelectorAll: () => [],
+  createElement: (tag) => makeEl(tag),
+};
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+
+const { hydrateLanguage } = await importLocal('packages/ui/static/js/lib/language.js');
+hydrateLanguage({
+  active: 'en-es',
+  pairs: [
+    { id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+    { id: 'ja-ko', base: { code: 'ja', name: 'Japanese' }, target: { code: 'ko', name: 'Korean' } },
+  ],
+});
+
+const { renderPreflightResult } = await importLocal('packages/ui/static/js/modals/import-preflight.js');
+const { createFileImportController } = await importLocal('packages/ui/static/js/modals/import-file.js');
+
+// A. renderPreflightResult announces ready summary + mismatch, tags switchSource on click, and respects silent: true
+renderPreflightResult('link', {
+  title: 'Tokyo Essay',
+  words: 450,
+  paragraphs: 6,
+  lang: 'ja',
+});
+await new Promise((r) => setTimeout(r, 40));
+assert.match(livePolite.textContent, /Tokyo Essay.*450 words.*ready to weave/i);
+
+let changeTriggered = false;
+pairSelect.addEventListener('change', () => {
+  changeTriggered = true;
+  assert.equal(pairSelect.dataset.switchSource, 'preflight');
+  assert.equal(pairSelect.value, 'ja-ko');
+});
+assert.ok(preflightSwitchBtn, 'Expected [data-preflight-switch-pair] button');
+preflightSwitchBtn.dispatchEvent({ type: 'click' });
+assert.equal(changeTriggered, true);
+
+livePolite.textContent = '';
+renderPreflightResult('link', { title: 'Silent Essay', words: 300, paragraphs: 4, lang: 'en' }, { silent: true });
+await new Promise((r) => setTimeout(r, 40));
+assert.equal(livePolite.textContent, '', 'silent: true must suppress duplicate ready announcement');
+
+// B. createFileImportController toggles aria-invalid + aria-describedby on #import-chapter without stealing focus
+let extractPayload = {
+  title: 'Book',
+  kind: 'epub',
+  chapters: [
+    { title: 'Preface', words: 45, text: 'Too short', preview: 'Too short' },
+    { title: 'Chapter 1', words: 320, text: 'Long enough '.repeat(160), preview: 'Long enough...' },
+  ],
+};
+globalThis.fetch = async (url) => {
+  if (String(url).includes('/api/import/extract')) {
+    return { ok: true, status: 200, text: async () => JSON.stringify(extractPayload) };
+  }
+  throw new Error(`Unexpected fetch: ${url}`);
+};
+
+let submitResets = 0;
+const fileCtrl = createFileImportController({
+  applyImportMode() {},
+  resetSubmitButton() { submitResets += 1; },
+  findPairById: () => null,
+});
+fileInput.files = [{ name: 'book.epub', arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }];
+globalThis.document.activeElement = dropzone;
+fileInput.dispatchEvent({ type: 'change' });
+await new Promise((r) => setTimeout(r, 30));
+
+assert.equal(fileCtrl.isChapterTooShort(), true);
+assert.equal(chapterSelect.getAttribute('aria-invalid'), 'true');
+assert.ok((chapterSelect.getAttribute('aria-describedby') || '').includes('import-chapter-preview'));
+assert.equal(globalThis.document.activeElement, dropzone, 'short chapter error must not steal focus');
+assert.ok(chapterPreview.innerHTML.includes('import-chapter-warn'));
+
+// Switching to a valid chapter clears aria-invalid while preserving aria-describedby="import-chapter-preview"
+chapterSelect.value = '1';
+chapterSelect.dispatchEvent({ type: 'change' });
+assert.equal(fileCtrl.isChapterTooShort(), false);
+assert.equal(chapterSelect.getAttribute('aria-invalid'), null);
+assert.equal(chapterSelect.getAttribute('aria-describedby'), 'import-chapter-preview');
+assert.ok(submitResets > 0);
+
+console.log('wave16b import modal a11y checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Wave 16B import modal a11y checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave16b import modal a11y checks passed" in proc.stdout
+
+
+

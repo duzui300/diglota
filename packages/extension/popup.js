@@ -508,9 +508,9 @@ export function createPopupController({
     });
     query('#btn-switch-edit')?.addEventListener('click', () => captureCtrl.setMode('edit'));
     query('#btn-submit')?.addEventListener('click', () => handleSubmit());
-    query('#clip-pair-select')?.addEventListener('change', (event) => {
-      captureCtrl.handlePairChange(event.target.value);
-    });
+    query('#clip-pair-base')?.addEventListener('change', () => captureCtrl.handleBaseChange());
+    query('#clip-pair-target')?.addEventListener('change', () => captureCtrl.handleTargetChange());
+    query('#clip-pair-swap')?.addEventListener('click', () => captureCtrl.handleSwapPair());
 
     queryAll('[data-mode]', query('#mode-chips')).forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -543,6 +543,10 @@ export function createPopupController({
     handleSubmit,
     cycleTheme,
     setMode: captureCtrl.setMode,
+    renderPairSelector: captureCtrl.renderPairSelector,
+    handleBaseChange: captureCtrl.handleBaseChange,
+    handleTargetChange: captureCtrl.handleTargetChange,
+    handleSwapPair: captureCtrl.handleSwapPair,
     handlePairChange: captureCtrl.handlePairChange,
     renderJobs: jobsCtrl.renderJobs,
     stopPopupPolling: jobsCtrl.stopPopupPolling,

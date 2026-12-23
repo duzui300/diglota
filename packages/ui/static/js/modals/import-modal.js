@@ -1,4 +1,4 @@
-import { $, $$, clearFieldError, escapeHtml, setFieldError, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, clearFieldError, escapeHtml, setFieldError, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { onSwitchToPaste } from '../lib/events.js';
 import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
@@ -76,7 +76,7 @@ function fileFieldsHtml(visible) {
     <div id="import-diglot-callout" hidden></div>
     <div class="field" id="import-chapter-field" hidden style="margin-top:12px">
       <label for="import-chapter">Chapter</label>
-      <select id="import-chapter"></select>
+      <select id="import-chapter" aria-describedby="import-chapter-preview"></select>
       <p class="small muted" id="import-chapter-preview" role="status" aria-live="polite" aria-atomic="true" style="margin:6px 0 0"></p>
     </div>
   </div>`;
@@ -178,6 +178,9 @@ function wirePairSelector(preflightState, resetSubmitButton) {
   const pairSelect = $('#import-pair-select');
   if (!pairSelect) return;
   pairSelect.addEventListener('change', async () => {
+    const fromPreflight = pairSelect.dataset?.switchSource === 'preflight';
+    if (pairSelect.dataset) delete pairSelect.dataset.switchSource;
+    const pairSelectHadFocus = typeof document !== 'undefined' && document.activeElement === pairSelect;
     pairSelect.disabled = true;
     try {
       await switchLanguagePair(pairSelect.value);
@@ -191,13 +194,24 @@ function wirePairSelector(preflightState, resetSubmitButton) {
       applyImportMode(importMode);
       resetSubmitButton();
       if (preflightState.lastData) {
-        renderPreflightResult(preflightState.lastData.mode, preflightState.lastData.inspected);
+        renderPreflightResult(preflightState.lastData.mode, preflightState.lastData.inspected, { silent: true });
       }
+      announce(`Active language pair switched to ${pairLabel(getLanguagePair())}`);
     } catch (err) {
       pairSelect.value = getLanguagePair().id;
       toast(err.message, 'err');
     } finally {
       pairSelect.disabled = false;
+      if (fromPreflight || pairSelectHadFocus) {
+        if (!pairSelect.disabled && typeof pairSelect.focus === 'function') {
+          pairSelect.focus();
+        } else {
+          const goBtn = $('#import-go');
+          if (goBtn && !goBtn.disabled && typeof goBtn.focus === 'function') {
+            goBtn.focus();
+          }
+        }
+      }
     }
   });
 }
@@ -239,17 +253,17 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
   preflightState.submitting = true;
   const button = $('#import-go');
   button.disabled = true;
-  button.innerHTML = '<span class="spinner"></span> queueing';
+  button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
   try {
     if (validated.link && preflightState.lastKey !== `link:${validated.url}`) {
-      button.innerHTML = '<span class="spinner"></span> checking…';
+      button.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…';
       const inspected = await runPreflight('link', { fromSubmit: true });
       if (!inspected) {
         preflightState.submitting = false;
         resetSubmitButton();
         return;
       }
-      button.innerHTML = '<span class="spinner"></span> queueing';
+      button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
     }
     const response = await api('/api/import', {
       method: 'POST',
@@ -280,7 +294,7 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
 
 export async function openImport(prefill = '', titleHint = '', opts = {}) {
   bindSwitchToPasteEvent();
-  openModal('Weave a lesson', '<div id="import-form"><div class="empty"><span class="spinner"></span></div></div>');
+  openModal('Weave a lesson', '<div id="import-form"><div class="empty"><span class="spinner" aria-hidden="true"></span></div></div>');
   let options;
   try {
     options = await loadImportOptions();

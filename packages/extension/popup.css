@@ -332,29 +332,61 @@ fieldset.field > legend {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   margin-bottom: 10px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line-soft);
 }
 
-.pair-row label {
+.pair-row-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-2);
   white-space: nowrap;
+  flex: none;
+}
+
+.pair-pickers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
 }
 
 .pair-row select {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 28px;
-  padding: 4px 8px;
+  padding: 4px 6px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--page);
   color: var(--ink);
   font: inherit;
   font-size: 12px;
+}
+
+.pair-swap-btn {
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  border: 1px solid var(--line);
+  background: var(--page);
+  color: var(--ink-2);
+  font-size: 13px;
+  padding: 0 5px;
+  cursor: pointer;
+}
+
+.pair-swap-btn:hover:not(:disabled) {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+.pair-swap-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .excerpt-box {

@@ -58,23 +58,32 @@ export function collectJobStatusTransitions(prevStatuses, jobs, { initialized = 
 
 /**
  * Resolve the display label for a job's target language from available pairs,
- * active pair, job metadata, or a caller-provided fallback.
+ * active pair, registered language profiles, job metadata, or a caller-provided fallback.
  */
 export function targetLabelForJob(
   job,
-  { pairs = [], activePair = null, fallback = 'target language' } = {},
+  { pairs = [], activePair = null, profiles = [], fallback = 'target language' } = {},
 ) {
-  const pairId = job?.result?.language_pair || job?.language_pair || '';
+  const pairId = String(job?.result?.language_pair || job?.language_pair || '').trim();
   if (pairId) {
+    const lowerPairId = pairId.toLowerCase();
     if (Array.isArray(pairs)) {
-      const match = pairs.find((p) => p && p.id === pairId);
+      const match = pairs.find((p) => p && String(p.id || '').toLowerCase() === lowerPairId);
       if (match) {
         const label = match.target?.name || match.target_name || match.label;
         if (label) return label;
       }
     }
-    if (activePair?.id === pairId && activePair?.target?.name) {
+    if (String(activePair?.id || '').toLowerCase() === lowerPairId && activePair?.target?.name) {
       return activePair.target.name;
+    }
+    if (Array.isArray(profiles) && profiles.length) {
+      const parts = lowerPairId.split('-').filter(Boolean);
+      const targetCode = parts.length >= 2 ? parts[parts.length - 1] : '';
+      if (targetCode) {
+        const profile = profiles.find((p) => p && String(p.code || '').trim().toLowerCase() === targetCode);
+        if (profile?.name) return profile.name;
+      }
     }
   }
   return job?.targetLabel || fallback;
