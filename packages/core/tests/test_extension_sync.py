@@ -2616,6 +2616,277 @@ console.log('wave16b extension dual picker checks passed');
     assert "wave16b extension dual picker checks passed" in proc.stdout
 
 
+# -- Python unit tests for tools/sync_extension_assets.py ----------------- #
+
+def _import_sync_module():
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import sync_extension_assets
+
+    return sync_extension_assets
+
+
+def _make_ico(entries: list[tuple[int, int, bytes]]) -> bytes:
+    """Build a minimal ICO binary with the given (width, height, payload) frames."""
+    import struct
+
+    header = struct.pack("<HHH", 0, 1, len(entries))
+    offset = 6 + 16 * len(entries)
+    directory = bytearray()
+    blobs = bytearray()
+    for width, height, payload in entries:
+        w_byte = 0 if width == 256 else width
+        h_byte = 0 if height == 256 else height
+        directory.extend(
+            struct.pack("<BBBBHHII", w_byte, h_byte, 0, 0, 1, 32, len(payload), offset)
+        )
+        blobs.extend(payload)
+        offset += len(payload)
+    return header + bytes(directory) + bytes(blobs)
+
+
+def _setup_isolated_sync_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    sync_mod = _import_sync_module()
+    ui_static = tmp_path / "packages" / "ui" / "static"
+    ext_dir = tmp_path / "packages" / "extension"
+    vendor_dir = ext_dir / "vendor"
+    icons_dir = ext_dir / "icons"
+    win_assets = tmp_path / "packages" / "win" / "assets"
+    default_pair_js = ui_static / "js" / "lib" / "default-pair.js"
+
+    src_a = ui_static / "tokens.css"
+    dst_a = vendor_dir / "tokens.css"
+    src_b = ui_static / "js" / "lib" / "dom.js"
+    dst_b = vendor_dir / "dom.js"
+
+    src_a.parent.mkdir(parents=True, exist_ok=True)
+    src_b.parent.mkdir(parents=True, exist_ok=True)
+    win_assets.mkdir(parents=True, exist_ok=True)
+    src_a.write_text(":root { color: black; }\n", encoding="utf-8")
+    src_b.write_text("export const x = 1;\n", encoding="utf-8")
+
+    png_frames = {
+        size: sync_mod.PNG_SIGNATURE + f"frame-{size}".encode("ascii")
+        for size in sync_mod.ICON_SIZES
+    }
+    win_ico = win_assets / "diglota.ico"
+    win_ico.write_bytes(_make_ico([(s, s, png_frames[s]) for s in sync_mod.ICON_SIZES]))
+    win_mark = win_assets / "diglota-mark.png"
+
+    monkeypatch.setattr(sync_mod, "ROOT", tmp_path)
+    monkeypatch.setattr(sync_mod, "UI_STATIC", ui_static)
+    monkeypatch.setattr(sync_mod, "EXT_DIR", ext_dir)
+    monkeypatch.setattr(sync_mod, "VENDOR_DIR", vendor_dir)
+    monkeypatch.setattr(sync_mod, "ICONS_DIR", icons_dir)
+    monkeypatch.setattr(sync_mod, "WIN_ICO", win_ico)
+    monkeypatch.setattr(sync_mod, "WIN_MARK", win_mark)
+    monkeypatch.setattr(sync_mod, "DEFAULT_PAIR_JS", default_pair_js)
+    monkeypatch.setattr(sync_mod, "SYNC_MAP", ((src_a, dst_a), (src_b, dst_b)))
+
+    return sync_mod, {
+        "src_a": src_a,
+        "dst_a": dst_a,
+        "src_b": src_b,
+        "dst_b": dst_b,
+        "win_ico": win_ico,
+        "win_mark": win_mark,
+        "icons_dir": icons_dir,
+        "default_pair_js": default_pair_js,
+        "png_frames": png_frames,
+    }
+
+
+def test_extract_ico_pngs_handles_malformed_and_valid_inputs(tmp_path: Path) -> None:
+    sync_mod = _import_sync_module()
+    import struct
+
+    # Missing file
+    assert sync_mod._extract_ico_pngs(tmp_path / "missing.ico") == {}
+
+    # Too short (< 6 bytes)
+    short = tmp_path / "short.ico"
+    short.write_bytes(b"\x00\x00\x01")
+    assert sync_mod._extract_ico_pngs(short) == {}
+
+    # Wrong reserved / type header
+    bad_hdr = tmp_path / "bad_hdr.ico"
+    bad_hdr.write_bytes(struct.pack("<HHH", 1, 2, 1) + b"\x00" * 16)
+    assert sync_mod._extract_ico_pngs(bad_hdr) == {}
+
+    # Truncated directory entry (claims 2 entries, only 16 bytes available)
+    trunc = tmp_path / "trunc.ico"
+    png16 = sync_mod.PNG_SIGNATURE + b"sixteen"
+    trunc.write_bytes(
+        struct.pack("<HHH", 0, 1, 2)
+        + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, len(png16), 22)
+        + png16
+    )
+    assert sync_mod._extract_ico_pngs(trunc) == {16: png16}
+
+    # Valid ICO with 16x16 PNG, 256x256 (0x0) PNG, non-square PNG (ignored), and non-PNG (ignored)
+    png256 = sync_mod.PNG_SIGNATURE + b"twofiftysix"
+    mixed = tmp_path / "mixed.ico"
+    mixed.write_bytes(
+        _make_ico(
+            [
+                (16, 16, png16),
+                (256, 256, png256),
+                (16, 32, sync_mod.PNG_SIGNATURE + b"nonsquare"),
+                (32, 32, b"NOT_A_PNG_PAYLOAD"),
+            ]
+        )
+    )
+    assert sync_mod._extract_ico_pngs(mixed) == {16: png16, 256: png256}
+
+
+def test_render_icons_with_pillow_handles_missing_pil_missing_mark_and_rendering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sync_mod = _import_sync_module()
+    from types import ModuleType
+
+    # ImportError branch when PIL is unavailable
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    assert sync_mod._render_icons_with_pillow((16, 32)) == {}
+
+    # Stub PIL so this test exercises rendering deterministically even when Pillow is not installed
+    class _FakeImage:
+        def __init__(self, size: tuple[int, int]) -> None:
+            self.width, self.height = size
+
+        def convert(self, _mode: str) -> _FakeImage:
+            return self
+
+        def resize(self, size: tuple[int, int], _resample: object) -> _FakeImage:
+            return _FakeImage(size)
+
+        def alpha_composite(self, _other: _FakeImage, _dest: tuple[int, int]) -> None:
+            return None
+
+        def save(self, buf, *, format: str, optimize: bool) -> None:
+            assert format == "PNG"
+            assert optimize is True
+            buf.write(sync_mod.PNG_SIGNATURE + f"pil-{self.width}x{self.height}".encode("ascii"))
+
+    class _FakeDraw:
+        def rounded_rectangle(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    fake_pil = ModuleType("PIL")
+    fake_image_mod = ModuleType("PIL.Image")
+    fake_image_mod.LANCZOS = 1  # type: ignore[attr-defined]
+    fake_image_mod.open = lambda _path: _FakeImage((200, 100))  # type: ignore[attr-defined]
+    fake_image_mod.new = lambda _mode, size, _color: _FakeImage(size)  # type: ignore[attr-defined]
+    fake_draw_mod = ModuleType("PIL.ImageDraw")
+    fake_draw_mod.Draw = lambda _canvas: _FakeDraw()  # type: ignore[attr-defined]
+    fake_pil.Image = fake_image_mod  # type: ignore[attr-defined]
+    fake_pil.ImageDraw = fake_draw_mod  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "PIL", fake_pil)
+    monkeypatch.setitem(sys.modules, "PIL.Image", fake_image_mod)
+    monkeypatch.setitem(sys.modules, "PIL.ImageDraw", fake_draw_mod)
+
+    # Missing WIN_MARK returns {}
+    missing_mark = tmp_path / "missing-mark.png"
+    monkeypatch.setattr(sync_mod, "WIN_MARK", missing_mark)
+    assert sync_mod._render_icons_with_pillow((16, 32)) == {}
+
+    # Present WIN_MARK renders PNG bytes for requested sizes
+    mark = tmp_path / "diglota-mark.png"
+    mark.write_bytes(sync_mod.PNG_SIGNATURE + b"mark")
+    monkeypatch.setattr(sync_mod, "WIN_MARK", mark)
+    rendered = sync_mod._render_icons_with_pillow((16, 32))
+    assert set(rendered) == {16, 32}
+    assert rendered[16].startswith(sync_mod.PNG_SIGNATURE)
+    assert rendered[32].startswith(sync_mod.PNG_SIGNATURE)
+
+    # expected_icon_bytes fills missing ICO sizes via Pillow
+    monkeypatch.setattr(sync_mod, "WIN_ICO", tmp_path / "no-ico.ico")
+    icons = sync_mod.expected_icon_bytes()
+    assert set(icons) == set(sync_mod.ICON_SIZES)
+
+
+def test_sync_assets_and_check_assets_error_branches_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sync_mod, env = _setup_isolated_sync_env(tmp_path, monkeypatch)
+
+    # Initial check reports missing generated file, missing targets, and missing icons
+    initial_problems = sync_mod.check_assets()
+    assert any(p.startswith("MISSING GENERATED:") for p in initial_problems)
+    assert any(p.startswith("MISSING TARGET:") for p in initial_problems)
+    assert any(p.startswith("MISSING ICON:") for p in initial_problems)
+
+    # Sync succeeds and makes check_assets clean
+    assert sync_mod.sync_assets() == 0
+    assert sync_mod.check_assets() == []
+
+    # CRLF line endings in default-pair.js are normalized and do not trigger drift
+    env["default_pair_js"].write_bytes(
+        env["default_pair_js"].read_bytes().replace(b"\n", b"\r\n")
+    )
+    assert sync_mod.check_assets() == []
+
+    # Drifted default-pair.js
+    env["default_pair_js"].write_text("// drifted\n", encoding="utf-8")
+    assert any(p.startswith("DRIFTED GENERATED:") for p in sync_mod.check_assets())
+    env["default_pair_js"].write_bytes(sync_mod.expected_default_pair_js())
+
+    # Drifted target file
+    env["dst_a"].write_text(":root { color: red; }\n", encoding="utf-8")
+    assert any(p.startswith("DRIFTED:") for p in sync_mod.check_assets())
+    env["dst_a"].write_bytes(env["src_a"].read_bytes())
+
+    # Invalid PNG icon and drifted PNG icon
+    icon16 = env["icons_dir"] / "icon-16.png"
+    icon16.write_bytes(b"corrupt")
+    assert any(p.startswith("INVALID PNG:") for p in sync_mod.check_assets())
+
+    icon16.write_bytes(sync_mod.PNG_SIGNATURE + b"different")
+    assert any(p.startswith("DRIFTED ICON:") for p in sync_mod.check_assets())
+    icon16.write_bytes(env["png_frames"][16])
+
+    # Missing source file fails both check_assets and sync_assets
+    env["src_b"].unlink()
+    assert any(p.startswith("MISSING SOURCE:") for p in sync_mod.check_assets())
+    assert sync_mod.sync_assets() == 1
+    assert "missing source file" in capsys.readouterr().err
+    env["src_b"].write_text("export const x = 1;\n", encoding="utf-8")
+
+    # Missing icon generator with existing icon preserves file (returns 0),
+    # while missing icon generator without existing file returns 1.
+    monkeypatch.setattr(sync_mod, "expected_icon_bytes", lambda: {})
+    assert sync_mod.sync_assets() == 0
+    icon16.unlink()
+    assert sync_mod.sync_assets() == 1
+    assert "cannot generate" in capsys.readouterr().err
+
+
+def test_sync_extension_assets_main_cli_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sync_mod, env = _setup_isolated_sync_env(tmp_path, monkeypatch)
+
+    # --check fails before sync
+    assert sync_mod.main(["--check"]) == 1
+    assert "MISSING GENERATED:" in capsys.readouterr().err
+
+    # sync succeeds and prints summary
+    assert sync_mod.main([]) == 0
+    assert "synced 2 vendor files" in capsys.readouterr().out
+
+    # --check passes after sync
+    assert sync_mod.main(["--check"]) == 0
+    assert "ok: 2 vendor files" in capsys.readouterr().out
+
+    # sync returns non-zero when a source file is missing
+    env["src_a"].unlink()
+    assert sync_mod.main([]) == 1
+    assert "missing source file" in capsys.readouterr().err
+
+
+
 
 
 
