@@ -179,6 +179,8 @@ class Tutor:
 
     def _explain_prompt(self, *, text: str, sentence: str, question: str | None = None) -> str:
         target_name = self.pair.target.name
+        base_name = self.pair.base.name
+        means_h, grammar_h, watch_h = self.pair.base.explain_headings
         return f"""A learner is reading a {target_name} article and asked about this passage:
 
 "{text}"
@@ -188,11 +190,11 @@ In this sentence:
 
 {("Their question: " + question) if question else "Explain what it means here, and the grammar that matters."}
 
-Answer in at most 60 words. Use exactly this shape, and drop a line rather than pad it:
+Answer in {base_name} in at most 60 words. Use exactly this shape, and drop a line rather than pad it:
 
-- **Means:** what it means in this sentence, in a few words
-- **Grammar:** the one construction worth knowing -- only if there is something surprising
-- **Watch out:** the mistake a learner actually makes -- only if there is one
+- **{means_h}:** what it means in this sentence, in a few words
+- **{grammar_h}:** the one construction worth knowing -- only if there is something surprising
+- **{watch_h}:** the mistake a learner actually makes -- only if there is one
 
 Rules: no preamble, do not restate the question or the sentence, do not explain words the learner did not ask about, do not list every word's morphology, do not add a closing summary. One short clause per line."""
 

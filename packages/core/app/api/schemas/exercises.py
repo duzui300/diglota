@@ -15,7 +15,7 @@ class ExplainBody(BaseModel):
 
 class TranslateBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
-    target: str = Field(default="Spanish", max_length=64)
+    target: str | None = Field(default=None, max_length=64)
     slug: str | None = Field(default=None, max_length=200)
     pair: str | None = Field(default=None, max_length=64)
 

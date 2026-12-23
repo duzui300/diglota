@@ -337,7 +337,7 @@ pick the grammar this passage actually exercises that is not on this list.
 Return JSON:
 {{
   "vocab": [
-    {{"term": "headword / inflected forms", "gloss": "to ...", "examples": ["{target_name} sentence ({base_name} translation)", "..."]}}
+    {{"term": "headword / inflected forms", "gloss": "short {base_name} gloss", "examples": ["{target_name} sentence ({base_name} translation)", "..."]}}
   ],
   "grammar": [
     {{"title": "Name of the construction", "example": "the {target_name} sentence from the lesson", "explanation": "2-4 sentences of {base_name}"}}

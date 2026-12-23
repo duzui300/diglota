@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import sys
-import textwrap
 import threading
 from collections.abc import Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -14,7 +13,7 @@ from typing import Any
 from ..diglot import parse_article
 from ..errors import OperationCancelled
 from ..fetch import MIN_SOURCE_WORDS, FetchError, blocks_from_text, extract_article, fetch_url
-from ..languages import LanguagePair, get_pair_or_default
+from ..languages import LanguagePair, get_pair_or_default, shorten_preview
 from ..levels import Level, Weave, clamp_ratio, resolve_level, resolve_weave, tolerance_for
 from ..tutor import Tutor
 from .assemble import assemble_markdown, slugify, write_lesson_atomic
@@ -582,7 +581,12 @@ def import_article(
         pair=pair, model_name=model_name, cache=cache, usage=usage, progress=progress, notes=notes,
     )
 
-    preview = textwrap.shorten(" ".join(paragraphs[0].split()), width=320, placeholder=" ...")
+    preview = shorten_preview(
+        paragraphs[0],
+        width=320,
+        placeholder=" ...",
+        word_spaced=pair.base.word_spaced and pair.target.word_spaced,
+    )
     resolved_source_id = (
         source_id or final_url or f"pasted:{hashlib.sha1(payload.hash_payload.encode('utf-8')).hexdigest()}"
     )

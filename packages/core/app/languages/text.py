@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import textwrap
 import unicodedata
 from collections.abc import Sequence
 
@@ -20,6 +21,13 @@ _KANJI_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3005]")
 _SIMPLE_WORD_CLASS_RE = re.compile(
     r"^\[([^\]]+)\]\+(?:\(\?:\['’\]\[[^\]]+\]\+\)\*)?$"
 )
+_RUBY_RE = re.compile(r"\{([^{}|\n]+)\|([^{}|\n]+)\}")
+_MALFORMED_RUBY_RE = re.compile(r"\{([^{}|\n]+)\|\}|\{\|([^{}|\n]+)\}")
+_QUOTE_SPAN_RE = re.compile(
+    r'["“][^"”]{8,}["”]|「[^」]{4,}」|『[^』]{4,}』|«[^»]{8,}»'
+)
+_CJK_SENTENCE_END = ("。", "！", "？", "」", "』")
+_PREVIEW_BREAK_CHARS = ("。", "！", "？", "、", "，", "；", " ")
 
 
 def fold_text(text: str) -> str:
@@ -121,3 +129,74 @@ def union_word_patterns(pattern_a: str, pattern_b: str) -> re.Pattern[str]:
         return re.compile(rf"[{chars}]+")
     first, second = (pattern_a, pattern_b) if len(pattern_a) >= len(pattern_b) else (pattern_b, pattern_a)
     return re.compile(rf"(?:{first})|(?:{second})")
+
+
+def strip_ruby_markup(text: str | None) -> str:
+    """Replace valid ``{base|aid}`` and malformed ``{base|}``/``{|aid}`` spans with plain base text."""
+    source = text or ""
+    if "{" not in source or "|" not in source:
+        return source
+    cleaned = _MALFORMED_RUBY_RE.sub(lambda m: (m.group(1) or "").strip(), source)
+    return _RUBY_RE.sub(lambda m: m.group(1).strip(), cleaned)
+
+
+def is_quote_heavy(text: str | None, *, threshold: float = 0.45) -> bool:
+    """Return True when quoted speech accounts for at least ``threshold`` of ``text``."""
+    source = text or ""
+    if not source:
+        return False
+    quoted = sum(len(m.group(0)) for m in _QUOTE_SPAN_RE.finditer(source))
+    return quoted >= len(source) * threshold
+
+
+def join_sentences(
+    sentences: Sequence[str],
+    *,
+    word_spaced: bool | None = None,
+) -> str:
+    """Join sentences cleanly for both spaced and unspaced scripts."""
+    pieces = [sent.strip() for sent in sentences if sent and sent.strip()]
+    if not pieces:
+        return ""
+    if word_spaced is False:
+        return "".join(pieces)
+    out: list[str] = []
+    for piece in pieces:
+        if out and not out[-1].endswith(_CJK_SENTENCE_END):
+            out.append(" " + piece)
+        else:
+            out.append(piece)
+    return "".join(out)
+
+
+def shorten_preview(
+    text: str | None,
+    *,
+    width: int = 320,
+    placeholder: str = " ...",
+    word_spaced: bool = True,
+) -> str:
+    """Shorten a lesson preview without collapsing unspaced CJK text to ``...``."""
+    collapsed = " ".join((text or "").split())
+    if not collapsed or len(collapsed) <= width:
+        return collapsed
+
+    if word_spaced:
+        shortened = textwrap.shorten(collapsed, width=width, placeholder=placeholder)
+        if shortened and shortened.strip() != placeholder.strip():
+            return shortened
+
+    budget = max(1, width - len(placeholder))
+    head = collapsed[:budget]
+    min_cut = budget // 2
+    best_cut = -1
+    for ch in _PREVIEW_BREAK_CHARS:
+        idx = head.rfind(ch)
+        if idx >= min_cut:
+            cut_pos = idx if ch == " " else idx + 1
+            if cut_pos > best_cut:
+                best_cut = cut_pos
+    prefix = head[:best_cut].rstrip() if best_cut > 0 else head.rstrip()
+    if not prefix:
+        prefix = collapsed[:budget]
+    return f"{prefix}{placeholder}"

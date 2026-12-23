@@ -13,7 +13,7 @@ from typing import Any
 
 from ..diglot import parse_spans
 from ..errors import OperationCancelled
-from ..languages import DEFAULT_PAIR, LanguagePair
+from ..languages import DEFAULT_PAIR, LanguagePair, is_quote_heavy, strip_ruby_markup
 from ..levels import Level, Weave, resolve_level, resolve_weave, tolerance_for
 from ..llm import LLMError, _strip_thinking
 from ..tutor import Tutor
@@ -35,8 +35,6 @@ from .models import (
     log,
 )
 from .prompts import _weave_prompt
-
-_QUOTE_SPAN_RE = re.compile(r'["“][^"”]{8,}["”]')
 
 
 def _ratio_of(text: str, *, pair: LanguagePair | None = None) -> float:
@@ -61,17 +59,14 @@ def _measure(text: str, *, pair: LanguagePair | None = None) -> float:
 
 
 def _prose_word_count(text: str, *, pair: LanguagePair | None = None) -> int:
-    """Unit count excluding inline parenthesized glosses ``(*...*)``."""
-    stripped = _INLINE_GLOSS_RE.sub("", text or "")
+    """Unit count excluding inline parenthesized glosses ``(*...*)`` and ruby aids."""
+    stripped = strip_ruby_markup(_INLINE_GLOSS_RE.sub("", text or ""))
     return _count_units(stripped, pair=pair)
 
 
 def _is_quote_heavy(text: str) -> bool:
-    """True when half or more of a paragraph is direct quoted speech (left in English by rule)."""
-    if not text:
-        return False
-    quoted = sum(len(m.group(0)) for m in _QUOTE_SPAN_RE.finditer(text))
-    return quoted >= len(text) * 0.45
+    """True when half or more of a paragraph is direct quoted speech."""
+    return is_quote_heavy(text)
 
 
 def _sentence_count(text: str, *, pair: LanguagePair | None = None) -> int:
@@ -88,7 +83,7 @@ def _spread(
     """The gap between the least and most target-language paragraph."""
     eligible: list[str] = []
     for p in paragraphs:
-        words = _count_units(p, pair=pair)
+        words = _prose_word_count(p, pair=pair)
         if words < floor:
             continue
         if sentence_mode and (_sentence_count(p, pair=pair) < 2 or _is_quote_heavy(p)):
@@ -108,7 +103,7 @@ def _redistribute(
 ) -> list[str]:
     """Re-split a merged weave back into the source's paragraph structure."""
     resolved = pair or DEFAULT_PAIR
-    text = _join_sentences([p.strip() for p in paragraphs if p.strip()])
+    text = _join_sentences([p.strip() for p in paragraphs if p.strip()], pair=resolved)
     sentences = resolved.split_sentences(text)
     if len(sentences) < len(wanted):
         return paragraphs
@@ -127,7 +122,7 @@ def _redistribute(
             take = min(take, len(sentences) - index - remaining_paragraphs)
         if take <= 0:
             continue
-        out.append(_join_sentences(sentences[index : index + take]))
+        out.append(_join_sentences(sentences[index : index + take], pair=resolved))
         index += take
     return out if len(out) == len(wanted) else paragraphs
 
@@ -556,7 +551,7 @@ def _salvage_chunk_pieces(
     for note_idx in sorted(piece_notes):
         result.notes.append(piece_notes[note_idx])
 
-    result.paragraphs = salvaged if len(wanted) > 1 else [" ".join(salvaged)]
+    result.paragraphs = salvaged if len(wanted) > 1 else [_join_sentences(salvaged, pair=resolved)]
     result.ratio = _measure("\n\n".join(result.paragraphs), pair=resolved)
 
 

@@ -298,4 +298,7 @@ EN_PROFILE = LanguageProfile(
     ),
     stemmer=english_stem,
     stem_rules=_EN_STEM_RULES,
+    explain_headings=("Means", "Grammar", "Watch out"),
+    byline_prefix="By ",
+    fallback_vocab_example="Search the lesson for **{term}** and read it in place.",
 )

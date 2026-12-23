@@ -237,4 +237,7 @@ DE_PROFILE = LanguageProfile(
     ),
     stemmer=german_stem,
     stem_rules=_DE_STEM_RULES,
+    explain_headings=("Bedeutung", "Grammatik", "Achtung"),
+    byline_prefix="Von ",
+    fallback_vocab_example="Suche **{term}** in der Lektion und lies es im Kontext.",
 )

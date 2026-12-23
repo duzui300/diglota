@@ -8,7 +8,7 @@ import {
   statusInfo,
 } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { baseName, foldForCompare, targetName, targetTextAttrs } from '../lib/language.js';
+import { activeReadingAids, baseName, foldForCompare, targetName, targetTextAttrs } from '../lib/language.js';
 import { aidChipsHtml, cardsShellHtml, dueText, leechBadgeHtml } from './study-tabs.js';
 
 const DECK_PAGE_SIZE = 100;
@@ -38,10 +38,74 @@ export function resetCardsState() {
   cardsState.editingId = null;
 }
 
-function cardEditRowHtml(card) {
+const EDITABLE_AID_FIELDS = ['reading', 'hanja', 'ipa', 'pronunciation_note'];
+
+export function cardEditAidFields(card, aids = activeReadingAids()) {
+  const targetAids = (Array.isArray(aids) ? aids : []).filter((aid) => aid && aid.role !== 'base');
+  const aidIds = new Set(targetAids.map((aid) => String(aid.id || '').toLowerCase()));
+  const aidKinds = new Set(targetAids.map((aid) => String(aid.kind || '').toLowerCase()));
+  const hasValue = (field) => Boolean(String(card?.[field] || '').trim());
+
+  const fields = [];
+  const wantsReading = aidIds.has('furigana')
+    || aidIds.has('pinyin')
+    || targetAids.some((aid) => aid.kind === 'ruby' && aid.id !== 'hanja')
+    || hasValue('reading');
+  if (wantsReading) {
+    const readingLabel = aidIds.has('pinyin')
+      ? 'Pinyin reading'
+      : aidIds.has('furigana')
+        ? 'Reading (furigana)'
+        : 'Reading';
+    const readingPlaceholder = aidIds.has('pinyin') ? 'Pinyin with tone marks' : 'Reading (hiragana, pinyin…)';
+    fields.push({
+      name: 'reading',
+      label: readingLabel,
+      value: card?.reading || '',
+      placeholder: readingPlaceholder,
+      attrs: targetTextAttrs(),
+    });
+  }
+
+  if (aidIds.has('hanja') || hasValue('hanja')) {
+    fields.push({
+      name: 'hanja',
+      label: 'Hanja',
+      value: card?.hanja || '',
+      placeholder: 'Sino-Korean hanja (e.g. 經濟)',
+      attrs: 'lang="zh-Hant"',
+    });
+  }
+
+  if (aidIds.has('ipa') || aidKinds.has('phonetic') || hasValue('ipa')) {
+    fields.push({
+      name: 'ipa',
+      label: 'IPA',
+      value: card?.ipa || '',
+      placeholder: '/.../',
+      attrs: '',
+    });
+  }
+
+  fields.push({
+    name: 'pronunciation_note',
+    label: 'Pronunciation note',
+    value: card?.pronunciation_note || '',
+    placeholder: 'Stress, silent letters, or pronunciation tip',
+    attrs: '',
+  });
+
+  return fields;
+}
+
+export function cardEditRowHtml(card, aids = activeReadingAids()) {
   const id = escapeHtml(card.id);
   const reviews = card.reps ? `${card.reps} review${card.reps === 1 ? '' : 's'}` : 'not reviewed';
   const metaParts = [card.pos || '', reviews].filter(Boolean).join(' · ');
+  const aidFields = cardEditAidFields(card, aids);
+  const aidInputsHtml = aidFields.map((field) => `
+        <div class="deck-edit-field"><label for="edit-${field.name}-${id}">${escapeHtml(field.label)}</label>
+          <input type="text" id="edit-${field.name}-${id}" name="${field.name}"${field.attrs ? ` ${field.attrs}` : ''} value="${escapeHtml(field.value)}" placeholder="${escapeHtml(field.placeholder)}"></div>`).join('');
   return `<div class="deck-row is-editing" data-word-id="${id}">
     <div class="deck-edit-head">
       <div class="deck-edit-title">
@@ -57,6 +121,8 @@ function cardEditRowHtml(card) {
         <div class="deck-edit-field"><label for="edit-pos-${id}">Part of speech</label>
           <input type="text" id="edit-pos-${id}" name="pos" value="${escapeHtml(card.pos || '')}" placeholder="noun, verb, phrase…"></div>
       </div>
+      <div class="deck-edit-grid">${aidInputsHtml}
+      </div>
       <div class="deck-edit-field"><label for="edit-context-${id}">Context sentence</label>
         <input type="text" id="edit-context-${id}" name="context" ${targetTextAttrs()} value="${escapeHtml(card.context || '')}" placeholder="Example sentence"></div>
       <div class="deck-edit-field"><label for="edit-note-${id}">Note</label>
@@ -69,7 +135,7 @@ function cardEditRowHtml(card) {
   </div>`;
 }
 
-function cardRowHtml(card) {
+export function cardRowHtml(card) {
   if (cardsState.editingId !== null && String(cardsState.editingId) === String(card.id)) {
     return cardEditRowHtml(card);
   }
@@ -86,6 +152,7 @@ function cardRowHtml(card) {
         ${aidChipsHtml(card, 'deck-aid', 'deck-aid-ipa')}
         ${leechBadgeHtml(card)}
       </div>
+      ${card.pronunciation_note ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>` : ''}
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
         <span ${targetTextAttrs()}>${escapeHtml(lemma)}</span></div>` : ''}
       ${card.context ? `<div class="deck-context" ${targetTextAttrs()}>${escapeHtml(card.context)}</div>` : ''}
@@ -225,6 +292,9 @@ function wireCardEditForms(host) {
         context: String(fd.get('context') || ''),
         note: String(fd.get('note') || ''),
       };
+      for (const field of EDITABLE_AID_FIELDS) {
+        if (fd.has(field)) payload[field] = String(fd.get(field) || '');
+      }
       try {
         const res = await api(`/api/word/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload });
         const updated = res && res.word ? res.word : null;

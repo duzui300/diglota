@@ -189,4 +189,7 @@ ZH_PROFILE = LanguageProfile(
     tokenizer=chinese_tokenize,
     stemmer=chinese_stem,
     stem_rules=_ZH_STEM_RULES,
+    explain_headings=("意思", "语法", "注意"),
+    byline_prefix="作者：",
+    fallback_vocab_example="在课文中找到 **{term}** 并在上下文中阅读。",
 )

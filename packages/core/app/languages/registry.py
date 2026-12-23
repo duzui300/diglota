@@ -182,7 +182,7 @@ class LanguageRegistry:
         with self._lock:
             return list(self._pairs.values())
 
-    def resolve_language_name(self, target: str, *, default_pair: LanguagePair | None = None) -> str:
+    def resolve_language_name(self, target: str | None, *, default_pair: LanguagePair | None = None) -> str:
         """Resolve a language code or name (``en``, ``es``, ``ko``, ``日本語``) to its display name."""
         raw = (target or "").strip()
         pair = default_pair or DEFAULT_PAIR
@@ -250,5 +250,5 @@ def list_pairs() -> list[LanguagePair]:
     return _REGISTRY.list_pairs()
 
 
-def resolve_language_name(target: str, *, default_pair: LanguagePair | None = None) -> str:
+def resolve_language_name(target: str | None, *, default_pair: LanguagePair | None = None) -> str:
     return _REGISTRY.resolve_language_name(target, default_pair=default_pair)

@@ -350,11 +350,18 @@ def _ensure_word_search_text(conn: sqlite3.Connection) -> None:
         return
     if "search_text" not in existing:
         conn.execute('ALTER TABLE words ADD COLUMN "search_text" TEXT')
-    from .vocabulary import _SEARCH_COLS, build_word_search_text
+    from .vocabulary import _SEARCH_COLS, _SEARCH_DELIM, build_word_search_text
 
     select_cols = ", ".join(("id", *_SEARCH_COLS))
+    expected_delims = len(_SEARCH_COLS) - 1
     rows = conn.execute(
-        f"SELECT {select_cols} FROM words WHERE search_text IS NULL"
+        f"""SELECT {select_cols} FROM words
+             WHERE search_text IS NULL
+                OR (
+                    COALESCE(TRIM(pronunciation_note), '') != ''
+                    AND (length(search_text) - length(replace(search_text, ?, ''))) < ?
+                )""",
+        (_SEARCH_DELIM, expected_delims),
     ).fetchall()
     if not rows:
         return

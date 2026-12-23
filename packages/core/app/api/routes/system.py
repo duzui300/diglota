@@ -207,9 +207,9 @@ def reset_progress() -> dict[str, Any]:
     application = get_app()
     backup = application.store.backup(application.settings.data_dir / "backups")
     before = {
-        "words": application.store.word_count(),
+        "words": application.store.word_count(language_pair=None),
         "articles": len(application.library),
-        "reviews": application.store.stats().get("reviews_total", 0),
+        "reviews": application.store.review_count(language_pair=None),
     }
     application.store.reset()
     log.info("reset: cleared the reader's records (%s), backup at %s", before, backup)

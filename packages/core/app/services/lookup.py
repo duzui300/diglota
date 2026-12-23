@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..glossary import Glossary
-from ..languages import LanguagePair, deterministic_ipa, get_pair_or_default, normalize_ipa
+from ..languages import LanguagePair, get_pair_or_default, resolve_surface_ipa
 from ..lexicon import LexiconManager
 from ..library import Library
 from ..llm import LLMError
@@ -103,17 +103,17 @@ class LookupService:
         term: str,
         pair: LanguagePair,
     ) -> dict[str, Any]:
-        if "ipa" in payload:
-            raw_ipa = payload.get("ipa")
-            normalized = normalize_ipa(raw_ipa if isinstance(raw_ipa, str) else None)
-            if normalized:
-                payload["ipa"] = normalized
-            else:
-                payload.pop("ipa", None)
-        if not payload.get("ipa"):
-            det = deterministic_ipa(term, pair.target.code)
-            if det:
-                payload["ipa"] = det
+        raw_ipa = payload.get("ipa")
+        resolved = resolve_surface_ipa(
+            raw_ipa if isinstance(raw_ipa, str) else None,
+            term=term,
+            target_code=pair.target.code,
+            allow_fallback=True,
+        )
+        if resolved:
+            payload["ipa"] = resolved
+        else:
+            payload.pop("ipa", None)
         return payload
 
     def _from_cache(
