@@ -267,11 +267,15 @@ class Check(tk.Canvas):
             rounded(self, inset, top, self._box - inset, top + self._box, radius,
                     fill=c["accent"], outline=c["accent"])
             mark = self._box
-            self.create_line(self._box * 0.26, top + mark * 0.52,
-                             self._box * 0.43, top + mark * 0.69,
-                             self._box * 0.74, top + mark * 0.31,
-                             fill=c["on_primary"], width=max(2, self.kit.px(2)),
-                             capstyle="round", joinstyle="round")
+            self.create_line(
+                [
+                    self._box * 0.26, top + mark * 0.52,
+                    self._box * 0.43, top + mark * 0.69,
+                    self._box * 0.74, top + mark * 0.31,
+                ],
+                fill=c["on_primary"], width=max(2, self.kit.px(2)),
+                capstyle="round", joinstyle="round",
+            )
         else:
             rounded(self, inset, top, self._box - inset, top + self._box, radius,
                     fill=c["surface"], outline=c["line"],

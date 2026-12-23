@@ -1095,14 +1095,94 @@ def test_manifest_has_firefox_background_scripts_and_browser_builds(tmp_path: Pa
     assert firefox_zip.name.endswith("-firefox.zip")
 
     with zipfile.ZipFile(chrome_zip, "r") as zf:
+        chrome_names = set(zf.namelist())
+        assert "README.md" not in chrome_names
+        assert not any(name.lower().endswith(".md") for name in chrome_names)
         chrome_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
         assert chrome_manifest["background"]["service_worker"] == "service-worker.js"
         assert "scripts" not in chrome_manifest["background"]
 
     with zipfile.ZipFile(firefox_zip, "r") as zf:
+        ff_names = set(zf.namelist())
+        assert "README.md" not in ff_names
+        assert not any(name.lower().endswith(".md") for name in ff_names)
         ff_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
         assert ff_manifest["background"]["scripts"] == ["service-worker.js"]
         assert "service_worker" not in ff_manifest["background"]
+
+
+def test_build_extension_rejects_missing_manifest_path_and_unsafe_csp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import tools.build_extension as build_ext
+
+    # Create a minimal staged extension directory with a README.md and valid files
+    fake_ext = tmp_path / "ext"
+    (fake_ext / "icons").mkdir(parents=True)
+    (fake_ext / "service-worker.js").write_text("console.log('ok');\n", encoding="utf-8")
+    (fake_ext / "popup.html").write_text("<html></html>\n", encoding="utf-8")
+    (fake_ext / "README.md").write_text("# Docs\n", encoding="utf-8")
+    (fake_ext / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
+
+    monkeypatch.setattr(build_ext, "EXT_DIR", fake_ext)
+    monkeypatch.setattr(build_ext, "check_assets", lambda: [])
+
+    # 1. Missing manifest asset path fails before writing any archive
+    missing_manifest = {
+        "manifest_version": 3,
+        "name": "Test",
+        "version": "1.0.0",
+        "background": {"service_worker": "service-worker.js"},
+        "action": {"default_popup": "missing-popup.html"},
+    }
+    (fake_ext / "manifest.json").write_text(json.dumps(missing_manifest), encoding="utf-8")
+    out_missing = tmp_path / "out_missing"
+    with pytest.raises(ValueError, match=r"missing-popup\.html"):
+        build_ext.build_extension_zip(out_missing, browser="chrome")
+    assert not list(out_missing.glob("*.zip"))
+
+    # 2. Unsafe CSP directive fails before writing any archive
+    unsafe_csp_manifest = {
+        "manifest_version": 3,
+        "name": "Test",
+        "version": "1.0.0",
+        "background": {"service_worker": "service-worker.js"},
+        "action": {"default_popup": "popup.html"},
+        "content_security_policy": {
+            "extension_pages": "script-src 'self' 'unsafe-eval'; object-src 'self'",
+        },
+    }
+    (fake_ext / "manifest.json").write_text(json.dumps(unsafe_csp_manifest), encoding="utf-8")
+    out_csp = tmp_path / "out_csp"
+    with pytest.raises(ValueError, match="unsafe-eval"):
+        build_ext.build_extension_zip(out_csp, browser="chrome")
+    assert not list(out_csp.glob("*.zip"))
+
+    # 3. Valid manifest succeeds and excludes README.md and NOTES.md
+    import zipfile
+
+    valid_manifest = {
+        "manifest_version": 3,
+        "name": "Test",
+        "version": "1.0.0",
+        "background": {"service_worker": "service-worker.js"},
+        "action": {"default_popup": "popup.html"},
+        "content_security_policy": {
+            "extension_pages": "script-src 'self'; object-src 'self'",
+        },
+    }
+    (fake_ext / "manifest.json").write_text(json.dumps(valid_manifest), encoding="utf-8")
+    out_ok = tmp_path / "out_ok"
+    archive = build_ext.build_extension_zip(out_ok, browser="chrome")
+    with zipfile.ZipFile(archive, "r") as zf:
+        names = set(zf.namelist())
+        assert "README.md" not in names
+        assert "NOTES.md" not in names
+        assert "service-worker.js" in names
+        assert "popup.html" in names
 
 
 def test_wave5b_job_card_and_server_origin_refused_in_node() -> None:

@@ -18,6 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -166,9 +167,33 @@ def test_the_port_is_the_one_the_operating_system_chose(tmp_path: Path) -> None:
 
     settings = Settings(data_dir=tmp_path, corpus_dir=tmp_path / "corpus")
     engine = shell.Engine(settings, port=0, asgi_app=_StubASGI())
-    engine.server = SimpleNamespace(servers=[SimpleNamespace(sockets=[Socket()])])
+    engine.server = cast(Any, SimpleNamespace(servers=[SimpleNamespace(sockets=[Socket()])]))
     assert engine.port == 51234
     assert engine.url == "http://127.0.0.1:51234/"
+
+
+def test_boot_handles_missing_window_safely(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeEngine:
+        def __init__(self, settings: Settings, asgi_app: Any = None) -> None:
+            self.url = "http://127.0.0.1:51234/"
+            self.error: str | None = None
+
+        def start(self) -> bool:
+            return True
+
+    settings = Settings(data_dir=tmp_path, corpus_dir=tmp_path / "corpus")
+    state = shell.DesktopState(settings=settings, log_path=tmp_path / "shell.log")
+    state.window = None
+    state.splash_loaded.set()
+
+    monkeypatch.setattr(shell, "Engine", _FakeEngine)
+    monkeypatch.setattr(shell.time, "sleep", lambda _s: None)
+
+    shell._boot(state)
+    assert state.navigated is False
 
 
 def test_stopping_twice_is_harmless(tmp_path: Path) -> None:
