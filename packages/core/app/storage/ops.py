@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,13 +36,24 @@ class OpsRepo:
                 (key, json.dumps(value, ensure_ascii=False), now_iso()),
             )
 
+    def cache_put_many(self, items: Sequence[tuple[str, Any]]) -> None:
+        if not items:
+            return
+        stamp = now_iso()
+        rows = [(key, json.dumps(value, ensure_ascii=False), stamp) for key, value in items]
+        with self._db.write() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO cache (key, value, created_at) VALUES (?, ?, ?)",
+                rows,
+            )
+
     def cache_forget(self, key: str) -> None:
         with self._db.write() as conn:
             conn.execute("DELETE FROM cache WHERE key = ?", (key,))
 
     def save_job(self, job: dict[str, Any]) -> None:
         meta_fields: dict[str, Any] = {}
-        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params"):
+        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params", "request_id"):
             val = job.get(key)
             if val is not None and val is not False:
                 meta_fields[key] = val
@@ -90,7 +102,7 @@ class OpsRepo:
                 try:
                     parsed_meta = json.loads(raw_meta)
                     if isinstance(parsed_meta, dict):
-                        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params"):
+                        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params", "request_id"):
                             if key in parsed_meta:
                                 data[key] = parsed_meta[key]
                 except json.JSONDecodeError:

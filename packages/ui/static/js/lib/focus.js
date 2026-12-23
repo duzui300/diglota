@@ -11,8 +11,53 @@ export const FOCUSABLE_SELECTOR = [
   'input:not([disabled]):not([type="hidden"])',
   'select:not([disabled])',
   'textarea:not([disabled])',
+  'summary',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
+
+export const OVERLAY_SELECTORS = ['#palette', '#modal', '#activity', '#popover'];
+
+export function hasOpenOverlay(selectors = OVERLAY_SELECTORS) {
+  if (typeof document === 'undefined') return false;
+  for (const sel of selectors) {
+    const el = $(sel);
+    if (el && !el.hidden) return true;
+  }
+  return false;
+}
+
+export function bindOverlayFocus(container, { onEscape = null, dismissOnFocusOut = false, onDismiss = null } = {}) {
+  if (!container || typeof container.addEventListener !== 'function') return () => {};
+  const onKeydown = (event) => {
+    if (container.hidden) return;
+    if (event.key === 'Tab') {
+      trapTab(event, container);
+      return;
+    }
+    if (event.key === 'Escape' && typeof onEscape === 'function') {
+      onEscape(event);
+    }
+  };
+  container.addEventListener('keydown', onKeydown);
+
+  let onFocusOut = null;
+  if (dismissOnFocusOut && typeof onDismiss === 'function') {
+    onFocusOut = (event) => {
+      if (container.hidden) return;
+      const next = event.relatedTarget;
+      if (next && typeof container.contains === 'function' && container.contains(next)) return;
+      onDismiss(event);
+    };
+    container.addEventListener('focusout', onFocusOut);
+  }
+
+  return () => {
+    if (typeof container.removeEventListener === 'function') {
+      container.removeEventListener('keydown', onKeydown);
+      if (onFocusOut) container.removeEventListener('focusout', onFocusOut);
+    }
+  };
+}
 
 const inertOwners = new Set();
 const inertApplied = new Map();
@@ -79,12 +124,40 @@ export function setBackgroundInert(activeEl, enabled) {
   syncBackgroundInert();
 }
 
+function isFirstSummaryOfDetails(el) {
+  const parent = el.parentElement;
+  if (!parent) return true; // allow minimal test stubs without parentElement
+  const parentTag = parent.tagName ? String(parent.tagName).toUpperCase() : '';
+  if (parentTag !== 'DETAILS') return false;
+  const children = parent.children ? [...parent.children] : [];
+  if (!children.length) return true;
+  const firstSummary = children.find((child) => child.tagName && String(child.tagName).toUpperCase() === 'SUMMARY');
+  return firstSummary === el;
+}
+
+function isInsideClosedDetails(el) {
+  let node = el.parentElement;
+  while (node) {
+    const tag = node.tagName ? String(node.tagName).toUpperCase() : '';
+    if (tag === 'DETAILS' && !node.open) {
+      const children = node.children ? [...node.children] : [];
+      const firstSummary = children.find((child) => child.tagName && String(child.tagName).toUpperCase() === 'SUMMARY');
+      if (firstSummary !== el) return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 export function getFocusable(root) {
   if (!root) return [];
   return $$(FOCUSABLE_SELECTOR, root).filter((el) => {
     if (el.disabled) return false;
     if (el.closest && (el.closest('[hidden]') || el.closest('[inert]'))) return false;
     if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    const tag = el.tagName ? String(el.tagName).toUpperCase() : '';
+    if (tag === 'SUMMARY' && !isFirstSummaryOfDetails(el)) return false;
+    if (isInsideClosedDetails(el)) return false;
     return true;
   });
 }

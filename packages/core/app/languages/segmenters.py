@@ -98,6 +98,8 @@ class SameScriptHMMSegmenter:
     base_suffixes: tuple[str, ...]
     word_re: re.Pattern[str]
     base_accents: frozenset[str] = frozenset()
+    target_proclitics: tuple[str, ...] = ()
+    base_proclitics: tuple[str, ...] = ()
     switch_penalty: float = 1.8
     punctuated_switch: float = 0.40
 
@@ -106,16 +108,60 @@ class SameScriptHMMSegmenter:
     _folded_target: frozenset[str] = field(init=False, repr=False, compare=False)
     _target_only_accents: frozenset[str] = field(init=False, repr=False, compare=False)
     _base_only_accents: frozenset[str] = field(init=False, repr=False, compare=False)
+    _target_only_proclitics: tuple[str, ...] = field(init=False, repr=False, compare=False)
+    _base_only_proclitics: tuple[str, ...] = field(init=False, repr=False, compare=False)
+    _raw_target_suffixes: tuple[str, ...] = field(init=False, repr=False, compare=False)
+    _folded_target_suffixes: tuple[str, ...] = field(init=False, repr=False, compare=False)
+    _raw_base_suffixes: tuple[str, ...] = field(init=False, repr=False, compare=False)
+    _folded_base_suffixes: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         folded_base = frozenset(fold_text(w) for w in self.base_words if w)
         folded_target = frozenset(fold_text(w) for w in self.target_words if w)
         folded_ambig = frozenset(fold_text(w) for w in self.ambiguous_words if w)
+        norm_target_proclitics = tuple(
+            dict.fromkeys(fold_text(p).replace("’", "'") for p in self.target_proclitics if p)
+        )
+        norm_base_proclitics = tuple(
+            dict.fromkeys(fold_text(p).replace("’", "'") for p in self.base_proclitics if p)
+        )
+        base_proclitic_set = frozenset(norm_base_proclitics)
+        target_proclitic_set = frozenset(norm_target_proclitics)
         object.__setattr__(self, "_folded_base", folded_base)
         object.__setattr__(self, "_folded_target", folded_target)
         object.__setattr__(self, "_all_ambiguous", folded_ambig | (folded_base & folded_target))
         object.__setattr__(self, "_target_only_accents", self.target_accents - self.base_accents)
         object.__setattr__(self, "_base_only_accents", self.base_accents - self.target_accents)
+        object.__setattr__(
+            self,
+            "_target_only_proclitics",
+            tuple(p for p in norm_target_proclitics if p not in base_proclitic_set),
+        )
+        object.__setattr__(
+            self,
+            "_base_only_proclitics",
+            tuple(p for p in norm_base_proclitics if p not in target_proclitic_set),
+        )
+        object.__setattr__(
+            self,
+            "_raw_target_suffixes",
+            tuple(dict.fromkeys(s.lower() for s in self.target_suffixes if s)),
+        )
+        object.__setattr__(
+            self,
+            "_folded_target_suffixes",
+            tuple(dict.fromkeys(fold_text(s) for s in self.target_suffixes if s)),
+        )
+        object.__setattr__(
+            self,
+            "_raw_base_suffixes",
+            tuple(dict.fromkeys(s.lower() for s in self.base_suffixes if s)),
+        )
+        object.__setattr__(
+            self,
+            "_folded_base_suffixes",
+            tuple(dict.fromkeys(fold_text(s) for s in self.base_suffixes if s)),
+        )
 
     def word_score(self, word: str) -> float:
         if not word:
@@ -126,6 +172,7 @@ class SameScriptHMMSegmenter:
             return 2.5
         if has_base_accent and not has_target_accent:
             return -2.5
+        raw_lower = word.lower()
         folded = fold_text(word)
         if not folded or folded in self._all_ambiguous:
             return 0.0
@@ -133,9 +180,22 @@ class SameScriptHMMSegmenter:
             return 1.2
         if folded in self._folded_base:
             return -1.2
-        if len(folded) > 4 and folded.endswith(self.target_suffixes):
+        norm = folded.replace("’", "'")
+        if self._target_only_proclitics:
+            for proclitic in self._target_only_proclitics:
+                if norm.startswith(proclitic) and len(norm) > len(proclitic):
+                    return 1.2
+        if self._base_only_proclitics:
+            for proclitic in self._base_only_proclitics:
+                if norm.startswith(proclitic) and len(norm) > len(proclitic):
+                    return -1.2
+        if len(raw_lower) > 4 and raw_lower.endswith(self._raw_target_suffixes):
             return 0.9
-        if len(folded) > 5 and folded.endswith(self.base_suffixes):
+        if len(folded) > 4 and folded.endswith(self._folded_target_suffixes):
+            return 0.9
+        if len(raw_lower) > 5 and raw_lower.endswith(self._raw_base_suffixes):
+            return -0.5
+        if len(folded) > 5 and folded.endswith(self._folded_base_suffixes):
             return -0.5
         return 0.0
 
@@ -182,6 +242,8 @@ class CrossScriptSegmenter:
             return -2.5
         if self.base_script == "cjk" and self.target_script == "kana" and any(is_base(ch) for ch in word):
             return -0.5
+        if self.base_script == "kana" and self.target_script == "cjk" and any(is_target(ch) for ch in word):
+            return 0.5
         return 0.0
 
     def decode(
@@ -197,6 +259,13 @@ class CrossScriptSegmenter:
         )
 
     def has_target_language(self, text: str) -> bool:
+        src = text or ""
         is_target = script_predicate(self.target_script)
         is_base = script_predicate(self.base_script)
-        return any(is_target(ch) and not is_base(ch) for ch in (text or ""))
+        if any(is_target(ch) and not is_base(ch) for ch in src):
+            return True
+        if self.base_script == "kana" and self.target_script == "cjk":
+            has_cjk = any(is_target(ch) for ch in src)
+            has_kana_only = any(is_base(ch) and not is_target(ch) for ch in src)
+            return has_cjk and not has_kana_only
+        return False

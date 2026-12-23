@@ -60,7 +60,7 @@ def assemble_markdown(
         lines.append(f"- **Weave:** {resolve_weave(weave).name}")
     lines += ["", f"# {title}", ""]
     if byline:
-        lines += [f"**By {byline}**", ""]
+        lines += [f"**{resolved.base.byline_prefix}{byline}**", ""]
 
     for kind, text in items:
         lines += [f"### {text}" if kind == "h" else text, ""]
@@ -76,7 +76,7 @@ def assemble_markdown(
         for index, example in enumerate(entry.get("examples") or [], start=1):
             lines.append(f"{index}. {example}")
         if not entry.get("examples"):
-            lines.append(f"1. Search the lesson for **{head}** and read it in place.")
+            lines.append(f"1. {resolved.base.fallback_vocab_example.format(term=head)}")
     lines += ["", "---", "", "**Grammar Breakdown**", ""]
     for index, note in enumerate(grammar, start=1):
         lines.append(f"{index}. **{str(note.get('title', '')).rstrip(':')}:**")

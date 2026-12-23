@@ -145,13 +145,28 @@ def test_frontend_source_regression_no_languages_in_refresh_or_library_in_reader
     assert "/api/languages" not in switch_match.group(0)
     assert "loadLanguagePair" not in switch_match.group(0)
 
-    # viewReader in reader.js must not fetch /api/library.
+    # viewReader in reader.js must not fetch /api/library and starts ensureGlossary before article fetch.
     reader_match = re.search(
         r"export async function viewReader\b.*?\n\}", reader_js, flags=re.DOTALL
     )
     assert reader_match is not None
-    assert "/api/library" not in reader_match.group(0)
-    assert "article.next_lesson" in reader_match.group(0)
+    reader_body = reader_match.group(0)
+    assert "/api/library" not in reader_body
+    assert "article.next_lesson" in reader_body
+    assert reader_body.index("ensureGlossary(slug)") < reader_body.index("/api/article/${encodeURIComponent(slug)}")
+
+    # main.js boot starts route() without awaiting refreshDuePill() first and does not call loadJobs().
+    main_js = (REPO_ROOT / "packages/ui/static/js/main.js").read_text(encoding="utf-8")
+    assert "loadJobs" not in main_js
+    assert "const statusReady = refreshDuePill();\nroute();" in main_js
+
+    # api.js ensureGlossary fetches global and article glossaries concurrently with Promise.all.
+    api_js = (REPO_ROOT / "packages/ui/static/js/lib/api.js").read_text(encoding="utf-8")
+    assert "Promise.all" in api_js
+
+    # jobs.js connectJobStream has an SSE snapshot timeout fallback.
+    jobs_js = (REPO_ROOT / "packages/ui/static/js/components/jobs.js").read_text(encoding="utf-8")
+    assert "SNAPSHOT_TIMEOUT_MS" in jobs_js
 
 
 def test_refresh_due_pill_and_switch_pair_runtime_fetch_counts():
@@ -247,6 +262,7 @@ console.log('node state fetch regression passed');
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     assert "node state fetch regression passed" in proc.stdout

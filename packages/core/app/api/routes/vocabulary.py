@@ -7,16 +7,16 @@ import hashlib
 import io
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
-from ...languages import get_pair_or_default
+from ...languages import deterministic_ipa, get_pair_or_default, resolve_surface_ipa
 from ...runtime import DECK_PAGE_LIMIT
-from ...storage.vocabulary import UndoReviewStatus
+from ...storage import UndoReviewStatus
 from ...tutor import cache_key
 from ..deps import get_app
-from ..schemas import (
+from ..schemas.vocabulary import (
     ArticleGlossaryResponse,
     ClozeBody,
     GlossaryResponse,
@@ -55,6 +55,16 @@ def _csv_safe(value: Any) -> str:
     return text
 
 
+def _pair_id_for_slug(application: Any, slug: str | None) -> str:
+    if slug:
+        entry = application.library.get(slug)
+        if entry is not None:
+            art_pair = getattr(entry.article, "language_pair", None)
+            if art_pair:
+                return get_pair_or_default(art_pair).id
+    return application.active_pair.id
+
+
 @router.post("/api/word/lookup", response_model=WordLookupResponse)
 def lookup(body: LookupWordBody) -> dict[str, Any]:
     application = get_app()
@@ -62,15 +72,12 @@ def lookup(body: LookupWordBody) -> dict[str, Any]:
     if not term:
         raise HTTPException(400, "term is required")
 
-    pair_id = application.active_pair.id
+    pair = application.pair_for_slug(body.slug, pair=body.pair)
+    pair_id = pair.id
     data = application.resolve_word(
-        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh
+        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh, pair=pair, log_lookup=True
     )
     lemma = str(data.get("lemma") or term)
-    application.store.log_lookup(
-        term=term, lemma=lemma, gloss=data.get("gloss"),
-        article_slug=body.slug, context=body.sentence or None, language_pair=pair_id,
-    )
     data["looked_up_before"] = application.store.lookup_count(lemma, language_pair=pair_id)
     return data
 
@@ -91,24 +98,33 @@ def _article_lexicon_entries(
     target_code = getattr(article, "target_lang", target.code)
 
     tokens: list[str] = []
-    seen_folded: set[str] = set()
+    folded_to_token: dict[str, str] = {}
     for block in article.blocks:
         for span in block.spans:
             if span.lang != target_code:
                 continue
             for token in target.tokenize(span.text):
                 folded = target.fold(token)
-                if not folded or len(folded) < target.min_word_length or folded in seen_folded:
+                if not folded or len(folded) < target.min_word_length or folded in folded_to_token:
                     continue
                 if exclude_keys and f"w:{folded}" in exclude_keys:
                     continue
-                seen_folded.add(folded)
+                folded_to_token[folded] = token
                 tokens.append(token)
 
     if not tokens:
         return {}
     hits = application.lexicons.lookup_many(tokens, pair=pair)
-    return {key: [entry.to_dict()] for key, entry in hits.items()}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for key, entry in hits.items():
+        payload = entry.to_dict()
+        if not payload.get("ipa"):
+            surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
+            det = deterministic_ipa(surface or entry.term, target.code)
+            if det:
+                payload["ipa"] = det
+        out[key] = [payload]
+    return out
 
 
 @router.get("/api/glossary", response_model=GlossaryResponse, response_model_exclude_unset=True)
@@ -129,14 +145,15 @@ def glossary(slug: str | None = None) -> dict[str, Any]:
 def article_glossary(slug: str) -> dict[str, Any]:
     """Return article-scoped offline lexicon entries for uncovered words in ``slug``."""
     application = get_app()
-    index = application.ensure_glossary()
+    pair = application.pair_for_slug(slug)
+    index = application.ensure_glossary(pair=pair)
     compact_keys = index.compact_keys()
     lex_entries = _article_lexicon_entries(application, slug, exclude_keys=compact_keys)
     return {"slug": slug, "entries": lex_entries, "count": len(lex_entries)}
 
 
 @router.get("/api/lookups", response_model=LookupsResponse)
-def lookups(minimum: int = 2) -> dict[str, Any]:
+def lookups(minimum: int = Query(default=2, ge=1, le=1000)) -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
     return {
@@ -149,12 +166,20 @@ def lookups(minimum: int = 2) -> dict[str, Any]:
 @router.post("/api/word/save", response_model=SaveWordResponse)
 def save_word(body: SaveWordBody) -> dict[str, Any]:
     application = get_app()
-    pair_id = application.active_pair.id
+    pair_id = _pair_id_for_slug(application, body.article_slug)
+    pair = get_pair_or_default(pair_id)
+    resolved_ipa = resolve_surface_ipa(
+        body.ipa,
+        term=body.term,
+        target_code=pair.target.code,
+        allow_fallback=True,
+    )
     word = application.store.add_word(
         term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
         note=body.note, reading=body.reading, hanja=body.hanja,
-        ipa=body.ipa, pronunciation_note=body.pronunciation_note,
+        ipa=resolved_ipa, pronunciation_note=body.pronunciation_note,
         article_slug=body.article_slug, context=body.context,
+        context_runs=[run.model_dump() for run in body.context_runs] if body.context_runs else None,
         language_pair=pair_id,
     )
     return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
@@ -164,6 +189,7 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
 def words(
     search: str | None = None,
     stage: str | None = None,
+    sort: str | None = None,
     limit: int = DECK_PAGE_LIMIT,
     offset: int = 0,
     include_preview: bool = True,
@@ -175,6 +201,9 @@ def words(
     stage_filter = (stage or "").strip().lower() or None
     if stage_filter == "all":
         stage_filter = None
+    sort_mode = (sort or "").strip().lower()
+    if sort_mode not in {"recent", "alpha", "due", "stuck"}:
+        sort_mode = "recent"
     titles = {
         entry.article.slug: entry.article.title
         for entry in application.library.all(pair_id=pair_id)
@@ -191,6 +220,7 @@ def words(
         search=query or None,
         article_slugs=matching_slugs,
         stage=stage_filter,
+        sort=sort_mode,
         language_pair=pair_id,
         include_preview=False,
     )
@@ -229,6 +259,15 @@ def update_word(word_id: int, body: UpdateWordBody) -> dict[str, Any]:
         key: (value.strip() or None) if isinstance(value, str) else value
         for key, value in raw_changes.items()
     }
+    if "ipa" in changes:
+        raw_ipa = changes["ipa"]
+        word_pair = get_pair_or_default(existing.get("language_pair"))
+        changes["ipa"] = resolve_surface_ipa(
+            raw_ipa if isinstance(raw_ipa, str) else None,
+            term=str(existing.get("term") or ""),
+            target_code=word_pair.target.code,
+            allow_fallback=raw_ipa is not None,
+        )
     if changes:
         application.store.update_word(word_id, **changes)
     updated = application.store.get_word(word_id, include_preview=False)
@@ -299,7 +338,10 @@ def vocabulary_index() -> dict[str, Any]:
 
 
 @router.get("/api/review", response_model=ReviewQueueResponse)
-def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
+def review_queue(
+    limit: int = Query(default=40, ge=1, le=200),
+    new: int = Query(default=12, ge=0, le=200),
+) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
     cards = application.store.due_cards(limit=limit, include_new=new, language_pair=pair_id)
@@ -320,7 +362,7 @@ def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
 @router.post("/api/review/undo", response_model=UndoReviewResponse)
 def undo_review(body: UndoReviewBody) -> dict[str, Any]:
     application = get_app()
-    result = application.store.vocab.undo_review(body.review_id, with_status=True)
+    result = application.store.undo_review(body.review_id, with_status=True)
     if result.status is UndoReviewStatus.NOT_LATEST:
         raise HTTPException(409, "only the latest review for a card can be undone")
     if result.status is UndoReviewStatus.NOT_FOUND or result.card is None:
@@ -337,8 +379,6 @@ def review_cloze(body: ClozeBody) -> dict[str, Any]:
     application = get_app()
     word = body.word.strip()
     sentence = body.sentence.strip()
-    if not word or not sentence:
-        return {"sentence": None, "cached": False}
 
     pair_id = application.active_pair.id
     digest = hashlib.sha1(sentence.encode("utf-8")).hexdigest()[:16]

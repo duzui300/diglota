@@ -136,11 +136,14 @@ class VocabPair:
     en: str | None = None
     count: int = 1
     reading: str | None = None
+    hanja: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"es": self.es, "en": self.en, "count": self.count}
         if self.reading:
             out["reading"] = self.reading
+        if self.hanja:
+            out["hanja"] = self.hanja
         return out
 
 
@@ -187,11 +190,11 @@ class Article:
             "base_lang": self.base_lang,
             "target_lang": self.target_lang,
             "source": self.source,
-            "vocab": [v.to_dict() for v in self.vocab],
-            "grammar": [g.to_dict() for g in self.grammar],
             "stats": self.stats(),
         }
         if with_blocks:
+            data["vocab"] = [v.to_dict() for v in self.vocab]
+            data["grammar"] = [g.to_dict() for g in self.grammar]
             data["blocks"] = [b.to_dict() for b in self.blocks]
         return data
 
@@ -200,6 +203,7 @@ class Article:
         if self._focus_pairs_cache is not None:
             return list(self._focus_pairs_cache)
         pair = get_pair_or_default(self.language_pair)
+        uses_hanja = any(aid.id == "hanja" for aid in pair.target.reading_aids)
         found: dict[str, VocabPair] = {}
         for block in self.blocks:
             for span in block.spans:
@@ -208,17 +212,23 @@ class Article:
                 key = _focus_key(span.text, pair=pair)
                 if not key:
                     continue
+                aid_val = _reading_from_span(span) if span.annotations else None
                 if key in found:
                     found[key].count += 1
                     if found[key].en is None and span.gloss:
                         found[key].en = span.gloss
-                    if found[key].reading is None and span.annotations:
-                        found[key].reading = _reading_from_span(span)
+                    if aid_val:
+                        if uses_hanja:
+                            if found[key].hanja is None:
+                                found[key].hanja = aid_val
+                        elif found[key].reading is None:
+                            found[key].reading = aid_val
                 else:
                     found[key] = VocabPair(
                         es=span.text.strip(),
                         en=span.gloss,
-                        reading=_reading_from_span(span) if span.annotations else None,
+                        reading=None if uses_hanja else aid_val,
+                        hanja=aid_val if uses_hanja else None,
                     )
         self._focus_pairs_cache = tuple(found.values())
         return list(self._focus_pairs_cache)

@@ -51,7 +51,12 @@ def _is_hebrew(ch: str) -> bool:
 
 
 def _is_latin(ch: str) -> bool:
-    return ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("\u00c0" <= ch <= "\u024f")
+    return (
+        ("A" <= ch <= "Z")
+        or ("a" <= ch <= "z")
+        or ("\u00c0" <= ch <= "\u024f")
+        or ("\u1e00" <= ch <= "\u1eff")
+    )
 
 
 _SCRIPT_PREDICATES: dict[str, Callable[[str], bool]] = {

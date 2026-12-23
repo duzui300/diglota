@@ -1,4 +1,4 @@
-import { $, clearFieldError, escapeHtml, toast } from '../lib/dom.js';
+import { $, announce, clearFieldError, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
@@ -17,10 +17,22 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function doOfflineDiglotImport(btn, rawText, { switchPair = false, lessonPairId = null } = {}) {
+export async function doOfflineDiglotImport(
+  btn,
+  rawText,
+  { switchPair = false, lessonPairId = null, siblingButtons = null } = {},
+) {
   const orig = btn.textContent;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span> importing';
+  const containerButtons = btn?.closest?.('.diglot-offline-banner')?.querySelectorAll?.('button');
+  const buttons = Array.from(new Set([
+    ...(Array.isArray(siblingButtons) ? siblingButtons : []),
+    ...(containerButtons ? Array.from(containerButtons) : []),
+    btn,
+    $('#import-diglot-switch'),
+    $('#import-diglot-direct'),
+  ].filter(Boolean)));
+  for (const item of buttons) item.disabled = true;
+  btn.innerHTML = '<span class="spinner" aria-hidden="true"></span> importing';
   try {
     const res = await api('/api/share/import', { method: 'POST', body: { text: rawText } });
     if (switchPair && lessonPairId) {
@@ -31,19 +43,25 @@ async function doOfflineDiglotImport(btn, rawText, { switchPair = false, lessonP
     emitLibraryChanged();
     location.hash = `#/read/${encodeURIComponent(res.slug)}`;
   } catch (err) {
-    btn.disabled = false;
+    for (const item of buttons) item.disabled = false;
     btn.textContent = orig;
     toast(err.message, 'err');
   }
 }
 
-async function renderDiglotCallout(diglotCallout, rawText, findPairById) {
+async function renderDiglotCallout(diglotCallout, rawText, findPairById, { signal = null, isCurrent = () => true } = {}) {
   let inspectedShare = null;
   try {
-    inspectedShare = await api('/api/transfer/inspect', { method: 'POST', body: { text: rawText } });
-  } catch {
+    inspectedShare = await api('/api/transfer/inspect', {
+      method: 'POST',
+      ...(signal ? { signal } : {}),
+      body: { text: rawText },
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError' || !isCurrent()) return;
     inspectedShare = null;
   }
+  if (!isCurrent()) return;
   const lessonPairId = inspectedShare?.ok ? inspectedShare.language_pair : null;
   const lessonPair = lessonPairId ? findPairById(lessonPairId) : null;
   const isCrossPair = Boolean(lessonPairId && lessonPairId !== getLanguagePair().id);
@@ -65,6 +83,11 @@ async function renderDiglotCallout(diglotCallout, rawText, findPairById) {
           : '<button type="button" class="btn primary sm" id="import-diglot-direct">Import offline</button>'}
       </div>
     </div>`;
+
+  const calloutSummary = isCrossPair
+    ? `Ready-made lesson detected${lessonPairName ? ` (${lessonPairName})` : ''}. This lesson uses ${lessonPairName}. Import and switch pairs so it appears in your library right away.`
+    : `Ready-made lesson detected${lessonPairName ? ` (${lessonPairName})` : ''}. Import directly into your library with no AI model needed.`;
+  announce(calloutSummary, { politeness: 'polite' });
 
   const switchBtn = $('#import-diglot-switch', diglotCallout);
   if (switchBtn) {
@@ -111,7 +134,19 @@ function wireDragAndDrop(dropzone, formHost, onFile) {
   }
 }
 
-function selectChapterFromState(state, idx, { chapterPreview, resetSubmitButton }) {
+function ensureChapterDescribedBy(chapterSelect, chapterPreview) {
+  if (!chapterSelect || !chapterPreview?.id || typeof chapterSelect.getAttribute !== 'function' || typeof chapterSelect.setAttribute !== 'function') {
+    return;
+  }
+  const existing = String(chapterSelect.getAttribute('aria-describedby') || '').trim();
+  const tokens = existing ? existing.split(/\s+/).filter(Boolean) : [];
+  if (!tokens.includes(chapterPreview.id)) {
+    tokens.push(chapterPreview.id);
+    chapterSelect.setAttribute('aria-describedby', tokens.join(' '));
+  }
+}
+
+function selectChapterFromState(state, idx, { chapterSelect, chapterPreview, resetSubmitButton }) {
   const chapters = state.extractedDoc?.chapters;
   if (!chapters || !chapters.length) return;
   const chapter = chapters[idx] || chapters[0];
@@ -124,10 +159,23 @@ function selectChapterFromState(state, idx, { chapterPreview, resetSubmitButton 
       ? `${state.extractedDoc.title}: ${chapter.title}`
       : (chapter.title || state.extractedDoc.title || '');
   }
-  if (chapterPreview) {
-    if (state.chapterTooShort) {
-      chapterPreview.innerHTML = `<span class="import-chapter-warn">Too short to weave (${words.toLocaleString()} words — minimum ${MIN_SOURCE_WORDS} words required). Pick another chapter.</span>`;
-    } else {
+  if (state.chapterTooShort) {
+    const warningText = `Too short to weave (${words.toLocaleString()} words — minimum ${MIN_SOURCE_WORDS} words required). Pick another chapter.`;
+    if (chapterPreview) {
+      chapterPreview.hidden = false;
+      chapterPreview.innerHTML = `<span class="import-chapter-warn">${escapeHtml(warningText)}</span>`;
+    }
+    if (chapterSelect && typeof chapterSelect.setAttribute === 'function') {
+      chapterSelect.setAttribute('aria-invalid', 'true');
+    }
+    ensureChapterDescribedBy(chapterSelect, chapterPreview);
+  } else {
+    if (chapterSelect && typeof chapterSelect.removeAttribute === 'function') {
+      chapterSelect.removeAttribute('aria-invalid');
+    }
+    ensureChapterDescribedBy(chapterSelect, chapterPreview);
+    if (chapterPreview) {
+      chapterPreview.hidden = false;
       chapterPreview.textContent = chapter.preview
         ? `${words.toLocaleString()} words — ${chapter.preview}`
         : `${words.toLocaleString()} words`;
@@ -138,22 +186,37 @@ function selectChapterFromState(state, idx, { chapterPreview, resetSubmitButton 
 
 async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById }) {
   if (!chosen) return;
+  if (state.abortController) {
+    try { state.abortController.abort(); } catch {}
+    state.abortController = null;
+  }
+  const seq = ++state.fileSeq;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  state.abortController = controller;
+  const isCurrent = () => state.fileSeq === seq;
+
   applyImportMode('file');
   clearFieldError(els.dropzone, $('#import-file-error'));
+  clearFieldError(els.chapterSelect, $('#import-file-error'));
+  ensureChapterDescribedBy(els.chapterSelect, els.chapterPreview);
+  if (els.chapterPreview) els.chapterPreview.textContent = '';
   state.extractedDoc = null;
   state.selectedChapterText = '';
   state.chapterTooShort = false;
   resetSubmitButton();
   if (els.chapterField) els.chapterField.hidden = true;
   if (els.diglotCallout) { els.diglotCallout.hidden = true; els.diglotCallout.innerHTML = ''; }
-  if (els.fileStatus) els.fileStatus.innerHTML = `<span class="spinner"></span> reading ${escapeHtml(chosen.name)}…`;
+  if (els.fileStatus) els.fileStatus.innerHTML = `<span class="spinner" aria-hidden="true"></span> reading ${escapeHtml(chosen.name)}…`;
 
   try {
     const content_base64 = arrayBufferToBase64(await chosen.arrayBuffer());
+    if (!isCurrent()) return;
     const data = await api('/api/import/extract', {
       method: 'POST',
+      ...(controller ? { signal: controller.signal } : {}),
       body: { filename: chosen.name, content_base64 },
     });
+    if (!isCurrent()) return;
     state.extractedDoc = data;
     const chapters = data.chapters || [];
     if (!chapters.length) throw new Error('No readable text found in that file.');
@@ -165,17 +228,28 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
         : `${chosen.name} (${totalWords.toLocaleString()} words)`;
     }
     populateChapterOptions(els.chapterSelect, els.chapterField, chapters);
-    selectChapterFromState(state, 0, { chapterPreview: els.chapterPreview, resetSubmitButton });
+    selectChapterFromState(state, 0, {
+      chapterSelect: els.chapterSelect,
+      chapterPreview: els.chapterPreview,
+      resetSubmitButton,
+    });
 
     const rawText = chapters[0].text || '';
     const looksDiglot = Boolean(data.is_diglot)
       || (data.kind === 'md' && (rawText.includes('diglot/1') || /^##\s+Read\b/m.test(rawText)));
     if (looksDiglot && els.diglotCallout) {
-      await renderDiglotCallout(els.diglotCallout, rawText, findPairById);
+      await renderDiglotCallout(els.diglotCallout, rawText, findPairById, {
+        signal: controller?.signal || null,
+        isCurrent,
+      });
     }
   } catch (err) {
+    if (err?.name === 'AbortError' || !isCurrent()) return;
     if (els.fileStatus) els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
+    announce(err.message, { politeness: 'assertive' });
     toast(err.message, 'err');
+  } finally {
+    if (state.abortController === controller) state.abortController = null;
   }
 }
 
@@ -189,15 +263,24 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     chapterPreview: $('#import-chapter-preview'),
     diglotCallout: $('#import-diglot-callout'),
   };
-  const state = { extractedDoc: null, selectedChapterText: '', chapterTooShort: false };
+  const state = {
+    extractedDoc: null,
+    selectedChapterText: '',
+    chapterTooShort: false,
+    fileSeq: 0,
+    abortController: null,
+  };
   const onFile = (chosen) => extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById });
 
   if (els.chapterSelect) {
-    els.chapterSelect.addEventListener('change', () =>
+    els.chapterSelect.addEventListener('change', () => {
+      clearFieldError(els.chapterSelect, $('#import-file-error'));
       selectChapterFromState(state, Number(els.chapterSelect.value) || 0, {
+        chapterSelect: els.chapterSelect,
         chapterPreview: els.chapterPreview,
         resetSubmitButton,
-      }));
+      });
+    });
   }
   if (els.dropzone && els.fileInput) {
     els.dropzone.addEventListener('click', () => els.fileInput.click());

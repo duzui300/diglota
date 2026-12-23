@@ -10,6 +10,7 @@ import {
   targetLabelForJob,
 } from '../../packages/ui/static/js/components/jobs.js';
 import { hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
+import { patchActiveJobCard, renderJobCardHtml } from '../../packages/ui/static/js/lib/job-card.js';
 
 describe('jobs.js pure helpers', () => {
   beforeEach(() => {
@@ -132,5 +133,62 @@ describe('jobs.js pure helpers', () => {
       ['c1', { id: 'c1', status: 'cancelled' }],
     ]);
     assert.deepEqual(collectFinishedJobIds(map), ['d1', 'f1', 'c1']);
+  });
+
+  it('renders stable data-job-* hooks and patches active job cards in place', () => {
+    const html = renderJobCardHtml({
+      id: 'run-1',
+      status: 'running',
+      title: 'Reading Essay',
+      step: 'Weaving',
+      detail: 'Chunk 1/3',
+      fraction: 0.33,
+      elapsed: 8,
+    });
+    assert.match(html, /data-job-step/);
+    assert.match(html, /data-job-progress/);
+    assert.match(html, /data-job-progress-fill/);
+    assert.match(html, /data-job-elapsed/);
+
+    const elapsedEl = { textContent: '8s' };
+    const stepEl = { textContent: 'Weaving. Chunk 1/3' };
+    let ariaNow = '33';
+    const progressEl = { setAttribute: (k, v) => { if (k === 'aria-valuenow') ariaNow = String(v); } };
+    const fillEl = { style: { width: '33%' } };
+    const card = {
+      dataset: { jobStatus: 'running' },
+      querySelector(sel) {
+        if (sel === '[data-job-elapsed]') return elapsedEl;
+        if (sel === '[data-job-step]') return stepEl;
+        if (sel === '[data-job-progress]') return progressEl;
+        if (sel === '[data-job-progress-fill]') return fillEl;
+        return null;
+      },
+    };
+
+    assert.equal(patchActiveJobCard(card, {
+      id: 'run-1',
+      status: 'running',
+      step: 'Weaving',
+      detail: 'Chunk 2/3',
+      fraction: 0.67,
+      elapsed: 22,
+    }), true);
+    assert.equal(elapsedEl.textContent, '22s');
+    assert.equal(stepEl.textContent, 'Weaving. Chunk 2/3');
+    assert.equal(ariaNow, '67');
+    assert.equal(fillEl.style.width, '67%');
+
+    // Queued card patches elapsed time in place
+    const queuedElapsed = { textContent: '2s' };
+    const queuedCard = {
+      dataset: { jobStatus: 'queued' },
+      querySelector: (sel) => (sel === '[data-job-elapsed]' ? queuedElapsed : null),
+    };
+    assert.equal(patchActiveJobCard(queuedCard, { id: 'q-1', status: 'queued', elapsed: 15 }), true);
+    assert.equal(queuedElapsed.textContent, '15s');
+
+    // Status change returns false
+    assert.equal(patchActiveJobCard(queuedCard, { id: 'q-1', status: 'running', elapsed: 16 }), false);
   });
 });

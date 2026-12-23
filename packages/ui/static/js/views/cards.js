@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, fold, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   STAGE_ORDER,
@@ -8,7 +8,7 @@ import {
   statusInfo,
 } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { baseName, foldForCompare, targetDirAttr, targetLangAttr, targetName } from '../lib/language.js';
+import { activeReadingAids, baseName, foldForCompare, targetName, targetTextAttrs } from '../lib/language.js';
 import { aidChipsHtml, cardsShellHtml, dueText, leechBadgeHtml } from './study-tabs.js';
 
 const DECK_PAGE_SIZE = 100;
@@ -18,43 +18,98 @@ let cardsState = {
 };
 let cardsFetchGen = 0;
 let cardsAbortController = null;
-const cardArmTimers = new Set();
+const cardConfirmCleanups = new Set();
 
-function clearCardArmTimers() {
-  for (const id of cardArmTimers) clearTimeout(id);
-  cardArmTimers.clear();
+function clearCardConfirmCleanups() {
+  for (const cleanup of cardConfirmCleanups) cleanup();
+  cardConfirmCleanups.clear();
 }
 
 function visibleCards() {
-  const rows = cardsState.stage === 'all'
+  return cardsState.stage === 'all'
     ? [...cardsState.rows]
     : cardsState.rows.filter((row) => row.stage === cardsState.stage);
-  if (cardsState.sort === 'alpha') {
-    return rows.sort((a, b) => foldForCompare(a.term).localeCompare(foldForCompare(b.term)));
-  }
-  if (cardsState.sort === 'due') {
-    return rows.sort((a, b) => {
-      const diff = (a.stage === 'new' ? 1 : 0) - (b.stage === 'new' ? 1 : 0);
-      if (diff !== 0) return diff;
-      const da = fold(a.due_at || '9999');
-      const db = fold(b.due_at || '9999');
-      return da < db ? -1 : da > db ? 1 : 0;
-    });
-  }
-  if (cardsState.sort === 'stuck') {
-    return rows.sort((a, b) => (b.lapses || 0) - (a.lapses || 0) || (a.interval_days || 0) - (b.interval_days || 0));
-  }
-  return rows;
 }
 
-function cardEditRowHtml(card) {
+export function resetCardsState() {
+  cardsState.query = '';
+  cardsState.stage = 'all';
+  cardsState.offset = 0;
+  cardsState.editingId = null;
+}
+
+const EDITABLE_AID_FIELDS = ['reading', 'hanja', 'ipa', 'pronunciation_note'];
+
+export function cardEditAidFields(card, aids = activeReadingAids()) {
+  const targetAids = (Array.isArray(aids) ? aids : []).filter((aid) => aid && aid.role !== 'base');
+  const aidIds = new Set(targetAids.map((aid) => String(aid.id || '').toLowerCase()));
+  const aidKinds = new Set(targetAids.map((aid) => String(aid.kind || '').toLowerCase()));
+  const hasValue = (field) => Boolean(String(card?.[field] || '').trim());
+
+  const fields = [];
+  const wantsReading = aidIds.has('furigana')
+    || aidIds.has('pinyin')
+    || targetAids.some((aid) => aid.kind === 'ruby' && aid.id !== 'hanja')
+    || hasValue('reading');
+  if (wantsReading) {
+    const readingLabel = aidIds.has('pinyin')
+      ? 'Pinyin reading'
+      : aidIds.has('furigana')
+        ? 'Reading (furigana)'
+        : 'Reading';
+    const readingPlaceholder = aidIds.has('pinyin') ? 'Pinyin with tone marks' : 'Reading (hiragana, pinyin…)';
+    fields.push({
+      name: 'reading',
+      label: readingLabel,
+      value: card?.reading || '',
+      placeholder: readingPlaceholder,
+      attrs: targetTextAttrs(),
+    });
+  }
+
+  if (aidIds.has('hanja') || hasValue('hanja')) {
+    fields.push({
+      name: 'hanja',
+      label: 'Hanja',
+      value: card?.hanja || '',
+      placeholder: 'Sino-Korean hanja (e.g. 經濟)',
+      attrs: 'lang="zh-Hant"',
+    });
+  }
+
+  if (aidIds.has('ipa') || aidKinds.has('phonetic') || hasValue('ipa')) {
+    fields.push({
+      name: 'ipa',
+      label: 'IPA',
+      value: card?.ipa || '',
+      placeholder: '/.../',
+      attrs: '',
+    });
+  }
+
+  fields.push({
+    name: 'pronunciation_note',
+    label: 'Pronunciation note',
+    value: card?.pronunciation_note || '',
+    placeholder: 'Stress, silent letters, or pronunciation tip',
+    attrs: '',
+  });
+
+  return fields;
+}
+
+export function cardEditRowHtml(card, aids = activeReadingAids()) {
   const id = escapeHtml(card.id);
   const reviews = card.reps ? `${card.reps} review${card.reps === 1 ? '' : 's'}` : 'not reviewed';
   const metaParts = [card.pos || '', reviews].filter(Boolean).join(' · ');
+  const aidFields = cardEditAidFields(card, aids);
+  const aidInputsHtml = aidFields.map((field) => `
+        <div class="deck-edit-field"><label for="edit-${field.name}-${id}">${escapeHtml(field.label)}</label>
+          <input type="text" id="edit-${field.name}-${id}" name="${field.name}"${field.attrs ? ` ${field.attrs}` : ''} value="${escapeHtml(field.value)}" placeholder="${escapeHtml(field.placeholder)}"></div>`).join('');
   return `<div class="deck-row is-editing" data-word-id="${id}">
     <div class="deck-edit-head">
       <div class="deck-edit-title">
-        <span class="es" ${targetLangAttr()}${targetDirAttr()}>${escapeHtml(card.term)}</span>
+        <span class="es" ${targetTextAttrs()}>${escapeHtml(card.term)}</span>
         <span class="small muted">${escapeHtml(metaParts)}</span>
       </div>
       <span class="deck-edit-badge">Editing</span>
@@ -66,8 +121,10 @@ function cardEditRowHtml(card) {
         <div class="deck-edit-field"><label for="edit-pos-${id}">Part of speech</label>
           <input type="text" id="edit-pos-${id}" name="pos" value="${escapeHtml(card.pos || '')}" placeholder="noun, verb, phrase…"></div>
       </div>
+      <div class="deck-edit-grid">${aidInputsHtml}
+      </div>
       <div class="deck-edit-field"><label for="edit-context-${id}">Context sentence</label>
-        <input type="text" id="edit-context-${id}" name="context" ${targetLangAttr()} value="${escapeHtml(card.context || '')}" placeholder="Example sentence"></div>
+        <input type="text" id="edit-context-${id}" name="context" ${targetTextAttrs()} value="${escapeHtml(card.context || '')}" placeholder="Example sentence"></div>
       <div class="deck-edit-field"><label for="edit-note-${id}">Note</label>
         <input type="text" id="edit-note-${id}" name="note" value="${escapeHtml(card.note || '')}" placeholder="Grammar or study note"></div>
       <div class="deck-edit-actions">
@@ -78,7 +135,7 @@ function cardEditRowHtml(card) {
   </div>`;
 }
 
-function cardRowHtml(card) {
+export function cardRowHtml(card) {
   if (cardsState.editingId !== null && String(cardsState.editingId) === String(card.id)) {
     return cardEditRowHtml(card);
   }
@@ -89,15 +146,16 @@ function cardRowHtml(card) {
   const lapses = card.lapses ? `, ${card.lapses} missed` : '';
   return `<div class="deck-row" data-word-id="${escapeHtml(card.id)}">
     <div class="deck-word">
-      <div class="deck-word-head"${targetDirAttr()}>
-        <button type="button" class="btn-link es" ${targetLangAttr()}${targetDirAttr()} data-hear="${escapeHtml(card.term)}"
+      <div class="deck-word-head">
+        <button type="button" class="btn-link es" ${targetTextAttrs()} data-hear="${escapeHtml(card.term)}"
                 title="Hear it">${escapeHtml(card.term)}</button>
         ${aidChipsHtml(card, 'deck-aid', 'deck-aid-ipa')}
         ${leechBadgeHtml(card)}
       </div>
+      ${card.pronunciation_note ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>` : ''}
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
-        <span ${targetLangAttr()}>${escapeHtml(lemma)}</span></div>` : ''}
-      ${card.context ? `<div class="deck-context" ${targetLangAttr()}>${escapeHtml(card.context)}</div>` : ''}
+        <span ${targetTextAttrs()}>${escapeHtml(lemma)}</span></div>` : ''}
+      ${card.context ? `<div class="deck-context" ${targetTextAttrs()}>${escapeHtml(card.context)}</div>` : ''}
       ${card.note ? `<div class="deck-note">Note: ${escapeHtml(card.note)}</div>` : ''}
     </div>
     <div class="deck-gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
@@ -187,13 +245,13 @@ function buildPaginationHtml() {
   const label = cardsState.rows.length
     ? `Showing ${pageStart}–${pageEnd} of ${cardsState.matched} ${unit}`
     : `${cardsState.matched} ${unit} total`;
-  return `<div class="deck-pagination" aria-label="Saved words pagination">
+  return `<nav class="deck-pagination" aria-label="Saved words pagination">
     <span class="small muted">${label}</span>
     <div class="row">
       <button type="button" class="btn ghost sm" id="cards-prev" ${cardsState.offset > 0 ? '' : 'disabled'}>Previous</button>
       <button type="button" class="btn ghost sm" id="cards-next" ${pageEnd < cardsState.matched ? '' : 'disabled'}>Next</button>
     </div>
-  </div>`;
+  </nav>`;
 }
 
 function emptyCardsMessage() {
@@ -234,6 +292,9 @@ function wireCardEditForms(host) {
         context: String(fd.get('context') || ''),
         note: String(fd.get('note') || ''),
       };
+      for (const field of EDITABLE_AID_FIELDS) {
+        if (fd.has(field)) payload[field] = String(fd.get(field) || '');
+      }
       try {
         const res = await api(`/api/word/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload });
         const updated = res && res.word ? res.word : null;
@@ -267,68 +328,46 @@ function focusAfterDelete(host, deletedIndex) {
 
 function wireCardDropButtons(host) {
   $$('[data-drop-card]', host).forEach((button) => {
-    let armTimer = null;
-    const defaults = {
-      text: button.textContent || '✕',
-      aria: button.getAttribute('aria-label') || 'Remove',
-      title: button.title || 'Remove',
-    };
-    const disarm = () => {
-      button.dataset.armed = '0';
-      button.classList.remove('danger');
-      button.textContent = defaults.text;
-      button.setAttribute('aria-label', defaults.aria);
-      button.title = defaults.title;
-    };
-    button.addEventListener('click', async () => {
-      const id = button.dataset.dropCard;
-      const row = cardsState.rows.find((item) => String(item.id) === String(id));
-      if (button.dataset.armed !== '1') {
-        const confirmLabel = row?.term ? `Confirm remove ${row.term}` : 'Confirm remove';
-        button.dataset.armed = '1';
-        button.classList.add('danger');
-        button.textContent = 'Confirm remove';
-        button.setAttribute('aria-label', confirmLabel);
-        button.title = 'Click again to remove this word';
-        announce(`${confirmLabel}. Activate again to remove.`);
-        armTimer = setTimeout(() => {
-          cardArmTimers.delete(armTimer);
-          armTimer = null;
-          if (button.isConnected && button.dataset.armed === '1') disarm();
-        }, 3500);
-        cardArmTimers.add(armTimer);
-        return;
-      }
-      if (armTimer !== null) { clearTimeout(armTimer); cardArmTimers.delete(armTimer); armTimer = null; }
-      const deletedIndex = visibleCards().findIndex((item) => String(item.id) === String(id));
-      button.disabled = true;
-      try {
-        await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        cardsState.rows = cardsState.rows.filter((item) => String(item.id) !== String(id));
-        cardsState.total = Math.max(0, cardsState.total - 1);
-        cardsState.matched = Math.max(0, cardsState.matched - 1);
-        if (row && cardsState.stages && row.stage in cardsState.stages) {
-          cardsState.stages[row.stage] = Math.max(0, Number(cardsState.stages[row.stage] || 0) - 1);
+    const id = button.dataset.dropCard;
+    const row = cardsState.rows.find((item) => String(item.id) === String(id));
+    const confirmLabel = row?.term ? `Confirm remove ${row.term}` : 'Confirm remove';
+    const handle = bindConfirmAction(button, {
+      confirmText: 'Confirm remove',
+      confirmAriaLabel: confirmLabel,
+      confirmTitle: 'Click again to remove this word',
+      announceMessage: `${confirmLabel}. Activate again to remove.`,
+      onConfirm: async (_event, { disarm }) => {
+        const currentVisible = visibleCards();
+        const deletedIndex = currentVisible.findIndex((item) => String(item.id) === String(id));
+        const wasLastOnPage = currentVisible.length <= 1 && cardsState.offset > 0;
+        button.disabled = true;
+        try {
+          await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
+          if (wasLastOnPage) {
+            cardsState.offset = Math.max(0, cardsState.offset - (cardsState.limit || DECK_PAGE_SIZE));
+          }
+          toast('Removed from your saved words');
+          const applied = await fetchCardsPage();
+          if (applied) {
+            focusAfterDelete($('#cards-list') || host, deletedIndex);
+          }
+          refreshDuePill();
+        } catch (err) {
+          button.disabled = false;
+          disarm();
+          toast(err.message, 'err');
         }
-        if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
-        toast('Removed from your saved words');
-        renderStageChips();
-        renderCardList();
-        focusAfterDelete(host, deletedIndex);
-        refreshDuePill();
-      } catch (err) {
-        button.disabled = false;
-        disarm();
-        toast(err.message, 'err');
-      }
+      },
     });
+    cardConfirmCleanups.add(handle.destroy);
   });
 }
 
 function renderCardList() {
   const host = $('#cards-list');
   if (!host) return;
-  clearCardArmTimers();
+  clearCardConfirmCleanups();
   const rows = visibleCards();
   const summary = $('#cards-summary');
   const savedBadge = $('#sub-tab-saved-count');
@@ -372,23 +411,28 @@ async function fetchCardsPage({ resetOffset = false } = {}) {
   if (listHost) listHost.setAttribute('aria-busy', 'true');
 
   const params = new URLSearchParams({
-    search: cardsState.query, limit: String(cardsState.limit || DECK_PAGE_SIZE),
-    offset: String(cardsState.offset || 0), include_preview: 'false',
+    search: cardsState.query,
+    sort: cardsState.sort || 'recent',
+    limit: String(cardsState.limit || DECK_PAGE_SIZE),
+    offset: String(cardsState.offset || 0),
+    include_preview: 'false',
   });
   if (cardsState.stage && cardsState.stage !== 'all') params.set('stage', cardsState.stage);
 
   try {
     const data = await api(`/api/words?${params.toString()}`, { signal: controller.signal });
-    if (gen !== cardsFetchGen) return;
+    if (gen !== cardsFetchGen) return false;
     if (cardsAbortController === controller) cardsAbortController = null;
     if (listHost) listHost.setAttribute('aria-busy', 'false');
     applyFetchedCards(data);
+    return true;
   } catch (err) {
-    if (err?.name === 'AbortError' || gen !== cardsFetchGen) return;
+    if (err?.name === 'AbortError' || gen !== cardsFetchGen) return false;
     if (listHost) {
       listHost.setAttribute('aria-busy', 'false');
       listHost.innerHTML = `<div class="empty"><p>${escapeHtml(err.message || 'Could not load saved words.')}</p></div>`;
     }
+    return false;
   }
 }
 
@@ -430,14 +474,15 @@ export async function viewCards() {
   });
   $('#cards-sort').addEventListener('change', (event) => {
     cardsState.sort = event.target.value;
-    renderCardList();
+    cardsState.editingId = null;
+    fetchCardsPage({ resetOffset: true });
   });
 
   registerRouteCleanup(() => {
     clearTimeout(timer);
     if (cardsAbortController) { cardsAbortController.abort(); cardsAbortController = null; }
     cardsFetchGen += 1;
-    clearCardArmTimers();
+    clearCardConfirmCleanups();
   });
 
   await fetchCardsPage();

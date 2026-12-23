@@ -2,13 +2,15 @@
 
 Diglota uses a modular profile-first language architecture in [`packages/core/app/languages/`](../packages/core/app/languages/) paired with a lightweight client helper in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
 
-Built-in pairs out of the box (25 starter lessons total):
+Built-in pairs out of the box (35 starter lessons total):
 
 - **`en-es`** (English to Spanish). Default same-script pair with 8 starter lessons.
 - **`en-fr`** (English to French). Same-script pair with 6 starter lessons.
 - **`ja-ko`** (Japanese to Korean, alias `jp-kr`). Cross-script pair with 5 starter lessons.
-- **`en-ja`** (English to Japanese). Cross-script pair with 3 starter lessons.
-- **`en-ko`** (English to Korean). Cross-script pair with 3 starter lessons.
+- **`en-ja`** (English to Japanese). Cross-script pair with 5 starter lessons.
+- **`en-ko`** (English to Korean). Cross-script pair with 5 starter lessons.
+- **`en-de`** (English to German). Same-script pair with 3 starter lessons.
+- **`en-zh`** (English to Chinese). Cross-script pair with 3 starter lessons and inline `pinyin` ruby reading aid.
 
 ---
 
@@ -18,11 +20,16 @@ Language rules are separated into single-language profiles and thin pair builder
 
 | Module | Responsibility |
 |---|---|
-| [`languages/types.py`](../packages/core/app/languages/types.py) | `LanguageProfile`, `LanguagePair`, `SameScriptHMMSegmenter`, `CrossScriptSegmenter`, Unicode-safe `slugify_text()`, and script-aware `split_sentences()` / `count_units()`. |
-| [`languages/profiles/`](../packages/core/app/languages/profiles/) | One file per language (`en.py`, `es.py`, `fr.py`, `ja.py`, `ko.py`). Defined once and reusable as either base or target language. |
-| [`languages/builder.py`](../packages/core/app/languages/builder.py) | `build_pair(base, target, ...)` automatically picks `CrossScriptSegmenter` when `base.script != target.script` or `SameScriptHMMSegmenter` when same-script, and generates default shelves if omitted. |
-| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
-| [`languages/registry.py`](../packages/core/app/languages/registry.py) | Thread-safe `LanguageRegistry` supporting `register_profile()`, `register_pair()`, `create_pair(base_code, target_code)`, and alias resolution (such as `jp-kr` -> `ja-ko`). |
+| [`languages/types.py`](../packages/core/app/languages/types.py) | `ReadingAid`, `LanguageProfile` (including script-aware `split_sentences()` and `count_units()`), and `LanguagePair`. |
+| [`languages/segmenters.py`](../packages/core/app/languages/segmenters.py) | `DiglotSegmenter` protocol, shared two-state `viterbi_decode()`, `SameScriptHMMSegmenter`, and `CrossScriptSegmenter`. |
+| [`languages/text.py`](../packages/core/app/languages/text.py) | Unicode-safe `slugify_text()`, `fold_text()`, `strip_ruby_markup()`, head/content-word extraction, and preview/sentence helpers (`join_sentences()`, `shorten_preview()`). |
+| [`languages/scripts.py`](../packages/core/app/languages/scripts.py) | `script_predicate()` Unicode writing-system character predicates (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`). |
+| [`languages/prompts.py`](../packages/core/app/languages/prompts.py) | `tutor_system_prompt()` and `translation_system_prompt()` parameterized by language pair. |
+| [`languages/phonetics/`](../packages/core/app/languages/phonetics/) | Deterministic broad IPA transcription (`es.py`, `fr.py`, `ipa.py`), `deterministic_ipa()`, `normalize_ipa()`, and `resolve_surface_ipa()`. |
+| [`languages/profiles/`](../packages/core/app/languages/profiles/) | One file per language (`en.py`, `es.py`, `fr.py`, `ja.py`, `ko.py`, `de.py`, `zh.py`). Defined once and reusable as either base or target language (42 composable pairs). |
+| [`languages/builder.py`](../packages/core/app/languages/builder.py) | `build_pair(base, target, ...)` automatically picks `CrossScriptSegmenter` when `base.script != target.script` or `SameScriptHMMSegmenter` when same-script, inherits profile CEFR/weave guidance, and generates default shelves if omitted. |
+| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`, `en_de.py`, `en_zh.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
+| [`languages/registry.py`](../packages/core/app/languages/registry.py) | Thread-safe `LanguageRegistry` supporting `register_profile()`, `register_pair()`, `create_pair(base_code, target_code)`, and profile/pair alias resolution (such as `jp` -> `ja`, `kr` -> `ko`, `jp-kr` -> `ja-ko`). |
 
 All registered pairs and profiles are served to the frontend via `GET /api/languages`.
 

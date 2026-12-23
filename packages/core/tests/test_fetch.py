@@ -1053,3 +1053,210 @@ def test_extract_article_linear_scaling_nested_divs_and_div_br_fallback():
     assert br_elapsed < 1.0, f"nested div/br extraction too slow: {br_elapsed:.3f}s"
 
 
+def test_extract_article_strips_ruby_rt_and_rp_including_omitted_end_tags():
+    # Include both closed and HTML5 optional-end-tag <ruby> markup.
+    body_p1 = (
+        "<p><ruby>日本<rt>にほん</rt></ruby>のニュースを"
+        "<ruby>漢字<rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby>で"
+        "<ruby>読<rt>よ</rt></ruby>む。"
+        " " + filler("japanese reading", 4) + "</p>"
+    )
+    body_p2 = (
+        "<p><ruby><rb>日本<rt>にほん<rb>語<rt>ご</ruby>と"
+        "<ruby>東京<rp>(<rt>とうきょう<rp>)</ruby>の"
+        "<ruby><rb>新聞<rt>しんぶん</ruby>。"
+        " " + filler("ruby parsing", 4) + "</p>"
+    )
+    html = (
+        "<html><head><title>Ruby News</title></head>"
+        f"<body><article>{body_p1}{body_p2}</article></body></html>"
+    )
+    result = extract_article(html)
+    texts = [b["text"] for b in result["blocks"]]
+    joined = " ".join(texts)
+
+    assert "日本のニュースを漢字で読む。" in joined
+    assert "日本語と東京の新聞。" in joined
+    for leaked in ("にほん", "かんじ", "(かんじ)", "とうきょう", "しんぶん"):
+        assert leaked not in joined, f"ruby reading leaked into extracted text: {leaked!r} in {joined!r}"
+
+
+def test_epub_extraction_strips_ruby_rt_and_rp():
+    from app.fetch.local import _extract_epub_xhtml
+
+    xhtml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 1</title></head>'
+        "<body>"
+        "<p><ruby>日本<rp>(</rp><rt>にほん</rt><rp>)</rp></ruby>のニュースを"
+        "<ruby><rb>漢字<rt>かんじ<rb>学習<rt>がくしゅう</ruby>で学ぶ。</p>"
+        "</body></html>"
+    )
+    _title, body_text, _units = _extract_epub_xhtml(xhtml)
+    assert "日本のニュースを漢字学習で学ぶ。" in body_text
+    assert "にほん" not in body_text
+    assert "かんじ" not in body_text
+    assert "がくしゅう" not in body_text
+
+
+# ----------------------------------------- fetch/http.py error & charset paths --
+
+
+def test_fetch_http_normalize_and_sanitize_url_edge_cases():
+    from app import fetch as fetch_pkg
+    from app.fetch import http as fetch_http
+
+    assert not hasattr(fetch_http, "fetch_json")
+    assert not hasattr(fetch_http, "_JSON_CONTENT_TYPES")
+    assert not hasattr(fetch_pkg, "fetch_json")
+    assert not hasattr(fetch_pkg, "_JSON_CONTENT_TYPES")
+
+    assert fetch_http._normalize_fetch_url("example.com/article") == "https://example.com/article"
+    assert fetch_http._normalize_fetch_url("93.184.216.34:8443/article") == "https://93.184.216.34:8443/article"
+    with pytest.raises(FetchError) as bad_port:
+        fetch_http._normalize_fetch_url("93.184.216.34:notaport/article")
+    assert bad_port.value.code == "invalid_url"
+
+    assert fetch_http._sanitize_http_url("") is None
+    assert fetch_http._sanitize_http_url("https://example.com/a\r\nb") is None
+    assert fetch_http._sanitize_http_url("http://example.com:0/path") is None
+    assert fetch_http._sanitize_http_url("https://example.com:443/path") == "https://example.com:443/path"
+
+    parsed = fetch_http._validate_public_url("https://example.com/page", resolve_dns=False)
+    assert parsed.hostname == "example.com"
+    with pytest.raises(FetchError) as ssrf:
+        fetch_http._validate_public_url("http://127.0.0.1/secret", resolve_dns=False)
+    assert ssrf.value.code == "ssrf_blocked"
+
+
+def test_fetch_http_charset_lookup_xml_sniffing_and_decode_fallbacks():
+    from app.fetch.http import _lookup_charset, _sniff_meta_charset, decode_html_bytes
+
+    assert _lookup_charset("  ''  ") is None
+    assert _lookup_charset("nonexistent-codec-xyz") is None
+
+    xml_head = '<?xml version="1.0" encoding="iso-8859-1"?><html/>'
+    assert _sniff_meta_charset(xml_head) == "cp1252"
+
+    assert decode_html_bytes(b"") == ""
+    # Valid cp1252 bytes that are invalid UTF-8 (0xe9 = é, 0x80 = €)
+    assert decode_html_bytes(b"caf\xe9 \x80") == "café €"
+    # Bytes undefined in cp1252 (0x81, 0x8d, 0x8f, 0x90, 0x9d) fall back to UTF-8 replace
+    replaced = decode_html_bytes(b"bad \x81\x8d\x8f\x90\x9d bytes")
+    assert "\ufffd" in replaced
+    assert replaced.startswith("bad ")
+
+
+def test_fetch_http_diagnose_http_error_paywall_bot_and_fallbacks():
+    from app import net
+    from app.fetch.http import _PAYWALL_MARKERS, _diagnose_http_error
+
+    # HTTP 401 and 402 -> paywall
+    for status in (401, 402):
+        err = _diagnose_http_error(
+            net.NetError(f"HTTP {status}", code="http_error", status_code=status, headers={}, body=b"")
+        )
+        assert err.code == "paywall"
+        assert err.status_code == status
+        assert err.retryable is False
+        assert err.suggest_extension is True
+
+    # HTTP 403 with paywall marker -> paywall
+    marker = _PAYWALL_MARKERS[0]
+    err_403_pw = _diagnose_http_error(
+        net.NetError(
+            "HTTP 403",
+            code="http_error",
+            status_code=403,
+            headers={},
+            body=f"<html><body>{marker}</body></html>".encode(),
+        )
+    )
+    assert err_403_pw.code == "paywall"
+    assert err_403_pw.status_code == 403
+    assert err_403_pw.retryable is False
+    assert err_403_pw.suggest_extension is True
+
+    # Bot challenge on 403/429/503 via Cloudflare/bot header or body marker
+    err_cf = _diagnose_http_error(
+        net.NetError(
+            "HTTP 403",
+            code="http_error",
+            status_code=403,
+            headers={"cf-mitigated": "challenge"},
+            body=b"Access denied",
+        )
+    )
+    assert err_cf.code == "bot_challenge"
+    assert err_cf.retryable is False
+    assert err_cf.suggest_extension is True
+
+    err_503_bot = _diagnose_http_error(
+        net.NetError(
+            "HTTP 503",
+            code="http_error",
+            status_code=503,
+            headers={"server": "cloudflare"},
+            body=b"Just a moment...",
+        )
+    )
+    assert err_503_bot.code == "bot_challenge"
+    assert err_503_bot.retryable is True
+
+    # Generic 403 and 429 fallbacks
+    err_403 = _diagnose_http_error(
+        net.NetError("HTTP 403", code="http_error", status_code=403, headers={}, body=b"Forbidden")
+    )
+    assert err_403.code == "http_error"
+    assert err_403.status_code == 403
+    assert err_403.retryable is False
+    assert err_403.suggest_extension is True
+
+    err_429 = _diagnose_http_error(
+        net.NetError("HTTP 429", code="http_error", status_code=429, headers={}, body=b"Too many requests")
+    )
+    assert err_429.code == "http_error"
+    assert err_429.status_code == 429
+    assert err_429.retryable is True
+    assert err_429.suggest_extension is True
+
+    # Non-bot 503 passes through original NetError fields
+    err_503 = _diagnose_http_error(
+        net.NetError("HTTP 503", code="http_error", status_code=503, retryable=True, headers={}, body=b"Maintenance")
+    )
+    assert err_503.code == "http_error"
+    assert err_503.status_code == 503
+    assert err_503.retryable is True
+    assert err_503.suggest_extension is False
+
+
+def test_fetch_url_success_and_diagnosed_error_dispatch(monkeypatch: pytest.MonkeyPatch):
+    from app import net
+    from app.fetch.http import fetch_url
+
+    def fake_ok(url, **kwargs):
+        return net.HttpResponse(
+            url="https://example.com/final",
+            status=200,
+            headers={"content-type": "text/html; charset=iso-8859-1"},
+            body=b"<p>caf\xe9</p>",
+            content_type="text/html",
+            charset_hint="iso-8859-1",
+        )
+
+    monkeypatch.setattr(net, "http_request", fake_ok)
+    html, final_url = fetch_url("example.com/start")
+    assert html == "<p>café</p>"
+    assert final_url == "https://example.com/final"
+
+    def fake_paywall(url, **kwargs):
+        raise net.NetError("HTTP 402", code="http_error", status_code=402, headers={}, body=b"")
+
+    monkeypatch.setattr(net, "http_request", fake_paywall)
+    with pytest.raises(FetchError) as caught:
+        fetch_url("https://example.com/paid")
+    assert caught.value.code == "paywall"
+    assert caught.value.status_code == 402
+
+
+

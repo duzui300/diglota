@@ -52,10 +52,10 @@ export function renderJobCardHtml(
   let recoveryHtml = '';
   if (job.status === 'running') {
     const progressLabel = `${cleanedTitle || 'Weaving job'} progress`;
-    body = `<div class="job-step">${escapeHtml(job.step || 'Weaving…')}${job.detail ? `. ${escapeHtml(job.detail)}` : ''}</div>
-      <div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${escapeHtml(progressLabel)}"><i style="width:${pct}%" aria-hidden="true"></i></div>`;
+    body = `<div class="job-step" data-job-step>${escapeHtml(job.step || 'Weaving…')}${job.detail ? `. ${escapeHtml(job.detail)}` : ''}</div>
+      <div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${escapeHtml(progressLabel)}" data-job-progress><i style="width:${pct}%" aria-hidden="true" data-job-progress-fill></i></div>`;
   } else if (job.status === 'queued') {
-    body = '<div class="job-step muted">Waiting to start</div>';
+    body = '<div class="job-step muted" data-job-step>Waiting to start</div>';
   } else if (job.status === 'done' && job.result) {
     const r = job.result;
     const ratio = Math.round((r.target_ratio ?? r.spanish_ratio ?? 0) * 100);
@@ -93,7 +93,7 @@ export function renderJobCardHtml(
     body = `<div class="job-step job-error-detail" style="color:var(--bad)">${escapeHtml(job.error || 'Failed')}</div>`;
     if (showRecovery) {
       const rp = job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
-      const canRetry = Boolean(job.retryable && rp && (rp.url || rp.text));
+      const canRetry = Boolean(job.retryable && rp && (rp.url || rp.text || rp.html));
       const canPaste = Boolean(
         job.suggest_extension
         || (job.error_code && PASTE_RECOVERY_CODES.has(String(job.error_code)))
@@ -131,7 +131,36 @@ export function renderJobCardHtml(
     ${recoveryHtml}
     ${slug ? `<div class="row" style="margin-top:8px">
       <button type="button" class="btn primary sm" data-job-open="${escapeHtml(slug)}" aria-label="${escapeHtml(openLabel)}: ${escapeHtml(ariaTitle)}">${escapeHtml(openLabel)}</button>
-      <span class="small muted">${elapsedText(job.elapsed)}</span></div>`
-      : `<div class="small muted" style="margin-top:4px">${elapsedText(job.elapsed)}</div>`}
+      <span class="small muted" data-job-elapsed>${elapsedText(job.elapsed)}</span></div>`
+      : `<div class="small muted" style="margin-top:4px" data-job-elapsed>${elapsedText(job.elapsed)}</div>`}
   </div>`;
+}
+
+export function patchActiveJobCard(cardNode, job) {
+  if (!cardNode || !job || typeof cardNode.querySelector !== 'function') return false;
+  const currentStatus = cardNode.dataset?.jobStatus
+    || (typeof cardNode.getAttribute === 'function' ? cardNode.getAttribute('data-job-status') : '');
+  const nextStatus = String(job.status || '');
+  if (!currentStatus || currentStatus !== nextStatus) return false;
+  if (currentStatus !== 'running' && currentStatus !== 'queued') return false;
+
+  const elapsedEl = cardNode.querySelector('[data-job-elapsed]');
+  if (!elapsedEl) return false;
+  elapsedEl.textContent = elapsedText(job.elapsed);
+
+  if (currentStatus === 'running') {
+    const stepEl = cardNode.querySelector('[data-job-step]');
+    const progressEl = cardNode.querySelector('[data-job-progress]');
+    const fillEl = cardNode.querySelector('[data-job-progress-fill]');
+    if (!stepEl || !progressEl || !fillEl) return false;
+    stepEl.textContent = `${job.step || 'Weaving…'}${job.detail ? `. ${job.detail}` : ''}`;
+    const pct = Math.round((job.fraction || 0) * 100);
+    if (typeof progressEl.setAttribute === 'function') {
+      progressEl.setAttribute('aria-valuenow', String(pct));
+    }
+    if (fillEl.style) {
+      fillEl.style.width = `${pct}%`;
+    }
+  }
+  return true;
 }

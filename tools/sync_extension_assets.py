@@ -42,7 +42,7 @@ SYNC_MAP: tuple[tuple[Path, Path], ...] = (
     (UI_STATIC / "js" / "lib" / "api.js", VENDOR_DIR / "api.js"),
     (UI_STATIC / "js" / "lib" / "weave-controls.js", VENDOR_DIR / "weave-controls.js"),
     (UI_STATIC / "js" / "lib" / "job-card.js", VENDOR_DIR / "job-card.js"),
-    (UI_STATIC / "js" / "lib" / "default-pair.js", VENDOR_DIR / "default-pair.js"),
+    (UI_STATIC / "js" / "lib" / "job-list-reconciler.js", VENDOR_DIR / "job-list-reconciler.js"),
     (UI_STATIC / "js" / "lib" / "text-utils.js", VENDOR_DIR / "text-utils.js"),
     (UI_STATIC / "js" / "lib" / "theme.js", VENDOR_DIR / "theme.js"),
     (UI_STATIC / "js" / "lib" / "job-status.js", VENDOR_DIR / "job-status.js"),

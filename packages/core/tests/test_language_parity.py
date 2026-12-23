@@ -64,6 +64,7 @@ process.stdout.write(JSON.stringify(results));
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node parity runner failed:\n{proc.stdout}\n{proc.stderr}"
     return json.loads(proc.stdout)
@@ -75,12 +76,16 @@ def test_language_profile_to_dict_serializes_abbreviations() -> None:
     fr = get_profile("fr").to_dict()
     ja = get_profile("ja").to_dict()
     ko = get_profile("ko").to_dict()
+    de = get_profile("de").to_dict()
+    zh = get_profile("zh").to_dict()
 
     assert "abbreviations" in en and "Mr" in en["abbreviations"] and "Dr" in en["abbreviations"]
     assert "abbreviations" in es and "Sr" in es["abbreviations"] and "Sra" in es["abbreviations"]
     assert "abbreviations" in fr and "Mme" in fr["abbreviations"] and "M" in fr["abbreviations"]
     assert "abbreviations" in ja and isinstance(ja["abbreviations"], list)
     assert "abbreviations" in ko and isinstance(ko["abbreviations"], list)
+    assert "abbreviations" in de and "Dr" in de["abbreviations"]
+    assert "abbreviations" in zh and isinstance(zh["abbreviations"], list)
 
 
 def test_python_and_node_language_parity_across_multilingual_fixtures() -> None:
@@ -249,6 +254,82 @@ def test_python_and_node_language_parity_across_multilingual_fixtures() -> None:
             "sentences": [
                 "오늘 학교에서 친구를 만났다. 정말 즐거웠다!",
                 "Dr. Kim visited Seoul. 날씨가 추웠다. 하지만 재미있었다!",
+            ],
+        },
+        "es-en": {
+            "words": [
+                "walked",
+                "walking",
+                "walk",
+                "studies",
+                "studied",
+                "study",
+                "running",
+                "ran",
+                "run",
+                "went",
+                "go",
+                "bought",
+                "buy",
+                "children",
+                "child",
+                "better",
+                "good",
+                "cities",
+                "city",
+                "stopped",
+                "stopping",
+                "stop",
+                "don't",
+                "it's",
+                "we've",
+            ],
+            "sentences": [
+                "Dr. Smith arrived early. She didn't rush at all!",
+            ],
+        },
+        "fr-en": {
+            "words": [
+                "written",
+                "writing",
+                "spoke",
+                "spoken",
+                "happier",
+                "libraries",
+                "planned",
+            ],
+            "sentences": [
+                "Mme. Dupont met Mr. Reed at 8 a.m. They walked home.",
+            ],
+        },
+        "en-de": {
+            "words": [
+                "gehen",
+                "gingen",
+                "gegangen",
+                "Häuser",
+                "Bücher",
+                "Städte",
+                "spricht",
+                "geschrieben",
+                "Straße",
+                "wächst",
+            ],
+            "sentences": [
+                "Dr. Weber ging langsam nach Hause. Es regnete stark!",
+            ],
+        },
+        "en-zh": {
+            "words": [
+                "时间",
+                "今天",
+                "早茶",
+                "灯笼",
+                "高铁",
+                "缓解",
+            ],
+            "sentences": [
+                "今天天气很好。我们去茶馆喝早茶吧！",
             ],
         },
     }

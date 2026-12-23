@@ -1,83 +1,11 @@
-"""Phonetic transcription and IPA normalization utilities.
-
-Provides:
-- ``spanish_to_ipa(text)``: deterministic broad phonemic IPA transcription for
-  Spanish words and phrases (Latin American broad standard).
-- ``normalize_ipa(raw)``: validates and normalizes IPA strings into ``/.../``
-  form, rejecting English respellings, prose explanations, and garbage.
-"""
+"""Deterministic broad phonemic IPA transcription for Spanish (Latin American broad standard)."""
 
 from __future__ import annotations
 
 import re
 import unicodedata
 
-# --------------------------------------------------------------------------- #
-# IPA sanitizer / validator
-# --------------------------------------------------------------------------- #
-
-_MAX_IPA_LEN = 120
-_MAX_IPA_WORDS = 12
-
-_EXTRA_IPA_CHARS = frozenset("æçðøħŋœβθχʎ. ‿|‖")
-
-_PROSE_WORDS = frozenset({
-    "applicable", "english", "french", "ipa", "like", "none", "note",
-    "pronounced", "pronunciation", "rhymes", "silent", "similar", "sounds",
-    "spanish", "stress", "stressed", "syllable", "syllables", "unknown",
-})
-
-_NON_ASCII_RE = re.compile(r"[^\x00-\x7f]")
-_HAS_PHONETIC_LETTER_RE = re.compile(r"[a-z\u0250-\u02af\u1d00-\u1dbfæçðøħŋœβθχʎ]")
-
-
-def _is_valid_ipa_char(ch: str) -> bool:
-    code = ord(ch)
-    return (
-        (0x61 <= code <= 0x7A)          # a-z
-        or (0x0250 <= code <= 0x02FF)   # IPA Extensions + Spacing Modifier Letters
-        or (0x0300 <= code <= 0x036F)   # Combining Diacritical Marks
-        or (0x1D00 <= code <= 0x1DBF)   # Phonetic Extensions
-        or ch in _EXTRA_IPA_CHARS
-    )
-
-
-def normalize_ipa(raw: str | None) -> str | None:
-    """Validate and normalize a raw IPA string into ``/.../`` form.
-
-    Accepts ``/.../``, ``[...]``, or bare valid IPA. Returns ``None`` when the
-    input is empty, contains uppercase ASCII English respellings (e.g.
-    ``ah-BLAR``), hyphens, digits, prose explanations, or invalid characters.
-    """
-    if not raw or not isinstance(raw, str):
-        return None
-    text = raw.strip()
-    if not text:
-        return None
-
-    if (text.startswith("/") and text.endswith("/")) or (text.startswith("[") and text.endswith("]")):
-        text = text[1:-1].strip()
-
-    text = " ".join(text.split())
-    if not text or len(text) > _MAX_IPA_LEN:
-        return None
-    if not all(_is_valid_ipa_char(ch) for ch in text):
-        return None
-    if not _HAS_PHONETIC_LETTER_RE.search(text):
-        return None
-
-    words = text.split(" ")
-    if len(words) > _MAX_IPA_WORDS or any(w in _PROSE_WORDS for w in words):
-        return None
-    if len(words) > 6 and not _NON_ASCII_RE.search(text):
-        return None
-
-    return f"/{text}/"
-
-
-# --------------------------------------------------------------------------- #
-# Deterministic Spanish broad IPA transcriber
-# --------------------------------------------------------------------------- #
+from .ipa import normalize_ipa
 
 _ES_WORD_RE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+")
 _NON_LATIN_LETTER_RE = re.compile(r"[^\x00-\x7fÁÉÍÓÚÜÑáéíóúüñ¿¡«»“”‘’—–…·]")
@@ -92,6 +20,7 @@ _STRONG_VOWELS = frozenset("aeoáéóíú")
 _WEAK_VOWELS = frozenset("iuü")
 _ALL_VOWELS = _STRONG_VOWELS | _WEAK_VOWELS
 _ACCENTED_VOWELS = frozenset("áéíóú")
+_FRONT_VOWELS = frozenset("eiéí")
 _ACCENT_TO_BASE = {"á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ü": "u"}
 
 _ONSET_CLUSTERS = frozenset({
@@ -103,6 +32,63 @@ _SIMPLE_CONS_MAP = {"ñ": "ɲ", "j": "x", "z": "s", "b": "b", "v": "b"}
 
 Token = tuple[str, bool, bool]  # (symbol, is_vowel, is_accented)
 
+_DIGRAPH_TOKENS: dict[str, str] = {
+    "ch": "tʃ",
+    "ll": "ʝ",
+    "rr": "r",
+}
+
+_VELAR_U_FRONT: dict[str, tuple[Token, ...]] = {
+    "qu": (("k", False, False),),
+    "gu": (("ɡ", False, False),),
+    "gü": (("ɡ", False, False), ("u", True, False)),
+}
+
+_FRONT_SOFTENING: dict[str, tuple[str, str]] = {
+    "c": ("s", "k"),
+    "g": ("x", "ɡ"),
+}
+
+
+def _match_es_digraph(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] | None:
+    """Match a Spanish two-character digraph at ``word[i:i+2]``, if any."""
+    if i + 1 >= n:
+        return None
+    pair = word[i : i + 2]
+    if pair in _DIGRAPH_TOKENS:
+        return ((_DIGRAPH_TOKENS[pair], False, False),), 2
+    if pair in _VELAR_U_FRONT and i + 2 < n and word[i + 2] in _FRONT_VOWELS:
+        return _VELAR_U_FRONT[pair], 2
+    return None
+
+
+def _tokenize_es_consonant(ch: str, i: int, nxt: str, tokens: list[Token]) -> tuple[Token, ...]:
+    """Convert a single Spanish consonant grapheme into phoneme tokens."""
+    if ch in _FRONT_SOFTENING:
+        soft, hard = _FRONT_SOFTENING[ch]
+        return ((soft if nxt in _FRONT_VOWELS else hard, False, False),)
+    if ch == "r":
+        prev_sym = tokens[-1][0] if tokens else ""
+        sym = "r" if (i == 0 or prev_sym in ("l", "n", "s")) else "ɾ"
+        return ((sym, False, False),)
+    if ch == "x":
+        return (("s", False, False),) if i == 0 else (("k", False, False), ("s", False, False))
+    return ((_SIMPLE_CONS_MAP.get(ch, ch), False, False),)
+
+
+def _tokenize_es_char(word: str, i: int, tokens: list[Token]) -> tuple[Token, ...]:
+    """Convert a single Spanish grapheme at ``word[i]`` into zero or more phoneme tokens."""
+    ch = word[i]
+    nxt = word[i + 1] if i + 1 < len(word) else ""
+
+    if ch == "h":
+        return ()
+    if ch == "y":
+        return (("ʝ", False, False),) if (nxt and nxt in _ALL_VOWELS) else (("i", True, False),)
+    if ch in _ALL_VOWELS:
+        return ((ch, True, ch in _ACCENTED_VOWELS),)
+    return _tokenize_es_consonant(ch, i, nxt, tokens)
+
 
 def _to_phoneme_tokens(word: str) -> list[Token]:
     """Convert a lowercased Spanish word into ``(symbol, is_vowel, is_accented)`` tokens."""
@@ -110,59 +96,13 @@ def _to_phoneme_tokens(word: str) -> list[Token]:
     tokens: list[Token] = []
     i = 0
     while i < n:
-        ch = word[i]
-        nxt = word[i + 1] if i + 1 < n else ""
-        nxt2 = word[i + 2] if i + 2 < n else ""
-
-        if ch == "c" and nxt == "h":
-            tokens.append(("tʃ", False, False))
-            i += 2
-        elif ch == "l" and nxt == "l":
-            tokens.append(("ʝ", False, False))
-            i += 2
-        elif ch == "r" and nxt == "r":
-            tokens.append(("r", False, False))
-            i += 2
-        elif ch == "q" and nxt == "u" and nxt2 in "eiéí":
-            tokens.append(("k", False, False))
-            i += 2
-        elif ch == "g" and nxt == "u" and nxt2 in "eiéí":
-            tokens.append(("ɡ", False, False))
-            i += 2
-        elif ch == "g" and nxt == "ü" and nxt2 in "eiéí":
-            tokens.append(("ɡ", False, False))
-            tokens.append(("u", True, False))
-            i += 2
-        elif ch == "h":
-            i += 1
-        elif ch == "c":
-            tokens.append(("s" if nxt in "eiéí" else "k", False, False))
-            i += 1
-        elif ch == "g":
-            tokens.append(("x" if nxt in "eiéí" else "ɡ", False, False))
-            i += 1
-        elif ch == "r":
-            prev_sym = tokens[-1][0] if tokens else ""
-            tokens.append(("r" if (i == 0 or prev_sym in ("l", "n", "s")) else "ɾ", False, False))
-            i += 1
-        elif ch == "x":
-            if i == 0:
-                tokens.append(("s", False, False))
-            else:
-                tokens.append(("k", False, False))
-                tokens.append(("s", False, False))
-            i += 1
-        elif ch == "y":
-            if nxt and nxt in _ALL_VOWELS:
-                tokens.append(("ʝ", False, False))
-            else:
-                tokens.append(("i", True, False))
-            i += 1
-        elif ch in _ALL_VOWELS:
-            tokens.append((ch, True, ch in _ACCENTED_VOWELS))
-            i += 1
+        digraph = _match_es_digraph(word, i, n)
+        if digraph is not None:
+            emitted, step = digraph
+            tokens.extend(emitted)
+            i += step
         else:
-            tokens.append((_SIMPLE_CONS_MAP.get(ch, ch), False, False))
+            tokens.extend(_tokenize_es_char(word, i, tokens))
             i += 1
     return tokens
 
@@ -223,23 +163,26 @@ def _syllabify(tokens: list[Token]) -> list[list[Token]]:
     return [tokens[boundaries[k] : boundaries[k + 1]] for k in range(len(boundaries) - 1)]
 
 
+def _glide_positions(syllable: list[Token], *, word: str) -> set[int]:
+    """Return token indices within ``syllable`` whose weak vowels render as glides."""
+    v_idx = [idx for idx, tok in enumerate(syllable) if tok[1]]
+    if len(v_idx) == 3:
+        return {v_idx[0], v_idx[2]}
+    if len(v_idx) != 2:
+        return set()
+    v0, v1 = syllable[v_idx[0]][0], syllable[v_idx[1]][0]
+    if v0 in _WEAK_VOWELS and v1 in _STRONG_VOWELS:
+        return {v_idx[0]}
+    if v0 in _STRONG_VOWELS and v1 in _WEAK_VOWELS:
+        return {v_idx[1]}
+    if word.endswith("uy") and v0 == "u" and v1 == "i":
+        return {v_idx[1]}
+    return {v_idx[0]}
+
+
 def _render_syllable(syllable: list[Token], *, word: str) -> str:
     """Render a syllable's tokens into broad IPA, turning diphthong weak vowels into glides."""
-    v_idx = [idx for idx, tok in enumerate(syllable) if tok[1]]
-    glide_pos: set[int] = set()
-    if len(v_idx) == 3:
-        glide_pos.update((v_idx[0], v_idx[2]))
-    elif len(v_idx) == 2:
-        v0, v1 = syllable[v_idx[0]][0], syllable[v_idx[1]][0]
-        if v0 in _WEAK_VOWELS and v1 in _STRONG_VOWELS:
-            glide_pos.add(v_idx[0])
-        elif v0 in _STRONG_VOWELS and v1 in _WEAK_VOWELS:
-            glide_pos.add(v_idx[1])
-        elif word.endswith("uy") and v0 == "u" and v1 == "i":
-            glide_pos.add(v_idx[1])
-        else:
-            glide_pos.add(v_idx[0])
-
+    glide_pos = _glide_positions(syllable, word=word)
     parts: list[str] = []
     for idx, (sym, is_v, _) in enumerate(syllable):
         if is_v:
@@ -287,12 +230,8 @@ def _transcribe_spanish_word(word: str) -> str:
     return "".join(rendered)
 
 
-def spanish_to_ipa(text: str | None) -> str | None:
-    """Transcribe a Spanish word or phrase into broad phonemic IPA ``/.../``.
-
-    Returns ``None`` if ``text`` is empty, contains no transcribable Spanish
-    words, or contains non-Latin script characters.
-    """
+def _spanish_to_raw_ipa(text: str | None) -> str | None:
+    """Transcribe a Spanish word or phrase into raw ``/.../`` IPA without re-normalizing."""
     if not text or not isinstance(text, str):
         return None
     normalized = unicodedata.normalize("NFC", text).strip()
@@ -303,3 +242,13 @@ def spanish_to_ipa(text: str | None) -> str | None:
         return None
     transcribed = [t for w in words if (t := _transcribe_spanish_word(w))]
     return f"/{' '.join(transcribed)}/" if transcribed else None
+
+
+def spanish_to_ipa(text: str | None) -> str | None:
+    """Transcribe a Spanish word or phrase into broad phonemic IPA ``/.../``.
+
+    Returns ``None`` if ``text`` is empty, contains no transcribable Spanish
+    words, or contains non-Latin script characters.
+    """
+    raw = _spanish_to_raw_ipa(text)
+    return normalize_ipa(raw) if raw else None

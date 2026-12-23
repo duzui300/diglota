@@ -17,7 +17,8 @@
     </div>
     <div class="head-right">
       <span class="status-pill" id="status-pill" role="status" title="Connection status">
-        <span class="status-dot" id="status-dot"></span>
+        <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+        <span class="sr-only" id="status-sr"></span>
         <span id="status-text">Connecting…</span>
       </span>
       <button type="button" class="icon-chip" id="btn-theme" title="Cycle theme (Paper / Sepia / Night)" aria-label="Paper, cycle theme">Paper</button>
@@ -26,7 +27,7 @@
   </header>
 
   <main class="main" id="main">
-    <section class="card notice" id="offline-panel" role="alert" hidden>
+    <section class="card notice" id="offline-panel" hidden>
       <h2 class="card-title" id="offline-title">Diglota is not running</h2>
       <p class="small muted" id="offline-desc">Start the Diglota web server or Windows desktop app on this machine, then retry.</p>
       <div class="row">
@@ -35,7 +36,7 @@
       </div>
     </section>
 
-    <section class="card warn-card" id="llm-warning" role="alert" hidden>
+    <section class="card warn-card" id="llm-warning" hidden>
       <div class="warn-body">
         <strong>Connect an AI model to weave pages</strong>
         <p class="small muted">Diglota is connected, but no weaving model is configured yet.</p>
@@ -50,6 +51,7 @@
           <button type="button" class="choice sm" data-mode="selection" aria-pressed="false" disabled>Selection</button>
           <button type="button" class="choice sm" data-mode="edit" aria-pressed="false">Edit text</button>
         </div>
+        <p class="small muted" id="selection-hint" hidden></p>
       </div>
 
       <div id="capture-loading" class="loading-row" role="status" hidden>
@@ -57,7 +59,7 @@
         <span class="small muted">Reading current page…</span>
       </div>
 
-      <div id="capture-error" class="error-box" role="alert" hidden>
+      <div id="capture-error" class="error-box" hidden>
         <p id="capture-error-text"></p>
         <div class="row" style="margin-top:8px">
           <button type="button" class="btn sm" id="btn-switch-edit">Paste or edit text instead</button>
@@ -72,7 +74,7 @@
 
         <div class="meta-line" id="clip-meta"></div>
         <div class="warnings-box" id="clip-warnings" role="alert" hidden></div>
-        <div class="lang-mismatch-box" id="clip-lang-mismatch" role="status" hidden></div>
+        <div class="lang-mismatch-box" id="clip-lang-mismatch" hidden></div>
 
         <details class="excerpt-box" id="excerpt-box" hidden>
           <summary>Preview extracted text</summary>
@@ -87,9 +89,13 @@
     </section>
 
     <section class="card" id="weave-section" hidden>
-      <div class="pair-row" id="clip-pair-row" hidden>
-        <label for="clip-pair-select">Language pair</label>
-        <select id="clip-pair-select" aria-label="Language pair"></select>
+      <div class="pair-row" id="clip-pair-row" role="group" aria-label="Language pair" hidden>
+        <span class="pair-row-label" id="clip-pair-label">Pair</span>
+        <div class="pair-pickers">
+          <select id="clip-pair-base" aria-label="Base language" title="Base language"></select>
+          <button type="button" class="icon-btn pair-swap-btn" id="clip-pair-swap" aria-label="Swap base and target languages" title="Swap base and target languages">⇄</button>
+          <select id="clip-pair-target" aria-label="Target language" title="Target language"></select>
+        </div>
       </div>
       <div id="weave-controls-host"></div>
       <div class="submit-row">

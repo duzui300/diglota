@@ -17,6 +17,7 @@ from ..fetch import (
 from ..levels import level_for
 from .assemble import assemble_markdown, slugify, write_lesson_atomic
 from .cache import anchors_cache_key, focus_cache_key, weave_cache_key
+from .chunking import _chunk_paragraphs, _chunk_pieces, _redistribute, _split_paragraphs
 from .compat import call_compat
 from .models import (
     _INLINE_GLOSS_RE,
@@ -34,6 +35,8 @@ from .models import (
     ImportSource,
     TextSource,
     UrlSource,
+    WeaveClientContext,
+    WeaveContext,
     WovenChunk,
     _AbortableProgress,
     _AbortWeave,
@@ -48,22 +51,19 @@ from .models import (
     _SilentProgress,
     _UsageCounter,
     log,
+    resolve_weave_context,
 )
 from .pipeline import _resolve_import_source, import_article
 from .prompts import _weave_prompt, build_anchors, choose_focus_vocabulary
-from .weave import (
-    _chunk_paragraphs,
-    _chunk_pieces,
+from .scoring import (
     _is_quote_heavy,
     _measure,
     _prose_word_count,
     _ratio_of,
-    _redistribute,
     _sentence_count,
-    _split_paragraphs,
     _spread,
-    weave_chunk,
 )
+from .weave import weave_chunk
 
 __all__ = [
     "CHUNK_WORDS",
@@ -83,6 +83,8 @@ __all__ = [
     "ImportSource",
     "TextSource",
     "UrlSource",
+    "WeaveClientContext",
+    "WeaveContext",
     "WovenChunk",
     "_AbortWeave",
     "_AbortableProgress",
@@ -121,6 +123,7 @@ __all__ = [
     "import_article",
     "level_for",
     "log",
+    "resolve_weave_context",
     "slugify",
     "weave_cache_key",
     "weave_chunk",

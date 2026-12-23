@@ -1,9 +1,33 @@
 import { $, clearFieldError, setFieldError } from './vendor/dom.js';
+import { installGlobalErrorHandlers, logError } from './vendor/diag.js';
 import { THEME_STORAGE_KEY, applyThemeToDocument, resolveTheme } from './vendor/theme.js';
 import { discoverServer, normalizeServerUrl, probeServer } from './lib/server.js';
 
 export const STORAGE_SERVER_KEY = 'diglota.serverUrl';
 export const STORAGE_THEME_KEY = THEME_STORAGE_KEY;
+
+export function resolveExtensionId(chromeApi) {
+  try {
+    if (typeof chromeApi?.runtime?.getURL === 'function') {
+      const rawUrl = chromeApi.runtime.getURL('');
+      if (rawUrl) {
+        const host = new URL(rawUrl).hostname;
+        if (host) return host;
+      }
+    }
+  } catch {
+    // Fall back to chrome.runtime.id when getURL is unavailable or throws.
+  }
+  return chromeApi?.runtime?.id || '';
+}
+
+function formatOriginRefusedMessage(errorText) {
+  const base = String(errorText || 'Diglota refused this extension origin.').trim();
+  if (/DIGLOT_ALLOWED_EXTENSION_IDS/i.test(base) && /copy|settings/i.test(base)) {
+    return base;
+  }
+  return `${base} Copy your extension ID below and restart Diglota with DIGLOT_ALLOWED_EXTENSION_IDS set.`;
+}
 
 export function createOptionsController({
   doc = typeof document !== 'undefined' ? document : null,
@@ -16,8 +40,8 @@ export function createOptionsController({
 } = {}) {
   const query = (sel) => (doc ? $(sel, doc) : null);
 
-  function setStatus(message, kind = '') {
-    const el = query('#status-msg');
+  function setStatus(message, kind = '', selector = '#status-msg') {
+    const el = query(selector) || query('#status-msg');
     if (!el) return;
     el.hidden = false;
     el.textContent = message;
@@ -33,7 +57,7 @@ export function createOptionsController({
     if (input) input.value = stored[STORAGE_SERVER_KEY] || '';
 
     const extIdEl = query('#ext-id');
-    if (extIdEl) extIdEl.textContent = chromeApi?.runtime?.id || '(unavailable)';
+    if (extIdEl) extIdEl.textContent = resolveExtensionId(chromeApi) || '(unavailable)';
   }
 
   async function handleSave() {
@@ -66,37 +90,49 @@ export function createOptionsController({
   async function handleTest() {
     const input = query('#server-url');
     const statusEl = query('#status-msg');
+    const testBtn = query('#btn-test');
     clearFieldError(input, statusEl, { hide: false, clearText: false });
     const raw = (input?.value || '').trim();
-    setStatus('Checking connection…');
-    if (raw) {
-      const res = await probeServerImpl(raw, { timeoutMs: 2000 });
-      if (res.ok) {
-        const pair = res.status?.active_pair || res.status?.language_pair || '';
-        const mode = res.status?.mode || 'web';
-        setStatus(`Connected to ${res.baseUrl} (${mode}${pair ? `, ${pair}` : ''}).`, 'ok');
-      } else if (res.code === 'origin_refused') {
-        setStatus(
-          `${res.error} Copy your extension ID below and restart Diglota with DIGLOT_ALLOWED_EXTENSION_IDS set.`,
-          'err',
-        );
-      } else {
-        setStatus(res.error || 'Could not reach Diglota at that address.', 'err');
+    if (testBtn) {
+      testBtn.disabled = true;
+      if (typeof testBtn.setAttribute === 'function') {
+        testBtn.setAttribute('aria-busy', 'true');
       }
-      return;
     }
-    const found = await discoverServerImpl({ timeoutMs: 1500 });
-    if (found.ok) {
-      const pair = found.status?.active_pair || found.status?.language_pair || '';
-      const mode = found.status?.mode || 'web';
-      setStatus(`Auto-discovered ${found.baseUrl} (${mode}${pair ? `, ${pair}` : ''}).`, 'ok');
-    } else if (found.code === 'origin_refused') {
-      setStatus(
-        `${found.error} Copy your extension ID below and restart Diglota with DIGLOT_ALLOWED_EXTENSION_IDS set.`,
-        'err',
-      );
-    } else {
-      setStatus(found.error || 'No running Diglota server found.', 'err');
+    setStatus('Checking connection…');
+    try {
+      if (raw) {
+        const res = await probeServerImpl(raw, { timeoutMs: 2000 });
+        if (res.ok) {
+          const pair = res.status?.active_pair || res.status?.language_pair || '';
+          const mode = res.status?.mode || 'web';
+          setStatus(`Connected to ${res.baseUrl} (${mode}${pair ? `, ${pair}` : ''}).`, 'ok');
+        } else {
+          const message = res.code === 'origin_refused'
+            ? formatOriginRefusedMessage(res.error)
+            : (res.error || 'Could not reach Diglota at that address.');
+          if (statusEl) statusEl.className = 'status err';
+          setFieldError(input, statusEl, message, { hideOnClear: false });
+        }
+        return;
+      }
+      const found = await discoverServerImpl({ timeoutMs: 1500 });
+      if (found.ok) {
+        const pair = found.status?.active_pair || found.status?.language_pair || '';
+        const mode = found.status?.mode || 'web';
+        setStatus(`Auto-discovered ${found.baseUrl} (${mode}${pair ? `, ${pair}` : ''}).`, 'ok');
+      } else if (found.code === 'origin_refused') {
+        setStatus(formatOriginRefusedMessage(found.error), 'err');
+      } else {
+        setStatus(found.error || 'No running Diglota server found.', 'err');
+      }
+    } finally {
+      if (testBtn) {
+        testBtn.disabled = false;
+        if (typeof testBtn.removeAttribute === 'function') {
+          testBtn.removeAttribute('aria-busy');
+        }
+      }
     }
   }
 
@@ -109,18 +145,28 @@ export function createOptionsController({
   }
 
   async function handleCopyId() {
-    const id = chromeApi?.runtime?.id || '';
+    const id = resolveExtensionId(chromeApi);
     if (!id) return;
     try {
       await nav.clipboard.writeText(id);
-      setStatus('Copied extension ID to clipboard.', 'ok');
+      setStatus('Copied extension ID to clipboard.', 'ok', '#copy-status-msg');
     } catch {
-      setStatus('Select and copy the extension ID above.', '');
+      setStatus('Select and copy the extension ID above.', '', '#copy-status-msg');
     }
   }
 
   function bind() {
-    query('#btn-save')?.addEventListener('click', handleSave);
+    const form = query('#server-form');
+    if (form) {
+      form.addEventListener('submit', (event) => {
+        if (event && typeof event.preventDefault === 'function') {
+          event.preventDefault();
+        }
+        return handleSave();
+      });
+    } else {
+      query('#btn-save')?.addEventListener('click', handleSave);
+    }
     query('#btn-test')?.addEventListener('click', handleTest);
     query('#btn-reset')?.addEventListener('click', handleReset);
     query('#btn-copy-id')?.addEventListener('click', handleCopyId);
@@ -138,7 +184,10 @@ export function createOptionsController({
 }
 
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome?.storage?.local) {
+  installGlobalErrorHandlers('extension-options');
   const controller = createOptionsController();
   controller.bind();
-  controller.init();
+  controller.init().catch((err) => {
+    logError('extension-options', 'Options initialization failed', err);
+  });
 }

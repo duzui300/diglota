@@ -77,6 +77,16 @@ class ReadingAid:
             out["prompt_hint"] = self.prompt_hint
         return out
 
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "kind": self.kind,
+            "default_mode": self.default_mode,
+            "applies_to": self.applies_to,
+            "modes": list(self.modes),
+        }
+
 
 @dataclass(frozen=True)
 class LanguageProfile:
@@ -94,6 +104,9 @@ class LanguageProfile:
     proficiency_levels: tuple[str, ...] = ("A1", "A2", "B1", "B2", "C1")
     lemma_guidance: str = ""
     focus_guidance: str = ""
+    code_aliases: tuple[str, ...] = ()
+    cefr_guidance: dict[str, dict[str, str]] = field(default_factory=dict, repr=False, compare=False)
+    weave_examples: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     stem_rules: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     word_pattern: str = r"[A-Za-z]+"
@@ -103,6 +116,7 @@ class LanguageProfile:
     derived_suffixes: tuple[str, ...] = ()
     hmm_words: frozenset[str] = frozenset()
     hmm_suffixes: tuple[str, ...] = ()
+    hmm_proclitics: tuple[str, ...] = ()
 
     sentence_end_pattern: str = r"[.!?…]+[\"”'’)\]]*"
     sentence_punct: str = ".!?…\"'“‘-–—("
@@ -115,6 +129,9 @@ class LanguageProfile:
     tts_locales: tuple[str, ...] = ()
     tts_rate: float = 1.0
     reading_aids: tuple[ReadingAid, ...] = ()
+    explain_headings: tuple[str, str, str] = ("Means", "Grammar", "Watch out")
+    byline_prefix: str = "By "
+    fallback_vocab_example: str = "Search the lesson for **{term}** and read it in place."
 
     # Optional pluggable callables for language-specific NLP.
     stemmer: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
@@ -249,6 +266,21 @@ class LanguageProfile:
             return sum(max(1, (len(tok) + 1) // 2) for tok in tokens)
         return len(tokens)
 
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "name": self.name,
+            "native_name": self.native_name,
+            "script": self.script,
+            "direction": self.direction,
+            "word_spaced": self.word_spaced,
+            "min_word_length": self.min_word_length,
+            "min_stem_length": self.min_stem_length,
+            "tts_locales": list(self.tts_locales),
+            "tts_rate": self.tts_rate,
+            "reading_aids": [aid.to_summary_dict() for aid in self.reading_aids],
+        }
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "code": self.code,
@@ -364,6 +396,17 @@ class LanguagePair:
                 entry["role"] = role
                 aids.append(entry)
         return aids
+
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": f"{self.target.name} in {self.base.name}",
+            "aliases": list(self.aliases),
+            "base_code": self.base.code,
+            "target_code": self.target.code,
+            "base": {"code": self.base.code, "name": self.base.name},
+            "target": {"code": self.target.code, "name": self.target.name},
+        }
 
     def to_dict(self) -> dict[str, Any]:
         return {

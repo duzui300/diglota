@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CDP_TIMEOUT_MS = 15000;
+const DEFAULT_CDP_STARTUP_TIMEOUT_MS = 20000;
+const DEFAULT_BROWSER_LAUNCH_ATTEMPTS = 2;
 const MAX_BACKEND_STDERR_BYTES = 64 * 1024;
 
 const args = process.argv.slice(2);
@@ -125,11 +127,171 @@ async function startMockRejectingLlmServer() {
   };
 }
 
-async function openCdp(port) {
-  const res = await waitForHttp(`http://127.0.0.1:${port}/json/list`, 15000);
-  const targets = await res.json();
-  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-  if (!pageTarget) throw new Error('No CDP page target available');
+async function waitForCdpPageTarget(port, timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAborted = null) {
+  const url = `http://127.0.0.1:${port}/json/list`;
+  const deadline = Date.now() + timeoutMs;
+  let lastDetail = '';
+  while (Date.now() < deadline) {
+    if (isAborted) {
+      const reason = isAborted();
+      if (reason) throw new Error(reason);
+    }
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const targets = await res.json();
+        const pageTarget = Array.isArray(targets)
+          ? targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
+          : null;
+        if (pageTarget) return pageTarget;
+        lastDetail = ' (CDP endpoint responded without a page target)';
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for ${url}${lastDetail}`);
+}
+
+function parseDevToolsPortFromStderr(stderrText) {
+  const match = String(stderrText || '').match(
+    /DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//i,
+  );
+  if (!match) return null;
+  const port = Number.parseInt(match[1], 10);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+async function readDevToolsPort(
+  profileDir,
+  {
+    timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS,
+    isAborted = null,
+    getStderr = null,
+    pollIntervalMs = 50,
+  } = {},
+) {
+  const activePortPath = path.join(profileDir, 'DevToolsActivePort');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isAborted) {
+      const reason = isAborted();
+      if (reason) throw new Error(reason);
+    }
+    try {
+      const raw = fs.readFileSync(activePortPath, 'utf8');
+      const firstLine = raw.split(/\r?\n/, 1)[0]?.trim() || '';
+      if (/^\d+$/.test(firstLine)) {
+        const port = Number.parseInt(firstLine, 10);
+        if (Number.isInteger(port) && port > 0 && port <= 65535) {
+          return port;
+        }
+      }
+    } catch {}
+    if (typeof getStderr === 'function') {
+      const stderrPort = parseDevToolsPortFromStderr(getStderr());
+      if (stderrPort) return stderrPort;
+    }
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+  }
+  throw new Error(`Timed out waiting for DevToolsActivePort in ${profileDir}`);
+}
+
+function buildBrowserArgs(profileDir, platform = process.platform, env = process.env) {
+  const browserArgs = [
+    '--headless=new',
+    '--remote-debugging-port=0',
+    '--disable-gpu',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--window-size=1440,900',
+    `--user-data-dir=${profileDir}`,
+  ];
+  if (platform === 'linux') {
+    browserArgs.push('--disable-dev-shm-usage');
+    if (env?.CI) {
+      browserArgs.push('--no-sandbox');
+    }
+  }
+  browserArgs.push('about:blank');
+  return browserArgs;
+}
+
+function killPosixGroupOrProcess(proc, signal) {
+  if (!proc?.pid) return;
+  try {
+    process.kill(-proc.pid, signal);
+    return;
+  } catch (err) {
+    if (err?.code === 'ESRCH') {
+      try {
+        process.kill(proc.pid, signal);
+      } catch (innerErr) {
+        if (innerErr?.code !== 'ESRCH') throw innerErr;
+      }
+      return;
+    }
+  }
+  try {
+    proc.kill(signal);
+  } catch {}
+}
+
+async function terminateProcessTree(proc, timeoutMs = 2000) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+
+  const waitForExit = (waitMs) => new Promise((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      resolve(true);
+      return;
+    }
+    let done = false;
+    const finish = (exited) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      proc.removeListener('exit', onExit);
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), waitMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    proc.once('exit', onExit);
+  });
+
+  if (process.platform !== 'win32') {
+    try {
+      killPosixGroupOrProcess(proc, 'SIGTERM');
+    } catch {}
+    const exited = await waitForExit(timeoutMs);
+    if (!exited && proc.exitCode === null && proc.signalCode === null) {
+      try {
+        killPosixGroupOrProcess(proc, 'SIGKILL');
+      } catch {}
+      await waitForExit(500);
+    }
+    return;
+  }
+
+  try {
+    proc.kill();
+  } catch {}
+  const exited = await waitForExit(timeoutMs);
+  if (!exited && proc.exitCode === null && proc.signalCode === null && proc.pid) {
+    await new Promise((resolve) => {
+      try {
+        const killer = spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+        killer.once('exit', () => resolve());
+        killer.once('error', () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    await waitForExit(500);
+  }
+}
+
+async function openCdp(port, { timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAborted = null } = {}) {
+  const pageTarget = await waitForCdpPageTarget(port, timeoutMs, isAborted);
 
   const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
@@ -491,8 +653,20 @@ async function runSuite(cdp, baseUrl) {
       && popoverSemantics.modal !== 'true',
     JSON.stringify(popoverSemantics));
   await cdp.evalJson(`document.getElementById('pop-save').click()`);
-  await cdp.waitFor(`document.getElementById('pop-save')?.disabled === true`, 10000, 'word saved state');
+  await cdp.waitFor(`document.getElementById('pop-save')?.disabled === true && document.getElementById('pop-save')?.textContent?.trim() === 'Saved'`, 10000, 'word saved state');
   check('word click popover resolves offline glossary and saves to deck', true);
+  const savedCardRuns = await cdp.evalJson(`(async () => {
+    const res = await fetch('/api/review', { headers: { 'X-Diglota-Request': '1' } });
+    const data = await res.json();
+    const card = (data.cards || [])[0] || null;
+    return { count: (data.cards || []).length, contextRuns: card ? card.context_runs : null };
+  })()`);
+  check('word click popover save persists structured context_runs on review card',
+    savedCardRuns.count >= 1
+      && Array.isArray(savedCardRuns.contextRuns)
+      && savedCardRuns.contextRuns.length > 0
+      && savedCardRuns.contextRuns.some((r) => r.role === 'target' && r.text),
+    JSON.stringify(savedCardRuns));
   await cdp.evalJson(`document.getElementById('pop-close').click()`);
 
   const tocFocus = await cdp.evalJson(`(() => {
@@ -759,6 +933,24 @@ async function runSuite(cdp, baseUrl) {
     searchStable.sameNode && searchStable.stillFocused && searchStable.rows >= 1,
     JSON.stringify(searchStable));
 
+  // Verify Wave 12C mobile Saved Words reflow (zero horizontal overflow at 375x812).
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 375, height: 812, deviceScaleFactor: 2, mobile: true,
+  });
+  await new Promise((r) => setTimeout(r, 150));
+  const mobileCardsMetrics = await cdp.evalJson(`({
+    innerWidth: window.innerWidth,
+    docScrollWidth: document.documentElement.scrollWidth,
+    bodyScrollWidth: document.body.scrollWidth,
+    rowCount: document.querySelectorAll('.deck-row').length,
+  })`);
+  check('Saved words has zero horizontal overflow on 375x812 mobile viewport',
+    mobileCardsMetrics.rowCount >= 1
+      && mobileCardsMetrics.docScrollWidth <= mobileCardsMetrics.innerWidth
+      && mobileCardsMetrics.bodyScrollWidth <= mobileCardsMetrics.innerWidth,
+    JSON.stringify(mobileCardsMetrics));
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+
   // Verify deleting a saved card via two-click arm + confirm.
   await cdp.evalJson(`document.querySelector('[data-drop-card]').click()`);
   const cardDropArmed = await cdp.evalJson(`document.querySelector('[data-drop-card]')?.dataset?.armed === '1'`);
@@ -774,27 +966,113 @@ async function runSuite(cdp, baseUrl) {
     hasHistoryRow: document.querySelectorAll('.history-row').length >= 1,
     hasActivity: Boolean(document.getElementById('activity-chart')),
     hasRemovedMap: /passage map|weekly challenge/i.test(document.getElementById('view').textContent || ''),
+    summaryHeight: document.querySelector('.chart-data-details summary')?.getBoundingClientRect()?.height || 0,
   })`);
   check('Progress view shows finished article, 30-day activity, and zero removed sections',
     progressInfo.tiles === 4 && progressInfo.finishedText === '1' && progressInfo.hasHistoryRow && progressInfo.hasActivity && !progressInfo.hasRemovedMap,
     JSON.stringify(progressInfo));
+  check('30-day activity details summary meets 24px minimum target height',
+    progressInfo.summaryHeight >= 24,
+    `height=${progressInfo.summaryHeight}`);
+
+  // Verify #import-ratio meets 24px minimum target height in Import modal.
+  await cdp.evalJson(`document.getElementById('btn-import')?.click()`);
+  await cdp.waitFor(`!document.getElementById('modal')?.hidden && Boolean(document.getElementById('import-ratio'))`, 10000, 'import modal range input');
+  const importRatioHeight = await cdp.evalJson(`document.getElementById('import-ratio')?.getBoundingClientRect()?.height || 0`);
+  check('Import ratio slider meets 24px minimum target height',
+    importRatioHeight >= 24,
+    `height=${importRatioHeight}`);
+  await cdp.evalJson(`document.getElementById('modal-close')?.click()`);
+  await cdp.waitFor(`Boolean(document.getElementById('modal')?.hidden)`, 5000, 'import modal closed');
+
+  // Verify mobile Read Aloud start keeps article heading below sticky #reader-bar.
+  await cdp.goto(`${baseUrl}/#/read/${encodeURIComponent(firstStarterSlug)}`);
+  await cdp.waitFor(`document.querySelectorAll('#prose .sent').length > 0`, 10000, 'reader for mobile read aloud');
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 375, height: 812, deviceScaleFactor: 2, mobile: true,
+  });
+  await cdp.evalJson(`window.scrollTo(0, 0)`);
+  await new Promise((r) => setTimeout(r, 150));
+  await cdp.evalJson(`document.getElementById('btn-read-aloud')?.click()`);
+  await new Promise((r) => setTimeout(r, 350));
+  const readAloudMobile = await cdp.evalJson(`(() => {
+    const bar = document.getElementById('reader-bar')?.getBoundingClientRect();
+    const h1 = document.querySelector('.article-head h1')?.getBoundingClientRect();
+    return { barBottom: bar ? bar.bottom : 0, h1Top: h1 ? h1.top : 0 };
+  })()`);
+  await cdp.evalJson(`document.getElementById('player-stop')?.click()`);
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  check('Mobile Read Aloud start keeps article heading below sticky reader bar',
+    readAloudMobile.h1Top >= readAloudMobile.barBottom - 2,
+    JSON.stringify(readAloudMobile));
 
   check('zero uncaught JS exceptions', cdp.pageErrors.length === 0, cdp.pageErrors.join('; '));
   check('zero console errors', cdp.consoleErrors.length === 0, cdp.consoleErrors.join('; '));
 }
 
+async function launchBrowserWithCdp(browserBin, tempRoot, maxAttempts = DEFAULT_BROWSER_LAUNCH_ATTEMPTS) {
+  let lastError = null;
+  let lastBrowserStderr = '';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const profileDir = path.join(tempRoot, `chrome-profile-${attempt}`);
+    fs.mkdirSync(profileDir, { recursive: true });
+
+    const browserStderr = createBoundedBuffer();
+    let browserExitedEarly = null;
+    const browserProc = spawn(browserBin, buildBrowserArgs(profileDir), {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+    browserProc.stderr?.on('data', (chunk) => browserStderr.append(chunk));
+    browserProc.once('error', (err) => {
+      browserExitedEarly = `Browser process failed to start: ${err.message}`;
+    });
+    browserProc.once('exit', (code, signal) => {
+      browserExitedEarly = `Browser process exited before CDP was ready (code=${code}, signal=${signal})`;
+    });
+
+    try {
+      const cdpPort = await readDevToolsPort(profileDir, {
+        timeoutMs: DEFAULT_CDP_STARTUP_TIMEOUT_MS,
+        isAborted: () => browserExitedEarly,
+        getStderr: () => browserStderr.text(),
+      });
+      const cdp = await openCdp(cdpPort, {
+        timeoutMs: DEFAULT_CDP_STARTUP_TIMEOUT_MS,
+        isAborted: () => browserExitedEarly,
+      });
+      return { browserProc, cdp, browserStderr };
+    } catch (err) {
+      lastError = err;
+      lastBrowserStderr = browserStderr.text().trim();
+      await terminateProcessTree(browserProc);
+      if (attempt < maxAttempts) {
+        console.warn(
+          `CDP browser launch attempt ${attempt}/${maxAttempts} failed (${err.message}); retrying...`
+        );
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+  }
+
+  if (lastBrowserStderr) {
+    console.error('\n--- Captured browser stderr ---\n' + lastBrowserStderr + '\n--- End browser stderr ---');
+  }
+  throw lastError;
+}
+
 async function main() {
   let serverProc = null;
   let browserProc = null;
+  let browserStderr = null;
   let cdp = null;
   const backendStderr = createBoundedBuffer();
   let serverExitedEarly = null;
   let runError = null;
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'diglota-ui-verify-'));
   const dataDir = path.join(tempRoot, 'data');
-  const profileDir = path.join(tempRoot, 'chrome-profile');
   fs.mkdirSync(dataDir, { recursive: true });
-  fs.mkdirSync(profileDir, { recursive: true });
 
   try {
     let baseUrl = externalUrl;
@@ -829,37 +1107,24 @@ async function main() {
     }
 
     const browserBin = findBrowser();
-    const cdpPort = await findFreePort();
-    browserProc = spawn(browserBin, [
-      '--headless=new',
-      `--remote-debugging-port=${cdpPort}`,
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--window-size=1440,900',
-      `--user-data-dir=${profileDir}`,
-      'about:blank',
-    ], { stdio: 'ignore' });
-
-    cdp = await openCdp(cdpPort);
+    ({ browserProc, cdp, browserStderr } = await launchBrowserWithCdp(browserBin, tempRoot));
     console.log(`Diglota UI verify (${baseUrl})`);
     await runSuite(cdp, baseUrl);
   } catch (err) {
     runError = err;
   } finally {
     if (cdp) cdp.close();
-    if (browserProc && !browserProc.killed) {
-      try { browserProc.kill(); } catch {}
-    }
-    if (serverProc && !serverProc.killed) {
-      try { serverProc.kill(); } catch {}
-    }
-    await new Promise((r) => setTimeout(r, 300));
+    await terminateProcessTree(browserProc);
+    await terminateProcessTree(serverProc);
     try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
   }
 
   const capturedStderr = backendStderr.text().trim();
+  const capturedBrowserStderr = browserStderr?.text().trim() || '';
   if (runError) {
+    if (capturedBrowserStderr) {
+      console.error('\n--- Captured browser stderr ---\n' + capturedBrowserStderr + '\n--- End browser stderr ---');
+    }
     if (capturedStderr) {
       console.error('\n--- Captured backend stderr ---\n' + capturedStderr + '\n--- End backend stderr ---');
     }
@@ -869,6 +1134,9 @@ async function main() {
   console.log(`\n${passed.length} passed, ${failed.length} failed`);
   if (failed.length) {
     for (const item of failed) console.error(`  - ${item}`);
+    if (capturedBrowserStderr) {
+      console.error('\n--- Captured browser stderr ---\n' + capturedBrowserStderr + '\n--- End browser stderr ---');
+    }
     if (capturedStderr) {
       console.error('\n--- Captured backend stderr ---\n' + capturedStderr + '\n--- End backend stderr ---');
     }
@@ -876,7 +1144,22 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+export {
+  buildBrowserArgs,
+  createBoundedBuffer,
+  openCdp,
+  parseDevToolsPortFromStderr,
+  readDevToolsPort,
+  terminateProcessTree,
+};
+
+const isDirectRun = Boolean(
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url),
+);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

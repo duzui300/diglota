@@ -7,7 +7,7 @@ import threading
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 from .languages import DEFAULT_PAIR_ID
 from .storage import (
@@ -15,6 +15,8 @@ from .storage import (
     Database,
     OpsRepo,
     ReadingRepo,
+    ReviewRepo,
+    UndoReviewResult,
     VocabularyRepo,
     now_iso,
     parse_iso,
@@ -32,7 +34,15 @@ class Store:
         self._deck_rev_seq = 0
         self._deck_global_rev = 0
         self._deck_revisions: dict[str, int] = {}
-        self.vocab = VocabularyRepo(self.db, on_change=self._bump_deck_revision)
+        self._vocab_rev_seq = 0
+        self._vocab_global_rev = 0
+        self._vocab_revisions: dict[str, int] = {}
+        self.vocab = VocabularyRepo(
+            self.db,
+            on_change=self._bump_deck_revision,
+            on_vocab_change=self._bump_vocab_revision,
+        )
+        self.reviews = ReviewRepo(self.db, on_change=self._bump_deck_revision)
         self.reading = ReadingRepo(self.db)
         self.ops = OpsRepo(self.db)
 
@@ -47,12 +57,30 @@ class Store:
                 self._deck_revisions.clear()
             return rev
 
+    def _bump_vocab_revision(self, language_pair: str | None = None) -> int:
+        with self._rev_lock:
+            self._vocab_rev_seq += 1
+            rev = self._vocab_rev_seq
+            if language_pair:
+                self._vocab_revisions[language_pair] = rev
+            else:
+                self._vocab_global_rev = rev
+                self._vocab_revisions.clear()
+            return rev
+
     def deck_revision(self, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         """Return the monotonic in-process deck revision for ``language_pair``."""
         with self._rev_lock:
             if language_pair:
                 return max(self._deck_revisions.get(language_pair, 0), self._deck_global_rev)
             return self._deck_rev_seq
+
+    def vocab_revision(self, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        """Return the monotonic in-process vocabulary content revision for ``language_pair``."""
+        with self._rev_lock:
+            if language_pair:
+                return max(self._vocab_revisions.get(language_pair, 0), self._vocab_global_rev)
+            return self._vocab_rev_seq
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -70,22 +98,25 @@ class Store:
         reading: str | None = None, hanja: str | None = None,
         ipa: str | None = None, pronunciation_note: str | None = None,
         article_slug: str | None = None, context: str | None = None,
+        context_runs: Sequence[dict[str, Any]] | None = None,
         language_pair: str = DEFAULT_PAIR_ID,
     ) -> dict[str, Any]:
         return self.vocab.add_word(
             term=term, gloss=gloss, lemma=lemma, pos=pos, note=note,
             reading=reading, hanja=hanja, ipa=ipa, pronunciation_note=pronunciation_note,
-            article_slug=article_slug, context=context, language_pair=language_pair,
+            article_slug=article_slug, context=context, context_runs=context_runs,
+            language_pair=language_pair,
         )
 
     def list_words(
         self, *, limit: int = 500, offset: int = 0, search: str | None = None,
         article_slugs: Sequence[str] | None = None, stage: str | None = None,
+        sort: str | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
         return self.vocab.list_words(
             limit=limit, offset=offset, search=search, article_slugs=article_slugs,
-            stage=stage, language_pair=language_pair, include_preview=include_preview,
+            stage=stage, sort=sort, language_pair=language_pair, include_preview=include_preview,
         )
 
     def list_glossary_words(
@@ -121,6 +152,9 @@ class Store:
     def word_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         return self.vocab.word_count(language_pair=language_pair)
 
+    def review_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        return self.reviews.review_count(language_pair=language_pair)
+
     def known_terms(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> set[str]:
         return self.vocab.known_terms(language_pair=language_pair)
 
@@ -134,22 +168,36 @@ class Store:
         self, *, limit: int = 40, include_new: int = 12,
         language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> list[dict[str, Any]]:
-        return self.vocab.due_cards(limit=limit, include_new=include_new, language_pair=language_pair)
+        return self.reviews.due_cards(limit=limit, include_new=include_new, language_pair=language_pair)
 
     def review_card(self, card_id: int, rating: int | str, *, elapsed_ms: int = 0) -> dict[str, Any]:
-        return self.vocab.review_card(card_id, rating, elapsed_ms=elapsed_ms)
+        return self.reviews.review_card(card_id, rating, elapsed_ms=elapsed_ms)
 
     def record_review(self, card_id: int, rating: int | str, *, elapsed_ms: int = 0) -> dict[str, Any]:
-        return self.vocab.record_review(card_id, rating, elapsed_ms=elapsed_ms)
+        return self.reviews.record_review(card_id, rating, elapsed_ms=elapsed_ms)
 
-    def undo_review(self, review_id: int) -> dict[str, Any] | None:
-        return self.vocab.undo_review(review_id)
+    @overload
+    def undo_review(
+        self, review_id: int, *, with_status: Literal[False] = False
+    ) -> dict[str, Any] | None: ...
+
+    @overload
+    def undo_review(
+        self, review_id: int, *, with_status: Literal[True]
+    ) -> UndoReviewResult: ...
+
+    def undo_review(
+        self, review_id: int, *, with_status: bool = False
+    ) -> dict[str, Any] | UndoReviewResult | None:
+        if with_status:
+            return self.reviews.undo_review(review_id, with_status=True)
+        return self.reviews.undo_review(review_id, with_status=False)
 
     def due_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
-        return self.vocab.due_count(language_pair=language_pair)
+        return self.reviews.due_count(language_pair=language_pair)
 
     def new_ready_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
-        return self.vocab.new_ready_count(language_pair=language_pair)
+        return self.reviews.new_ready_count(language_pair=language_pair)
 
     def export_rows(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> Sequence[sqlite3.Row]:
         return self.vocab.export_rows(language_pair=language_pair)
@@ -217,6 +265,9 @@ class Store:
     def cache_put(self, key: str, value: Any) -> None:
         self.ops.cache_put(key, value)
 
+    def cache_put_many(self, items: Sequence[tuple[str, Any]]) -> None:
+        self.ops.cache_put_many(items)
+
     def cache_forget(self, key: str) -> None:
         self.ops.cache_forget(key)
 
@@ -235,6 +286,8 @@ class Store:
     def reset(self, keep_words: bool = False) -> None:
         self.db.reset(keep_words=keep_words)
         self._bump_deck_revision(None)
+        if not keep_words:
+            self._bump_vocab_revision(None)
 
     def backup(self, folder: Path) -> Path:
         return self.db.backup(folder)

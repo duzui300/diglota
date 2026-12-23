@@ -3,7 +3,8 @@
  * classes, due-pill counters, and active language-pair labels.
  */
 
-import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, escapeHtml, extractPlainText, syncToggleGroup } from '../lib/dom.js';
+import { registerShellHooks } from '../lib/state.js';
 import { applyThemeToDocument } from '../lib/theme.js';
 import {
   baseCode,
@@ -19,6 +20,45 @@ import {
 export function clearReadingModeClasses() {
   if (typeof document === 'undefined' || !document.body?.classList) return;
   document.body.classList.remove('reading-mode-fade', 'reading-mode-target');
+}
+
+const RUBY_AID_KINDS = ['furigana', 'pinyin', 'hanja'];
+
+function rubyAidKindOf(rubyEl) {
+  const fromData = rubyEl?.dataset?.aidKind;
+  if (fromData) return fromData;
+  for (const kind of RUBY_AID_KINDS) {
+    if (rubyEl?.classList?.contains(`aid-${kind}`)) return kind;
+  }
+  return '';
+}
+
+export function syncAdaptiveRubyTriggers(root = typeof document !== 'undefined' ? document : null) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : null;
+  const adaptiveKinds = new Set(
+    RUBY_AID_KINDS.filter((kind) => Boolean(bodyClasses?.contains?.(`aid-${kind}-adaptive`))),
+  );
+  root.querySelectorAll('#prose .en ruby').forEach((rubyEl) => {
+    const kind = rubyAidKindOf(rubyEl);
+    const adaptive = Boolean(kind && adaptiveKinds.has(kind));
+    if (adaptive) {
+      const baseText = String(rubyEl.dataset?.aidBase || extractPlainText(rubyEl) || '').trim();
+      rubyEl.setAttribute?.('tabindex', '0');
+      rubyEl.setAttribute?.('role', 'button');
+      rubyEl.setAttribute?.('aria-expanded', String(Boolean(rubyEl.classList?.contains?.('aid-peek'))));
+      rubyEl.setAttribute?.(
+        'aria-label',
+        baseText ? `Toggle ${kind} reading for ${baseText}` : `Toggle ${kind} reading`,
+      );
+    } else {
+      rubyEl.removeAttribute?.('tabindex');
+      rubyEl.removeAttribute?.('role');
+      rubyEl.removeAttribute?.('aria-expanded');
+      rubyEl.removeAttribute?.('aria-label');
+      rubyEl.classList?.remove?.('aid-peek');
+    }
+  });
 }
 
 export function syncShellPrefs({
@@ -57,7 +97,8 @@ export function syncShellPrefs({
   // Reading aids (capability-driven per language)
   document.body.classList.remove(
     'aid-furigana-adaptive', 'aid-furigana-all', 'aid-furigana-off',
-    'aid-hanja-all', 'aid-hanja-off',
+    'aid-pinyin-adaptive', 'aid-pinyin-all', 'aid-pinyin-off',
+    'aid-hanja-adaptive', 'aid-hanja-all', 'aid-hanja-off',
     'aid-ipa-on', 'has-ruby-active',
   );
   let rubyActive = false;
@@ -65,6 +106,9 @@ export function syncShellPrefs({
     const mode = getReadingAidMode(aid);
     if (aid.id === 'furigana') {
       document.body.classList.add(`aid-furigana-${mode}`);
+      if (mode !== 'off') rubyActive = true;
+    } else if (aid.id === 'pinyin') {
+      document.body.classList.add(`aid-pinyin-${mode}`);
       if (mode !== 'off') rubyActive = true;
     } else if (aid.id === 'hanja') {
       document.body.classList.add(`aid-hanja-${mode}`);
@@ -84,6 +128,7 @@ export function syncShellPrefs({
     }
   }
   document.body.classList.toggle('has-ruby-active', rubyActive);
+  syncAdaptiveRubyTriggers();
 }
 
 export function syncDuePill(status) {
@@ -131,11 +176,13 @@ export function syncLanguageLabels() {
   const availableProfiles = getAvailableProfiles();
 
   if (document.documentElement) {
-    document.documentElement.lang = baseCode();
+    document.documentElement.lang = 'en';
   }
   const tName = targetName();
   const bName = baseName();
-  document.title = `Diglota: ${pairLabel(activePair)}`;
+  if (!document.title || document.title === 'Diglota' || document.title.startsWith('Diglota:')) {
+    document.title = `Diglota: ${pairLabel(activePair)}`;
+  }
 
   const btnFade = document.getElementById('btn-mode-fade');
   if (btnFade) {
@@ -189,7 +236,10 @@ export function syncLanguageLabels() {
 
   const switcher = document.getElementById('pair-switcher');
   if (switcher) {
-    const pairs = availablePairs.length ? availablePairs : [activePair];
+    const pairs = availablePairs.length ? [...availablePairs] : [activePair];
+    if (activePair?.id && !pairs.some((p) => p && p.id === activePair.id)) {
+      pairs.push(activePair);
+    }
     const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
     if (switcher.dataset.pairs !== desired) {
       switcher.innerHTML = pairs
@@ -200,3 +250,10 @@ export function syncLanguageLabels() {
     switcher.value = activePair.id;
   }
 }
+
+registerShellHooks({
+  syncActiveTab,
+  syncDuePill,
+  syncLanguageLabels,
+  syncShellPrefs,
+});

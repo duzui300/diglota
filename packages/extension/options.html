@@ -104,12 +104,15 @@
   .status.err { color: var(--bad); }
   code.id-box {
     display: inline-block;
+    max-width: 100%;
     padding: 4px 8px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
     background: var(--page);
     font-family: var(--mono);
     font-size: 12.5px;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     user-select: all;
   }
 </style>
@@ -124,33 +127,37 @@
 
     <main>
       <section class="card">
-        <div class="field">
-          <label for="server-url">Local Diglota server URL (optional)</label>
-          <input type="url" id="server-url" placeholder="Auto-detect (http://127.0.0.1:8787 or desktop app)">
-        </div>
-        <p class="small muted" style="margin:0 0 12px">
-          Leave blank for automatic discovery across web (<code>:8787</code>) and desktop (<code>:18787–18791</code>).
-          Only local loopback addresses (<code>127.0.0.1</code> or <code>localhost</code>) are allowed.
-        </p>
-        <div class="row">
-          <button type="button" class="btn primary" id="btn-save">Save</button>
-          <button type="button" class="btn" id="btn-test">Test connection</button>
-          <button type="button" class="btn" id="btn-reset">Reset to auto-discovery</button>
-        </div>
-        <div class="status" id="status-msg" role="status" aria-live="polite"></div>
+        <form id="server-form" novalidate>
+          <div class="field">
+            <label for="server-url">Local Diglota server URL (optional)</label>
+            <input type="url" id="server-url" aria-describedby="server-url-help" placeholder="Auto-detect (http://127.0.0.1:8787 or desktop app)">
+          </div>
+          <p class="small muted" id="server-url-help" style="margin:0 0 12px">
+            Leave blank for automatic discovery across web (<code>:8787</code>) and desktop (<code>:18787–18791</code>).
+            Only local loopback addresses (<code>127.0.0.1</code> or <code>localhost</code>) are allowed.
+          </p>
+          <div class="row">
+            <button type="submit" class="btn primary" id="btn-save">Save</button>
+            <button type="button" class="btn" id="btn-test">Test connection</button>
+            <button type="button" class="btn" id="btn-reset">Reset to auto-discovery</button>
+          </div>
+          <div class="status" id="status-msg" role="status" aria-live="polite"></div>
+        </form>
       </section>
 
       <section class="card">
         <div class="field" style="margin-bottom:8px">
           <div class="field-label" id="ext-id-label">Extension ID</div>
           <div class="row">
-            <code class="id-box" id="ext-id" aria-labelledby="ext-id-label">Loading…</code>
-            <button type="button" class="btn" id="btn-copy-id">Copy</button>
+            <code class="id-box" id="ext-id">Loading…</code>
+            <button type="button" class="btn" id="btn-copy-id">Copy extension ID</button>
           </div>
         </div>
         <p class="small muted" style="margin:0">
           Optional: set <code>DIGLOT_ALLOWED_EXTENSION_IDS</code> in your Diglota <code>.env</code> to restrict local API access to this extension ID.
+          On Firefox, this is your browser's per-profile UUID (not <code>clipper@diglota.local</code>).
         </p>
+        <div class="status" id="copy-status-msg" role="status" aria-live="polite"></div>
       </section>
     </main>
   </div>

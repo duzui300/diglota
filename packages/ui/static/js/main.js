@@ -1,14 +1,18 @@
 import { $, $$, escapeHtml, toast } from './lib/dom.js';
-import { installGlobalErrorHandlers } from './lib/diag.js';
-import { onLibraryChanged, onPairChanged, onWordSaved } from './lib/events.js';
+import { api } from './lib/api.js';
+import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
+import { onLibraryChanged, onPairChanged, onReaderPairChanged, onWordSaved } from './lib/events.js';
+import { hasOpenOverlay } from './lib/focus.js';
 import {
   activeReadingAids,
   baseCode,
+  getLanguagePair,
   pairLabel,
   targetCode,
 } from './lib/language.js';
 import {
   applyPrefs,
+  getEffectiveReadingAidPair,
   getReadingAidMode,
   prefs,
   refreshDuePill,
@@ -20,8 +24,8 @@ import {
 } from './lib/state.js';
 import { syncLanguageLabels } from './components/shell.js';
 import { invalidateImportOptions } from './components/import-controls.js';
+import { initSpeech } from './components/read-player.js';
 import {
-  initSpeech,
   reader,
   refreshVoices,
   stopReading,
@@ -41,11 +45,13 @@ import {
   isPaletteOpen,
   openPalette,
   openShortcutsModal,
+  registerPaletteActions,
 } from './components/palette.js';
-import { closeActivity, connectJobStream, initJobs, loadJobs, onJobUpdate } from './components/jobs.js';
+import { closeActivity, connectJobStream, initJobs, onJobUpdate } from './components/jobs.js';
 import { invalidateLibraryCache, viewLibrary } from './views/library.js';
-import { currentReaderProgress, saveProgress, viewReader } from './views/reader.js';
-import { viewCards, viewReview } from './views/review.js';
+import { currentReaderProgress, hydrateInlineIpaCues, saveProgress, viewReader } from './views/reader.js';
+import { resetCardsState } from './views/cards.js';
+import { openCardsWithQuery, viewCards, viewReview } from './views/review.js';
 import { viewStats } from './views/stats.js';
 import { openImport, openSettings } from './modals/modals.js';
 
@@ -165,7 +171,7 @@ document.addEventListener('keydown', (event) => {
     }
   }
 
-  if (typing || isPaletteOpen() || !$('#modal').hidden) return;
+  if (typing || hasOpenOverlay()) return;
   if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
 
   if (event.key === '?') {
@@ -194,7 +200,7 @@ const AID_MODE_LABELS = {
 function renderReaderAids() {
   const host = $('#reader-aids');
   if (!host) return;
-  const aids = activeReadingAids();
+  const aids = activeReadingAids(getEffectiveReadingAidPair());
   if (!aids.length) {
     host.hidden = true;
     host.innerHTML = '';
@@ -223,9 +229,10 @@ function renderReaderAids() {
 const readerAidsHost = $('#reader-aids');
 if (readerAidsHost) {
   readerAidsHost.addEventListener('click', (event) => {
+    const currentAids = activeReadingAids(getEffectiveReadingAidPair());
     const segBtn = event.target.closest('[data-aid-mode]');
     if (segBtn) {
-      const aid = activeReadingAids().find(
+      const aid = currentAids.find(
         (item) => item.id === segBtn.dataset.aidId && (item.lang || '') === (segBtn.dataset.aidLang || ''),
       );
       if (aid) setReadingAidMode(aid, segBtn.dataset.aidMode);
@@ -233,7 +240,7 @@ if (readerAidsHost) {
     }
     const toggleBtn = event.target.closest('[data-aid-toggle]');
     if (toggleBtn) {
-      const aid = activeReadingAids().find(
+      const aid = currentAids.find(
         (item) => item.id === toggleBtn.dataset.aidToggle && (item.lang || '') === (toggleBtn.dataset.aidLang || ''),
       );
       if (aid) {
@@ -343,6 +350,7 @@ if (pairSwap) {
 }
 
 onPairChanged(() => {
+  resetCardsState();
   invalidateImportOptions();
   invalidateLibraryCache();
   invalidatePaletteCache();
@@ -355,6 +363,11 @@ onPairChanged(() => {
   } else {
     route();
   }
+});
+
+onReaderPairChanged(() => {
+  renderReaderAids();
+  applyPrefs();
 });
 
 onWordSaved(() => invalidatePaletteCache('words'));
@@ -383,18 +396,50 @@ $$('.theme-switch button').forEach((button) =>
   button.addEventListener('click', () => savePref('theme', button.dataset.themeSet)));
 
 installGlobalErrorHandlers('ui');
+registerPaletteActions({ openImport, openSettings, openCardsWithQuery });
 initSpeech();
 initOverlays();
 initJobs();
 applyPrefs();
-refreshDuePill().finally(() => {
-  if (statusInfo?.tts) syncTtsConfig(statusInfo.tts);
+const initialPairId = getLanguagePair().id;
+const initialLlmReady = Boolean(statusInfo?.llm?.ready);
+const initialHasIpa = activeReadingAids().some((aid) => aid.id === 'ipa');
+
+const statusReady = refreshDuePill();
+route();
+statusReady.finally(() => {
+  if (statusInfo?.tts) {
+    syncTtsConfig(statusInfo.tts);
+    const ttsProvider = statusInfo.tts.provider || 'browser';
+    if (ttsProvider !== 'browser' && ttsProvider !== 'browser_neural' && statusInfo.tts.ready) {
+      api('/api/tts/voices')
+        .then((voicesPayload) => {
+          if (voicesPayload) syncTtsConfig(voicesPayload);
+        })
+        .catch((err) => {
+          logWarn('ui', 'Failed to fetch TTS voices on startup', err);
+        });
+    }
+  }
   syncLanguageLabels();
   renderReaderAids();
   applyPrefs();
   refreshVoices();
-  route();
+  const hydratedPairId = getLanguagePair().id;
+  const hydratedLlmReady = Boolean(statusInfo?.llm?.ready);
+  const hydratedHasIpa = activeReadingAids().some((aid) => aid.id === 'ipa');
+  if (hydratedPairId !== initialPairId) {
+    invalidateLibraryCache();
+    invalidatePaletteCache();
+    route();
+  } else if (hydratedLlmReady !== initialLlmReady && (location.hash === '' || location.hash === '#/library')) {
+    if ($('#onboarding-strip')) {
+      viewLibrary({ backgroundRefresh: true });
+    }
+  } else if (hydratedHasIpa && !initialHasIpa && location.hash.startsWith('#/read/')) {
+    const slug = decodeURIComponent(location.hash.replace('#/read/', ''));
+    if (slug) hydrateInlineIpaCues(slug);
+  }
 });
 setInterval(refreshDuePill, 60000);
-loadJobs();
 connectJobStream();

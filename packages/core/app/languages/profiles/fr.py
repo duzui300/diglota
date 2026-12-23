@@ -142,6 +142,78 @@ FR_HMM_SUFFIXES = (
 )
 FR_WORD_PATTERN = r"[A-Za-zÀÂÄÆÇÉÈÊËÎÏÔŒÙÛÜŸàâäæçéèêëîïôœùûüÿ]+(?:['’][A-Za-zÀÂÄÆÇÉÈÊËÎÏÔŒÙÛÜŸàâäæçéèêëîïôœùûüÿ]+)*"
 
+_FR_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
+    "A1": {
+        "grammar": (
+            "present tense only; simple subject-verb-object sentences; the "
+            "connectors et, mais, parce que, aussi. No subjunctive, no compound tenses."
+        ),
+        "vocabulary": (
+            "the highest-frequency nouns and verbs -- things, people, and everyday "
+            "actions. Concrete words a beginner meets in their first weeks."
+        ),
+        "gloss_rate": "almost every {target} phrase",
+    },
+    "A2": {
+        "grammar": (
+            "present, passé composé and imparfait; the near future with aller + infinitive; "
+            "obligation with devoir / il faut. No subjunctive."
+        ),
+        "vocabulary": (
+            "common verbs and nouns, including frequent pronominal verbs such as "
+            "se rendre compte de or s'installer. Useful everyday constructions rather than "
+            "single rare words."
+        ),
+        "gloss_rate": "most {target} phrases",
+    },
+    "B1": {
+        "grammar": (
+            "most tenses including future and conditional; the present subjunctive "
+            "after common triggers (il faut que, bien que, pour que); object pronouns "
+            "(y, en, le/la/lui) in their natural positions."
+        ),
+        "vocabulary": (
+            "verbal periphrases, conjunctive phrases and pronominal constructions -- "
+            "the connectors and frames that hold an argument together."
+        ),
+        "gloss_rate": "about a third of them",
+    },
+    "B2": {
+        "grammar": (
+            "the subjunctive used freely; passive and impersonal on / il constructions; "
+            "relative clauses (dont, auquel, lequel); longer sentences with subordination."
+        ),
+        "vocabulary": (
+            "abstract and academic vocabulary; hedged and impersonal constructions; "
+            "idioms that are still transparent from their parts."
+        ),
+        "gloss_rate": "only where the meaning is not obvious",
+    },
+    "C1": {
+        "grammar": (
+            "full range, including literary tenses (passé simple) and complex subordination; "
+            "deliberate variation in sentence length and rhythm."
+        ),
+        "vocabulary": (
+            "idiomatic and technical register -- set phrases, collocations and "
+            "figurative language that a literal reading would get wrong."
+        ),
+        "gloss_rate": "rarely, and only for true idioms",
+    },
+}
+
+_FR_WEAVE_EXAMPLES: dict[str, str] = {
+    "chunk": (
+        "  Weave natural {target} phrases or clauses into {base} sentences, adding concise "
+        "{base} glosses in (*...*) right after phrases whose meaning is not obvious "
+        '(e.g. **se rendre compte de** or **en train de**).'
+    ),
+    "sentence": (
+        "  Alternate whole {target} sentences with untouched {base} sentences so every "
+        "sentence stays cleanly in a single language."
+    ),
+}
+
 FR_PROFILE = LanguageProfile(
     code="fr",
     name="French",
@@ -151,6 +223,8 @@ FR_PROFILE = LanguageProfile(
     word_spaced=True,
     cased=True,
     proficiency_scale="CEFR",
+    cefr_guidance=_FR_CEFR_GUIDANCE,
+    weave_examples=_FR_WEAVE_EXAMPLES,
     word_pattern=FR_WORD_PATTERN,
     accent_chars=FR_ACCENTS,
     stopwords=_FR_FUNCTION_WORDS,
@@ -158,6 +232,7 @@ FR_PROFILE = LanguageProfile(
     derived_suffixes=_FR_DERIVED_SUFFIXES,
     hmm_words=FR_HMM_WORDS,
     hmm_suffixes=FR_HMM_SUFFIXES,
+    hmm_proclitics=_FR_PROCLITICS,
     sentence_punct=".!?…«»\"'“‘-–—(",
     abbreviations=("M", "Mme", "Mlle", "Dr", "Pr", "St", "Ste", "etc", "env", "ex", "cf"),
     tts_locales=("fr-FR", "fr-CA", "fr-BE", "fr-CH", "fr"),
@@ -175,4 +250,7 @@ FR_PROFILE = LanguageProfile(
     ),
     stemmer=french_stem,
     stem_rules=_FR_STEM_RULES,
+    explain_headings=("Sens", "Grammaire", "Attention"),
+    byline_prefix="Par ",
+    fallback_vocab_example="Cherchez **{term}** dans la leçon et lisez-le en contexte.",
 )

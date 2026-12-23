@@ -14,6 +14,7 @@ function createMockElement(id, { value = '', hidden = false } = {}) {
     id,
     value,
     hidden,
+    disabled: false,
     textContent: '',
     className: '',
     focused: false,
@@ -39,6 +40,10 @@ function createMockElement(id, { value = '', hidden = false } = {}) {
       const fns = listeners.get('click') || [];
       for (const fn of fns) await fn();
     },
+    async dispatch(type, event = {}) {
+      const fns = listeners.get(type) || [];
+      for (const fn of fns) await fn(event);
+    },
     focus() {
       this.focused = true;
     },
@@ -49,13 +54,18 @@ function createHarness({
   stored = {},
   darkMode = false,
   runtimeId = 'abcdefghijklmnop',
+  runtimeUrl = null,
+  includeForm = false,
+  includeCopyStatus = false,
   clipboardShouldFail = false,
   probeServerImpl,
   discoverServerImpl,
 } = {}) {
   const storage = { ...stored };
+  const serverUrlInput = createMockElement('server-url');
+  serverUrlInput.setAttribute('aria-describedby', 'server-url-help');
   const elements = new Map([
-    ['#server-url', createMockElement('server-url')],
+    ['#server-url', serverUrlInput],
     ['#status-msg', createMockElement('status-msg', { hidden: true })],
     ['#ext-id', createMockElement('ext-id')],
     ['#btn-save', createMockElement('btn-save')],
@@ -63,6 +73,12 @@ function createHarness({
     ['#btn-reset', createMockElement('btn-reset')],
     ['#btn-copy-id', createMockElement('btn-copy-id')],
   ]);
+  if (includeForm) {
+    elements.set('#server-form', createMockElement('server-form'));
+  }
+  if (includeCopyStatus) {
+    elements.set('#copy-status-msg', createMockElement('copy-status-msg', { hidden: true }));
+  }
 
   const doc = {
     documentElement: { dataset: {} },
@@ -73,8 +89,14 @@ function createHarness({
   const win = {
     matchMedia: () => ({ matches: darkMode }),
   };
+  const runtime = { id: runtimeId };
+  if (typeof runtimeUrl === 'function') {
+    runtime.getURL = runtimeUrl;
+  } else if (typeof runtimeUrl === 'string') {
+    runtime.getURL = () => runtimeUrl;
+  }
   const chromeApi = {
-    runtime: { id: runtimeId },
+    runtime,
     storage: {
       local: {
         async get(keys) {
@@ -240,5 +262,138 @@ describe('packages/extension/options.js controller', () => {
     await hFail.elements.get('#btn-copy-id').click();
     assert.equal(hFail.elements.get('#status-msg').className, 'status');
     assert.match(hFail.elements.get('#status-msg').textContent, /Select and copy/);
+  });
+
+  it('extracts Firefox per-profile UUID from chrome.runtime.getURL("") and falls back to runtime.id', async () => {
+    const firefoxUuid = '12345678-9abc-4def-8123-456789abcdef';
+    const hFx = createHarness({
+      runtimeId: 'clipper@diglota.local',
+      runtimeUrl: `moz-extension://${firefoxUuid}/`,
+      includeCopyStatus: true,
+    });
+    await hFx.controller.init();
+    assert.equal(hFx.elements.get('#ext-id').textContent, firefoxUuid);
+    await hFx.elements.get('#btn-copy-id').click();
+    assert.deepEqual(hFx.copied, [firefoxUuid]);
+    assert.equal(hFx.elements.get('#copy-status-msg').className, 'status ok');
+    assert.match(hFx.elements.get('#copy-status-msg').textContent, /Copied extension ID/);
+    assert.equal(hFx.elements.get('#status-msg').textContent, '');
+
+    const chromeId = 'abcdefghijklmnopabcdefghijklmnop';
+    const hChrome = createHarness({
+      runtimeId: chromeId,
+      runtimeUrl: `chrome-extension://${chromeId}/`,
+    });
+    await hChrome.controller.init();
+    assert.equal(hChrome.elements.get('#ext-id').textContent, chromeId);
+
+    const hThrow = createHarness({
+      runtimeId: 'fallback-id',
+      runtimeUrl: () => { throw new Error('getURL unavailable'); },
+    });
+    await hThrow.controller.init();
+    assert.equal(hThrow.elements.get('#ext-id').textContent, 'fallback-id');
+  });
+
+  it('handles #server-form submit, #btn-test busy state, and setFieldError on failed custom probes', async () => {
+    let resolveProbe;
+    const probeStarted = new Promise((resolve) => { resolveProbe = resolve; });
+    let releaseProbe;
+    const probeGate = new Promise((resolve) => { releaseProbe = resolve; });
+
+    const h = createHarness({
+      includeForm: true,
+      probeServerImpl: async () => {
+        resolveProbe();
+        await probeGate;
+        return {
+          ok: false,
+          code: 'origin_refused',
+          error: 'Diglota refused this extension origin. Firefox sends a per-profile UUID; copy the runtime ID from Clipper Settings into DIGLOT_ALLOWED_EXTENSION_IDS.',
+        };
+      },
+    });
+    const form = h.elements.get('#server-form');
+    const input = h.elements.get('#server-url');
+    const status = h.elements.get('#status-msg');
+    const testBtn = h.elements.get('#btn-test');
+
+    // Enter / form submit saves and prevents default navigation
+    let prevented = false;
+    input.value = 'http://127.0.0.1:9000';
+    await form.dispatch('submit', { preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(h.storage[STORAGE_SERVER_KEY], 'http://127.0.0.1:9000');
+
+    // handleTest sets disabled + aria-busy="true" while probing and calls setFieldError on failure
+    const testPromise = testBtn.click();
+    await probeStarted;
+    assert.equal(testBtn.disabled, true);
+    assert.equal(testBtn.getAttribute('aria-busy'), 'true');
+
+    releaseProbe();
+    await testPromise;
+    assert.equal(testBtn.disabled, false);
+    assert.equal(testBtn.getAttribute('aria-busy'), null);
+    assert.equal(input.getAttribute('aria-invalid'), 'true');
+    assert.equal(input.getAttribute('aria-describedby'), 'server-url-help status-msg');
+    assert.equal(status.className, 'status err');
+    assert.match(status.textContent, /per-profile UUID/i);
+    assert.match(status.textContent, /DIGLOT_ALLOWED_EXTENSION_IDS/);
+  });
+
+  it('installs global error handlers and logs init failures via diag.js during browser boot', async () => {
+    const { clearRecentErrors, getRecentErrors } = await import('../../packages/extension/vendor/diag.js');
+    clearRecentErrors();
+
+    const prevDocument = globalThis.document;
+    const prevChrome = globalThis.chrome;
+    const prevAddEventListener = globalThis.addEventListener;
+    const prevRemoveEventListener = globalThis.removeEventListener;
+    const listeners = new Map();
+
+    globalThis.addEventListener = (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    };
+    globalThis.removeEventListener = (type, fn) => {
+      const list = listeners.get(type);
+      if (list) listeners.set(type, list.filter((item) => item !== fn));
+    };
+    globalThis.document = {
+      documentElement: { dataset: {} },
+      querySelector: () => null,
+    };
+    globalThis.chrome = {
+      runtime: { id: 'ext-boot-test' },
+      storage: {
+        local: {
+          async get() {
+            throw new Error('storage boom');
+          },
+          async set() {},
+        },
+      },
+    };
+
+    try {
+      await import(`../../packages/extension/options.js?bootdiag=${Date.now()}`);
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(typeof listeners.get('error')?.[0], 'function', 'options boot should install error listener');
+      assert.equal(typeof listeners.get('unhandledrejection')?.[0], 'function', 'options boot should install unhandledrejection listener');
+
+      const entries = getRecentErrors();
+      assert.ok(
+        entries.some((e) => e.level === 'error' && e.scope === 'extension-options' && e.error?.message === 'storage boom'),
+        `expected extension-options init error in diag log, got ${JSON.stringify(entries)}`,
+      );
+    } finally {
+      globalThis.document = prevDocument;
+      globalThis.chrome = prevChrome;
+      globalThis.addEventListener = prevAddEventListener;
+      globalThis.removeEventListener = prevRemoveEventListener;
+      clearRecentErrors();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, extractSelectionPlainText, mdBlock } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, extractPlainText, extractSelectionPlainText, mdBlock } from '../lib/dom.js';
 import { speak } from '../lib/speech.js';
 import { baseName, minWordLength, selectionTarget, targetName } from '../lib/language.js';
 import {
@@ -13,14 +13,40 @@ let selectionBarBound = false;
 let interactingWithSelectionBar = false;
 let selectionBarTimer = null;
 let cachedSelectionText = '';
+let cachedSelectionSentence = '';
 let cachedSelectionRect = null;
+let selectionSlug = null;
+let selectionPair = null;
 
-export async function streamSelectionExplain(text, anchor) {
+export function captureSelectionSentence(selection) {
+  if (!selection) return '';
+  let node = null;
+  if (typeof selection.rangeCount === 'number' && selection.rangeCount > 0 && typeof selection.getRangeAt === 'function') {
+    try {
+      node = selection.getRangeAt(0)?.commonAncestorContainer || null;
+    } catch {}
+  }
+  node = node || selection.anchorNode || selection.focusNode || null;
+  if (!node) return '';
+  const el = node.nodeType === 1 ? node : node.parentElement;
+  const sentEl = el && typeof el.closest === 'function' ? el.closest('.sent') : null;
+  if (!sentEl) return '';
+  return extractPlainText(sentEl);
+}
+
+export async function streamSelectionExplain(text, anchor, options = {}) {
+  const slug = options?.slug ?? selectionSlug;
+  const optPair = options?.pair ?? selectionPair;
+  const pairId = typeof optPair === 'string' ? optPair : (optPair?.id || null);
+  const sentence = String(options?.sentence || '').trim() || text;
+  const reqBody = { text, sentence, question: null };
+  if (slug) reqBody.slug = slug;
+  if (pairId) reqBody.pair = pairId;
   showLookupPanel(text, anchor, 'Explaining grammar…');
   let rendered = false;
   await runPopoverStream({
     url: '/api/explain/stream',
-    body: { text, sentence: text, question: null },
+    body: reqBody,
     anchor,
     onFrame(acc) {
       if (!rendered) {
@@ -43,22 +69,29 @@ export async function streamSelectionExplain(text, anchor) {
   });
 }
 
-export async function streamSelectionTranslate(text, target, anchor) {
-  const base = baseName();
-  const otherLang = target.toLowerCase() === base.toLowerCase() ? targetName() : base;
+export async function streamSelectionTranslate(text, target, anchor, pair = null, slug = null) {
+  const p = pair || selectionPair || undefined;
+  const resolvedSlug = slug ?? selectionSlug;
+  const pairId = typeof p === 'string' ? p : (p?.id || null);
+  const base = baseName(p);
+  const otherLang = target.toLowerCase() === base.toLowerCase() ? targetName(p) : base;
   showLookupPanel(text, anchor, `Translating into ${target}…`);
   $('#pop-sub').textContent = `into ${target}`;
   const actions = $('#pop-actions');
   if (actions) {
     actions.innerHTML = `<button type="button" class="btn sm ghost" id="pop-swap-dir">Switch to ${escapeHtml(otherLang)}</button>`;
-    $('#pop-swap-dir')?.addEventListener('click', () => streamSelectionTranslate(text, otherLang, anchor));
+    $('#pop-swap-dir')?.addEventListener('click', () => streamSelectionTranslate(text, otherLang, anchor, p, resolvedSlug));
   }
   placePopover($('#popover'), anchor);
+
+  const reqBody = { text, target };
+  if (resolvedSlug) reqBody.slug = resolvedSlug;
+  if (pairId) reqBody.pair = pairId;
 
   let rendered = false;
   await runPopoverStream({
     url: '/api/translate/stream',
-    body: { text, target },
+    body: reqBody,
     anchor,
     onFrame(acc) {
       if (!rendered) {
@@ -90,6 +123,7 @@ export function hideSelectionBar() {
   const bar = $('#selection-bar');
   if (bar) bar.hidden = true;
   cachedSelectionText = '';
+  cachedSelectionSentence = '';
   cachedSelectionRect = null;
   interactingWithSelectionBar = false;
 }
@@ -128,11 +162,12 @@ function showSelectionBar() {
     prose && selection.anchorNode && selection.focusNode
     && prose.contains(selection.anchorNode) && prose.contains(selection.focusNode),
   );
-  if (!text || text.length < minWordLength() || !inProse) { hideIfUnfocused(bar); return; }
+  if (!text || text.length < minWordLength(selectionPair || undefined) || !inProse) { hideIfUnfocused(bar); return; }
   const rect = captureSelectionRect();
   if (!rect) { hideIfUnfocused(bar); return; }
 
   cachedSelectionText = text;
+  cachedSelectionSentence = captureSelectionSentence(selection);
   cachedSelectionRect = rect;
   bar.hidden = false;
   const width = bar.offsetWidth || 220;
@@ -179,7 +214,9 @@ function wireBarFocusAndKeys(bar) {
   });
 }
 
-export function wireSelectionBar() {
+export function wireSelectionBar(slug = null, pair = null) {
+  selectionSlug = slug || null;
+  selectionPair = pair || null;
   hideSelectionBar();
   if (selectionBarBound) return;
   selectionBarBound = true;
@@ -193,17 +230,22 @@ export function wireSelectionBar() {
       event.preventDefault();
     });
     button.addEventListener('click', async () => {
-      const text = extractSelectionPlainText(window.getSelection()) || cachedSelectionText;
+      const activeSelection = window.getSelection();
+      const text = extractSelectionPlainText(activeSelection) || cachedSelectionText;
+      const sentence = captureSelectionSentence(activeSelection) || cachedSelectionSentence || text;
       const anchorRect = captureSelectionRect() || cachedSelectionRect;
       interactingWithSelectionBar = false;
       hideSelectionBar();
       if (!text) return;
-      if (button.dataset.sel === 'speak') { speak(text, 'auto'); return; }
+      if (button.dataset.sel === 'speak') {
+        speak(text, selectionPair ? { role: 'auto', pair: selectionPair } : 'auto');
+        return;
+      }
       const anchor = anchorRect || $('#prose');
       if (button.dataset.sel === 'translate') {
-        await streamSelectionTranslate(text, selectionTarget(text), anchor);
+        await streamSelectionTranslate(text, selectionTarget(text, selectionPair || undefined), anchor, selectionPair, selectionSlug);
       } else {
-        await streamSelectionExplain(text, anchor);
+        await streamSelectionExplain(text, anchor, { slug: selectionSlug, pair: selectionPair, sentence });
       }
     });
   });

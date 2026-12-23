@@ -294,3 +294,215 @@ def test_the_payload_in_a_checkout_is_found_where_the_build_leaves_it() -> None:
         assert path.name == "payload.zip"
     else:
         assert path == WIN / "build" / "payload.zip"
+
+
+# -- additional cross-platform helpers and error branches ----------------- #
+
+def test_say_writes_stdout_stderr_and_handles_missing_or_broken_stream(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    common.say("hello")
+    common.say("problem", error=True)
+    captured = capsys.readouterr()
+    assert captured.out == "hello\n"
+    assert captured.err == "problem\n"
+
+    # Windowed exe with sys.stdout == None does not raise
+    monkeypatch.setattr(sys, "stdout", None)
+    common.say("silent")
+
+    # Broken stream raising OSError or ValueError is swallowed
+    class _BrokenStream:
+        def write(self, _text: str) -> int:
+            raise OSError("closed pipe")
+
+    monkeypatch.setattr(sys, "stderr", _BrokenStream())
+    common.say("still safe", error=True)
+
+
+def test_bundled_payload_frozen_layouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    # Neither file exists -> defaults to root payload.zip
+    assert common.bundled_payload() == tmp_path / "payload.zip"
+
+    # PyInstaller 6 _internal/payload.zip layout
+    internal = tmp_path / "_internal" / "payload.zip"
+    internal.parent.mkdir(parents=True)
+    internal.write_bytes(b"zip")
+    assert common.bundled_payload() == internal
+
+    # Root payload.zip takes precedence when present
+    root_payload = tmp_path / "payload.zip"
+    root_payload.write_bytes(b"zip")
+    assert common.bundled_payload() == root_payload
+
+
+def test_format_size_gigabytes() -> None:
+    assert common.format_size(2 * 1024 ** 3) == "2.0 GB"
+
+
+def test_guid_parses_known_folder_uuids() -> None:
+    guid = common._guid(common._FOLDERID_DESKTOP)
+    assert guid.data1 == 0xB4BFCC3A
+    assert guid.data2 == 0xDB2C
+    assert guid.data3 == 0x424C
+    assert bytes(guid.data4) == bytes.fromhex("b0297fe99a87c641")
+
+
+def test_shortcut_directories_and_remove_shortcuts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fallback paths when _known_folder returns None
+    monkeypatch.setattr(common, "_known_folder", lambda _fid: None)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert common.start_menu_dir() == (
+        tmp_path / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+    )
+    assert common.start_menu_shortcut().name == f"{common.APP_NAME}.lnk"
+    assert common.desktop_shortcut().name == f"{common.APP_NAME}.lnk"
+
+    # When _known_folder resolves a directory, it is used directly
+    known_dir = tmp_path / "Known"
+    monkeypatch.setattr(common, "_known_folder", lambda _fid: known_dir)
+    assert common.start_menu_dir() == known_dir
+    assert common.desktop_dir() == known_dir
+
+    # remove_shortcuts removes existing .lnk files, ignores missing files, and swallows OSError
+    sm_link = tmp_path / "sm.lnk"
+    dk_link = tmp_path / "dk.lnk"
+    sm_link.write_text("shortcut", encoding="utf-8")
+    monkeypatch.setattr(common, "start_menu_shortcut", lambda: sm_link)
+    monkeypatch.setattr(common, "desktop_shortcut", lambda: dk_link)
+    common.remove_shortcuts()
+    assert not sm_link.exists()
+
+    # Swallow OSError when unlink fails (e.g. shortcut path is a non-empty directory)
+    bad_dir = tmp_path / "not_a_file"
+    bad_dir.mkdir()
+    (bad_dir / "child").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(common, "start_menu_shortcut", lambda: bad_dir)
+    common.remove_shortcuts()
+    assert bad_dir.exists()
+
+
+def test_non_win32_guards_return_safe_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(common.sys, "platform", "linux")
+    common.attach_console()
+    assert common._known_folder(common._FOLDERID_DESKTOP) is None
+    assert common.create_shortcut(tmp_path / "a.lnk", tmp_path / "Diglota.exe") is False
+    common.write_uninstall_entry(tmp_path)
+    assert common.registered_install_dir() is None
+    common.remove_uninstall_entry()
+    assert common._find_window("Diglota") is None
+    assert common._find_app_window() is None
+    assert common.app_is_running() is False
+    assert common.close_running_app(timeout=0.1) is True
+    common.delete_self_later(tmp_path / "Uninstall.exe")
+
+
+def test_folder_size_and_member_target_empty_name(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.bin").write_bytes(b"12345")
+    (tmp_path / "sub" / "b.bin").write_bytes(b"1234567890")
+    assert common.folder_size(tmp_path) == 15
+    assert common._member_target(tmp_path, "///") is None
+
+
+def test_install_from_payload_skips_empty_member_and_wraps_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = app_payload(tmp_path / "payload.zip")
+
+    # Simulate _member_target returning None for one archive entry
+    real_member_target = common._member_target
+
+    def skip_sample(root: Path, member: str) -> Path | None:
+        if member == "corpus/sample.md":
+            return None
+        return real_member_target(root, member)
+
+    monkeypatch.setattr(common, "_member_target", skip_sample)
+    target = tmp_path / "install"
+    report = common.install_from_payload(payload, target)
+    assert report.files == 1
+    assert not (target / "corpus" / "sample.md").exists()
+
+    # OSError during installation is wrapped in SetupError
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("file", encoding="utf-8")
+    with pytest.raises(common.SetupError, match="Could not write to"):
+        common.install_from_payload(payload, blocker / "nested")
+
+
+def test_force_remove_clears_readonly_and_swallows_retry_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "readonly.txt"
+    target.write_text("x", encoding="utf-8")
+
+    chmod_calls: list[tuple[str, int]] = []
+    removed_paths: list[str] = []
+
+    def fake_chmod(path: str, mode: int) -> None:
+        chmod_calls.append((path, mode))
+
+    monkeypatch.setattr(common.os, "chmod", fake_chmod)
+    common._force_remove(lambda p: removed_paths.append(p), str(target), None)
+    assert chmod_calls == [(str(target), 0o700)]
+    assert removed_paths == [str(target)]
+
+    # Retry OSError is swallowed
+    def fail_remove(_path: str) -> None:
+        raise OSError("still locked")
+
+    common._force_remove(fail_remove, str(target), None)
+
+
+def test_remove_install_handles_missing_dir_and_oserrors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Missing directory returns removed=0 without raising
+    missing = tmp_path / "does_not_exist"
+    report = common.remove_install(missing, keep_library=True)
+    assert report == common.RemovalReport(path=missing, kept_library=True, removed=0)
+
+    # OSError during entry unlink is swallowed
+    target = tmp_path / "install"
+    target.mkdir()
+    exe = target / "Diglota.exe"
+    readme = target / "README.md"
+    exe.write_text("program", encoding="utf-8")
+    readme.write_text("readme", encoding="utf-8")
+
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self.name == "README.md":
+            raise OSError("locked")
+        real_unlink(self)
+
+    def fail_rmdir(self: Path) -> None:
+        raise OSError("cannot rmdir")
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    monkeypatch.setattr(Path, "rmdir", fail_rmdir)
+
+    res = common.remove_install(target, keep_library=True)
+    assert res.kept_library is True
+    assert res.removed == 1
+    assert not exe.exists()
+    assert readme.exists()
+
+    # OSError during empty-dir rmdir is also swallowed
+    empty_target = tmp_path / "install_empty"
+    empty_target.mkdir()
+    (empty_target / "Diglota.exe").write_text("program", encoding="utf-8")
+    res2 = common.remove_install(empty_target, keep_library=True)
+    assert res2.removed == 1
+    assert empty_target.exists()
+

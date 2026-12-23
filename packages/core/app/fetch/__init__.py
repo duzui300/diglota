@@ -38,7 +38,6 @@ from .http import (
     _HOST_PORT_PREFIX_RE,
     _HTML_ATTR_RE,
     _HTML_CONTENT_TYPES,
-    _JSON_CONTENT_TYPES,
     _META_TAG_RE,
     _PAYWALL_MARKERS,
     _SCHEME_PREFIX_RE,
@@ -58,7 +57,6 @@ from .http import (
     _sniff_meta_charset,
     _validate_public_url,
     decode_html_bytes,
-    fetch_json,
     fetch_url,
 )
 from .local import (
@@ -147,7 +145,6 @@ __all__ = [
     "_HTML_CONTENT_TYPES",
     "_INLINE_TAGS",
     "_JOURNAL_RE",
-    "_JSON_CONTENT_TYPES",
     "_META_TAG_RE",
     "_NEGATIVE_HINT",
     "_NON_CJK_WORD_RE",
@@ -210,7 +207,6 @@ __all__ = [
     "decode_html_bytes",
     "extract_article",
     "extract_local_document",
-    "fetch_json",
     "fetch_url",
     "ipaddress",
     "normalize_blocks",

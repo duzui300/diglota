@@ -414,3 +414,106 @@ def test_bundled_lexicons_resolve_audit_words_and_achieve_high_corpus_coverage()
             assert rate >= 0.85, f"{pair.id} offline hit rate {rate:.1%} below 85%"
     finally:
         mgr.close()
+
+
+def test_all_42_compiled_lexicons_open_with_entries() -> None:
+    from app.languages import BUILTIN_PROFILES, get_pair
+
+    lexicons_dir = ROOT / "lexicons"
+    mgr = LexiconManager(lexicons_dir)
+    try:
+        expected_pairs = [
+            f"{b.code}-{t.code}"
+            for b in BUILTIN_PROFILES
+            for t in BUILTIN_PROFILES
+            if b.code != t.code
+        ]
+        assert len(expected_pairs) == 42
+        for pid in expected_pairs:
+            db_path = lexicons_dir / f"{pid}.db"
+            assert db_path.is_file(), f"missing compiled lexicon {db_path}"
+            lex = mgr.get(pid)
+            assert lex is not None, f"{pid} lexicon unavailable"
+            with sqlite3.connect(str(db_path)) as conn:
+                count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+            assert count > 0, f"{pid} lexicon is empty"
+
+        # Spot-check curated, reverse, and English-pivot lookups
+        assert mgr.lookup("時間", pair=get_pair("en-ja")) is not None
+        assert mgr.lookup("시간", pair=get_pair("en-ko")) is not None
+        assert mgr.lookup("Brot", pair=get_pair("en-de")) is not None
+        assert mgr.lookup("时间", pair=get_pair("en-zh")) is not None
+        assert mgr.lookup("wood", pair=get_pair("es-en")) is not None
+        assert mgr.lookup("water", pair=get_pair("ja-en")) is not None
+        assert mgr.lookup("temps", pair=get_pair("es-fr")) is not None
+        assert mgr.lookup("時間", pair=get_pair("de-ja")) is not None
+    finally:
+        mgr.close()
+
+
+def test_lexicon_v2_reading_aids_and_v1_backward_compatibility(tmp_path: Path) -> None:
+    from app.languages import EN_JA_PAIR, EN_ZH_PAIR, get_pair
+
+    # 1. Legacy schema v1 DB (without reading, hanja, ipa, pronunciation_note columns)
+    v1_db = tmp_path / "legacy-v1.db"
+    conn = sqlite3.connect(str(v1_db))
+    conn.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta (key, value) VALUES ('pair', 'en-es'), ('schema_version', '1');
+        CREATE TABLE entries (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            term        TEXT NOT NULL,
+            folded      TEXT NOT NULL,
+            lemma       TEXT NOT NULL,
+            stem        TEXT NOT NULL,
+            pos         TEXT NOT NULL DEFAULT '',
+            gloss       TEXT NOT NULL,
+            freq_rank   INTEGER NOT NULL DEFAULT 100000
+        );
+        INSERT INTO entries (term, folded, lemma, stem, pos, gloss, freq_rank)
+        VALUES ('plaza', 'plaza', 'plaza', 'plaz', 'noun', 'square', 1);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    legacy_lex = PairLexicon(v1_db)
+    try:
+        hit = legacy_lex.lookup("plaza", pair=EN_ES_PAIR)
+        assert hit is not None
+        assert hit.gloss == "square"
+        assert hit.reading is None
+        assert hit.hanja is None
+        assert hit.ipa is None
+        assert hit.pronunciation_note is None
+    finally:
+        legacy_lex.close()
+
+    # 2. All 42 bundled lexicons are schema v2 and expose populated reading aids
+    lexicons_dir = ROOT / "lexicons"
+    for db_path in sorted(lexicons_dir.glob("*.db")):
+        with sqlite3.connect(str(db_path)) as c:
+            ver = c.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            assert ver is not None and ver[0] == "2", f"{db_path.name} expected schema_version=2, got {ver}"
+
+    mgr = LexiconManager(lexicons_dir)
+    try:
+        es_hit = mgr.lookup("plaza", pair=EN_ES_PAIR)
+        assert es_hit is not None and es_hit.ipa == "/ˈplasa/"
+
+        fr_hit = mgr.lookup("mémoire", pair=EN_FR_PAIR)
+        assert fr_hit is not None and fr_hit.ipa is not None and fr_hit.ipa.startswith("/")
+
+        ja_hit = mgr.lookup("時間", pair=EN_JA_PAIR)
+        assert ja_hit is not None and ja_hit.reading == "じかん"
+
+        ko_hit = mgr.lookup("시간", pair=get_pair("en-ko"))
+        assert ko_hit is not None and ko_hit.hanja == "時間"
+
+        zh_hit = mgr.lookup("时间", pair=EN_ZH_PAIR)
+        assert zh_hit is not None and zh_hit.reading == "shíjiān"
+    finally:
+        mgr.close()
+
+

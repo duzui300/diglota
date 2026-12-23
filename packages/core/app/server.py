@@ -54,6 +54,7 @@ from .api.routes.tts import (
     tts_speak,
     tts_test,
     tts_voices,
+    tts_voices_probe,
 )
 from .api.routes.vocabulary import (
     article_glossary,
@@ -93,6 +94,7 @@ from .api.schemas import (
     UndoReviewBody,
     UpdateWordBody,
 )
+from .api.schemas.tts import TTSVoicesProbeBody
 from .runtime import (
     DECK_PAGE_LIMIT,
     FAILURE_TTL,
@@ -142,6 +144,7 @@ __all__ = [
     "ShareBody",
     "TTSSpeakBody",
     "TTSTestBody",
+    "TTSVoicesProbeBody",
     "TestSettingsBody",
     "TranslateBody",
     "UndoReviewBody",
@@ -203,6 +206,7 @@ __all__ = [
     "tts_speak",
     "tts_test",
     "tts_voices",
+    "tts_voices_probe",
     "undo_review",
     "update_word",
     "vocabulary_index",

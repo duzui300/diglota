@@ -80,6 +80,7 @@ def test_all_frontend_and_extension_js_pass_node_syntax_check() -> None:
             cwd=ROOT,
             capture_output=True,
             text=True,
+            timeout=30,
         )
         assert proc.returncode == 0, f"syntax error in {js_file.relative_to(ROOT)}:\n{proc.stderr}"
 
@@ -442,6 +443,7 @@ console.log('node extension unit checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node unit tests failed:\n{proc.stdout}\n{proc.stderr}"
     assert "node extension unit checks passed" in proc.stdout
@@ -760,6 +762,7 @@ console.log('node race and concurrency checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node race tests failed:\n{proc.stdout}\n{proc.stderr}"
     assert "node race and concurrency checks passed" in proc.stdout
@@ -1048,6 +1051,7 @@ console.log('node popup checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Node popup tests failed:\n{proc.stdout}\n{proc.stderr}"
     assert "node popup checks passed" in proc.stdout
@@ -1091,14 +1095,94 @@ def test_manifest_has_firefox_background_scripts_and_browser_builds(tmp_path: Pa
     assert firefox_zip.name.endswith("-firefox.zip")
 
     with zipfile.ZipFile(chrome_zip, "r") as zf:
+        chrome_names = set(zf.namelist())
+        assert "README.md" not in chrome_names
+        assert not any(name.lower().endswith(".md") for name in chrome_names)
         chrome_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
         assert chrome_manifest["background"]["service_worker"] == "service-worker.js"
         assert "scripts" not in chrome_manifest["background"]
 
     with zipfile.ZipFile(firefox_zip, "r") as zf:
+        ff_names = set(zf.namelist())
+        assert "README.md" not in ff_names
+        assert not any(name.lower().endswith(".md") for name in ff_names)
         ff_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
         assert ff_manifest["background"]["scripts"] == ["service-worker.js"]
         assert "service_worker" not in ff_manifest["background"]
+
+
+def test_build_extension_rejects_missing_manifest_path_and_unsafe_csp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import tools.build_extension as build_ext
+
+    # Create a minimal staged extension directory with a README.md and valid files
+    fake_ext = tmp_path / "ext"
+    (fake_ext / "icons").mkdir(parents=True)
+    (fake_ext / "service-worker.js").write_text("console.log('ok');\n", encoding="utf-8")
+    (fake_ext / "popup.html").write_text("<html></html>\n", encoding="utf-8")
+    (fake_ext / "README.md").write_text("# Docs\n", encoding="utf-8")
+    (fake_ext / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
+
+    monkeypatch.setattr(build_ext, "EXT_DIR", fake_ext)
+    monkeypatch.setattr(build_ext, "check_assets", lambda: [])
+
+    # 1. Missing manifest asset path fails before writing any archive
+    missing_manifest = {
+        "manifest_version": 3,
+        "name": "Test",
+        "version": "1.0.0",
+        "background": {"service_worker": "service-worker.js"},
+        "action": {"default_popup": "missing-popup.html"},
+    }
+    (fake_ext / "manifest.json").write_text(json.dumps(missing_manifest), encoding="utf-8")
+    out_missing = tmp_path / "out_missing"
+    with pytest.raises(ValueError, match=r"missing-popup\.html"):
+        build_ext.build_extension_zip(out_missing, browser="chrome")
+    assert not list(out_missing.glob("*.zip"))
+
+    # 2. Unsafe CSP directive fails before writing any archive
+    unsafe_csp_manifest = {
+        "manifest_version": 3,
+        "name": "Test",
+        "version": "1.0.0",
+        "background": {"service_worker": "service-worker.js"},
+        "action": {"default_popup": "popup.html"},
+        "content_security_policy": {
+            "extension_pages": "script-src 'self' 'unsafe-eval'; object-src 'self'",
+        },
+    }
+    (fake_ext / "manifest.json").write_text(json.dumps(unsafe_csp_manifest), encoding="utf-8")
+    out_csp = tmp_path / "out_csp"
+    with pytest.raises(ValueError, match="unsafe-eval"):
+        build_ext.build_extension_zip(out_csp, browser="chrome")
+    assert not list(out_csp.glob("*.zip"))
+
+    # 3. Valid manifest succeeds and excludes README.md and NOTES.md
+    import zipfile
+
+    valid_manifest = {
+        "manifest_version": 3,
+        "name": "Test",
+        "version": "1.0.0",
+        "background": {"service_worker": "service-worker.js"},
+        "action": {"default_popup": "popup.html"},
+        "content_security_policy": {
+            "extension_pages": "script-src 'self'; object-src 'self'",
+        },
+    }
+    (fake_ext / "manifest.json").write_text(json.dumps(valid_manifest), encoding="utf-8")
+    out_ok = tmp_path / "out_ok"
+    archive = build_ext.build_extension_zip(out_ok, browser="chrome")
+    with zipfile.ZipFile(archive, "r") as zf:
+        names = set(zf.namelist())
+        assert "README.md" not in names
+        assert "NOTES.md" not in names
+        assert "service-worker.js" in names
+        assert "popup.html" in names
 
 
 def test_wave5b_job_card_and_server_origin_refused_in_node() -> None:
@@ -1198,6 +1282,7 @@ console.log('wave5b job-card + server checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 5B node checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave5b job-card + server checks passed" in proc.stdout
@@ -1409,6 +1494,7 @@ console.log('wave5b popup checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 5B popup node checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave5b popup checks passed" in proc.stdout
@@ -1571,6 +1657,7 @@ console.log('wave6c discovery fast-path checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 6C discovery checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave6c discovery fast-path checks passed" in proc.stdout
@@ -1831,6 +1918,7 @@ console.log('wave6c popup parallel boot + a11y checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 6C popup checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave6c popup parallel boot + a11y checks passed" in proc.stdout
@@ -2013,6 +2101,7 @@ console.log('wave7c diag and glossary retry checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"Wave 7C diag/glossary checks failed:\n{proc.stdout}\n{proc.stderr}"
     assert "wave7c diag and glossary retry checks passed" in proc.stdout
@@ -2025,6 +2114,7 @@ def test_native_node_test_suites() -> None:
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=60,
     )
     assert proc.returncode == 0, f"node --test failed:\n{proc.stdout}\n{proc.stderr}"
 
@@ -2136,6 +2226,667 @@ def test_components_css_sync_and_style_css_no_duplicate_top_level_selectors() ->
             duplicates.append(sel)
         seen.add(sel)
     assert not duplicates, f"Duplicate top-level selectors in style.css: {duplicates[:20]}"
+
+
+def test_wave11b_ruby_mdinline_hanja_and_capture_stripping_in_node() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+// 1. mdInline ruby rendering and XSS escaping (both ui/static and extension/vendor)
+for (const rel of ['packages/ui/static/js/lib/dom.js', 'packages/extension/vendor/dom.js']) {
+  const { mdInline } = await importLocal(rel);
+  assert.equal(
+    mdInline('{食|た}べる and **{経済|けいざい}**'),
+    '<ruby>食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる and <strong><ruby>経済<rp>(</rp><rt class="reading-aid">けいざい</rt><rp>)</rp></ruby></strong>',
+  );
+  const xss = mdInline('{<img src=x onerror=1>|<script>alert(1)</script>}');
+  assert.ok(!xss.includes('<script>'));
+  assert.ok(!xss.includes('<img'));
+  assert.ok(xss.includes('&lt;img src=x onerror=1&gt;'));
+  assert.ok(xss.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(xss.includes('<ruby>') && xss.includes('<rt class="reading-aid">'));
+}
+
+// 2. reader.js wires f.hanja, data-save-hanja, and posts hanja to /api/word/save
+const readerSrc = fs.readFileSync(path.join(root, 'packages/ui/static/js/views/reader.js'), 'utf8');
+assert.ok(readerSrc.includes('f.hanja'), 'renderRail must display f.hanja');
+assert.ok(readerSrc.includes('data-save-hanja='), 'renderRail must bind data-save-hanja');
+assert.ok(readerSrc.includes('hanja: button.dataset.saveHanja || null'), 'save handler must send hanja');
+
+// 3. capture.js strips <rt> and <rp> from selectionText and fallbackText, with safe fallback
+const captureSource = fs.readFileSync(path.join(root, 'packages/extension/capture.js'), 'utf8');
+const sandbox = { TextEncoder, URL };
+sandbox.globalThis = sandbox;
+vm.runInNewContext(captureSource, sandbox);
+
+function makeText(value) {
+  return {
+    nodeType: 3,
+    nodeValue: String(value),
+    get textContent() { return this.nodeValue; },
+    cloneNode() { return makeText(this.nodeValue); },
+  };
+}
+
+function makeEl(tag, attrs = {}, children = []) {
+  const attrMap = new Map(Object.entries(attrs));
+  const el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    childNodes: [],
+    parentNode: null,
+    get attributes() {
+      return [...attrMap.entries()].map(([name, value]) => ({ name, value }));
+    },
+    getAttribute(name) {
+      const key = [...attrMap.keys()].find((k) => k.toLowerCase() === name.toLowerCase());
+      return key !== undefined ? attrMap.get(key) : null;
+    },
+    setAttribute(name, value) { attrMap.set(name, String(value)); },
+    appendChild(child) {
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    },
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    },
+    cloneNode(deep = false) {
+      const copy = makeEl(tag, Object.fromEntries(attrMap.entries()));
+      if (deep) {
+        for (const c of this.childNodes) copy.appendChild(c.cloneNode(true));
+      }
+      return copy;
+    },
+    querySelectorAll(selector) {
+      const wanted = new Set(selector.split(',').map((s) => s.trim().toLowerCase()));
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.childNodes || []) {
+          if (child.nodeType === 1) {
+            if (wanted.has(child.tagName.toLowerCase())) out.push(child);
+            walk(child);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    },
+    get textContent() {
+      return this.childNodes.map((c) => c.textContent || c.nodeValue || '').join('');
+    },
+    set textContent(v) {
+      this.childNodes = v ? [makeText(v)] : [];
+    },
+    get innerText() { return this.textContent; },
+    get outerHTML() {
+      const lower = tag.toLowerCase();
+      const inner = this.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.outerHTML)).join('');
+      return `<${lower}>${inner}</${lower}>`;
+    },
+  };
+  for (const child of children) {
+    el.appendChild(typeof child === 'string' ? makeText(child) : child);
+  }
+  return el;
+}
+
+const rubyWord = () => makeEl('ruby', {}, [
+  '日本',
+  makeEl('rp', {}, ['(']),
+  makeEl('rt', {}, ['にほん']),
+  makeEl('rp', {}, [')']),
+]);
+
+const selFragment = makeEl('p', {}, [
+  rubyWord(),
+  'のニュースを毎日読む習慣は語学学習においてとても大切です。',
+]);
+
+// Large body (> 3.5MB) to trigger fallbackText path
+const hugeBody = makeEl('body', {}, [
+  makeEl('p', {}, [rubyWord(), 'のニュースを読む。']),
+  makeEl('div', {}, ['A'.repeat(4 * 1024 * 1024)]),
+]);
+const head = makeEl('head', {}, [makeEl('title', {}, ['Ruby Page'])]);
+const rootEl = makeEl('html', {}, [head, hugeBody]);
+
+const doc = {
+  title: 'Ruby Page',
+  contentType: 'text/html',
+  documentElement: rootEl,
+  head,
+  body: hugeBody,
+  createElement: (tag) => makeEl(tag),
+  createTextNode: (v) => makeText(v),
+  querySelectorAll: () => [],
+};
+const win = {
+  location: { href: 'https://example.com/jp', protocol: 'https:' },
+  getComputedStyle: () => ({}),
+  getSelection: () => ({
+    rangeCount: 1,
+    getRangeAt: () => ({ cloneContents: () => selFragment.cloneNode(true) }),
+    toString: () => '日本(にほん)のニュースを毎日読む習慣は語学学習においてとても大切です。',
+  }),
+};
+
+const captured = sandbox.__diglotaCapture(doc, win);
+assert.equal(captured.ok, true);
+assert.equal(captured.selectionText, '日本のニュースを毎日読む習慣は語学学習においてとても大切です。');
+assert.ok(!captured.selectionText.includes('にほん'));
+assert.ok(!captured.selectionText.includes('('));
+assert.ok(captured.fallbackText.startsWith('日本のニュースを読む。'));
+assert.ok(!captured.fallbackText.includes('にほん'));
+
+// Safe fallback when cloneNode / rangeCount is unavailable
+const fallbackWin = {
+  ...win,
+  getSelection: () => ({ toString: () => 'Plain selection without range cloning support.' }),
+};
+const fallbackRes = sandbox.__diglotaCapture(
+  { ...doc, body: { innerText: 'Plain body without cloneNode' } },
+  fallbackWin,
+);
+assert.equal(fallbackRes.ok, true);
+assert.equal(fallbackRes.selectionText, 'Plain selection without range cloning support.');
+
+console.log('wave11b node parity checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Wave 11B Node parity tests failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave11b node parity checks passed" in proc.stdout
+
+
+def test_wave16b_extension_dual_pair_pickers_and_profile_job_labels_in_node() -> None:
+    popup_html = (EXT_DIR / "popup.html").read_text(encoding="utf-8")
+    assert 'id="clip-pair-select"' not in popup_html
+    assert 'id="clip-pair-base"' in popup_html and 'aria-label="Base language"' in popup_html
+    assert 'id="clip-pair-swap"' in popup_html and 'aria-label="Swap base and target languages"' in popup_html
+    assert 'id="clip-pair-target"' in popup_html and 'aria-label="Target language"' in popup_html
+
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const { targetLabelForJob: uiTargetLabelForJob } = await importLocal('packages/ui/static/js/lib/job-status.js');
+const { targetLabelForJob: extTargetLabelForJob } = await importLocal('packages/extension/vendor/job-status.js');
+const { createPopupController } = await importLocal('packages/extension/popup.js');
+
+const profiles = [
+  { code: 'en', name: 'English' },
+  { code: 'es', name: 'Spanish' },
+  { code: 'fr', name: 'French' },
+  { code: 'ja', name: 'Japanese' },
+  { code: 'ko', name: 'Korean' },
+];
+const pairs = [
+  { id: 'en-es', label: 'English → Spanish', base: profiles[0], target: profiles[1] },
+  { id: 'en-fr', label: 'English → French', base: profiles[0], target: profiles[2] },
+  { id: 'ja-ko', label: 'Japanese → Korean', base: profiles[3], target: profiles[4] },
+  { id: 'en-ja', label: 'English → Japanese', base: profiles[0], target: profiles[3] },
+  { id: 'en-ko', label: 'English → Korean', base: profiles[0], target: profiles[4] },
+];
+
+for (const fn of [uiTargetLabelForJob, extTargetLabelForJob]) {
+  assert.equal(
+    fn({ language_pair: 'fr-ja', targetLabel: '' }, { pairs, activePair: pairs[0], profiles, fallback: 'Spanish' }),
+    'Japanese',
+  );
+  assert.equal(
+    fn({ result: { language_pair: 'es-ko' } }, { pairs, activePair: pairs[0], profiles, fallback: 'Spanish' }),
+    'Korean',
+  );
+}
+
+const byId = new Map();
+const makeEl = (id = '', extra = {}) => {
+  const listeners = new Map();
+  const classes = new Set();
+  const el = {
+    id,
+    hidden: false,
+    disabled: false,
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    title: '',
+    dataset: {},
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)),
+      contains: (c) => classes.has(c),
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    async trigger(type) {
+      for (const fn of [...(listeners.get(type) || [])]) await fn({ target: this });
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    contains: () => false,
+    scrollIntoView: () => {},
+    focus: () => {},
+    ...extra,
+  };
+  if (id) byId.set(id, el);
+  return el;
+};
+
+for (const id of [
+  'status-pill', 'status-text', 'status-sr', 'btn-theme', 'btn-options',
+  'btn-offline-options', 'btn-retry', 'btn-open-app-settings', 'btn-open-library',
+  'btn-switch-edit', 'btn-submit', 'offline-panel', 'offline-title', 'offline-desc',
+  'llm-warning', 'capture-section', 'weave-section', 'jobs-section', 'jobs-list',
+  'jobs-error', 'capture-loading', 'capture-error', 'capture-error-text',
+  'capture-ready', 'clip-title', 'clip-meta', 'clip-warnings', 'clip-lang-mismatch',
+  'excerpt-box', 'clip-excerpt', 'edit-text-field', 'clip-text', 'weave-controls-host',
+  'submit-error', 'mode-chips', 'selection-hint', 'clip-pair-row',
+  'clip-pair-base', 'clip-pair-target', 'clip-pair-swap', 'live-polite', 'live-assertive',
+]) {
+  makeEl(id);
+}
+
+const doc = {
+  body: makeEl('body'),
+  activeElement: null,
+  documentElement: { dataset: {} },
+  getElementById: (id) => byId.get(id) || null,
+  querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+  querySelectorAll: () => [],
+};
+
+let activePair = pairs[3]; // en-ja
+let inspectLang = 'ko';
+const postedPairs = [];
+
+const statusObj = () => ({
+  app: 'diglota',
+  mode: 'web',
+  weave_ready: true,
+  active_pair: activePair.id,
+  language: activePair,
+  languages: pairs,
+  profiles,
+});
+
+const ctrl = createPopupController({
+  doc,
+  win: { matchMedia: () => ({ matches: false }), addEventListener() {} },
+  chromeApi: {
+    storage: { local: { get: async () => ({}), set: async () => {} } },
+    tabs: { query: async () => [{ id: 1, url: 'https://example.com/ko', title: 'KO' }] },
+    scripting: {
+      executeScript: async () => [{
+        result: { ok: true, url: 'https://example.com/ko', title: 'KO', html: '<p>Hi</p>', selectionText: '', fallbackText: '' },
+      }],
+    },
+    runtime: {
+      openOptionsPage() {},
+      sendMessage: async (msg) => {
+        if (msg.action === 'getState') return { ok: true, jobs: [], choice: {} };
+        if (msg.action === 'discover') return { ok: true, baseUrl: 'http://127.0.0.1:8787', status: statusObj() };
+        if (msg.action === 'pollNow') return { ok: true, jobs: [] };
+        return { ok: true };
+      },
+    },
+  },
+  createApiClientImpl: () => async (url, init = {}) => {
+    if (url === '/api/import/options') {
+      return { default_level: 'B1', levels: [{ code: 'B1', name: 'B1', grammar: '', suggested_ratio: 0.35 }], amounts: [], weaves: [] };
+    }
+    if (url === '/api/import/preview') return { description: 'Preview', ratio: 0.35 };
+    if (url === '/api/import/inspect') {
+      return { ok: true, title: 'KO', words: 180, paragraphs: 2, lang: inspectLang, plain_text: 'Hi', excerpt: 'Hi' };
+    }
+    if (url === '/api/import/pair' && init.method === 'POST') {
+      postedPairs.push(init.body.active_pair);
+      const [b, t] = init.body.active_pair.split('-');
+      activePair = {
+        id: init.body.active_pair,
+        base: profiles.find((p) => p.code === b),
+        target: profiles.find((p) => p.code === t),
+      };
+      return { ok: true };
+    }
+    if (url === '/api/status') return statusObj();
+    throw new Error(`Unexpected ${url}`);
+  },
+});
+
+ctrl.bind();
+await ctrl.boot();
+
+// Mismatch synthesis for ko while en-ja is active -> ko-ja
+assert.ok(byId.get('clip-lang-mismatch').innerHTML.includes('data-switch-pair="ko-ja"'));
+
+// Mismatch synthesis for ja while en-ja is active -> ja-en
+inspectLang = 'ja';
+await ctrl.boot();
+assert.ok(byId.get('clip-lang-mismatch').innerHTML.includes('data-switch-pair="ja-en"'));
+
+// Swap en-ja -> ja-en
+await byId.get('clip-pair-swap').trigger('click');
+assert.equal(postedPairs.at(-1), 'ja-en');
+assert.equal(byId.get('clip-pair-base').value, 'ja');
+assert.equal(byId.get('clip-pair-target').value, 'en');
+
+// Auto-swap when base equals target (base -> en swaps target -> ja => en-ja)
+byId.get('clip-pair-base').value = 'en';
+await byId.get('clip-pair-base').trigger('change');
+assert.equal(postedPairs.at(-1), 'en-ja');
+
+console.log('wave16b extension dual picker checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Wave 16B extension dual picker checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave16b extension dual picker checks passed" in proc.stdout
+
+
+# -- Python unit tests for tools/sync_extension_assets.py ----------------- #
+
+def _import_sync_module():
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import sync_extension_assets
+
+    return sync_extension_assets
+
+
+def _make_ico(entries: list[tuple[int, int, bytes]]) -> bytes:
+    """Build a minimal ICO binary with the given (width, height, payload) frames."""
+    import struct
+
+    header = struct.pack("<HHH", 0, 1, len(entries))
+    offset = 6 + 16 * len(entries)
+    directory = bytearray()
+    blobs = bytearray()
+    for width, height, payload in entries:
+        w_byte = 0 if width == 256 else width
+        h_byte = 0 if height == 256 else height
+        directory.extend(
+            struct.pack("<BBBBHHII", w_byte, h_byte, 0, 0, 1, 32, len(payload), offset)
+        )
+        blobs.extend(payload)
+        offset += len(payload)
+    return header + bytes(directory) + bytes(blobs)
+
+
+def _setup_isolated_sync_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    sync_mod = _import_sync_module()
+    ui_static = tmp_path / "packages" / "ui" / "static"
+    ext_dir = tmp_path / "packages" / "extension"
+    vendor_dir = ext_dir / "vendor"
+    icons_dir = ext_dir / "icons"
+    win_assets = tmp_path / "packages" / "win" / "assets"
+    default_pair_js = ui_static / "js" / "lib" / "default-pair.js"
+
+    src_a = ui_static / "tokens.css"
+    dst_a = vendor_dir / "tokens.css"
+    src_b = ui_static / "js" / "lib" / "dom.js"
+    dst_b = vendor_dir / "dom.js"
+
+    src_a.parent.mkdir(parents=True, exist_ok=True)
+    src_b.parent.mkdir(parents=True, exist_ok=True)
+    win_assets.mkdir(parents=True, exist_ok=True)
+    src_a.write_text(":root { color: black; }\n", encoding="utf-8")
+    src_b.write_text("export const x = 1;\n", encoding="utf-8")
+
+    png_frames = {
+        size: sync_mod.PNG_SIGNATURE + f"frame-{size}".encode("ascii")
+        for size in sync_mod.ICON_SIZES
+    }
+    win_ico = win_assets / "diglota.ico"
+    win_ico.write_bytes(_make_ico([(s, s, png_frames[s]) for s in sync_mod.ICON_SIZES]))
+    win_mark = win_assets / "diglota-mark.png"
+
+    monkeypatch.setattr(sync_mod, "ROOT", tmp_path)
+    monkeypatch.setattr(sync_mod, "UI_STATIC", ui_static)
+    monkeypatch.setattr(sync_mod, "EXT_DIR", ext_dir)
+    monkeypatch.setattr(sync_mod, "VENDOR_DIR", vendor_dir)
+    monkeypatch.setattr(sync_mod, "ICONS_DIR", icons_dir)
+    monkeypatch.setattr(sync_mod, "WIN_ICO", win_ico)
+    monkeypatch.setattr(sync_mod, "WIN_MARK", win_mark)
+    monkeypatch.setattr(sync_mod, "DEFAULT_PAIR_JS", default_pair_js)
+    monkeypatch.setattr(sync_mod, "SYNC_MAP", ((src_a, dst_a), (src_b, dst_b)))
+
+    return sync_mod, {
+        "src_a": src_a,
+        "dst_a": dst_a,
+        "src_b": src_b,
+        "dst_b": dst_b,
+        "win_ico": win_ico,
+        "win_mark": win_mark,
+        "icons_dir": icons_dir,
+        "default_pair_js": default_pair_js,
+        "png_frames": png_frames,
+    }
+
+
+def test_extract_ico_pngs_handles_malformed_and_valid_inputs(tmp_path: Path) -> None:
+    sync_mod = _import_sync_module()
+    import struct
+
+    # Missing file
+    assert sync_mod._extract_ico_pngs(tmp_path / "missing.ico") == {}
+
+    # Too short (< 6 bytes)
+    short = tmp_path / "short.ico"
+    short.write_bytes(b"\x00\x00\x01")
+    assert sync_mod._extract_ico_pngs(short) == {}
+
+    # Wrong reserved / type header
+    bad_hdr = tmp_path / "bad_hdr.ico"
+    bad_hdr.write_bytes(struct.pack("<HHH", 1, 2, 1) + b"\x00" * 16)
+    assert sync_mod._extract_ico_pngs(bad_hdr) == {}
+
+    # Truncated directory entry (claims 2 entries, only 16 bytes available)
+    trunc = tmp_path / "trunc.ico"
+    png16 = sync_mod.PNG_SIGNATURE + b"sixteen"
+    trunc.write_bytes(
+        struct.pack("<HHH", 0, 1, 2)
+        + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, len(png16), 22)
+        + png16
+    )
+    assert sync_mod._extract_ico_pngs(trunc) == {16: png16}
+
+    # Valid ICO with 16x16 PNG, 256x256 (0x0) PNG, non-square PNG (ignored), and non-PNG (ignored)
+    png256 = sync_mod.PNG_SIGNATURE + b"twofiftysix"
+    mixed = tmp_path / "mixed.ico"
+    mixed.write_bytes(
+        _make_ico(
+            [
+                (16, 16, png16),
+                (256, 256, png256),
+                (16, 32, sync_mod.PNG_SIGNATURE + b"nonsquare"),
+                (32, 32, b"NOT_A_PNG_PAYLOAD"),
+            ]
+        )
+    )
+    assert sync_mod._extract_ico_pngs(mixed) == {16: png16, 256: png256}
+
+
+def test_render_icons_with_pillow_handles_missing_pil_missing_mark_and_rendering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sync_mod = _import_sync_module()
+    from types import ModuleType
+
+    # ImportError branch when PIL is unavailable
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    assert sync_mod._render_icons_with_pillow((16, 32)) == {}
+
+    # Stub PIL so this test exercises rendering deterministically even when Pillow is not installed
+    class _FakeImage:
+        def __init__(self, size: tuple[int, int]) -> None:
+            self.width, self.height = size
+
+        def convert(self, _mode: str) -> _FakeImage:
+            return self
+
+        def resize(self, size: tuple[int, int], _resample: object) -> _FakeImage:
+            return _FakeImage(size)
+
+        def alpha_composite(self, _other: _FakeImage, _dest: tuple[int, int]) -> None:
+            return None
+
+        def save(self, buf, *, format: str, optimize: bool) -> None:
+            assert format == "PNG"
+            assert optimize is True
+            buf.write(sync_mod.PNG_SIGNATURE + f"pil-{self.width}x{self.height}".encode("ascii"))
+
+    class _FakeDraw:
+        def rounded_rectangle(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    fake_pil = ModuleType("PIL")
+    fake_image_mod = ModuleType("PIL.Image")
+    fake_image_mod.LANCZOS = 1  # type: ignore[attr-defined]
+    fake_image_mod.open = lambda _path: _FakeImage((200, 100))  # type: ignore[attr-defined]
+    fake_image_mod.new = lambda _mode, size, _color: _FakeImage(size)  # type: ignore[attr-defined]
+    fake_draw_mod = ModuleType("PIL.ImageDraw")
+    fake_draw_mod.Draw = lambda _canvas: _FakeDraw()  # type: ignore[attr-defined]
+    fake_pil.Image = fake_image_mod  # type: ignore[attr-defined]
+    fake_pil.ImageDraw = fake_draw_mod  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "PIL", fake_pil)
+    monkeypatch.setitem(sys.modules, "PIL.Image", fake_image_mod)
+    monkeypatch.setitem(sys.modules, "PIL.ImageDraw", fake_draw_mod)
+
+    # Missing WIN_MARK returns {}
+    missing_mark = tmp_path / "missing-mark.png"
+    monkeypatch.setattr(sync_mod, "WIN_MARK", missing_mark)
+    assert sync_mod._render_icons_with_pillow((16, 32)) == {}
+
+    # Present WIN_MARK renders PNG bytes for requested sizes
+    mark = tmp_path / "diglota-mark.png"
+    mark.write_bytes(sync_mod.PNG_SIGNATURE + b"mark")
+    monkeypatch.setattr(sync_mod, "WIN_MARK", mark)
+    rendered = sync_mod._render_icons_with_pillow((16, 32))
+    assert set(rendered) == {16, 32}
+    assert rendered[16].startswith(sync_mod.PNG_SIGNATURE)
+    assert rendered[32].startswith(sync_mod.PNG_SIGNATURE)
+
+    # expected_icon_bytes fills missing ICO sizes via Pillow
+    monkeypatch.setattr(sync_mod, "WIN_ICO", tmp_path / "no-ico.ico")
+    icons = sync_mod.expected_icon_bytes()
+    assert set(icons) == set(sync_mod.ICON_SIZES)
+
+
+def test_sync_assets_and_check_assets_error_branches_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sync_mod, env = _setup_isolated_sync_env(tmp_path, monkeypatch)
+
+    # Initial check reports missing generated file, missing targets, and missing icons
+    initial_problems = sync_mod.check_assets()
+    assert any(p.startswith("MISSING GENERATED:") for p in initial_problems)
+    assert any(p.startswith("MISSING TARGET:") for p in initial_problems)
+    assert any(p.startswith("MISSING ICON:") for p in initial_problems)
+
+    # Sync succeeds and makes check_assets clean
+    assert sync_mod.sync_assets() == 0
+    assert sync_mod.check_assets() == []
+
+    # CRLF line endings in default-pair.js are normalized and do not trigger drift
+    env["default_pair_js"].write_bytes(
+        env["default_pair_js"].read_bytes().replace(b"\n", b"\r\n")
+    )
+    assert sync_mod.check_assets() == []
+
+    # Drifted default-pair.js
+    env["default_pair_js"].write_text("// drifted\n", encoding="utf-8")
+    assert any(p.startswith("DRIFTED GENERATED:") for p in sync_mod.check_assets())
+    env["default_pair_js"].write_bytes(sync_mod.expected_default_pair_js())
+
+    # Drifted target file
+    env["dst_a"].write_text(":root { color: red; }\n", encoding="utf-8")
+    assert any(p.startswith("DRIFTED:") for p in sync_mod.check_assets())
+    env["dst_a"].write_bytes(env["src_a"].read_bytes())
+
+    # Invalid PNG icon and drifted PNG icon
+    icon16 = env["icons_dir"] / "icon-16.png"
+    icon16.write_bytes(b"corrupt")
+    assert any(p.startswith("INVALID PNG:") for p in sync_mod.check_assets())
+
+    icon16.write_bytes(sync_mod.PNG_SIGNATURE + b"different")
+    assert any(p.startswith("DRIFTED ICON:") for p in sync_mod.check_assets())
+    icon16.write_bytes(env["png_frames"][16])
+
+    # Missing source file fails both check_assets and sync_assets
+    env["src_b"].unlink()
+    assert any(p.startswith("MISSING SOURCE:") for p in sync_mod.check_assets())
+    assert sync_mod.sync_assets() == 1
+    assert "missing source file" in capsys.readouterr().err
+    env["src_b"].write_text("export const x = 1;\n", encoding="utf-8")
+
+    # Missing icon generator with existing icon preserves file (returns 0),
+    # while missing icon generator without existing file returns 1.
+    monkeypatch.setattr(sync_mod, "expected_icon_bytes", lambda: {})
+    assert sync_mod.sync_assets() == 0
+    icon16.unlink()
+    assert sync_mod.sync_assets() == 1
+    assert "cannot generate" in capsys.readouterr().err
+
+
+def test_sync_extension_assets_main_cli_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sync_mod, env = _setup_isolated_sync_env(tmp_path, monkeypatch)
+
+    # --check fails before sync
+    assert sync_mod.main(["--check"]) == 1
+    assert "MISSING GENERATED:" in capsys.readouterr().err
+
+    # sync succeeds and prints summary
+    assert sync_mod.main([]) == 0
+    assert "synced 2 vendor files" in capsys.readouterr().out
+
+    # --check passes after sync
+    assert sync_mod.main(["--check"]) == 0
+    assert "ok: 2 vendor files" in capsys.readouterr().out
+
+    # sync returns non-zero when a source file is missing
+    env["src_a"].unlink()
+    assert sync_mod.main([]) == 1
+    assert "missing source file" in capsys.readouterr().err
+
+
+
 
 
 

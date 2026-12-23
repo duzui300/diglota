@@ -21,6 +21,7 @@ def _run_node(script: str) -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 

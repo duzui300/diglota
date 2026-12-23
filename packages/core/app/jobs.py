@@ -39,6 +39,7 @@ from datetime import UTC
 from typing import Any
 
 from .errors import OperationCancelled
+from .logging_setup import get_request_id, reset_request_id, set_request_id
 
 log = logging.getLogger("diglot.jobs")
 
@@ -80,6 +81,7 @@ class Job:
     suggest_extension: bool = False
     retry_params: dict[str, Any] | None = None
     language_pair: str | None = None
+    request_id: str | None = None
     result: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
@@ -116,6 +118,7 @@ class Job:
             "suggest_extension": self.suggest_extension,
             "retry_params": self.retry_params,
             "language_pair": self.language_pair,
+            "request_id": self.request_id,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "elapsed": round((self.finished_at or time.time()) - self.created_at, 1),
@@ -203,6 +206,7 @@ class JobManager:
                     suggest_extension=bool(record.get("suggest_extension", False)),
                     retry_params=record.get("retry_params") if isinstance(record.get("retry_params"), dict) else None,
                     language_pair=record.get("language_pair"),
+                    request_id=record.get("request_id"),
                     result=record.get("result"),
                     created_at=created if created is not None else time.time(),
                     finished_at=finished,
@@ -210,6 +214,7 @@ class JobManager:
                 if job.running:
                     job.status = FAILED
                     job.error = "interrupted: the server restarted while this was running"
+                    job.retryable = bool(job.retry_params)
                     job.finished_at = time.time()
                     self._persist(job)
                 self._jobs[job.id] = job
@@ -247,11 +252,14 @@ class JobManager:
         language_pair: str | None = None,
         retry_params: dict[str, Any] | None = None,
     ) -> Job:
+        active_rid = get_request_id()
+        request_id = active_rid if active_rid and active_rid != "-" else None
         job = Job(
             id=uuid.uuid4().hex[:12],
             kind=kind,
             title=title,
             language_pair=language_pair,
+            request_id=request_id,
             retry_params=dict(retry_params) if isinstance(retry_params, dict) else None,
         )
         with self._lock:
@@ -312,25 +320,30 @@ class JobManager:
                 self._finish(job, CANCELLED, error="cancelled before it started")
                 continue
 
-            self._persist(job)
-            self.publish(job)
-            context = JobContext(job, self)
+            corr_id = f"{job.request_id}:job:{job.id}" if job.request_id else f"job:{job.id}"
+            rid_token = set_request_id(corr_id)
             try:
-                result = work(context)
-                self._finish(job, DONE, result=result if isinstance(result, dict) else None)
-            except JobCancelled:
-                self._finish(job, CANCELLED, error="cancelled")
-            except Exception as exc:
-                log.exception("background job %s (%s: %s) failed", job.id, job.kind, job.title)
-                self._finish(
-                    job,
-                    FAILED,
-                    error=f"{type(exc).__name__}: {exc}",
-                    error_code=getattr(exc, "code", None),
-                    status_code=getattr(exc, "status_code", None),
-                    retryable=bool(getattr(exc, "retryable", False)),
-                    suggest_extension=bool(getattr(exc, "suggest_extension", False)),
-                )
+                self._persist(job)
+                self.publish(job)
+                context = JobContext(job, self)
+                try:
+                    result = work(context)
+                    self._finish(job, DONE, result=result if isinstance(result, dict) else None)
+                except JobCancelled:
+                    self._finish(job, CANCELLED, error="cancelled")
+                except Exception as exc:
+                    log.exception("background job %s (%s: %s) failed", job.id, job.kind, job.title)
+                    self._finish(
+                        job,
+                        FAILED,
+                        error=f"{type(exc).__name__}: {exc}",
+                        error_code=getattr(exc, "code", None),
+                        status_code=getattr(exc, "status_code", None),
+                        retryable=bool(getattr(exc, "retryable", False)),
+                        suggest_extension=bool(getattr(exc, "suggest_extension", False)),
+                    )
+            finally:
+                reset_request_id(rid_token)
 
     def _finish(
         self,

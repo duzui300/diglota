@@ -546,7 +546,7 @@ assert.equal(picked.targetVoice.lang, 'fr-FR');
 speak('bonjour');
 assert.equal(spoken[1].voice.lang, 'fr-FR');
 """
-    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=root, capture_output=True, text=True)
+    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=root, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
@@ -737,7 +737,7 @@ def test_wave4a_browser_read_aloud_resilience_and_controls(tmp_path: Path):
             presets = page.locator("#settings-tts-presets [data-tts-preset]").evaluate_all(
                 "els => els.map(e => e.dataset.ttsPreset)"
             )
-            assert presets == ["browser", "kokoro", "openedai", "openai"]
+            assert presets == ["browser", "browser_neural", "kokoro", "openedai", "openai"]
 
             browser.close()
     finally:

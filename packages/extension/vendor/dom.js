@@ -73,6 +73,13 @@ export const fold = (text) => String(text ?? '').toLowerCase()
    text can never inject markup. */
 export function mdInline(text) {
   return escapeHtml(text)
+    .replace(/\{([^{}|\n]+)\|([^{}|\n]+)\}/g, (_, base, aid) => {
+      const b = base.trim();
+      const a = aid.trim();
+      if (!b) return '';
+      if (!a) return b;
+      return `<ruby>${b}<rp>(</rp><rt class="reading-aid">${a}</rt><rp>)</rp></ruby>`;
+    })
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
     .replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -142,6 +149,21 @@ export function announce(message, { politeness = 'polite' } = {}) {
   } else {
     announceTimers[level] = setTimeout(commit, 16);
   }
+}
+
+export function prefersReducedMotion() {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+}
+
+export function scrollIntoViewRespectingMotion(el, options = {}) {
+  if (!el || typeof el.scrollIntoView !== 'function') return;
+  const opts = options && typeof options === 'object' ? { ...options } : {};
+  if (opts.behavior === 'smooth' && prefersReducedMotion()) {
+    opts.behavior = 'auto';
+  }
+  el.scrollIntoView(opts);
 }
 
 export function toast(message, kind = '') {
@@ -223,6 +245,30 @@ export function clearFieldError(field, errorEl, { hide = true, clearText = true 
   }
 }
 
+const ARIA_INVALID_ROLES = new Set([
+  'application',
+  'checkbox',
+  'combobox',
+  'gridcell',
+  'listbox',
+  'radiogroup',
+  'slider',
+  'spinbutton',
+  'textbox',
+  'tree',
+  'treegrid',
+]);
+
+function supportsAriaInvalid(el) {
+  if (!el) return false;
+  const tag = el.tagName ? String(el.tagName).toUpperCase() : '';
+  const role = typeof el.getAttribute === 'function'
+    ? String(el.getAttribute('role') || '').trim().toLowerCase()
+    : '';
+  if (role) return ARIA_INVALID_ROLES.has(role);
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || !tag;
+}
+
 /**
  * Mark a form field invalid, link its inline error message via `aria-describedby`,
  * optionally focus the field, and automatically clear the invalid state on user input.
@@ -234,7 +280,7 @@ export function setFieldError(field, errorEl, message, { focus = true, hideOnCle
     errorEl.hidden = false;
   }
   if (field) {
-    if (typeof field.setAttribute === 'function') {
+    if (typeof field.setAttribute === 'function' && supportsAriaInvalid(field)) {
       field.setAttribute('aria-invalid', 'true');
     }
     if (errorEl && errorEl.id) {
@@ -257,5 +303,115 @@ export function setFieldError(field, errorEl, message, { focus = true, hideOnCle
       field.focus();
     }
   }
+}
+
+/**
+ * Bind a two-step destructive confirmation to a button without an auto-disarm timer.
+ * First activation arms the button, updates its label/aria-label, and announces the prompt.
+ * Pressing Escape, clicking outside the button, or calling destroy() disarms it cleanly.
+ */
+export function bindConfirmAction(button, {
+  confirmText,
+  confirmAriaLabel = '',
+  confirmTitle = '',
+  announceMessage = '',
+  onConfirm,
+  stopPropagation = false,
+} = {}) {
+  if (!button || typeof button.addEventListener !== 'function') {
+    return { disarm: () => {}, destroy: () => {} };
+  }
+  const defaults = {
+    text: button.textContent || '',
+    ariaLabel: typeof button.getAttribute === 'function' ? button.getAttribute('aria-label') : null,
+    title: button.title || '',
+  };
+  let docBound = false;
+
+  const unbindDoc = () => {
+    if (!docBound || typeof document === 'undefined' || typeof document.removeEventListener !== 'function') return;
+    docBound = false;
+    document.removeEventListener('keydown', onDocKeydown, true);
+    document.removeEventListener('click', onDocClick, true);
+  };
+
+  const disarm = () => {
+    unbindDoc();
+    if (button.dataset) button.dataset.armed = '0';
+    if (button.classList) button.classList.remove('danger');
+    button.textContent = defaults.text;
+    if (defaults.ariaLabel !== null && typeof button.setAttribute === 'function') {
+      button.setAttribute('aria-label', defaults.ariaLabel);
+    } else if (defaults.ariaLabel === null && typeof button.removeAttribute === 'function') {
+      button.removeAttribute('aria-label');
+    }
+    button.title = defaults.title;
+  };
+
+  const onDocKeydown = (event) => {
+    if (event.key !== 'Escape') return;
+    if (button.isConnected === false || button.dataset?.armed !== '1') {
+      unbindDoc();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    disarm();
+  };
+
+  const onDocClick = (event) => {
+    if (button.isConnected === false || button.dataset?.armed !== '1') {
+      unbindDoc();
+      return;
+    }
+    const target = event.target;
+    if (target === button || (typeof button.contains === 'function' && button.contains(target))) return;
+    disarm();
+  };
+
+  const bindDoc = () => {
+    if (docBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    docBound = true;
+    document.addEventListener('keydown', onDocKeydown, true);
+    document.addEventListener('click', onDocClick, true);
+  };
+
+  const onClick = async (event) => {
+    if (stopPropagation && event && typeof event.stopPropagation === 'function') {
+      event.stopPropagation();
+    }
+    if (button.dataset?.armed !== '1') {
+      if (button.dataset) button.dataset.armed = '1';
+      if (button.classList) button.classList.add('danger');
+      if (confirmText) button.textContent = confirmText;
+      const nextAria = typeof confirmAriaLabel === 'function' ? confirmAriaLabel() : confirmAriaLabel;
+      if (nextAria && typeof button.setAttribute === 'function') {
+        button.setAttribute('aria-label', nextAria);
+      }
+      if (confirmTitle) button.title = confirmTitle;
+      const msg = typeof announceMessage === 'function'
+        ? announceMessage()
+        : (announceMessage || nextAria || confirmText);
+      if (msg) announce(msg);
+      bindDoc();
+      return;
+    }
+    unbindDoc();
+    if (typeof onConfirm === 'function') {
+      await onConfirm(event, { disarm });
+    }
+  };
+
+  button.addEventListener('click', onClick);
+
+  return {
+    disarm,
+    destroy: () => {
+      unbindDoc();
+      if (typeof button.removeEventListener === 'function') {
+        button.removeEventListener('click', onClick);
+      }
+    },
+  };
 }
 

@@ -19,9 +19,10 @@ from ...ingest import HtmlSource, ImportSource, TextSource, UrlSource
 from ...languages import get_registry, list_profiles
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
+from ...logging_setup import generate_request_id, get_request_id
 from ...runtime import App
 from ..deps import get_app, require_article, require_weave_tutor
-from ..schemas import (
+from ..schemas.imports import (
     ExtractFileBody,
     ImportBody,
     ImportExtractResponse,
@@ -114,14 +115,18 @@ def import_url(body: ImportBody) -> dict[str, Any]:
         source_url=body.source_url,
         title_hint=body.title_hint,
     )
-    job = application.start_import(
-        None,
-        source.title_hint,
-        body.level,
-        body.ratio,
-        body.weave,
-        source=source,
-    )
+    try:
+        job = application.start_import(
+            None,
+            source.title_hint,
+            body.level,
+            body.ratio,
+            body.weave,
+            source=source,
+            language_pair=body.language_pair,
+        )
+    except KeyError as exc:
+        raise HTTPException(422, f"unknown language pair: {body.language_pair}") from exc
     return {"job_id": job.id, "status": job.status, "queued": application.jobs.active > 1}
 
 
@@ -158,6 +163,14 @@ def import_inspect(body: InspectBody) -> Any:
             extracted = extract_article(html_text, pair=pair)
             final_url = fetched_url or extracted.get("canonical_url") or None
     except FetchError as exc:
+        active_rid = get_request_id()
+        request_id = active_rid if active_rid != "-" else generate_request_id()
+        log.warning(
+            "Import inspect fetch failed (code=%s status=%s): %s",
+            exc.code,
+            exc.status_code,
+            exc,
+        )
         return JSONResponse(
             status_code=422,
             content={
@@ -165,7 +178,9 @@ def import_inspect(body: InspectBody) -> Any:
                 "code": exc.code,
                 "status_code": exc.status_code,
                 "suggest_extension": exc.suggest_extension,
+                "request_id": request_id,
             },
+            headers={"X-Request-ID": request_id},
         )
 
     blocks = extracted["blocks"]
@@ -200,12 +215,8 @@ def import_inspect(body: InspectBody) -> Any:
 @router.post("/api/import/extract", response_model=ImportExtractResponse)
 def import_extract(body: ExtractFileBody) -> dict[str, Any]:
     """Extract text and selectable chapters from a local .epub, .txt, or .md file."""
-    filename = (body.filename or "").strip()
-    if not filename:
-        raise HTTPException(400, "filename is required")
-    encoded = (body.content_base64 or "").strip()
-    if not encoded:
-        raise HTTPException(400, "file content is required")
+    filename = body.filename.strip()
+    encoded = body.content_base64.strip()
     if "," in encoded and encoded.startswith("data:"):
         encoded = encoded.split(",", 1)[1]
     try:

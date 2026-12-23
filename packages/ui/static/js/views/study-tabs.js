@@ -1,10 +1,9 @@
 import { escapeHtml } from '../lib/dom.js';
-import { accentChars, baseName, highlightIn, targetDirAttr, targetLangAttr, targetName } from '../lib/language.js';
+import { accentChars, baseName, highlightIn, targetName, targetTextAttrs } from '../lib/language.js';
 
 export function subTabsHtml(active, { dueCount, savedCount } = {}) {
-  const dueBadge = Number(dueCount || 0) > 0
-    ? ` <span class="sub-tab-count" id="sub-tab-due-count">${Number(dueCount)}</span>`
-    : '';
+  const dueNum = Number(dueCount || 0);
+  const dueBadge = ` <span class="sub-tab-count" id="sub-tab-due-count"${dueNum > 0 ? '' : ' hidden'}>${dueNum}</span>`;
   const savedBadge = savedCount != null
     ? ` <span class="sub-tab-count" id="sub-tab-saved-count">${Number(savedCount)}</span>`
     : '';
@@ -50,7 +49,7 @@ export function leechBadgeHtml(card) {
 
 export function aidChipsHtml(card, cls = 'card-aid-chip', ipaCls = 'card-aid-ipa') {
   return [
-    card.reading ? `<span class="${cls}" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>` : '',
+    card.reading ? `<span class="${cls}" ${targetTextAttrs()}>${escapeHtml(card.reading)}</span>` : '',
     card.hanja ? `<span class="${cls}" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
     card.ipa ? `<span class="${cls} ${ipaCls}">${escapeHtml(card.ipa)}</span>` : '',
   ].filter(Boolean).join('');
@@ -73,7 +72,17 @@ export function reviewEmptyHtml({ dueCount, savedCount, langLabel }) {
     </div>`;
 }
 
-export function reviewShellHtml({ dueCount, savedCount, langLabel, reviewMode, reviewAutoAudio, queueLength }) {
+const VALID_REVIEW_AID_MODES = new Set(['off', 'hint', 'show']);
+
+export function normalizeReviewAidMode(value) {
+  const mode = String(value || '').trim().toLowerCase();
+  return VALID_REVIEW_AID_MODES.has(mode) ? mode : 'hint';
+}
+
+export function reviewShellHtml({
+  dueCount, savedCount, langLabel, reviewMode, reviewAutoAudio, reviewAidMode = 'hint', queueLength,
+}) {
+  const aidMode = normalizeReviewAidMode(reviewAidMode);
   return `${subTabsHtml('review', { dueCount, savedCount })}
     <h1 class="sr-only">Review</h1>
     <div class="review-stage">
@@ -85,6 +94,17 @@ export function reviewShellHtml({ dueCount, savedCount, langLabel, reviewMode, r
           <button type="button" data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
             aria-pressed="${reviewMode === 'produce' ? 'true' : 'false'}"
             title="Recall and type the ${escapeHtml(langLabel)} word">Produce</button>
+        </div>
+        <div class="segmented" role="group" aria-label="Reading aids" id="review-aid-mode">
+          <button type="button" data-aid-mode="off" class="${aidMode === 'off' ? 'active' : ''}"
+            aria-pressed="${aidMode === 'off' ? 'true' : 'false'}"
+            title="Hide reading aids on the card front">Off</button>
+          <button type="button" data-aid-mode="hint" class="${aidMode === 'hint' ? 'active' : ''}"
+            aria-pressed="${aidMode === 'hint' ? 'true' : 'false'}"
+            title="Show reading aids behind a hint button">Hint</button>
+          <button type="button" data-aid-mode="show" class="${aidMode === 'show' ? 'active' : ''}"
+            aria-pressed="${aidMode === 'show' ? 'true' : 'false'}"
+            title="Always show reading aids on the card front">Show</button>
         </div>
         <label class="toggle review-auto-audio" title="Speak each word automatically">
           <input type="checkbox" id="review-auto-audio" ${reviewAutoAudio ? 'checked' : ''}>
@@ -114,8 +134,13 @@ export function reviewShellHtml({ dueCount, savedCount, langLabel, reviewMode, r
     </section>`;
 }
 
-export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practice }) {
+export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practice, remaining = 0 }) {
   const heading = practice ? 'Practice complete' : 'Session complete';
+  const remainingCount = !practice ? Math.max(0, Number(remaining || 0)) : 0;
+  const continueBtnHtml = remainingCount > 0
+    ? `<button type="button" class="btn primary" id="review-continue">Review more (${remainingCount} remaining)</button>`
+    : '';
+  const libraryBtnClass = remainingCount > 0 ? 'btn ghost' : 'btn primary';
   const missedHtml = missed.length ? `
     <div class="review-missed">
       <div class="review-missed-head">
@@ -124,7 +149,7 @@ export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practic
       </div>
       <ul class="review-missed-list">
         ${missed.map((card) => `<li>
-          <button type="button" class="btn-link es" ${targetLangAttr()} data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
+          <button type="button" class="btn-link es" ${targetTextAttrs()} data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
           <span class="muted">${escapeHtml(card.gloss || 'no gloss')}</span>
         </li>`).join('')}
       </ul>
@@ -140,7 +165,8 @@ export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practic
     </div>
     ${missedHtml}
     <div class="row review-summary-actions">
-      <a class="btn primary" href="#/library">Back to library</a>
+      ${continueBtnHtml}
+      <a class="${libraryBtnClass}" href="#/library">Back to library</a>
       <a class="btn ghost" href="#/cards">Saved words</a>
       <a class="btn ghost" href="#/stats">See progress</a>
     </div>
@@ -185,36 +211,39 @@ function renderDiacriticBar() {
 function buildProducePromptHtml(card, blank, langLabel) {
   if (blank) {
     const wanted = blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`;
-    return `<div class="cloze-sentence" id="produce-prompt" ${targetLangAttr()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
+    return `<div class="cloze-sentence" id="produce-prompt" ${targetTextAttrs()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
       <div class="small muted" style="margin-top:10px">Type ${escapeHtml(wanted)}</div>`;
   }
   return `<div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')}${card.gloss ? '' : ' for <strong>this card</strong>'}</div>
     ${card.note ? '<div class="small muted" style="margin-top:6px">Hint available after checking</div>' : ''}`;
 }
 
-function recogniseHintHtml(card) {
-  const hintBits = [
-    card.reading ? `<span class="card-aid-chip" ${targetLangAttr()}>${escapeHtml(card.reading)}</span>` : '',
-    card.hanja ? `<span class="card-aid-chip" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
-  ].filter(Boolean).join('');
+function recogniseHintHtml(card, reviewAidMode = 'hint') {
+  const mode = normalizeReviewAidMode(reviewAidMode);
+  if (mode === 'off') return '';
+  const hintBits = aidChipsHtml(card);
   if (!hintBits) return '';
+  if (mode === 'show') {
+    return `<div class="card-aids">${hintBits}</div>`;
+  }
   return `<div class="card-aid-hint-wrap">
     <button type="button" class="btn ghost xs card-aid-hint-btn" id="card-aid-hint-btn" aria-expanded="false">Show reading hint</button>
     <div class="card-aid-hint" id="card-aid-hint" hidden>${hintBits}</div></div>`;
 }
 
-function buildRecognisePromptHtml(card) {
+function buildRecognisePromptHtml(card, reviewAidMode = 'hint') {
   const context = card.context ? highlightIn(card.context, card.term) : '';
-  return `<div class="prompt" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
-    ${card.ipa ? `<div class="card-ipa">${escapeHtml(card.ipa)}</div>` : ''}
-    ${recogniseHintHtml(card)}
+  return `<div class="prompt" ${targetTextAttrs()}>${escapeHtml(card.term)}</div>
+    ${recogniseHintHtml(card, reviewAidMode)}
     ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
-    ${context ? `<div class="context-row"><div class="context" ${targetLangAttr()}>${context}</div>
+    ${context ? `<div class="context-row"><div class="context" ${targetTextAttrs()}>${context}</div>
       <button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" aria-label="Hear context sentence" title="Hear context sentence">Hear</button></div>` : ''}`;
 }
 
-export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, total }) {
-  const promptHtml = isProduce ? buildProducePromptHtml(card, blank, langLabel) : buildRecognisePromptHtml(card);
+export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, total, reviewAidMode = 'hint' }) {
+  const promptHtml = isProduce
+    ? buildProducePromptHtml(card, blank, langLabel)
+    : buildRecognisePromptHtml(card, reviewAidMode);
   const relearningBadge = card._relearning
     ? '<span class="chip relearning" title="Missed earlier in this session">Relearning</span>'
     : '';
@@ -230,7 +259,7 @@ export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, t
   const controlsHtml = isProduce
     ? `<div class="cloze-input">
         <label class="sr-only" for="cloze-answer">Type your answer in ${escapeHtml(langLabel)}</label>
-        <input type="text" id="cloze-answer" ${targetLangAttr()} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type in ${escapeHtml(langLabel)}">
+        <input type="text" id="cloze-answer" ${targetTextAttrs()} autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type in ${escapeHtml(langLabel)}">
         <button type="button" class="btn primary sm" id="cloze-check">Check</button>
       </div>
       ${renderDiacriticBar()}
@@ -242,7 +271,7 @@ export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, t
       ${sourceLink}<span class="spacer"></span>${relearningBadge}${leechBadgeHtml(card)}
       <span class="chip">${escapeHtml(card.stage)}</span>
     </div>
-    <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face"${targetDirAttr()}>
+    <div class="card-face ${isProduce ? '' : 'is-clickable'}" id="card-face">
       <div class="card-face-tools">
         <button type="button" class="btn ghost sm card-hear" id="card-hear"
                 title="${isProduce ? 'Hear pronunciation hint (Alt+S)' : 'Hear pronunciation (S)'}">
@@ -250,7 +279,7 @@ export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, t
         </button>
       </div>
       ${promptHtml}${meaningHintHtml}${controlsHtml}
-      <div id="card-answer" role="status" aria-live="polite"></div>
+      <div id="card-answer" role="status" aria-live="polite" tabindex="-1"></div>
     </div>
     <div id="card-grades"></div>
     <p class="shortcut-line small muted">${shortcutLineHtml}</p>`;

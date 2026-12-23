@@ -201,14 +201,21 @@ try {
   clearRecentErrors();
   connectJobStream();
   assert.equal(sources.length, 1);
+  assert.equal(sources[0].closed, false);
+
+  // Calling connectJobStream twice closes the first EventSource before creating the second
+  connectJobStream();
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].closed, true, 'second connectJobStream must close prior EventSource');
+  assert.equal(sources[1].closed, false);
 
   // Malformed JSON logs warning and does not throw
-  sources[0].onmessage({ data: '{invalid json' });
+  sources[1].onmessage({ data: '{invalid json' });
   assert.ok(getRecentErrors().some((e) => e.scope === 'jobs' && /Malformed job stream payload/.test(e.message)));
 
   // SSE disconnect shows degraded banner and logs warning; failed fallback poll keeps banner visible
-  sources[0].onerror(new Error('stream dropped'));
-  assert.equal(sources[0].closed, true);
+  sources[1].onerror(new Error('stream dropped'));
+  assert.equal(sources[1].closed, true);
   assert.equal(activityStatus.hidden, false, 'degraded banner must appear on SSE disconnect');
   assert.ok(activityStatus.textContent.length > 0);
 
@@ -237,15 +244,19 @@ try {
 
 console.log('wave7c jobs degraded banner checks passed');
 """
+    started = time.monotonic()
     res = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
+    elapsed = time.monotonic() - started
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "wave7c jobs degraded banner checks passed" in res.stdout
+    assert elapsed < 2.0, f"Expected Node subprocess to exit promptly after stopPolling(), took {elapsed:.2f}s"
 
 
 def test_activity_modal_trap_scrim_and_keyed_reconciliation_browser(tmp_path: Path) -> None:
@@ -436,7 +447,9 @@ def test_activity_modal_trap_scrim_and_keyed_reconciliation_browser(tmp_path: Pa
             assert banner_state["stillOnCancel"] == "job-run"
 
             # Capture a verification screenshot of the open modal drawer with degraded banner & open details
-            page.screenshot(path="/tmp/wave7c_activity_modal.png")
+            screenshot_path = tmp_path / "wave7c_activity_modal.png"
+            page.screenshot(path=str(screenshot_path))
+            assert screenshot_path.is_file() and screenshot_path.stat().st_size > 0
 
             page.evaluate("() => window.__jobsMod.clearJobStreamDegraded()")
             assert page.evaluate("() => document.getElementById('activity-status').hidden") is True
@@ -487,3 +500,238 @@ def test_activity_modal_trap_scrim_and_keyed_reconciliation_browser(tmp_path: Pa
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_wave13c_ui_degraded_catches_route_to_diag_js_in_node() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node executable not available on PATH")
+
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+// Minimal DOM & browser globals for headless Node verification
+const elements = new Map();
+function makeEl(id, { tag = 'DIV', hidden = false } = {}) {
+  const attrs = new Map();
+  const listeners = new Map();
+  const el = {
+    id,
+    tagName: tag,
+    nodeType: 1,
+    hidden,
+    disabled: false,
+    checked: false,
+    value: '',
+    inert: false,
+    isConnected: true,
+    dataset: {},
+    children: [],
+    style: {},
+    textContent: '',
+    innerHTML: '',
+    offsetHeight: 800,
+    offsetTop: 0,
+    classList: {
+      _set: new Set(),
+      add(...xs) { xs.forEach((x) => this._set.add(x)); },
+      remove(...xs) { xs.forEach((x) => this._set.delete(x)); },
+      toggle(x, v) { if (v) this._set.add(x); else this._set.delete(x); },
+      contains(x) { return this._set.has(x); },
+    },
+    getBoundingClientRect() { return { top: 0, bottom: 800, left: 0, right: 600, width: 600, height: 800 }; },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    hasAttribute(k) { return attrs.has(k); },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of listeners.get(ev.type) || []) fn(ev);
+    },
+    click() {
+      for (const fn of listeners.get('click') || []) fn({ preventDefault() {}, target: this, currentTarget: this });
+    },
+    querySelector(sel) {
+      if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+      return null;
+    },
+    querySelectorAll() { return []; },
+    contains(other) { return other === this || this.children.includes(other); },
+    closest() { return null; },
+    focus() { globalThis.document.activeElement = this; },
+    replaceChildren() { this.children = []; },
+    append(...nodes) { this.children.push(...nodes); },
+    remove() {},
+  };
+  if (id) elements.set(id, el);
+  return el;
+}
+
+const body = makeEl('body', { tag: 'BODY' });
+const viewEl = makeEl('view', { tag: 'MAIN' });
+const readerBar = makeEl('reader-bar', { hidden: true });
+const toasts = makeEl('toasts');
+const modalLayer = makeEl('modal-layer');
+const modal = makeEl('modal', { hidden: true });
+const modalTitle = makeEl('modal-title');
+const modalBody = makeEl('modal-body');
+const modalClose = makeEl('modal-close', { tag: 'BUTTON' });
+const modalScrim = makeEl('modal-scrim', { hidden: true });
+const settingsSave = makeEl('settings-save', { tag: 'BUTTON' });
+const settingsQuit = makeEl('settings-quit', { tag: 'BUTTON' });
+const palette = makeEl('palette', { hidden: true });
+const paletteInput = makeEl('palette-input', { tag: 'INPUT' });
+const paletteResults = makeEl('palette-results');
+const paletteScrim = makeEl('palette-scrim', { hidden: true });
+const livePolite = makeEl('live-polite');
+livePolite.setAttribute('data-live-announcer', 'polite');
+const liveAssertive = makeEl('live-assertive');
+liveAssertive.setAttribute('data-live-announcer', 'assertive');
+body.children = [viewEl, readerBar, modalLayer, palette, toasts, livePolite, liveAssertive];
+modalLayer.children = [modalScrim, modal];
+
+const localStorageMap = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (localStorageMap.has(k) ? localStorageMap.get(k) : null),
+  setItem: (k, v) => { localStorageMap.set(k, String(v)); },
+  removeItem: (k) => { localStorageMap.delete(k); },
+};
+globalThis.document = {
+  body,
+  documentElement: makeEl('html', { tag: 'HTML' }),
+  activeElement: body,
+  getElementById: (id) => elements.get(id) || null,
+  querySelector: (sel) => {
+    if (!sel.startsWith('#')) return null;
+    const id = sel.slice(1);
+    if (!elements.has(id) && /^(settings-|set-|tts-|llm-)/.test(id)) {
+      return makeEl(id);
+    }
+    return elements.get(id) || null;
+  },
+  querySelectorAll: () => [],
+  createElement: (tag) => makeEl('', { tag: tag.toUpperCase() }),
+  addEventListener() {},
+  removeEventListener() {},
+};
+globalThis.window = {
+  innerHeight: 800,
+  addEventListener() {},
+  removeEventListener() {},
+  scrollTo() {},
+  speechSynthesis: null,
+};
+globalThis.location = { hash: '#/library', origin: 'http://127.0.0.1:8787' };
+globalThis.requestAnimationFrame = (cb) => cb();
+globalThis.URL.createObjectURL = () => 'blob:fake-audio';
+globalThis.URL.revokeObjectURL = () => {};
+globalThis.Audio = class FakeAudio {
+  play() { return Promise.reject(new Error('NotAllowedError: autoplay blocked')); }
+};
+
+let fetchMode = 'fail-all';
+globalThis.fetch = async (url) => {
+  const s = String(url);
+  if (fetchMode === 'settings-open' && s.endsWith('/api/settings')) {
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      text: async () => JSON.stringify({
+        active_pair: 'en-es',
+        llm: { base_url: '', model: '', ready: false, local: false, key_set: false, key_hint: '' },
+        lookup_llm: { base_url: '', model: '', ready: false, local: false, key_set: false, key_hint: '' },
+        weave_llm: { base_url: '', model: '', ready: false, local: false, key_set: false, key_hint: '' },
+        tts: { provider: 'openai_compat', base_url: 'http://127.0.0.1:8880/v1', model: 'kokoro', ready: true, local: true, key_set: false, key_hint: '', voices: {} },
+      }),
+    };
+  }
+  if (fetchMode === 'tts-test-play' && s.endsWith('/api/tts/test')) {
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'X-TTS-Latency-Ms': '15' }),
+      blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mpeg' }),
+    };
+  }
+  return {
+    ok: false,
+    status: 503,
+    headers: new Headers({ 'X-Request-ID': 'req-ui-test' }),
+    text: async () => JSON.stringify({ detail: 'service unavailable', request_id: 'req-ui-test' }),
+  };
+};
+
+const origWarn = console.warn;
+const origError = console.error;
+console.warn = () => {};
+console.error = () => {};
+
+try {
+  const { clearRecentErrors, getRecentErrors } = await importLocal('packages/ui/static/js/lib/diag.js');
+  const { refreshDuePill, registerRouteCleanup, runRouteCleanups } = await importLocal('packages/ui/static/js/lib/state.js');
+  const { openPalette } = await importLocal('packages/ui/static/js/components/palette.js');
+  const { openSettings } = await importLocal('packages/ui/static/js/modals/settings-modal.js');
+
+  // 1. state.js: refreshDuePill + runRouteCleanups
+  clearRecentErrors();
+  const statusRes = await refreshDuePill();
+  assert.equal(statusRes, null);
+  registerRouteCleanup(() => { throw new Error('cleanup boom'); });
+  runRouteCleanups();
+  const stateErrors = getRecentErrors().filter((e) => e.scope === 'state');
+  assert.ok(stateErrors.some((e) => /Failed to refresh status/.test(e.message) && e.error?.requestId === 'req-ui-test'));
+  assert.ok(stateErrors.some((e) => /Route cleanup failed/.test(e.message) && e.error?.message === 'cleanup boom'));
+
+  // 2. palette.js: ensureCategoryData catches /api/library and /api/words
+  clearRecentErrors();
+  openPalette();
+  await new Promise((r) => setTimeout(r, 20));
+  const paletteErrors = getRecentErrors().filter((e) => e.scope === 'palette');
+  assert.ok(paletteErrors.some((e) => /library/i.test(e.message)));
+  assert.ok(paletteErrors.some((e) => /words/i.test(e.message)));
+
+  // 3. settings-modal.js: openSettings catches /api/tts/voices
+  clearRecentErrors();
+  fetchMode = 'settings-open';
+  await openSettings();
+  await new Promise((r) => setTimeout(r, 20));
+  const settingsErrors = getRecentErrors().filter((e) => e.scope === 'settings');
+  assert.ok(settingsErrors.some((e) => /TTS voices/i.test(e.message)));
+
+  // 4. Verify reader.js, review.js, settings-tts.js import logWarn and wire their degraded catches
+  const fs = await import('node:fs');
+  for (const [rel, scope] of [
+    ['packages/ui/static/js/views/reader.js', "'reader'"],
+    ['packages/ui/static/js/views/review.js', "'review'"],
+    ['packages/ui/static/js/modals/settings-tts.js', "'settings-tts'"],
+  ]) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    assert.ok(src.includes("from '../lib/diag.js'"), `${rel} must import diag.js`);
+    assert.ok(src.includes(`logWarn(${scope},`), `${rel} must call logWarn(${scope}, ...)`);
+  }
+} finally {
+  console.warn = origWarn;
+  console.error = origError;
+}
+
+console.log('wave13c ui degraded catches checks passed');
+"""
+    res = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "wave13c ui degraded catches checks passed" in res.stdout

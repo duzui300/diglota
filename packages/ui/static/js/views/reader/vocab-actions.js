@@ -1,0 +1,464 @@
+import { $, $$, extractPlainText, fold, toast } from '../../lib/dom.js';
+import { api, cacheLocalEntry, localEntry } from '../../lib/api.js';
+import { logWarn } from '../../lib/diag.js';
+import { emitWordSaved } from '../../lib/events.js';
+import { refreshDuePill } from '../../lib/state.js';
+import {
+  activeReadingAids,
+  foldForCompare,
+  getLanguagePair,
+  isTargetStopword,
+  minStemLength,
+  minWordLength,
+  splitTargetTokens,
+  stemWord,
+} from '../../lib/language.js';
+
+export const STAGE_RANK = { new: 0, learning: 1, young: 2, mature: 3 };
+
+export function normalizeKnownStages(raw) {
+  const src = raw || {};
+  return {
+    lemmas: { ...(src.lemmas || {}) },
+    stems: { ...(src.stems || {}) },
+    dueLemmas: new Set(src.due_lemmas || []),
+    dueStems: new Set(src.due_stems || []),
+  };
+}
+
+export function wordMastery(word, knownStages, savedSet, pair = null) {
+  const p = pair || undefined;
+  const folded = foldForCompare(word, p);
+  if (!folded) return { stage: null, due: false };
+  const minStem = minStemLength(p);
+  const s = folded.length >= (minStem + 1) ? stemWord(word, p) : '';
+  const validStem = s.length >= minStem ? s : '';
+
+  if (knownStages) {
+    const exactStage = knownStages.lemmas[folded] || knownStages.lemmas[fold(word)] || null;
+    const stemStage = !exactStage && validStem ? (knownStages.stems[validStem] || null) : null;
+    const stage = exactStage || stemStage;
+    const due = knownStages.dueLemmas.has(folded)
+      || knownStages.dueLemmas.has(fold(word))
+      || (Boolean(validStem) && knownStages.dueStems.has(validStem));
+    if (stage) return { stage, due };
+  }
+  if (savedSet && savedSet.has(String(word).toLowerCase())) {
+    return { stage: 'new', due: false };
+  }
+  return { stage: null, due: false };
+}
+
+export function isSpanMature(spanText, knownStages, savedSet, pair = null, precomputedTokens = null) {
+  const p = pair || undefined;
+  const minLen = minWordLength(p);
+  const tokens = precomputedTokens || splitTargetTokens(spanText, p);
+  const words = tokens
+    .filter((seg) => seg.isWord && seg.word)
+    .map((seg) => seg.word)
+    .filter((w) => foldForCompare(w, p).length >= minLen && !isTargetStopword(w, p));
+  if (!words.length) return false;
+  return words.every((w) => wordMastery(w, knownStages, savedSet, p).stage === 'mature');
+}
+
+export function isFocusTermSaved(term, knownStages, savedSet, pair = null) {
+  const raw = String(term || '').trim();
+  if (!raw) return false;
+  if (savedSet && savedSet.has(raw.toLowerCase())) return true;
+  return Boolean(wordMastery(raw, knownStages, savedSet, pair).stage);
+}
+
+function pushIndexNode(map, key, node) {
+  if (!key) return;
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push(node);
+}
+
+export function buildProseWordIndex(prose, pair = null) {
+  const byLower = new Map();
+  const byFolded = new Map();
+  const byStem = new Map();
+  if (!prose) return { prose: null, byLower, byFolded, byStem };
+  const p = pair || undefined;
+  const minStem = minStemLength(p);
+  $$('.w', prose).forEach((el) => {
+    const w = el.dataset?.word;
+    if (!w) return;
+    pushIndexNode(byLower, String(w).toLowerCase(), el);
+    const folded = foldForCompare(w, p);
+    const simpleFolded = fold(w);
+    if (folded) pushIndexNode(byFolded, folded, el);
+    if (simpleFolded && simpleFolded !== folded) pushIndexNode(byFolded, simpleFolded, el);
+    if (folded && folded.length >= (minStem + 1)) {
+      const s = stemWord(w, p);
+      if (s.length >= minStem) pushIndexNode(byStem, s, el);
+    }
+  });
+  return { prose, byLower, byFolded, byStem };
+}
+
+export function promoteStage(map, key, stage) {
+  if (!key) return { changed: false, crossedMature: false };
+  const current = map[key];
+  if (!current || (STAGE_RANK[stage] ?? 0) > (STAGE_RANK[current] ?? 0)) {
+    map[key] = stage;
+    const crossedMature = (current === 'mature') !== (stage === 'mature');
+    return { changed: true, crossedMature };
+  }
+  return { changed: false, crossedMature: false };
+}
+
+export function focusSaveButtonState(term, saved) {
+  const cleanTerm = String(term || '').trim();
+  if (saved) {
+    return {
+      text: 'Saved',
+      title: 'Saved in your deck',
+      ariaLabel: cleanTerm ? `Saved ${cleanTerm} in your deck` : 'Saved in your deck',
+      disabled: true,
+    };
+  }
+  return {
+    text: 'Save',
+    title: 'Save to your deck',
+    ariaLabel: cleanTerm ? `Save ${cleanTerm} to your deck` : 'Save to your deck',
+    disabled: false,
+  };
+}
+
+export function applyFocusSaveButtonState(button, term, saved) {
+  if (!button) return;
+  const state = focusSaveButtonState(term, saved);
+  button.disabled = state.disabled;
+  button.textContent = state.text;
+  button.title = state.title;
+  button.setAttribute?.('aria-label', state.ariaLabel);
+}
+
+export function syncSavedFocusButtons(activeState, pair, root = null) {
+  const scope = root || (typeof document !== 'undefined' ? document : null);
+  if (!scope || typeof scope.querySelectorAll !== 'function') return;
+  $$('.rail [data-save-term]', scope).forEach((button) => {
+    const term = button.dataset?.saveTerm || '';
+    if (button.disabled) {
+      applyFocusSaveButtonState(button, term, true);
+      return;
+    }
+    if (isFocusTermSaved(term, activeState.knownStages, activeState.saved, pair)) {
+      applyFocusSaveButtonState(button, term, true);
+    }
+  });
+}
+
+export function refreshAdaptiveGlosses(activeState, proseEl = null, onInvalidateOffsets = null) {
+  const prose = proseEl || $('#prose');
+  if (!prose || !activeState) return;
+  const pair = activeState.pair || null;
+  $$('.gloss', prose).forEach((glossEl) => {
+    const prev = glossEl.previousElementSibling;
+    if (!prev || !prev.classList.contains('es')) return;
+    const plainPrev = extractPlainText(prev);
+    const known = isSpanMature(plainPrev, activeState.knownStages, activeState.saved, pair);
+    glossEl.classList.toggle('gloss-known', known);
+    if (known) {
+      const wordLabel = plainPrev.trim();
+      const expanded = glossEl.classList.contains('gloss-peek') || glossEl.classList.contains('aid-peek');
+      glossEl.setAttribute('tabindex', '0');
+      glossEl.setAttribute('role', 'button');
+      glossEl.setAttribute('aria-expanded', String(expanded));
+      glossEl.setAttribute('aria-label', `Toggle gloss for ${wordLabel}`);
+      glossEl.title = 'Known word — hover or tap to peek';
+    } else {
+      glossEl.removeAttribute('tabindex');
+      glossEl.removeAttribute('role');
+      glossEl.removeAttribute('aria-expanded');
+      glossEl.removeAttribute('aria-label');
+      glossEl.removeAttribute('title');
+      glossEl.classList.remove('gloss-peek', 'aid-peek');
+    }
+  });
+  onInvalidateOffsets?.();
+}
+
+function buildEntryMeta(payload) {
+  const { term, lemma, word, entry, ipa, reading, hanja, gloss, pos, pronunciation_note: pronunciationNote } = payload;
+  if (entry && typeof entry === 'object') return entry;
+  if (!(ipa || reading || hanja || gloss || pos || pronunciationNote)) return null;
+  return {
+    term: term || word || lemma,
+    lemma: lemma || term || word,
+    gloss,
+    pos,
+    reading,
+    hanja,
+    ipa,
+    pronunciation_note: pronunciationNote,
+  };
+}
+
+function buildLemmaCacheMeta(lemma, lemmaKey, entryMeta, existingLemma, pair) {
+  const existingMatches = Boolean(
+    existingLemma
+    && (!existingLemma.term || foldForCompare(existingLemma.term, pair || undefined) === lemmaKey),
+  );
+  const posVal = entryMeta.pos || (existingMatches && existingLemma.pos);
+  return {
+    term: lemma,
+    lemma,
+    gloss: entryMeta.gloss || (existingMatches ? existingLemma.gloss : '') || '',
+    ...(posVal ? { pos: posVal } : {}),
+    source: entryMeta.source || 'your deck',
+    ...(existingMatches && existingLemma.reading ? { reading: existingLemma.reading } : {}),
+    ...(existingMatches && existingLemma.hanja ? { hanja: existingLemma.hanja } : {}),
+    ...(existingMatches && existingLemma.ipa ? { ipa: existingLemma.ipa } : {}),
+    ...(existingMatches && existingLemma.pronunciation_note ? { pronunciation_note: existingLemma.pronunciation_note } : {}),
+  };
+}
+
+function cacheSavedEntryForms({ term, lemma, word, entryMeta, slug, pair, activePairId }) {
+  if (!entryMeta) return;
+  const cacheOpts = {
+    pair: pair?.id,
+    activePair: activePairId,
+    skipGlobalGlossary: Boolean(pair?.id && pair.id !== activePairId),
+  };
+  const surfaceRef = entryMeta.display || entryMeta.term || term || word || lemma;
+  const surfaceKey = surfaceRef ? foldForCompare(surfaceRef, pair || undefined) : '';
+  const cachedKeys = new Set();
+  for (const form of [term, word].filter(Boolean)) {
+    const formKey = foldForCompare(form, pair || undefined);
+    if (!formKey || cachedKeys.has(formKey)) continue;
+    if (!surfaceKey || formKey === surfaceKey) {
+      cacheLocalEntry(form, entryMeta, slug, cacheOpts);
+      cachedKeys.add(formKey);
+    }
+  }
+  if (!lemma) return;
+  const lemmaKey = foldForCompare(lemma, pair || undefined);
+  if (!lemmaKey || cachedKeys.has(lemmaKey)) return;
+  if (surfaceKey && lemmaKey === surfaceKey) {
+    cacheLocalEntry(lemma, entryMeta, slug, cacheOpts);
+  } else {
+    const existing = localEntry(lemma, slug, cacheOpts);
+    cacheLocalEntry(lemma, buildLemmaCacheMeta(lemma, lemmaKey, entryMeta, existing, pair), slug, cacheOpts);
+  }
+}
+
+function collectAffectedKeys(forms, activeState, stage, pair) {
+  const stages = activeState.knownStages;
+  const minStem = minStemLength(pair || undefined);
+  const affectedLower = new Set();
+  const affectedFolded = new Set();
+  const affectedStems = new Set();
+  let crossedMature = false;
+
+  const trackFormKeys = (rawForm) => {
+    const prevStage = wordMastery(rawForm, stages, activeState.saved, pair).stage;
+    const lower = String(rawForm).toLowerCase();
+    if (lower) affectedLower.add(lower);
+    const folded = foldForCompare(rawForm, pair || undefined);
+    const simpleFolded = fold(rawForm);
+    if (folded) {
+      affectedFolded.add(folded);
+      if (promoteStage(stages.lemmas, folded, stage).crossedMature) crossedMature = true;
+    }
+    if (simpleFolded && simpleFolded !== folded) affectedFolded.add(simpleFolded);
+    if (folded && folded.length >= (minStem + 1)) {
+      const s = stemWord(rawForm, pair || undefined);
+      if (s.length >= minStem) {
+        affectedStems.add(s);
+        if (promoteStage(stages.stems, s, stage).crossedMature) crossedMature = true;
+      }
+    }
+    const nextStage = wordMastery(rawForm, stages, activeState.saved, pair).stage;
+    if ((prevStage === 'mature') !== (nextStage === 'mature')) crossedMature = true;
+  };
+
+  for (const form of forms) {
+    activeState.saved.add(String(form).toLowerCase());
+    trackFormKeys(form);
+    const tokens = splitTargetTokens(String(form), pair || undefined)
+      .filter((seg) => seg.isWord && seg.word)
+      .map((seg) => seg.word)
+      .filter((w) => !isTargetStopword(w, pair || undefined));
+    for (const token of tokens) trackFormKeys(token);
+  }
+  return { affectedLower, affectedFolded, affectedStems, crossedMature };
+}
+
+function collectMatchedNodes(wordIndex, affectedLower, affectedFolded, affectedStems) {
+  const matched = new Set();
+  const addFrom = (map, keys) => {
+    for (const key of keys) {
+      const list = map.get(key);
+      if (list) list.forEach((node) => matched.add(node));
+    }
+  };
+  addFrom(wordIndex.byLower, affectedLower);
+  addFrom(wordIndex.byFolded, affectedFolded);
+  addFrom(wordIndex.byStem, affectedStems);
+  return [...matched];
+}
+
+function updateWordNodeMastery(nodes, stages, savedSet, pair) {
+  let crossedMature = false;
+  nodes.forEach((el) => {
+    const w = el.dataset.word;
+    if (!w) return;
+    const mastery = wordMastery(w, stages, savedSet, pair);
+    if (!mastery.stage) return;
+    el.classList.add('saved');
+    const prevStage = el.dataset.stage;
+    if ((prevStage === 'mature') !== (mastery.stage === 'mature')) crossedMature = true;
+    if (prevStage && prevStage !== mastery.stage) el.classList.remove(`stage-${prevStage}`);
+    el.classList.add(`stage-${mastery.stage}`);
+    el.dataset.stage = mastery.stage;
+    el.classList.toggle('stage-due', mastery.due);
+  });
+  return crossedMature;
+}
+
+export function applySavedWordToProseState(payload = {}, options = {}) {
+  const activeState = options.state || null;
+  if (!activeState) return;
+  const { term, lemma, word, stage = 'new' } = payload;
+  const pair = activeState.pair || null;
+  const slug = activeState.article?.slug || null;
+  const activePairId = getLanguagePair().id;
+  const entryMeta = buildEntryMeta(payload);
+  const forms = [term, lemma, word].filter(Boolean);
+
+  cacheSavedEntryForms({ term, lemma, word, entryMeta, slug, pair, activePairId });
+
+  const affected = collectAffectedKeys(forms, activeState, stage, pair);
+  const prose = options.prose || $('#prose');
+  if (!prose) return;
+
+  const wordIndex = activeState.wordIndex;
+  const useIndex = Boolean(wordIndex && wordIndex.prose === prose && prose.isConnected !== false);
+  const targetNodes = useIndex
+    ? collectMatchedNodes(wordIndex, affected.affectedLower, affected.affectedFolded, affected.affectedStems)
+    : $$('.w', prose);
+
+  const nodeCrossed = updateWordNodeMastery(targetNodes, activeState.knownStages, activeState.saved, pair);
+  syncSavedFocusButtons(activeState, pair, options.railRoot || null);
+  if (!options.prose && (affected.crossedMature || nodeCrossed)) {
+    refreshAdaptiveGlosses(activeState, prose, options.onInvalidateOffsets);
+  }
+  if (slug && (!useIndex || entryMeta?.ipa)) {
+    const ipaOpts = options.prose
+      ? { pair, prose, ...(useIndex ? { nodes: targetNodes } : {}) }
+      : (useIndex ? { nodes: targetNodes } : {});
+    options.onHydrateIpa?.(slug, ipaOpts);
+  }
+}
+
+async function resolveQuickSaveEntry(word, sentence, slug, pair, activePairId) {
+  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
+  const local = localEntry(word, slug, {
+    pair: pair?.id,
+    activePair: activePairId,
+    skipGlobalGlossary: isCrossPair,
+  });
+  if (local) return local;
+  try {
+    const lookupBody = { term: word, sentence: sentence || '', slug: slug || null };
+    if (pair?.id) lookupBody.pair = pair.id;
+    const looked = await api('/api/word/lookup', { method: 'POST', body: lookupBody });
+    return (looked && !looked.error) ? looked : null;
+  } catch (err) {
+    logWarn('reader', 'Quick-save word lookup failed', err, { slug });
+    return null;
+  }
+}
+
+export async function quickSaveWordAction(wordEl, slug, options = {}) {
+  const word = wordEl.dataset.word;
+  if (!word) return;
+  const { text: sentence, runs: contextRuns } = options.getSentenceContext
+    ? options.getSentenceContext(wordEl)
+    : { text: '', runs: [] };
+  const pair = options.pair || options.state?.pair || null;
+  const entry = await resolveQuickSaveEntry(word, sentence, slug, pair, getLanguagePair().id);
+  const termToSave = (entry && (entry.display || entry.term)) || word;
+  const lemmaToSave = (entry && (entry.lemma || entry.term)) || word.toLowerCase();
+  const note = entry ? ([entry.sense, entry.note].filter(Boolean).join('. ') || null) : null;
+  try {
+    await api('/api/word/save', {
+      method: 'POST',
+      body: {
+        term: termToSave,
+        lemma: lemmaToSave,
+        gloss: entry?.gloss || null,
+        pos: entry?.pos || null,
+        note,
+        reading: entry?.reading || null,
+        hanja: entry?.hanja || null,
+        ipa: entry?.ipa || null,
+        pronunciation_note: entry?.pronunciation_note || null,
+        article_slug: slug,
+        context: sentence,
+        context_runs: contextRuns.length ? contextRuns : null,
+      },
+    });
+    const detail = { term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry };
+    options.onApplied?.(detail);
+    emitWordSaved(detail);
+    toast(`Saved “${lemmaToSave || word}”`, 'ok');
+    refreshDuePill();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+export function findWordInProse(word, pair = null) {
+  const prose = $('#prose');
+  if (!prose || !word) return null;
+  const p = pair || undefined;
+  const targetFolded = foldForCompare(word, p);
+  const minStem = minStemLength(p);
+  const targetStem = targetFolded.length >= (minStem + 1) ? stemWord(word, p) : '';
+  const words = $$('.w', prose);
+  const exact = words.find((el) => foldForCompare(el.dataset.word, p) === targetFolded);
+  if (exact) return exact;
+  if (targetStem.length >= minStem) {
+    return words.find((el) => {
+      const f = foldForCompare(el.dataset.word, p);
+      return f.length >= (minStem + 1) && stemWord(el.dataset.word, p) === targetStem;
+    }) || null;
+  }
+  return null;
+}
+
+export function hydrateInlineIpaCuesForState(slug, readerState, options = {}) {
+  const pair = options.pair || readerState?.pair || null;
+  if (!pair || !activeReadingAids(pair).some((aid) => aid.id === 'ipa')) return;
+  const prose = options.prose || $('#prose');
+  if (!prose || (!options.prose && (!readerState || readerState.article?.slug !== slug))) return;
+  const activePairId = getLanguagePair().id;
+  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
+  const wordNodes = Array.isArray(options.nodes) ? options.nodes : $$('.w', prose);
+  let inserted = 0;
+  wordNodes.forEach((el) => {
+    if (el.nextElementSibling && el.nextElementSibling.classList.contains('ipa-cue')) return;
+    const word = el.dataset.word;
+    if (!word) return;
+    const entry = localEntry(word, slug, {
+      pair: pair?.id,
+      activePair: activePairId,
+      skipGlobalGlossary: isCrossPair,
+    });
+    if (!entry || !entry.ipa) return;
+    const cue = document.createElement('span');
+    cue.className = 'ipa-cue';
+    cue.setAttribute?.('aria-hidden', 'true');
+    cue.textContent = String(entry.ipa);
+    el.insertAdjacentElement('afterend', cue);
+    inserted += 1;
+  });
+  if (inserted > 0) options.onInvalidateOffsets?.();
+}

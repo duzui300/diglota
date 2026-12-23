@@ -1,518 +1,79 @@
-import {
-  $,
-  $$,
-  STRIP_AID_SELECTOR,
-  announce,
-  escapeHtml,
-  extractPlainText,
-  extractSelectionPlainText,
-  fold,
-  hostOf,
-  mdInline,
-  safeHttpUrl,
-  toast,
-} from '../lib/dom.js';
-import { api, ensureGlossary, localEntry } from '../lib/api.js';
-import { emitWordSaved, onReadingModeChanged } from '../lib/events.js';
+import { $, $$, announce, escapeHtml, hostOf, safeHttpUrl, toast } from '../lib/dom.js';
+import { api, ensureGlossary } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
+import { emitLibraryChanged, emitWordSaved, onReadingModeChanged } from '../lib/events.js';
+import { hasOpenOverlay } from '../lib/focus.js';
 import {
   applyPrefs,
   prefs,
   refreshDuePill,
   registerRouteCleanup,
-  savePref,
   setActiveTab,
+  setReaderPair,
 } from '../lib/state.js';
-import { clearReadingModeClasses } from '../components/shell.js';
+import { clearReadingModeClasses, syncAdaptiveRubyTriggers, syncLanguageLabels } from '../components/shell.js';
 import {
   pauseReading,
   readAloud,
   reader as speechReader,
-  speak,
-  stepReadRate,
-  stepReading,
+  setSpeechPair,
   stopReading,
-  toggleReading,
 } from '../lib/speech.js';
 import {
-  SENTENCE_END,
-  activeReadingAids,
   baseName,
-  foldForCompare,
-  isTargetLang,
-  isTargetStopword,
-  minStemLength,
-  minWordLength,
+  baseTextAttrs,
+  ensureLanguagePairDetails,
+  getLanguagePair,
+  pairLabel,
   proseDirection,
-  splitSentencePieces,
-  splitTargetTokens,
-  stemWord,
-  targetDirAttr,
-  targetLangAttr,
   targetName,
+  targetTextAttrs,
 } from '../lib/language.js';
 import {
+  consumeDismissedPopoverAnchor,
   hideSelectionBar,
   lookupWord,
   wireSelectionBar,
 } from '../components/overlays.js';
 import { downloadShare } from '../modals/modals.js';
-import { invalidateLibraryCache } from './library.js';
+import {
+  renderBlock,
+  renderRail,
+  renderSentence,
+  sentenceContextAround,
+} from './reader/prose-renderer.js';
+import {
+  applyFocusSaveButtonState,
+  applySavedWordToProseState,
+  buildProseWordIndex,
+  findWordInProse,
+  focusSaveButtonState,
+  hydrateInlineIpaCuesForState,
+  normalizeKnownStages,
+  quickSaveWordAction,
+} from './reader/vocab-actions.js';
+import {
+  computeScrollPosition,
+  createScrollController,
+  invalidateSectionOffsets,
+  restoreScroll,
+  updateProgressBar,
+  wireToc,
+} from './reader/scroll-toc.js';
+import { createReaderKeydownHandler } from './reader/shortcuts.js';
+
+export function renderPhraseBdi(isTarget, classes, body, p) {
+  return isTarget
+    ? `<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>`
+    : `<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>`;
+}
+
+export { buildProseWordIndex, renderSentence };
 
 let readerState = null;
 let activeScrollCleanup = null;
-
-function splitIntoRuns(spans) {
-  const runs = [];
-  for (const span of spans) {
-    const pieces = splitSentencePieces(span.text);
-    let cursor = 0;
-    pieces.forEach((piece, index) => {
-      const idx = span.text.indexOf(piece, cursor);
-      const offset = idx >= 0 ? idx : cursor;
-      cursor = offset + piece.length;
-      runs.push({ span, text: piece, offset, endsSpan: index === pieces.length - 1 });
-    });
-  }
-  return runs;
-}
-
-function groupSentences(runs) {
-  const sentences = [];
-  let current = [];
-  for (const run of runs) {
-    current.push(run);
-    if (SENTENCE_END.test(run.text)) {
-      sentences.push(current);
-      current = [];
-    }
-  }
-  if (current.length) sentences.push(current);
-  return sentences.length ? sentences : [runs];
-}
-
-const STAGE_RANK = { new: 0, learning: 1, young: 2, mature: 3 };
-
-function normalizeKnownStages(raw) {
-  const src = raw || {};
-  return {
-    lemmas: { ...(src.lemmas || {}) },
-    stems: { ...(src.stems || {}) },
-    dueLemmas: new Set(src.due_lemmas || []),
-    dueStems: new Set(src.due_stems || []),
-  };
-}
-
-function wordMastery(word, knownStages, savedSet) {
-  const folded = foldForCompare(word);
-  if (!folded) return { stage: null, due: false };
-  const minStem = minStemLength();
-  const s = folded.length >= (minStem + 1) ? stemWord(word) : '';
-  const validStem = s.length >= minStem ? s : '';
-
-  if (knownStages) {
-    const exactStage = knownStages.lemmas[folded] || knownStages.lemmas[fold(word)] || null;
-    const stemStage = !exactStage && validStem ? (knownStages.stems[validStem] || null) : null;
-    const stage = exactStage || stemStage;
-    const due = knownStages.dueLemmas.has(folded)
-      || knownStages.dueLemmas.has(fold(word))
-      || (Boolean(validStem) && knownStages.dueStems.has(validStem));
-    if (stage) return { stage, due };
-  }
-  if (savedSet && savedSet.has(String(word).toLowerCase())) {
-    return { stage: 'new', due: false };
-  }
-  return { stage: null, due: false };
-}
-
-function isSpanMature(spanText, knownStages, savedSet) {
-  const minLen = minWordLength();
-  const words = splitTargetTokens(spanText)
-    .filter((seg) => seg.isWord && seg.word)
-    .map((seg) => seg.word)
-    .filter((w) => foldForCompare(w).length >= minLen && !isTargetStopword(w));
-  if (!words.length) return false;
-  return words.every((w) => wordMastery(w, knownStages, savedSet).stage === 'mature');
-}
-
-function targetWordsHtml(text, knownStages, savedSet) {
-  return splitTargetTokens(text).map((seg) => {
-    if (!seg.isWord) return escapeHtml(seg.text);
-    const { stage, due } = wordMastery(seg.word, knownStages, savedSet);
-    const classes = ['w'];
-    if (stage) {
-      classes.push('saved', `stage-${stage}`);
-    }
-    if (due) classes.push('stage-due');
-    const stageAttr = stage ? ` data-stage="${escapeHtml(stage)}"` : '';
-    return `<span class="${classes.join(' ')}" data-word="${escapeHtml(seg.word)}"${stageAttr} tabindex="0" role="button">${escapeHtml(seg.text)}</span>`;
-  }).join('');
-}
-
-function aidClassForLang(lang) {
-  const rubyAid = activeReadingAids().find((aid) => aid.kind === 'ruby' && aid.lang === lang);
-  return rubyAid ? rubyAid.id : 'ruby';
-}
-
-function sliceRunAnnotations(span, runOffset, runLength) {
-  if (!Array.isArray(span.annotations) || !span.annotations.length) return [];
-  const out = [];
-  for (const ann of span.annotations) {
-    const aid = String(ann?.aid || '').trim();
-    if (!aid) continue;
-    const relStart = Number(ann.start) - runOffset;
-    const relEnd = Number(ann.end) - runOffset;
-    if (relEnd <= 0 || relStart >= runLength) continue;
-    const start = Math.max(0, relStart);
-    const end = Math.min(runLength, relEnd);
-    if (end > start) out.push({ start, end, aid });
-  }
-  out.sort((a, b) => a.start - b.start);
-  return out;
-}
-
-function renderAnnotatedText(text, annotations, { isTarget, lang, knownStages, savedSet }) {
-  if (!annotations.length) {
-    return isTarget ? targetWordsHtml(text, knownStages, savedSet) : escapeHtml(text);
-  }
-  const aidKind = aidClassForLang(lang);
-  const parts = [];
-  let cursor = 0;
-  for (const ann of annotations) {
-    if (ann.start < cursor) continue;
-    if (ann.start > cursor) {
-      const plain = text.slice(cursor, ann.start);
-      parts.push(isTarget ? targetWordsHtml(plain, knownStages, savedSet) : escapeHtml(plain));
-    }
-    const baseText = text.slice(ann.start, ann.end);
-    const rubyHtml = `<ruby class="aid-${aidKind}">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`;
-    if (isTarget) {
-      const cleanWord = baseText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || baseText.trim();
-      const { stage, due } = wordMastery(cleanWord, knownStages, savedSet);
-      const classes = ['w'];
-      if (stage) classes.push('saved', `stage-${stage}`);
-      if (due) classes.push('stage-due');
-      const stageAttr = stage ? ` data-stage="${escapeHtml(stage)}"` : '';
-      parts.push(`<span class="${classes.join(' ')}" data-word="${escapeHtml(cleanWord)}"${stageAttr} tabindex="0" role="button">${rubyHtml}</span>`);
-    } else {
-      parts.push(rubyHtml);
-    }
-    cursor = ann.end;
-  }
-  if (cursor < text.length) {
-    const tail = text.slice(cursor);
-    parts.push(isTarget ? targetWordsHtml(tail, knownStages, savedSet) : escapeHtml(tail));
-  }
-  return parts.join('');
-}
-
-function renderSentence(runs, knownStages, savedSet) {
-  const html = runs.map((run) => {
-    const span = run.span;
-    const runAnnotations = sliceRunAnnotations(span, run.offset, run.text.length);
-    if (!isTargetLang(span.lang)) {
-      const body = renderAnnotatedText(run.text, runAnnotations, {
-        isTarget: false, lang: span.lang, knownStages, savedSet,
-      });
-      return `<span class="en">${body}</span>`;
-    }
-    const classes = `es${span.target ? ' target' : ''}${span.bold ? ' bold' : ''}`;
-    let gloss = '';
-    if (run.endsSpan && span.gloss) {
-      const known = isSpanMature(span.text, knownStages, savedSet);
-      const glossClass = known ? 'gloss gloss-known' : 'gloss';
-      const wordLabel = String(span.text || '').trim();
-      const glossExtra = known
-        ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle gloss for ${escapeHtml(wordLabel)}" title="Known word — hover or tap to peek"`
-        : '';
-      gloss = `<span class="${glossClass}"${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
-    }
-    const body = renderAnnotatedText(run.text, runAnnotations, {
-      isTarget: true, lang: span.lang, knownStages, savedSet,
-    });
-    return `<bdi class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</bdi>${gloss}`;
-  }).join('');
-  return `<span class="sent"><button type="button" class="sent-play" aria-label="Read aloud from this sentence" title="Read aloud from here (or Alt+Click)">▸</button>${html}</span>`;
-}
-
-function renderParagraph(block, knownStages, savedSet) {
-  const sentences = groupSentences(splitIntoRuns(block.spans));
-  return sentences.map((runs) => renderSentence(runs, knownStages, savedSet)).join('');
-}
-
-function renderBlock(block, index, knownStages, savedSet) {
-  if (block.kind === 'h') {
-    const tag = block.level <= 2 ? 'h2' : 'h3';
-    return `<${tag} id="sec-${index}" data-block="${index}" tabindex="-1">${escapeHtml(block.spans.map((s) => s.text).join(''))}</${tag}>`;
-  }
-  if (block.kind === 'byline') return `<p class="byline-line" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
-  if (block.kind === 'date') return `<p class="byline-line" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
-  if (block.kind === 'ref') return `<p class="ref" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
-  return `<p data-block="${index}">${renderParagraph(block, knownStages, savedSet)}</p>`;
-}
-
-function articleSections(article) {
-  const seen = new Map();
-  const collected = [];
-  article.blocks.forEach((block, index) => {
-    if (block.kind !== 'h') return;
-    const text = block.spans.map((s) => s.text).join('').trim();
-    if (!text) return;
-    seen.set(text, (seen.get(text) || 0) + 1);
-    collected.push({ index, text, level: Math.min(block.level || 2, 4) });
-  });
-  return collected.filter((section) => seen.get(section.text) === 1);
-}
-
-function renderToc(article) {
-  const sections = articleSections(article);
-  if (sections.length < 2) return '';
-  return `<section class="toc-section"><h2>Contents</h2>
-    <nav class="toc" id="toc" aria-label="Article contents">
-      ${sections.map((section) => `
-        <a href="#/read/${encodeURIComponent(article.slug)}"
-           data-goto="${escapeHtml(section.index)}" class="toc-link lvl-${section.level}"
-           title="${escapeHtml(section.text)}">${escapeHtml(section.text)}</a>`).join('')}
-    </nav></section>`;
-}
-
-function invalidateSectionOffsets() {
-  if (readerState) readerState.sectionsDirty = true;
-}
-
-function refreshSectionOffsets(scrollY) {
-  if (!readerState || !readerState.sectionEntries || !readerState.sectionsDirty) return;
-  for (const entry of readerState.sectionEntries) {
-    if (entry.node && entry.node.isConnected !== false) {
-      entry.top = entry.node.getBoundingClientRect().top + scrollY;
-    } else {
-      entry.top = Infinity;
-    }
-  }
-  readerState.sectionsDirty = false;
-}
-
-function findCurrentSectionIndex(entries, threshold) {
-  let lo = 0;
-  let hi = entries.length - 1;
-  let match = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (entries[mid].top <= threshold) {
-      match = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return match >= 0 ? entries[match].index : -1;
-}
-
-function applyCurrentSection(nextIndex) {
-  if (!readerState || !readerState.tocLinkByIndex) return;
-  if (readerState.currentSectionIndex === nextIndex) return;
-  const prevLink = readerState.tocLinkByIndex.get(readerState.currentSectionIndex);
-  if (prevLink) prevLink.classList.remove('current');
-  const nextLink = readerState.tocLinkByIndex.get(nextIndex);
-  if (nextLink) nextLink.classList.add('current');
-  readerState.currentSectionIndex = nextIndex;
-}
-
-function wireToc(article) {
-  const links = $$('#toc .toc-link');
-  if (!links.length) return;
-
-  links.forEach((link) => link.addEventListener('click', (event) => {
-    event.preventDefault();
-    const target = document.getElementById(`sec-${link.dataset.goto}`);
-    if (!target) return;
-    stopReading();
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
-    try {
-      target.focus({ preventScroll: true });
-    } catch {
-      target.focus();
-    }
-  }));
-
-  const sections = articleSections(article);
-  const sectionEntries = sections.map((section) => ({
-    index: section.index,
-    node: document.getElementById(`sec-${section.index}`),
-    top: Infinity,
-  }));
-  const tocLinkByIndex = new Map(links.map((link) => [Number(link.dataset.goto), link]));
-
-  readerState.sections = sections;
-  readerState.tocLinks = links;
-  readerState.sectionEntries = sectionEntries;
-  readerState.tocLinkByIndex = tocLinkByIndex;
-  readerState.sectionsDirty = true;
-  readerState.currentSectionIndex = null;
-
-  const onResize = () => invalidateSectionOffsets();
-  window.addEventListener('resize', onResize, { passive: true });
-  let proseObserver = null;
-  const prose = $('#prose');
-  if (typeof ResizeObserver !== 'undefined' && prose) {
-    proseObserver = new ResizeObserver(onResize);
-    proseObserver.observe(prose);
-  }
-  readerState.tocCleanup = () => {
-    window.removeEventListener('resize', onResize);
-    if (proseObserver) {
-      try { proseObserver.disconnect(); } catch {}
-      proseObserver = null;
-    }
-  };
-
-  markCurrentSection();
-}
-
-function markCurrentSection() {
-  if (!readerState || !readerState.sectionEntries || !readerState.sectionEntries.length) return;
-  const scrollY = window.scrollY || 0;
-  refreshSectionOffsets(scrollY);
-  const nextIndex = findCurrentSectionIndex(readerState.sectionEntries, scrollY + 120);
-  applyCurrentSection(nextIndex);
-}
-
-function renderRail(article) {
-  const vocab = article.vocab || [];
-  const focus = article.focus || [];
-  const grammar = article.grammar || [];
-  const toc = renderToc(article);
-  if (!vocab.length && !grammar.length && !focus.length && !toc) return '';
-  return `<aside class="rail">
-    ${toc}
-    ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => `
-      <div class="vocab-item">
-        <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
-        </div>
-        <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}>Save</button>
-      </div>`).join('')}</section>` : ''}
-    ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => `
-      <div class="vocab-item">
-        <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${targetLangAttr()}>${escapeHtml(v.term)}</span> <span class="g">${escapeHtml(v.gloss || '')}</span></div>
-          ${(v.examples || []).length ? `<div class="g vocab-example" ${targetLangAttr()}>${mdInline(v.examples[0])}</div>` : ''}
-        </div>
-      </div>`).join('')}</section>` : ''}
-    ${grammar.length ? `<section><h2>Grammar</h2>${grammar.map((g) => `
-      <div class="grammar-note"><strong>${mdInline(g.title)}</strong>
-        ${g.example ? `<p ${targetLangAttr()} style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example)}</p>` : ''}
-        ${g.explanation ? `<p>${mdInline(g.explanation)}</p>` : ''}
-      </div>`).join('')}</section>` : ''}
-  </aside>`;
-}
-
-function textOffsetWithin(root, node) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let offset = 0;
-  let current;
-  while ((current = walker.nextNode())) {
-    if (node.contains(current)) return offset;
-    offset += current.textContent.length;
-  }
-  return -1;
-}
-
-function sentenceAround(node) {
-  const paragraph = node.closest('.sent') || node.closest('p, li, blockquote') || node.parentElement;
-  if (!paragraph) return node.textContent;
-  const marker = 'data-diglot-ctx-target';
-  node.setAttribute(marker, '1');
-  const clone = paragraph.cloneNode(true);
-  node.removeAttribute(marker);
-  clone.querySelectorAll(STRIP_AID_SELECTOR).forEach((n) => n.remove());
-  const clonedNode = clone.hasAttribute(marker) ? clone : clone.querySelector(`[${marker}]`);
-  const text = clone.textContent;
-  const offset = clonedNode ? textOffsetWithin(clone, clonedNode) : -1;
-  if (offset < 0) return text.replace(/\s+/g, ' ').trim();
-  const nodeLen = clonedNode.textContent.length;
-  const before = text.slice(0, offset);
-  const after = text.slice(offset + nodeLen);
-  const start = Math.max(
-    before.lastIndexOf('. '),
-    before.lastIndexOf('? '),
-    before.lastIndexOf('! '),
-    before.lastIndexOf('” '),
-    before.lastIndexOf('。'),
-    before.lastIndexOf('！'),
-    before.lastIndexOf('？'),
-  ) + 1;
-  const endMatch = after.match(/[.!?。！？]/);
-  const end = endMatch ? offset + nodeLen + endMatch.index + 1 : text.length;
-  return text.slice(start, end).replace(/\s+/g, ' ').trim();
-}
-
-function computeScrollPosition(preRead = null) {
-  let rect = preRead && preRead.rect ? preRead.rect : null;
-  let height = preRead && typeof preRead.height === 'number' ? preRead.height : null;
-  const viewportHeight = preRead && typeof preRead.viewportHeight === 'number'
-    ? preRead.viewportHeight
-    : window.innerHeight;
-  if (!rect || height === null) {
-    const prose = $('#prose');
-    if (!prose) return null;
-    rect = prose.getBoundingClientRect();
-    height = prose.offsetHeight;
-  }
-  const seen = Math.min(Math.max(-rect.top + viewportHeight * 0.4, 0), height);
-  return Math.min(seen / Math.max(height, 1), 1);
-}
-
-function readProgressMetrics() {
-  const prose = $('#prose');
-  if (!prose) return null;
-  const rect = prose.getBoundingClientRect();
-  const height = prose.offsetHeight;
-  const viewportHeight = window.innerHeight;
-  const total = height - viewportHeight * 0.5;
-  const seen = Math.min(Math.max(-rect.top + viewportHeight * 0.4, 0), Math.max(total, 1));
-  const pct = Math.max(0, Math.min(100, Math.round((seen / Math.max(total, 1)) * 100)));
-  const pos = computeScrollPosition({ rect, height, viewportHeight });
-  return { pct, pos };
-}
-
-function writeProgressMetrics(metrics) {
-  if (!metrics) return;
-  const { pct, pos } = metrics;
-  if (!readerState || readerState.lastProgressPct !== pct) {
-    if (readerState) readerState.lastProgressPct = pct;
-    const fill = $('#reader-progress-fill');
-    if (fill) fill.style.width = `${pct}%`;
-    const bar = $('.reader-progress');
-    if (bar) bar.setAttribute('aria-valuenow', String(pct));
-  }
-  if (readerState && pos !== null && readerState.scrollRestored) {
-    readerState.lastPosition = pos;
-  }
-}
-
-function updateProgressBar() {
-  writeProgressMetrics(readProgressMetrics());
-}
-
-function restoreScroll(position) {
-  if (!position || position < 0.02) {
-    if (readerState) readerState.scrollRestored = true;
-    return;
-  }
-  requestAnimationFrame(() => {
-    const prose = $('#prose');
-    if (!prose) return;
-    const target = prose.offsetTop + position * prose.offsetHeight - window.innerHeight * 0.3;
-    window.scrollTo({ top: Math.max(target, 0), behavior: 'instant' in window ? 'instant' : 'auto' });
-    if (readerState) {
-      readerState.scrollRestored = true;
-      readerState.lastPosition = position;
-    }
-    updateProgressBar();
-    if (position >= 0.08) toast('Resumed where you left off');
-  });
-}
+let readerAbortController = null;
+let readerFetchGen = 0;
 
 export function currentReaderProgress(slug) {
   if (!readerState || !readerState.article || readerState.article.slug !== slug) return null;
@@ -540,187 +101,144 @@ export async function saveProgress(slug, completed) {
       method: 'POST',
       body: { position, seconds, completed: finished },
     });
-    if (finished) {
-      if (readerState && readerState.article?.slug === slug) {
-        readerState.article.progress = {
-          ...(readerState.article.progress || {}),
-          completed_at: readerState.article.progress?.completed_at || new Date().toISOString(),
-          position,
-        };
-        const btn = $('#btn-done');
-        if (btn) {
-          btn.disabled = true;
-          btn.textContent = 'Finished';
-          btn.classList.remove('primary');
-        }
+    emitLibraryChanged();
+    if (finished && readerState && readerState.article?.slug === slug) {
+      readerState.article.progress = {
+        ...(readerState.article.progress || {}),
+        completed_at: readerState.article.progress?.completed_at || new Date().toISOString(),
+        position,
+      };
+      const btn = $('#btn-done');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Finished';
+        btn.classList.remove('primary');
       }
-      invalidateLibraryCache();
     }
-  } catch {}
-}
-
-function promoteStage(map, key, stage) {
-  if (!key) return;
-  const current = map[key];
-  if (!current || (STAGE_RANK[stage] ?? 0) > (STAGE_RANK[current] ?? 0)) {
-    map[key] = stage;
+  } catch (err) {
+    logWarn('reader', 'Failed to save reading progress', err, { slug });
   }
 }
 
-function refreshAdaptiveGlosses() {
-  const prose = $('#prose');
-  if (!prose || !readerState) return;
-  $$('.gloss', prose).forEach((glossEl) => {
-    const prev = glossEl.previousElementSibling;
-    if (!prev || !prev.classList.contains('es')) return;
-    const plainPrev = extractPlainText(prev);
-    const known = isSpanMature(plainPrev, readerState.knownStages, readerState.saved);
-    glossEl.classList.toggle('gloss-known', known);
-    if (known) {
-      const wordLabel = plainPrev.trim();
-      glossEl.setAttribute('tabindex', '0');
-      glossEl.setAttribute('role', 'button');
-      glossEl.setAttribute('aria-expanded', String(glossEl.classList.contains('gloss-peek')));
-      glossEl.setAttribute('aria-label', `Toggle gloss for ${wordLabel}`);
-      glossEl.title = 'Known word — hover or tap to peek';
-    } else {
-      glossEl.removeAttribute('tabindex');
-      glossEl.removeAttribute('role');
-      glossEl.removeAttribute('aria-expanded');
-      glossEl.removeAttribute('aria-label');
-      glossEl.removeAttribute('title');
-      glossEl.classList.remove('gloss-peek');
-    }
+export function hydrateInlineIpaCues(slug, options = {}) {
+  hydrateInlineIpaCuesForState(slug, readerState, {
+    ...options,
+    onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
   });
-  invalidateSectionOffsets();
 }
 
-function applySavedWordToProse({ term, lemma, word, stage = 'new' } = {}) {
-  if (!readerState) return;
-  const forms = [term, lemma, word].filter(Boolean);
-  const stages = readerState.knownStages;
-  const minStem = minStemLength();
-  for (const form of forms) {
-    const lower = String(form).toLowerCase();
-    readerState.saved.add(lower);
-    const folded = foldForCompare(form);
-    if (folded) {
-      promoteStage(stages.lemmas, folded, stage);
-      if (folded.length >= (minStem + 1)) {
-        const s = stemWord(form);
-        if (s.length >= minStem) promoteStage(stages.stems, s, stage);
-      }
-    }
-    const tokens = splitTargetTokens(String(form))
-      .filter((seg) => seg.isWord && seg.word)
-      .map((seg) => seg.word)
-      .filter((w) => !isTargetStopword(w));
-    for (const token of tokens) {
-      const f = foldForCompare(token);
-      if (f) promoteStage(stages.lemmas, f, stage);
-      if (f.length >= (minStem + 1)) {
-        const s = stemWord(token);
-        if (s.length >= minStem) promoteStage(stages.stems, s, stage);
-      }
-    }
+export function applySavedWordToProse(payload = {}, options = {}) {
+  applySavedWordToProseState(payload, {
+    ...options,
+    state: options.state || readerState,
+    onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
+    onHydrateIpa: hydrateInlineIpaCues,
+  });
+}
+
+export async function quickSaveWord(wordEl, slug, options = {}) {
+  return quickSaveWordAction(wordEl, slug, {
+    ...options,
+    state: options.state || readerState,
+    getSentenceContext: sentenceContextAround,
+    onApplied: (detail) => applySavedWordToProse(detail),
+  });
+}
+
+const ADAPTIVE_RUBY_KINDS = ['furigana', 'pinyin', 'hanja'];
+
+function renderFocusVocabItem(f, langDir, alreadySaved) {
+  const btn = focusSaveButtonState(f.es, alreadySaved);
+  return `
+      <div class="vocab-item">
+        <div class="vocab-body">
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
+        </div>
+        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' disabled' : ''}>${escapeHtml(btn.text)}</button>
+      </div>`;
+}
+
+function setAidPeek(el, expanded) {
+  if (!el) return false;
+  const next = Boolean(expanded);
+  el.classList?.toggle?.('aid-peek', next);
+  if (el.classList?.contains?.('gloss-known')) {
+    el.classList.toggle('gloss-peek', next);
   }
-
-  const prose = $('#prose');
-  if (!prose) return;
-  $$('.w', prose).forEach((el) => {
-    const w = el.dataset.word;
-    if (!w) return;
-    const mastery = wordMastery(w, stages, readerState.saved);
-    if (!mastery.stage) return;
-    el.classList.add('saved');
-    const prevStage = el.dataset.stage;
-    if (prevStage && prevStage !== mastery.stage) {
-      el.classList.remove(`stage-${prevStage}`);
-    }
-    el.classList.add(`stage-${mastery.stage}`);
-    el.dataset.stage = mastery.stage;
-    el.classList.toggle('stage-due', mastery.due);
-  });
-  refreshAdaptiveGlosses();
+  if (el.hasAttribute?.('aria-expanded')) {
+    el.setAttribute('aria-expanded', String(next));
+  }
+  return next;
 }
 
-async function quickSaveWord(wordEl, slug) {
+function toggleAidPeek(el) {
+  if (!el) return false;
+  const isOpen = Boolean(el.classList?.contains?.('aid-peek') || el.classList?.contains?.('gloss-peek'));
+  return setAidPeek(el, !isOpen);
+}
+
+function dismissAllAidPeeks(prose, { except = null } = {}) {
+  if (!prose || typeof prose.querySelectorAll !== 'function') return false;
+  const active = $$('.aid-peek, .gloss-peek', prose);
+  let dismissed = false;
+  for (const el of active) {
+    if (except && (el === except || el.contains?.(except))) continue;
+    setAidPeek(el, false);
+    dismissed = true;
+  }
+  return dismissed;
+}
+
+function rubyKindForElement(rubyEl) {
+  if (!rubyEl) return '';
+  if (rubyEl.dataset?.aidKind) return rubyEl.dataset.aidKind;
+  for (const kind of ADAPTIVE_RUBY_KINDS) {
+    if (rubyEl.classList?.contains?.(`aid-${kind}`)) return kind;
+  }
+  return '';
+}
+
+function isAdaptiveRubyKindActive(kind) {
+  if (!kind || typeof document === 'undefined') return false;
+  return Boolean(document.body?.classList?.contains?.(`aid-${kind}-adaptive`));
+}
+
+function hasHiddenAdaptiveRuby(wordEl) {
+  if (!wordEl || !wordEl.classList?.contains?.('stage-mature')) return false;
+  if (wordEl.classList?.contains?.('aid-peek')) return false;
+  const ruby = wordEl.querySelector?.('ruby');
+  const kind = rubyKindForElement(ruby);
+  return isAdaptiveRubyKindActive(kind);
+}
+
+function openWordLookup(wordEl, slug, pair) {
   const word = wordEl.dataset.word;
   if (!word) return;
-  const sentence = sentenceAround(wordEl);
-  let entry = localEntry(word, slug);
-  if (!entry) {
-    try {
-      const looked = await api('/api/word/lookup', {
-        method: 'POST',
-        body: {
-          term: word,
-          sentence: sentence || '',
-          slug: slug || null,
-        },
-      });
-      if (looked && !looked.error) entry = looked;
-    } catch {}
-  }
-  const termToSave = (entry && (entry.display || entry.term)) || word;
-  const lemmaToSave = (entry && (entry.lemma || entry.term)) || word.toLowerCase();
-  try {
-    await api('/api/word/save', {
-      method: 'POST',
-      body: {
-        term: termToSave,
-        lemma: lemmaToSave,
-        gloss: (entry && entry.gloss) || null,
-        pos: (entry && entry.pos) || null,
-        note: entry ? ([entry.sense, entry.note].filter(Boolean).join('. ') || null) : null,
-        reading: (entry && entry.reading) || null,
-        hanja: (entry && entry.hanja) || null,
-        ipa: (entry && entry.ipa) || null,
-        pronunciation_note: (entry && entry.pronunciation_note) || null,
-        article_slug: slug,
-        context: sentence,
-      },
-    });
-    applySavedWordToProse({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
-    emitWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new' });
-    toast(`Saved “${lemmaToSave || word}”`, 'ok');
-    refreshDuePill();
-  } catch (err) {
-    toast(err.message, 'err');
-  }
+  if (speechReader.active) pauseReading();
+  const { text: sentence, runs: contextRuns } = sentenceContextAround(wordEl);
+  lookupWord(word, sentence, slug, wordEl, readerState.saved, {
+    onSaved: applySavedWordToProse,
+    pair,
+    contextRuns,
+  });
 }
 
-function findWordInProse(word) {
-  const prose = $('#prose');
-  if (!prose || !word) return null;
-  const targetFolded = foldForCompare(word);
-  const minStem = minStemLength();
-  const targetStem = targetFolded.length >= (minStem + 1) ? stemWord(word) : '';
-  const words = $$('.w', prose);
-  const exact = words.find((el) => foldForCompare(el.dataset.word) === targetFolded);
-  if (exact) return exact;
-  if (targetStem.length >= minStem) {
-    return words.find((el) => {
-      const f = foldForCompare(el.dataset.word);
-      return f.length >= (minStem + 1) && stemWord(el.dataset.word) === targetStem;
-    }) || null;
-  }
-  return null;
-}
+function wireProseInteractions(prose, slug, pair) {
+  let lastPointerType = '';
 
-function pickNextLesson(articles, currentSlug) {
-  const others = (articles || []).filter((a) => a.slug !== currentSlug);
-  return others.find((a) => {
-    const p = a.progress || {};
-    return p.position > 0.02 && !p.completed;
-  }) || others.find((a) => !(a.progress || {}).completed) || null;
-}
+  prose.addEventListener('pointerdown', (event) => {
+    lastPointerType = event?.pointerType || '';
+  });
 
-function wireReader(article) {
-  const slug = article.slug;
-  const prose = $('#prose');
+  prose.addEventListener('touchstart', () => {
+    lastPointerType = 'touch';
+  }, { passive: true });
 
   prose.addEventListener('click', (event) => {
+    const pointerType = event?.pointerType || lastPointerType;
+    lastPointerType = '';
+    const isTouch = pointerType === 'touch' || pointerType === 'pen';
+
     const playBtn = event.target.closest('.sent-play');
     if (playBtn) {
       event.preventDefault();
@@ -729,15 +247,18 @@ function wireReader(article) {
       if (sent) readAloud(sent);
       return;
     }
-
     const glossEl = event.target.closest('.gloss.gloss-known');
     if (glossEl) {
       event.preventDefault();
-      const expanded = glossEl.classList.toggle('gloss-peek');
-      glossEl.setAttribute('aria-expanded', String(expanded));
+      toggleAidPeek(glossEl);
       return;
     }
-
+    const baseRuby = event.target.closest('.en ruby');
+    if (baseRuby && isAdaptiveRubyKindActive(rubyKindForElement(baseRuby))) {
+      event.preventDefault();
+      toggleAidPeek(baseRuby);
+      return;
+    }
     if (event.altKey) {
       const sent = event.target.closest('.sent');
       if (sent) {
@@ -746,23 +267,22 @@ function wireReader(article) {
         return;
       }
     }
-
     const wordEl = event.target.closest('.w');
-    if (!wordEl) return;
-    const word = wordEl.dataset.word;
-    if (!word) return;
-
+    if (!wordEl || !wordEl.dataset.word) return;
     if (event.shiftKey) {
       event.preventDefault();
       quickSaveWord(wordEl, slug);
       return;
     }
-
     if (window.getSelection()?.toString().trim()) return;
-
-    if (speechReader.active) pauseReading();
-    const sentence = sentenceAround(wordEl);
-    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse });
+    if (consumeDismissedPopoverAnchor(wordEl)) return;
+    if (isTouch && hasHiddenAdaptiveRuby(wordEl)) {
+      event.preventDefault();
+      dismissAllAidPeeks(prose, { except: wordEl });
+      setAidPeek(wordEl, true);
+      return;
+    }
+    openWordLookup(wordEl, slug, pair);
   });
 
   prose.addEventListener('keydown', (event) => {
@@ -770,24 +290,27 @@ function wireReader(article) {
     const glossEl = event.target.closest('.gloss.gloss-known');
     if (glossEl) {
       event.preventDefault();
-      const expanded = glossEl.classList.toggle('gloss-peek');
-      glossEl.setAttribute('aria-expanded', String(expanded));
+      toggleAidPeek(glossEl);
+      return;
+    }
+    const baseRuby = event.target.closest('.en ruby');
+    if (baseRuby && isAdaptiveRubyKindActive(rubyKindForElement(baseRuby))) {
+      event.preventDefault();
+      toggleAidPeek(baseRuby);
       return;
     }
     const wordEl = event.target.closest('.w');
-    if (!wordEl) return;
-    const word = wordEl.dataset.word;
-    if (!word) return;
+    if (!wordEl || !wordEl.dataset.word) return;
     event.preventDefault();
     if (event.shiftKey && event.key === 'Enter') {
       quickSaveWord(wordEl, slug);
       return;
     }
-    if (speechReader.active) pauseReading();
-    const sentence = sentenceAround(wordEl);
-    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse });
+    openWordLookup(wordEl, slug, pair);
   });
+}
 
+function wireRailAndActions(slug, pair) {
   $$('.rail [data-save-term]').forEach((button) => button.addEventListener('click', async (event) => {
     event.stopPropagation();
     try {
@@ -798,6 +321,7 @@ function wireReader(article) {
           term,
           gloss: button.dataset.saveGloss || null,
           reading: button.dataset.saveReading || null,
+          hanja: button.dataset.saveHanja || null,
           article_slug: slug,
         },
       });
@@ -805,21 +329,21 @@ function wireReader(article) {
         applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
         emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
       }
-      button.textContent = 'Saved';
-      button.disabled = true;
+      applyFocusSaveButtonState(button, term, true);
       toast(`Saved “${term}”. Your deck now holds ${result.total} words.`);
       refreshDuePill();
     } catch (err) { toast(err.message, 'err'); }
   }));
 
   $$('[data-look]', $('#view')).forEach((chip) => chip.addEventListener('click', () => {
-    const matchEl = findWordInProse(chip.dataset.look);
-    const context = matchEl ? sentenceAround(matchEl) : '';
-    lookupWord(chip.dataset.look, context, slug, chip, readerState.saved, { onSaved: applySavedWordToProse });
+    const matchEl = findWordInProse(chip.dataset.look, readerState?.pair || null);
+    const ctx = matchEl ? sentenceContextAround(matchEl) : { text: '', runs: [] };
+    lookupWord(chip.dataset.look, ctx.text, slug, chip, readerState.saved, {
+      onSaved: applySavedWordToProse,
+      pair,
+      contextRuns: ctx.runs,
+    });
   }));
-
-  wireSelectionBar(slug);
-  wireToc(article);
 
   $('#btn-done').addEventListener('click', async () => {
     const btn = $('#btn-done');
@@ -837,7 +361,7 @@ function wireReader(article) {
           position: 1,
         };
       }
-      invalidateLibraryCache();
+      emitLibraryChanged();
       btn.textContent = 'Finished';
       btn.classList.remove('primary');
       toast('Marked as finished', 'ok');
@@ -848,165 +372,113 @@ function wireReader(article) {
   });
 
   $('#btn-share').addEventListener('click', () => downloadShare(slug));
+}
+
+function wireReader(article, pair = null) {
+  const slug = article.slug;
+  const prose = $('#prose');
+  if (readerState) readerState.wordIndex = buildProseWordIndex(prose, pair);
+  syncAdaptiveRubyTriggers(prose);
+
+  wireProseInteractions(prose, slug, pair);
+  wireRailAndActions(slug, pair);
+  wireSelectionBar(slug, pair);
+  wireToc(article, readerState);
 
   if (activeScrollCleanup) {
     activeScrollCleanup();
     activeScrollCleanup = null;
   }
 
-  let lastSaved = 0;
-  let scrollRafId = null;
-  let scrollUsingRaf = false;
+  const scrollCtl = createScrollController({
+    getReaderState: () => readerState,
+    slug,
+    onAutoSave: saveProgress,
+  });
 
-  const cancelScrollFrame = () => {
-    if (scrollRafId === null) return;
-    const id = scrollRafId;
-    const wasRaf = scrollUsingRaf;
-    scrollRafId = null;
-    scrollUsingRaf = false;
-    if (wasRaf && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(id);
-    } else {
-      clearTimeout(id);
-    }
-  };
-
-  const cleanupToc = () => {
-    if (readerState && typeof readerState.tocCleanup === 'function') {
-      readerState.tocCleanup();
-      readerState.tocCleanup = null;
-    }
-  };
-
-  const flushScrollFrame = () => {
-    scrollRafId = null;
-    scrollUsingRaf = false;
-    // Read phase: gather all layout geometry before mutating the DOM.
-    const metrics = readProgressMetrics();
-    let nextSectionIndex = null;
-    if (readerState && readerState.sectionEntries && readerState.sectionEntries.length) {
-      const scrollY = window.scrollY || 0;
-      refreshSectionOffsets(scrollY);
-      nextSectionIndex = findCurrentSectionIndex(readerState.sectionEntries, scrollY + 120);
-    }
-    // Write phase: update progress bar and active TOC link only when changed.
-    writeProgressMetrics(metrics);
-    if (nextSectionIndex !== null) {
-      applyCurrentSection(nextSectionIndex);
-    }
-    const now = Date.now();
-    if (now - lastSaved > 6000 && readerState && Math.round((now - readerState.startedAt) / 1000) >= 3) {
-      lastSaved = now;
-      saveProgress(slug, false);
-    }
-  };
-
-  const onScroll = () => {
-    if (scrollRafId !== null) return;
-    if (typeof requestAnimationFrame === 'function') {
-      scrollUsingRaf = true;
-      scrollRafId = requestAnimationFrame(flushScrollFrame);
-    } else {
-      scrollUsingRaf = false;
-      scrollRafId = setTimeout(flushScrollFrame, 16);
-    }
-  };
-
-  // Subscribe to diglota:reading-mode-changed via typed events helper.
   const handleReadingModeChanged = (event) => {
     const mode = event?.detail?.readingMode || prefs.readingMode;
-    prose.setAttribute('dir', proseDirection(mode));
+    prose.setAttribute('dir', proseDirection(mode, pair || undefined));
   };
-
-  const handleReaderKeydown = (event) => {
-    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || '')
-      || Boolean(event.target && event.target.isContentEditable);
-    const palette = $('#palette');
-    const modal = $('#modal');
-    if (typing || (palette && !palette.hidden) || (modal && !modal.hidden)) return;
-    if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
-
-    const langLabel = targetName();
-    const baseLabel = baseName();
-    const key = event.key.toLowerCase();
-    if (key === 'r') { toggleReading(); return; }
-    if (key === 'g') {
-      if (prefs.readingMode === 'target') return;
-      const order = ['adaptive', 'all', 'off'];
-      const next = order[(order.indexOf(prefs.glossMode) + 1) % order.length];
-      savePref('glossMode', next);
-      const label = next === 'adaptive' ? 'Glosses: adaptive' : (next === 'all' ? 'Glosses: all' : 'Glosses: off');
-      toast(label);
-      return;
-    }
-    if (key === 'f') {
-      const next = prefs.readingMode === 'fade' ? 'bilingual' : 'fade';
-      savePref('readingMode', next);
-      toast(next === 'fade' ? `Fading ${baseLabel}` : `${baseLabel} at full strength`);
-      return;
-    }
-    if (key === 'e') {
-      const next = prefs.readingMode === 'target' ? 'bilingual' : 'target';
-      savePref('readingMode', next);
-      toast(next === 'target' ? `${langLabel} only` : 'Diglot mode');
-      return;
-    }
-    if (key === 's') {
-      const selection = window.getSelection();
-      const plain = extractSelectionPlainText(selection);
-      if (plain) speak(plain, 'auto');
-      return;
-    }
-    if (speechReader.active || speechReader.paused) {
-      if (event.key === '[') {
-        event.preventDefault();
-        stepReading(-1);
-        return;
-      }
-      if (event.key === ']') {
-        event.preventDefault();
-        stepReading(1);
-        return;
-      }
-      if (event.key === '-' || event.key === '_') {
-        event.preventDefault();
-        const next = stepReadRate(-1);
-        toast(`Speed: ${next}×`);
-        return;
-      }
-      if (event.key === '=' || event.key === '+') {
-        event.preventDefault();
-        const next = stepReadRate(1);
-        toast(`Speed: ${next}×`);
-      }
+  const handleReaderKeydown = createReaderKeydownHandler({ pair });
+  const handlePeekDismissKeydown = (event) => {
+    if (event?.key !== 'Escape' || hasOpenOverlay()) return;
+    if (dismissAllAidPeeks(prose)) {
+      event.preventDefault?.();
     }
   };
+  const handlePeekOutsideClick = (event) => {
+    const target = event?.target || null;
+    if (!target) return;
+    const interactivePeek = target.closest?.('.aid-peek, .gloss-peek');
+    dismissAllAidPeeks(prose, { except: interactivePeek });
+  };
 
+  // Sync #prose dir when diglota:reading-mode-changed fires.
   const unsubscribeReadingMode = onReadingModeChanged(handleReadingModeChanged);
   document.addEventListener?.('keydown', handleReaderKeydown);
-  window.addEventListener('scroll', onScroll, { passive: true });
-  const unregister = registerRouteCleanup(() => {
-    cancelScrollFrame();
-    cleanupToc();
-    saveProgress(slug, false);
+  document.addEventListener?.('keydown', handlePeekDismissKeydown);
+  document.addEventListener?.('click', handlePeekOutsideClick);
+  window.addEventListener('scroll', scrollCtl.onScroll, { passive: true });
+
+  const detachListeners = () => {
+    scrollCtl.cancelScrollFrame();
+    scrollCtl.cleanupToc();
     unsubscribeReadingMode();
     document.removeEventListener?.('keydown', handleReaderKeydown);
-    window.removeEventListener('scroll', onScroll);
-    stopReading();
+    document.removeEventListener?.('keydown', handlePeekDismissKeydown);
+    document.removeEventListener?.('click', handlePeekOutsideClick);
+    window.removeEventListener('scroll', scrollCtl.onScroll);
+    if (readerState) readerState.wordIndex = null;
+  };
+
+  const unregister = registerRouteCleanup(() => {
+    detachListeners();
+    saveProgress(slug, false);
+    stopReading({ announceStatus: false });
+    setSpeechPair(null);
+    setReaderPair(null);
+    syncLanguageLabels();
+    applyPrefs();
     hideSelectionBar();
     activeScrollCleanup = null;
   });
+
   activeScrollCleanup = () => {
-    cancelScrollFrame();
-    cleanupToc();
-    unsubscribeReadingMode();
-    document.removeEventListener?.('keydown', handleReaderKeydown);
-    window.removeEventListener('scroll', onScroll);
+    detachListeners();
     unregister();
   };
 }
 
+function syncReaderModeLabels(articlePair) {
+  $('#reader-bar').hidden = false;
+  const fadeBtn = $('#btn-mode-fade');
+  if (fadeBtn) {
+    fadeBtn.textContent = `Fade ${baseName(articlePair)}`;
+    fadeBtn.title = `Fade ${baseName(articlePair)} (F)`;
+  }
+  const targetOnlyBtn = $('#btn-mode-target');
+  if (targetOnlyBtn) {
+    targetOnlyBtn.textContent = `${targetName(articlePair)} only`;
+    targetOnlyBtn.title = `Read ${targetName(articlePair)} only (E)`;
+  }
+}
+
 export async function viewReader(slug) {
+  if (readerAbortController) {
+    try { readerAbortController.abort(); } catch {}
+    readerAbortController = null;
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  readerAbortController = controller;
+  const gen = ++readerFetchGen;
+
+  registerRouteCleanup(() => {
+    if (readerAbortController === controller) readerAbortController = null;
+    try { controller?.abort(); } catch {}
+    readerFetchGen += 1;
+  });
+
   setActiveTab('library');
   const view = $('#view');
   view.className = 'view';
@@ -1014,42 +486,67 @@ export async function viewReader(slug) {
   view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading article…</span></div>';
   announce('Loading article…');
 
+  const glossaryReady = ensureGlossary(slug).catch((err) => {
+    logWarn('reader', 'Failed to preload glossary for reader', err, { slug });
+  });
+
   let article;
+  let articlePair;
   try {
-    article = await api(`/api/article/${encodeURIComponent(slug)}`);
+    article = await api(
+      `/api/article/${encodeURIComponent(slug)}`,
+      controller ? { signal: controller.signal } : {},
+    );
+    if (gen !== readerFetchGen) return;
+    articlePair = await ensureLanguagePairDetails(article.language_pair, api);
   } catch (err) {
+    if (err?.name === 'AbortError' || gen !== readerFetchGen) return;
+    view.setAttribute('aria-busy', 'false');
     view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
     return;
   } finally {
-    view.setAttribute('aria-busy', 'false');
+    if (readerAbortController === controller) readerAbortController = null;
+    if (gen === readerFetchGen) view.setAttribute('aria-busy', 'false');
   }
+  if (gen !== readerFetchGen) return;
 
   const progress = article.progress || {};
+  const globalPair = getLanguagePair();
+  const isCrossPair = Boolean(
+    article.language_pair
+    && String(articlePair.id || '').toLowerCase() !== String(globalPair.id || '').toLowerCase(),
+  );
   const knownStages = normalizeKnownStages(article.known_stages);
   const savedSet = new Set((article.known || []).map((w) => String(w).toLowerCase()));
   readerState = {
     article,
+    pair: articlePair,
     startedAt: Date.now(),
     saved: savedSet,
     knownStages,
     lastPosition: Number(progress.position || 0),
     scrollRestored: false,
   };
-  ensureGlossary();
-  $('#reader-bar').hidden = false;
+  setSpeechPair(articlePair);
+  setReaderPair(articlePair);
+  syncReaderModeLabels(articlePair);
   clearReadingModeClasses();
   applyPrefs();
 
-  const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet)).join('');
-  const rail = renderRail(article);
+  const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet, articlePair)).join('');
+  const rail = renderRail(article, articlePair, knownStages, savedSet, { renderFocusItem: renderFocusVocabItem });
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const knownPct = Math.round((text.token_ratio || 0) * 100);
-  const langLabel = targetName();
+  const langLabel = targetName(articlePair);
   const safeArticleUrl = safeHttpUrl(article.url);
   const ratio = Math.round((article.stats?.target_ratio ?? article.stats?.spanish_ratio ?? 0) * 100);
   const next = article.next_lesson || null;
   const isFinished = Boolean(progress.completed_at);
+  const crossPairBadge = isCrossPair
+    ? `<span class="chip accent" data-reader-pair="${escapeHtml(articlePair.id)}" title="Reading in ${escapeHtml(pairLabel(articlePair))} while your active pair remains ${escapeHtml(pairLabel(globalPair))}">${escapeHtml(pairLabel(articlePair))}</span>`
+    : '';
+  const unknownChipAttrs = targetTextAttrs(articlePair);
 
   view.innerHTML = `
     <div class="reader-wrap ${rail ? 'has-rail' : ''}">
@@ -1058,6 +555,7 @@ export async function viewReader(slug) {
           <h1>${escapeHtml(article.title)}</h1>
           ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
           <div class="source">
+            ${crossPairBadge}
             ${safeArticleUrl ? `<a href="${escapeHtml(safeArticleUrl)}" target="_blank" rel="noopener">${escapeHtml(hostOf(safeArticleUrl))}</a>` : ''}
             <span>${article.stats.words} words</span>
             <span>${ratio}% ${escapeHtml(langLabel)}</span>
@@ -1066,11 +564,11 @@ export async function viewReader(slug) {
             <strong>${knownPct}%</strong> of the ${escapeHtml(langLabel)} words here are already in your deck.
             ${escapeHtml(coverage.advice || '')}
             ${(text.unknown || []).length ? `<div class="unknown-words"><span class="muted">New to you</span>
-              ${text.unknown.slice(0, 10).map((word) => `<button type="button" class="chip" ${targetLangAttr()} data-look="${escapeHtml(word)}">${escapeHtml(word)}</button>`).join('')}
+              ${text.unknown.slice(0, 10).map((word) => `<button type="button" class="chip" ${unknownChipAttrs} data-look="${escapeHtml(word)}">${escapeHtml(word)}</button>`).join('')}
             </div>` : ''}
           </div>` : ''}
         </div>
-        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode)}">${blocks}</div>
+        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}">${blocks}</div>
 
         <div class="article-foot">
           <div class="row article-foot-actions">
@@ -1089,26 +587,15 @@ export async function viewReader(slug) {
       ${rail}
     </div>`;
 
-  wireReader(article);
-  ensureGlossary().then(() => hydrateInlineIpaCues(slug)).catch(() => {});
-  restoreScroll(progress.position);
-  updateProgressBar();
-}
-
-function hydrateInlineIpaCues(slug) {
-  if (!activeReadingAids().some((aid) => aid.id === 'ipa')) return;
-  const prose = $('#prose');
-  if (!prose || !readerState || readerState.article?.slug !== slug) return;
-  $$('.w', prose).forEach((el) => {
-    if (el.nextElementSibling && el.nextElementSibling.classList.contains('ipa-cue')) return;
-    const word = el.dataset.word;
-    if (!word) return;
-    const entry = localEntry(word, slug);
-    if (!entry || !entry.ipa) return;
-    const cue = document.createElement('span');
-    cue.className = 'ipa-cue';
-    cue.textContent = String(entry.ipa);
-    el.insertAdjacentElement('afterend', cue);
-  });
-  invalidateSectionOffsets();
+  wireReader(article, articlePair);
+  glossaryReady
+    .then(() => {
+      if (gen !== readerFetchGen) return;
+      hydrateInlineIpaCues(slug);
+    })
+    .catch((err) => {
+      logWarn('reader', 'Failed to hydrate reader IPA cues', err, { slug });
+    });
+  restoreScroll(readerState, progress.position);
+  updateProgressBar(readerState);
 }

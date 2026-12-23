@@ -32,24 +32,37 @@ class ReadingRepo:
         skip: frozenset[str] | set[str] = frozenset(),
         language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> list[dict[str, Any]]:
-        pair_clause = " AND l.language_pair = ?" if language_pair else ""
-        params: list[Any] = []
+        fetch_limit = limit * 4 if skip else limit
         if language_pair:
-            params.append(language_pair)
-        params += [minimum, limit * 4 if skip else limit]
-        rows = self._db.conn.execute(
-            f"""SELECT l.lemma, COUNT(*) AS times,
-                       MAX(l.term) AS term, MAX(l.gloss) AS gloss,
-                       MAX(l.context) AS context, MAX(l.article_slug) AS article_slug
-                  FROM lookups l
-                  LEFT JOIN words w ON w.lemma = l.lemma AND w.language_pair = l.language_pair
-                 WHERE w.id IS NULL{pair_clause}
-                 GROUP BY l.lemma
-                HAVING times >= ?
-                 ORDER BY times DESC, term ASC
-                 LIMIT ?""",
-            params,
-        ).fetchall()
+            rows = self._db.conn.execute(
+                """SELECT ls.lemma, ls.times, ls.term, ls.gloss, ls.context, ls.article_slug
+                     FROM lookup_stats ls
+                    WHERE ls.language_pair = ?
+                      AND ls.times >= ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM words w
+                           WHERE w.language_pair = ls.language_pair AND w.lemma = ls.lemma
+                      )
+                    ORDER BY ls.times DESC, ls.term ASC
+                    LIMIT ?""",
+                (language_pair, minimum, fetch_limit),
+            ).fetchall()
+        else:
+            rows = self._db.conn.execute(
+                """SELECT ls.lemma, SUM(ls.times) AS times,
+                          MAX(ls.term) AS term, MAX(ls.gloss) AS gloss,
+                          MAX(ls.context) AS context, MAX(ls.article_slug) AS article_slug
+                     FROM lookup_stats ls
+                    WHERE NOT EXISTS (
+                          SELECT 1 FROM words w
+                           WHERE w.language_pair = ls.language_pair AND w.lemma = ls.lemma
+                      )
+                    GROUP BY ls.lemma
+                   HAVING SUM(ls.times) >= ?
+                    ORDER BY SUM(ls.times) DESC, term ASC
+                    LIMIT ?""",
+                (minimum, fetch_limit),
+            ).fetchall()
         out = [dict(r) for r in rows]
         if skip:
             lowered = {word.lower() for word in skip}
@@ -57,12 +70,11 @@ class ReadingRepo:
         return out[:limit]
 
     def lookup_count(self, lemma: str, *, language_pair: str = DEFAULT_PAIR_ID) -> int:
-        return int(
-            self._db.conn.execute(
-                "SELECT COUNT(*) FROM lookups WHERE language_pair = ? AND lemma = ?",
-                (language_pair, lemma.strip().lower()),
-            ).fetchone()[0]
-        )
+        row = self._db.conn.execute(
+            "SELECT times FROM lookup_stats WHERE language_pair = ? AND lemma = ?",
+            (language_pair, lemma.strip().lower()),
+        ).fetchone()
+        return int(row[0]) if row is not None else 0
 
     def progress_for(self, slug: str, *, language_pair: str = DEFAULT_PAIR_ID) -> dict[str, Any]:
         row = self._db.conn.execute(
@@ -152,8 +164,21 @@ class ReadingRepo:
         days = {
             row[0]
             for row in self._db.conn.execute(
-                "SELECT DISTINCT substr(at, 1, 10) FROM events WHERE language_pair = ?",
-                (language_pair,),
+                """WITH RECURSIVE distinct_days(day) AS (
+                       SELECT MAX(substr(at, 1, 10))
+                         FROM events
+                        WHERE language_pair = ?
+                       UNION ALL
+                       SELECT (
+                           SELECT MAX(substr(at, 1, 10))
+                             FROM events
+                            WHERE language_pair = ? AND substr(at, 1, 10) < distinct_days.day
+                       )
+                         FROM distinct_days
+                        WHERE distinct_days.day IS NOT NULL
+                   )
+                   SELECT day FROM distinct_days WHERE day IS NOT NULL""",
+                (language_pair, language_pair),
             )
         }
         if not days:
@@ -179,14 +204,13 @@ class ReadingRepo:
     ) -> dict[str, Any]:
         stage_rows = self._db.conn.execute(
             """SELECT CASE
-                          WHEN c.interval_days >= 21 THEN 'mature'
-                          WHEN c.reps >= 1 AND c.interval_days >= 1 THEN 'young'
-                          WHEN c.reps >= 1 OR c.state IN ('learning', 'relearning') THEN 'learning'
+                          WHEN interval_days >= 21 THEN 'mature'
+                          WHEN reps >= 1 AND interval_days >= 1 THEN 'young'
+                          WHEN reps >= 1 OR state IN ('learning', 'relearning') THEN 'learning'
                           ELSE 'new'
                       END AS stage, COUNT(*) AS n
-                 FROM cards c
-                 JOIN words w ON w.id = c.word_id
-                WHERE w.language_pair = ?
+                 FROM cards
+                WHERE language_pair = ?
                 GROUP BY stage""",
             (language_pair,),
         ).fetchall()
@@ -196,18 +220,14 @@ class ReadingRepo:
         tomorrow_start = (today + timedelta(days=1)).isoformat()
         reviews_today = self._db.conn.execute(
             """SELECT COUNT(*)
-                 FROM reviews r
-                 JOIN cards c ON c.id = r.card_id
-                 JOIN words w ON w.id = c.word_id
-                WHERE w.language_pair = ? AND r.reviewed_at >= ? AND r.reviewed_at < ?""",
+                 FROM reviews
+                WHERE language_pair = ? AND reviewed_at >= ? AND reviewed_at < ?""",
             (language_pair, today_start, tomorrow_start),
         ).fetchone()[0]
         total_reviews = self._db.conn.execute(
             """SELECT COUNT(*)
-                 FROM reviews r
-                 JOIN cards c ON c.id = r.card_id
-                 JOIN words w ON w.id = c.word_id
-                WHERE w.language_pair = ?""",
+                 FROM reviews
+                WHERE language_pair = ?""",
             (language_pair,),
         ).fetchone()[0]
         completed = self._db.conn.execute(

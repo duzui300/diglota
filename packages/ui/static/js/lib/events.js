@@ -4,9 +4,11 @@
 
 export const APP_EVENTS = Object.freeze({
   PAIR_CHANGED: 'diglota:pair-changed',
+  READER_PAIR_CHANGED: 'diglota:reader-pair-changed',
   WORD_SAVED: 'diglota:word-saved',
   LIBRARY_CHANGED: 'diglota:library-changed',
   READING_MODE_CHANGED: 'diglota:reading-mode-changed',
+  SWITCH_TO_PASTE: 'diglota:switch-to-paste',
 });
 
 export function emitEvent(type, detail) {
@@ -34,6 +36,14 @@ export function onPairChanged(handler) {
   return subscribeEvent(APP_EVENTS.PAIR_CHANGED, handler);
 }
 
+export function emitReaderPairChanged(pair) {
+  emitEvent(APP_EVENTS.READER_PAIR_CHANGED, { pair: pair || null, pairId: pair?.id || null });
+}
+
+export function onReaderPairChanged(handler) {
+  return subscribeEvent(APP_EVENTS.READER_PAIR_CHANGED, handler);
+}
+
 export function emitWordSaved(detail) {
   emitEvent(APP_EVENTS.WORD_SAVED, detail);
 }
@@ -56,4 +66,12 @@ export function emitReadingModeChanged(readingMode) {
 
 export function onReadingModeChanged(handler) {
   return subscribeEvent(APP_EVENTS.READING_MODE_CHANGED, handler);
+}
+
+export function emitSwitchToPaste(detail) {
+  emitEvent(APP_EVENTS.SWITCH_TO_PASTE, detail);
+}
+
+export function onSwitchToPaste(handler) {
+  return subscribeEvent(APP_EVENTS.SWITCH_TO_PASTE, handler);
 }

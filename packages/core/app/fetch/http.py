@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import codecs
-import json
 import re
 import urllib.parse
-from typing import Any
 
 from .. import net
 from ..languages import DEFAULT_PAIR, LanguagePair
@@ -27,12 +25,6 @@ _HTML_CONTENT_TYPES = (
     "application/xml",
     "text/xml",
     "text/plain",
-)
-_JSON_CONTENT_TYPES = (
-    "application/json",
-    "text/json",
-    "text/plain",
-    "*+json",
 )
 
 _SCHEME_PREFIX_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -342,40 +334,3 @@ def fetch_url(
         ) from None
 
     return decode_html_bytes(response.body, response.charset_hint), response.url
-
-
-def fetch_json(url: str, *, proxy: str | None = None, timeout: int = 20) -> Any:
-    cleaned = _normalize_fetch_url(url)
-    policy = net.HttpPolicy(
-        proxy=proxy,
-        allow_private=False,
-        pin_dns=True,
-        use_ephemeral_cookies=True,
-        max_wire_bytes=MAX_RESPONSE_BYTES,
-        max_decompressed_bytes=MAX_DECOMPRESSED_BYTES,
-        per_attempt_timeout=float(timeout),
-        total_deadline=max(float(timeout) * 2.0, 40.0),
-        max_attempts=3,
-    )
-    headers = {
-        "User-Agent": USER_AGENT,
-        "Accept": "application/json, text/plain;q=0.8, */*;q=0.5",
-        "Accept-Encoding": net.supported_accept_encoding(),
-    }
-    try:
-        response = net.http_request(
-            cleaned,
-            method="GET",
-            headers=headers,
-            policy=policy,
-            allowed_content_types=_JSON_CONTENT_TYPES,
-        )
-    except net.NetError as exc:
-        raise FetchError(
-            str(exc),
-            code=exc.code,
-            status_code=exc.status_code,
-            retryable=exc.retryable,
-        ) from None
-    text = decode_html_bytes(response.body, response.charset_hint)
-    return json.loads(text)

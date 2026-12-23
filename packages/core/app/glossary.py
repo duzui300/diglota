@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .diglot import Article
-from .languages import DEFAULT_PAIR, LanguagePair, fold_text, get_pair_or_default
+from .languages import DEFAULT_PAIR, LanguagePair, deterministic_ipa, fold_text, get_pair_or_default
 
 # Words too common to be worth an entry: auto-folded in ``app.languages``.
 _STOP = DEFAULT_PAIR.target.folded_function_words
@@ -135,10 +135,11 @@ class Glossary:
     def _add(self, entry: Entry, *, pair: LanguagePair | None = None) -> None:
         if not entry.gloss or not entry.term:
             return
+        resolved_pair = pair or self.pair
         dedup_key = (entry.term, entry.gloss, entry.article)
         build_seen = getattr(self, "_build_seen", None)
         mutated = False
-        for key in self.keys_for(entry.term, pair=pair or self.pair):
+        for key in self.keys_for(entry.term, pair=resolved_pair):
             bucket = self.entries.setdefault(key, [])
             if build_seen is not None:
                 seen = build_seen.setdefault(key, set())
@@ -155,6 +156,8 @@ class Glossary:
                 bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
                 mutated = True
         if mutated:
+            if not entry.ipa:
+                entry.ipa = deterministic_ipa(entry.term, resolved_pair.target.code)
             self._compact_keys_cache = None
             self._entry_count_cache = None
 
@@ -206,7 +209,7 @@ class Glossary:
             if item.en:
                 self._add(Entry(term=item.es, gloss=item.en, source="focus",
                                 article=article.slug, article_title=article.title,
-                                reading=item.reading), pair=pair)
+                                reading=item.reading, hanja=item.hanja), pair=pair)
 
         # 2. The post-reading vocabulary box.
         min_word_len = target.min_word_length
@@ -276,7 +279,7 @@ class Glossary:
             pair = get_pair_or_default(word_pair_id)
         reading = (word.get("reading") or None)
         hanja = (word.get("hanja") or None)
-        ipa = (word.get("ipa") or None)
+        ipa = word.get("ipa") or None
         pronunciation_note = (word.get("pronunciation_note") or None)
         entry = Entry(
             term=term, gloss=gloss, source="your deck",

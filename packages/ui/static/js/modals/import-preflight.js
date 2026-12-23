@@ -1,7 +1,7 @@
-import { $, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
+import { $, announce, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel } from '../lib/language.js';
-import { primaryLangSubtag } from '../lib/text-utils.js';
+import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel, targetCode } from '../lib/language.js';
+import { findMatchingLanguagePair, primaryLangSubtag } from '../lib/text-utils.js';
 
 export { primaryLangSubtag };
 
@@ -22,44 +22,58 @@ function buildLangMismatchHtml(detectedLang) {
   const detectedSubtag = primaryLangSubtag(detectedLang);
   const activeBaseSubtag = primaryLangSubtag(baseCode());
   if (!detectedSubtag || !activeBaseSubtag || detectedSubtag === activeBaseSubtag) return '';
-  const matchingPair = getAvailablePairs().find((p) => primaryLangSubtag(p.base?.code) === detectedSubtag);
+  const matchingPair = findMatchingLanguagePair(detectedLang, baseCode(), targetCode(), getAvailablePairs());
   const switchBtn = matchingPair
     ? `<button type="button" class="btn sm" data-preflight-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(pairLabel(matchingPair))}</button>`
     : '';
   return `
-    <div class="import-lang-mismatch" role="status">
+    <div class="import-lang-mismatch">
       <span>This article looks like <strong>${escapeHtml(detectedLang)}</strong>, but your active pair starts from <strong>${escapeHtml(baseName())}</strong> (${escapeHtml(pairLabel(getLanguagePair()))}).</span>
       ${switchBtn}
     </div>`;
 }
 
-export function renderPreflightResult(mode, inspected) {
+export function renderPreflightResult(mode, inspected, { silent = false } = {}) {
   const host = preflightHostFor(mode);
   if (!host) return;
   if (!inspected) {
-    host.hidden = true;
     host.innerHTML = '';
     return;
   }
+  const title = inspected.title || 'Untitled';
+  const words = Number(inspected.words || 0);
+  const paragraphs = Number(inspected.paragraphs || 0);
   const warnings = Array.isArray(inspected.warnings) ? inspected.warnings.filter(Boolean) : [];
   const warningsHtml = warnings.length
     ? `<div class="import-preflight-warnings">${warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('')}</div>`
     : '';
+  const mismatchHtml = buildLangMismatchHtml(inspected.lang);
   host.hidden = false;
   host.innerHTML = `
     <div class="import-preflight-card" data-preflight-ok="1">
-      <h3 class="import-preflight-title">${escapeHtml(inspected.title || 'Untitled')}</h3>
-      <div class="import-preflight-meta">${Number(inspected.words || 0).toLocaleString()} words · ${Number(inspected.paragraphs || 0)} paragraphs · Ready to weave</div>
+      <h3 class="import-preflight-title">${escapeHtml(title)}</h3>
+      <div class="import-preflight-meta">${words.toLocaleString()} words · ${paragraphs} paragraphs · Ready to weave</div>
       ${inspected.excerpt ? `<p class="import-preflight-excerpt">${escapeHtml(inspected.excerpt)}</p>` : ''}
       ${warningsHtml}
     </div>
-    ${buildLangMismatchHtml(inspected.lang)}`;
+    ${mismatchHtml}`;
+
+  if (!silent) {
+    const mismatchNote = mismatchHtml
+      ? ` Detected ${inspected.lang}, which differs from your active base language ${baseName()}.`
+      : '';
+    announce(
+      `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${mismatchNote}`,
+      { politeness: 'polite' },
+    );
+  }
 
   const switchBtn = $('[data-preflight-switch-pair]', host);
   if (switchBtn) {
     switchBtn.addEventListener('click', () => {
       const pairSelect = $('#import-pair-select');
       if (pairSelect) {
+        if (pairSelect.dataset) pairSelect.dataset.switchSource = 'preflight';
         pairSelect.value = switchBtn.dataset.preflightSwitchPair;
         pairSelect.dispatchEvent(new Event('change'));
       }
@@ -73,10 +87,11 @@ export function renderPreflightError(mode, err, failedUrl, { applyImportMode, re
   const message = err?.message || 'Could not inspect this article.';
   host.hidden = false;
   host.innerHTML = `
-    <div class="import-preflight-card is-error" role="alert">
+    <div class="import-preflight-card is-error">
       <p class="small" style="margin:0;color:var(--bad)">${escapeHtml(message)}</p>
       ${mode === 'link' ? '<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="import-preflight-paste">Switch to Paste</button></div>' : ''}
     </div>`;
+  announce(message, { politeness: 'assertive' });
   const pasteBtn = $('#import-preflight-paste', host);
   if (pasteBtn) {
     pasteBtn.addEventListener('click', () => {
@@ -109,24 +124,51 @@ function readPreflightInputs(mode) {
 }
 
 function setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit) {
-  if (previewBtn) { previewBtn.disabled = true; previewBtn.innerHTML = '<span class="spinner"></span> checking…'; }
+  if (previewBtn) { previewBtn.disabled = true; previewBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…'; }
   if (submitBtn && !fromSubmit) submitBtn.disabled = true;
   const host = preflightHostFor(mode);
   if (host) {
     host.hidden = false;
-    host.innerHTML = '<div class="import-preflight-card"><span class="spinner"></span> Inspecting article…</div>';
+    host.innerHTML = '<div class="import-preflight-card"><span class="spinner" aria-hidden="true"></span> Inspecting article…</div>';
   }
+  announce('Inspecting article…', { politeness: 'polite' });
 }
 
 export function createPreflightRunner({ preflightState, applyImportMode, resetSubmitButton, isFileBlocked }) {
-  return async (mode, { fromSubmit = false } = {}) => {
-    if (preflightState.inFlight) return null;
+  let preflightSeq = 0;
+  let activeController = null;
+  let activePreviewBtn = null;
+  let activePrevLabel = '';
+
+  const cancel = () => {
+    preflightSeq += 1;
+    if (activeController) {
+      try { activeController.abort(); } catch {}
+      activeController = null;
+    }
+    preflightState.inFlight = false;
+    if (activePreviewBtn) {
+      activePreviewBtn.disabled = false;
+      activePreviewBtn.textContent = activePrevLabel;
+      activePreviewBtn = null;
+      activePrevLabel = '';
+    }
+  };
+
+  const run = async (mode, { fromSubmit = false } = {}) => {
     const inputs = readPreflightInputs(mode);
     if (!inputs) return null;
+
+    cancel();
+    const seq = ++preflightSeq;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeController = controller;
 
     const { isLink, url, text } = inputs;
     const previewBtn = isLink ? $('#import-preview-btn') : $('#import-paste-preview-btn');
     const prevLabel = previewBtn ? previewBtn.textContent : '';
+    activePreviewBtn = previewBtn;
+    activePrevLabel = prevLabel;
     const submitBtn = $('#import-go');
     const submitWasDisabled = submitBtn ? submitBtn.disabled : false;
     preflightState.inFlight = true;
@@ -134,6 +176,7 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
     try {
       const inspected = await api('/api/import/inspect', {
         method: 'POST',
+        ...(controller ? { signal: controller.signal } : {}),
         body: {
           url: isLink ? url : null,
           text: isLink ? null : text,
@@ -141,19 +184,31 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
           title_hint: $('#import-title')?.value.trim() || null,
         },
       });
+      if (seq !== preflightSeq) return null;
       preflightState.lastKey = isLink ? `link:${url}` : `paste:${text.slice(0, 200)}:${text.length}`;
       preflightState.lastData = { mode, inspected };
       renderPreflightResult(mode, inspected);
       return inspected;
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== preflightSeq) return null;
       preflightState.lastKey = '';
       preflightState.lastData = null;
       renderPreflightError(mode, err, url, { applyImportMode, resetSubmitButton });
       return null;
     } finally {
-      preflightState.inFlight = false;
-      if (previewBtn) { previewBtn.disabled = false; previewBtn.textContent = prevLabel; }
-      if (submitBtn && !fromSubmit && !submitWasDisabled) submitBtn.disabled = isFileBlocked();
+      if (seq === preflightSeq) {
+        if (activeController === controller) activeController = null;
+        preflightState.inFlight = false;
+        if (previewBtn) { previewBtn.disabled = false; previewBtn.textContent = prevLabel; }
+        activePreviewBtn = null;
+        activePrevLabel = '';
+        if (submitBtn && !fromSubmit && !submitWasDisabled) {
+          submitBtn.disabled = Boolean(preflightState.submitting) || isFileBlocked();
+        }
+      }
     }
   };
+
+  run.cancel = cancel;
+  return run;
 }

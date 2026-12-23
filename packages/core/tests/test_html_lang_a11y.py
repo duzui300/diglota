@@ -60,12 +60,14 @@ globalThis.document = {
 const {
   baseCode,
   baseLangAttr,
+  baseTextAttrs,
   dictionaryForm,
   setLanguagePair,
   setTargetLang,
   syncLanguageLabels,
   targetCode,
   targetLangAttr,
+  targetTextAttrs,
 } = await importLocal('packages/ui/static/js/lib/language.js');
 
 const {
@@ -135,21 +137,24 @@ for (const pair of PAIRS) {
   setLanguagePair(pair);
   syncLanguageLabels();
 
-  assert.equal(document.documentElement.lang, pair.base.code);
+  assert.equal(document.documentElement.lang, 'en');
   assert.equal(baseCode(), pair.base.code);
   assert.equal(targetCode(), pair.target.code);
   assert.equal(targetLangAttr(), `lang="${pair.target.code}"`);
   assert.equal(baseLangAttr(), `lang="${pair.base.code}"`);
+  assert.equal(targetTextAttrs(), `lang="${pair.target.code}" dir="ltr"`);
+  assert.equal(baseTextAttrs(), `lang="${pair.base.code}" dir="ltr"`);
 
   const targetEl = makeEl();
   assert.equal(setTargetLang(targetEl), targetEl);
   assert.equal(targetEl.getAttribute('lang'), pair.target.code);
+  assert.equal(targetEl.getAttribute('dir'), 'ltr');
   assert.equal(setTargetLang(null), null);
 
   const formHtml = dictionaryForm(pair.card);
   assert.equal(
     formHtml,
-    `<div class="form-of">${pair.labelText} <b lang="${pair.target.code}">${pair.card.lemma}</b></div>`,
+    `<div class="form-of">${pair.labelText} <b lang="${pair.target.code}" dir="ltr">${pair.card.lemma}</b></div>`,
   );
 
   const exampleHtml = weaveExampleHtml(pair.example, targetCode());
@@ -211,6 +216,7 @@ console.log('html lang a11y unit checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "html lang a11y unit checks passed" in proc.stdout
@@ -226,8 +232,10 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     )
 
     # Static accessible names in index.html match visible text and label icon-like buttons.
-    assert 'id="font-down" title="Smaller text" aria-label="Decrease text size"><span aria-hidden="true">A−</span>' in index_html
-    assert 'id="font-up" title="Larger text" aria-label="Increase text size"><span aria-hidden="true">A+</span>' in index_html
+    assert 'id="font-down" title="Smaller text" aria-label="Decrease text size"><svg ' in index_html
+    assert 'id="font-up" title="Larger text" aria-label="Increase text size"><svg ' in index_html
+    assert 'id="btn-read-aloud" aria-pressed="false" aria-controls="read-player"' in index_html
+    assert 'id="player-pos"></span>' in index_html
     assert 'id="player-prev" title="Previous sentence" aria-label="Previous sentence"><span aria-hidden="true">‹</span> Previous' in index_html
     assert 'id="player-stop" title="Stop reading aloud (Esc)" aria-label="Close read aloud">Close' in index_html
     assert 'id="player-rate" title="Playback speed (- / +)" aria-label="Playback speed 1.0×">1.0×' in index_html
@@ -240,8 +248,9 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     assert "formatPlaybackSpeedAriaLabel" in speech_js
 
     # <bdi> isolation and reading-mode-scoped #prose dir in reader.js.
-    assert '<bdi class="${classes}" ${targetLangAttr()}${targetDirAttr()}>${body}</bdi>' in reader_js
-    assert 'id="prose" dir="${proseDirection(prefs.readingMode)}"' in reader_js
+    assert '<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>' in reader_js
+    assert '<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>' in reader_js
+    assert 'id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}"' in reader_js
     assert "diglota:reading-mode-changed" in reader_js
 
     script = r"""
@@ -298,6 +307,7 @@ console.log('proseDirection unit checks passed');
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "proseDirection unit checks passed" in proc.stdout

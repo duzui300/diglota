@@ -1,7 +1,10 @@
-import { $, $$, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
+import { onPairChanged } from '../lib/events.js';
 import { prefs, refreshDuePill, savePref } from '../lib/state.js';
-import { getLanguagePair, getVoiceOverrides, setVoiceOverride, syncLanguageLabels } from '../lib/language.js';
+import { getLanguagePair, getVoiceOverrides, setVoiceOverride } from '../lib/language.js';
+import { syncLanguageLabels } from '../components/shell.js';
 import { refreshVoices, syncTtsConfig } from '../lib/speech.js';
 import { closeModal, openModal } from '../components/overlays.js';
 import { ttsSectionHtml, wireTtsSection } from './settings-tts.js';
@@ -193,45 +196,39 @@ function wirePresetGroup({ selector, attr, presets, urlId, modelId, keyId, resul
 }
 
 function wireQuitButton() {
-  $('#settings-quit').addEventListener('click', async (event) => {
-    const button = event.currentTarget;
-    if (button.dataset.armed !== '1') {
-      button.dataset.armed = '1';
-      button.classList.add('danger');
-      button.textContent = 'Quit the app?';
-      setTimeout(() => {
-        if (button.dataset.armed === '1') {
-          button.dataset.armed = '0';
-          button.classList.remove('danger');
-          button.textContent = 'Quit the app';
-        }
-      }, 3500);
-      return;
-    }
-    button.disabled = true;
-    try {
-      await api('/api/quit', { method: 'POST' });
-      closeModal();
-      toast('Stopped. Everything is saved. You can close this tab.');
-    } catch (err) {
-      button.disabled = false;
-      button.dataset.armed = '0';
-      button.classList.remove('danger');
-      button.textContent = 'Quit the app';
-      toast(err.message, 'err');
-    }
+  const button = $('#settings-quit');
+  if (!button) return;
+  bindConfirmAction(button, {
+    confirmText: 'Quit the app?',
+    confirmAriaLabel: 'Confirm quit the app',
+    confirmTitle: 'Click again to stop Diglota',
+    announceMessage: () => 'Confirm quit the app. Activate again to stop Diglota.',
+    onConfirm: async (_event, { disarm }) => {
+      button.disabled = true;
+      try {
+        await api('/api/quit', { method: 'POST' });
+        closeModal();
+        toast('Stopped. Everything is saved. You can close this tab.');
+      } catch (err) {
+        button.disabled = false;
+        disarm();
+        announce(err.message || 'Could not stop the app.', { politeness: 'assertive' });
+        toast(err.message, 'err');
+      }
+    },
   });
 }
 
 function buildSettingsPayload(selectedTtsProvider, activePair) {
+  const isNonRemoteTts = selectedTtsProvider === 'browser' || selectedTtsProvider === 'browser_neural';
   const body = {
     llm_base_url: $('#set-base-url').value.trim(),
     llm_model: $('#set-model').value.trim(),
     lookup_llm_base_url: $('#set-lookup-base-url').value.trim(),
     lookup_llm_model: $('#set-lookup-model').value.trim(),
     tts_provider: selectedTtsProvider,
-    tts_base_url: $('#set-tts-base-url')?.value.trim() || '',
-    tts_model: $('#set-tts-model')?.value.trim() || '',
+    tts_base_url: isNonRemoteTts ? '' : ($('#set-tts-base-url')?.value.trim() || ''),
+    tts_model: isNonRemoteTts ? '' : ($('#set-tts-model')?.value.trim() || ''),
   };
   const defaultKey = $('#set-key').value.trim();
   if (defaultKey) body.llm_api_key = defaultKey;
@@ -240,7 +237,7 @@ function buildSettingsPayload(selectedTtsProvider, activePair) {
   else if (!body.lookup_llm_base_url && !body.lookup_llm_model) body.lookup_llm_api_key = '';
   const ttsKey = $('#set-tts-key')?.value.trim();
   if (ttsKey) body.tts_api_key = ttsKey;
-  else if (selectedTtsProvider === 'browser' && !body.tts_base_url) body.tts_api_key = '';
+  else if ((selectedTtsProvider === 'browser' || selectedTtsProvider === 'browser_neural') && !body.tts_base_url) body.tts_api_key = '';
   setVoiceOverride('target', $('#set-tts-target-voice')?.value || '', activePair.id);
   setVoiceOverride('base', $('#set-tts-base-voice')?.value || '', activePair.id);
   body.tts_voices = getVoiceOverrides();
@@ -253,7 +250,10 @@ export async function openSettings() {
   try {
     [current, ttsVoicesPayload] = await Promise.all([
       api('/api/settings'),
-      api('/api/tts/voices').catch(() => null),
+      api('/api/tts/voices').catch((err) => {
+        logWarn('settings', 'Failed to load TTS voices', err);
+        return null;
+      }),
     ]);
   } catch (err) {
     toast(err.message, 'err');
@@ -263,7 +263,9 @@ export async function openSettings() {
   const llm = current.llm || {};
   const lookup = current.lookup_llm || {};
   const tts = current.tts || { provider: 'browser', ready: true, voices: {} };
-  const activePair = getLanguagePair();
+  let activePair = getLanguagePair();
+  let unsubscribePairChanged = null;
+  let ttsSection = null;
 
   openModal('Settings', `
     ${defaultAiSectionHtml(llm)}
@@ -275,7 +277,13 @@ export async function openSettings() {
       <span class="spacer"></span>
       <button type="button" class="btn ghost sm" id="settings-quit"
               title="Stop the local app server. Everything is already saved on disk.">Quit the app</button>
-    </div>`);
+    </div>`, {
+    onClose: () => {
+      unsubscribePairChanged?.();
+      unsubscribePairChanged = null;
+      ttsSection?.cleanup?.();
+    },
+  });
 
   const send = async (body, button, { reopen = false } = {}) => {
     const label = button.textContent;
@@ -285,8 +293,12 @@ export async function openSettings() {
       const fresh = await api('/api/settings', { method: 'POST', body });
       if (fresh.tts) {
         syncTtsConfig(fresh.tts);
-        if (fresh.tts.provider && fresh.tts.provider !== 'browser' && fresh.tts.ready) {
-          api('/api/tts/voices').then((v) => { if (v) syncTtsConfig(v); }).catch(() => {});
+        if (fresh.tts.provider && fresh.tts.provider !== 'browser' && fresh.tts.provider !== 'browser_neural' && fresh.tts.ready) {
+          api('/api/tts/voices')
+            .then((v) => { if (v) syncTtsConfig(v); })
+            .catch((err) => {
+              logWarn('settings', 'Failed to refresh TTS voices after save', err);
+            });
         }
       }
       refreshVoices();
@@ -310,7 +322,12 @@ export async function openSettings() {
     });
   }
 
-  const ttsSection = wireTtsSection({ tts, activePair, ttsVoicesPayload });
+  ttsSection = wireTtsSection({ tts, activePair, ttsVoicesPayload });
+
+  unsubscribePairChanged = onPairChanged(() => {
+    activePair = getLanguagePair();
+    ttsSection?.onPairChanged?.(activePair);
+  });
 
   $('#settings-save').addEventListener('click', () => {
     send(buildSettingsPayload(ttsSection.getSelectedProvider(), activePair), $('#settings-save'));

@@ -1,8 +1,45 @@
 import { api, invalidateGlossary } from './api.js';
-import { emitPairChanged, emitReadingModeChanged } from './events.js';
-import { activeReadingAids, hydrateLanguage } from './language.js';
+import { $ } from './dom.js';
+import { logWarn } from './diag.js';
+import { emitPairChanged, emitReaderPairChanged, emitReadingModeChanged } from './events.js';
+import {
+  activeReadingAids,
+  getLanguagePair,
+  hydrateLanguage,
+  syncLanguageLabels as defaultSyncLanguageLabels,
+} from './language-state.js';
 import { normalizeTheme } from './theme.js';
-import { syncActiveTab, syncDuePill, syncLanguageLabels, syncShellPrefs } from '../components/shell.js';
+
+function defaultSyncDuePill(status) {
+  if (typeof document === 'undefined' || !status) return;
+  const due = Number(status.due || 0);
+  const newReady = Number(status.new_ready || 0);
+  const reviewable = due + newReady;
+  const pill = $('#due-pill');
+  if (pill) {
+    pill.hidden = !reviewable;
+    pill.textContent = reviewable;
+  }
+  const subDue = $('#sub-tab-due-count');
+  if (subDue) {
+    subDue.hidden = !reviewable;
+    subDue.textContent = reviewable;
+  }
+}
+
+const shellHooks = {
+  syncActiveTab: () => {},
+  syncDuePill: defaultSyncDuePill,
+  syncLanguageLabels: defaultSyncLanguageLabels,
+  syncShellPrefs: () => {},
+};
+
+export function registerShellHooks(hooks = {}) {
+  if (typeof hooks.syncActiveTab === 'function') shellHooks.syncActiveTab = hooks.syncActiveTab;
+  if (typeof hooks.syncDuePill === 'function') shellHooks.syncDuePill = hooks.syncDuePill;
+  if (typeof hooks.syncLanguageLabels === 'function') shellHooks.syncLanguageLabels = hooks.syncLanguageLabels;
+  if (typeof hooks.syncShellPrefs === 'function') shellHooks.syncShellPrefs = hooks.syncShellPrefs;
+}
 
 export const store = {
   get(key, fallback) {
@@ -92,6 +129,24 @@ export const STAGE_ORDER = [
 ];
 
 let lastAppliedReadingMode = null;
+let readerPairOverride = null;
+
+export function getReaderPair() {
+  return readerPairOverride;
+}
+
+export function getEffectiveReadingAidPair() {
+  return readerPairOverride || getLanguagePair();
+}
+
+export function setReaderPair(pair) {
+  const next = (pair && typeof pair === 'object') ? pair : null;
+  const prev = readerPairOverride;
+  if (prev === next && (!prev || prev.id === next?.id)) return readerPairOverride;
+  readerPairOverride = next;
+  emitReaderPairChanged(next);
+  return readerPairOverride;
+}
 
 export function applyPrefs() {
   if (typeof document === 'undefined') return;
@@ -99,12 +154,12 @@ export function applyPrefs() {
   const readingMode = VALID_READING_MODES.has(prefs.readingMode) ? prefs.readingMode : 'bilingual';
   const glossMode = VALID_GLOSS_MODES.has(prefs.glossMode) ? prefs.glossMode : 'adaptive';
 
-  syncShellPrefs({
+  shellHooks.syncShellPrefs({
     theme,
     size: prefs.size,
     readingMode,
     glossMode,
-    readingAids: activeReadingAids(),
+    readingAids: activeReadingAids(getEffectiveReadingAidPair()),
     getReadingAidMode,
   });
 
@@ -126,22 +181,26 @@ export async function refreshDuePill() {
   try {
     const status = await api('/api/status');
     statusInfo = status;
-    syncDuePill(status);
+    shellHooks.syncDuePill(status);
     hydrateLanguage(status);
-    syncLanguageLabels();
-  } catch {}
+    shellHooks.syncLanguageLabels();
+    return status;
+  } catch (err) {
+    logWarn('state', 'Failed to refresh status', err);
+    return null;
+  }
 }
 
 export async function switchLanguagePair(pairId) {
   await api('/api/settings', { method: 'POST', body: { active_pair: pairId } });
   invalidateGlossary();
   await refreshDuePill();
-  syncLanguageLabels();
+  shellHooks.syncLanguageLabels();
   emitPairChanged(pairId);
 }
 
 export function setActiveTab(name) {
-  syncActiveTab(name);
+  shellHooks.syncActiveTab(name);
 }
 
 const routeCleanups = new Set();
@@ -157,6 +216,10 @@ export function registerRouteCleanup(fn) {
 export function runRouteCleanups() {
   for (const fn of [...routeCleanups]) {
     routeCleanups.delete(fn);
-    try { fn(); } catch {}
+    try {
+      fn();
+    } catch (err) {
+      logWarn('state', 'Route cleanup failed', err);
+    }
   }
 }

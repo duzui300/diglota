@@ -53,14 +53,14 @@ Good morning, **buenos días** (*good morning*).
 
 def test_builtin_pairs_include_en_ja_and_en_ko():
     pair_ids = {p.id for p in BUILTIN_PAIRS}
-    assert {"en-es", "en-fr", "ja-ko", "en-ja", "en-ko"}.issubset(pair_ids)
+    assert {"en-es", "en-fr", "ja-ko", "en-ja", "en-ko", "en-de", "en-zh"}.issubset(pair_ids)
     assert get_pair("en-ja") is EN_JA_PAIR
     assert get_pair("en-ko") is EN_KO_PAIR
 
 
 def test_library_catalogue_non_empty_for_all_builtin_pairs(tmp_path):
     lib = Library(corpus_dir(), tmp_path)
-    for pair_id in ("en-es", "en-fr", "ja-ko", "en-ja", "en-ko"):
+    for pair_id in ("en-es", "en-fr", "ja-ko", "en-ja", "en-ko", "en-de", "en-zh"):
         cat = lib.catalogue([], {}, pair_id=pair_id)
         assert len(cat) >= 3, f"{pair_id} catalogue unexpectedly thin: {len(cat)}"
 
@@ -69,7 +69,7 @@ def test_corpus_passes_strict_segment_qa():
     qa = _load_segment_qa()
     report = qa.run_qa(corpus_dir(), strict=True)
     assert report.errors == [], "Strict corpus QA failed:\n" + "\n".join(report.errors)
-    assert report.lesson_count >= 25
+    assert report.lesson_count >= 35
     assert report.suspect_rate <= qa.TOLERANCE
 
 
@@ -94,3 +94,176 @@ Hello **hola** (*hello*) world.
     assert any("missing required front-matter key 'Register'" in e for e in report.errors)
     assert any("missing CEFR levels" in e for e in report.errors)
     assert any("missing shelves" in e for e in report.errors)
+
+
+def test_strict_segment_qa_catches_gloss_dumps_and_punctuation_hosts(tmp_path):
+    qa = _load_segment_qa()
+    lesson = tmp_path / "dumped-gloss.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Gloss Dump
+- **Language Pair:** en-es
+- **Register:** essay
+- **Level:** A1
+- **Weave:** Mixed
+
+# Gloss Dump
+
+This is the (*dumped gloss*) sentence in English.
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("literal dumped gloss" in e or "gloss count mismatch" in e for e in report.errors), report.errors
+
+    # Also verify punctuation-only gloss host detection directly via _audit_article_glosses.
+    pair = get_pair("en-es")
+    fake_article = diglot.Article(
+        slug="punct-host",
+        title="Punct Host",
+        author=None,
+        url=None,
+        preview=None,
+        date=None,
+        day=None,
+        blocks=[diglot.Block(kind="p", spans=[diglot.Span(lang="es", text=", ", gloss="broken")])],
+        vocab=[],
+        grammar=[],
+        source="punct-host",
+        language_pair="en-es",
+        base_lang="en",
+        target_lang="es",
+    )
+    errs = qa._audit_article_glosses(fake_article, pair, None)
+    assert any("punctuation-only gloss host" in e for e in errs), errs
+
+
+def test_strict_segment_qa_audits_short_1_and_2_word_spans(tmp_path, monkeypatch):
+    qa = _load_segment_qa()
+    assert qa.SAME_SCRIPT_MIN_WORDS == 1
+
+    # Construct a lesson whose parsed spans contain mislabeled 1-word and 2-word spans.
+    mislabeled_article = diglot.Article(
+        slug="short-span-bad",
+        title="Short Span Bad",
+        author=None,
+        url=None,
+        preview=None,
+        date=None,
+        day=None,
+        blocks=[
+            diglot.Block(
+                kind="p",
+                spans=[
+                    diglot.Span(lang="es", text="the "),
+                    diglot.Span(lang="es", text="with them "),
+                    diglot.Span(lang="en", text="nosotros "),
+                ],
+            )
+        ],
+        vocab=[],
+        grammar=[],
+        source="short-span-bad",
+        language_pair="en-es",
+        base_lang="en",
+        target_lang="es",
+        level="A1",
+        register="essay",
+    )
+    lesson = tmp_path / "short-span-bad.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Short Span Bad
+- **Language Pair:** en-es
+- **Register:** essay
+- **Level:** A1
+- **Weave:** Mixed
+
+# Short Span Bad
+
+the with them nosotros.
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(diglot, "parse_corpus", lambda _p: [mislabeled_article])
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert report.total_spans == 3
+    assert report.total_bad == 3
+    assert any("suspect span rate" in e for e in report.errors), report.errors
+
+
+def test_strict_segment_qa_catches_bloated_vocab_box(tmp_path):
+    qa = _load_segment_qa()
+    items = "\n".join(f"- **palabra{i}** (*word {i}*)" for i in range(1, 15))
+    lesson = tmp_path / "bloated-box.md"
+    lesson.write_text(
+        f"""### Article Identification & Preview
+
+- **Article Title:** Bloated Box
+- **Language Pair:** en-es
+- **Register:** essay
+- **Level:** A1
+- **Weave:** Mixed
+
+# Bloated Box
+
+Good morning, **buenos días** (*good morning*).
+
+---
+
+### POST-READING ANCHORS
+
+**Recycled Vocabulary Box**
+
+{items}
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("Recycled Vocabulary Box" in e for e in report.errors), report.errors
+
+
+def test_strict_segment_qa_enforces_ruby_annotations_and_catches_malformed(tmp_path):
+    qa = _load_segment_qa()
+    missing_ruby = tmp_path / "en-ja-no-ruby.md"
+    missing_ruby.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** No Ruby Lesson
+- **Language Pair:** en-ja
+- **Register:** conversation
+- **Level:** A1
+- **Weave:** Mixed
+
+# No Ruby Lesson
+
+Every morning I walk to the **駅** (*station*).
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("ruby annotations" in e for e in report.errors), report.errors
+
+    malformed = tmp_path / "en-ko-bad-ruby.md"
+    malformed.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Bad Ruby Lesson
+- **Language Pair:** en-ko
+- **Register:** conversation
+- **Level:** A1
+- **Weave:** Mixed
+
+# Bad Ruby Lesson
+
+We walked past **{공원|公園}** (*park*) and **{시간|}** (*time*).
+""",
+        encoding="utf-8",
+    )
+    missing_ruby.unlink()
+    report2 = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("malformed ruby delimiter" in e for e in report2.errors), report2.errors
+
+

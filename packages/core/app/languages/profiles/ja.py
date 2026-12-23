@@ -124,6 +124,76 @@ JA_STOPWORDS = frozenset(
     ました ながら けど けれど だけ ほど ばかり そこ ここ""".split()
 )
 
+_JA_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
+    "A1": {
+        "grammar": (
+            "polite present tense (-ます / です) and core particles (は, が, を, に, で, の); "
+            "short everyday clauses connected with そして and でも."
+        ),
+        "vocabulary": (
+            "high-frequency everyday nouns, greetings, time expressions, and concrete verbs "
+            "for food, travel, neighborhoods, and daily routines."
+        ),
+        "gloss_rate": "almost every {target} phrase",
+    },
+    "A2": {
+        "grammar": (
+            "past tense (-ました / -た), te-form chaining (-て), ongoing states (-ている), "
+            "and everyday connectives (-から, -けど, -たい)."
+        ),
+        "vocabulary": (
+            "common daily verbs, i- and na-adjectives, and frequent compounds "
+            "for weather, transit, home, and conversation."
+        ),
+        "gloss_rate": "most {target} phrases",
+    },
+    "B1": {
+        "grammar": (
+            "plain style (-だ / -る), noun-modifying clauses, conditionals (-と, -たら), "
+            "and expressing reason or contrast (-ので, -のに, -ことができる)."
+        ),
+        "vocabulary": (
+            "discourse connectors, abstract everyday nouns, and idiomatic expressions "
+            "for essays, culture, and short fiction."
+        ),
+        "gloss_rate": "about a third of them",
+    },
+    "B2": {
+        "grammar": (
+            "formal written register, passive and causative verbs, nuanced clause endings "
+            "(-ながら, -にもかかわらず, -わけではない), and layered subordination."
+        ),
+        "vocabulary": (
+            "editorial, cultural, and academic vocabulary, nuanced adverbs, and "
+            "collocations where literal {base} translations diverge."
+        ),
+        "gloss_rate": "only where the meaning is not obvious",
+    },
+    "C1": {
+        "grammar": (
+            "full literary and journalistic range, subtle register shifts, and "
+            "concise classical-influenced clause compression."
+        ),
+        "vocabulary": (
+            "four-character idioms, figurative expressions, and register-specific "
+            "native {target} verbs and mimetics."
+        ),
+        "gloss_rate": "rarely, and only for true idioms",
+    },
+}
+
+_JA_WEAVE_EXAMPLES: dict[str, str] = {
+    "chunk": (
+        "  Weave natural {target} phrases or clauses into {base} sentences, adding concise "
+        "{base} glosses in (*...*) right after phrases whose meaning is not obvious "
+        '(attach inline hiragana furigana on kanji compounds like {市場|いちば}).'
+    ),
+    "sentence": (
+        "  Alternate whole {target} sentences with untouched {base} sentences so every "
+        "sentence stays cleanly in a single language."
+    ),
+}
+
 JA_PROFILE = LanguageProfile(
     code="ja",
     name="Japanese",
@@ -136,6 +206,9 @@ JA_PROFILE = LanguageProfile(
     proficiency_levels=("N5", "N4", "N3", "N2", "N1"),
     lemma_guidance="dictionary form (plain non-past form for verbs and adjectives, bare stem for nouns)",
     focus_guidance="include at least two multi-word expressions (such as compound verbs, particle-verb collocations, or set phrases) rather than only single nouns.",
+    code_aliases=("jp",),
+    cefr_guidance=_JA_CEFR_GUIDANCE,
+    weave_examples=_JA_WEAVE_EXAMPLES,
     word_pattern=JA_WORD_PATTERN,
     stopwords=JA_STOPWORDS,
     function_words=JA_STOPWORDS,
@@ -160,4 +233,7 @@ JA_PROFILE = LanguageProfile(
     tokenizer=japanese_tokenize,
     stemmer=japanese_stem,
     stem_rules=_JA_STEM_RULES,
+    explain_headings=("意味", "文法", "注意点"),
+    byline_prefix="著者: ",
+    fallback_vocab_example="レッスン内で **{term}** を探して文脈の中で読んでみましょう。",
 )

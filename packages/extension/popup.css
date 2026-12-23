@@ -31,6 +31,7 @@ body {
   top: 0;
   z-index: 10;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -69,6 +70,7 @@ body {
 
 .head-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -128,10 +130,12 @@ body {
 
 @media (max-width: 376px) {
   .head {
+    flex-wrap: wrap;
     padding: 10px 10px;
     gap: 6px;
   }
   .head-right {
+    flex-wrap: wrap;
     gap: 4px;
   }
   .status-pill {
@@ -203,6 +207,10 @@ select:focus-visible {
   margin-bottom: 10px;
 }
 
+#selection-hint {
+  margin: 6px 0 0;
+}
+
 .loading-row {
   display: flex;
   align-items: center;
@@ -272,6 +280,7 @@ fieldset.field > legend {
 
 .field input[type="range"] {
   width: 100%;
+  min-height: 28px;
   accent-color: var(--accent);
   margin: 2px 0 4px;
 }
@@ -323,29 +332,61 @@ fieldset.field > legend {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   margin-bottom: 10px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line-soft);
 }
 
-.pair-row label {
+.pair-row-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-2);
   white-space: nowrap;
+  flex: none;
+}
+
+.pair-pickers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
 }
 
 .pair-row select {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 28px;
-  padding: 4px 8px;
+  padding: 4px 6px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--page);
   color: var(--ink);
   font: inherit;
   font-size: 12px;
+}
+
+.pair-swap-btn {
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  border: 1px solid var(--line);
+  background: var(--page);
+  color: var(--ink-2);
+  font-size: 13px;
+  padding: 0 5px;
+  cursor: pointer;
+}
+
+.pair-swap-btn:hover:not(:disabled) {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+.pair-swap-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .excerpt-box {
@@ -475,6 +516,7 @@ fieldset.field > legend {
 }
 
 .job-head {
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 5px;
 }
@@ -485,9 +527,10 @@ fieldset.field > legend {
   font-size: 12.5px;
   font-weight: 600;
   line-height: inherit;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 210px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: none;
+  min-width: 0;
 }
 
 .job-kind {
@@ -518,4 +561,20 @@ fieldset.field > legend {
   display: flex;
   min-height: 24px;
   color: inherit;
+}
+
+@media (forced-colors: active) {
+  .status-dot {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    forced-color-adjust: none;
+  }
+  .status-pill.is-online .status-dot {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .status-pill.is-offline .status-dot {
+    background: Mark;
+    border-color: Mark;
+  }
 }

@@ -82,6 +82,12 @@ export function createApiClient({ baseUrl = '', extraHeaders = {}, fetchImpl } =
       const error = new Error(formatErrorDetail(detail, response.status));
       error.status = response.status;
       error.data = data;
+      const bodyRequestId = data && typeof data.request_id === 'string' ? data.request_id.trim() : '';
+      const headerRequestId = typeof response.headers?.get === 'function'
+        ? String(response.headers.get('X-Request-ID') || '').trim()
+        : '';
+      const requestId = bodyRequestId || headerRequestId;
+      if (requestId) error.requestId = requestId;
       throw error;
     }
     return data;
@@ -124,36 +130,96 @@ export async function preloadArticleGlossary(slug) {
 
 export async function ensureGlossary(slug = null) {
   const activeSlug = slug || currentReaderSlug();
-  if (activeSlug) preloadArticleGlossary(activeSlug);
-  if (glossaryIndex) return glossaryIndex;
-  if (!glossaryLoading) {
-    const req = api('/api/glossary')
-      .then((data) => {
-        glossaryIndex = (data && data.entries) || {};
-        return glossaryIndex;
-      })
-      .catch((err) => {
-        logWarn('api', 'Failed to load glossary', err);
-        return {};
-      })
-      .finally(() => {
-        if (glossaryLoading === req) {
-          glossaryLoading = null;
-        }
-      });
-    glossaryLoading = req;
+  const tasks = [];
+  if (activeSlug) {
+    tasks.push(preloadArticleGlossary(activeSlug));
   }
-  return glossaryLoading;
+  if (!glossaryIndex) {
+    if (!glossaryLoading) {
+      const req = api('/api/glossary')
+        .then((data) => {
+          glossaryIndex = (data && data.entries) || {};
+          return glossaryIndex;
+        })
+        .catch((err) => {
+          logWarn('api', 'Failed to load glossary', err);
+          return {};
+        })
+        .finally(() => {
+          if (glossaryLoading === req) {
+            glossaryLoading = null;
+          }
+        });
+      glossaryLoading = req;
+    }
+    tasks.push(glossaryLoading);
+  }
+  if (tasks.length) await Promise.all(tasks);
+  return glossaryIndex || {};
 }
 
-export function localEntry(term, slug) {
+function normalizePairId(pair) {
+  if (!pair) return '';
+  if (typeof pair === 'string') return pair.trim().toLowerCase();
+  if (typeof pair === 'object' && pair.id) return String(pair.id).trim().toLowerCase();
+  return '';
+}
+
+export function cacheLocalEntry(term, entry, slug = null, options = null) {
+  if (!term || !entry || typeof entry !== 'object') return;
   const key = `w:${fold(term)}`;
-  const candidates = glossaryIndex ? glossaryIndex[key] : null;
-  if (candidates && candidates.length) {
-    // The lesson being read wins, as it does on the server: a form can be glossed
-    // differently by two lessons, and answering with the other one's sense is the same
-    // failure as answering with the wrong word.
-    return candidates.find((entry) => entry.article && entry.article === slug) || candidates[0];
+  if (key === 'w:') return;
+  const opts = options && typeof options === 'object' ? options : {};
+  const requestedPair = normalizePairId(opts.pair);
+  const activePair = normalizePairId(opts.activePair);
+  const skipGlobalGlossary = Boolean(
+    opts.skipGlobalGlossary
+    || (requestedPair && activePair && requestedPair !== activePair),
+  );
+  const entrySurface = entry.display || entry.term || '';
+  const sameSurface = !entrySurface || fold(entrySurface) === fold(term);
+  const record = {
+    term: sameSurface ? (entrySurface || term) : term,
+    gloss: entry.gloss || '',
+    source: entry.source || 'your deck',
+    ...(slug ? { article: slug } : {}),
+    ...(entry.lemma ? { lemma: entry.lemma } : {}),
+    ...(entry.pos ? { pos: entry.pos } : {}),
+    ...(sameSurface && entry.reading ? { reading: entry.reading } : {}),
+    ...(sameSurface && entry.hanja ? { hanja: entry.hanja } : {}),
+    ...(sameSurface && entry.ipa ? { ipa: entry.ipa } : {}),
+    ...(sameSurface && entry.pronunciation_note ? { pronunciation_note: entry.pronunciation_note } : {}),
+  };
+  const activeSlug = slug || currentReaderSlug();
+  if (activeSlug) {
+    const existingArticle = articleLexiconIndex.get(activeSlug) || {};
+    const prev = Array.isArray(existingArticle[key]) ? existingArticle[key] : [];
+    existingArticle[key] = [record, ...prev.filter((item) => item !== record)];
+    articleLexiconIndex.set(activeSlug, existingArticle);
+  }
+  if (!skipGlobalGlossary && glossaryIndex) {
+    const prev = Array.isArray(glossaryIndex[key]) ? glossaryIndex[key] : [];
+    glossaryIndex[key] = [record, ...prev.filter((item) => item !== record)];
+  }
+}
+
+export function localEntry(term, slug, options = null) {
+  const key = `w:${fold(term)}`;
+  const opts = options && typeof options === 'object' ? options : {};
+  const requestedPair = normalizePairId(opts.pair);
+  const activePair = normalizePairId(opts.activePair);
+  const skipGlobalGlossary = Boolean(
+    opts.skipGlobalGlossary
+    || (requestedPair && activePair && requestedPair !== activePair),
+  );
+  if (!skipGlobalGlossary) {
+    const candidates = glossaryIndex ? glossaryIndex[key] : null;
+    if (candidates && candidates.length) {
+      // The lesson being read wins, as it does on the server: a form can be glossed
+      // differently by two lessons, and answering with the other one's sense is the same
+      // failure as answering with the wrong word.
+      return candidates.find((entry) => entry.article && entry.article === slug) || candidates[0];
+    }
   }
   const activeSlug = slug || currentReaderSlug();
   const articleEntries = activeSlug ? articleLexiconIndex.get(activeSlug) : null;

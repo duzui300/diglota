@@ -1,6 +1,7 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -101,6 +102,8 @@ globalThis.document = {
   },
   querySelectorAll(sel) {
     if (sel === '#prose .sent') return proseSentences;
+    const hit = mockElements.get(sel);
+    if (Array.isArray(hit)) return hit;
     return [];
   },
   createElement(tag) {
@@ -525,9 +528,13 @@ describe('speech-reader.js readAloud reliability', () => {
 });
 
 describe('speech.js / read-player.js acyclic module graph', () => {
-  it('has no circular import between speech.js and read-player.js', () => {
+  it('enforces strict layer isolation between lib/speech.js and components/read-player.js', () => {
     const readPlayerSrc = fs.readFileSync(
       path.join(ROOT, 'packages/ui/static/js/components/read-player.js'),
+      'utf8',
+    );
+    const speechBarrelSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/speech.js'),
       'utf8',
     );
     assert.equal(
@@ -535,11 +542,14 @@ describe('speech.js / read-player.js acyclic module graph', () => {
       false,
       'read-player.js must not import from lib/speech.js',
     );
-    assert.strictEqual(speechBarrel.PLAYER_TOGGLE_ARIA_LABELS, readPlayer.PLAYER_TOGGLE_ARIA_LABELS);
-    assert.strictEqual(speechBarrel.formatPlaybackSpeedAriaLabel, readPlayer.formatPlaybackSpeedAriaLabel);
-    assert.equal(speechBarrel.PLAYER_TOGGLE_ARIA_LABELS.play, 'Play read aloud (R)');
-    assert.equal(speechBarrel.PLAYER_TOGGLE_ARIA_LABELS.pause, 'Pause read aloud (R)');
-    assert.equal(speechBarrel.formatPlaybackSpeedAriaLabel('1.2×'), 'Playback speed 1.2×');
+    assert.equal(
+      /from\s+['"]\.\.\/components\/read-player\.js['"]/.test(speechBarrelSrc),
+      false,
+      'lib/speech.js must not import or re-export from components/read-player.js',
+    );
+    assert.equal(readPlayer.PLAYER_TOGGLE_ARIA_LABELS.play, 'Play read aloud (R)');
+    assert.equal(readPlayer.PLAYER_TOGGLE_ARIA_LABELS.pause, 'Pause read aloud (R)');
+    assert.equal(readPlayer.formatPlaybackSpeedAriaLabel('1.2×'), 'Playback speed 1.2×');
   });
 });
 
@@ -1024,3 +1034,1845 @@ describe('online browser voices: preference, scoring, grouping, non-truncation, 
     assert.equal(state.spoken[1].voice.voiceURI, 'monica-local');
   });
 });
+
+describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/word tracking, & browser neural ONNX', () => {
+  it('defers missing-voice toast on cold load until voiceschanged and emits zero toasts when matching voice arrives', async () => {
+    const { synth, state } = createMockSynth([]);
+    globalThis.window.speechSynthesis = synth;
+    pickVoice();
+    toasts.length = 0;
+
+    state.onSpeak = (u) => {
+      setTimeout(() => {
+        u.onstart?.();
+        state.speaking = false;
+        u.onend?.();
+      }, 2);
+    };
+
+    speak('Hola mundo', 'target');
+    // Immediately after click gesture with empty voices: zero premature toasts
+    assert.equal(toasts.length, 0);
+
+    // Voices arrive via voiceschanged with a matching Spanish voice
+    state.voices = [{ name: 'Monica', lang: 'es-ES', voiceURI: 'monica', localService: true }];
+    synth.dispatchVoicesChanged();
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(toasts.length, 0, 'matching voice arrived via voiceschanged so no missing-voice toast should fire');
+  });
+
+  it('keeps Settings browser voice previews ephemeral without mutating localStorage or saved overrides', async () => {
+    const esVoiceA = { name: 'Monica', lang: 'es-ES', voiceURI: 'monica-es', localService: true };
+    const esVoiceB = { name: 'Paulina', lang: 'es-MX', voiceURI: 'paulina-es', localService: true };
+    const { synth, state } = createMockSynth([esVoiceA, esVoiceB]);
+    globalThis.window.speechSynthesis = synth;
+    setVoiceOverride('target', 'monica-es');
+    const beforeStorage = localStorage.getItem('diglot.ttsVoices');
+
+    const targetSel = new FakeEl('select');
+    const baseSel = new FakeEl('select');
+    const noteEl = new FakeEl('div');
+    const testResultEl = new FakeEl('div');
+    const testBtn = new FakeEl('button', [], 'Test voice');
+    const previewTargetBtn = new FakeEl('button', [], 'Preview');
+    const previewBaseBtn = new FakeEl('button', [], 'Preview');
+
+    mockElements.set('#set-tts-target-voice', targetSel);
+    mockElements.set('#set-tts-base-voice', baseSel);
+    mockElements.set('#settings-tts-voice-note', noteEl);
+    mockElements.set('#settings-tts-test-result', testResultEl);
+    mockElements.set('#settings-tts-test', testBtn);
+    mockElements.set('#settings-tts-preview-target', previewTargetBtn);
+    mockElements.set('#settings-tts-preview-base', previewBaseBtn);
+
+    const tts = { provider: 'browser', ready: true, voices: { 'en-es': { target: 'monica-es' } } };
+    const section = settingsTts.wireTtsSection({ tts, activePair: EN_ES_PAIR, ttsVoicesPayload: null });
+    await new Promise((r) => setTimeout(r, 15));
+
+    // User auditions Paulina without clicking Save
+    targetSel.value = 'paulina-es';
+    state.onSpeak = (u) => {
+      setTimeout(() => {
+        u.onstart?.();
+        state.speaking = false;
+        u.onend?.();
+      }, 2);
+    };
+    previewTargetBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(state.spoken[state.spoken.length - 1].voice.voiceURI, 'paulina-es');
+    assert.equal(localStorage.getItem('diglot.ttsVoices'), beforeStorage, 'preview must not mutate localStorage');
+    assert.equal(getVoiceOverride('target', 'en-es'), 'monica-es', 'saved override must remain unchanged');
+    section.cleanup();
+  });
+
+  it('preserves neural Audio across pause/resume, applies live playbackRate without re-fetching, and highlights words on timeupdate', async () => {
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+    const origFetch = globalThis.fetch;
+    const origAudio = globalThis.Audio;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+
+    const fetchCalls = [];
+    const audioInstances = [];
+    let urlSeq = 0;
+
+    class FakeNeuralAudio {
+      constructor(src) {
+        this.src = src;
+        this.currentTime = 0;
+        this.duration = 4.0;
+        this.playbackRate = 1.0;
+        this.preservesPitch = false;
+        this.paused = true;
+        this.playCalls = 0;
+        this.pauseCalls = 0;
+        this.onended = null;
+        this.onerror = null;
+        this.ontimeupdate = null;
+        audioInstances.push(this);
+      }
+
+      play() {
+        this.paused = false;
+        this.playCalls += 1;
+        return Promise.resolve();
+      }
+
+      pause() {
+        this.paused = true;
+        this.pauseCalls += 1;
+      }
+    }
+
+    globalThis.Audio = FakeNeuralAudio;
+    URL.createObjectURL = () => `blob:neural-${++urlSeq}`;
+    URL.revokeObjectURL = () => {};
+    globalThis.fetch = async (url, opts) => {
+      fetchCalls.push({ url, body: JSON.parse(opts.body) });
+      return { ok: true, blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mpeg' }) };
+    };
+
+    try {
+      readerMod.syncTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        model: 'kokoro',
+        base_url: 'http://localhost:8880/v1',
+        voices: [{ id: 'ef_dora', name: 'Dora', lang: 'es' }],
+      });
+
+      const w1 = new FakeEl('span', ['es', 'w'], 'Hola');
+      const w2 = new FakeEl('span', ['es', 'w'], 'mundo');
+      const sent = new FakeEl('span', ['sent'], '', [w1, w2]);
+      proseSentences = [sent];
+
+      const readPromise = readerMod.readAloud(sent);
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(fetchCalls.length, 1);
+      assert.equal(fetchCalls[0].body.speed, 1.0, 'neural fetch must always send fixed 1.0 speed');
+      assert.equal(fetchCalls[0].body.lang, 'es');
+      assert.equal(audioInstances.length, 1);
+      const audio = audioInstances[0];
+      assert.equal(audio.preservesPitch, true);
+
+      // Proportional word highlighting on timeupdate
+      audio.currentTime = 0.2;
+      audio.ontimeupdate?.();
+      assert.equal(w1.classList.contains('speaking-word'), true);
+
+      audio.currentTime = 3.2;
+      audio.ontimeupdate?.();
+      assert.equal(w2.classList.contains('speaking-word'), true);
+      assert.equal(w1.classList.contains('speaking-word'), false);
+
+      // Live speed change updates playbackRate in place with zero new fetches
+      readerMod.stepReadRate(1);
+      assert.equal(fetchCalls.length, 1, 'speed change must not re-fetch neural audio');
+      assert.ok(audio.playbackRate > 1.0, `expected playbackRate > 1.0, got ${audio.playbackRate}`);
+
+      // Pause suspends activeAudio in place without destroying it or clearing src
+      audio.currentTime = 2.1;
+      readerMod.pauseReading();
+      assert.equal(readerMod.reader.state, 'paused');
+      assert.equal(engine.hasSuspendedAudio(), true);
+      assert.equal(audio.paused, true);
+      assert.ok(audio.src.startsWith('blob:neural-'));
+
+      // Resume continues the exact same Audio element from 2.1s without re-fetching
+      readerMod.resumeReading();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(readerMod.reader.state, 'playing');
+      assert.equal(audio.paused, false);
+      assert.equal(audio.currentTime, 2.1);
+      assert.equal(audio.playCalls, 2);
+      assert.equal(fetchCalls.length, 1);
+
+      // Finish playback cleanly
+      audio.onended?.();
+      await readPromise;
+      assert.equal(readerMod.reader.state, 'idle');
+
+      // prefetchKey includes model and base_url and ignores speed
+      const k1 = engine.prefetchKey('hola', 'target', 0.6);
+      const k2 = engine.prefetchKey('hola', 'target', 1.5);
+      assert.equal(k1, k2, 'prefetchKey must be independent of rateMultiplier');
+      assert.ok(k1.includes('http://localhost:8880/v1') && k1.includes('kokoro'));
+    } finally {
+      readerMod.stopReading();
+      readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      globalThis.fetch = origFetch;
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+  });
+
+  it('supports Browser Neural (Kokoro ONNX) worker lifecycle, progress reporting, synthesis, and cancellation', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const progressEvents = [];
+    const posted = [];
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'load') {
+            setTimeout(() => emit('message', { type: 'progress', progress: 50, loaded: 43, total: 86, device: 'wasm' }), 5);
+            setTimeout(() => emit('message', { type: 'loaded', id: msg.id, model: msg.model, device: 'wasm' }), 15);
+          } else if (msg.type === 'synthesize') {
+            const wav = new ArrayBuffer(48);
+            setTimeout(() => emit('message', { type: 'audio', id: msg.id, wavBuffer: wav, sampleRate: 24000, duration: 0.5 }), 5);
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    try {
+      const res = await neural.preloadBrowserNeuralModel({
+        onProgress: (st) => progressEvents.push(st.progress),
+      });
+      assert.equal(res.device, 'wasm');
+      assert.ok(progressEvents.includes(50));
+      assert.equal(neural.getBrowserNeuralState().status, 'ready');
+
+      const blob = await neural.synthesizeBrowserNeural('Hola mundo', { lang: 'es' });
+      assert.equal(blob.type, 'audio/wav');
+      const synthReq = posted.find((m) => m.type === 'synthesize');
+      assert.equal(synthReq.voice, 'ef_dora', 'Spanish text should auto-select ef_dora');
+
+      await neural.clearBrowserNeuralCache();
+      assert.equal(neural.getBrowserNeuralState().status, 'idle');
+      assert.equal(neural.getBrowserNeuralState().cached, false);
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('ignores stale remote model/base_url when switching from Kokoro/OpenAI to browser_neural', async () => {
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const posted = [];
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'synthesize') {
+            const wav = new ArrayBuffer(48);
+            setTimeout(() => emit('message', { type: 'audio', id: msg.id, wavBuffer: wav, sampleRate: 24000, duration: 0.4 }), 2);
+          }
+        },
+        terminate() {},
+      };
+    });
+    URL.createObjectURL = () => 'blob:browser-neural-switch';
+    URL.revokeObjectURL = () => {};
+
+    try {
+      // Simulate saved Kokoro-FastAPI config, then switch to browser_neural with stale remote model/base_url
+      engine.updateTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        model: 'kokoro',
+        base_url: 'http://localhost:8880/v1',
+      });
+      engine.updateTtsConfig({
+        provider: 'browser_neural',
+        ready: true,
+        model: 'kokoro',
+        base_url: 'http://localhost:8880/v1',
+      });
+      assert.equal(engine.getTtsConfig().model, neural.DEFAULT_BROWSER_NEURAL_MODEL);
+      assert.equal(engine.getTtsConfig().base_url, '');
+
+      const url = await engine.fetchTtsAudioUrl('Hola mundo', 'target', 1.0, { slot: 'active', pair: EN_ES_PAIR });
+      assert.equal(url, 'blob:browser-neural-switch');
+      const synthMsg = posted.find((m) => m.type === 'synthesize');
+      assert.ok(synthMsg, 'expected synthesize message to browser neural worker');
+      assert.equal(synthMsg.model, neural.DEFAULT_BROWSER_NEURAL_MODEL);
+
+      // Also verify switching from OpenAI clears hidden endpoint inputs in Settings UI
+      const baseUrlInput = new FakeEl('input');
+      baseUrlInput.value = 'https://api.openai.com/v1';
+      const modelInput = new FakeEl('input');
+      modelInput.value = 'tts-1';
+      const keyInput = new FakeEl('input');
+      keyInput.value = 'sk-old';
+      const endpointFields = new FakeEl('div');
+      const neuralPanel = new FakeEl('div');
+      const browserNeuralBtn = new FakeEl('button');
+      browserNeuralBtn.dataset = { ttsPreset: 'browser_neural' };
+      const targetSel = new FakeEl('select');
+      const baseSel = new FakeEl('select');
+      const noteEl = new FakeEl('div');
+      const testResultEl = new FakeEl('div');
+      mockElements.set('#set-tts-base-url', baseUrlInput);
+      mockElements.set('#set-tts-model', modelInput);
+      mockElements.set('#set-tts-key', keyInput);
+      mockElements.set('#settings-tts-endpoint-fields', endpointFields);
+      mockElements.set('#settings-tts-browser-neural-panel', neuralPanel);
+      mockElements.set('#set-tts-target-voice', targetSel);
+      mockElements.set('#set-tts-base-voice', baseSel);
+      mockElements.set('#settings-tts-voice-note', noteEl);
+      mockElements.set('#settings-tts-test-result', testResultEl);
+      mockElements.set('#settings-tts-presets', new FakeEl('div', [], '', [browserNeuralBtn]));
+      mockElements.set('#settings-tts-presets [data-tts-preset]', [browserNeuralBtn]);
+      mockElements.set('#settings-tts-presets [data-tts-preset="browser_neural"]', browserNeuralBtn);
+
+      const section = settingsTts.wireTtsSection({
+        tts: { provider: 'openai', ready: true, base_url: 'https://api.openai.com/v1', model: 'tts-1', voices: {} },
+        activePair: EN_ES_PAIR,
+        ttsVoicesPayload: null,
+      });
+      browserNeuralBtn.click();
+      assert.equal(baseUrlInput.value, '');
+      assert.equal(modelInput.value, '');
+      assert.equal(keyInput.value, '');
+      section.cleanup();
+    } finally {
+      engine.updateTtsConfig({ provider: 'browser', ready: true });
+      neural.resetBrowserNeuralForTests();
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+  });
+
+  it('phonemizes non-English Kokoro voices with the bundled multilingual eSpeak runtime', async () => {
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const workerMessages = [];
+    const listeners = new Map();
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      postMessage(msg) {
+        workerMessages.push(msg);
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+
+    const calls = { init: [], setVoice: [], phonemes: [], tokenize: [], genIds: [], generate: [] };
+    const mockRuntime = {
+      env: { wasmPaths: '' },
+      KokoroTTS: {
+        async from_pretrained() {
+          return {
+            async generate(...args) {
+              calls.generate.push(args);
+              return { audio: new Float32Array([0.1]), sampling_rate: 24000 };
+            },
+            tokenizer(text, opts) {
+              calls.tokenize.push([text, opts]);
+              return { input_ids: { dims: [1, 4] } };
+            },
+            async generate_from_ids(ids, opts) {
+              calls.genIds.push([ids, opts]);
+              return { audio: new Float32Array([0.1, -0.1]), sampling_rate: 24000 };
+            },
+          };
+        },
+      },
+    };
+
+    let workerMod;
+    try {
+      workerMod = await import(`../../packages/ui/static/js/lib/kokoro-worker.js?multilingual=${Date.now()}`);
+      workerMod.setKokoroRuntimeLoaderForTests(async () => mockRuntime);
+      workerMod.setKokoroPhonemizerLoaderForTests(async () => ({
+        async initialize(base) {
+          calls.init.push(base);
+        },
+        async setVoice(lang) {
+          calls.setVoice.push(lang);
+        },
+        getPhonemes(text) {
+          calls.phonemes.push(text);
+          return [
+            { phonemes: 'ˈola', terminator: ',', isSentenceEnd: false },
+            { phonemes: 'mˈundo- ðe- βˈoθ', terminator: '.', isSentenceEnd: true },
+          ];
+        },
+      }));
+      const onMessage = listeners.get('message')?.[0];
+      await onMessage({
+        data: {
+          type: 'synthesize',
+          id: 7,
+          text: 'Hola, mundo de voz.',
+          voice: 'ef_dora',
+          model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+        },
+      });
+
+      assert.equal(calls.init.length, 1);
+      assert.match(calls.init[0], /\/vendor\/espeak-phonemizer$/);
+      assert.deepEqual(calls.setVoice, ['es']);
+      assert.deepEqual(calls.phonemes, ['Hola, mundo de voz.']);
+      assert.deepEqual(calls.generate, [], 'non-English voices must bypass kokoro-js English-only generate');
+      assert.equal(calls.tokenize.length, 1);
+      assert.equal(calls.tokenize[0][0], 'ˈola, mˈundo ðe βˈoθ.');
+      assert.equal(calls.tokenize[0][1].truncation, true);
+      assert.equal(calls.genIds.length, 1);
+      assert.equal(calls.genIds[0][1].voice, 'ef_dora');
+      assert.ok(workerMessages.some((m) => m.type === 'audio' && m.id === 7));
+
+      await onMessage({
+        data: { type: 'synthesize', id: 8, text: 'こんにちは', voice: 'jf_alpha' },
+      });
+      const unsupported = workerMessages.find((m) => m.type === 'error' && m.id === 8);
+      assert.ok(unsupported, 'unsupported voice should produce an error message');
+      assert.match(unsupported.error, /does not support voice "jf_alpha" offline/);
+    } finally {
+      workerMod?.setKokoroRuntimeLoaderForTests(null);
+      workerMod?.setKokoroPhonemizerLoaderForTests(null);
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+
+  it('rejects unsupported Browser Neural languages before dispatching a worker request', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const posted = [];
+    neural.setBrowserNeuralWorkerFactory(() => ({
+      addEventListener() {},
+      postMessage(msg) { posted.push(msg); },
+      terminate() {},
+    }));
+    try {
+      assert.equal(neural.defaultKokoroVoiceForLang('ja'), '');
+      assert.equal(neural.defaultKokoroVoiceForLang('es'), 'ef_dora');
+      assert.equal(neural.KOKORO_BROWSER_VOICES.some((v) => v.id.startsWith('jf_') || v.id.startsWith('zf_')), false);
+      await assert.rejects(
+        () => neural.synthesizeBrowserNeural('こんにちは', { lang: 'ja' }),
+        /does not support ja offline/,
+      );
+      await assert.rejects(
+        () => neural.synthesizeBrowserNeural('hola', { voice: 'jf_alpha' }),
+        /does not support jf_alpha offline/,
+      );
+      assert.equal(posted.length, 0);
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('kokoro-worker coalesces concurrent loads and always uses local WASM q8 even when WebGPU is advertised', async () => {
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+    const workerMessages = [];
+    const listeners = new Map();
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      postMessage(msg) {
+        workerMessages.push(msg);
+      },
+    };
+    let adapterRequests = 0;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        gpu: {
+          async requestAdapter() {
+            adapterRequests += 1;
+            await new Promise((r) => setTimeout(r, 15));
+            return { name: 'mock-webgpu-adapter' };
+          },
+        },
+      },
+    });
+
+    const loadCalls = [];
+    const mockEnv = { wasmPaths: '' };
+    const mockRuntime = {
+      env: mockEnv,
+      KokoroTTS: {
+        async from_pretrained(modelId, opts) {
+          loadCalls.push({ modelId, device: opts.device, dtype: opts.dtype });
+          opts.progress_callback?.({ status: 'downloading', file: 'model.onnx', progress: 100, loaded: 10, total: 10 });
+          return {
+            async generate(text, { voice }) {
+              return { audio: new Float32Array([0.1, -0.1, 0.2, -0.2]), sampling_rate: 24000 };
+            },
+          };
+        },
+      },
+    };
+
+    let workerMod;
+    try {
+      workerMod = await import(`../../packages/ui/static/js/lib/kokoro-worker.js?test=${Date.now()}`);
+      workerMod.setKokoroRuntimeLoaderForTests(async () => mockRuntime);
+      const onMessage = listeners.get('message')?.[0];
+      assert.equal(typeof onMessage, 'function', 'worker must register message listener');
+
+      // Post active synthesize and immediate prefetch concurrently while a WebGPU adapter is advertised
+      const p1 = onMessage({
+        data: {
+          type: 'synthesize',
+          id: 1,
+          text: 'Primera oración',
+          voice: 'ef_dora',
+          model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+        },
+      });
+      const p2 = onMessage({
+        data: {
+          type: 'synthesize',
+          id: 2,
+          text: 'Segunda oración',
+          voice: 'ef_dora',
+          model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+        },
+      });
+      await Promise.all([p1, p2]);
+
+      assert.equal(adapterRequests, 0, 'worker must not probe WebGPU when pinned to local WASM');
+      assert.deepEqual(
+        loadCalls,
+        [
+          { modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX', device: 'wasm', dtype: 'q8' },
+        ],
+        'must coalesce concurrent loads and always load with wasm/q8',
+      );
+      assert.match(mockEnv.wasmPaths, /\/vendor\/kokoro\/$/, 'worker must point ONNX wasmPaths at local vendor directory');
+      const errors = workerMessages.filter((m) => m.type === 'error');
+      assert.equal(errors.length, 0, `unexpected worker errors: ${JSON.stringify(errors)}`);
+      const progressMsgs = workerMessages.filter((m) => m.type === 'progress');
+      assert.ok(progressMsgs.length > 0, 'worker should report progress while loading');
+      for (const msg of progressMsgs) {
+        assert.equal(msg.device, 'wasm', `progress message must report wasm device: ${JSON.stringify(msg)}`);
+      }
+      const audios = workerMessages.filter((m) => m.type === 'audio');
+      assert.deepEqual(audios.map((m) => m.id).sort(), [1, 2]);
+      const readyMsg = workerMessages.find((m) => m.type === 'ready');
+      assert.equal(readyMsg?.device, 'wasm');
+      await onMessage({ data: { type: 'load', id: 3, model: 'onnx-community/Kokoro-82M-v1.0-ONNX' } });
+      const loadedMsg = workerMessages.find((m) => m.type === 'loaded' && m.id === 3);
+      assert.equal(loadedMsg?.device, 'wasm');
+      assert.equal(loadCalls.length, 1, 'cached load must not re-run from_pretrained');
+    } finally {
+      workerMod?.setKokoroRuntimeLoaderForTests(null);
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+});
+
+describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll', () => {
+  it('toggles #btn-read-aloud aria-pressed and keeps #player-pos silent during playback while announcing pause, stop, and paused step', async () => {
+    const { syncTtsConfig, pauseReading, stopReading, stepReading, readAloud, reader } = await import('../../packages/ui/static/js/lib/speech.js');
+    const { syncPlayerUi } = readPlayer;
+    syncTtsConfig({ provider: 'browser', ready: false });
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+
+    const makeClassList = () => {
+      const s = new Set();
+      return {
+        add: (...c) => c.forEach((x) => s.add(x)),
+        remove: (...c) => c.forEach((x) => s.delete(x)),
+        toggle: (c, f) => (f === undefined ? (s.has(c) ? (s.delete(c), false) : (s.add(c), true)) : (f ? (s.add(c), true) : (s.delete(c), false))),
+        contains: (c) => s.has(c),
+      };
+    };
+
+    const makeEl = (id) => {
+      const attrs = new Map();
+      return {
+        id,
+        hidden: false,
+        disabled: false,
+        textContent: '',
+        classList: makeClassList(),
+        dataset: {},
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        scrollIntoViewCalls: [],
+        scrollIntoView(opts) { this.scrollIntoViewCalls.push(opts); },
+      };
+    };
+
+    const headerBtn = makeEl('btn-read-aloud');
+    const playerBar = makeEl('read-player');
+    const posEl = makeEl('player-pos');
+    const livePolite = makeEl('live-polite');
+    const liveAssertive = makeEl('live-assertive');
+
+    const makeTargetRun = (text) => ({
+      nodeType: 1,
+      classList: makeClassList(['es']),
+      textContent: text,
+      childNodes: [{ nodeType: 3, textContent: text }],
+      querySelectorAll: () => [],
+      cloneNode() { return { textContent: text, querySelectorAll: () => [] }; },
+    });
+    const sent1 = makeEl('s1');
+    sent1.children = [makeTargetRun('Hola mundo.')];
+    sent1.childNodes = sent1.children;
+    const sent2 = makeEl('s2');
+    sent2.children = [makeTargetRun('Adiós mundo.')];
+    sent2.childNodes = sent2.children;
+
+    globalThis.document = {
+      body: { classList: makeClassList(), appendChild: () => {} },
+      getElementById: (id) => ({ 'live-polite': livePolite, 'live-assertive': liveAssertive }[id] || null),
+      createElement: () => makeEl('tmp'),
+      querySelector: (sel) => ({
+        '#btn-read-aloud': headerBtn,
+        '#read-player': playerBar,
+        '#player-pos': posEl,
+      }[sel] || null),
+      querySelectorAll: (sel) => (sel === '#prose .sent' ? [sent1, sent2] : []),
+    };
+
+    const utterances = [];
+    globalThis.window = {
+      matchMedia: () => ({ matches: true }),
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        getVoices: () => [{ name: 'Monica', lang: 'es-ES', localService: true }],
+        cancel: () => {},
+        speak: (u) => {
+          utterances.push(u);
+          setTimeout(() => u.onstart?.(), 0);
+        },
+      },
+    };
+    const prevUtterance = globalThis.SpeechSynthesisUtterance;
+    globalThis.SpeechSynthesisUtterance = class {
+      constructor(text) { this.text = text; }
+    };
+
+    try {
+      // Idle -> aria-pressed="false"
+      stopReading({ announceStatus: false });
+      syncPlayerUi();
+      assert.equal(headerBtn.getAttribute('aria-pressed'), 'false');
+
+      // Start playing -> aria-pressed="true", #player-pos updates visually, no live-polite chatter, reduced-motion scroll='auto'
+      livePolite.textContent = '';
+      readAloud(sent1);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(headerBtn.getAttribute('aria-pressed'), 'true');
+      assert.equal(posEl.textContent, '1 / 2');
+      assert.equal(livePolite.textContent, '', 'Playback start/position update must not announce into #live-polite');
+      assert.equal(sent1.scrollIntoViewCalls[0]?.behavior, 'auto', 'prefers-reduced-motion: reduce must downgrade smooth scroll to auto');
+
+      // Explicit pause -> aria-pressed="false" and polite announcement
+      pauseReading();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(headerBtn.getAttribute('aria-pressed'), 'false');
+      assert.match(livePolite.textContent, /paused/i);
+
+      // Paused step -> announces new sentence position and respects reduced motion
+      livePolite.textContent = '';
+      stepReading(1);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(posEl.textContent, '2 / 2');
+      assert.match(livePolite.textContent, /Sentence 2 of 2/);
+      assert.equal(sent2.scrollIntoViewCalls[0]?.behavior, 'auto');
+
+      // Explicit stop -> announces stopped
+      livePolite.textContent = '';
+      stopReading();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.match(livePolite.textContent, /stopped/i);
+      assert.equal(reader.state, 'idle');
+    } finally {
+      stopReading({ announceStatus: false });
+      globalThis.SpeechSynthesisUtterance = prevUtterance;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('scrollIntoViewRespectingMotion preserves smooth when matchMedia is absent or not reduced, and uses auto when reduced', async () => {
+    const { scrollIntoViewRespectingMotion } = await import('../../packages/ui/static/js/lib/dom.js');
+    const prevWin = globalThis.window;
+    const calls = [];
+    const el = { scrollIntoView: (opts) => calls.push(opts) };
+
+    try {
+      globalThis.window = {};
+      scrollIntoViewRespectingMotion(el, { behavior: 'smooth', block: 'start' });
+      assert.deepEqual(calls.at(-1), { behavior: 'smooth', block: 'start' });
+
+      globalThis.window = { matchMedia: () => ({ matches: false }) };
+      scrollIntoViewRespectingMotion(el, { behavior: 'smooth', block: 'center' });
+      assert.deepEqual(calls.at(-1), { behavior: 'smooth', block: 'center' });
+
+      globalThis.window = { matchMedia: () => ({ matches: true }) };
+      scrollIntoViewRespectingMotion(el, { behavior: 'smooth', block: 'center' });
+      assert.deepEqual(calls.at(-1), { behavior: 'auto', block: 'center' });
+    } finally {
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('keeps Settings TTS test result as a polite status live region without duplicate #live-polite announcements', async () => {
+    const { ttsSectionHtml, wireTtsSection } = await import('../../packages/ui/static/js/modals/settings-tts.js');
+    const html = ttsSectionHtml({ provider: 'browser', cache: { files: 0, bytes: 0 } }, { voices: [] });
+    assert.ok(
+      html.includes('id="settings-tts-test-result" class="settings-test-result" role="status" aria-live="polite" hidden'),
+      '#settings-tts-test-result must have role="status" and aria-live="polite"',
+    );
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevUtterance = globalThis.SpeechSynthesisUtterance;
+
+    const livePolite = { id: 'live-polite', textContent: '' };
+    const liveAssertive = { id: 'live-assertive', textContent: '' };
+    const testResult = { id: 'settings-tts-test-result', hidden: true, className: '', textContent: '' };
+    const listeners = new Map();
+    const makeBtn = (id) => ({
+      id,
+      textContent: 'Test voice',
+      addEventListener: (t, fn) => listeners.set(`${id}:${t}`, fn),
+    });
+    const testBtn = makeBtn('settings-tts-test');
+
+    globalThis.document = {
+      body: { appendChild: () => {}, classList: { contains: () => false, toggle: () => {} } },
+      getElementById: (id) => ({ 'live-polite': livePolite, 'live-assertive': liveAssertive }[id] || null),
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      querySelector: (sel) => ({
+        '#settings-tts-test': testBtn,
+        '#settings-tts-test-result': testResult,
+        '#set-tts-target-voice': { value: '', innerHTML: '', dataset: {} },
+        '#set-tts-base-voice': { value: '', innerHTML: '', dataset: {} },
+      }[sel] || null),
+      querySelectorAll: () => [],
+    };
+
+    const spoken = [];
+    globalThis.SpeechSynthesisUtterance = class {
+      constructor(text) { this.text = text; }
+    };
+    globalThis.window = {
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        getVoices: () => [{ name: 'Monica', lang: 'es-ES', localService: true }],
+        cancel: () => {},
+        speak: (u) => { spoken.push(u); },
+      },
+    };
+
+    try {
+      wireTtsSection({ tts: { provider: 'browser' }, ttsVoicesPayload: { voices: [] } });
+      await listeners.get('settings-tts-test:click')?.();
+      assert.equal(spoken.length, 1);
+      const utt = spoken[0];
+
+      // onStart updates text visually but must NOT announce
+      utt.onstart?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.match(testResult.textContent, /Playing/);
+      assert.equal(livePolite.textContent, '', 'onStart must remain silent in #live-polite');
+
+      // onEnd updates #settings-tts-test-result (role="status") without duplicate #live-polite announce
+      utt.onend?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.match(testResult.textContent, /Played/);
+      assert.equal(livePolite.textContent, '', 'onEnd must not duplicate polite announcement into #live-polite');
+
+      // Trigger another preview and fire onError (plus retry utterance onError) -> assertive announcement
+      await listeners.get('settings-tts-test:click')?.();
+      const utt2 = spoken[1];
+      utt2.onerror?.({ error: 'synthesis-failed' });
+      await new Promise((r) => setTimeout(r, 40));
+      if (spoken[2]) {
+        spoken[2].onerror?.({ error: 'synthesis-failed' });
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.ok(liveAssertive.textContent.length > 0, 'onError must announce assertively');
+    } finally {
+      globalThis.SpeechSynthesisUtterance = prevUtterance;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('announces Check connection and Refresh voices results politely on success and assertively on error', async () => {
+    const { wireTtsSection } = await import('../../packages/ui/static/js/modals/settings-tts.js');
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+
+    const livePolite = { id: 'live-polite', textContent: '' };
+    const liveAssertive = { id: 'live-assertive', textContent: '' };
+    const testResult = { id: 'settings-tts-test-result', hidden: true, className: '', textContent: '' };
+    const listeners = new Map();
+    const makeBtn = (id, label) => ({
+      id,
+      disabled: false,
+      textContent: label,
+      addEventListener: (t, fn) => listeners.set(`${id}:${t}`, fn),
+    });
+    const checkConnBtn = makeBtn('settings-tts-check-connection', 'Check connection');
+    const refreshVoicesBtn = makeBtn('settings-tts-refresh-voices', 'Refresh voices');
+    const targetSel = { value: '', innerHTML: '', dataset: {}, isConnected: true };
+    const baseSel = { value: '', innerHTML: '', dataset: {}, isConnected: true };
+    const baseUrlInput = { value: 'http://127.0.0.1:8880' };
+
+    globalThis.document = {
+      body: { appendChild: () => {}, classList: { contains: () => false, toggle: () => {} } },
+      getElementById: (id) => ({ 'live-polite': livePolite, 'live-assertive': liveAssertive }[id] || null),
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      querySelector: (sel) => ({
+        '#settings-tts-check-connection': checkConnBtn,
+        '#settings-tts-refresh-voices': refreshVoicesBtn,
+        '#settings-tts-test-result': testResult,
+        '#set-tts-target-voice': targetSel,
+        '#set-tts-base-voice': baseSel,
+        '#set-tts-base-url': baseUrlInput,
+      }[sel] || null),
+      querySelectorAll: () => [],
+    };
+
+    try {
+      // 1. Check connection (remote provider): success -> polite, failure -> assertive
+      let mockPayload = {
+        provider: 'kokoro_local',
+        reachable: true,
+        latency_ms: 42,
+        voices: [{ id: 'ef_dora', name: 'Dora', lang: 'es' }],
+      };
+      globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => mockPayload,
+        text: async () => JSON.stringify(mockPayload),
+      });
+
+      wireTtsSection({
+        tts: { provider: 'kokoro_local', base_url: 'http://127.0.0.1:8880' },
+        ttsVoicesPayload: { voices: [] },
+      });
+
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-check-connection:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result ok');
+      assert.match(testResult.textContent, /Connected in 42 ms \(1 voices\)/);
+      assert.equal(livePolite.textContent, '', 'Check connection success uses #settings-tts-test-result status region without duplicating #live-polite');
+      assert.equal(liveAssertive.textContent, '');
+
+      mockPayload = {
+        provider: 'kokoro_local',
+        reachable: false,
+        error: 'Connection refused',
+        voices: [],
+      };
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-check-connection:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result err');
+      assert.match(testResult.textContent, /Connection refused/);
+      assert.match(liveAssertive.textContent, /Connection refused/);
+      assert.equal(livePolite.textContent, '');
+
+      // 2. Refresh voices (browser provider): found voices -> polite, 0 voices -> assertive
+      listeners.clear();
+      let browserVoices = [{ name: 'Monica', lang: 'es-ES', localService: true }];
+      globalThis.window = {
+        speechSynthesis: {
+          speaking: false,
+          pending: false,
+          getVoices: () => browserVoices,
+          cancel: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+      };
+
+      wireTtsSection({
+        tts: { provider: 'browser' },
+        ttsVoicesPayload: { voices: [] },
+      });
+
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-refresh-voices:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result ok');
+      assert.match(testResult.textContent, /Found 1 browser voice\./);
+      assert.equal(livePolite.textContent, '', 'Refresh voices success uses #settings-tts-test-result status region without duplicating #live-polite');
+      assert.equal(liveAssertive.textContent, '');
+
+      browserVoices = [];
+      globalThis.window = {};
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-refresh-voices:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result err');
+      assert.match(testResult.textContent, /0 Web Speech voices/);
+      assert.match(liveAssertive.textContent, /0 Web Speech voices/);
+      assert.equal(livePolite.textContent, '');
+    } finally {
+      globalThis.fetch = prevFetch;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+});
+
+describe('Wave 15B: Kokoro local bundling, moduleUrl rejection, single-flight queue, and deferred prefetch', () => {
+  it('rejects https://, http://, and data: moduleUrl overrides in kokoro-worker and never imports external CDN URLs', async () => {
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const workerMessages = [];
+    const listeners = new Map();
+    const interceptedExternalUrls = [];
+    const resolvedVendorUrls = [];
+
+    // Confirm vendored local assets exist on disk
+    const vendorDir = path.join(ROOT, 'packages/ui/static/vendor/kokoro');
+    assert.equal(fs.existsSync(path.join(vendorDir, 'index.js')), true, 'vendored kokoro index.js must exist');
+    assert.equal(
+      fs.existsSync(path.join(vendorDir, 'ort-wasm-simd-threaded.jsep.mjs')),
+      true,
+      'vendored ort-wasm .mjs must exist',
+    );
+    assert.equal(
+      fs.existsSync(path.join(vendorDir, 'ort-wasm-simd-threaded.jsep.wasm')),
+      true,
+      'vendored ort-wasm .wasm must exist',
+    );
+
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      postMessage(msg) {
+        workerMessages.push(msg);
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+
+    const hook = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier.startsWith('https://') || specifier.startsWith('http://') || specifier.startsWith('data:')) {
+          interceptedExternalUrls.push(specifier);
+          throw new Error(`Blocked external import: ${specifier}`);
+        }
+        if (specifier.endsWith('/vendor/kokoro/index.js')) {
+          resolvedVendorUrls.push(specifier);
+          return { url: 'kokoro-local-stub://index.js', shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      },
+      load(url, context, nextLoad) {
+        if (url === 'kokoro-local-stub://index.js') {
+          return {
+            format: 'module',
+            shortCircuit: true,
+            source: `
+              export const env = { wasmPaths: '' };
+              export const KokoroTTS = {
+                async from_pretrained() {
+                  return {
+                    async generate() {
+                      return { audio: new Float32Array([0.1, -0.1]), sampling_rate: 24000 };
+                    },
+                  };
+                },
+              };
+            `,
+          };
+        }
+        return nextLoad(url, context);
+      },
+    });
+
+    try {
+      await import(`../../packages/ui/static/js/lib/kokoro-worker.js?wave15b=${Date.now()}`);
+      const onMessage = listeners.get('message')?.[0];
+      assert.equal(typeof onMessage, 'function');
+
+      // Default load resolves local vendor bundle and never hits CDN
+      await onMessage({ data: { type: 'load', id: 1 } });
+      assert.equal(interceptedExternalUrls.length, 0, 'default load must never import http/https/data URLs');
+      assert.equal(resolvedVendorUrls.length, 1, 'default load must import local vendor/kokoro/index.js');
+      assert.ok(
+        workerMessages.some((m) => m.type === 'loaded' && m.id === 1),
+        'default load should succeed via local vendor bundle',
+      );
+
+      // Malicious moduleUrl overrides on load & synthesize must be rejected without calling import()
+      const maliciousUrls = [
+        'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm',
+        'http://127.0.0.1:9999/evil.js',
+        'data:text/javascript;base64,ZXhwb3J0IGNvbnN0IEtva29yb1RUUyA9IHt9Ow==',
+      ];
+      let nextId = 10;
+      for (const badUrl of maliciousUrls) {
+        const loadId = nextId++;
+        await onMessage({ data: { type: 'load', id: loadId, model: 'canary', moduleUrl: badUrl } });
+        const loadErr = workerMessages.find((m) => m.type === 'error' && m.id === loadId);
+        assert.ok(loadErr, `load must reject moduleUrl=${badUrl}`);
+        assert.match(loadErr.error, /not permitted/i);
+
+        const synthId = nextId++;
+        await onMessage({
+          data: { type: 'synthesize', id: synthId, text: 'hola', voice: 'ef_dora', moduleUrl: badUrl },
+        });
+        const synthErr = workerMessages.find((m) => m.type === 'error' && m.id === synthId);
+        assert.ok(synthErr, `synthesize must reject moduleUrl=${badUrl}`);
+        assert.match(synthErr.error, /not permitted/i);
+      }
+      assert.equal(interceptedExternalUrls.length, 0, 'rejected moduleUrl overrides must never reach import()');
+    } finally {
+      hook.deregister();
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+
+  it('drops aborted queued synthesizeBrowserNeural calls with zero postMessage calls and resolves active request', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const posted = [];
+    const inflight = [];
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'synthesize') {
+            inflight.push({
+              msg,
+              finish: () => emit('message', {
+                type: 'audio',
+                id: msg.id,
+                wavBuffer: new ArrayBuffer(64),
+                sampleRate: 24000,
+                duration: 0.2,
+              }),
+            });
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    try {
+      const c0 = new AbortController();
+      const p0 = neural.synthesizeBrowserNeural('Sentence 0', { lang: 'es', signal: c0.signal, priority: 'active' });
+      assert.equal(posted.length, 1, 'first active request dispatches immediately');
+
+      // Enqueue 5 intermediate requests and abort them before Sentence 0 finishes
+      const abortedControllers = [];
+      const abortedPromises = [];
+      for (let i = 1; i <= 5; i += 1) {
+        const ctrl = new AbortController();
+        abortedControllers.push(ctrl);
+        abortedPromises.push(
+          neural.synthesizeBrowserNeural(`Sentence ${i}`, { lang: 'es', signal: ctrl.signal, priority: 'active' }),
+        );
+      }
+      const cFinal = new AbortController();
+      const pFinal = neural.synthesizeBrowserNeural('Sentence final', {
+        lang: 'es',
+        signal: cFinal.signal,
+        priority: 'active',
+      });
+
+      // Abort the in-flight request and all 5 queued intermediate requests
+      c0.abort();
+      for (const ctrl of abortedControllers) ctrl.abort();
+
+      await assert.rejects(p0, (err) => err?.name === 'AbortError');
+      for (const p of abortedPromises) {
+        await assert.rejects(p, (err) => err?.name === 'AbortError');
+      }
+
+      // Single-flight: worker still only received Sentence 0
+      assert.deepEqual(posted.map((m) => m.text), ['Sentence 0']);
+
+      // Complete Sentence 0 in worker -> abandoned reply discarded, Sentence final dispatches next
+      inflight.shift().finish();
+      assert.deepEqual(
+        posted.map((m) => m.text),
+        ['Sentence 0', 'Sentence final'],
+        'aborted queued entries must never be posted to worker',
+      );
+
+      inflight.shift().finish();
+      const finalBlob = await pFinal;
+      assert.equal(finalBlob.type, 'audio/wav');
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('preempts queued prefetch requests when an active synthesis request is queued', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const posted = [];
+    const inflight = [];
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'synthesize') {
+            inflight.push({
+              msg,
+              finish: () => emit('message', {
+                type: 'audio',
+                id: msg.id,
+                wavBuffer: new ArrayBuffer(48),
+                sampleRate: 24000,
+                duration: 0.1,
+              }),
+            });
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    try {
+      const pFirst = neural.synthesizeBrowserNeural('First', { lang: 'es', priority: 'active' });
+      const pPrefetch = neural.synthesizeBrowserNeural('Prefetch next', { lang: 'es', priority: 'prefetch' });
+      const pActive = neural.synthesizeBrowserNeural('Active jump', { lang: 'es', priority: 'active' });
+
+      assert.deepEqual(posted.map((m) => m.text), ['First']);
+
+      inflight.shift().finish();
+      await pFirst;
+      assert.deepEqual(
+        posted.map((m) => m.text),
+        ['First', 'Active jump'],
+        'active request must dispatch ahead of queued prefetch request',
+      );
+
+      inflight.shift().finish();
+      await pActive;
+      assert.deepEqual(posted.map((m) => m.text), ['First', 'Active jump', 'Prefetch next']);
+
+      inflight.shift().finish();
+      await pPrefetch;
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('rejects both in-flight and queued requests cleanly on cancelBrowserNeuralDownload and worker errors', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    let emitError = null;
+    let terminatedCount = 0;
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      emitError = (message) => {
+        for (const fn of listeners.get('error') || []) fn({ message });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage() {},
+        terminate() { terminatedCount += 1; },
+      };
+    });
+
+    try {
+      // 1. cancelBrowserNeuralDownload rejects both in-flight and queued requests with AbortError
+      const pInflight = neural.synthesizeBrowserNeural('In-flight 1', { lang: 'es' });
+      const pQueued = neural.synthesizeBrowserNeural('Queued 1', { lang: 'es', priority: 'prefetch' });
+      neural.cancelBrowserNeuralDownload();
+      await assert.rejects(pInflight, (err) => err?.name === 'AbortError');
+      await assert.rejects(pQueued, (err) => err?.name === 'AbortError');
+      assert.equal(terminatedCount, 1);
+
+      // 2. Worker error rejects both in-flight and queued requests with Error
+      const pInflight2 = neural.synthesizeBrowserNeural('In-flight 2', { lang: 'es' });
+      const pQueued2 = neural.synthesizeBrowserNeural('Queued 2', { lang: 'es', priority: 'prefetch' });
+      emitError('WASM runtime crashed');
+      await assert.rejects(pInflight2, /WASM runtime crashed/);
+      await assert.rejects(pQueued2, /WASM runtime crashed/);
+      assert.equal(terminatedCount, 2);
+      assert.equal(neural.getBrowserNeuralState().status, 'error');
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('defers prefetchNextRun in readAloud until active synthesis resolves and caches next sentence during playback', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+
+    const origAudio = globalThis.Audio;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+
+    const posted = [];
+    const inflight = [];
+    const audios = [];
+    let blobSeq = 0;
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'synthesize') {
+            inflight.push({
+              msg,
+              finish: () => emit('message', {
+                type: 'audio',
+                id: msg.id,
+                wavBuffer: new ArrayBuffer(64),
+                sampleRate: 24000,
+                duration: 0.5,
+              }),
+            });
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    globalThis.Audio = class FakeAudio {
+      constructor(src) {
+        this.src = src;
+        this.paused = true;
+        this.playbackRate = 1.0;
+        audios.push(this);
+      }
+      play() {
+        this.paused = false;
+        return Promise.resolve();
+      }
+      pause() {
+        this.paused = true;
+      }
+    };
+    URL.createObjectURL = () => `blob:wave15b-${++blobSeq}`;
+    URL.revokeObjectURL = () => {};
+
+    const s1 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Primera frase.')]);
+    const s2 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Segunda frase.')]);
+    const prevProseSentences = proseSentences;
+    proseSentences = [s1, s2];
+
+    try {
+      engine.setSpeechPair(EN_ES_PAIR);
+      readerMod.syncTtsConfig({ provider: 'browser_neural', ready: true });
+
+      const readPromise = readerMod.readAloud(s1);
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Before active synthesis resolves, ONLY sentence 1 should be requested (no prefetch yet)
+      assert.deepEqual(
+        posted.map((m) => m.text),
+        ['Primera frase.'],
+        'prefetchNextRun must not compete with active synthesis before active URL resolves',
+      );
+      assert.equal(audios.length, 0);
+
+      // Resolve sentence 1 -> audio starts playing AND prefetch for sentence 2 starts during playback
+      inflight.shift().finish();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(audios.length, 1, 'sentence 1 should begin playing');
+      assert.deepEqual(
+        posted.map((m) => m.text),
+        ['Primera frase.', 'Segunda frase.'],
+        'prefetchNextRun should start after active synthesis resolves while audio plays',
+      );
+
+      // Complete prefetch for sentence 2 while sentence 1 is still playing
+      inflight.shift().finish();
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Finish sentence 1 playback -> sentence 2 plays from cache with zero additional synthesize calls
+      audios[0].onended?.();
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(audios.length, 2, 'sentence 2 should play from prefetch cache');
+      assert.equal(posted.length, 2, 'sentence 2 must reuse cached audio without re-synthesizing');
+
+      audios[1].onended?.();
+      await readPromise;
+      assert.equal(readerMod.reader.state, 'idle');
+    } finally {
+      proseSentences = prevProseSentences;
+      readerMod.stopReading({ announceStatus: false });
+      readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      neural.resetBrowserNeuralForTests();
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+  });
+});
+
+describe('Wave 16A: neural TTS ARIA, focus handoff, serialized preview audio, toast placement, and voice dropdown perf', () => {
+  it('renders labeled progressbar and polite status live regions in ttsSectionHtml', () => {
+    const html = settingsTts.ttsSectionHtml(
+      { provider: 'browser_neural', cache: { files: 0, bytes: 0 } },
+      { voices: [] },
+    );
+    assert.ok(
+      html.includes('id="settings-tts-neural-status" role="status" aria-live="polite"'),
+      '#settings-tts-neural-status must have role="status" aria-live="polite"',
+    );
+    assert.ok(
+      html.includes('role="progressbar" aria-label="Kokoro model download progress"'),
+      'Kokoro progressbar must have aria-label="Kokoro model download progress"',
+    );
+    assert.ok(
+      html.includes('id="settings-tts-test-result" class="settings-test-result" role="status" aria-live="polite" hidden'),
+      '#settings-tts-test-result must have role="status" aria-live="polite"',
+    );
+  });
+
+  it('preserves keyboard focus across Kokoro button and panel transitions without stealing unrelated focus', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevWorker = globalThis.Worker;
+    const prevWasm = globalThis.WebAssembly;
+
+    const focusLog = [];
+    const makeFocusEl = (id, { hidden = false } = {}) => {
+      const listeners = new Map();
+      const el = {
+        id,
+        hidden,
+        disabled: false,
+        textContent: id,
+        dataset: {},
+        style: {},
+        attrs: new Map(),
+        classList: { toggle: () => {}, add: () => {}, remove: () => {}, contains: () => false },
+        setAttribute(k, v) { this.attrs.set(k, String(v)); },
+        getAttribute(k) { return this.attrs.get(k) ?? null; },
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        click() { return listeners.get('click')?.(); },
+        focus() {
+          focusLog.push(id);
+          globalThis.document.activeElement = el;
+        },
+        contains(node) { return node === el; },
+      };
+      return el;
+    };
+
+    const dlBtn = makeFocusEl('settings-tts-neural-download', { hidden: false });
+    const cancelBtn = makeFocusEl('settings-tts-neural-cancel', { hidden: true });
+    const clearBtn = makeFocusEl('settings-tts-neural-clear', { hidden: true });
+    const fallbackBtn = makeFocusEl('settings-tts-neural-fallback', { hidden: true });
+    const browserPresetBtn = makeFocusEl('preset-browser', { hidden: false });
+    browserPresetBtn.dataset.ttsPreset = 'browser';
+    const unrelatedInput = makeFocusEl('unrelated-input', { hidden: false });
+    const neuralPanel = makeFocusEl('settings-tts-browser-neural-panel', { hidden: false });
+    neuralPanel.contains = (node) => [neuralPanel, dlBtn, cancelBtn, clearBtn, fallbackBtn].includes(node);
+    const progWrap = makeFocusEl('settings-tts-neural-progress-wrap', { hidden: true });
+    const progBar = makeFocusEl('prog-bar');
+    progWrap.querySelector = () => progBar;
+    const progFill = makeFocusEl('settings-tts-neural-progress-fill');
+    const neuralStatus = makeFocusEl('settings-tts-neural-status');
+
+    let workerMsgHandler = null;
+    globalThis.Worker = class {
+      addEventListener(type, fn) { if (type === 'message') workerMsgHandler = fn; }
+      postMessage(msg) {
+        if (msg.type === 'preload') {
+          workerMsgHandler?.({ data: { type: 'progress', progress: 25, file: 'model.onnx' } });
+        }
+      }
+      terminate() {}
+    };
+    globalThis.WebAssembly = { instantiate: () => {} };
+
+    const bySel = {
+      '#settings-tts-neural-status': neuralStatus,
+      '#settings-tts-neural-progress-wrap': progWrap,
+      '#settings-tts-neural-progress-fill': progFill,
+      '#settings-tts-neural-download': dlBtn,
+      '#settings-tts-neural-cancel': cancelBtn,
+      '#settings-tts-neural-clear': clearBtn,
+      '#settings-tts-neural-fallback': fallbackBtn,
+      '#settings-tts-browser-neural-panel': neuralPanel,
+      '#settings-tts-presets [data-tts-preset="browser"]': browserPresetBtn,
+      '#set-tts-target-voice': { value: '', innerHTML: '', dataset: {}, isConnected: true },
+      '#set-tts-base-voice': { value: '', innerHTML: '', dataset: {}, isConnected: true },
+    };
+
+    globalThis.document = {
+      activeElement: dlBtn,
+      body: { appendChild: () => {}, classList: { contains: () => false, toggle: () => {} } },
+      getElementById: () => null,
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      querySelector: (sel) => bySel[sel] || null,
+      querySelectorAll: (sel) => (sel === '#settings-tts-presets [data-tts-preset]' ? [browserPresetBtn] : []),
+    };
+    globalThis.window = {};
+
+    try {
+      neural.resetBrowserNeuralForTests();
+      const handle = settingsTts.wireTtsSection({
+        tts: { provider: 'browser_neural' },
+        ttsVoicesPayload: { voices: [] },
+      });
+
+      // 1. Download button focused -> downloading hides download, moves focus to cancel
+      dlBtn.focus();
+      const preloadPromise = neural.preloadBrowserNeuralModel().catch(() => {});
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(dlBtn.hidden, true);
+      assert.equal(cancelBtn.hidden, false);
+      assert.equal(globalThis.document.activeElement, cancelBtn, 'focus must move from download to cancel');
+
+      // 2. Cancel button focused -> canceling hides cancel, moves focus back to download
+      cancelBtn.focus();
+      neural.cancelBrowserNeuralDownload();
+      await preloadPromise;
+      assert.equal(cancelBtn.hidden, true);
+      assert.equal(dlBtn.hidden, false);
+      assert.equal(globalThis.document.activeElement, dlBtn, 'focus must move from cancel back to download');
+
+      // 3. Unrelated focus must NOT be stolen by background neural state updates
+      unrelatedInput.focus();
+      const preloadPromise2 = neural.preloadBrowserNeuralModel().catch(() => {});
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(globalThis.document.activeElement, unrelatedInput, 'background state update must not steal unrelated focus');
+      neural.cancelBrowserNeuralDownload();
+      await preloadPromise2;
+
+      // 4. Fallback button focused -> clicking fallback hides neural panel and moves focus to browser preset
+      fallbackBtn.hidden = false;
+      fallbackBtn.focus();
+      fallbackBtn.click();
+      assert.equal(neuralPanel.hidden, true);
+      assert.equal(globalThis.document.activeElement, browserPresetBtn, 'fallback must move focus to browser preset button');
+
+      handle.cleanup();
+    } finally {
+      neural.resetBrowserNeuralForTests();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.Worker = prevWorker;
+      globalThis.WebAssembly = prevWasm;
+    }
+  });
+
+  it('serializes preview Audio playback via stopPreviewAudio and marks decorative spinners aria-hidden="true"', async () => {
+    const prevDoc = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    const prevAudio = globalThis.Audio;
+    const prevCreateUrl = URL.createObjectURL;
+    const prevRevokeUrl = URL.revokeObjectURL;
+
+    const createdAudios = [];
+    const revokedUrls = [];
+    let urlSeq = 0;
+
+    globalThis.Audio = class {
+      constructor(src) {
+        this.src = src;
+        this.paused = false;
+        this.playCalls = 0;
+        this.pauseCalls = 0;
+        createdAudios.push(this);
+      }
+      play() {
+        this.playCalls += 1;
+        return Promise.resolve();
+      }
+      pause() {
+        this.paused = true;
+        this.pauseCalls += 1;
+      }
+    };
+    URL.createObjectURL = () => `blob:preview-${++urlSeq}`;
+    URL.revokeObjectURL = (u) => { revokedUrls.push(u); };
+
+    const spinnerHtmlSnapshots = [];
+    const testResult = { id: 'settings-tts-test-result', hidden: true, className: '', textContent: '' };
+    const listeners = new Map();
+    const testBtn = {
+      id: 'settings-tts-test',
+      disabled: false,
+      textContent: 'Test voice',
+      _html: '',
+      get innerHTML() { return this._html; },
+      set innerHTML(v) { this._html = v; spinnerHtmlSnapshots.push(v); },
+      addEventListener: (type, fn) => listeners.set(type, fn),
+    };
+
+    globalThis.document = {
+      body: { appendChild: () => {}, classList: { contains: () => false, toggle: () => {} } },
+      getElementById: () => null,
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      querySelector: (sel) => ({
+        '#settings-tts-test': testBtn,
+        '#settings-tts-test-result': testResult,
+        '#set-tts-target-voice': { value: 'alloy', innerHTML: '', dataset: {}, isConnected: true },
+        '#set-tts-base-voice': { value: 'nova', innerHTML: '', dataset: {}, isConnected: true },
+        '#set-tts-base-url': { value: 'http://127.0.0.1:8880/v1' },
+        '#set-tts-model': { value: 'kokoro' },
+      }[sel] || null),
+      querySelectorAll: () => [],
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => '25' },
+      blob: async () => new Blob(['audio']),
+    });
+
+    try {
+      const handle = settingsTts.wireTtsSection({
+        tts: { provider: 'kokoro', base_url: 'http://127.0.0.1:8880/v1', model: 'kokoro' },
+        ttsVoicesPayload: { voices: [] },
+      });
+
+      await listeners.get('click')?.();
+      assert.equal(createdAudios.length, 1);
+      assert.ok(
+        spinnerHtmlSnapshots.some((h) => h.includes('<span class="spinner" aria-hidden="true"></span>')),
+        'remote TTS spinner must include aria-hidden="true"',
+      );
+
+      // Second preview must pause and revoke the first preview Audio
+      await listeners.get('click')?.();
+      assert.equal(createdAudios.length, 2);
+      assert.equal(createdAudios[0].pauseCalls, 1, 'first preview audio must be paused before starting second');
+      assert.ok(revokedUrls.includes('blob:preview-1'), 'first preview URL must be revoked');
+
+      // Cleanup must stop the active preview audio too
+      handle.cleanup();
+      assert.equal(createdAudios[1].pauseCalls, 1, 'cleanup must stop active preview audio');
+      assert.ok(revokedUrls.includes('blob:preview-2'), 'cleanup must revoke active preview URL');
+    } finally {
+      settingsTts.stopPreviewAudio();
+      globalThis.document = prevDoc;
+      globalThis.fetch = prevFetch;
+      globalThis.Audio = prevAudio;
+      URL.createObjectURL = prevCreateUrl;
+      URL.revokeObjectURL = prevRevokeUrl;
+    }
+  });
+
+  it('toggles body.voices-popover-open and decouples voice dropdown rebuilds from syncPlayerUi', () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+
+    const bodyClasses = new Set();
+    const pop = { hidden: true };
+    const voicesBtn = {
+      attrs: new Map(),
+      classList: { toggle: () => {}, remove: () => {} },
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      focus() {},
+    };
+    const targetSel = {
+      value: '',
+      innerHTML: '',
+      dataset: {},
+      setAttribute() {},
+      focus() {},
+    };
+    const baseSel = {
+      value: '',
+      innerHTML: '',
+      dataset: {},
+      setAttribute() {},
+    };
+    const bar = { hidden: true };
+    const posEl = { textContent: '' };
+
+    let getVoicesCalls = 0;
+    const sampleVoices = [
+      { name: 'Monica', voiceURI: 'monica', lang: 'es-ES', localService: true },
+      { name: 'Samantha', voiceURI: 'samantha', lang: 'en-US', localService: true },
+    ];
+
+    globalThis.document = {
+      body: {
+        classList: {
+          toggle(cls, force) {
+            const next = force === undefined ? !bodyClasses.has(cls) : Boolean(force);
+            if (next) bodyClasses.add(cls); else bodyClasses.delete(cls);
+            return next;
+          },
+          remove(...cls) { cls.forEach((c) => bodyClasses.delete(c)); },
+          contains(cls) { return bodyClasses.has(cls); },
+        },
+      },
+      querySelector: (sel) => ({
+        '#player-voices-popover': pop,
+        '#player-voices-btn': voicesBtn,
+        '#player-voice': targetSel,
+        '#player-base-voice': baseSel,
+        '#read-player': bar,
+        '#player-pos': posEl,
+      }[sel] || null),
+      querySelectorAll: () => [],
+    };
+    globalThis.window = {
+      speechSynthesis: {
+        getVoices() {
+          getVoicesCalls += 1;
+          return sampleVoices;
+        },
+      },
+    };
+
+    try {
+      // Simulate active playback sentence updates: syncPlayerUi must NOT call getVoices or rebuild selects
+      reader.state = 'playing';
+      reader.index = 0;
+      reader.total = 5;
+      getVoicesCalls = 0;
+      readPlayer.syncPlayerUi();
+      reader.index = 1;
+      readPlayer.syncPlayerUi();
+      reader.index = 2;
+      readPlayer.syncPlayerUi();
+      assert.equal(getVoicesCalls, 0, 'syncPlayerUi must not call speechSynthesis.getVoices during sentence updates');
+      assert.equal(posEl.textContent, '3 / 5');
+      assert.equal(targetSel.innerHTML, '', 'syncPlayerUi must not rebuild #player-voice');
+
+      // Explicit syncPlayerVoiceOptions rebuilds selects
+      readPlayer.syncPlayerVoiceOptions();
+      assert.equal(getVoicesCalls, 1);
+      assert.ok(targetSel.innerHTML.includes('Monica'));
+      assert.ok(baseSel.innerHTML.includes('Samantha'));
+
+      // Closing player via syncPlayerUi clears body.voices-popover-open
+      bodyClasses.add('voices-popover-open');
+      pop.hidden = false;
+      reader.state = 'idle';
+      readPlayer.syncPlayerUi();
+      assert.equal(pop.hidden, true);
+      assert.equal(bodyClasses.has('voices-popover-open'), false, 'closing player must clear voices-popover-open');
+    } finally {
+      reader.state = 'idle';
+      reader.index = -1;
+      reader.total = 0;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('scoreVoice produces identical scores for exact, region, prefix, and fallback locales without RegExp allocation', () => {
+    const profile = {
+      code: 'es',
+      tts_locales: ['es-ES', 'es-MX', 'es'],
+    };
+    assert.equal(
+      scoreVoice({ name: 'Local', voiceURI: 'a', lang: 'es-ES', localService: true }, profile, { preferOnline: false }),
+      130, // 100 exact[0] + 30 local
+    );
+    assert.equal(
+      scoreVoice({ name: 'Local', voiceURI: 'b', lang: 'es-MX', localService: true }, profile, { preferOnline: false }),
+      124, // 94 exact[1] + 30 local
+    );
+    assert.equal(
+      scoreVoice({ name: 'Local', voiceURI: 'c', lang: 'es-AR', localService: true }, profile, { preferOnline: false }),
+      90, // 60 prefix without region match + 30 local
+    );
+    assert.equal(
+      scoreVoice({ name: 'Local', voiceURI: 'd', lang: 'es_ES', localService: true }, profile, { preferOnline: false }),
+      130, // underscore normalized to hyphen
+    );
+    assert.equal(
+      scoreVoice({ name: 'Local', voiceURI: 'e', lang: 'es-419-MX', localService: true }, profile, { preferOnline: false }),
+      105, // 75 prefix with -mx region match + 30 local
+    );
+    assert.equal(
+      scoreVoice({ name: 'Local', voiceURI: 'f', lang: 'esperanto', localService: true }, profile, { preferOnline: false }),
+      -1, // must not match non-boundary prefix
+    );
+    const fallbackProfile = {
+      code: 'zh',
+      tts_locales: ['cmn-CN', 'zh-CN'],
+    };
+    assert.equal(
+      scoreVoice({ name: 'Local', voiceURI: 'g', lang: 'cmn-CN-x-test', localService: true }, fallbackProfile, { preferOnline: false }),
+      85, // 55 fallback locale[0] prefix + 30 local
+    );
+  });
+
+  it('kokoro-worker installs global error and unhandledrejection listeners on self via diag.js', async () => {
+    const diag = await import('../../packages/ui/static/js/lib/diag.js');
+    diag.clearRecentErrors();
+    const origSelf = globalThis.self;
+    const listeners = new Map();
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      postMessage() {},
+    };
+
+    try {
+      await import(`../../packages/ui/static/js/lib/kokoro-worker.js?diag=${Date.now()}`);
+      const onError = listeners.get('error')?.[0];
+      const onRej = listeners.get('unhandledrejection')?.[0];
+      assert.equal(typeof onError, 'function');
+      assert.equal(typeof onRej, 'function');
+
+      onError({ message: 'worker boom', filename: 'https://example.local/worker.js?token=secret', lineno: 42 });
+      onRej({ reason: new Error('worker promise failed') });
+
+      const entries = diag.getRecentErrors();
+      assert.ok(entries.some((e) => e.scope === 'kokoro-worker' && e.level === 'error' && e.error?.message === 'worker boom'));
+      assert.ok(entries.some((e) => e.scope === 'kokoro-worker' && e.level === 'error' && e.error?.message === 'worker promise failed'));
+    } finally {
+      globalThis.self = origSelf;
+      diag.clearRecentErrors();
+    }
+  });
+
+  it('browser-neural-tts logs worker crashes, listener errors, and cache failures via diag.js', async () => {
+    const diag = await import('../../packages/ui/static/js/lib/diag.js');
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    diag.clearRecentErrors();
+    neural.resetBrowserNeuralForTests();
+
+    const origCaches = globalThis.caches;
+    let workerErrorHandler = null;
+    neural.setBrowserNeuralWorkerFactory(() => ({
+      addEventListener(type, fn) {
+        if (type === 'error') workerErrorHandler = fn;
+      },
+      postMessage() {},
+      terminate() {},
+    }));
+
+    const unsub = neural.subscribeBrowserNeuralState(() => {
+      throw new Error('listener exploded');
+    });
+
+    try {
+      const pending = neural.preloadBrowserNeuralModel().catch(() => {});
+      assert.equal(typeof workerErrorHandler, 'function');
+      workerErrorHandler({ message: 'worker crashed hard' });
+      await pending;
+
+      globalThis.caches = {
+        async keys() {
+          throw new Error('cache blocked');
+        },
+      };
+      const status = await neural.getBrowserNeuralCacheStatus();
+      assert.equal(status.entries, 0);
+      const cleared = await neural.clearBrowserNeuralCache();
+      assert.equal(cleared.cleared, 0);
+
+      const entries = diag.getRecentErrors();
+      assert.ok(entries.some((e) => e.scope === 'browser-neural-tts' && e.level === 'warn' && e.error?.message === 'listener exploded'));
+      assert.ok(entries.some((e) => e.scope === 'browser-neural-tts' && e.level === 'error' && e.error?.message === 'worker crashed hard'));
+      assert.ok(entries.filter((e) => e.scope === 'browser-neural-tts' && e.level === 'warn' && e.error?.message === 'cache blocked').length >= 2);
+    } finally {
+      unsub();
+      neural.resetBrowserNeuralForTests();
+      globalThis.caches = origCaches;
+      diag.clearRecentErrors();
+    }
+  });
+});
+
+
+

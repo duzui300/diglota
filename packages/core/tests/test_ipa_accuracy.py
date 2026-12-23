@@ -7,11 +7,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
+from app.api import create_app
 from app.config import Settings
 from app.diglot import parse_article
 from app.glossary import Glossary
-from app.languages import EN_ES_PAIR, EN_FR_PAIR, normalize_ipa, spanish_to_ipa
+from app.languages import (
+    EN_ES_PAIR,
+    EN_FR_PAIR,
+    deterministic_ipa,
+    french_to_ipa,
+    normalize_ipa,
+    spanish_to_ipa,
+)
 from app.lexicon import LexiconManager
 from app.runtime import App
 from app.services import LookupService
@@ -257,22 +266,24 @@ También **esta** (*this*) casa **está** (*is*) cerca.
     esta_accented = g.lookup("está")
     assert esta_accented is not None and esta_accented.ipa == "/esˈta/"
 
-    # Different inflections sharing stem s:habl must NOT receive hablar's or habló's IPA.
+    # Different inflections sharing stem s:habl must NOT receive hablar's or habló's IPA;
+    # they receive their own deterministic surface IPA and no stale pronunciation note.
     hablaba = g.lookup("hablaba")
     assert hablaba is not None
     assert hablaba.term == "hablaba"
-    assert hablaba.ipa is None
+    assert hablaba.ipa == "/aˈblaba/"
+    assert hablaba.ipa not in {hablar.ipa, hablo_accented.ipa}
     assert hablaba.pronunciation_note is None
 
     # Accent minimal pairs sharing folded key w:hablo / w:esta must NOT contaminate each other.
     hablo_entries = [e for e in g.entries["w:hablo"] if e.term.lower() == "hablo"]
     assert hablo_entries
-    assert all(e.ipa is None for e in hablo_entries)
+    assert all(e.ipa == "/ˈablo/" for e in hablo_entries)
     assert all(e.pronunciation_note is None for e in hablo_entries)
 
     esta_entries = [e for e in g.entries["w:esta"] if e.term.lower() == "esta"]
     assert esta_entries
-    assert all(e.ipa is None for e in esta_entries)
+    assert all(e.ipa == "/ˈesta/" for e in esta_entries)
     assert all(e.pronunciation_note is None for e in esta_entries)
 
 
@@ -291,7 +302,8 @@ def test_glossary_absorb_deck_word_does_not_copy_inflected_ipa_to_lemma() -> Non
     lemma = g.lookup("hablar")
     assert inflected is not None and inflected.ipa == "/aˈblaba/"
     assert lemma is not None and lemma.term == "hablar"
-    assert lemma.ipa is None
+    assert lemma.ipa == "/aˈblaɾ/"
+    assert lemma.ipa != inflected.ipa
     assert lemma.pronunciation_note is None
 
 
@@ -422,9 +434,11 @@ def test_lookup_service_does_not_overwrite_lemma_cache_with_inflection_and_strip
         assert lemma_cached is not None
         assert lemma_cached["ipa"] == "/paʁ.le/"
 
-        # Looking up another inflection "parlent" via stem cache must strip parlons's stale IPA/note.
+        # Looking up another inflection "parlent" via stem cache must strip parlons's stale IPA/note
+        # and recompute deterministic French surface IPA for "parlent".
         res_other = service.resolve_word("parlent", "Ils parlent.", None)
-        assert "ipa" not in res_other
+        assert res_other["ipa"] == french_to_ipa("parlent")
+        assert res_other["ipa"] != "/paʁ.lɔ̃/"
         assert "pronunciation_note" not in res_other
     finally:
         application.store.close()
@@ -521,3 +535,312 @@ def test_tutor_gloss_word_overrides_spanish_ipa_and_sanitizes_french_ipa() -> No
         word="oiseau", sentence="Un oiseau.", article_title=""
     )
     assert fr_bad["ipa"] == ""
+
+
+# --------------------------------------------------------------------------- #
+# 6. Deterministic French IPA (french_to_ipa / deterministic_ipa) & API hydration
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_substrings"),
+    [
+        ("bonjour", ("bɔ̃", "ʒuʁ")),
+        ("oiseau", ("w", "zo")),
+        ("château", ("ʃ", "to")),
+        ("mémoire", ("me", "mwaʁ")),
+        ("beaucoup", ("bo", "ku")),
+        ("parler", ("paʁ", "le")),
+        ("parlent", ("paʁl",)),
+        ("nation", ("na", "sjɔ̃")),
+        ("temps", ("tɑ̃",)),
+        ("fleur", ("fl", "ʁ")),
+        ("lecture", ("lɛk", "tyʁ")),
+        ("fenêtre", ("f", "nɛtʁ")),
+    ],
+)
+def test_french_to_ipa_produces_valid_normalized_ipa(word: str, expected_substrings: tuple[str, ...]) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa is not None
+    assert ipa.startswith("/") and ipa.endswith("/")
+    assert normalize_ipa(ipa) == ipa
+    for sub in expected_substrings:
+        assert sub in ipa, f"Expected {sub!r} in french_to_ipa({word!r}) -> {ipa!r}"
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        # Verbal 3rd-person plural -ent and imperfect/conditional -aient (silent -ent)
+        ("parlent", "/paʁl/"),
+        ("étaient", "/etɛ/"),
+        ("lisaient", "/lizɛ/"),
+        ("mangeaient", "/mɑ̃ʒɛ/"),
+        ("mangeons", "/mɑ̃ʒɔ̃/"),
+        ("mangeait", "/mɑ̃ʒɛ/"),
+        ("entrent", "/ɑ̃tʁ/"),
+        ("offrent", "/ɔfʁ/"),
+        ("ouvrent", "/uvʁ/"),
+        ("fournissent", "/fuʁnis/"),
+        ("répondent", "/ʁepɔ̃d/"),
+        ("cédaient", "/sedɛ/"),
+        ("rentraient", "/ʁɑ̃tʁɛ/"),
+        ("arrivent", "/aʁiv/"),
+        ("prennent", "/pʁɛn/"),
+        ("étudient", "/etydi/"),
+        ("aiment", "/ɛm/"),
+        ("dorment", "/dɔʁm/"),
+        # Pronounced -ent exceptions (monosyllables, -ment adverbs/nouns, non-verb -ent)
+        ("souvent", "/suvɑ̃/"),
+        ("cent", "/sɑ̃/"),
+        ("vent", "/vɑ̃/"),
+        ("lent", "/lɑ̃/"),
+        ("dent", "/dɑ̃/"),
+        ("précédent", "/pʁesedɑ̃/"),
+        ("récent", "/ʁesɑ̃/"),
+        ("cohérent", "/kɔeʁɑ̃/"),
+        ("argent", "/aʁʒɑ̃/"),
+        ("moment", "/mɔmɑ̃/"),
+        ("seulement", "/sœləmɑ̃/"),
+        ("patient", "/pasjɑ̃/"),
+        ("impatient", "/ɛ̃pasjɑ̃/"),
+        ("convient", "/kɔ̃vjɛ̃/"),
+        ("client", "/klijɑ̃/"),
+    ],
+)
+def test_french_to_ipa_verbal_ent_aient_and_pronounced_exceptions(word: str, expected_ipa: str) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa == expected_ipa, f"french_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+def test_compiled_en_fr_lexicon_has_accurate_verbal_ent_aient_ipa() -> None:
+    import sqlite3
+
+    db_path = Path(__file__).resolve().parents[3] / "lexicons" / "en-fr.db"
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = dict(
+            conn.execute(
+                "SELECT term, ipa FROM entries WHERE term IN "
+                "('lisaient', 'cédaient', 'rentraient', 'entrent', 'fournissent', 'répondent', 'souvent', 'précédent', 'récent')"
+            ).fetchall()
+        )
+    finally:
+        conn.close()
+    assert rows["lisaient"] == "/lizɛ/"
+    assert rows["cédaient"] == "/sedɛ/"
+    assert rows["rentraient"] == "/ʁɑ̃tʁɛ/"
+    assert rows["entrent"] == "/ɑ̃tʁ/"
+    assert rows["fournissent"] == "/fuʁnis/"
+    assert rows["répondent"] == "/ʁepɔ̃d/"
+    assert rows["souvent"] == "/suvɑ̃/"
+    assert rows["précédent"] == "/pʁesedɑ̃/"
+    assert rows["récent"] == "/ʁesɑ̃/"
+
+
+def test_deterministic_ipa_dispatches_es_and_fr_and_returns_none_for_others() -> None:
+    assert deterministic_ipa("café", "es") == "/kaˈfe/"
+    assert deterministic_ipa("bonjour", "fr") == french_to_ipa("bonjour")
+    assert deterministic_ipa("时间", "zh") is None
+    assert deterministic_ipa("시간", "ko") is None
+    assert deterministic_ipa("", "fr") is None
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        # Bug fix 1: œu lookahead at i + 2 (open œ before pronounced consonant, closed ø before silent/end)
+        ("œuf", "/œf/"),
+        ("bœuf", "/bœf/"),
+        ("mœurs", "/mœʁ/"),
+        ("vœu", "/vø/"),
+        ("nœud", "/nø/"),
+        ("œuvre", "/œvʁ/"),
+        # Bug fix 2: tion nasal boundary check (preserving prev != "s")
+        ("nation", "/nasjɔ̃/"),
+        ("national", "/nasjɔnal/"),
+        ("dictionnaire", "/diksjɔnɛʁ/"),
+        ("question", "/kɛstjɔ̃/"),
+        ("gestion", "/ʒɛstjɔ̃/"),
+        # Bug fix 3: tiel / -tielle without doubling l
+        ("essentiel", "/ɛsɑ̃sjɛl/"),
+        ("essentiels", "/ɛsɑ̃sjɛl/"),
+        ("essentielle", "/ɛsɑ̃sjɛl/"),
+        ("essentielles", "/ɛsɑ̃sjɛl/"),
+        # Bug fix 4: aux mid-word preserves x while word-final x stays silent
+        ("auxiliaire", "/oksiljɛʁ/"),
+        ("chevaux", "/ʃəvo/"),
+        ("faux", "/fo/"),
+    ],
+)
+def test_french_to_ipa_bugfix_rules(word: str, expected_ipa: str) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa == expected_ipa, f"french_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        # Final endings: -es, -ient (verbal & nominal), -ez, -et
+        ("tables", "/tabl/"),
+        ("crient", "/kʁi/"),
+        ("oublient", "/ubli/"),
+        ("orient", "/ɔʁjɑ̃/"),
+        ("parlez", "/paʁle/"),
+        ("assez", "/ase/"),
+        ("poulet", "/pulɛ/"),
+        ("sujet", "/syʒɛ/"),
+        # Trigraphs & liquids: eaux, oin, aill, eill, euill/œill, ouill, ill, ail, eil, euil, tieux
+        ("châteaux", "/ʃato/"),
+        ("loin", "/lwɛ̃/"),
+        ("travailler", "/tʁavaje/"),
+        ("meilleur", "/mɛjœʁ/"),
+        ("feuille", "/fœj/"),
+        ("œillet", "/œjɛ/"),
+        ("bouillir", "/bujiʁ/"),
+        ("famille", "/famij/"),
+        ("village", "/vilaʒ/"),
+        ("travail", "/tʁavaj/"),
+        ("travails", "/tʁavaj/"),
+        ("soleil", "/sɔlɛj/"),
+        ("soleils", "/sɔlɛj/"),
+        ("seuil", "/sœj/"),
+        ("seuils", "/sœj/"),
+        ("ambitieux", "/ɑ̃bisjø/"),
+        # Consonant digraphs: ph, gn, th, qu, gu, cc, sc
+        ("photo", "/fɔto/"),
+        ("montagne", "/mɔ̃taɲ/"),
+        ("théâtre", "/teatʁ/"),
+        ("quatre", "/katʁ/"),
+        ("guitare", "/ɡitaʁ/"),
+        ("guerre", "/ɡɛʁ/"),
+        ("accent", "/aksɑ̃/"),
+        ("scène", "/sɛn/"),
+        # Nasal & oral digraphs: in/im/yn/ym, un/um, au, ui
+        ("matin", "/matɛ̃/"),
+        ("important", "/ɛ̃pɔʁtɑ̃/"),
+        ("syntaxe", "/sɛ̃taks/"),
+        ("symbole", "/sɛ̃bɔl/"),
+        ("lundi", "/lœ̃di/"),
+        ("humble", "/œ̃bl/"),
+        ("chaud", "/ʃo/"),
+        ("suite", "/sɥit/"),
+        # Double consonants: cc, gg, ss, rr
+        ("accord", "/akɔʁ/"),
+        ("aggraver", "/aɡʁave/"),
+        ("passer", "/pase/"),
+        ("terre", "/tɛʁ/"),
+        # Single-character rules: æ, œ, ô, i, y, e, ç, x, q, w
+        ("æquo", "/eko/"),
+        ("cœlacanthe", "/kœlakɑ̃t/"),
+        ("côté", "/kote/"),
+        ("lion", "/ljɔ̃/"),
+        ("yoga", "/jɔɡa/"),
+        ("stylo", "/stilo/"),
+        ("sec", "/sɛk/"),
+        ("garçon", "/ɡaʁsɔ̃/"),
+        ("exemple", "/əɡzɑ̃pl/"),
+        ("taxi", "/taksi/"),
+        ("coq", "/kɔk/"),
+        ("wagon", "/waɡɔ̃/"),
+        # Hyphens, proclitics, and generic apostrophes
+        ("peut-être", "/pøɛtʁ/"),
+        ("l'ami", "/lami/"),
+        ("d'accord", "/dakɔʁ/"),
+        ("jusqu'ici", "/ʒyskisi/"),
+        ("entr'acte", "/ɑ̃tʁakt/"),
+    ],
+)
+def test_french_to_ipa_branch_coverage(word: str, expected_ipa: str) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa == expected_ipa, f"french_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", "12345!?", "商店街", "안녕하세요"])
+def test_french_to_ipa_rejects_empty_and_non_latin(raw: str | None) -> None:
+    assert french_to_ipa(raw) is None
+
+
+def test_phonetics_registry_dispatcher_and_decomposed_matchers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.languages import phonetics
+    from app.languages.phonetics import es as es_mod
+    from app.languages.phonetics import fr as fr_mod
+
+    # Registry contains built-in transcribers and dispatches case/whitespace-insensitively.
+    assert set(phonetics._TRANSCRIBERS.keys()) == {"es", "fr"}
+    assert phonetics._TRANSCRIBERS["es"] is spanish_to_ipa
+    assert phonetics._TRANSCRIBERS["fr"] is french_to_ipa
+    assert deterministic_ipa("hablar", " ES ") == "/aˈblaɾ/"
+    assert deterministic_ipa("nation", " FR ") == "/nasjɔ̃/"
+    assert deterministic_ipa("hablar", None) is None
+
+    # Inputs exceeding _MAX_CACHEABLE_INPUT_LEN bypass the LRU cache without error.
+    long_text = " ".join(["casa"] * 80)
+    assert len(long_text) > phonetics._MAX_CACHEABLE_INPUT_LEN
+    assert deterministic_ipa(long_text, "es") is None  # exceeds _MAX_IPA_LEN cleanly
+
+    # Registering a custom transcriber in _TRANSCRIBERS works without modifying ES/FR logic.
+    monkeypatch.setitem(phonetics._TRANSCRIBERS, "de", lambda text: "/buːx/" if text == "Buch" else None)
+    phonetics._deterministic_ipa_cached.cache_clear()
+    assert deterministic_ipa("Buch", "de") == "/buːx/"
+    assert deterministic_ipa("other", "de") is None
+
+    # Decomposed ES & FR helpers behave predictably in isolation.
+    assert es_mod._match_es_digraph("chico", 0, 5) == ((("tʃ", False, False),), 2)
+    assert es_mod._match_es_digraph("pingüino", 3, 8) == ((("ɡ", False, False), ("u", True, False)), 2)
+    assert es_mod._match_es_digraph("casa", 0, 4) is None
+    assert fr_mod._match_fr_ti_suffix("national", 2, "tional", "a") == ("sjɔ", 3)
+    assert fr_mod._match_fr_ti_suffix("nation", 2, "tion", "a") == ("sjɔ̃", 4)
+    assert fr_mod._match_fr_ti_suffix("essentielle", 5, "tielle", "n") == ("sjɛl", 5)
+    assert fr_mod._match_fr_ti_suffix("question", 4, "tion", "s") is None
+    assert fr_mod._match_fr_oral_digraph("œuf", 0, "œuf") == ("œ", 2)
+    assert fr_mod._match_fr_oral_digraph("vœu", 1, "œu") == ("ø", 2)
+
+
+
+def test_glossary_and_article_glossary_endpoints_expose_ipa_for_es_and_fr(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    (corpus_dir / "fr-rain.md").write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Rainy Cafe
+- **Language Pair:** en-fr
+- **Register:** conversation
+- **Level:** A1
+- **Weave:** Mixed
+
+# Rainy Cafe
+
+We ordered **bonjour** (*hello*) and **mémoire** (*memory*). Nous aimons la lecture au café.
+""",
+        encoding="utf-8",
+    )
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        corpus_dir=corpus_dir,
+        active_pair="en-fr",
+    )
+    application = App(settings)
+    try:
+        client = TestClient(create_app(application))
+
+        # Global glossary exposes deterministic French IPA
+        g_res = client.get("/api/glossary")
+        assert g_res.status_code == 200
+        entries = g_res.json()["entries"]
+        assert entries["w:bonjour"][0]["ipa"] == french_to_ipa("bonjour")
+        assert entries["w:memoire"][0]["ipa"] == french_to_ipa("mémoire")
+
+        # Article-scoped glossary exposes deterministic French IPA for uncovered lexicon words
+        art_res = client.get("/api/glossary/article/fr-rain")
+        assert art_res.status_code == 200
+        art_entries = art_res.json()["entries"]
+        assert art_entries["w:lecture"][0]["ipa"] == french_to_ipa("lecture")
+    finally:
+        application.lexicons.close()
+        application.jobs.stop()
+        application.store.close()

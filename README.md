@@ -13,7 +13,7 @@
 
 Diglota is a local-first bilingual reading app built around the **diglot weave**. It generates bilingual-interleaved articles that set target-language phrases with short inline glosses into base-language prose, and presents them in a distraction-free reader.
 
-Diglota ships with five built-in language pairs and 25 starter lessons: English to Spanish (`en-es`, 8 lessons), English to French (`en-fr`, 6 lessons), Japanese to Korean (`ja-ko`, alias `jp-kr`, 5 lessons), English to Japanese (`en-ja`, 3 lessons), and English to Korean (`en-ko`, 3 lessons). Switching pairs isolates decks, reading progress, and shelves per pair.
+Diglota ships with seven built-in language pairs and 35 starter lessons: English to Spanish (`en-es`, 8 lessons), English to French (`en-fr`, 6 lessons), Japanese to Korean (`ja-ko`, alias `jp-kr`, 5 lessons), English to Japanese (`en-ja`, 5 lessons), English to Korean (`en-ko`, 5 lessons), English to German (`en-de`, 3 lessons), and English to Chinese (`en-zh`, 3 lessons), plus 7 single-language profiles that compose into 42 ordered language pairs. Switching pairs isolates decks, reading progress, and shelves per pair.
 
 Reading, offline morphological glossary and prebuilt SQLite lexicon lookups (`lexicons/*.db`), vocabulary coverage metrics, pure-Python FSRS-4.5 spaced repetition, Anki CSV export, and `.md` lesson sharing all run offline without an account or API key. Connect any OpenAI-compatible chat model in **Settings** to weave web URLs, `.epub`, `.txt`, or `.md` files, and pasted text into new diglot lessons, or to stream grammar explanations and sentence translations. You can also connect a separate local model (such as Ollama or LM Studio) for fast word lookups, and configure a pluggable OpenAI-compatible TTS endpoint (such as Kokoro or OpenedAI Speech) alongside the built-in browser Web Speech API.
 
@@ -41,7 +41,7 @@ Diglota runs as a Windows desktop app (one-file installer or portable folder) or
 
 Requires Windows 10 or 11 with the Edge WebView2 runtime (preinstalled on Windows 11).
 
-1. Download or build `Diglota-Setup-2.1.0.exe` by running `python packages/win/build.py --installer`.
+1. Download or build `Diglota-Setup-2.2.0.exe` by running `python packages/win/build.py --installer`.
 2. Place the setup executable in the folder where Diglota should live (for example, `D:\Apps\Diglota`).
 3. Run it. Setup installs beside itself without administrator rights, adds a Start menu shortcut, adds an optional desktop shortcut, and creates a Windows **Settings > Apps** entry.
 
@@ -62,7 +62,7 @@ python -m diglota_win
 # Build portable folder at packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.1.0.exe
+# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.2.0.exe
 python packages/win/build.py --installer
 ```
 
@@ -86,7 +86,7 @@ pythonw run.py --log data/app.log
 
 Capture logged-in, JS-rendered, or crawler-blocked articles straight from Chrome, Edge, or Firefox into your running local Diglota instance:
 
-1. Download `diglota-extension-2.1.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
+1. Download `diglota-extension-2.2.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
 2. In Chrome or Edge, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and pick the extracted folder. In Firefox, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `manifest.json`.
 3. Start Diglota (web server or Windows desktop app), open any webpage, and click the Diglota toolbar icon (or right-click -> **Weave this page in Diglota** / **Weave selection in Diglota**).
 
@@ -97,10 +97,14 @@ The extension auto-discovers both the web server (`http://127.0.0.1:8787`) and t
 ## Configuration and local-first storage
 
 - **`data/`** (gitignored) holds the SQLite v6 database (`diglot.db`), Settings overrides (`settings.json`), app-imported lessons (`library/`), cached TTS audio clips (`tts_cache/`), automatic backups (`backups/`), and logs. Upgrading from SQLite v5 migrates in place (adding reading-aid columns on `words` and `meta` on `jobs`), and upgrading from v4 backs up the existing database into `data/backups/` before migrating in place.
-- **`corpus/`** holds curated Markdown lessons. Diglota ships 25 starter lessons (`8` for `en-es`, `6` for `en-fr`, `5` for `ja-ko`, `3` for `en-ja`, and `3` for `en-ko`), and you can drop your own `.md` lessons into this folder.
-- **`lexicons/`** holds prebuilt offline SQLite word lexicons (`en-es.db`, `en-fr.db`, `ja-ko.db`), rebuilt with `python tools/build_lexicons.py` and loaded via `packages/core/app/lexicon.py`.
+- **`corpus/`** holds curated Markdown lessons. Diglota ships 35 starter lessons (`8` for `en-es`, `6` for `en-fr`, `5` for `ja-ko`, `5` for `en-ja`, `5` for `en-ko`, `3` for `en-de`, and `3` for `en-zh`), and you can drop your own `.md` lessons into this folder.
+- **`lexicons/`** holds 42 prebuilt offline SQLite word lexicons (`*.db`, covering all ordered combinations of the 7 language profiles), rebuilt with `python tools/build_lexicons.py` and loaded via `packages/core/app/lexicon.py`.
 
-Configure AI endpoints, pluggable TTS, and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, pluggable **TTS** presets (**Browser Web Speech**, **Kokoro**, **OpenedAI Speech**, **OpenAI**), and live **Test connection** checks. You can also configure defaults through `.env` (see [`.env.example`](.env.example)):
+Configure AI endpoints, pluggable TTS, and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, pluggable **TTS** presets (**Browser Web Speech**, **Browser Neural (Kokoro)**, **Kokoro**, **OpenedAI Speech**, **OpenAI**), and live **Test connection** checks. Browser Neural (Kokoro) downloads an ~86 MB quantized ONNX model once, runs local WASM inference in a Web Worker, and supports English, Spanish, French, Hindi, Italian, and Portuguese voices; other languages can use Browser Web Speech or an OpenAI-compatible TTS endpoint.
+
+![Voice & Audio settings with Browser Neural Kokoro](assets/tts-settings.png)
+
+You can also configure defaults through `.env` (see [`.env.example`](.env.example)):
 
 ```env
 # Optional: default model for weaving, grammar explanations, and sentence translations
@@ -124,18 +128,22 @@ DIGLOT_LEXICONS=./lexicons
 DIGLOT_PROXY=
 DIGLOT_PAIR=en-es
 
-# Optional: pluggable TTS provider (browser, kokoro, openedai, openai, openai_compat)
+# Optional: pluggable TTS provider (browser, browser_neural, kokoro, openedai, openai, openai_compat)
 TTS_PROVIDER=browser
 TTS_BASE_URL=http://localhost:8880/v1
 TTS_API_KEY=
 TTS_MODEL=kokoro
 TTS_VOICES=
 
+# Optional: run a local neural TTS server (or select "Browser Neural (Kokoro)" in Settings for zero-setup in-browser ONNX)
+# Kokoro-FastAPI: docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest
+# OpenedAI Speech: docker run -p 8000:8000 ghcr.io/matatonic/openedai-speech-min:latest
+
 # Optional: restrict local extension API access to specific Chrome/Firefox extension IDs
 DIGLOT_ALLOWED_EXTENSION_IDS=
 ```
 
-> **Key and network safety.** API keys never leave the server (`repr=False` on `Settings`; the browser receives only `key_set` and a masked `key_hint`). Changing an endpoint origin clears any saved key for that role unless you enter a new one. Local endpoints enforce loopback `Host` header checks (blocking DNS rebinding), same-origin CSRF checks, and a strict extension route allowlist (optionally pinned via `DIGLOT_ALLOWED_EXTENSION_IDS`). Outbound HTTP fetching (`net.py`) uses pinned-DNS SSRF validation across redirects, strips `Authorization` and `Cookie` headers on cross-origin redirects, and enforces wire and decompression caps.
+> **Key and network safety.** API keys never leave the server (`repr=False` on `Settings`; the browser receives only `key_set` and a masked `key_hint`). Changing an endpoint origin clears any saved key for that role unless you enter a new one. Local endpoints enforce loopback `Host` header checks (blocking DNS rebinding), same-origin CSRF checks, and a strict extension route allowlist (optionally pinned via `DIGLOT_ALLOWED_EXTENSION_IDS`). Outbound HTTP fetching (`packages/core/app/net/`) uses pinned-DNS SSRF validation across redirects, strips `Authorization` and `Cookie` headers on cross-origin redirects, and enforces wire and decompression caps.
 
 ### Feature availability matrix
 
@@ -144,7 +152,7 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 | **Adaptive distraction-free reader, themes, and mastery cues** | Full | Full |
 | **Offline glossary, SQLite lexicons, and morphological word lookup** | Full | + LLM fallback and deep dictionary entries |
 | **Bilingual read-aloud player (pause, resume, speed, voice switch)** | Web Speech API / local TTS | Web Speech API or OpenAI-compatible TTS (`data/tts_cache/`) |
-| **Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`) with isolated decks** | Full | Full |
+| **Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`) with isolated decks** | Full | Full |
 | **Unified Review and Saved Words (FSRS-4.5, undo, Anki CSV export)** | Full | + context-aware cloze blanking |
 | **Progress tiles, reading history, and 30-day activity** | Full | Full |
 | **Command palette (`Ctrl/Cmd+K`) and keyboard shortcuts (`?`)** | Full | Full |
@@ -174,9 +182,11 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 - **Deck-aware weaving.** The weaver passes your mature words so they appear without inline glosses and recycles due or struggling words in new sentences.
 - **Portable `.md` lesson sharing (`diglot/1`).** Export any lesson as a self-contained Markdown file with digest metadata and `- **Language Pair:**` header, or import shared `.md` lessons completely offline.
 
-### 3. Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`)
+![Weaving a lesson from a link, local file, or pasted text](assets/weave.png)
 
-Switch language pairs live from the top bar or **Settings**. Diglota separates single-language profiles from thin pair builders, supporting both same-script pairs (`en-es`, `en-fr`) and cross-script pairs (`ja-ko` alias `jp-kr`, `en-ja`, `en-ko`). Saved words, FSRS schedules, reading progress, lookup history, and library shelves stay isolated per language pair.
+### 3. Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`)
+
+Switch language pairs live from the top bar or **Settings**. Diglota separates single-language profiles from thin pair builders, supporting both same-script pairs (`en-es`, `en-fr`, `en-de`) and cross-script pairs (`ja-ko` alias `jp-kr`, `en-ja`, `en-ko`, `en-zh`), as well as any of the 42 ordered combinations of its 7 built-in profiles. Saved words, FSRS schedules, reading progress, lookup history, and library shelves stay isolated per language pair.
 
 ### 4. Unified Review and Saved Words
 
@@ -204,13 +214,18 @@ Configure a fast local OpenAI-compatible model (such as Ollama or LM Studio on `
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest -q
-python tools/bench_hotpaths.py
-python tools/segment_qa.py
+python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90
+python -m ruff check packages/ tools/
+python -m mypy
+python tools/sync_extension_assets.py --check
+python tools/segment_qa.py --strict
+node --test tests/js/*.test.mjs
 node tools/ui_verify.mjs
+python tools/build_extension.py --browser all
+python tools/bench_hotpaths.py
 ```
 
-See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for browser verification details, corpus QA tools, and Windows packaging commands.
+See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for CI workflow jobs (`.github/workflows/ci.yml`), static analysis configuration (`pyproject.toml`), browser verification details, corpus QA tools, and Windows packaging commands.
 
 ---
 

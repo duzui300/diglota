@@ -133,6 +133,76 @@ KO_FUNCTION_WORDS = frozenset(
     우리 나는 저는 그는 그녀는 이미 아직 다시 함께""".split()
 )
 
+_KO_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
+    "A1": {
+        "grammar": (
+            "polite present tense (-아요/어요) and basic particles (은/는, 이/가, 을/를, 에서); "
+            "short everyday clauses with 그리고 and 하지만."
+        ),
+        "vocabulary": (
+            "high-frequency everyday nouns, greetings, time expressions, and concrete verbs "
+            "for cafes, markets, travel, and daily routines."
+        ),
+        "gloss_rate": "almost every {target} phrase",
+    },
+    "A2": {
+        "grammar": (
+            "past tense (-았/었어요), future intent (-(으)ㄹ 거예요), and everyday connectives "
+            "(-고, -지만, -아서/어서, -(으)니까)."
+        ),
+        "vocabulary": (
+            "common daily verbs, descriptive adjectives, and frequent compounds "
+            "for weather, transit, neighborhood life, and conversation."
+        ),
+        "gloss_rate": "most {target} phrases",
+    },
+    "B1": {
+        "grammar": (
+            "noun-modifying clauses (-(으)ㄴ, -는, -(으)ㄹ), indirect speech (-다고 하다), "
+            "expressing ability/obligation (-(으)ㄹ 수 있다, -아야/어야 하다), and plain style (-다)."
+        ),
+        "vocabulary": (
+            "discourse connectors, idiomatic verb phrases, and abstract nouns "
+            "for essays, news, and narratives."
+        ),
+        "gloss_rate": "about a third of them",
+    },
+    "B2": {
+        "grammar": (
+            "formal written register, passive and causative verbs, nuanced clause endings "
+            "(-는데, -(으)면서, -기 때문에, -(으)ㄹ 뿐만 아니라), and layered subordination."
+        ),
+        "vocabulary": (
+            "editorial, cultural, and academic vocabulary, nuanced adverbs, and "
+            "collocations where literal {base} translations diverge."
+        ),
+        "gloss_rate": "only where the meaning is not obvious",
+    },
+    "C1": {
+        "grammar": (
+            "full literary and journalistic range, subtle honorific shifts, rhetorical "
+            "endings, and idiomatic clause compression."
+        ),
+        "vocabulary": (
+            "four-character idioms, figurative expressions, and register-specific "
+            "native {target} verbs and mimetics."
+        ),
+        "gloss_rate": "rarely, and only for true idioms",
+    },
+}
+
+_KO_WEAVE_EXAMPLES: dict[str, str] = {
+    "chunk": (
+        "  Weave natural {target} phrases or clauses into {base} sentences, adding concise "
+        "{base} glosses in (*...*) right after phrases whose meaning is not obvious "
+        '(e.g. **동네 카페** or **천천히 걸으면서**).'
+    ),
+    "sentence": (
+        "  Alternate whole {target} sentences with untouched {base} sentences so every "
+        "sentence stays cleanly in a single language."
+    ),
+}
+
 KO_PROFILE = LanguageProfile(
     code="ko",
     name="Korean",
@@ -145,6 +215,9 @@ KO_PROFILE = LanguageProfile(
     proficiency_levels=("TOPIK I-1", "TOPIK I-2", "TOPIK II-3", "TOPIK II-4", "TOPIK II-5", "TOPIK II-6"),
     lemma_guidance="dictionary form (-다 form for verbs and adjectives, bare noun without particles)",
     focus_guidance="include at least two multi-word expressions (such as noun+verb collocations, connective patterns, or idiomatic phrases) rather than only single nouns.",
+    code_aliases=("kr",),
+    cefr_guidance=_KO_CEFR_GUIDANCE,
+    weave_examples=_KO_WEAVE_EXAMPLES,
     word_pattern=KO_WORD_PATTERN,
     stopwords=KO_FUNCTION_WORDS,
     function_words=KO_FUNCTION_WORDS,
@@ -162,10 +235,13 @@ KO_PROFILE = LanguageProfile(
             kind="ruby",
             default_mode="off",
             applies_to="both",
-            modes=("all", "off"),
+            modes=("adaptive", "all", "off"),
             prompt_hint="Sino-Korean hanja characters for Sino-Korean compounds (e.g. {경제|經濟})",
         ),
     ),
     stemmer=korean_stem,
     stem_rules=_KO_STEM_RULES,
+    explain_headings=("의미", "문법", "주의"),
+    byline_prefix="작성: ",
+    fallback_vocab_example="레슨에서 **{term}**을(를) 찾아 문맥 속에서 읽어 보세요.",
 )

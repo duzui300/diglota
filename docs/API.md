@@ -18,7 +18,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | Method | Path | Tier | Description |
 |---|---|---|---|
 | `GET` | `/api/status` | Offline | App identity (`app`, `version`, `mode`), server readiness, article, word, and due counts, configured LLM role summaries, active language pair, and registered pair list. Never returns raw API keys. |
-| `GET` | `/api/languages` | Offline | Lists registered language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`), single-language profiles, and the active pair ID. |
+| `GET` | `/api/languages` | Offline | Lists registered language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`), single-language profiles, and the active pair ID. |
 | `GET` | `/api/settings` | Offline | Returns active pair and non-secret settings for `llm` (default), `lookup_llm`, `weave_llm`, and `tts` (`ready`, `local`, `key_set`, masked `key_hint`, `from`, `override`). |
 | `POST` | `/api/settings` | Offline | Saves overrides (`llm_*`, `lookup_llm_*`, `weave_llm_*`, `tts_*`, `active_pair`) atomically to `data/settings.json` and hot-reloads AI clients. An empty string clears an override back to `.env`. |
 | `POST` | `/api/settings/test` | Offline (probes target endpoint) | Sends a short test completion (`Reply with OK.`) against the default, lookup, or weave endpoint and returns `{ok, latency_ms, model, detail}` with secret scrubbing on errors. |
@@ -104,7 +104,8 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
-| `GET` | `/api/tts/voices` | Offline (probes remote TTS endpoint when configured) | Returns active TTS provider status, remote voice list, saved per-pair voice overrides, built-in presets, and `data/tts_cache/` stats. |
+| `GET` | `/api/tts/voices` | Offline (probes remote TTS endpoint when configured) | Returns active saved TTS provider status, remote voice list, saved per-pair voice overrides, built-in presets, and `data/tts_cache/` stats. |
+| `POST` | `/api/tts/voices/probe` | Candidate or configured TTS endpoint (CSRF-protected) | Probes a candidate or saved TTS provider (`{provider, base_url, refresh}`) for available remote voices and reachability diagnostics. |
 | `POST` | `/api/tts/speak` | Configured TTS endpoint | Synthesizes speech through the configured OpenAI-compatible TTS endpoint with LRU disk caching in `data/tts_cache/` (`X-TTS-Cache: hit|miss`). |
 | `POST` | `/api/tts/test` | Configured TTS endpoint | Synthesizes a short sample sentence to verify a TTS endpoint before or after saving (`X-TTS-Latency-Ms`). |
 | `POST` | `/api/tts/cache/clear` | Offline | Deletes all cached TTS audio clips from `data/tts_cache/`. |

@@ -6,7 +6,9 @@ import logging
 from collections.abc import Iterator
 from typing import Any
 
-from .languages import DEFAULT_PAIR, DEFAULT_PAIR_ID, LanguagePair, normalize_ipa, spanish_to_ipa
+from .cache_keys import PROMPT_VERSION as PROMPT_VERSION
+from .cache_keys import cache_key as cache_key
+from .languages import DEFAULT_PAIR, LanguagePair, normalize_ipa, spanish_to_ipa
 from .llm import LLMClient, LLMError
 
 log = logging.getLogger("diglot.tutor")
@@ -43,24 +45,6 @@ Always respond with a single compact JSON object containing exactly these keys:
   "related": ["up to 3 useful related forms, e.g. base form or key inflections"]
 }}
 Keep every field concise and accurate. Output JSON only."""
-
-PROMPT_VERSION = {
-    "gloss": 2,
-    "explain": 2,
-    "translate": 1,
-    "focus": 1,
-    "weave": 5,
-    "anchors": 1,
-    "cloze": 1,
-}
-
-
-def cache_key(feature: str, *parts: str, pair: str | LanguagePair | None = None) -> str:
-    """A cache key that changes when the prompt (or non-default language pair) changes."""
-    pair_id = pair.id if isinstance(pair, LanguagePair) else (pair or DEFAULT_PAIR_ID)
-    if pair_id and pair_id != DEFAULT_PAIR_ID:
-        return ":".join([feature, f"v{PROMPT_VERSION.get(feature, 1)}", pair_id, *parts])
-    return ":".join([feature, f"v{PROMPT_VERSION.get(feature, 1)}", *parts])
 
 
 def _count_answer_units(text: str, pair: LanguagePair | None) -> int:
@@ -115,6 +99,8 @@ class Tutor:
         aid_map = {aid.id: aid for aid in pair.target.reading_aids}
         if "furigana" in aid_map:
             reading_guidance = "hiragana/kana reading for Japanese kanji terms, or empty string if already pure kana"
+        elif "pinyin" in aid_map:
+            reading_guidance = "Mandarin Pinyin with tone marks for Chinese Hanzi terms (e.g. shìchǎng), or empty string"
         else:
             reading_guidance = "phonetic or script reading if helpful, otherwise empty string"
         if "hanja" in aid_map:
@@ -177,6 +163,8 @@ class Tutor:
 
     def _explain_prompt(self, *, text: str, sentence: str, question: str | None = None) -> str:
         target_name = self.pair.target.name
+        base_name = self.pair.base.name
+        means_h, grammar_h, watch_h = self.pair.base.explain_headings
         return f"""A learner is reading a {target_name} article and asked about this passage:
 
 "{text}"
@@ -186,11 +174,11 @@ In this sentence:
 
 {("Their question: " + question) if question else "Explain what it means here, and the grammar that matters."}
 
-Answer in at most 60 words. Use exactly this shape, and drop a line rather than pad it:
+Answer in {base_name} in at most 60 words. Use exactly this shape, and drop a line rather than pad it:
 
-- **Means:** what it means in this sentence, in a few words
-- **Grammar:** the one construction worth knowing -- only if there is something surprising
-- **Watch out:** the mistake a learner actually makes -- only if there is one
+- **{means_h}:** what it means in this sentence, in a few words
+- **{grammar_h}:** the one construction worth knowing -- only if there is something surprising
+- **{watch_h}:** the mistake a learner actually makes -- only if there is one
 
 Rules: no preamble, do not restate the question or the sentence, do not explain words the learner did not ask about, do not list every word's morphology, do not add a closing summary. One short clause per line."""
 

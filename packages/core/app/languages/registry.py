@@ -24,20 +24,38 @@ class LanguageRegistry:
     ) -> None:
         self._lock = threading.RLock()
         self._pairs: dict[str, LanguagePair] = {}
+        self._composed_pairs: dict[str, LanguagePair] = {}
         self._aliases: dict[str, str] = {}
         self._profiles: dict[str, LanguageProfile] = {}
+        self._profile_aliases: dict[str, str] = {}
         for profile in profiles:
             self.register_profile(profile)
         for pair in initial:
             self.register(pair)
 
+    def _normalize_profile_code(self, code: str) -> str:
+        norm = (code or "").strip().lower()
+        return self._profile_aliases.get(norm, norm)
+
     def register_profile(self, profile: LanguageProfile) -> None:
         with self._lock:
-            self._profiles[profile.code.strip().lower()] = profile
+            canonical = profile.code.strip().lower()
+            self._profiles[canonical] = profile
+            if self._composed_pairs:
+                self._composed_pairs = {
+                    pair_key: pair
+                    for pair_key, pair in self._composed_pairs.items()
+                    if pair.base.code.strip().lower() != canonical
+                    and pair.target.code.strip().lower() != canonical
+                }
+            for alias in profile.code_aliases:
+                norm_alias = alias.strip().lower()
+                if norm_alias and norm_alias != canonical:
+                    self._profile_aliases[norm_alias] = canonical
 
     def get_profile(self, code: str) -> LanguageProfile:
-        key = (code or "").strip().lower()
         with self._lock:
+            key = self._normalize_profile_code(code)
             if key in self._profiles:
                 return self._profiles[key]
             raise KeyError(f"unsupported language profile: {code!r}")
@@ -50,8 +68,9 @@ class LanguageRegistry:
         with self._lock:
             key = pair.id.strip().lower()
             self._pairs[key] = pair
-            self._profiles[pair.base.code.strip().lower()] = pair.base
-            self._profiles[pair.target.code.strip().lower()] = pair.target
+            self._composed_pairs.pop(key, None)
+            self.register_profile(pair.base)
+            self.register_profile(pair.target)
             for alias in pair.aliases:
                 norm = alias.strip().lower()
                 if norm and norm != key:
@@ -84,7 +103,22 @@ class LanguageRegistry:
             return DEFAULT_PAIR_ID
         if raw in self._pairs:
             return raw
-        return self._aliases.get(raw, raw)
+        if raw in self._aliases:
+            return self._aliases[raw]
+        if "-" in raw:
+            parts = raw.split("-")
+            if len(parts) == 2:
+                base_code = self._normalize_profile_code(parts[0])
+                target_code = self._normalize_profile_code(parts[1])
+                if base_code and target_code:
+                    normalized = f"{base_code}-{target_code}"
+                    if normalized in self._pairs:
+                        return normalized
+                    if normalized in self._aliases:
+                        return self._aliases[normalized]
+                    if base_code != target_code and base_code in self._profiles and target_code in self._profiles:
+                        return normalized
+        return raw
 
     def _parse_composable(self, key: str) -> tuple[str, str] | None:
         if not key or "-" not in key:
@@ -92,7 +126,8 @@ class LanguageRegistry:
         parts = key.split("-")
         if len(parts) != 2:
             return None
-        base_code, target_code = parts[0].strip().lower(), parts[1].strip().lower()
+        base_code = self._normalize_profile_code(parts[0])
+        target_code = self._normalize_profile_code(parts[1])
         if not base_code or not target_code or base_code == target_code:
             return None
         if base_code in self._profiles and target_code in self._profiles:
@@ -117,9 +152,13 @@ class LanguageRegistry:
             key = self._resolve_key(pair_id)
             if key in self._pairs:
                 return self._pairs[key]
+            if key in self._composed_pairs:
+                return self._composed_pairs[key]
             composable = self._parse_composable(key)
             if composable is not None:
-                return self.create_pair(composable[0], composable[1], register=True)
+                pair = self.create_pair(composable[0], composable[1], register=False)
+                self._composed_pairs[key] = pair
+                return pair
             raise KeyError(f"unsupported language pair: {pair_id!r}")
 
     def get_or_default(self, pair_id: str | None = None) -> LanguagePair:
@@ -130,16 +169,20 @@ class LanguageRegistry:
             key = self._resolve_key(pair_id)
             if key in self._pairs:
                 return self._pairs[key]
+            if key in self._composed_pairs:
+                return self._composed_pairs[key]
             composable = self._parse_composable(key)
             if composable is not None:
-                return self.create_pair(composable[0], composable[1], register=True)
+                pair = self.create_pair(composable[0], composable[1], register=False)
+                self._composed_pairs[key] = pair
+                return pair
             return DEFAULT_PAIR
 
     def list_pairs(self) -> list[LanguagePair]:
         with self._lock:
             return list(self._pairs.values())
 
-    def resolve_language_name(self, target: str, *, default_pair: LanguagePair | None = None) -> str:
+    def resolve_language_name(self, target: str | None, *, default_pair: LanguagePair | None = None) -> str:
         """Resolve a language code or name (``en``, ``es``, ``ko``, ``日本語``) to its display name."""
         raw = (target or "").strip()
         pair = default_pair or DEFAULT_PAIR
@@ -207,5 +250,5 @@ def list_pairs() -> list[LanguagePair]:
     return _REGISTRY.list_pairs()
 
 
-def resolve_language_name(target: str, *, default_pair: LanguagePair | None = None) -> str:
+def resolve_language_name(target: str | None, *, default_pair: LanguagePair | None = None) -> str:
     return _REGISTRY.resolve_language_name(target, default_pair=default_pair)

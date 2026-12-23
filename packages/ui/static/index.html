@@ -41,7 +41,7 @@
         <option value="es">Spanish</option>
       </select>
     </div>
-    <button type="button" class="btn ghost" id="btn-activity" title="Background weaving jobs" hidden>
+    <button type="button" class="btn ghost" id="btn-activity" aria-expanded="false" aria-controls="activity" title="Background weaving jobs" hidden>
       Activity <span class="pill" id="job-pill" hidden>0</span>
     </button>
     <button type="button" class="btn ghost" id="btn-settings" title="AI model and local word lookup settings">Settings</button>
@@ -72,10 +72,10 @@
         <button type="button" data-gloss-mode="off" title="Hide inline glosses (G)">Off</button>
       </div>
       <div class="stepper" role="group" aria-label="Text size">
-        <button type="button" id="font-down" title="Smaller text" aria-label="Decrease text size"><span aria-hidden="true">A−</span></button>
-        <button type="button" id="font-up" title="Larger text" aria-label="Increase text size"><span aria-hidden="true">A+</span></button>
+        <button type="button" id="font-down" title="Smaller text" aria-label="Decrease text size"><svg width="18" height="14" viewBox="0 0 18 14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11.5L5.5 2.5L9 11.5M3.2 8.7H7.8M11.5 7H16.5"/></svg></button>
+        <button type="button" id="font-up" title="Larger text" aria-label="Increase text size"><svg width="18" height="14" viewBox="0 0 18 14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11.5L5.5 2.5L9 11.5M3.2 8.7H7.8M11.5 7H16.5M14 4.5V9.5"/></svg></button>
       </div>
-      <button type="button" class="btn ghost sm" id="btn-read-aloud" title="Read the article aloud, sentence by sentence (R)">
+      <button type="button" class="btn ghost sm" id="btn-read-aloud" aria-pressed="false" aria-controls="read-player" title="Read the article aloud, sentence by sentence (R)">
         Read aloud
       </button>
     </div>
@@ -89,12 +89,22 @@
     <button type="button" class="btn ghost xs" id="player-prev" title="Previous sentence" aria-label="Previous sentence"><span aria-hidden="true">‹</span> Previous</button>
     <button type="button" class="btn primary xs" id="player-toggle" title="Play or pause (R)" aria-label="Pause read aloud (R)">Pause</button>
     <button type="button" class="btn ghost xs" id="player-next" title="Next sentence" aria-label="Next sentence">Next <span aria-hidden="true">›</span></button>
-    <span class="read-player-pos" id="player-pos" aria-live="polite"></span>
+    <span class="read-player-pos" id="player-pos"></span>
     <span class="spacer"></span>
-    <select id="player-voice" class="player-voice-select" aria-label="Read aloud voice" title="Switch voice or TTS engine"></select>
+    <button type="button" class="btn ghost xs" id="player-voices-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="player-voices-popover" title="Choose target and base voices">Voices</button>
     <button type="button" class="btn ghost xs" id="player-rate" title="Playback speed (- / +)" aria-label="Playback speed 1.0×">1.0×</button>
     <button type="button" class="btn ghost xs" id="player-target-only" aria-pressed="false" title="Read only target-language phrases">Target only</button>
     <button type="button" class="btn ghost xs" id="player-stop" title="Stop reading aloud (Esc)" aria-label="Close read aloud">Close</button>
+  </div>
+  <div id="player-voices-popover" class="player-voices-popover" hidden role="dialog" aria-label="Read aloud voices">
+    <div class="player-voices-field">
+      <label for="player-voice" id="player-voice-label">Target voice</label>
+      <select id="player-voice" class="player-voice-select" aria-label="Target voice"></select>
+    </div>
+    <div class="player-voices-field">
+      <label for="player-base-voice" id="player-base-voice-label">Base voice</label>
+      <select id="player-base-voice" class="player-voice-select" aria-label="Base voice"></select>
+    </div>
   </div>
 </div>
 

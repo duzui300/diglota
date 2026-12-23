@@ -24,11 +24,26 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .languages import DEFAULT_PAIR_ID
 
 log = logging.getLogger("diglot")
 _SETTINGS_LOCK = threading.Lock()
+
+
+def _write_private_text(path: Path, text: str) -> None:
+    """Create ``path`` exclusively with owner-only 0o600 permissions and write UTF-8 text."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        if os.name == "posix":
+            os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        handle.write(text)
 
 # The settings the panel owns, in the order it shows them. Anything not listed here
 # comes from the environment alone.
@@ -51,7 +66,7 @@ PANEL_KEYS = (
 )
 
 LLM_ROLES = ("default", "lookup", "weave")
-TTS_PROVIDERS = ("browser", "kokoro", "openedai", "openai", "openai_compat")
+TTS_PROVIDERS = ("browser", "browser_neural", "kokoro", "openedai", "openai", "openai_compat")
 
 def _workspace_root() -> Path:
     """Where the reader's own things live: ``data/``, ``corpus/``, ``.env``.
@@ -107,7 +122,7 @@ def _client_url_host(host: str) -> str:
 
 
 def write_server_info(
-    path: Path, *, mode: str, host: str, port: int, version: str = "2.1.0"
+    path: Path, *, mode: str, host: str, port: int, version: str = "2.2.0"
 ) -> None:
     """Atomically publish the running server's loopback address for local clients."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,14 +173,34 @@ def _env_candidates() -> tuple[Path, ...]:
     return tuple(paths)
 
 
+_LOCAL_IPV4_NETWORKS = (
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
+_LOCAL_IPV6_NETWORKS = (
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("fc00::/7"),
+)
+
+
 def validate_base_url(url: str) -> str:
-    """Validate that a configured LLM base URL uses http(s) with a host."""
+    """Validate that a configured base URL uses http(s) with a host and no query, fragment, or userinfo."""
     cleaned = (url or "").strip().rstrip("/")
     if not cleaned:
         return ""
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("Base URL must start with http:// or https:// and include a valid host and port.") from None
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
         raise ValueError("LLM base URL must start with http:// or https:// and include a host.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Base URL must not contain embedded credentials (username or password).")
+    if parsed.query or parsed.fragment or "?" in cleaned or "#" in cleaned:
+        raise ValueError("Base URL must not contain query strings or fragments.")
     return cleaned
 
 
@@ -205,21 +240,32 @@ def url_host(url: str) -> str:
 
 
 def is_local_base_url(url: str) -> bool:
-    """True for localhost / loopback / LAN endpoints where API keys are often optional."""
+    """True for localhost / loopback / RFC 1918 or ULA LAN endpoints where API keys are optional."""
     cleaned = (url or "").strip()
     if not cleaned:
         return False
-    parsed = urllib.parse.urlparse(cleaned)
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+    except ValueError:
+        return False
     host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host:
+    if not host or "%" in host:
         return False
     if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_loopback or ip.is_private
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return False
+    if isinstance(ip, ipaddress.IPv4Address):
+        if ip.is_reserved:
+            return False
+        return any(ip in net for net in _LOCAL_IPV4_NETWORKS)
+    return any(ip in net for net in _LOCAL_IPV6_NETWORKS)
 
 
 def key_hint_for(key: str) -> str:
@@ -388,6 +434,12 @@ class Settings:
         return {key: str(data[key]).strip() for key in PANEL_KEYS
                 if isinstance(data.get(key), str) and str(data[key]).strip()}
 
+    @staticmethod
+    def _origin_mismatch(old_url: str, new_url: str) -> bool:
+        old_origin = url_origin(old_url)
+        new_origin = url_origin(new_url)
+        return bool(old_origin and new_origin and old_origin != new_origin)
+
     def apply_saved(self) -> None:
         """Put the panel's values on top of the environment's.
 
@@ -408,10 +460,46 @@ class Settings:
             ("tts_base_url", "tts_api_key"),
         ):
             if url_key in saved and api_key not in saved:
-                env_origin = url_origin(self._env.get(url_key, ""))
-                new_origin = url_origin(saved[url_key])
-                if env_origin and new_origin and env_origin != new_origin:
+                if self._origin_mismatch(self._env.get(url_key, ""), saved[url_key]):
                     setattr(self, api_key, "")
+
+    def prepare_panel_changes(self, raw_changes: dict[str, Any]) -> dict[str, str]:
+        """Validate URLs/providers and clear stale keys on origin changes for panel saves."""
+        changes: dict[str, Any] = dict(raw_changes)
+        for url_key, key_field, role in (
+            ("llm_base_url", "llm_api_key", "default"),
+            ("lookup_llm_base_url", "lookup_llm_api_key", "lookup"),
+            ("weave_llm_base_url", "weave_llm_api_key", "weave"),
+        ):
+            if url_key in changes and str(changes[url_key]).strip():
+                changes[url_key] = validate_base_url(str(changes[url_key]))
+                active_url = getattr(self, url_key, "") or self.resolve_llm(role).base_url
+                if key_field not in changes and self._origin_mismatch(active_url, changes[url_key]):
+                    changes[key_field] = ""
+
+        if "tts_provider" in changes:
+            provider = str(changes["tts_provider"] or "").strip().lower()
+            if provider and provider not in TTS_PROVIDERS:
+                raise ValueError(
+                    f"unknown TTS provider {provider!r} (expected one of: {', '.join(TTS_PROVIDERS)})"
+                )
+            changes["tts_provider"] = provider
+            if provider in ("browser", "browser_neural"):
+                changes["tts_base_url"] = ""
+                changes["tts_model"] = ""
+
+        if "tts_base_url" in changes and str(changes["tts_base_url"]).strip():
+            changes["tts_base_url"] = validate_base_url(str(changes["tts_base_url"]))
+            if "tts_api_key" not in changes and self._origin_mismatch(
+                self.resolve_tts().base_url, changes["tts_base_url"]
+            ):
+                changes["tts_api_key"] = ""
+
+        if "tts_voices" in changes:
+            parsed_voices = parse_tts_voices(changes["tts_voices"])
+            changes["tts_voices"] = json.dumps(parsed_voices, sort_keys=True) if parsed_voices else ""
+
+        return {key: str(value) for key, value in changes.items()}
 
     def update_saved(self, changes: dict[str, str]) -> dict[str, str]:
         """Set or clear panel values, and write the file.
@@ -437,7 +525,7 @@ class Settings:
                     f"{self.settings_file.name}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
                 )
                 try:
-                    tmp.write_text(payload, encoding="utf-8")
+                    _write_private_text(tmp, payload)
                     os.replace(tmp, self.settings_file)
                 except BaseException:
                     tmp.unlink(missing_ok=True)
@@ -609,8 +697,12 @@ class Settings:
         api_key = self.tts_api_key
         model = (self.tts_model or "").strip()
         local = is_local_base_url(base_url)
-        if provider == "browser":
+        if provider in ("browser", "browser_neural"):
+            local = True
             ready = True
+            base_url = ""
+            api_key = ""
+            model = "onnx-community/Kokoro-82M-v1.0-ONNX" if provider == "browser_neural" else ""
         else:
             ready = bool(base_url and (api_key or local))
         return TTSEndpoint(
@@ -626,10 +718,11 @@ class Settings:
     def tts_settings(self) -> dict[str, object]:
         """Safe, non-secret TTS settings view for ``GET /api/settings``."""
         endpoint = self.resolve_tts()
+        is_non_remote = endpoint.provider in ("browser", "browser_neural")
         return {
             "provider": endpoint.provider,
-            "base_url": self.tts_base_url,
-            "model": self.tts_model,
+            "base_url": "" if is_non_remote else self.tts_base_url,
+            "model": endpoint.model if is_non_remote else self.tts_model,
             "ready": endpoint.ready,
             "local": endpoint.local,
             "key_set": bool(self.tts_api_key),

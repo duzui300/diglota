@@ -155,6 +155,10 @@ def test_core_endpoints_and_static_js_mime(isolated_env):
     assert js_resp.status_code == 200
     assert js_resp.headers["content-type"].startswith("text/javascript")
 
+    mjs_resp = client.get("/static/vendor/kokoro/ort-wasm-simd-threaded.jsep.mjs")
+    assert mjs_resp.status_code == 200
+    assert mjs_resp.headers["content-type"].startswith("text/javascript")
+
 
 def test_jobs_stream_sends_initial_snapshot_and_closes(isolated_env):
     application, client = isolated_env
@@ -639,7 +643,7 @@ def test_schema_v4_to_v5_migration_preserves_core_data_and_drops_dead_tables(tmp
         }
         assert tables == {
             "words", "cards", "reviews", "article_progress",
-            "events", "cache", "lookups", "jobs",
+            "events", "cache", "lookups", "lookup_stats", "jobs",
         }
         assert not (tables & set(DEAD_V4_TABLES))
         assert store.word_count(language_pair="en-es") == 1

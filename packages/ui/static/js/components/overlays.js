@@ -5,6 +5,7 @@ export { parseSseFrame, streamSse } from '../lib/sse.js';
 export { closeModal, openModal } from './modal-shell.js';
 export {
   closePopover,
+  consumeDismissedPopoverAnchor,
   createFrameScheduler,
   explainPassage,
   lookupWord,
