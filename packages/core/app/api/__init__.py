@@ -77,7 +77,7 @@ def set_shutdown_hook(fastapi_app: FastAPI, hook: Callable[[], None] | None) -> 
 
 def create_app(application: App | None = None) -> FastAPI:
     """Construct and wire the FastAPI application."""
-    fastapi_app = FastAPI(title="Diglota", version="2.1.0", lifespan=lifespan)
+    fastapi_app = FastAPI(title="Diglota", version="2.2.0", lifespan=lifespan)
     fastapi_app.state.shutdown_hook = None
     if application is not None:
         fastapi_app.state.app = application

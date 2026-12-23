@@ -122,7 +122,7 @@ def _client_url_host(host: str) -> str:
 
 
 def write_server_info(
-    path: Path, *, mode: str, host: str, port: int, version: str = "2.1.0"
+    path: Path, *, mode: str, host: str, port: int, version: str = "2.2.0"
 ) -> None:
     """Atomically publish the running server's loopback address for local clients."""
     path.parent.mkdir(parents=True, exist_ok=True)

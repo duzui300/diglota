@@ -41,7 +41,7 @@ Diglota runs as a Windows desktop app (one-file installer or portable folder) or
 
 Requires Windows 10 or 11 with the Edge WebView2 runtime (preinstalled on Windows 11).
 
-1. Download or build `Diglota-Setup-2.1.0.exe` by running `python packages/win/build.py --installer`.
+1. Download or build `Diglota-Setup-2.2.0.exe` by running `python packages/win/build.py --installer`.
 2. Place the setup executable in the folder where Diglota should live (for example, `D:\Apps\Diglota`).
 3. Run it. Setup installs beside itself without administrator rights, adds a Start menu shortcut, adds an optional desktop shortcut, and creates a Windows **Settings > Apps** entry.
 
@@ -62,7 +62,7 @@ python -m diglota_win
 # Build portable folder at packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.1.0.exe
+# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.2.0.exe
 python packages/win/build.py --installer
 ```
 
@@ -86,7 +86,7 @@ pythonw run.py --log data/app.log
 
 Capture logged-in, JS-rendered, or crawler-blocked articles straight from Chrome, Edge, or Firefox into your running local Diglota instance:
 
-1. Download `diglota-extension-2.1.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
+1. Download `diglota-extension-2.2.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
 2. In Chrome or Edge, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and pick the extracted folder. In Firefox, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `manifest.json`.
 3. Start Diglota (web server or Windows desktop app), open any webpage, and click the Diglota toolbar icon (or right-click -> **Weave this page in Diglota** / **Weave selection in Diglota**).
 
@@ -100,7 +100,11 @@ The extension auto-discovers both the web server (`http://127.0.0.1:8787`) and t
 - **`corpus/`** holds curated Markdown lessons. Diglota ships 35 starter lessons (`8` for `en-es`, `6` for `en-fr`, `5` for `ja-ko`, `5` for `en-ja`, `5` for `en-ko`, `3` for `en-de`, and `3` for `en-zh`), and you can drop your own `.md` lessons into this folder.
 - **`lexicons/`** holds 42 prebuilt offline SQLite word lexicons (`*.db`, covering all ordered combinations of the 7 language profiles), rebuilt with `python tools/build_lexicons.py` and loaded via `packages/core/app/lexicon.py`.
 
-Configure AI endpoints, pluggable TTS, and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, pluggable **TTS** presets (**Browser Web Speech**, **Browser Neural (Kokoro)**, **Kokoro**, **OpenedAI Speech**, **OpenAI**), and live **Test connection** checks. You can also configure defaults through `.env` (see [`.env.example`](.env.example)):
+Configure AI endpoints, pluggable TTS, and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, pluggable **TTS** presets (**Browser Web Speech**, **Browser Neural (Kokoro)**, **Kokoro**, **OpenedAI Speech**, **OpenAI**), and live **Test connection** checks. Browser Neural (Kokoro) downloads an ~86 MB quantized ONNX model once, runs local WASM inference in a Web Worker, and supports English, Spanish, French, Hindi, Italian, and Portuguese voices; other languages can use Browser Web Speech or an OpenAI-compatible TTS endpoint.
+
+![Voice & Audio settings with Browser Neural Kokoro](assets/tts-settings.png)
+
+You can also configure defaults through `.env` (see [`.env.example`](.env.example)):
 
 ```env
 # Optional: default model for weaving, grammar explanations, and sentence translations
@@ -177,6 +181,8 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 - **Weave from URLs, local files, pasted text, or the browser extension.** Click **+ Weave** to import from a web URL, drop a local `.epub` (with pure-Python chapter extraction and chapter picker), `.txt`, or `.md` file, or paste article text. For logged-in, JS-rendered, or paywalled pages, install the zero-build MV3 **Diglota Clipper** extension from [`packages/extension/`](packages/extension/README.md) to capture the active tab or selection straight into Diglota. Pick **Level** (`A1` through `C1` or `Auto`), **Target share** (`15%` to `75%`), and **Weave mode** (`Mixed` or `Whole sentences`).
 - **Deck-aware weaving.** The weaver passes your mature words so they appear without inline glosses and recycles due or struggling words in new sentences.
 - **Portable `.md` lesson sharing (`diglot/1`).** Export any lesson as a self-contained Markdown file with digest metadata and `- **Language Pair:**` header, or import shared `.md` lessons completely offline.
+
+![Weaving a lesson from a link, local file, or pasted text](assets/weave.png)
 
 ### 3. Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`)
 

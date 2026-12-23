@@ -510,7 +510,7 @@ def test_status_reports_app_version_and_runtime_mode(tmp_path: Path):
     try:
         data = client_web.get("/api/status").json()
         assert data["app"] == "diglota"
-        assert data["version"] == "2.1.0"
+        assert data["version"] == "2.2.0"
         assert data["mode"] == "web"
     finally:
         client_web.close()
@@ -521,7 +521,7 @@ def test_status_reports_app_version_and_runtime_mode(tmp_path: Path):
     try:
         data = client_desktop.get("/api/status").json()
         assert data["app"] == "diglota"
-        assert data["version"] == "2.1.0"
+        assert data["version"] == "2.2.0"
         assert data["mode"] == "desktop"
     finally:
         client_desktop.close()
@@ -535,7 +535,7 @@ def test_server_info_write_and_pid_guarded_remove(tmp_path: Path):
     data = json.loads(info_path.read_text(encoding="utf-8"))
     assert data == {
         "app": "diglota",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "mode": "web",
         "url": "http://127.0.0.1:8787",
         "host": "127.0.0.1",
