@@ -65,6 +65,16 @@ RawEntry = (
 )  # (term, lemma, pos, gloss, freq_rank[, reading, hanja, ipa, pronunciation_note])
 
 
+def _unpack_raw_entry(
+    entry: RawEntry,
+) -> tuple[str, str, str, str, int, str, str, str, str]:
+    match entry:
+        case (term, lemma, pos, gloss, rank, reading, hanja, ipa, pron_note):
+            return (term, lemma, pos, gloss, rank, reading, hanja, ipa, pron_note)
+        case (term, lemma, pos, gloss, rank):
+            return (term, lemma, pos, gloss, rank, "", "", "", "")
+
+
 def _resolve_pair(pair_id: str) -> LanguagePair:
     canonical = canonical_pair_id(pair_id)
     pair = get_pair(canonical)
@@ -320,20 +330,28 @@ def iter_seed_entries(pair_id: str) -> Iterator[RawEntry]:
     rank_counter = 0
 
     if reverse_id in SEED_LEXICONS:
-        for term, lemma, pos, gloss, _rank in _synthesize_reverse_entries(
+        for raw_entry in _synthesize_reverse_entries(
             reverse_id, target_is_english=(target_code == "en")
         ):
+            term, lemma, pos, gloss, _rank, reading, hanja, ipa, pron_note = _unpack_raw_entry(raw_entry)
             rank_counter += 1
             seen_terms.add(term.lower())
-            yield (term, lemma, pos, gloss, rank_counter)
+            if reading or hanja or ipa or pron_note:
+                yield (term, lemma, pos, gloss, rank_counter, reading, hanja, ipa, pron_note)
+            else:
+                yield (term, lemma, pos, gloss, rank_counter)
 
     if base_code != "en" and target_code != "en":
-        for term, lemma, pos, gloss, _rank in _synthesize_english_pivot_entries(base_code, target_code):
+        for raw_entry in _synthesize_english_pivot_entries(base_code, target_code):
+            term, lemma, pos, gloss, _rank, reading, hanja, ipa, pron_note = _unpack_raw_entry(raw_entry)
             if term.lower() in seen_terms:
                 continue
             rank_counter += 1
             seen_terms.add(term.lower())
-            yield (term, lemma, pos, gloss, rank_counter)
+            if reading or hanja or ipa or pron_note:
+                yield (term, lemma, pos, gloss, rank_counter, reading, hanja, ipa, pron_note)
+            else:
+                yield (term, lemma, pos, gloss, rank_counter)
 
 
 def _seed_source_label(pair_id: str) -> str:
@@ -392,11 +410,7 @@ def compile_lexicon_db(
     ] = {}
 
     for raw_row in entries:
-        if len(raw_row) >= 9:
-            term, lemma, pos, gloss, freq_rank, reading, hanja, ipa, pron_note = raw_row[:9]
-        else:
-            term, lemma, pos, gloss, freq_rank = raw_row[:5]
-            reading = hanja = ipa = pron_note = ""
+        term, lemma, pos, gloss, freq_rank, reading, hanja, ipa, pron_note = _unpack_raw_entry(raw_row)
         clean_term = (term or "").strip()
         clean_lemma = (lemma or clean_term).strip()
         clean_gloss = _clean_gloss(gloss)
@@ -530,10 +544,13 @@ def build_pair_lexicon(
 
     if input_path is not None:
         offset = len(combined)
-        ext_rows = [
-            (term, lemma, pos, gloss, rank + offset)
-            for term, lemma, pos, gloss, rank in iter_external_entries(input_path, fmt=fmt)
-        ]
+        ext_rows: list[RawEntry] = []
+        for raw_entry in iter_external_entries(input_path, fmt=fmt):
+            term, lemma, pos, gloss, rank, reading, hanja, ipa, pron_note = _unpack_raw_entry(raw_entry)
+            if reading or hanja or ipa or pron_note:
+                ext_rows.append((term, lemma, pos, gloss, rank + offset, reading, hanja, ipa, pron_note))
+            else:
+                ext_rows.append((term, lemma, pos, gloss, rank + offset))
         combined.extend(ext_rows)
         sources.append(input_path.name)
 

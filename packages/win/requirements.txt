@@ -5,8 +5,8 @@
 
 # The window. On Windows this drives the system's Edge WebView2 runtime, which
 # Windows 11 ships with; pythonnet comes with it.
-pywebview>=6.0
+pywebview>=6.0,<7.0
 
 # Build only: `python packages/win/build.py` freezes the app into a folder with
 # Diglota.exe. Not needed to run it from source.
-pyinstaller>=6.10
+pyinstaller>=6.10,<7.0

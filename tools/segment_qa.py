@@ -268,13 +268,13 @@ def _audit_article_ruby(
                     continue
                 ann_counts_by_lang[span.lang] += 1
 
-    for aid in pair.active_reading_aids():
-        if aid.get("kind") != "ruby":
+    for reading_aid in pair.active_reading_aids():
+        if reading_aid.get("kind") != "ruby":
             continue
-        aid_lang = str(aid.get("lang") or "")
+        aid_lang = str(reading_aid.get("lang") or "")
         if aid_lang and ann_counts_by_lang[aid_lang] <= 0:
             errors.append(
-                f"{article.slug}: missing {aid.get('id', 'ruby')} ruby annotations for language '{aid_lang}'"
+                f"{article.slug}: missing {reading_aid.get('id', 'ruby')} ruby annotations for language '{aid_lang}'"
             )
 
     return errors

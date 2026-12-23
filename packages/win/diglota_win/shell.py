@@ -135,6 +135,10 @@ def _boot(state: DesktopState) -> None:
     # for it: the splash is a hand-over, not a title screen.
     time.sleep(0.36)
 
+    if window is None:
+        log.warning("window is not available; skipping hand-over to the app")
+        return
+
     state.navigated = True
     try:
         width, height = _fit_to_screen(*state.size)

@@ -130,6 +130,8 @@ def _window_process_name(hwnd: int) -> str:
 
 
 def _focus_existing() -> None:
+    if sys.platform != "win32":
+        return
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.FindWindowW.restype = ctypes.c_void_p
     expected = executable_basename(sys.executable) if getattr(sys, "frozen", False) else ""

@@ -17,11 +17,27 @@ known-first-party = ["app", "diglota_win"]
 
 [tool.mypy]
 python_version = "3.12"
-mypy_path = ["packages/core", "packages/win"]
-files = ["packages/core/app", "packages/web"]
+explicit_package_bases = true
+mypy_path = ["packages/core", "packages/win", "tools"]
+files = ["packages/core/app", "packages/web", "packages/win", "tools"]
 check_untyped_defs = true
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["brotli", "compression", "compression.*", "zstandard"]
+module = ["brotli", "compression", "compression.*", "zstandard", "webview"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["PIL", "PIL.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[tool.coverage.run]
+omit = [
+    "*/tests/*",
+    "*/__pycache__/*",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
