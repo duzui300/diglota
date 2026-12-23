@@ -86,8 +86,15 @@ class UndoReviewBody(BaseModel):
 
 
 class ClozeBody(BaseModel):
-    word: str = Field(max_length=200)
-    sentence: str = Field(max_length=4000)
+    word: str = Field(min_length=1, max_length=200)
+    sentence: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("word", "sentence")
+    @classmethod
+    def _validate_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 class ImportBody(BaseModel):
@@ -111,8 +118,15 @@ class InspectBody(BaseModel):
 
 
 class ExtractFileBody(BaseModel):
-    filename: str = Field(max_length=512)
-    content_base64: str = Field(max_length=30_000_000)
+    filename: str = Field(min_length=1, max_length=512)
+    content_base64: str = Field(min_length=1, max_length=30_000_000)
+
+    @field_validator("filename", "content_base64")
+    @classmethod
+    def _validate_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 class ExplainBody(BaseModel):
@@ -198,8 +212,6 @@ class OkResponse(BaseModel):
 
 
 class ReadingAidInfo(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str
     label: str
     kind: str
@@ -207,11 +219,11 @@ class ReadingAidInfo(BaseModel):
     applies_to: str
     modes: list[str]
     prompt_hint: str = ""
+    lang: str | None = None
+    role: str | None = None
 
 
 class LanguageProfileInfo(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     code: str
     name: str
     native_name: str
@@ -229,16 +241,27 @@ class LanguageProfileInfo(BaseModel):
     tts_rate: float
     reading_aids: list[ReadingAidInfo] = Field(default_factory=list)
     accent_chars: str
+    abbreviations: list[str] = Field(default_factory=list)
+    derived_suffixes: list[str] = Field(default_factory=list)
+    stem_rules: dict[str, Any] = Field(default_factory=dict)
+    stopwords: list[str] = Field(default_factory=list)
+
+
+class LanguageShelfInfo(BaseModel):
+    id: str
+    min: float
+    max: float
+    description: str = ""
 
 
 class LanguagePairInfo(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str
     label: str
     aliases: list[str] = Field(default_factory=list)
     base: LanguageProfileInfo
     target: LanguageProfileInfo
+    reading_aids: list[ReadingAidInfo] = Field(default_factory=list)
+    shelves: list[LanguageShelfInfo] = Field(default_factory=list)
 
 
 class QuitResponse(BaseModel):
@@ -297,7 +320,7 @@ class LanguagesResponse(BaseModel):
 
 
 class LLMRoleSettings(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="allow")
+    model_config = ConfigDict(populate_by_name=True)
 
     base_url: str
     model: str
@@ -361,16 +384,12 @@ class ResetProgressResponse(BaseModel):
 
 
 class TTSVoiceItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str
     name: str | None = None
     lang: str | None = None
 
 
 class TTSPresetItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str
     label: str
     base_url: str
@@ -405,8 +424,6 @@ class TTSCacheClearResponse(BaseModel):
 
 
 class ArticleStats(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     words: int
     target_words: int
     base_words: int
@@ -430,8 +447,6 @@ class CoverageTextInfo(BaseModel):
 
 
 class ArticleCoverage(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     total: int
     known: int
     ratio: float
@@ -442,8 +457,6 @@ class ArticleCoverage(BaseModel):
 
 
 class ArticleProgress(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     slug: str | None = None
     position: float = 0.0
     completed: bool | None = None
@@ -454,26 +467,26 @@ class ArticleProgress(BaseModel):
 
 
 class FocusPairItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    count: int | None = None
+    es: str | None = None
+    en: str | None = None
+    count: int = 1
+    reading: str | None = None
+    hanja: str | None = None
 
 
 class SpanItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     lang: str
     text: str
     gloss: str | None = None
     bold: bool | None = None
     target: bool | None = None
+    annotations: list[dict[str, Any]] | None = None
 
 
 class ArticleBlock(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     kind: str
     spans: list[SpanItem] = Field(default_factory=list)
+    level: int | None = None
 
 
 class KnownStagesInfo(BaseModel):
@@ -515,13 +528,12 @@ class LibraryArticleSummary(BaseModel):
 
 
 class FrequentLookupItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     term: str
     lemma: str
     gloss: str | None = None
     lookups: int | None = None
     count: int | None = None
+    times: int | None = None
     article_slug: str | None = None
     context: str | None = None
 
@@ -534,8 +546,6 @@ class LibraryResponse(BaseModel):
 
 
 class GrammarItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     title: str | None = None
     example: str | None = None
     explanation: str | None = None
@@ -608,27 +618,35 @@ class StatsResponse(BaseModel):
 
 
 class WordLookupResponse(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     term: str
     lemma: str | None = None
+    display: str | None = None
     gloss: str | None = None
     pos: str | None = None
+    sense: str | None = None
     note: str | None = None
+    note_from: str | None = None
     reading: str | None = None
     hanja: str | None = None
     ipa: str | None = None
     pronunciation_note: str | None = None
+    example: str | None = None
+    example_en: str | None = None
+    related: list[str] | None = None
+    article: str | None = None
+    article_title: str | None = None
     source: str | None = None
     instant: bool | None = None
     model: bool | None = None
+    model_name: str | None = None
     cached: bool | None = None
+    error: str | None = None
+    detail: str | None = None
+    retryable: bool | None = None
     looked_up_before: int = 0
 
 
 class GlossaryEntryItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     term: str
     gloss: str | None = None
     source: str | None = None
@@ -639,6 +657,7 @@ class GlossaryEntryItem(BaseModel):
     reading: str | None = None
     hanja: str | None = None
     ipa: str | None = None
+    pronunciation_note: str | None = None
 
 
 class GlossaryResponse(BaseModel):
@@ -658,8 +677,6 @@ class LookupsResponse(BaseModel):
 
 
 class SavedWordItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: int
     lemma: str
     term: str
@@ -721,8 +738,6 @@ class VocabularyIndexResponse(BaseModel):
 
 
 class ReviewCardItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     card_id: int
     due_at: str | None = None
     stability: float
@@ -842,11 +857,11 @@ class LevelOption(BaseModel):
 
 
 class WeaveOption(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     code: str
     name: str
     summary: str | None = None
+    blurb: str | None = None
+    example: str | None = None
 
 
 class AmountOption(BaseModel):
@@ -880,8 +895,6 @@ class ImportPreviewResponse(BaseModel):
 
 
 class TransferInspectResponse(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     ok: bool
     error: str | None = None
     share: dict[str, Any]
@@ -909,8 +922,6 @@ class TransferImportResponse(BaseModel):
 
 
 class JobResponse(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str
     kind: str
     title: str
@@ -927,6 +938,7 @@ class JobResponse(BaseModel):
     suggest_extension: bool = False
     retry_params: dict[str, Any] | None = None
     language_pair: str | None = None
+    request_id: str | None = None
     created_at: float
     finished_at: float | None = None
     elapsed: float

@@ -16,6 +16,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..config import STATIC_DIR, Settings
 from ..llm import LLMError
@@ -186,12 +187,37 @@ def create_app(application: App | None = None) -> FastAPI:
     if application is not None:
         fastapi_app.state.app = application
 
+    def _request_id_for(request: Request) -> str:
+        rid = getattr(request.state, "request_id", None)
+        if rid:
+            return str(rid)
+        active = get_request_id()
+        return active if active != "-" else generate_request_id()
+
+    def _csrf_refused(request: Request, detail: str, *, reason: str) -> JSONResponse:
+        request_id = _request_id_for(request)
+        token = set_request_id(request_id)
+        try:
+            log.warning(
+                "Request refused (403) on %s %s: %s",
+                request.method,
+                request.url.path,
+                reason,
+            )
+        finally:
+            reset_request_id(token)
+        return JSONResponse(
+            {"detail": detail, "request_id": request_id},
+            status_code=403,
+            headers={"X-Request-ID": request_id},
+        )
+
     @fastapi_app.middleware("http")
     async def same_origin_csrf_guard(request: Request, call_next):
         """Enforce loopback Host, extension CORS/allowlist, CSRF guard, and request app binding."""
         raw_host = request.headers.get("host")
         if raw_host is not None and not _is_loopback_host(raw_host):
-            return JSONResponse({"detail": "invalid host header"}, status_code=403)
+            return _csrf_refused(request, "invalid host header", reason="invalid host header")
 
         bound = getattr(request.app.state, "app", None)
         allowed_ids = bound.settings.allowed_extension_ids if bound is not None else ()
@@ -202,20 +228,23 @@ def create_app(application: App | None = None) -> FastAPI:
 
         if origin.lower().startswith(("chrome-extension://", "moz-extension://")):
             if not _is_extension_origin(origin, allowed_ids):
-                return JSONResponse(
-                    {"detail": _extension_origin_refused_detail(origin, allowed_ids)},
-                    status_code=403,
+                return _csrf_refused(
+                    request,
+                    _extension_origin_refused_detail(origin, allowed_ids),
+                    reason="extension origin not allowed",
                 )
             if not _is_extension_route(request.method, request.url.path):
-                return JSONResponse(
-                    {"detail": "extension access to this route is not allowed"},
-                    status_code=403,
+                return _csrf_refused(
+                    request,
+                    "extension access to this route is not allowed",
+                    reason="extension route not allowed",
                 )
             if request.method == "OPTIONS":
                 headers = {
                     "Access-Control-Allow-Origin": origin,
                     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
                     "Access-Control-Allow-Headers": "Content-Type, X-Diglota-Request",
+                    "Access-Control-Expose-Headers": "X-Request-ID",
                     "Access-Control-Max-Age": "600",
                     "Vary": "Origin",
                 }
@@ -225,25 +254,49 @@ def create_app(application: App | None = None) -> FastAPI:
                 return Response(status_code=204, headers=headers)
             if request.method in _MUTATING_METHODS:
                 if not has_marker:
-                    return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+                    return _csrf_refused(
+                        request,
+                        "cross-origin mutation refused",
+                        reason="missing X-Diglota-Request marker for extension mutation",
+                    )
                 if referer and not (
                     _is_loopback_origin(referer)
                     or referer == origin
                     or referer.startswith(origin + "/")
                 ):
-                    return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+                    return _csrf_refused(
+                        request,
+                        "cross-origin mutation refused",
+                        reason="mismatched referer for extension mutation",
+                    )
             extension_origin = origin
         elif request.method in _MUTATING_METHODS:
             if origin:
                 if origin.lower() == "null":
                     if not has_marker:
-                        return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+                        return _csrf_refused(
+                            request,
+                            "cross-origin mutation refused",
+                            reason="null origin mutation without X-Diglota-Request marker",
+                        )
                     if referer and not _is_loopback_origin(referer):
-                        return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+                        return _csrf_refused(
+                            request,
+                            "cross-origin mutation refused",
+                            reason="null origin mutation with non-loopback referer",
+                        )
                 elif not _is_loopback_origin(origin):
-                    return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+                    return _csrf_refused(
+                        request,
+                        "cross-origin mutation refused",
+                        reason="non-loopback origin mutation",
+                    )
             elif referer and not _is_loopback_origin(referer):
-                return JSONResponse({"detail": "cross-origin mutation refused"}, status_code=403)
+                return _csrf_refused(
+                    request,
+                    "cross-origin mutation refused",
+                    reason="non-loopback referer mutation",
+                )
 
         req_token = _in_http_request.set(True)
         hook_token = _request_shutdown_hook.set(getattr(request.app.state, "shutdown_hook", None))
@@ -258,6 +311,7 @@ def create_app(application: App | None = None) -> FastAPI:
 
         if extension_origin is not None:
             response.headers["Access-Control-Allow-Origin"] = extension_origin
+            response.headers["Access-Control-Expose-Headers"] = "X-Request-ID"
             _add_vary_origin(response)
         return response
 
@@ -274,19 +328,43 @@ def create_app(application: App | None = None) -> FastAPI:
         response.headers["X-Request-ID"] = request_id
         return response
 
-    def _request_id_for(request: Request) -> str:
-        rid = getattr(request.state, "request_id", None)
-        if rid:
-            return str(rid)
-        active = get_request_id()
-        return active if active != "-" else generate_request_id()
-
     for router in ROUTERS:
         fastapi_app.include_router(router)
 
     @fastapi_app.get("/")
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html", headers={"cache-control": "no-cache"})
+
+    @fastapi_app.exception_handler(StarletteHTTPException)
+    def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        request_id = _request_id_for(request)
+        token = set_request_id(request_id)
+        try:
+            if exc.status_code >= 500:
+                log.error(
+                    "HTTP %d on %s %s: %s",
+                    exc.status_code,
+                    request.method,
+                    request.url.path,
+                    exc.detail,
+                )
+            else:
+                log.warning(
+                    "HTTP %d on %s %s: %s",
+                    exc.status_code,
+                    request.method,
+                    request.url.path,
+                    exc.detail,
+                )
+        finally:
+            reset_request_id(token)
+        headers = dict(exc.headers or {})
+        headers["X-Request-ID"] = request_id
+        return JSONResponse(
+            {"detail": exc.detail, "request_id": request_id},
+            status_code=exc.status_code,
+            headers=headers,
+        )
 
     @fastapi_app.exception_handler(LLMError)
     def llm_error_handler(request: Request, exc: LLMError) -> JSONResponse:

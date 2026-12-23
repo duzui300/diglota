@@ -53,7 +53,7 @@ class OpsRepo:
 
     def save_job(self, job: dict[str, Any]) -> None:
         meta_fields: dict[str, Any] = {}
-        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params"):
+        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params", "request_id"):
             val = job.get(key)
             if val is not None and val is not False:
                 meta_fields[key] = val
@@ -102,7 +102,7 @@ class OpsRepo:
                 try:
                     parsed_meta = json.loads(raw_meta)
                     if isinstance(parsed_meta, dict):
-                        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params"):
+                        for key in ("error_code", "status_code", "retryable", "suggest_extension", "retry_params", "request_id"):
                             if key in parsed_meta:
                                 data[key] = parsed_meta[key]
                 except json.JSONDecodeError:

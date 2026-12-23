@@ -1,5 +1,6 @@
 import { $, $$, announce, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName, targetTextAttrs } from '../lib/language.js';
 import { prefs, savePref, switchLanguagePair } from '../lib/state.js';
 import { restoreFocus, saveFocus, setBackgroundInert, trapTab } from '../lib/focus.js';
@@ -299,7 +300,8 @@ function ensureCategoryData() {
       .then((data) => {
         cache.lessons = mapLessons(data.articles);
       })
-      .catch(() => {
+      .catch((err) => {
+        logWarn('palette', 'Failed to load library for command palette', err);
         cache.lessons = [];
       })
       .finally(() => {
@@ -312,7 +314,8 @@ function ensureCategoryData() {
       .then((data) => {
         cache.words = mapWords(data.words);
       })
-      .catch(() => {
+      .catch((err) => {
+        logWarn('palette', 'Failed to load words for command palette', err);
         cache.words = [];
       })
       .finally(() => {

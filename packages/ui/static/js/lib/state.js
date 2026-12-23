@@ -1,4 +1,5 @@
 import { api, invalidateGlossary } from './api.js';
+import { logWarn } from './diag.js';
 import { emitPairChanged, emitReadingModeChanged } from './events.js';
 import { activeReadingAids, hydrateLanguage } from './language.js';
 import { normalizeTheme } from './theme.js';
@@ -130,7 +131,8 @@ export async function refreshDuePill() {
     hydrateLanguage(status);
     syncLanguageLabels();
     return status;
-  } catch {
+  } catch (err) {
+    logWarn('state', 'Failed to refresh status', err);
     return null;
   }
 }
@@ -160,6 +162,10 @@ export function registerRouteCleanup(fn) {
 export function runRouteCleanups() {
   for (const fn of [...routeCleanups]) {
     routeCleanups.delete(fn);
-    try { fn(); } catch {}
+    try {
+      fn();
+    } catch (err) {
+      logWarn('state', 'Route cleanup failed', err);
+    }
   }
 }

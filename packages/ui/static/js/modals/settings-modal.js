@@ -1,5 +1,6 @@
 import { $, $$, announce, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { onPairChanged } from '../lib/events.js';
 import { prefs, refreshDuePill, savePref } from '../lib/state.js';
 import { getLanguagePair, getVoiceOverrides, setVoiceOverride, syncLanguageLabels } from '../lib/language.js';
@@ -248,7 +249,10 @@ export async function openSettings() {
   try {
     [current, ttsVoicesPayload] = await Promise.all([
       api('/api/settings'),
-      api('/api/tts/voices').catch(() => null),
+      api('/api/tts/voices').catch((err) => {
+        logWarn('settings', 'Failed to load TTS voices', err);
+        return null;
+      }),
     ]);
   } catch (err) {
     toast(err.message, 'err');
@@ -289,7 +293,11 @@ export async function openSettings() {
       if (fresh.tts) {
         syncTtsConfig(fresh.tts);
         if (fresh.tts.provider && fresh.tts.provider !== 'browser' && fresh.tts.provider !== 'browser_neural' && fresh.tts.ready) {
-          api('/api/tts/voices').then((v) => { if (v) syncTtsConfig(v); }).catch(() => {});
+          api('/api/tts/voices')
+            .then((v) => { if (v) syncTtsConfig(v); })
+            .catch((err) => {
+              logWarn('settings', 'Failed to refresh TTS voices after save', err);
+            });
         }
       }
       refreshVoices();

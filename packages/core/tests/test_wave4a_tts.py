@@ -1586,3 +1586,77 @@ def test_wave12a_tts_disk_cache_windows_edge_cases(tmp_path: Path):
     assert cache.get("third_key") is None
     assert "third_key" not in cache._entries
 
+
+def test_wave13c_fetch_remote_voices_logs_failures_without_leaking_api_key(
+    caplog: pytest.LogCaptureFixture,
+):
+    secret = "sk-tts-secret-voice-probe-4321"
+
+    # 1. Upstream exception -> WARNING log on diglot.tts, fallback to OPENAI_DEFAULT_VOICES, no key leaked
+    caplog.clear()
+    with (
+        caplog.at_level("DEBUG", logger="diglot.tts"),
+        mock.patch("app.tts.net.http_request", side_effect=RuntimeError(f"boom {secret}")),
+    ):
+        voices = fetch_remote_voices(
+            base_url="https://tts.example.com/v1",
+            api_key=secret,
+            provider="openai_compat",
+            refresh=True,
+        )
+    assert voices == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+    warn_msgs = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("https://tts.example.com" in m and "RuntimeError" in m for m in warn_msgs)
+    assert all(secret not in m for m in warn_msgs)
+
+    # 2. Non-200 HTTP response -> WARNING log on diglot.tts, fallback to defaults, no key leaked
+    caplog.clear()
+    bad_resp = HttpResponse(
+        url="https://tts.example.com/v1/audio/voices",
+        status=503,
+        headers={"content-type": "text/plain"},
+        body=f"unavailable {secret}".encode(),
+        content_type="text/plain",
+        charset_hint="utf-8",
+    )
+    with (
+        caplog.at_level("DEBUG", logger="diglot.tts"),
+        mock.patch("app.tts.net.http_request", return_value=bad_resp),
+    ):
+        voices = fetch_remote_voices(
+            base_url="https://tts.example.com/v1",
+            api_key=secret,
+            provider="openai_compat",
+            refresh=True,
+        )
+    assert voices == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+    warn_msgs = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("HTTP 503" in m and "https://tts.example.com" in m for m in warn_msgs)
+    assert all(secret not in m for m in warn_msgs)
+
+    # 3. HTTP 200 with empty voice list -> DEBUG log on diglot.tts, fallback to defaults
+    caplog.clear()
+    empty_resp = HttpResponse(
+        url="https://tts.example.com/v1/audio/voices",
+        status=200,
+        headers={"content-type": "application/json"},
+        body=b'{"voices": []}',
+        content_type="application/json",
+        charset_hint="utf-8",
+    )
+    with (
+        caplog.at_level("DEBUG", logger="diglot.tts"),
+        mock.patch("app.tts.net.http_request", return_value=empty_resp),
+    ):
+        voices = fetch_remote_voices(
+            base_url="https://tts.example.com/v1",
+            api_key=secret,
+            provider="openai_compat",
+            refresh=True,
+        )
+    assert voices == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+    assert any(
+        r.levelname == "DEBUG" and "no voices" in r.getMessage()
+        for r in caplog.records
+    )
+

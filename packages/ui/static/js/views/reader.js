@@ -14,6 +14,7 @@ import {
   toast,
 } from '../lib/dom.js';
 import { api, cacheLocalEntry, ensureGlossary, localEntry } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import {
   applyPrefs,
@@ -637,7 +638,9 @@ export async function saveProgress(slug, completed) {
         }
       }
     }
-  } catch {}
+  } catch (err) {
+    logWarn('reader', 'Failed to save reading progress', err, { slug });
+  }
 }
 
 function pushIndexNode(map, key, node) {
@@ -931,7 +934,9 @@ export async function quickSaveWord(wordEl, slug, options = {}) {
         body: lookupBody,
       });
       if (looked && !looked.error) entry = looked;
-    } catch {}
+    } catch (err) {
+      logWarn('reader', 'Quick-save word lookup failed', err, { slug });
+    }
   }
   const termToSave = (entry && (entry.display || entry.term)) || word;
   const lemmaToSave = (entry && (entry.lemma || entry.term)) || word.toLowerCase();
@@ -1312,7 +1317,9 @@ export async function viewReader(slug) {
   view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading article…</span></div>';
   announce('Loading article…');
 
-  const glossaryReady = ensureGlossary(slug).catch(() => {});
+  const glossaryReady = ensureGlossary(slug).catch((err) => {
+    logWarn('reader', 'Failed to preload glossary for reader', err, { slug });
+  });
 
   let article;
   try {
@@ -1424,7 +1431,9 @@ export async function viewReader(slug) {
       if (gen !== readerFetchGen) return;
       hydrateInlineIpaCues(slug);
     })
-    .catch(() => {});
+    .catch((err) => {
+      logWarn('reader', 'Failed to hydrate reader IPA cues', err, { slug });
+    });
   restoreScroll(progress.position);
   updateProgressBar();
 }

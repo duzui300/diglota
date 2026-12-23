@@ -242,12 +242,30 @@ def test_settings(body: TestSettingsBody) -> dict[str, Any]:
             detail = "Not found (HTTP 404): verify the base URL and model name."
         else:
             detail = _sanitize_probe_error(str(exc), api_key)
+        raw_origin = url_origin(base_url)
+        origin_str = f"{raw_origin[0]}://{raw_origin[1]}:{raw_origin[2]}" if raw_origin else "<unknown>"
+        log_fn = log.error if status_code >= 500 else log.warning
+        log_fn(
+            "Settings LLM probe failed (role=%s origin=%s model=%s status=%d): %s",
+            body.role,
+            origin_str,
+            model,
+            status_code,
+            detail,
+        )
         raise HTTPException(status_code, detail) from None
     except Exception as exc:
-        raise HTTPException(
-            502,
-            _sanitize_probe_error(f"{type(exc).__name__}: {exc}", api_key),
-        ) from None
+        detail = _sanitize_probe_error(f"{type(exc).__name__}: {exc}", api_key)
+        raw_origin = url_origin(base_url)
+        origin_str = f"{raw_origin[0]}://{raw_origin[1]}:{raw_origin[2]}" if raw_origin else "<unknown>"
+        log.error(
+            "Settings LLM probe raised unexpected error (role=%s origin=%s model=%s): %s",
+            body.role,
+            origin_str,
+            model,
+            detail,
+        )
+        raise HTTPException(502, detail) from None
 
 
 @router.post("/api/reset", response_model=ResetProgressResponse)

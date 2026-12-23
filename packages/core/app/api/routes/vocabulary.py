@@ -7,7 +7,7 @@ import hashlib
 import io
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
@@ -153,7 +153,7 @@ def article_glossary(slug: str) -> dict[str, Any]:
 
 
 @router.get("/api/lookups", response_model=LookupsResponse)
-def lookups(minimum: int = 2) -> dict[str, Any]:
+def lookups(minimum: int = Query(default=2, ge=1, le=1000)) -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
     return {
@@ -322,7 +322,10 @@ def vocabulary_index() -> dict[str, Any]:
 
 
 @router.get("/api/review", response_model=ReviewQueueResponse)
-def review_queue(limit: int = 40, new: int = 12) -> dict[str, Any]:
+def review_queue(
+    limit: int = Query(default=40, ge=1, le=200),
+    new: int = Query(default=12, ge=0, le=200),
+) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
     cards = application.store.due_cards(limit=limit, include_new=new, language_pair=pair_id)
@@ -360,8 +363,6 @@ def review_cloze(body: ClozeBody) -> dict[str, Any]:
     application = get_app()
     word = body.word.strip()
     sentence = body.sentence.strip()
-    if not word or not sentence:
-        return {"sentence": None, "cached": False}
 
     pair_id = application.active_pair.id
     digest = hashlib.sha1(sentence.encode("utf-8")).hexdigest()[:16]
