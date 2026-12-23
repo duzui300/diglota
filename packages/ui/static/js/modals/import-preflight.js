@@ -33,32 +33,47 @@ function buildLangMismatchHtml(detectedLang) {
     </div>`;
 }
 
-export function renderPreflightResult(mode, inspected) {
+export function renderPreflightResult(mode, inspected, { silent = false } = {}) {
   const host = preflightHostFor(mode);
   if (!host) return;
   if (!inspected) {
     host.innerHTML = '';
     return;
   }
+  const title = inspected.title || 'Untitled';
+  const words = Number(inspected.words || 0);
+  const paragraphs = Number(inspected.paragraphs || 0);
   const warnings = Array.isArray(inspected.warnings) ? inspected.warnings.filter(Boolean) : [];
   const warningsHtml = warnings.length
     ? `<div class="import-preflight-warnings">${warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('')}</div>`
     : '';
+  const mismatchHtml = buildLangMismatchHtml(inspected.lang);
   host.hidden = false;
   host.innerHTML = `
     <div class="import-preflight-card" data-preflight-ok="1">
-      <h3 class="import-preflight-title">${escapeHtml(inspected.title || 'Untitled')}</h3>
-      <div class="import-preflight-meta">${Number(inspected.words || 0).toLocaleString()} words · ${Number(inspected.paragraphs || 0)} paragraphs · Ready to weave</div>
+      <h3 class="import-preflight-title">${escapeHtml(title)}</h3>
+      <div class="import-preflight-meta">${words.toLocaleString()} words · ${paragraphs} paragraphs · Ready to weave</div>
       ${inspected.excerpt ? `<p class="import-preflight-excerpt">${escapeHtml(inspected.excerpt)}</p>` : ''}
       ${warningsHtml}
     </div>
-    ${buildLangMismatchHtml(inspected.lang)}`;
+    ${mismatchHtml}`;
+
+  if (!silent) {
+    const mismatchNote = mismatchHtml
+      ? ` Detected ${inspected.lang}, which differs from your active base language ${baseName()}.`
+      : '';
+    announce(
+      `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${mismatchNote}`,
+      { politeness: 'polite' },
+    );
+  }
 
   const switchBtn = $('[data-preflight-switch-pair]', host);
   if (switchBtn) {
     switchBtn.addEventListener('click', () => {
       const pairSelect = $('#import-pair-select');
       if (pairSelect) {
+        if (pairSelect.dataset) pairSelect.dataset.switchSource = 'preflight';
         pairSelect.value = switchBtn.dataset.preflightSwitchPair;
         pairSelect.dispatchEvent(new Event('change'));
       }
@@ -109,13 +124,14 @@ function readPreflightInputs(mode) {
 }
 
 function setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit) {
-  if (previewBtn) { previewBtn.disabled = true; previewBtn.innerHTML = '<span class="spinner"></span> checking…'; }
+  if (previewBtn) { previewBtn.disabled = true; previewBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…'; }
   if (submitBtn && !fromSubmit) submitBtn.disabled = true;
   const host = preflightHostFor(mode);
   if (host) {
     host.hidden = false;
-    host.innerHTML = '<div class="import-preflight-card"><span class="spinner"></span> Inspecting article…</div>';
+    host.innerHTML = '<div class="import-preflight-card"><span class="spinner" aria-hidden="true"></span> Inspecting article…</div>';
   }
+  announce('Inspecting article…', { politeness: 'polite' });
 }
 
 export function createPreflightRunner({ preflightState, applyImportMode, resetSubmitButton, isFileBlocked }) {

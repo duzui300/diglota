@@ -89,9 +89,13 @@
     </section>
 
     <section class="card" id="weave-section" hidden>
-      <div class="pair-row" id="clip-pair-row" hidden>
-        <label for="clip-pair-select">Language pair</label>
-        <select id="clip-pair-select" aria-label="Language pair"></select>
+      <div class="pair-row" id="clip-pair-row" role="group" aria-label="Language pair" hidden>
+        <span class="pair-row-label" id="clip-pair-label">Pair</span>
+        <div class="pair-pickers">
+          <select id="clip-pair-base" aria-label="Base language" title="Base language"></select>
+          <button type="button" class="icon-btn pair-swap-btn" id="clip-pair-swap" aria-label="Swap base and target languages" title="Swap base and target languages">⇄</button>
+          <select id="clip-pair-target" aria-label="Target language" title="Target language"></select>
+        </div>
       </div>
       <div id="weave-controls-host"></div>
       <div class="submit-row">

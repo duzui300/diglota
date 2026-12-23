@@ -31,6 +31,8 @@ export function createPopupJobsController({
   function targetLabelForJob(job) {
     return resolveTargetLabelForJob(job, {
       pairs: state.status?.languages,
+      activePair: state.status?.language,
+      profiles: state.status?.profiles,
       fallback: targetLabelFromStatus(state.status),
     });
   }

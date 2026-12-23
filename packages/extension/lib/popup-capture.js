@@ -47,11 +47,78 @@ export function createPopupCaptureController({
     updateSubmitEnabled();
   }
 
+  function collectAvailableProfiles(status) {
+    const profileMap = new Map();
+    const addProfile = (prof) => {
+      const code = primaryLangSubtag(prof?.code);
+      if (!code || profileMap.has(code)) return;
+      profileMap.set(code, { code, name: prof?.name || code.toUpperCase() });
+    };
+    if (Array.isArray(status?.profiles)) {
+      for (const prof of status.profiles) addProfile(prof);
+    }
+    if (Array.isArray(status?.languages)) {
+      for (const pair of status.languages) {
+        addProfile(pair?.base);
+        addProfile(pair?.target);
+      }
+    }
+    addProfile(status?.language?.base);
+    addProfile(status?.language?.target);
+    return [...profileMap.values()];
+  }
+
+  function resolveActiveCodes(status) {
+    let activeBase = primaryLangSubtag(status?.language?.base?.code);
+    let activeTarget = primaryLangSubtag(status?.language?.target?.code);
+    if (!activeBase || !activeTarget) {
+      const rawId = String(status?.active_pair || status?.language_pair || '').trim().toLowerCase();
+      const parts = rawId.split('-').filter(Boolean);
+      if (parts.length >= 2) {
+        if (!activeBase) activeBase = parts[0];
+        if (!activeTarget) activeTarget = parts[parts.length - 1];
+      }
+    }
+    return { activeBase, activeTarget };
+  }
+
+  function resolveMismatchTargetPair(detectedLang) {
+    const detected = primaryLangSubtag(detectedLang);
+    const { activeBase, activeTarget } = resolveActiveCodes(state.status);
+    if (!detected || !activeBase || detected === activeBase) return null;
+
+    const pairs = Array.isArray(state.status?.languages) ? state.status.languages : [];
+    const preferredTarget = activeTarget && activeTarget !== detected ? activeTarget : activeBase;
+
+    if (preferredTarget && preferredTarget !== detected) {
+      const exactPair = pairs.find(
+        (p) => p
+          && primaryLangSubtag(p.base?.code || p.base_code) === detected
+          && primaryLangSubtag(p.target?.code || p.target_code) === preferredTarget,
+      );
+      if (exactPair) return exactPair;
+
+      const profiles = collectAvailableProfiles(state.status);
+      const detectedProfile = profiles.find((p) => p.code === detected);
+      const targetProfile = profiles.find((p) => p.code === preferredTarget);
+      if (detectedProfile && targetProfile) {
+        return {
+          id: `${detectedProfile.code}-${targetProfile.code}`,
+          label: `${detectedProfile.name} → ${targetProfile.name}`,
+          base: detectedProfile,
+          target: targetProfile,
+        };
+      }
+    }
+
+    return findMatchingLanguagePair(detectedLang, activeBase, activeTarget, pairs);
+  }
+
   function renderLangMismatch(inspect) {
     const box = query('#clip-lang-mismatch');
     if (!box) return;
     const detected = primaryLangSubtag(inspect?.lang);
-    const baseCode = primaryLangSubtag(state.status?.language?.base?.code);
+    const { activeBase: baseCode } = resolveActiveCodes(state.status);
     if (!detected || !baseCode || detected === baseCode || state.mode === 'edit') {
       box.hidden = true;
       box.innerHTML = '';
@@ -59,13 +126,7 @@ export function createPopupCaptureController({
       return;
     }
     const baseName = state.status?.language?.base?.name || baseCode.toUpperCase();
-    const pairs = Array.isArray(state.status?.languages) ? state.status.languages : [];
-    const matchingPair = findMatchingLanguagePair(
-      inspect?.lang,
-      state.status?.language?.base?.code,
-      state.status?.language?.target?.code,
-      pairs,
-    );
+    const matchingPair = resolveMismatchTargetPair(inspect?.lang);
     const switchBtn = matchingPair
       ? `<div class="lang-mismatch-actions"><button type="button" class="btn sm" data-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(matchingPair.label || matchingPair.id)}</button></div>`
       : '';
@@ -114,21 +175,78 @@ export function createPopupCaptureController({
 
   function renderPairSelector() {
     const row = query('#clip-pair-row');
-    const select = query('#clip-pair-select');
-    if (!row || !select) return;
-    const pairs = Array.isArray(state.status?.languages) ? state.status.languages : [];
-    if (pairs.length <= 1) {
+    const baseSelect = query('#clip-pair-base');
+    const targetSelect = query('#clip-pair-target');
+    if (!row || !baseSelect || !targetSelect) return;
+    const profiles = collectAvailableProfiles(state.status);
+    if (profiles.length < 2) {
       row.hidden = true;
       return;
     }
-    const activeId = state.status?.active_pair || state.status?.language_pair || '';
-    select.innerHTML = pairs.map((p) => {
-      const label = p.label || p.id;
-      const selected = p.id === activeId ? ' selected' : '';
-      return `<option value="${escapeHtml(p.id)}"${selected}>${escapeHtml(label)}</option>`;
-    }).join('');
-    select.value = activeId;
+    const { activeBase, activeTarget } = resolveActiveCodes(state.status);
+    const desired = profiles.map((p) => `${p.code}:${p.name}`).join('|');
+    if (baseSelect.dataset?.profiles !== desired || targetSelect.dataset?.profiles !== desired) {
+      const optionsHtml = profiles
+        .map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.name)}</option>`)
+        .join('');
+      baseSelect.innerHTML = optionsHtml;
+      targetSelect.innerHTML = optionsHtml;
+      if (baseSelect.dataset) baseSelect.dataset.profiles = desired;
+      if (targetSelect.dataset) targetSelect.dataset.profiles = desired;
+    }
+    if (activeBase) baseSelect.value = activeBase;
+    if (activeTarget) targetSelect.value = activeTarget;
+    if (baseSelect.dataset) baseSelect.dataset.current = activeBase;
+    if (targetSelect.dataset) targetSelect.dataset.current = activeTarget;
     row.hidden = false;
+  }
+
+  function handleBaseChange() {
+    const baseSelect = query('#clip-pair-base');
+    const targetSelect = query('#clip-pair-target');
+    if (!baseSelect || !targetSelect) return Promise.resolve();
+    const { activeBase } = resolveActiveCodes(state.status);
+    const prevBase = primaryLangSubtag(baseSelect.dataset?.current || activeBase);
+    const nextBase = primaryLangSubtag(baseSelect.value);
+    let nextTarget = primaryLangSubtag(targetSelect.value);
+    if (nextBase && nextBase === nextTarget && prevBase && prevBase !== nextBase) {
+      nextTarget = prevBase;
+      targetSelect.value = nextTarget;
+    }
+    if (nextBase && nextTarget && nextBase !== nextTarget) {
+      return handlePairChange(`${nextBase}-${nextTarget}`, { source: 'base' });
+    }
+    return Promise.resolve();
+  }
+
+  function handleTargetChange() {
+    const baseSelect = query('#clip-pair-base');
+    const targetSelect = query('#clip-pair-target');
+    if (!baseSelect || !targetSelect) return Promise.resolve();
+    const { activeTarget } = resolveActiveCodes(state.status);
+    const prevTarget = primaryLangSubtag(targetSelect.dataset?.current || activeTarget);
+    const nextTarget = primaryLangSubtag(targetSelect.value);
+    let nextBase = primaryLangSubtag(baseSelect.value);
+    if (nextTarget && nextTarget === nextBase && prevTarget && prevTarget !== nextTarget) {
+      nextBase = prevTarget;
+      baseSelect.value = nextBase;
+    }
+    if (nextBase && nextTarget && nextBase !== nextTarget) {
+      return handlePairChange(`${nextBase}-${nextTarget}`, { source: 'target' });
+    }
+    return Promise.resolve();
+  }
+
+  function handleSwapPair() {
+    const baseSelect = query('#clip-pair-base');
+    const targetSelect = query('#clip-pair-target');
+    const { activeBase, activeTarget } = resolveActiveCodes(state.status);
+    const curBase = primaryLangSubtag(baseSelect?.value || activeBase);
+    const curTarget = primaryLangSubtag(targetSelect?.value || activeTarget);
+    if (curBase && curTarget && curBase !== curTarget) {
+      return handlePairChange(`${curTarget}-${curBase}`, { source: 'swap' });
+    }
+    return Promise.resolve();
   }
 
   async function inspectCurrentMode() {
@@ -232,19 +350,29 @@ export function createPopupCaptureController({
     }
   }
 
-  async function handlePairChange(pairId, { source = 'select' } = {}) {
+  async function handlePairChange(pairId, { source = 'base' } = {}) {
     if (!state.api || !pairId) return;
-    const select = query('#clip-pair-select');
+    const baseSelect = query('#clip-pair-base');
+    const targetSelect = query('#clip-pair-target');
+    const swapBtn = query('#clip-pair-swap');
+    const pairControls = [baseSelect, targetSelect, swapBtn].filter(Boolean);
     const mismatchBox = query('#clip-lang-mismatch');
     const activeEl = doc ? doc.activeElement : null;
-    const shouldRestoreSelect = Boolean(source === 'select' && select && activeEl === select);
+    const sourceControl = source === 'base'
+      ? baseSelect
+      : source === 'target'
+        ? targetSelect
+        : source === 'swap'
+          ? swapBtn
+          : null;
+    const shouldRestoreControl = Boolean(sourceControl && activeEl === sourceControl);
     const shouldRestoreMismatch = Boolean(
       source === 'mismatch'
       && mismatchBox
       && activeEl
       && (activeEl === mismatchBox || (typeof mismatchBox.contains === 'function' && mismatchBox.contains(activeEl))),
     );
-    if (select) select.disabled = true;
+    for (const ctrl of pairControls) ctrl.disabled = true;
     try {
       await state.api('/api/import/pair', {
         method: 'POST',
@@ -283,11 +411,16 @@ export function createPopupCaptureController({
       }
       renderPairSelector();
     } finally {
-      if (select) select.disabled = false;
-      if (shouldRestoreSelect) {
+      for (const ctrl of pairControls) ctrl.disabled = false;
+      if (shouldRestoreControl) {
+        const selector = source === 'base'
+          ? '#clip-pair-base'
+          : source === 'target'
+            ? '#clip-pair-target'
+            : '#clip-pair-swap';
         moveFocusIfLost(
-          select,
-          [() => query('#clip-pair-select'), () => query('#clip-title')],
+          sourceControl,
+          [() => query(selector), () => query('#clip-title')],
           { force: true },
         );
       } else if (shouldRestoreMismatch) {
@@ -398,6 +531,9 @@ export function createPopupCaptureController({
     renderInspectMeta,
     renderLangMismatch,
     renderPairSelector,
+    handleBaseChange,
+    handleTargetChange,
+    handleSwapPair,
     handlePairChange,
     inspectCurrentMode,
     setMode,

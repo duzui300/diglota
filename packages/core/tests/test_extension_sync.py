@@ -2337,6 +2337,206 @@ console.log('wave11b node parity checks passed');
     assert "wave11b node parity checks passed" in proc.stdout
 
 
+def test_wave16b_extension_dual_pair_pickers_and_profile_job_labels_in_node() -> None:
+    popup_html = (EXT_DIR / "popup.html").read_text(encoding="utf-8")
+    assert 'id="clip-pair-select"' not in popup_html
+    assert 'id="clip-pair-base"' in popup_html and 'aria-label="Base language"' in popup_html
+    assert 'id="clip-pair-swap"' in popup_html and 'aria-label="Swap base and target languages"' in popup_html
+    assert 'id="clip-pair-target"' in popup_html and 'aria-label="Target language"' in popup_html
+
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const { targetLabelForJob: uiTargetLabelForJob } = await importLocal('packages/ui/static/js/lib/job-status.js');
+const { targetLabelForJob: extTargetLabelForJob } = await importLocal('packages/extension/vendor/job-status.js');
+const { createPopupController } = await importLocal('packages/extension/popup.js');
+
+const profiles = [
+  { code: 'en', name: 'English' },
+  { code: 'es', name: 'Spanish' },
+  { code: 'fr', name: 'French' },
+  { code: 'ja', name: 'Japanese' },
+  { code: 'ko', name: 'Korean' },
+];
+const pairs = [
+  { id: 'en-es', label: 'English → Spanish', base: profiles[0], target: profiles[1] },
+  { id: 'en-fr', label: 'English → French', base: profiles[0], target: profiles[2] },
+  { id: 'ja-ko', label: 'Japanese → Korean', base: profiles[3], target: profiles[4] },
+  { id: 'en-ja', label: 'English → Japanese', base: profiles[0], target: profiles[3] },
+  { id: 'en-ko', label: 'English → Korean', base: profiles[0], target: profiles[4] },
+];
+
+for (const fn of [uiTargetLabelForJob, extTargetLabelForJob]) {
+  assert.equal(
+    fn({ language_pair: 'fr-ja', targetLabel: '' }, { pairs, activePair: pairs[0], profiles, fallback: 'Spanish' }),
+    'Japanese',
+  );
+  assert.equal(
+    fn({ result: { language_pair: 'es-ko' } }, { pairs, activePair: pairs[0], profiles, fallback: 'Spanish' }),
+    'Korean',
+  );
+}
+
+const byId = new Map();
+const makeEl = (id = '', extra = {}) => {
+  const listeners = new Map();
+  const classes = new Set();
+  const el = {
+    id,
+    hidden: false,
+    disabled: false,
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    title: '',
+    dataset: {},
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)),
+      contains: (c) => classes.has(c),
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    async trigger(type) {
+      for (const fn of [...(listeners.get(type) || [])]) await fn({ target: this });
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    contains: () => false,
+    scrollIntoView: () => {},
+    focus: () => {},
+    ...extra,
+  };
+  if (id) byId.set(id, el);
+  return el;
+};
+
+for (const id of [
+  'status-pill', 'status-text', 'status-sr', 'btn-theme', 'btn-options',
+  'btn-offline-options', 'btn-retry', 'btn-open-app-settings', 'btn-open-library',
+  'btn-switch-edit', 'btn-submit', 'offline-panel', 'offline-title', 'offline-desc',
+  'llm-warning', 'capture-section', 'weave-section', 'jobs-section', 'jobs-list',
+  'jobs-error', 'capture-loading', 'capture-error', 'capture-error-text',
+  'capture-ready', 'clip-title', 'clip-meta', 'clip-warnings', 'clip-lang-mismatch',
+  'excerpt-box', 'clip-excerpt', 'edit-text-field', 'clip-text', 'weave-controls-host',
+  'submit-error', 'mode-chips', 'selection-hint', 'clip-pair-row',
+  'clip-pair-base', 'clip-pair-target', 'clip-pair-swap', 'live-polite', 'live-assertive',
+]) {
+  makeEl(id);
+}
+
+const doc = {
+  body: makeEl('body'),
+  activeElement: null,
+  documentElement: { dataset: {} },
+  getElementById: (id) => byId.get(id) || null,
+  querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+  querySelectorAll: () => [],
+};
+
+let activePair = pairs[3]; // en-ja
+let inspectLang = 'ko';
+const postedPairs = [];
+
+const statusObj = () => ({
+  app: 'diglota',
+  mode: 'web',
+  weave_ready: true,
+  active_pair: activePair.id,
+  language: activePair,
+  languages: pairs,
+  profiles,
+});
+
+const ctrl = createPopupController({
+  doc,
+  win: { matchMedia: () => ({ matches: false }), addEventListener() {} },
+  chromeApi: {
+    storage: { local: { get: async () => ({}), set: async () => {} } },
+    tabs: { query: async () => [{ id: 1, url: 'https://example.com/ko', title: 'KO' }] },
+    scripting: {
+      executeScript: async () => [{
+        result: { ok: true, url: 'https://example.com/ko', title: 'KO', html: '<p>Hi</p>', selectionText: '', fallbackText: '' },
+      }],
+    },
+    runtime: {
+      openOptionsPage() {},
+      sendMessage: async (msg) => {
+        if (msg.action === 'getState') return { ok: true, jobs: [], choice: {} };
+        if (msg.action === 'discover') return { ok: true, baseUrl: 'http://127.0.0.1:8787', status: statusObj() };
+        if (msg.action === 'pollNow') return { ok: true, jobs: [] };
+        return { ok: true };
+      },
+    },
+  },
+  createApiClientImpl: () => async (url, init = {}) => {
+    if (url === '/api/import/options') {
+      return { default_level: 'B1', levels: [{ code: 'B1', name: 'B1', grammar: '', suggested_ratio: 0.35 }], amounts: [], weaves: [] };
+    }
+    if (url === '/api/import/preview') return { description: 'Preview', ratio: 0.35 };
+    if (url === '/api/import/inspect') {
+      return { ok: true, title: 'KO', words: 180, paragraphs: 2, lang: inspectLang, plain_text: 'Hi', excerpt: 'Hi' };
+    }
+    if (url === '/api/import/pair' && init.method === 'POST') {
+      postedPairs.push(init.body.active_pair);
+      const [b, t] = init.body.active_pair.split('-');
+      activePair = {
+        id: init.body.active_pair,
+        base: profiles.find((p) => p.code === b),
+        target: profiles.find((p) => p.code === t),
+      };
+      return { ok: true };
+    }
+    if (url === '/api/status') return statusObj();
+    throw new Error(`Unexpected ${url}`);
+  },
+});
+
+ctrl.bind();
+await ctrl.boot();
+
+// Mismatch synthesis for ko while en-ja is active -> ko-ja
+assert.ok(byId.get('clip-lang-mismatch').innerHTML.includes('data-switch-pair="ko-ja"'));
+
+// Mismatch synthesis for ja while en-ja is active -> ja-en
+inspectLang = 'ja';
+await ctrl.boot();
+assert.ok(byId.get('clip-lang-mismatch').innerHTML.includes('data-switch-pair="ja-en"'));
+
+// Swap en-ja -> ja-en
+await byId.get('clip-pair-swap').trigger('click');
+assert.equal(postedPairs.at(-1), 'ja-en');
+assert.equal(byId.get('clip-pair-base').value, 'ja');
+assert.equal(byId.get('clip-pair-target').value, 'en');
+
+// Auto-swap when base equals target (base -> en swaps target -> ja => en-ja)
+byId.get('clip-pair-base').value = 'en';
+await byId.get('clip-pair-base').trigger('change');
+assert.equal(postedPairs.at(-1), 'en-ja');
+
+console.log('wave16b extension dual picker checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Wave 16B extension dual picker checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave16b extension dual picker checks passed" in proc.stdout
+
+
+
 
 
 
