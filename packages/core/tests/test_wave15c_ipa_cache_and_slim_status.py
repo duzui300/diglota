@@ -367,8 +367,13 @@ def test_real_status_payload_hydrates_cross_pair_ui_metadata(
 
     repo_root = Path(__file__).resolve().parents[3]
     lang_module = (repo_root / "packages/ui/static/js/lib/language.js").as_uri()
-    script = f"""
+    status_path = tmp_path / "status_payload.json"
+    status_path.write_text(status_json, encoding="utf-8")
+    script_path = tmp_path / "verify_status_hydration.mjs"
+    script_path.write_text(
+        f"""
 import assert from 'node:assert/strict';
+import {{ readFileSync }} from 'node:fs';
 import {{
   activeReadingAids,
   foldForCompare,
@@ -380,7 +385,7 @@ import {{
   ttsLangFor,
 }} from {json.dumps(lang_module)};
 
-const status = JSON.parse(process.argv[1]);
+const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 hydrateLanguage(status);
 
 const frPair = resolveLanguagePair('en-fr');
@@ -402,11 +407,15 @@ assert.ok(activeReadingAids(composed).some((a) => a.id === 'furigana' && a.lang 
 assert.equal(isWordSpaced('target', composed), false);
 assert.equal(minWordLength(composed), 1);
 assert.equal(ttsLangFor('target', null, composed), 'ja-JP');
-"""
+""",
+        encoding="utf-8",
+    )
     proc = subprocess.run(
-        [node, "--input-type=module", "-e", script, status_json],
+        [node, str(script_path), str(status_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        timeout=30,
         check=False,
     )
     assert proc.returncode == 0, f"Node verification failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
@@ -437,8 +446,15 @@ def test_real_status_payload_lazily_hydrates_full_cross_pair_nlp_metadata(
     lang_module = (repo_root / "packages/ui/static/js/lib/language.js").as_uri()
     lang_state_module = (repo_root / "packages/ui/static/js/lib/language-state.js").as_uri()
     vocab_actions_module = (repo_root / "packages/ui/static/js/views/reader/vocab-actions.js").as_uri()
-    script = f"""
+    status_path = tmp_path / "status_payload.json"
+    langs_path = tmp_path / "languages_payload.json"
+    status_path.write_text(status_json, encoding="utf-8")
+    langs_path.write_text(langs_json, encoding="utf-8")
+    script_path = tmp_path / "verify_lazy_nlp_hydration.mjs"
+    script_path.write_text(
+        f"""
 import assert from 'node:assert/strict';
+import {{ readFileSync }} from 'node:fs';
 import {{
   ensureLanguagePairDetails,
   getLanguagePair,
@@ -457,8 +473,8 @@ import {{
   wordMastery,
 }} from {json.dumps(vocab_actions_module)};
 
-const status = JSON.parse(process.argv[1]);
-const languages = JSON.parse(process.argv[2]);
+const status = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const languages = JSON.parse(readFileSync(process.argv[3], 'utf8'));
 
 hydrateLanguage(status);
 
@@ -539,11 +555,15 @@ const dePair = await ensureLanguagePairDetails('en-de', fetcher);
 assert.equal(fetchCount, 1);
 assert.ok(dePair.target.stopwords.length > 0);
 assert.ok(Object.keys(dePair.target.stem_rules).length > 0);
-"""
+""",
+        encoding="utf-8",
+    )
     proc = subprocess.run(
-        [node, "--input-type=module", "-e", script, status_json, langs_json],
+        [node, str(script_path), str(status_path), str(langs_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        timeout=30,
         check=False,
     )
     assert proc.returncode == 0, f"Node verification failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
