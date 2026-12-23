@@ -498,14 +498,9 @@ def test_cancel_mid_weave_and_mid_salvage() -> None:
         **kwargs: Any,
     ) -> LLMResult:
         worker_started.set()
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if cancel_event is not None and cancel_event.is_set():
-                worker_unblocked.set()
-                raise OperationCancelled("cancelled via event")
-            if cancel_check is not None:
-                cancel_check()
-            time.sleep(0.01)
+        if cancel_event is not None and cancel_event.wait(timeout=5.0):
+            worker_unblocked.set()
+            raise OperationCancelled("cancelled via event")
         return LLMResult(text=_es_para("LATE"))
 
     tutor = types.SimpleNamespace(client=types.SimpleNamespace(complete=blocking_complete), pair=pair)
@@ -564,14 +559,9 @@ def test_cancel_mid_weave_and_mid_salvage() -> None:
         **kwargs: Any,
     ) -> LLMResult:
         weave_started.set()
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if cancel_event is not None and cancel_event.is_set():
-                weave_unblocked.set()
-                raise OperationCancelled("cancelled via abort_event")
-            if cancel_check is not None:
-                cancel_check()
-            time.sleep(0.01)
+        if cancel_event is not None and cancel_event.wait(timeout=5.0):
+            weave_unblocked.set()
+            raise OperationCancelled("cancelled via abort_event")
         return LLMResult(text=_es_para("LATE"))
 
     weave_tutor = types.SimpleNamespace(
