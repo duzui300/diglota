@@ -1,4 +1,5 @@
 import { $, $$, escapeHtml, syncToggleGroup } from './dom.js';
+import { logWarn } from './diag.js';
 
 /* The weave examples come from the tutor's own instructions, where a gloss is
    written (*like this*) so the model marks it in italics. That convention is
@@ -115,7 +116,9 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
             syncRatioUi(Math.round(preview.ratio * 100));
           }
         }
-      } catch { /* preview is informational; weaving still proceeds */ }
+      } catch (err) {
+        logWarn('weave-controls', 'Import preview request failed', err);
+      }
     }
   };
 

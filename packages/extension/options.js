@@ -1,4 +1,5 @@
 import { $, clearFieldError, setFieldError } from './vendor/dom.js';
+import { installGlobalErrorHandlers, logError } from './vendor/diag.js';
 import { THEME_STORAGE_KEY, applyThemeToDocument, resolveTheme } from './vendor/theme.js';
 import { discoverServer, normalizeServerUrl, probeServer } from './lib/server.js';
 
@@ -183,7 +184,10 @@ export function createOptionsController({
 }
 
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome?.storage?.local) {
+  installGlobalErrorHandlers('extension-options');
   const controller = createOptionsController();
   controller.bind();
-  controller.init();
+  controller.init().catch((err) => {
+    logError('extension-options', 'Options initialization failed', err);
+  });
 }

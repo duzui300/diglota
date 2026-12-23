@@ -1008,7 +1008,11 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
   populateVoiceSelects(selectedProvider, { tts, activePair: currentPair, remoteVoices, probe: latestProbe });
 
   if (selectedProvider === 'browser_neural') {
-    getBrowserNeuralCacheStatus().then(() => syncNeuralPanel()).catch(() => {});
+    getBrowserNeuralCacheStatus()
+      .then(() => syncNeuralPanel())
+      .catch((err) => {
+        logWarn('settings-tts', 'Failed to refresh browser neural cache status', err);
+      });
   }
 
   const probeCandidateVoices = async (provider, baseUrl, { refresh = true } = {}) => {
@@ -1094,7 +1098,11 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
     if (preset.id === 'browser_neural') {
       latestProbe = null;
       syncNeuralPanel();
-      getBrowserNeuralCacheStatus().then(() => syncNeuralPanel()).catch(() => {});
+      getBrowserNeuralCacheStatus()
+        .then(() => syncNeuralPanel())
+        .catch((err) => {
+          logWarn('settings-tts', 'Failed to refresh browser neural cache status', err);
+        });
       populateVoiceSelects(selectedProvider, { tts, activePair: currentPair, remoteVoices: KOKORO_BROWSER_VOICES });
       return;
     }

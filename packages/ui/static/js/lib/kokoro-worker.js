@@ -7,9 +7,13 @@
  * buffers zero-copy back to the main thread.
  */
 
+import { installGlobalErrorHandlers } from './diag.js';
+
 const DEFAULT_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 const KOKORO_VENDOR_DIR_URL = new URL('../../vendor/kokoro/', import.meta.url).href;
 const KOKORO_MODULE_URL = new URL('../../vendor/kokoro/index.js', import.meta.url).href;
+
+installGlobalErrorHandlers('kokoro-worker', self);
 
 let ttsInstance = null;
 let loadedModelId = '';
