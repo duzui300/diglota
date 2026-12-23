@@ -10,6 +10,7 @@ import {
   hostOf,
   mdInline,
   safeHttpUrl,
+  scrollIntoViewRespectingMotion,
   toast,
 } from '../lib/dom.js';
 import { api, cacheLocalEntry, ensureGlossary, localEntry, preloadArticleGlossary } from '../lib/api.js';
@@ -56,6 +57,7 @@ import {
   targetName,
 } from '../lib/language.js';
 import {
+  consumeDismissedPopoverAnchor,
   hideSelectionBar,
   lookupWord,
   wireSelectionBar,
@@ -65,6 +67,8 @@ import { invalidateLibraryCache } from './library.js';
 
 let readerState = null;
 let activeScrollCleanup = null;
+let readerAbortController = null;
+let readerFetchGen = 0;
 
 function splitIntoRuns(spans, pair = null) {
   const runs = [];
@@ -130,10 +134,11 @@ function wordMastery(word, knownStages, savedSet, pair = null) {
   return { stage: null, due: false };
 }
 
-function isSpanMature(spanText, knownStages, savedSet, pair = null) {
+function isSpanMature(spanText, knownStages, savedSet, pair = null, precomputedTokens = null) {
   const p = pair || undefined;
   const minLen = minWordLength(p);
-  const words = splitTargetTokens(spanText, p)
+  const tokens = precomputedTokens || splitTargetTokens(spanText, p);
+  const words = tokens
     .filter((seg) => seg.isWord && seg.word)
     .map((seg) => seg.word)
     .filter((w) => foldForCompare(w, p).length >= minLen && !isTargetStopword(w, p));
@@ -141,9 +146,10 @@ function isSpanMature(spanText, knownStages, savedSet, pair = null) {
   return words.every((w) => wordMastery(w, knownStages, savedSet, p).stage === 'mature');
 }
 
-function targetWordsHtml(text, knownStages, savedSet, pair = null) {
+function targetWordsHtml(text, knownStages, savedSet, pair = null, precomputedTokens = null) {
   const p = pair || undefined;
-  return splitTargetTokens(text, p).map((seg) => {
+  const tokens = precomputedTokens || splitTargetTokens(text, p);
+  return tokens.map((seg) => {
     if (!seg.isWord) return escapeHtml(seg.text);
     const { stage, due } = wordMastery(seg.word, knownStages, savedSet, p);
     const classes = ['w'];
@@ -178,9 +184,11 @@ function sliceRunAnnotations(span, runOffset, runLength) {
   return out;
 }
 
-function renderAnnotatedText(text, annotations, { isTarget, lang, knownStages, savedSet, pair = null }) {
+function renderAnnotatedText(text, annotations, {
+  isTarget, lang, knownStages, savedSet, pair = null, precomputedTokens = null,
+}) {
   if (!annotations.length) {
-    return isTarget ? targetWordsHtml(text, knownStages, savedSet, pair) : escapeHtml(text);
+    return isTarget ? targetWordsHtml(text, knownStages, savedSet, pair, precomputedTokens) : escapeHtml(text);
   }
   const aidKind = aidClassForLang(lang, pair);
   const parts = [];
@@ -225,9 +233,11 @@ export function renderSentence(runs, knownStages, savedSet, pair = null) {
       return `<span class="en">${body}</span>`;
     }
     const classes = `es${span.target ? ' target' : ''}${span.bold ? ' bold' : ''}`;
+    const canReuseTokens = Boolean(run.offset === 0 && run.endsSpan && !runAnnotations.length && span.gloss);
+    const precomputedTokens = canReuseTokens ? splitTargetTokens(run.text, p) : null;
     let gloss = '';
     if (run.endsSpan && span.gloss) {
-      const known = isSpanMature(span.text, knownStages, savedSet, p);
+      const known = isSpanMature(span.text, knownStages, savedSet, p, precomputedTokens);
       const glossClass = known ? 'gloss gloss-known' : 'gloss';
       const wordLabel = String(span.text || '').trim();
       const glossExtra = known
@@ -236,7 +246,7 @@ export function renderSentence(runs, knownStages, savedSet, pair = null) {
       gloss = `<span class="${glossClass}"${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
     }
     const body = renderAnnotatedText(run.text, runAnnotations, {
-      isTarget: true, lang: span.lang, knownStages, savedSet, pair: p,
+      isTarget: true, lang: span.lang, knownStages, savedSet, pair: p, precomputedTokens,
     });
     return `<bdi class="${classes}" ${targetLangAttr(p)}${targetDirAttr(p)}>${body}</bdi>${gloss}`;
   }).join('');
@@ -334,8 +344,8 @@ function wireToc(article) {
     event.preventDefault();
     const target = document.getElementById(`sec-${link.dataset.goto}`);
     if (!target) return;
-    stopReading();
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    stopReading({ announceStatus: false });
+    scrollIntoViewRespectingMotion(target, { behavior: 'smooth', block: 'start' });
     if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
     try {
       target.focus({ preventScroll: true });
@@ -386,8 +396,17 @@ function markCurrentSection() {
   applyCurrentSection(nextIndex);
 }
 
-function renderRail(article, pair = null) {
+function isFocusTermSaved(term, knownStages, savedSet, pair = null) {
+  const raw = String(term || '').trim();
+  if (!raw) return false;
+  if (savedSet && savedSet.has(raw.toLowerCase())) return true;
+  return Boolean(wordMastery(raw, knownStages, savedSet, pair).stage);
+}
+
+function renderRail(article, pair = null, knownStages = null, savedSet = null) {
   const p = pair || undefined;
+  const stages = knownStages || readerState?.knownStages || null;
+  const saved = savedSet || readerState?.saved || null;
   const langDir = `${targetLangAttr(p)}${targetDirAttr(p)}`;
   const vocab = article.vocab || [];
   const focus = article.focus || [];
@@ -396,13 +415,16 @@ function renderRail(article, pair = null) {
   if (!vocab.length && !grammar.length && !focus.length && !toc) return '';
   return `<aside class="rail">
     ${toc}
-    ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => `
+    ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => {
+      const alreadySaved = isFocusTermSaved(f.es, stages, saved, p);
+      return `
       <div class="vocab-item">
         <div class="vocab-body">
           <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
-        <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}>Save</button>
-      </div>`).join('')}</section>` : ''}
+        <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${alreadySaved ? ' disabled' : ''}>${alreadySaved ? 'Saved' : 'Save'}</button>
+      </div>`;
+    }).join('')}</section>` : ''}
     ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => `
       <div class="vocab-item">
         <div class="vocab-body">
@@ -570,23 +592,71 @@ export async function saveProgress(slug, completed) {
   } catch {}
 }
 
-function promoteStage(map, key, stage) {
+function pushIndexNode(map, key, node) {
   if (!key) return;
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  list.push(node);
+}
+
+export function buildProseWordIndex(prose, pair = null) {
+  const byLower = new Map();
+  const byFolded = new Map();
+  const byStem = new Map();
+  if (!prose) return { prose: null, byLower, byFolded, byStem };
+  const p = pair || undefined;
+  const minStem = minStemLength(p);
+  $$('.w', prose).forEach((el) => {
+    const w = el.dataset?.word;
+    if (!w) return;
+    pushIndexNode(byLower, String(w).toLowerCase(), el);
+    const folded = foldForCompare(w, p);
+    const simpleFolded = fold(w);
+    if (folded) pushIndexNode(byFolded, folded, el);
+    if (simpleFolded && simpleFolded !== folded) pushIndexNode(byFolded, simpleFolded, el);
+    if (folded && folded.length >= (minStem + 1)) {
+      const s = stemWord(w, p);
+      if (s.length >= minStem) pushIndexNode(byStem, s, el);
+    }
+  });
+  return { prose, byLower, byFolded, byStem };
+}
+
+function promoteStage(map, key, stage) {
+  if (!key) return { changed: false, crossedMature: false };
   const current = map[key];
   if (!current || (STAGE_RANK[stage] ?? 0) > (STAGE_RANK[current] ?? 0)) {
     map[key] = stage;
+    const crossedMature = (current === 'mature') !== (stage === 'mature');
+    return { changed: true, crossedMature };
   }
+  return { changed: false, crossedMature: false };
 }
 
-function refreshAdaptiveGlosses() {
-  const prose = $('#prose');
-  if (!prose || !readerState) return;
-  const pair = readerState.pair || null;
+function syncSavedFocusButtons(activeState, pair, root = null) {
+  const scope = root || (typeof document !== 'undefined' ? document : null);
+  if (!scope || typeof scope.querySelectorAll !== 'function') return;
+  $$('.rail [data-save-term]', scope).forEach((button) => {
+    if (button.disabled) return;
+    if (isFocusTermSaved(button.dataset?.saveTerm, activeState.knownStages, activeState.saved, pair)) {
+      button.disabled = true;
+      button.textContent = 'Saved';
+    }
+  });
+}
+
+function refreshAdaptiveGlosses(activeState = readerState, proseEl = null) {
+  const prose = proseEl || $('#prose');
+  if (!prose || !activeState) return;
+  const pair = activeState.pair || null;
   $$('.gloss', prose).forEach((glossEl) => {
     const prev = glossEl.previousElementSibling;
     if (!prev || !prev.classList.contains('es')) return;
     const plainPrev = extractPlainText(prev);
-    const known = isSpanMature(plainPrev, readerState.knownStages, readerState.saved, pair);
+    const known = isSpanMature(plainPrev, activeState.knownStages, activeState.saved, pair);
     glossEl.classList.toggle('gloss-known', known);
     if (known) {
       const wordLabel = plainPrev.trim();
@@ -693,40 +763,84 @@ export function applySavedWordToProse({
   }
   const stages = activeState.knownStages;
   const minStem = minStemLength(pair || undefined);
+  const affectedLower = new Set();
+  const affectedFolded = new Set();
+  const affectedStems = new Set();
+  let crossedMature = false;
+
+  const trackFormKeys = (rawForm) => {
+    const prevEffectiveStage = wordMastery(rawForm, stages, activeState.saved, pair).stage;
+    const lower = String(rawForm).toLowerCase();
+    if (lower) affectedLower.add(lower);
+    const folded = foldForCompare(rawForm, pair || undefined);
+    const simpleFolded = fold(rawForm);
+    if (folded) {
+      affectedFolded.add(folded);
+      if (promoteStage(stages.lemmas, folded, stage).crossedMature) crossedMature = true;
+    }
+    if (simpleFolded && simpleFolded !== folded) {
+      affectedFolded.add(simpleFolded);
+    }
+    if (folded && folded.length >= (minStem + 1)) {
+      const s = stemWord(rawForm, pair || undefined);
+      if (s.length >= minStem) {
+        affectedStems.add(s);
+        if (promoteStage(stages.stems, s, stage).crossedMature) crossedMature = true;
+      }
+    }
+    const nextEffectiveStage = wordMastery(rawForm, stages, activeState.saved, pair).stage;
+    if ((prevEffectiveStage === 'mature') !== (nextEffectiveStage === 'mature')) {
+      crossedMature = true;
+    }
+  };
+
   for (const form of forms) {
     const lower = String(form).toLowerCase();
     activeState.saved.add(lower);
-    const folded = foldForCompare(form, pair || undefined);
-    if (folded) {
-      promoteStage(stages.lemmas, folded, stage);
-      if (folded.length >= (minStem + 1)) {
-        const s = stemWord(form, pair || undefined);
-        if (s.length >= minStem) promoteStage(stages.stems, s, stage);
-      }
-    }
+    trackFormKeys(form);
     const tokens = splitTargetTokens(String(form), pair || undefined)
       .filter((seg) => seg.isWord && seg.word)
       .map((seg) => seg.word)
       .filter((w) => !isTargetStopword(w, pair || undefined));
     for (const token of tokens) {
-      const f = foldForCompare(token, pair || undefined);
-      if (f) promoteStage(stages.lemmas, f, stage);
-      if (f.length >= (minStem + 1)) {
-        const s = stemWord(token, pair || undefined);
-        if (s.length >= minStem) promoteStage(stages.stems, s, stage);
-      }
+      trackFormKeys(token);
     }
   }
 
   const prose = options.prose || $('#prose');
   if (!prose) return;
-  $$('.w', prose).forEach((el) => {
+  const wordIndex = activeState.wordIndex;
+  const useIndex = Boolean(wordIndex && wordIndex.prose === prose && prose.isConnected !== false);
+  let targetNodes;
+  if (useIndex) {
+    const matched = new Set();
+    for (const key of affectedLower) {
+      const list = wordIndex.byLower.get(key);
+      if (list) list.forEach((node) => matched.add(node));
+    }
+    for (const key of affectedFolded) {
+      const list = wordIndex.byFolded.get(key);
+      if (list) list.forEach((node) => matched.add(node));
+    }
+    for (const key of affectedStems) {
+      const list = wordIndex.byStem.get(key);
+      if (list) list.forEach((node) => matched.add(node));
+    }
+    targetNodes = [...matched];
+  } else {
+    targetNodes = $$('.w', prose);
+  }
+
+  targetNodes.forEach((el) => {
     const w = el.dataset.word;
     if (!w) return;
     const mastery = wordMastery(w, stages, activeState.saved, pair);
     if (!mastery.stage) return;
     el.classList.add('saved');
     const prevStage = el.dataset.stage;
+    if ((prevStage === 'mature') !== (mastery.stage === 'mature')) {
+      crossedMature = true;
+    }
     if (prevStage && prevStage !== mastery.stage) {
       el.classList.remove(`stage-${prevStage}`);
     }
@@ -734,9 +848,13 @@ export function applySavedWordToProse({
     el.dataset.stage = mastery.stage;
     el.classList.toggle('stage-due', mastery.due);
   });
-  if (!options.prose) refreshAdaptiveGlosses();
-  if (slug) {
-    hydrateInlineIpaCues(slug, options.prose ? { pair, prose } : {});
+  syncSavedFocusButtons(activeState, pair, options.railRoot || null);
+  if (!options.prose && crossedMature) refreshAdaptiveGlosses(activeState, prose);
+  if (slug && (!useIndex || entryMeta?.ipa)) {
+    const ipaOpts = options.prose
+      ? { pair, prose, ...(useIndex ? { nodes: targetNodes } : {}) }
+      : (useIndex ? { nodes: targetNodes } : {});
+    hydrateInlineIpaCues(slug, ipaOpts);
   }
 }
 
@@ -825,6 +943,9 @@ function pickNextLesson(articles, currentSlug) {
 function wireReader(article, pair = null) {
   const slug = article.slug;
   const prose = $('#prose');
+  if (readerState) {
+    readerState.wordIndex = buildProseWordIndex(prose, pair);
+  }
 
   prose.addEventListener('click', (event) => {
     const playBtn = event.target.closest('.sent-play');
@@ -865,6 +986,7 @@ function wireReader(article, pair = null) {
     }
 
     if (window.getSelection()?.toString().trim()) return;
+    if (consumeDismissedPopoverAnchor(wordEl)) return;
 
     if (speechReader.active) pauseReading();
     const sentence = sentenceAround(wordEl);
@@ -1030,7 +1152,8 @@ function wireReader(article, pair = null) {
       || Boolean(event.target && event.target.isContentEditable);
     const palette = $('#palette');
     const modal = $('#modal');
-    if (typing || (palette && !palette.hidden) || (modal && !modal.hidden)) return;
+    const popover = $('#popover');
+    if (typing || (palette && !palette.hidden) || (modal && !modal.hidden) || (popover && !popover.hidden)) return;
     if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
 
     const langLabel = targetName(pair || undefined);
@@ -1099,10 +1222,11 @@ function wireReader(article, pair = null) {
     unsubscribeReadingMode();
     document.removeEventListener?.('keydown', handleReaderKeydown);
     window.removeEventListener('scroll', onScroll);
-    stopReading();
+    stopReading({ announceStatus: false });
     setSpeechPair(null);
     syncLanguageLabels();
     hideSelectionBar();
+    if (readerState) readerState.wordIndex = null;
     activeScrollCleanup = null;
   });
   activeScrollCleanup = () => {
@@ -1111,11 +1235,26 @@ function wireReader(article, pair = null) {
     unsubscribeReadingMode();
     document.removeEventListener?.('keydown', handleReaderKeydown);
     window.removeEventListener('scroll', onScroll);
+    if (readerState) readerState.wordIndex = null;
     unregister();
   };
 }
 
 export async function viewReader(slug) {
+  if (readerAbortController) {
+    try { readerAbortController.abort(); } catch {}
+    readerAbortController = null;
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  readerAbortController = controller;
+  const gen = ++readerFetchGen;
+
+  registerRouteCleanup(() => {
+    if (readerAbortController === controller) readerAbortController = null;
+    try { controller?.abort(); } catch {}
+    readerFetchGen += 1;
+  });
+
   setActiveTab('library');
   const view = $('#view');
   view.className = 'view';
@@ -1125,13 +1264,20 @@ export async function viewReader(slug) {
 
   let article;
   try {
-    article = await api(`/api/article/${encodeURIComponent(slug)}`);
+    article = await api(
+      `/api/article/${encodeURIComponent(slug)}`,
+      controller ? { signal: controller.signal } : {},
+    );
   } catch (err) {
+    if (err?.name === 'AbortError' || gen !== readerFetchGen) return;
+    view.setAttribute('aria-busy', 'false');
     view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
     return;
   } finally {
-    view.setAttribute('aria-busy', 'false');
+    if (readerAbortController === controller) readerAbortController = null;
+    if (gen === readerFetchGen) view.setAttribute('aria-busy', 'false');
   }
+  if (gen !== readerFetchGen) return;
 
   const progress = article.progress || {};
   const globalPair = getLanguagePair();
@@ -1172,7 +1318,7 @@ export async function viewReader(slug) {
   applyPrefs();
 
   const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet, articlePair)).join('');
-  const rail = renderRail(article, articlePair);
+  const rail = renderRail(article, articlePair, knownStages, savedSet);
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const knownPct = Math.round((text.token_ratio || 0) * 100);
@@ -1227,7 +1373,10 @@ export async function viewReader(slug) {
 
   wireReader(article, articlePair);
   (isCrossPair ? preloadArticleGlossary(slug) : ensureGlossary(slug))
-    .then(() => hydrateInlineIpaCues(slug))
+    .then(() => {
+      if (gen !== readerFetchGen) return;
+      hydrateInlineIpaCues(slug);
+    })
     .catch(() => {});
   restoreScroll(progress.position);
   updateProgressBar();
@@ -1240,7 +1389,9 @@ export function hydrateInlineIpaCues(slug, options = {}) {
   if (!prose || (!options.prose && (!readerState || readerState.article?.slug !== slug))) return;
   const activePairId = getLanguagePair().id;
   const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
-  $$('.w', prose).forEach((el) => {
+  const wordNodes = Array.isArray(options.nodes) ? options.nodes : $$('.w', prose);
+  let inserted = 0;
+  wordNodes.forEach((el) => {
     if (el.nextElementSibling && el.nextElementSibling.classList.contains('ipa-cue')) return;
     const word = el.dataset.word;
     if (!word) return;
@@ -1254,6 +1405,7 @@ export function hydrateInlineIpaCues(slug, options = {}) {
     cue.className = 'ipa-cue';
     cue.textContent = String(entry.ipa);
     el.insertAdjacentElement('afterend', cue);
+    inserted += 1;
   });
-  invalidateSectionOffsets();
+  if (inserted > 0) invalidateSectionOffsets();
 }

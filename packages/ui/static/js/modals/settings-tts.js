@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   DEFAULT_BROWSER_NEURAL_MODEL,
@@ -278,7 +278,7 @@ export function ttsSectionHtml(tts, ttsVoicesPayload) {
         <p class="small muted">Uses higher-quality cloud voices (such as Edge Natural or Google voices) when available, with automatic fallback to local voices if offline.</p>
       </div>
       <div id="settings-tts-voice-note" class="settings-voice-note small muted" role="status" aria-live="polite" hidden></div>
-      <div id="settings-tts-test-result" class="settings-test-result" aria-live="polite" hidden></div>
+      <div id="settings-tts-test-result" class="settings-test-result" hidden></div>
       <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
         <button type="button" class="btn sm" id="settings-tts-test">Test voice</button>
         <button type="button" class="btn ghost sm" id="settings-tts-check-connection" ${ttsIsRemote ? '' : 'hidden'}>Check connection</button>
@@ -525,14 +525,21 @@ async function runRemoteTtsTest(provider, role, chosenVoice, langCode, sampleTex
     const latency = res.headers.get('X-TTS-Latency-Ms');
     const url = URL.createObjectURL(await res.blob());
     const audio = new Audio(url);
-    audio.onended = () => { try { URL.revokeObjectURL(url); } catch {} };
-    audio.onerror = () => { try { URL.revokeObjectURL(url); } catch {} };
+    audio.onended = () => {
+      try { URL.revokeObjectURL(url); } catch {}
+      announce('Voice sample playback finished.', { politeness: 'polite' });
+    };
+    audio.onerror = () => {
+      try { URL.revokeObjectURL(url); } catch {}
+      announce('Voice sample playback failed.', { politeness: 'assertive' });
+    };
     await audio.play().catch(() => {});
     ttsTestResult.className = 'settings-test-result ok';
     ttsTestResult.textContent = `✓ Sample synthesized${latency ? ` in ${latency} ms` : ''}`;
   } catch (err) {
     ttsTestResult.className = 'settings-test-result err';
     ttsTestResult.textContent = `✗ ${err.message}`;
+    announce(err.message || 'Voice test failed.', { politeness: 'assertive' });
   } finally {
     if (ttsTestBtn) {
       ttsTestBtn.disabled = false;
@@ -858,10 +865,14 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
           if (res.reachable) {
             ttsTestResult.className = 'settings-test-result ok';
             const lat = Number.isFinite(res.latency_ms) ? ` in ${res.latency_ms} ms` : '';
-            ttsTestResult.textContent = `✓ Connected${lat} (${(res.voices || []).length} voices)`;
+            const msg = `Connected${lat} (${(res.voices || []).length} voices)`;
+            ttsTestResult.textContent = `✓ ${msg}`;
+            announce(msg, { politeness: 'polite' });
           } else {
             ttsTestResult.className = 'settings-test-result err';
-            ttsTestResult.textContent = `✗ ${res.error || 'Endpoint unreachable'}`;
+            const errMsg = res.error || 'Endpoint unreachable';
+            ttsTestResult.textContent = `✗ ${errMsg}`;
+            announce(errMsg, { politeness: 'assertive' });
           }
         }
       } finally {
@@ -908,11 +919,14 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
           ttsTestResult.hidden = false;
           ttsTestResult.className = 'settings-test-result ok';
           ttsTestResult.textContent = `✓ Played ${langLabel} voice${activeName}`;
+          announce(`Played ${langLabel} voice${activeName}.`, { politeness: 'polite' });
         },
         onError: (_code, message) => {
           ttsTestResult.hidden = false;
           ttsTestResult.className = 'settings-test-result err';
-          ttsTestResult.textContent = `✗ ${message || 'Browser speech playback failed.'}`;
+          const errText = message || 'Browser speech playback failed.';
+          ttsTestResult.textContent = `✗ ${errText}`;
+          announce(errText, { politeness: 'assertive' });
         },
       });
       return;
@@ -934,14 +948,22 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
         const elapsed = Math.round(performance.now() - started);
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
-        audio.onended = () => { try { URL.revokeObjectURL(url); } catch {} };
-        audio.onerror = () => { try { URL.revokeObjectURL(url); } catch {} };
+        audio.onended = () => {
+          try { URL.revokeObjectURL(url); } catch {}
+          announce(`Played ${langLabel} sample.`, { politeness: 'polite' });
+        };
+        audio.onerror = () => {
+          try { URL.revokeObjectURL(url); } catch {}
+          announce('Browser neural sample playback failed.', { politeness: 'assertive' });
+        };
         await audio.play().catch(() => {});
         ttsTestResult.className = 'settings-test-result ok';
         ttsTestResult.textContent = `✓ Sample synthesized locally in ${elapsed} ms`;
       } catch (err) {
         ttsTestResult.className = 'settings-test-result err';
-        ttsTestResult.textContent = `✗ ${err?.message || 'Browser neural synthesis failed.'}`;
+        const errText = err?.message || 'Browser neural synthesis failed.';
+        ttsTestResult.textContent = `✗ ${errText}`;
+        announce(errText, { politeness: 'assertive' });
       } finally {
         if (btn) {
           btn.disabled = false;
@@ -1010,10 +1032,17 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
         });
         if (ttsTestResult && selectedProvider === 'browser') {
           ttsTestResult.hidden = false;
-          ttsTestResult.className = voices.length ? 'settings-test-result ok' : 'settings-test-result err';
-          ttsTestResult.textContent = voices.length
-            ? `✓ Found ${voices.length} browser voice${voices.length === 1 ? '' : 's'}.`
-            : '✗ Browser still reported 0 Web Speech voices.';
+          if (voices.length) {
+            ttsTestResult.className = 'settings-test-result ok';
+            const msg = `Found ${voices.length} browser voice${voices.length === 1 ? '' : 's'}.`;
+            ttsTestResult.textContent = `✓ ${msg}`;
+            announce(msg, { politeness: 'polite' });
+          } else {
+            ttsTestResult.className = 'settings-test-result err';
+            const errMsg = 'Browser still reported 0 Web Speech voices.';
+            ttsTestResult.textContent = `✗ ${errMsg}`;
+            announce(errMsg, { politeness: 'assertive' });
+          }
         }
       } finally {
         refreshVoicesBtn.disabled = false;

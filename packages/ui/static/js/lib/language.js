@@ -230,6 +230,48 @@ export function resolveLanguagePair(pairOrId, { fallback = activePair } = {}) {
   return fallback;
 }
 
+let cachedAbbrevMatcher = undefined;
+let cachedTargetStopwords = null;
+const segmenterCache = new Map();
+
+function invalidatePairCaches() {
+  cachedAbbrevMatcher = undefined;
+  cachedTargetStopwords = null;
+}
+
+function getWordSegmenter(locale) {
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
+  const key = String(locale || 'ja');
+  let seg = segmenterCache.get(key);
+  if (!seg) {
+    seg = new Intl.Segmenter(key, { granularity: 'word' });
+    segmenterCache.set(key, seg);
+  }
+  return seg;
+}
+
+function buildTargetStopwordSet(pair) {
+  const stop = new Set();
+  const stops = Array.isArray(pair?.target?.stopwords) ? pair.target.stopwords : [];
+  for (const w of stops) {
+    if (!w) continue;
+    const folded = foldForCompare(w, pair);
+    if (folded) stop.add(folded);
+  }
+  return stop;
+}
+
+function getTargetStopwordSet(pair = activePair) {
+  const p = pair || activePair;
+  if (p === activePair) {
+    if (cachedTargetStopwords === null) {
+      cachedTargetStopwords = buildTargetStopwordSet(activePair);
+    }
+    return cachedTargetStopwords;
+  }
+  return buildTargetStopwordSet(p);
+}
+
 export function setLanguagePair(pair) {
   if (!pair || typeof pair !== 'object') return activePair;
   const emptyBase = {
@@ -262,6 +304,7 @@ export function setLanguagePair(pair) {
       ? pair.reading_aids.map(cloneReadingAid).filter(Boolean)
       : undefined,
   };
+  invalidatePairCaches();
   return activePair;
 }
 
@@ -665,11 +708,7 @@ export function isTargetStopword(word, pair = activePair) {
   const p = pair || activePair;
   const folded = foldForCompare(word, p);
   if (!folded) return true;
-  const stops = Array.isArray(p.target.stopwords) ? p.target.stopwords : [];
-  for (const stop of stops) {
-    if (foldForCompare(stop, p) === folded) return true;
-  }
-  return false;
+  return getTargetStopwordSet(p).has(folded);
 }
 
 export function isTargetLang(lang, pair = activePair) {
@@ -912,16 +951,29 @@ function buildAbbrevMatcher(abbreviations) {
   return (candidate) => INITIAL_ABBREV_RE.test(candidate) || wordRe.test(candidate);
 }
 
+function getAbbrevMatcher(pair = activePair) {
+  const p = pair || activePair;
+  if (p === activePair) {
+    if (cachedAbbrevMatcher === undefined) {
+      cachedAbbrevMatcher = buildAbbrevMatcher([
+        ...(activePair?.base?.abbreviations || []),
+        ...(activePair?.target?.abbreviations || []),
+      ]);
+    }
+    return cachedAbbrevMatcher;
+  }
+  return buildAbbrevMatcher([
+    ...(p?.base?.abbreviations || []),
+    ...(p?.target?.abbreviations || []),
+  ]);
+}
+
 export function splitSentencePieces(text, pair = activePair) {
   const source = String(text ?? '');
   if (!source) return [];
   if (!source.trim()) return [source];
 
-  const abbrevs = [
-    ...(pair?.base?.abbreviations || []),
-    ...(pair?.target?.abbreviations || []),
-  ];
-  const isAbbrev = buildAbbrevMatcher(abbrevs);
+  const isAbbrev = getAbbrevMatcher(pair);
 
   const sentences = [];
   let start = 0;
@@ -962,8 +1014,8 @@ export function splitTargetTokens(text, pair = activePair) {
   const p = pair || activePair;
 
   if (isNonSpacedProfile(p.target, raw)) {
-    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-      const seg = new Intl.Segmenter(targetCode(p) || 'ja', { granularity: 'word' });
+    const seg = getWordSegmenter(targetCode(p) || 'ja');
+    if (seg) {
       const out = [];
       for (const part of seg.segment(raw)) {
         if (!part.segment) continue;
@@ -1006,8 +1058,8 @@ export function tokenizeWords(text, role = 'target', pair = activePair) {
   const raw = String(text ?? '');
   if (!raw.trim()) return [];
   if (isNonSpacedProfile(profile, raw)) {
-    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
-      const seg = new Intl.Segmenter(profile.code || 'ja', { granularity: 'word' });
+    const seg = getWordSegmenter(profile.code || 'ja');
+    if (seg) {
       const words = [];
       for (const part of seg.segment(raw)) {
         if (!part.isWordLike) continue;
@@ -1086,11 +1138,7 @@ export function selectionTarget(text, pair = activePair) {
 }
 
 function activeBlankStopwords() {
-  const stop = new Set();
-  for (const w of activePair.target.stopwords || []) {
-    if (w) stop.add(foldForCompare(w));
-  }
-  return stop;
+  return getTargetStopwordSet(activePair);
 }
 
 export function blankOut(sentence, term) {

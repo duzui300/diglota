@@ -1472,3 +1472,366 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
   });
 });
 
+describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll', () => {
+  it('toggles #btn-read-aloud aria-pressed and keeps #player-pos silent during playback while announcing pause, stop, and paused step', async () => {
+    const { syncPlayerUi, syncTtsConfig, pauseReading, stopReading, stepReading, readAloud, reader } = await import('../../packages/ui/static/js/lib/speech.js');
+    syncTtsConfig({ provider: 'browser', ready: false });
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+
+    const makeClassList = () => {
+      const s = new Set();
+      return {
+        add: (...c) => c.forEach((x) => s.add(x)),
+        remove: (...c) => c.forEach((x) => s.delete(x)),
+        toggle: (c, f) => (f === undefined ? (s.has(c) ? (s.delete(c), false) : (s.add(c), true)) : (f ? (s.add(c), true) : (s.delete(c), false))),
+        contains: (c) => s.has(c),
+      };
+    };
+
+    const makeEl = (id) => {
+      const attrs = new Map();
+      return {
+        id,
+        hidden: false,
+        disabled: false,
+        textContent: '',
+        classList: makeClassList(),
+        dataset: {},
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        scrollIntoViewCalls: [],
+        scrollIntoView(opts) { this.scrollIntoViewCalls.push(opts); },
+      };
+    };
+
+    const headerBtn = makeEl('btn-read-aloud');
+    const playerBar = makeEl('read-player');
+    const posEl = makeEl('player-pos');
+    const livePolite = makeEl('live-polite');
+    const liveAssertive = makeEl('live-assertive');
+
+    const makeTargetRun = (text) => ({
+      nodeType: 1,
+      classList: makeClassList(['es']),
+      textContent: text,
+      childNodes: [{ nodeType: 3, textContent: text }],
+      querySelectorAll: () => [],
+      cloneNode() { return { textContent: text, querySelectorAll: () => [] }; },
+    });
+    const sent1 = makeEl('s1');
+    sent1.children = [makeTargetRun('Hola mundo.')];
+    sent1.childNodes = sent1.children;
+    const sent2 = makeEl('s2');
+    sent2.children = [makeTargetRun('Adiós mundo.')];
+    sent2.childNodes = sent2.children;
+
+    globalThis.document = {
+      body: { classList: makeClassList(), appendChild: () => {} },
+      getElementById: (id) => ({ 'live-polite': livePolite, 'live-assertive': liveAssertive }[id] || null),
+      createElement: () => makeEl('tmp'),
+      querySelector: (sel) => ({
+        '#btn-read-aloud': headerBtn,
+        '#read-player': playerBar,
+        '#player-pos': posEl,
+      }[sel] || null),
+      querySelectorAll: (sel) => (sel === '#prose .sent' ? [sent1, sent2] : []),
+    };
+
+    const utterances = [];
+    globalThis.window = {
+      matchMedia: () => ({ matches: true }),
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        getVoices: () => [{ name: 'Monica', lang: 'es-ES', localService: true }],
+        cancel: () => {},
+        speak: (u) => {
+          utterances.push(u);
+          setTimeout(() => u.onstart?.(), 0);
+        },
+      },
+    };
+    const prevUtterance = globalThis.SpeechSynthesisUtterance;
+    globalThis.SpeechSynthesisUtterance = class {
+      constructor(text) { this.text = text; }
+    };
+
+    try {
+      // Idle -> aria-pressed="false"
+      stopReading({ announceStatus: false });
+      syncPlayerUi();
+      assert.equal(headerBtn.getAttribute('aria-pressed'), 'false');
+
+      // Start playing -> aria-pressed="true", #player-pos updates visually, no live-polite chatter, reduced-motion scroll='auto'
+      livePolite.textContent = '';
+      readAloud(sent1);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(headerBtn.getAttribute('aria-pressed'), 'true');
+      assert.equal(posEl.textContent, '1 / 2');
+      assert.equal(livePolite.textContent, '', 'Playback start/position update must not announce into #live-polite');
+      assert.equal(sent1.scrollIntoViewCalls[0]?.behavior, 'auto', 'prefers-reduced-motion: reduce must downgrade smooth scroll to auto');
+
+      // Explicit pause -> aria-pressed="false" and polite announcement
+      pauseReading();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(headerBtn.getAttribute('aria-pressed'), 'false');
+      assert.match(livePolite.textContent, /paused/i);
+
+      // Paused step -> announces new sentence position and respects reduced motion
+      livePolite.textContent = '';
+      stepReading(1);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(posEl.textContent, '2 / 2');
+      assert.match(livePolite.textContent, /Sentence 2 of 2/);
+      assert.equal(sent2.scrollIntoViewCalls[0]?.behavior, 'auto');
+
+      // Explicit stop -> announces stopped
+      livePolite.textContent = '';
+      stopReading();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.match(livePolite.textContent, /stopped/i);
+      assert.equal(reader.state, 'idle');
+    } finally {
+      stopReading({ announceStatus: false });
+      globalThis.SpeechSynthesisUtterance = prevUtterance;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('scrollIntoViewRespectingMotion preserves smooth when matchMedia is absent or not reduced, and uses auto when reduced', async () => {
+    const { scrollIntoViewRespectingMotion } = await import('../../packages/ui/static/js/lib/dom.js');
+    const prevWin = globalThis.window;
+    const calls = [];
+    const el = { scrollIntoView: (opts) => calls.push(opts) };
+
+    try {
+      globalThis.window = {};
+      scrollIntoViewRespectingMotion(el, { behavior: 'smooth', block: 'start' });
+      assert.deepEqual(calls.at(-1), { behavior: 'smooth', block: 'start' });
+
+      globalThis.window = { matchMedia: () => ({ matches: false }) };
+      scrollIntoViewRespectingMotion(el, { behavior: 'smooth', block: 'center' });
+      assert.deepEqual(calls.at(-1), { behavior: 'smooth', block: 'center' });
+
+      globalThis.window = { matchMedia: () => ({ matches: true }) };
+      scrollIntoViewRespectingMotion(el, { behavior: 'smooth', block: 'center' });
+      assert.deepEqual(calls.at(-1), { behavior: 'auto', block: 'center' });
+    } finally {
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('keeps Settings TTS onStart silent and announces only onEnd (polite) and onError (assertive)', async () => {
+    const { ttsSectionHtml, wireTtsSection } = await import('../../packages/ui/static/js/modals/settings-tts.js');
+    const html = ttsSectionHtml({ provider: 'browser', cache: { files: 0, bytes: 0 } }, { voices: [] });
+    assert.ok(html.includes('id="settings-tts-test-result" class="settings-test-result" hidden'), '#settings-tts-test-result must not have aria-live="polite"');
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevUtterance = globalThis.SpeechSynthesisUtterance;
+
+    const livePolite = { id: 'live-polite', textContent: '' };
+    const liveAssertive = { id: 'live-assertive', textContent: '' };
+    const testResult = { id: 'settings-tts-test-result', hidden: true, className: '', textContent: '' };
+    const listeners = new Map();
+    const makeBtn = (id) => ({
+      id,
+      textContent: 'Test voice',
+      addEventListener: (t, fn) => listeners.set(`${id}:${t}`, fn),
+    });
+    const testBtn = makeBtn('settings-tts-test');
+
+    globalThis.document = {
+      body: { appendChild: () => {}, classList: { contains: () => false, toggle: () => {} } },
+      getElementById: (id) => ({ 'live-polite': livePolite, 'live-assertive': liveAssertive }[id] || null),
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      querySelector: (sel) => ({
+        '#settings-tts-test': testBtn,
+        '#settings-tts-test-result': testResult,
+        '#set-tts-target-voice': { value: '', innerHTML: '', dataset: {} },
+        '#set-tts-base-voice': { value: '', innerHTML: '', dataset: {} },
+      }[sel] || null),
+      querySelectorAll: () => [],
+    };
+
+    const spoken = [];
+    globalThis.SpeechSynthesisUtterance = class {
+      constructor(text) { this.text = text; }
+    };
+    globalThis.window = {
+      speechSynthesis: {
+        speaking: false,
+        pending: false,
+        getVoices: () => [{ name: 'Monica', lang: 'es-ES', localService: true }],
+        cancel: () => {},
+        speak: (u) => { spoken.push(u); },
+      },
+    };
+
+    try {
+      wireTtsSection({ tts: { provider: 'browser' }, ttsVoicesPayload: { voices: [] } });
+      await listeners.get('settings-tts-test:click')?.();
+      assert.equal(spoken.length, 1);
+      const utt = spoken[0];
+
+      // onStart updates text visually but must NOT announce
+      utt.onstart?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.match(testResult.textContent, /Playing/);
+      assert.equal(livePolite.textContent, '', 'onStart must remain silent in #live-polite');
+
+      // onEnd announces politely
+      utt.onend?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.match(livePolite.textContent, /Played/);
+
+      // Trigger another preview and fire onError (plus retry utterance onError) -> assertive announcement
+      await listeners.get('settings-tts-test:click')?.();
+      const utt2 = spoken[1];
+      utt2.onerror?.({ error: 'synthesis-failed' });
+      await new Promise((r) => setTimeout(r, 40));
+      if (spoken[2]) {
+        spoken[2].onerror?.({ error: 'synthesis-failed' });
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.ok(liveAssertive.textContent.length > 0, 'onError must announce assertively');
+    } finally {
+      globalThis.SpeechSynthesisUtterance = prevUtterance;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('announces Check connection and Refresh voices results politely on success and assertively on error', async () => {
+    const { wireTtsSection } = await import('../../packages/ui/static/js/modals/settings-tts.js');
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+
+    const livePolite = { id: 'live-polite', textContent: '' };
+    const liveAssertive = { id: 'live-assertive', textContent: '' };
+    const testResult = { id: 'settings-tts-test-result', hidden: true, className: '', textContent: '' };
+    const listeners = new Map();
+    const makeBtn = (id, label) => ({
+      id,
+      disabled: false,
+      textContent: label,
+      addEventListener: (t, fn) => listeners.set(`${id}:${t}`, fn),
+    });
+    const checkConnBtn = makeBtn('settings-tts-check-connection', 'Check connection');
+    const refreshVoicesBtn = makeBtn('settings-tts-refresh-voices', 'Refresh voices');
+    const targetSel = { value: '', innerHTML: '', dataset: {}, isConnected: true };
+    const baseSel = { value: '', innerHTML: '', dataset: {}, isConnected: true };
+    const baseUrlInput = { value: 'http://127.0.0.1:8880' };
+
+    globalThis.document = {
+      body: { appendChild: () => {}, classList: { contains: () => false, toggle: () => {} } },
+      getElementById: (id) => ({ 'live-polite': livePolite, 'live-assertive': liveAssertive }[id] || null),
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      querySelector: (sel) => ({
+        '#settings-tts-check-connection': checkConnBtn,
+        '#settings-tts-refresh-voices': refreshVoicesBtn,
+        '#settings-tts-test-result': testResult,
+        '#set-tts-target-voice': targetSel,
+        '#set-tts-base-voice': baseSel,
+        '#set-tts-base-url': baseUrlInput,
+      }[sel] || null),
+      querySelectorAll: () => [],
+    };
+
+    try {
+      // 1. Check connection (remote provider): success -> polite, failure -> assertive
+      let mockPayload = {
+        provider: 'kokoro_local',
+        reachable: true,
+        latency_ms: 42,
+        voices: [{ id: 'ef_dora', name: 'Dora', lang: 'es' }],
+      };
+      globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => mockPayload,
+        text: async () => JSON.stringify(mockPayload),
+      });
+
+      wireTtsSection({
+        tts: { provider: 'kokoro_local', base_url: 'http://127.0.0.1:8880' },
+        ttsVoicesPayload: { voices: [] },
+      });
+
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-check-connection:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result ok');
+      assert.match(testResult.textContent, /Connected in 42 ms \(1 voices\)/);
+      assert.match(livePolite.textContent, /Connected in 42 ms \(1 voices\)/);
+      assert.equal(liveAssertive.textContent, '');
+
+      mockPayload = {
+        provider: 'kokoro_local',
+        reachable: false,
+        error: 'Connection refused',
+        voices: [],
+      };
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-check-connection:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result err');
+      assert.match(testResult.textContent, /Connection refused/);
+      assert.match(liveAssertive.textContent, /Connection refused/);
+      assert.equal(livePolite.textContent, '');
+
+      // 2. Refresh voices (browser provider): found voices -> polite, 0 voices -> assertive
+      listeners.clear();
+      let browserVoices = [{ name: 'Monica', lang: 'es-ES', localService: true }];
+      globalThis.window = {
+        speechSynthesis: {
+          speaking: false,
+          pending: false,
+          getVoices: () => browserVoices,
+          cancel: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+      };
+
+      wireTtsSection({
+        tts: { provider: 'browser' },
+        ttsVoicesPayload: { voices: [] },
+      });
+
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-refresh-voices:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result ok');
+      assert.match(testResult.textContent, /Found 1 browser voice\./);
+      assert.match(livePolite.textContent, /Found 1 browser voice\./);
+      assert.equal(liveAssertive.textContent, '');
+
+      browserVoices = [];
+      globalThis.window = {};
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-refresh-voices:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result err');
+      assert.match(testResult.textContent, /0 Web Speech voices/);
+      assert.match(liveAssertive.textContent, /0 Web Speech voices/);
+      assert.equal(livePolite.textContent, '');
+    } finally {
+      globalThis.fetch = prevFetch;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+});
+
+
