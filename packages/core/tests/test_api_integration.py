@@ -155,6 +155,10 @@ def test_core_endpoints_and_static_js_mime(isolated_env):
     assert js_resp.status_code == 200
     assert js_resp.headers["content-type"].startswith("text/javascript")
 
+    mjs_resp = client.get("/static/vendor/kokoro/ort-wasm-simd-threaded.jsep.mjs")
+    assert mjs_resp.status_code == 200
+    assert mjs_resp.headers["content-type"].startswith("text/javascript")
+
 
 def test_jobs_stream_sends_initial_snapshot_and_closes(isolated_env):
     application, client = isolated_env

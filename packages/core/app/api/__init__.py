@@ -25,6 +25,7 @@ log = logging.getLogger("diglot")
 # browsers and Edge WebView2 to refuse <script type="module">. Registering the
 # MIME type explicitly guarantees ES modules always execute cleanly.
 mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
 
 
 @asynccontextmanager
@@ -64,7 +65,7 @@ class _RevalidatingStatic(StaticFiles):
     ) -> Response:
         response = super().file_response(full_path, stat_result, scope, status_code)
         response.headers["cache-control"] = "no-cache"
-        if str(full_path).lower().endswith(".js"):
+        if str(full_path).lower().endswith((".js", ".mjs")):
             response.headers["content-type"] = "text/javascript; charset=utf-8"
         return response
 
