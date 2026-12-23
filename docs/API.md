@@ -104,7 +104,8 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
-| `GET` | `/api/tts/voices` | Offline (probes remote TTS endpoint when configured) | Returns active TTS provider status, remote voice list, saved per-pair voice overrides, built-in presets, and `data/tts_cache/` stats. |
+| `GET` | `/api/tts/voices` | Offline (probes remote TTS endpoint when configured) | Returns active saved TTS provider status, remote voice list, saved per-pair voice overrides, built-in presets, and `data/tts_cache/` stats. |
+| `POST` | `/api/tts/voices/probe` | Candidate or configured TTS endpoint (CSRF-protected) | Probes a candidate or saved TTS provider (`{provider, base_url, refresh}`) for available remote voices and reachability diagnostics. |
 | `POST` | `/api/tts/speak` | Configured TTS endpoint | Synthesizes speech through the configured OpenAI-compatible TTS endpoint with LRU disk caching in `data/tts_cache/` (`X-TTS-Cache: hit|miss`). |
 | `POST` | `/api/tts/test` | Configured TTS endpoint | Synthesizes a short sample sentence to verify a TTS endpoint before or after saving (`X-TTS-Latency-Ms`). |
 | `POST` | `/api/tts/cache/clear` | Offline | Deletes all cached TTS audio clips from `data/tts_cache/`. |

@@ -173,14 +173,34 @@ def _env_candidates() -> tuple[Path, ...]:
     return tuple(paths)
 
 
+_LOCAL_IPV4_NETWORKS = (
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
+_LOCAL_IPV6_NETWORKS = (
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("fc00::/7"),
+)
+
+
 def validate_base_url(url: str) -> str:
-    """Validate that a configured LLM base URL uses http(s) with a host."""
+    """Validate that a configured base URL uses http(s) with a host and no query, fragment, or userinfo."""
     cleaned = (url or "").strip().rstrip("/")
     if not cleaned:
         return ""
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("Base URL must start with http:// or https:// and include a valid host and port.") from None
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
         raise ValueError("LLM base URL must start with http:// or https:// and include a host.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Base URL must not contain embedded credentials (username or password).")
+    if parsed.query or parsed.fragment or "?" in cleaned or "#" in cleaned:
+        raise ValueError("Base URL must not contain query strings or fragments.")
     return cleaned
 
 
@@ -220,21 +240,32 @@ def url_host(url: str) -> str:
 
 
 def is_local_base_url(url: str) -> bool:
-    """True for localhost / loopback / LAN endpoints where API keys are often optional."""
+    """True for localhost / loopback / RFC 1918 or ULA LAN endpoints where API keys are optional."""
     cleaned = (url or "").strip()
     if not cleaned:
         return False
-    parsed = urllib.parse.urlparse(cleaned)
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+    except ValueError:
+        return False
     host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host:
+    if not host or "%" in host:
         return False
     if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
         return True
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_loopback or ip.is_private
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return False
+    if isinstance(ip, ipaddress.IPv4Address):
+        if ip.is_reserved:
+            return False
+        return any(ip in net for net in _LOCAL_IPV4_NETWORKS)
+    return any(ip in net for net in _LOCAL_IPV6_NETWORKS)
 
 
 def key_hint_for(key: str) -> str:
