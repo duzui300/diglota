@@ -647,6 +647,160 @@ def test_deterministic_ipa_dispatches_es_and_fr_and_returns_none_for_others() ->
     assert deterministic_ipa("", "fr") is None
 
 
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        # Bug fix 1: œu lookahead at i + 2 (open œ before pronounced consonant, closed ø before silent/end)
+        ("œuf", "/œf/"),
+        ("bœuf", "/bœf/"),
+        ("mœurs", "/mœʁ/"),
+        ("vœu", "/vø/"),
+        ("nœud", "/nø/"),
+        ("œuvre", "/œvʁ/"),
+        # Bug fix 2: tion nasal boundary check (preserving prev != "s")
+        ("nation", "/nasjɔ̃/"),
+        ("national", "/nasjɔnal/"),
+        ("dictionnaire", "/diksjɔnɛʁ/"),
+        ("question", "/kɛstjɔ̃/"),
+        ("gestion", "/ʒɛstjɔ̃/"),
+        # Bug fix 3: tiel / -tielle without doubling l
+        ("essentiel", "/ɛsɑ̃sjɛl/"),
+        ("essentiels", "/ɛsɑ̃sjɛl/"),
+        ("essentielle", "/ɛsɑ̃sjɛl/"),
+        ("essentielles", "/ɛsɑ̃sjɛl/"),
+        # Bug fix 4: aux mid-word preserves x while word-final x stays silent
+        ("auxiliaire", "/oksiljɛʁ/"),
+        ("chevaux", "/ʃəvo/"),
+        ("faux", "/fo/"),
+    ],
+)
+def test_french_to_ipa_bugfix_rules(word: str, expected_ipa: str) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa == expected_ipa, f"french_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        # Final endings: -es, -ient (verbal & nominal), -ez, -et
+        ("tables", "/tabl/"),
+        ("crient", "/kʁi/"),
+        ("oublient", "/ubli/"),
+        ("orient", "/ɔʁjɑ̃/"),
+        ("parlez", "/paʁle/"),
+        ("assez", "/ase/"),
+        ("poulet", "/pulɛ/"),
+        ("sujet", "/syʒɛ/"),
+        # Trigraphs & liquids: eaux, oin, aill, eill, euill/œill, ouill, ill, ail, eil, euil, tieux
+        ("châteaux", "/ʃato/"),
+        ("loin", "/lwɛ̃/"),
+        ("travailler", "/tʁavaje/"),
+        ("meilleur", "/mɛjœʁ/"),
+        ("feuille", "/fœj/"),
+        ("œillet", "/œjɛ/"),
+        ("bouillir", "/bujiʁ/"),
+        ("famille", "/famij/"),
+        ("village", "/vilaʒ/"),
+        ("travail", "/tʁavaj/"),
+        ("travails", "/tʁavaj/"),
+        ("soleil", "/sɔlɛj/"),
+        ("soleils", "/sɔlɛj/"),
+        ("seuil", "/sœj/"),
+        ("seuils", "/sœj/"),
+        ("ambitieux", "/ɑ̃bisjø/"),
+        # Consonant digraphs: ph, gn, th, qu, gu, cc, sc
+        ("photo", "/fɔto/"),
+        ("montagne", "/mɔ̃taɲ/"),
+        ("théâtre", "/teatʁ/"),
+        ("quatre", "/katʁ/"),
+        ("guitare", "/ɡitaʁ/"),
+        ("guerre", "/ɡɛʁ/"),
+        ("accent", "/aksɑ̃/"),
+        ("scène", "/sɛn/"),
+        # Nasal & oral digraphs: in/im/yn/ym, un/um, au, ui
+        ("matin", "/matɛ̃/"),
+        ("important", "/ɛ̃pɔʁtɑ̃/"),
+        ("syntaxe", "/sɛ̃taks/"),
+        ("symbole", "/sɛ̃bɔl/"),
+        ("lundi", "/lœ̃di/"),
+        ("humble", "/œ̃bl/"),
+        ("chaud", "/ʃo/"),
+        ("suite", "/sɥit/"),
+        # Double consonants: cc, gg, ss, rr
+        ("accord", "/akɔʁ/"),
+        ("aggraver", "/aɡʁave/"),
+        ("passer", "/pase/"),
+        ("terre", "/tɛʁ/"),
+        # Single-character rules: æ, œ, ô, i, y, e, ç, x, q, w
+        ("æquo", "/eko/"),
+        ("cœlacanthe", "/kœlakɑ̃t/"),
+        ("côté", "/kote/"),
+        ("lion", "/ljɔ̃/"),
+        ("yoga", "/jɔɡa/"),
+        ("stylo", "/stilo/"),
+        ("sec", "/sɛk/"),
+        ("garçon", "/ɡaʁsɔ̃/"),
+        ("exemple", "/əɡzɑ̃pl/"),
+        ("taxi", "/taksi/"),
+        ("coq", "/kɔk/"),
+        ("wagon", "/waɡɔ̃/"),
+        # Hyphens, proclitics, and generic apostrophes
+        ("peut-être", "/pøɛtʁ/"),
+        ("l'ami", "/lami/"),
+        ("d'accord", "/dakɔʁ/"),
+        ("jusqu'ici", "/ʒyskisi/"),
+        ("entr'acte", "/ɑ̃tʁakt/"),
+    ],
+)
+def test_french_to_ipa_branch_coverage(word: str, expected_ipa: str) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa == expected_ipa, f"french_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", "12345!?", "商店街", "안녕하세요"])
+def test_french_to_ipa_rejects_empty_and_non_latin(raw: str | None) -> None:
+    assert french_to_ipa(raw) is None
+
+
+def test_phonetics_registry_dispatcher_and_decomposed_matchers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.languages import phonetics
+    from app.languages.phonetics import es as es_mod
+    from app.languages.phonetics import fr as fr_mod
+
+    # Registry contains built-in transcribers and dispatches case/whitespace-insensitively.
+    assert set(phonetics._TRANSCRIBERS.keys()) == {"es", "fr"}
+    assert phonetics._TRANSCRIBERS["es"] is spanish_to_ipa
+    assert phonetics._TRANSCRIBERS["fr"] is french_to_ipa
+    assert deterministic_ipa("hablar", " ES ") == "/aˈblaɾ/"
+    assert deterministic_ipa("nation", " FR ") == "/nasjɔ̃/"
+    assert deterministic_ipa("hablar", None) is None
+
+    # Inputs exceeding _MAX_CACHEABLE_INPUT_LEN bypass the LRU cache without error.
+    long_text = " ".join(["casa"] * 80)
+    assert len(long_text) > phonetics._MAX_CACHEABLE_INPUT_LEN
+    assert deterministic_ipa(long_text, "es") is None  # exceeds _MAX_IPA_LEN cleanly
+
+    # Registering a custom transcriber in _TRANSCRIBERS works without modifying ES/FR logic.
+    monkeypatch.setitem(phonetics._TRANSCRIBERS, "de", lambda text: "/buːx/" if text == "Buch" else None)
+    phonetics._deterministic_ipa_cached.cache_clear()
+    assert deterministic_ipa("Buch", "de") == "/buːx/"
+    assert deterministic_ipa("other", "de") is None
+
+    # Decomposed ES & FR helpers behave predictably in isolation.
+    assert es_mod._match_es_digraph("chico", 0, 5) == ((("tʃ", False, False),), 2)
+    assert es_mod._match_es_digraph("pingüino", 3, 8) == ((("ɡ", False, False), ("u", True, False)), 2)
+    assert es_mod._match_es_digraph("casa", 0, 4) is None
+    assert fr_mod._match_fr_ti_suffix("national", 2, "tional", "a") == ("sjɔ", 3)
+    assert fr_mod._match_fr_ti_suffix("nation", 2, "tion", "a") == ("sjɔ̃", 4)
+    assert fr_mod._match_fr_ti_suffix("essentielle", 5, "tielle", "n") == ("sjɛl", 5)
+    assert fr_mod._match_fr_ti_suffix("question", 4, "tion", "s") is None
+    assert fr_mod._match_fr_oral_digraph("œuf", 0, "œuf") == ("œ", 2)
+    assert fr_mod._match_fr_oral_digraph("vœu", 1, "œu") == ("ø", 2)
+
+
+
 def test_glossary_and_article_glossary_endpoints_expose_ipa_for_es_and_fr(tmp_path: Path) -> None:
     corpus_dir = tmp_path / "corpus"
     corpus_dir.mkdir(parents=True, exist_ok=True)

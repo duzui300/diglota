@@ -1,0 +1,413 @@
+"""Deterministic broad phonemic IPA transcription for French (Parisian standard)."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from .ipa import normalize_ipa
+
+# --------------------------------------------------------------------------- #
+# Deterministic French broad IPA transcriber
+# --------------------------------------------------------------------------- #
+
+_FR_WORD_RE = re.compile(
+    r"[A-Za-zÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ]+(?:['’-][A-Za-zÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ]+)*"
+)
+_FR_NON_LATIN_RE = re.compile(r"[^\x00-\x7fÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ¿¡«»“”‘’—–…·]")
+_FR_VOWELS = frozenset("aeiouyàâäæéèêëîïôöœùûüÿ")
+_FR_FRONT_VOWELS = frozenset("eiéèêëîïyÿ")
+_FR_SILENT_FINAL = frozenset("dgpstxz")
+
+_FR_PROCLITICS: dict[str, str] = {
+    "l'": "l", "d'": "d", "n'": "n", "s'": "s",
+    "t'": "t", "m'": "m", "c'": "s", "j'": "ʒ",
+    "qu'": "k", "jusqu'": "ʒysk", "lorsqu'": "lɔʁsk", "puisqu'": "pɥisk",
+    "quelqu'": "kɛlk",
+}
+
+_FR_EXCEPTIONS: dict[str, str] = {
+    "a": "a", "à": "a", "ai": "e", "au": "o",
+    "aux": "o", "aujourd'hui": "oʒuʁdɥi", "beaucoup": "boku", "bien": "bjɛ̃",
+    "ce": "sə", "ces": "se", "cette": "sɛt", "clé": "kle",
+    "clef": "kle", "clefs": "kle", "client": "klijɑ̃", "cœur": "kœʁ", "coeur": "kœʁ",
+    "comme": "kɔm", "dans": "dɑ̃", "de": "də", "des": "de",
+    "deux": "dø", "dix": "dis", "donc": "dɔ̃k", "du": "dy",
+    "eau": "o", "eaux": "o", "elle": "ɛl", "elles": "ɛl",
+    "en": "ɑ̃", "es": "ɛ", "est": "ɛ", "et": "e",
+    "été": "ete", "être": "ɛtʁ", "femme": "fam", "femmes": "fam",
+    "fils": "fis", "gens": "ʒɑ̃", "heure": "œʁ", "heures": "œʁ",
+    "hier": "jɛʁ", "homme": "ɔm", "hommes": "ɔm", "huit": "ɥit",
+    "il": "il", "ils": "il", "impatient": "ɛ̃pasjɑ̃", "je": "ʒə", "la": "la",
+    "là": "la", "le": "lə", "les": "le", "leur": "lœʁ",
+    "leurs": "lœʁ", "lui": "lɥi", "ma": "ma", "mais": "mɛ",
+    "me": "mə", "mer": "mɛʁ", "mes": "me", "mille": "mil",
+    "moi": "mwa", "mon": "mɔ̃", "monsieur": "məsjø", "ne": "nə",
+    "neuf": "nœf", "non": "nɔ̃", "nos": "no", "nous": "nu",
+    "nuit": "nɥi", "œil": "œj", "oeil": "œj", "on": "ɔ̃",
+    "ont": "ɔ̃", "ou": "u", "où": "u", "oui": "wi",
+    "par": "paʁ", "pas": "pa", "patient": "pasjɑ̃", "pays": "pei", "peu": "pø",
+    "plus": "ply", "pour": "puʁ", "puis": "pɥi", "quand": "kɑ̃",
+    "que": "kə", "quel": "kɛl", "quelle": "kɛl", "qui": "ki", "quotient": "kɔsjɑ̃",
+    "rien": "ʁjɛ̃", "sa": "sa", "sans": "sɑ̃", "se": "sə",
+    "seconde": "səɡɔ̃d", "sept": "sɛt", "ses": "se", "si": "si",
+    "six": "sis", "sœur": "sœʁ", "soeur": "sœʁ", "soi": "swa",
+    "son": "sɔ̃", "sont": "sɔ̃", "sous": "su", "suis": "sɥi",
+    "sur": "syʁ", "ta": "ta", "te": "tə", "temps": "tɑ̃",
+    "tes": "te", "toi": "twa", "ton": "tɔ̃", "toujours": "tuʒuʁ",
+    "tous": "tu", "tout": "tu", "toute": "tut", "toutes": "tut",
+    "tranquille": "tʁɑ̃kil", "très": "tʁɛ", "trois": "tʁwa", "trop": "tʁo",
+    "tu": "ty", "un": "œ̃", "une": "yn", "vers": "vɛʁ",
+    "ville": "vil", "villes": "vil", "vingt": "vɛ̃", "voir": "vwaʁ",
+    "vos": "vo", "vous": "vu", "y": "i", "yeux": "jø",
+}
+
+_FR_LATERAL_ILL_WORDS = frozenset({
+    "ville", "villes", "village", "villages", "mille", "million", "millions",
+    "milliard", "milliards", "tranquille", "tranquilles", "tranquillement",
+    "lille", "osciller", "distiller",
+})
+
+# Polysyllabic non-verb words ending in -ent (not -ment) where final -ent is
+# pronounced /ɑ̃/ rather than being the silent 3rd-person plural verb ending.
+_FR_PRONOUNCED_ENT_WORDS = frozenset({
+    "absent", "accent", "accident", "adjacent", "adolescent", "agent", "ardent",
+    "argent", "client", "clément", "cohérent", "compétent", "conscient",
+    "conséquent", "content", "continent", "contingent", "couvent", "décent",
+    "détergent", "différent", "diligent", "divergent", "efficient", "éloquent",
+    "éminent", "évident", "excellent", "exigent", "fréquent", "imminent",
+    "impatient", "imprudent", "incident", "incompétent", "inconscient",
+    "inconvénient", "indifférent", "indulgent", "ingrédient", "inhérent",
+    "innocent", "insolent", "intelligent", "latent", "laurent", "mécontent",
+    "négligent", "omnipotent", "opulent", "orient", "parent", "patient",
+    "permanent", "pertinent", "polyvalent", "précédent", "présent",
+    "président", "proéminent", "prudent", "quotient", "récent", "récurrent",
+    "résident", "résilient", "sergent", "serpent", "souvent", "strident",
+    "subséquent", "talent", "torrent", "transparent", "turbulent", "urgent",
+    "véhément", "vincent", "violent",
+})
+
+# Common 3rd-person plural verbs ending in -ment where -ent is silent.
+_FR_SILENT_MENT_VERBS = frozenset({
+    "aiment", "allument", "assument", "calment", "confirment", "consomment",
+    "dorment", "estiment", "expriment", "ferment", "forment", "fument",
+    "impriment", "informent", "nomment", "résument", "suppriment", "transforment",
+})
+
+# (suffix, min_index, min_word_len, ipa)
+_FR_FIXED_ENDINGS: tuple[tuple[str, int, int, str], ...] = (
+    ("aient", 0, 0, "ɛ"), ("er", 2, 4, "e"), ("ez", 1, 0, "e"), ("et", 2, 0, "ɛ"),
+)
+
+_FR_STATIC_MULTI: tuple[tuple[str, str], ...] = (
+    ("eaux", "o"), ("eau", "o"), ("aill", "aj"), ("eill", "ɛj"),
+    ("euill", "œj"), ("œill", "œj"), ("ouill", "uj"),
+)
+
+_FR_NASAL_TRIGRAPHS: tuple[tuple[str, str], ...] = (
+    ("oin", "wɛ̃"), ("ien", "jɛ̃"), ("ain", "ɛ̃"), ("aim", "ɛ̃"), ("ein", "ɛ̃"), ("eim", "ɛ̃"),
+)
+
+_FR_FINAL_LIQUIDS: tuple[tuple[str, str], ...] = (("ail", "aj"), ("eil", "ɛj"), ("euil", "œj"))
+
+_FR_CONSONANT_DIGRAPHS: tuple[tuple[str, str], ...] = (
+    ("ch", "ʃ"), ("ph", "f"), ("gn", "ɲ"), ("th", "t"), ("qu", "k"),
+)
+
+_FR_CONTEXT_CONSONANT_DIGRAPHS: tuple[tuple[str, frozenset[str], str], ...] = (
+    ("gu", _FR_FRONT_VOWELS, "ɡ"), ("ge", frozenset("aàâoô"), "ʒ"),
+    ("cc", _FR_FRONT_VOWELS, "ks"), ("sc", _FR_FRONT_VOWELS, "s"),
+)
+
+_FR_NASAL_DIGRAPHS: tuple[tuple[str, str], ...] = (
+    ("an", "ɑ̃"), ("am", "ɑ̃"), ("en", "ɑ̃"), ("em", "ɑ̃"),
+    ("in", "ɛ̃"), ("im", "ɛ̃"), ("yn", "ɛ̃"), ("ym", "ɛ̃"),
+    ("on", "ɔ̃"), ("om", "ɔ̃"), ("un", "œ̃"), ("um", "œ̃"),
+)
+
+_FR_ORAL_DIGRAPHS: tuple[tuple[str, str], ...] = (
+    ("au", "o"), ("ou", "u"), ("où", "u"), ("oû", "u"), ("oi", "wa"), ("oî", "wa"),
+    ("ai", "ɛ"), ("aî", "ɛ"), ("ei", "ɛ"), ("eî", "ɛ"), ("ui", "ɥi"),
+)
+
+_FR_DOUBLE_CONS_MAP: dict[str, str] = {"s": "s", "r": "ʁ", "c": "k", "g": "ɡ"}
+
+_FR_SIMPLE_CHAR_MAP: dict[str, str] = {
+    "h": "", "é": "e", "æ": "e", "è": "ɛ", "ê": "ɛ", "ë": "ɛ",
+    "a": "a", "à": "a", "â": "a", "ä": "a", "œ": "œ", "ô": "o",
+    "u": "y", "û": "y", "ù": "y", "ü": "y",
+    "ç": "s", "j": "ʒ", "r": "ʁ", "q": "k", "w": "w",
+}
+
+
+def _is_fr_nasal_boundary(word: str, after_nasal_idx: int) -> bool:
+    """Return True when ``n``/``m`` at ``after_nasal_idx - 1`` nasalizes the preceding vowel."""
+    if after_nasal_idx >= len(word):
+        return True
+    nxt = word[after_nasal_idx]
+    if nxt in _FR_VOWELS or nxt in ("n", "m", "h"):
+        return False
+    return True
+
+
+def _match_fr_ent_ending(word: str, i: int, rem: str) -> tuple[str | None, bool]:
+    """Match final ``-ment``, ``-ient``, and verbal/nominal ``-ent`` endings."""
+    if rem == "ment" and word not in _FR_SILENT_MENT_VERBS:
+        return "mɑ̃", True
+    if rem == "ient" and not word.endswith(("tient", "vient")):
+        return ("jɑ̃" if word in _FR_PRONOUNCED_ENT_WORDS else "i"), True
+    if (
+        rem == "ent"
+        and any(c in _FR_VOWELS for c in word[:i])
+        and word not in _FR_PRONOUNCED_ENT_WORDS
+    ):
+        return None, True
+    return None, False
+
+
+def _match_fr_ending(word: str, i: int, rem: str, out_len: int) -> tuple[str | None, bool]:
+    """Match word-final French endings; returns ``(ipa_or_None, matched)``."""
+    if rem in ("e", "es") and i > 0 and out_len >= 1:
+        return None, True
+    if rem in ("ment", "ient", "ent") and i > 0:
+        return _match_fr_ent_ending(word, i, rem)
+    word_len = len(word)
+    for suffix, min_i, min_len, ipa in _FR_FIXED_ENDINGS:
+        if rem == suffix and i >= min_i and word_len >= min_len:
+            return ipa, True
+    return None, False
+
+
+def _match_fr_prefix_table(rem: str, table: tuple[tuple[str, str], ...]) -> tuple[str, int] | None:
+    """Match the first sequence in ``table`` that prefixes ``rem``."""
+    for seq, ipa in table:
+        if rem.startswith(seq):
+            return ipa, len(seq)
+    return None
+
+
+def _match_fr_nasal_table(
+    word: str,
+    i: int,
+    rem: str,
+    table: tuple[tuple[str, str], ...],
+) -> tuple[str, int] | None:
+    """Match the first nasal vowel sequence in ``table`` at a valid nasal boundary."""
+    for seq, ipa in table:
+        if rem.startswith(seq) and _is_fr_nasal_boundary(word, i + len(seq)):
+            return ipa, len(seq)
+    return None
+
+
+def _match_fr_liquid(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
+    """Match French liquid ``ill`` and final ``ail``/``eil``/``euil`` sequences."""
+    if rem.startswith("ill") and word not in _FR_LATERAL_ILL_WORDS and i > 0:
+        return ("ij" if prev not in _FR_VOWELS else "j"), 3
+    n = len(word)
+    for seq, ipa in _FR_FINAL_LIQUIDS:
+        end = i + len(seq)
+        if rem.startswith(seq) and (end == n or word[end] == "s"):
+            return ipa, len(seq)
+    return None
+
+
+def _match_fr_ti_suffix(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
+    """Match palatalized ``tion``, ``tiel``/``tiell``, and ``tieux`` sequences."""
+    if i == 0 or prev == "s":
+        return None
+    if rem.startswith("tion"):
+        return ("sjɔ̃", 4) if _is_fr_nasal_boundary(word, i + 4) else ("sjɔ", 3)
+    if rem.startswith("tiel"):
+        step = 5 if i + 4 < len(word) and word[i + 4] == "l" else 4
+        return "sjɛl", step
+    if rem.startswith("tieux"):
+        return "sjø", 5
+    return None
+
+
+def _match_fr_consonant_digraph(word: str, i: int, rem: str) -> tuple[str, int] | None:
+    """Match static and context-sensitive French consonant digraphs."""
+    static = _match_fr_prefix_table(rem, _FR_CONSONANT_DIGRAPHS)
+    if static is not None:
+        return static
+    n = len(word)
+    for seq, after_chars, ipa in _FR_CONTEXT_CONSONANT_DIGRAPHS:
+        if rem.startswith(seq) and i + 2 < n and word[i + 2] in after_chars:
+            return ipa, 2
+    return None
+
+
+def _match_fr_oral_digraph(word: str, i: int, rem: str) -> tuple[str, int] | None:
+    """Match oral vowel digraphs including context-sensitive ``œu``/``eu``/``eû``."""
+    static = _match_fr_prefix_table(rem, _FR_ORAL_DIGRAPHS)
+    if static is not None:
+        return static
+    if rem.startswith(("œu", "eu", "eû")):
+        after = word[i + 2] if i + 2 < len(word) else ""
+        return ("ø" if (not after or after in _FR_SILENT_FINAL) else "œ"), 2
+    return None
+
+
+def _match_fr_double_consonant(ch: str, nxt: str) -> tuple[str, int] | None:
+    """Collapse doubled non-vowel consonants to a single broad IPA phoneme."""
+    if nxt == ch and ch not in _FR_VOWELS:
+        return _FR_DOUBLE_CONS_MAP.get(ch, ch), 2
+    return None
+
+
+def _match_fr_sequence(
+    word: str,
+    i: int,
+    rem: str,
+    prev: str,
+    ch: str,
+    nxt: str,
+) -> tuple[str, int] | None:
+    """Run ordered multi-character matchers at ``word[i]``."""
+    return (
+        _match_fr_prefix_table(rem, _FR_STATIC_MULTI)
+        or _match_fr_nasal_table(word, i, rem, _FR_NASAL_TRIGRAPHS)
+        or _match_fr_liquid(word, i, rem, prev)
+        or _match_fr_ti_suffix(word, i, rem, prev)
+        or _match_fr_consonant_digraph(word, i, rem)
+        or _match_fr_nasal_table(word, i, rem, _FR_NASAL_DIGRAPHS)
+        or _match_fr_oral_digraph(word, i, rem)
+        or _match_fr_double_consonant(ch, nxt)
+    )
+
+
+def _transcribe_fr_e(word: str, i: int) -> str:
+    """Transcribe single ``e`` as open ``ɛ`` in closed syllables or ``ə`` otherwise."""
+    n = len(word)
+    if i + 2 < n and word[i + 1] not in _FR_VOWELS and word[i + 2] not in _FR_VOWELS:
+        return "ɛ"
+    if i + 1 == n - 1 and word[i + 1] not in _FR_VOWELS and word[i + 1] not in _FR_SILENT_FINAL:
+        return "ɛ"
+    return "ə"
+
+
+def _transcribe_fr_context_vowel(word: str, i: int, prev: str, nxt: str) -> str | None:
+    """Transcribe context-sensitive single French vowels (``o``, ``ö``, ``i``, ``y``, ``e``)."""
+    ch = word[i]
+    n = len(word)
+    if ch in ("o", "ö"):
+        is_closed = i == n - 1 or (i + 1 < n and word[i + 1] in _FR_SILENT_FINAL and i + 2 == n)
+        return "o" if is_closed else "ɔ"
+    if ch in ("i", "î", "ï"):
+        return "j" if (nxt in _FR_VOWELS and nxt != "e") else "i"
+    if ch in ("y", "ÿ"):
+        return "j" if (prev in _FR_VOWELS or nxt in _FR_VOWELS) else "i"
+    if ch == "e":
+        return _transcribe_fr_e(word, i)
+    return None
+
+
+def _transcribe_fr_context_consonant(i: int, ch: str, prev: str, nxt: str) -> str:
+    """Transcribe context-sensitive single French consonants (``c``, ``g``, ``s``, ``x``)."""
+    if ch == "c":
+        return "s" if nxt in _FR_FRONT_VOWELS else "k"
+    if ch == "g":
+        return "ʒ" if nxt in _FR_FRONT_VOWELS else "ɡ"
+    if ch == "s":
+        return "z" if (prev in _FR_VOWELS and nxt in _FR_VOWELS) else "s"
+    if ch == "x":
+        return "ɡz" if (i == 1 and prev == "e" and nxt in _FR_VOWELS) else "ks"
+    return ch
+
+
+def _transcribe_fr_single_char(word: str, i: int, prev: str, nxt: str) -> str:
+    """Transcribe a single French character at ``word[i]``."""
+    ch = word[i]
+    if ch in _FR_SIMPLE_CHAR_MAP:
+        return _FR_SIMPLE_CHAR_MAP[ch]
+    vowel = _transcribe_fr_context_vowel(word, i, prev, nxt)
+    if vowel is not None:
+        return vowel
+    return _transcribe_fr_context_consonant(i, ch, prev, nxt)
+
+
+def _transcribe_french_simple(word: str) -> str:
+    """Transcribe a single lowercase French word without apostrophes or hyphens."""
+    if not word:
+        return ""
+    if word in _FR_EXCEPTIONS:
+        return _FR_EXCEPTIONS[word]
+
+    n = len(word)
+    out: list[str] = []
+    i = 0
+
+    while i < n:
+        ch = word[i]
+        rem = word[i:]
+        nxt = word[i + 1] if i + 1 < n else ""
+        prev = word[i - 1] if i > 0 else ""
+
+        ending_ipa, matched_ending = _match_fr_ending(word, i, rem, len(out))
+        if matched_ending:
+            if ending_ipa:
+                out.append(ending_ipa)
+            break
+
+        seq_match = _match_fr_sequence(word, i, rem, prev, ch, nxt)
+        if seq_match is not None:
+            ipa_part, step = seq_match
+            out.append(ipa_part)
+            i += step
+            continue
+
+        if i == n - 1 and ch in _FR_SILENT_FINAL:
+            break
+
+        single = _transcribe_fr_single_char(word, i, prev, nxt)
+        if single:
+            out.append(single)
+        i += 1
+
+    return "".join(out)
+
+
+def _transcribe_french_word(word: str) -> str:
+    """Transcribe a lowercased French word (including apostrophes and hyphens)."""
+    normalized = word.replace("’", "'")
+    if normalized in _FR_EXCEPTIONS:
+        return _FR_EXCEPTIONS[normalized]
+
+    if "-" in normalized:
+        parts = [_transcribe_french_word(part) for part in normalized.split("-") if part]
+        return "".join(parts)
+
+    for prefix, ipa_prefix in _FR_PROCLITICS.items():
+        if normalized.startswith(prefix) and len(normalized) > len(prefix):
+            rest = _transcribe_french_simple(normalized[len(prefix) :])
+            return ipa_prefix + rest if rest else ""
+
+    if "'" in normalized:
+        parts = [_transcribe_french_simple(part) for part in normalized.split("'") if part]
+        return "".join(parts)
+
+    return _transcribe_french_simple(normalized)
+
+
+def _french_to_raw_ipa(text: str | None) -> str | None:
+    """Transcribe a French word or phrase into raw ``/.../`` IPA without re-normalizing."""
+    if not text or not isinstance(text, str):
+        return None
+    normalized = unicodedata.normalize("NFC", text).strip()
+    if not normalized or _FR_NON_LATIN_RE.search(normalized):
+        return None
+    words = _FR_WORD_RE.findall(normalized.lower())
+    if not words:
+        return None
+    transcribed = [t for w in words if (t := _transcribe_french_word(w))]
+    return f"/{' '.join(transcribed)}/" if transcribed else None
+
+
+def french_to_ipa(text: str | None) -> str | None:
+    """Transcribe a French word or phrase into broad phonemic IPA ``/.../``.
+
+    Returns ``None`` if ``text`` is empty, contains no transcribable French
+    words, or contains non-Latin script characters.
+    """
+    raw = _french_to_raw_ipa(text)
+    return normalize_ipa(raw) if raw else None
