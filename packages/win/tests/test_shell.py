@@ -459,3 +459,420 @@ def test_preferred_desktop_ports_match_extension_candidate_urls() -> None:
     desktop_ports = tuple(port for port in ports if port != 8787)
     assert desktop_ports == engine_mod.PREFERRED_DESKTOP_PORTS
     assert desktop_ports == shell.PREFERRED_DESKTOP_PORTS
+
+
+# -- desktop shell orchestration (mocked webview / engine / Win32) -------- #
+
+class _FakeEvent:
+    def __init__(self) -> None:
+        self.handlers: list[Any] = []
+
+    def __iadd__(self, fn: Any) -> _FakeEvent:
+        self.handlers.append(fn)
+        return self
+
+    def fire(self, *args: Any) -> None:
+        for fn in list(self.handlers):
+            fn(*args)
+
+
+class _FakeWindow:
+    def __init__(self, *, width: int = 1280, height: int = 860, x: int = 40, y: int = 50) -> None:
+        self.width = width
+        self.height = height
+        self.x = x
+        self.y = y
+        self.events = SimpleNamespace(
+            loaded=_FakeEvent(),
+            closing=_FakeEvent(),
+            closed=_FakeEvent(),
+        )
+        self.js_calls: list[str] = []
+        self.resized: list[tuple[int, int]] = []
+        self.moved: list[tuple[int, int]] = []
+        self.loaded_urls: list[str] = []
+        self.destroyed = False
+        self.eval_result: Any = ""
+        self.eval_error: Exception | None = None
+        self.load_url_error: Exception | None = None
+
+    def evaluate_js(self, code: str) -> Any:
+        self.js_calls.append(code)
+        if self.eval_error is not None:
+            raise self.eval_error
+        return self.eval_result
+
+    def resize(self, width: int, height: int) -> None:
+        self.resized.append((width, height))
+
+    def move(self, x: int, y: int) -> None:
+        self.moved.append((x, y))
+
+    def load_url(self, url: str) -> None:
+        self.loaded_urls.append(url)
+        if self.load_url_error is not None:
+            raise self.load_url_error
+
+    def destroy(self) -> None:
+        self.destroyed = True
+
+
+def test_workspace_root_and_ensure_core_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Diglota.exe"))
+    assert shell._workspace_root() == tmp_path
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    fake_root = tmp_path / "repo"
+    monkeypatch.setattr(shell, "_workspace_root", lambda: fake_root)
+    core_dir = fake_root / "packages" / "core"
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != str(core_dir)])
+    returned = shell._ensure_core_path()
+    assert returned == core_dir
+    assert sys.path[0] == str(core_dir)
+
+
+def test_bridge_quit_and_retry_stop_engine_and_join_boot_thread(
+    state: shell.DesktopState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    quit_called = False
+    monkeypatch.setattr(state, "request_quit", lambda: setattr(state, "closed", True))
+    bridge = shell.Bridge(state)
+    assert bridge.quit() is True
+    assert state.closed is True
+    quit_called = state.closed
+    assert quit_called is True
+
+    stopped = False
+
+    class _StubEngine:
+        def stop(self) -> None:
+            nonlocal stopped
+            stopped = True
+
+    state.engine = cast(Any, _StubEngine())
+
+    boot_done = threading.Event()
+    booted_states: list[shell.DesktopState] = []
+
+    def fake_boot(s: shell.DesktopState) -> None:
+        booted_states.append(s)
+        boot_done.set()
+
+    spawned: list[threading.Thread] = []
+    real_thread = threading.Thread
+
+    def capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
+        thread = real_thread(*args, **kwargs)
+        spawned.append(thread)
+        return thread
+
+    monkeypatch.setattr(shell, "_boot", fake_boot)
+    monkeypatch.setattr(shell.threading, "Thread", capture_thread)
+
+    assert bridge.retry() is True
+    assert stopped is True
+    assert boot_done.wait(timeout=2.0) is True
+    for thread in spawned:
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
+    assert booted_states == [state]
+
+
+def test_js_evaluates_and_swallows_errors() -> None:
+    win = _FakeWindow()
+    shell._js(win, "window.diglota.ready()")
+    assert win.js_calls == ["window.diglota.ready()"]
+
+    win.eval_error = RuntimeError("webview gone")
+    shell._js(win, "window.diglota.fail()")  # must not raise
+
+
+def test_boot_failure_reports_error_and_default_reason(
+    state: shell.DesktopState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.api as api_mod
+
+    win = _FakeWindow()
+    state.window = win
+    monkeypatch.setattr(state.splash_loaded, "wait", lambda _timeout=None: False)
+    monkeypatch.setattr(api_mod, "create_app", lambda: _StubASGI())
+    monkeypatch.setattr(api_mod, "set_shutdown_hook", lambda _app, _cb: None)
+
+    class _FailEngine:
+        error: str | None = "port 18787 occupied"
+
+        def __init__(self, settings: Settings, asgi_app: Any = None) -> None:
+            self.url = "http://127.0.0.1:18787/"
+
+        def start(self) -> bool:
+            return False
+
+    monkeypatch.setattr(shell, "Engine", _FailEngine)
+    shell._boot(state)
+    assert state.navigated is False
+    assert len(win.js_calls) == 1
+    assert "port 18787 occupied" in win.js_calls[0]
+    assert str(state.log_path.name) in win.js_calls[0]
+
+    # When engine.error is None, fall back to the default message
+    _FailEngine.error = None
+    win.js_calls.clear()
+    shell._boot(state)
+    assert "No reason was reported." in win.js_calls[0]
+
+
+def test_boot_success_places_window_and_handles_handover_error(
+    state: shell.DesktopState,
+    area: tuple[int, int, int, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.api as api_mod
+
+    hooks: list[Any] = []
+    monkeypatch.setattr(api_mod, "create_app", lambda: _StubASGI())
+    monkeypatch.setattr(api_mod, "set_shutdown_hook", lambda _app, cb: hooks.append(cb))
+    monkeypatch.setattr(shell.time, "sleep", lambda _s: None)
+
+    class _OkEngine:
+        def __init__(self, settings: Settings, asgi_app: Any = None) -> None:
+            self.url = "http://127.0.0.1:18787/"
+            self.error: str | None = None
+
+        def start(self) -> bool:
+            return True
+
+    monkeypatch.setattr(shell, "Engine", _OkEngine)
+
+    # Saved position is respected
+    win = _FakeWindow()
+    state.window = win
+    state.size = (1280, 860)
+    state.position = (100, 100)
+    state.splash_loaded.set()
+
+    shell._boot(state)
+    assert hooks == [state.request_quit]
+    assert state.navigated is True
+    assert win.js_calls == ["window.diglota && window.diglota.ready()"]
+    assert win.resized == [(1280, 860)]
+    assert win.moved == [(100, 100)]
+    assert win.loaded_urls == ["http://127.0.0.1:18787/"]
+
+    # Without saved position, window is centred on the work area
+    win2 = _FakeWindow()
+    state.window = win2
+    state.position = None
+    state.navigated = False
+    shell._boot(state)
+    assert win2.moved == [(213, 79)]
+    assert win2.loaded_urls == ["http://127.0.0.1:18787/"]
+
+    # Handover exception is caught and logged
+    win3 = _FakeWindow()
+    win3.load_url_error = RuntimeError("load failed")
+    state.window = win3
+    state.navigated = False
+    shell._boot(state)
+    assert state.navigated is True
+
+
+def test_remember_theme_updates_valid_theme_and_ignores_invalid_or_errors(
+    state: shell.DesktopState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    monkeypatch.setattr(shell.time, "sleep", lambda _s: None)
+    spawned: list[threading.Thread] = []
+    real_thread = threading.Thread
+
+    def capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
+        thread = real_thread(*args, **kwargs)
+        spawned.append(thread)
+        return thread
+
+    monkeypatch.setattr(shell.threading, "Thread", capture_thread)
+
+    # Valid theme updates state.theme
+    win = _FakeWindow()
+    win.eval_result = "night"
+    shell._remember_theme(win, state)
+    spawned[-1].join(timeout=2.0)
+    assert state.theme == "night"
+
+    # Unknown theme leaves state.theme untouched
+    win.eval_result = "neon"
+    shell._remember_theme(win, state)
+    spawned[-1].join(timeout=2.0)
+    assert state.theme == "night"
+
+    # evaluate_js failure is swallowed
+    win.eval_error = RuntimeError("closed")
+    shell._remember_theme(win, state)
+    spawned[-1].join(timeout=2.0)
+    assert state.theme == "night"
+
+
+def test_setup_logging_configures_rotating_desktop_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.logging_setup as logging_setup
+
+    recorded: dict[str, Any] = {}
+
+    def fake_configure(**kwargs: Any) -> None:
+        recorded.update(kwargs)
+
+    monkeypatch.setattr(logging_setup, "configure_logging", fake_configure)
+    settings = Settings(data_dir=tmp_path / "data", corpus_dir=tmp_path / "corpus")
+    log_path = shell._setup_logging(settings)
+
+    assert settings.data_dir.is_dir()
+    assert log_path == settings.data_dir / "desktop.log"
+    assert recorded["log_file"] == log_path
+    assert recorded["console"] is False
+    assert recorded["redirect_stdio"] == "missing"
+
+
+def test_main_missing_webview_and_full_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.config as config_mod
+
+    messages: list[str] = []
+    monkeypatch.setattr(shell, "_message_box", lambda msg: messages.append(msg))
+
+    # Missing pywebview returns exit code 2
+    monkeypatch.setattr(shell, "webview", None)
+    assert shell.main() == 2
+    assert messages and "pywebview" in messages[0]
+
+    # Full happy-path lifecycle with fake webview
+    settings = Settings(data_dir=tmp_path / "data", corpus_dir=tmp_path / "corpus")
+    win = _FakeWindow(width=1100, height=760, x=25, y=35)
+    created_kwargs: dict[str, Any] = {}
+    remembered: list[tuple[Any, shell.DesktopState]] = []
+    removed_server_files: list[Path] = []
+    engine_stopped = False
+
+    class _StubEngine:
+        def stop(self) -> None:
+            nonlocal engine_stopped
+            engine_stopped = True
+
+    def fake_create_window(title: str, **kwargs: Any) -> _FakeWindow:
+        created_kwargs["title"] = title
+        created_kwargs.update(kwargs)
+        return win
+
+    def fake_start(func: Any, args: tuple[shell.DesktopState], **kwargs: Any) -> None:
+        assert func is shell._boot
+        (st,) = args
+        assert kwargs["private_mode"] is False
+        assert kwargs["storage_path"] == str(settings.data_dir / "webview")
+
+        # Simulate splash loaded -> navigated -> reader loaded -> closing -> closed
+        win.events.loaded.fire()
+        assert st.splash_loaded.is_set() is True
+
+        st.engine = cast(Any, _StubEngine())
+        st.navigated = True
+        win.events.loaded.fire()
+        win.events.closing.fire()
+        win.events.closed.fire()
+
+    fake_webview = SimpleNamespace(create_window=fake_create_window, start=fake_start)
+    monkeypatch.setattr(shell, "webview", fake_webview)
+    monkeypatch.setattr(shell, "_single_instance", lambda: True)
+    monkeypatch.setattr(shell, "_setup_logging", lambda s: s.data_dir / "desktop.log")
+    monkeypatch.setattr(shell, "_remember_theme", lambda w, s: remembered.append((w, s)))
+    monkeypatch.setattr(config_mod.Settings, "load", classmethod(lambda cls: settings))
+    monkeypatch.setattr(config_mod, "remove_server_info", lambda p: removed_server_files.append(p))
+
+    assert shell.main() == 0
+    assert created_kwargs["title"] == shell.APP_NAME
+    assert isinstance(created_kwargs["js_api"], shell.Bridge)
+    assert len(remembered) == 1
+    assert engine_stopped is True
+    assert removed_server_files == [settings.server_file]
+
+    saved = json.loads((settings.data_dir / "ui.json").read_text(encoding="utf-8"))
+    assert saved["window"] == {"width": 1100, "height": 760, "x": 25, "y": 35}
+
+
+def test_run_returns_main_code_and_reports_unhandled_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shell, "main", lambda: 0)
+    assert shell.run() == 0
+
+    messages: list[str] = []
+    monkeypatch.setattr(shell, "_message_box", lambda msg: messages.append(msg))
+
+    def boom() -> int:
+        raise RuntimeError("broken startup")
+
+    monkeypatch.setattr(shell, "main", boom)
+    assert shell.run() == 1
+    assert len(messages) == 1
+    assert "RuntimeError: broken startup" in messages[0]
+    assert "desktop.log" in messages[0]
+
+
+def test_desktop_state_capture_geometry_request_quit_and_destroy(
+    state: shell.DesktopState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from diglota_win import state as state_mod
+
+    # None window is a no-op
+    state.window = None
+    state.capture_geometry()
+    assert state.geometry is None
+
+    # Broken window attributes are swallowed
+    class _BrokenWindow:
+        @property
+        def width(self) -> int:
+            raise RuntimeError("gone")
+
+    state.window = _BrokenWindow()
+    state.capture_geometry()
+    assert state.geometry is None
+
+    # request_quit stops engine, captures geometry, and triggers _destroy via Timer
+    stopped = False
+
+    class _StubEngine:
+        def stop(self) -> None:
+            nonlocal stopped
+            stopped = True
+
+    class _ImmediateTimer:
+        def __init__(self, _delay: float, fn: Any, args: tuple[Any, ...] = ()) -> None:
+            self._fn = fn
+            self._args = args
+
+        def start(self) -> None:
+            self._fn(*self._args)
+
+    win = _FakeWindow(width=900, height=700, x=10, y=20)
+    state.engine = cast(Any, _StubEngine())
+    state.window = win
+    monkeypatch.setattr(state_mod.threading, "Timer", _ImmediateTimer)
+
+    state.request_quit()
+    assert stopped is True
+    assert state.geometry == {"width": 900, "height": 700, "x": 10, "y": 20}
+    assert win.destroyed is True
+
+    # _destroy swallows exceptions
+    class _FailDestroy:
+        def destroy(self) -> None:
+            raise RuntimeError("already closed")
+
+    shell._destroy(_FailDestroy())
+
