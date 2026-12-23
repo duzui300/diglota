@@ -20,6 +20,25 @@ _POOL_MAX_PER_KEY = 4
 _POOL_MAX_TOTAL = 32
 _POOL_IDLE_TTL_SECONDS = 60.0
 
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def redact_secret(
+    text: str,
+    secret: str,
+    *,
+    default: str = "",
+    max_len: int = 240,
+) -> str:
+    """Strip whitespace, replace occurrences of ``secret`` (len >= 4) with '***', and truncate."""
+    cleaned = str(text or default).strip()
+    if secret and len(secret) >= 4:
+        cleaned = cleaned.replace(secret, "***")
+    return cleaned[:max_len]
+
 _GLOBAL_DEFAULT_TIMEOUT: Any = cast(Any, _socket)._GLOBAL_DEFAULT_TIMEOUT
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CROSS_ORIGIN_STRIP_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})

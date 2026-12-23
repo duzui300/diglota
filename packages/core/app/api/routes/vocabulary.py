@@ -16,7 +16,7 @@ from ...runtime import DECK_PAGE_LIMIT
 from ...storage.vocabulary import UndoReviewStatus
 from ...tutor import cache_key
 from ..deps import get_app
-from ..schemas import (
+from ..schemas.vocabulary import (
     ArticleGlossaryResponse,
     ClozeBody,
     GlossaryResponse,

@@ -22,7 +22,7 @@ from ...library import LibraryEntry
 from ...logging_setup import generate_request_id, get_request_id
 from ...runtime import App
 from ..deps import get_app, require_article, require_weave_tutor
-from ..schemas import (
+from ..schemas.imports import (
     ExtractFileBody,
     ImportBody,
     ImportExtractResponse,

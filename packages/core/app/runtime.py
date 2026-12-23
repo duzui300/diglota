@@ -30,7 +30,7 @@ from .services.imports import (
 )
 from .services.lookup import DEFAULT_FAILURE_TTL as FAILURE_TTL
 from .store import Store
-from .tts import TTSDiskCache
+from .tts import RemoteVoiceCache, TTSDiskCache
 from .tutor import Tutor
 
 log = logging.getLogger("diglot")
@@ -91,6 +91,7 @@ class App:
             str, tuple[int, list[str], dict[str, Any], datetime | None]
         ] = {}
         self._tts_cache: TTSDiskCache | None = None
+        self.tts_voices_cache = RemoteVoiceCache()
 
         self.llm: LLMClient | None = None
         self.tutor: Tutor | None = None

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -10,17 +9,12 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ...config import (
-    TTS_PROVIDERS,
-    is_local_base_url,
-    parse_tts_voices,
-    url_origin,
-    validate_base_url,
-)
 from ...languages import get_registry, list_pairs, list_profiles
 from ...llm import LLMClient, LLMError
 from ..deps import get_app, get_shutdown_hook
-from ..schemas import (
+from ..errors import map_upstream_status
+from ..probes import format_origin, redact_probe_error, resolve_probe_credentials
+from ..schemas.system import (
     LanguagesResponse,
     QuitResponse,
     ResetProgressResponse,
@@ -94,82 +88,47 @@ def get_settings() -> dict[str, Any]:
     }
 
 
+def _normalize_active_pair_change(raw_pair: str) -> str:
+    pair_id = raw_pair.strip().lower()
+    if not pair_id:
+        return ""
+    parts = pair_id.split("-")
+    if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
+        raise HTTPException(
+            400,
+            f"invalid language pair {pair_id!r}: base and target language must differ",
+        )
+    registry = get_registry()
+    if not registry.has(pair_id):
+        profiles = ", ".join(p.code for p in list_profiles())
+        raise HTTPException(
+            400,
+            f"unknown language pair {pair_id!r} (available languages: {profiles})",
+        )
+    return registry.get(pair_id).id
+
+
 @router.post("/api/settings", response_model=SettingsResponse)
 def save_settings(body: SettingsBody) -> dict[str, Any]:
     """Write the panel's values and put them to work immediately."""
     application = get_app()
-    changes = {key: value for key, value in body.model_dump().items() if value is not None}
-    for url_key, key_field, role in (
-        ("llm_base_url", "llm_api_key", "default"),
-        ("lookup_llm_base_url", "lookup_llm_api_key", "lookup"),
-        ("weave_llm_base_url", "weave_llm_api_key", "weave"),
-    ):
-        if url_key in changes and changes[url_key].strip():
-            try:
-                changes[url_key] = validate_base_url(changes[url_key])
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from None
-            new_origin = url_origin(changes[url_key])
-            active_url = (
-                getattr(application.settings, url_key, "")
-                or application.settings.resolve_llm(role).base_url
-            )
-            active_origin = url_origin(active_url)
-            if new_origin and active_origin and new_origin != active_origin and key_field not in changes:
-                changes[key_field] = ""
-    if "tts_provider" in changes:
-        provider = str(changes["tts_provider"] or "").strip().lower()
-        if provider and provider not in TTS_PROVIDERS:
-            raise HTTPException(
-                400,
-                f"unknown TTS provider {provider!r} (expected one of: {', '.join(TTS_PROVIDERS)})",
-            )
-        changes["tts_provider"] = provider
-        if provider in ("browser", "browser_neural"):
-            changes["tts_base_url"] = ""
-            changes["tts_model"] = ""
-    if "tts_base_url" in changes and str(changes["tts_base_url"]).strip():
-        try:
-            changes["tts_base_url"] = validate_base_url(str(changes["tts_base_url"]))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
-        new_origin = url_origin(changes["tts_base_url"])
-        active_origin = url_origin(application.settings.resolve_tts().base_url)
-        if new_origin and active_origin and new_origin != active_origin and "tts_api_key" not in changes:
-            changes["tts_api_key"] = ""
-    if "tts_voices" in changes:
-        parsed_voices = parse_tts_voices(changes["tts_voices"])
-        changes["tts_voices"] = json.dumps(parsed_voices, sort_keys=True) if parsed_voices else ""
+    raw_changes = {key: value for key, value in body.model_dump().items() if value is not None}
+    try:
+        changes = application.settings.prepare_panel_changes(raw_changes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     if "active_pair" in changes:
-        pair_id = changes["active_pair"].strip().lower()
-        registry = get_registry()
-        if pair_id:
-            parts = pair_id.split("-")
-            if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
-                raise HTTPException(
-                    400,
-                    f"invalid language pair {pair_id!r}: base and target language must differ",
-                )
-            if not registry.has(pair_id):
-                profiles = ", ".join(p.code for p in list_profiles())
-                raise HTTPException(
-                    400,
-                    f"unknown language pair {pair_id!r} (available languages: {profiles})",
-                )
-            resolved = registry.get(pair_id)
-            changes["active_pair"] = resolved.id
-        else:
-            changes["active_pair"] = ""
+        changes["active_pair"] = _normalize_active_pair_change(changes["active_pair"])
     application.settings.update_saved(changes)
     application.reload_models()
     return get_settings()
 
 
-def _sanitize_probe_error(detail: str, secret: str) -> str:
-    cleaned = str(detail or "connection failed").strip()
-    if secret and len(secret) >= 4:
-        cleaned = cleaned.replace(secret, "***")
-    return cleaned[:220]
+_LLM_PROBE_STATUS_MESSAGES: dict[int, str] = {
+    401: "Authentication failed (HTTP 401): check your API key.",
+    403: "Access denied (HTTP 403): check key permissions or endpoint URL.",
+    404: "Not found (HTTP 404): verify the base URL and model name.",
+}
 
 
 @router.post("/api/settings/test", response_model=SettingsTestResponse)
@@ -177,34 +136,17 @@ def test_settings(body: TestSettingsBody) -> dict[str, Any]:
     """Send a tiny low-token probe to verify an LLM endpoint before saving."""
     application = get_app()
     endpoint = application.settings.resolve_llm(body.role)
-
-    raw_url = (body.base_url or "").strip()
-    if raw_url:
-        try:
-            base_url = validate_base_url(raw_url)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
-    else:
-        base_url = endpoint.base_url
-
     model = (body.model or "").strip() or endpoint.model
-    raw_key = (body.api_key or "").strip()
-    if raw_key:
-        api_key = raw_key
-    elif url_origin(base_url) and url_origin(base_url) == url_origin(endpoint.base_url):
-        api_key = endpoint.api_key
-    else:
-        api_key = ""
-
-    if not base_url:
-        raise HTTPException(400, "Enter an API base URL first.")
+    base_url, api_key = resolve_probe_credentials(
+        raw_url=body.base_url,
+        raw_key=body.api_key,
+        saved_base_url=endpoint.base_url,
+        saved_api_key=endpoint.api_key,
+        missing_url_detail="Enter an API base URL first.",
+        missing_key_detail="Enter an API key (keys are optional only for localhost endpoints).",
+    )
     if not model:
         raise HTTPException(400, "Enter a model name first.")
-    if not api_key and not is_local_base_url(base_url):
-        raise HTTPException(
-            400,
-            "Enter an API key (keys are optional only for localhost endpoints).",
-        )
 
     started = time.perf_counter()
     try:
@@ -225,43 +167,34 @@ def test_settings(body: TestSettingsBody) -> dict[str, Any]:
             attempts=1,
         )
         latency_ms = result.latency_ms or int((time.perf_counter() - started) * 1000)
-        used_model = result.model or model
         return {
             "ok": True,
             "latency_ms": latency_ms,
-            "model": used_model,
+            "model": result.model or model,
             "detail": f"Connected in {latency_ms} ms",
         }
     except LLMError as exc:
-        status_code = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 502
-        if exc.status_code == 401:
-            detail = "Authentication failed (HTTP 401): check your API key."
-        elif exc.status_code == 403:
-            detail = "Access denied (HTTP 403): check key permissions or endpoint URL."
-        elif exc.status_code == 404:
-            detail = "Not found (HTTP 404): verify the base URL and model name."
-        else:
-            detail = _sanitize_probe_error(str(exc), api_key)
-        raw_origin = url_origin(base_url)
-        origin_str = f"{raw_origin[0]}://{raw_origin[1]}:{raw_origin[2]}" if raw_origin else "<unknown>"
+        status_code = map_upstream_status(exc.status_code)
+        detail = _LLM_PROBE_STATUS_MESSAGES.get(
+            exc.status_code or 0,
+            redact_probe_error(str(exc), api_key),
+        )
         log_fn = log.error if status_code >= 500 else log.warning
         log_fn(
             "Settings LLM probe failed (role=%s origin=%s model=%s status=%d): %s",
             body.role,
-            origin_str,
+            format_origin(base_url),
             model,
             status_code,
             detail,
         )
         raise HTTPException(status_code, detail) from None
     except Exception as exc:
-        detail = _sanitize_probe_error(f"{type(exc).__name__}: {exc}", api_key)
-        raw_origin = url_origin(base_url)
-        origin_str = f"{raw_origin[0]}://{raw_origin[1]}:{raw_origin[2]}" if raw_origin else "<unknown>"
+        detail = redact_probe_error(f"{type(exc).__name__}: {exc}", api_key)
         log.error(
             "Settings LLM probe raised unexpected error (role=%s origin=%s model=%s): %s",
             body.role,
-            origin_str,
+            format_origin(base_url),
             model,
             detail,
         )

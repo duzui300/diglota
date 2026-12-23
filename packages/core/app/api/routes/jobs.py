@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..deps import get_app
-from ..schemas import JobCancelResponse, JobResponse, JobsListResponse, OkResponse
+from ..schemas.jobs import JobCancelResponse, JobResponse, JobsListResponse, OkResponse
 
 router = APIRouter()
 

@@ -24,6 +24,7 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .languages import DEFAULT_PAIR_ID
 
@@ -402,6 +403,12 @@ class Settings:
         return {key: str(data[key]).strip() for key in PANEL_KEYS
                 if isinstance(data.get(key), str) and str(data[key]).strip()}
 
+    @staticmethod
+    def _origin_mismatch(old_url: str, new_url: str) -> bool:
+        old_origin = url_origin(old_url)
+        new_origin = url_origin(new_url)
+        return bool(old_origin and new_origin and old_origin != new_origin)
+
     def apply_saved(self) -> None:
         """Put the panel's values on top of the environment's.
 
@@ -422,10 +429,46 @@ class Settings:
             ("tts_base_url", "tts_api_key"),
         ):
             if url_key in saved and api_key not in saved:
-                env_origin = url_origin(self._env.get(url_key, ""))
-                new_origin = url_origin(saved[url_key])
-                if env_origin and new_origin and env_origin != new_origin:
+                if self._origin_mismatch(self._env.get(url_key, ""), saved[url_key]):
                     setattr(self, api_key, "")
+
+    def prepare_panel_changes(self, raw_changes: dict[str, Any]) -> dict[str, str]:
+        """Validate URLs/providers and clear stale keys on origin changes for panel saves."""
+        changes: dict[str, Any] = dict(raw_changes)
+        for url_key, key_field, role in (
+            ("llm_base_url", "llm_api_key", "default"),
+            ("lookup_llm_base_url", "lookup_llm_api_key", "lookup"),
+            ("weave_llm_base_url", "weave_llm_api_key", "weave"),
+        ):
+            if url_key in changes and str(changes[url_key]).strip():
+                changes[url_key] = validate_base_url(str(changes[url_key]))
+                active_url = getattr(self, url_key, "") or self.resolve_llm(role).base_url
+                if key_field not in changes and self._origin_mismatch(active_url, changes[url_key]):
+                    changes[key_field] = ""
+
+        if "tts_provider" in changes:
+            provider = str(changes["tts_provider"] or "").strip().lower()
+            if provider and provider not in TTS_PROVIDERS:
+                raise ValueError(
+                    f"unknown TTS provider {provider!r} (expected one of: {', '.join(TTS_PROVIDERS)})"
+                )
+            changes["tts_provider"] = provider
+            if provider in ("browser", "browser_neural"):
+                changes["tts_base_url"] = ""
+                changes["tts_model"] = ""
+
+        if "tts_base_url" in changes and str(changes["tts_base_url"]).strip():
+            changes["tts_base_url"] = validate_base_url(str(changes["tts_base_url"]))
+            if "tts_api_key" not in changes and self._origin_mismatch(
+                self.resolve_tts().base_url, changes["tts_base_url"]
+            ):
+                changes["tts_api_key"] = ""
+
+        if "tts_voices" in changes:
+            parsed_voices = parse_tts_voices(changes["tts_voices"])
+            changes["tts_voices"] = json.dumps(parsed_voices, sort_keys=True) if parsed_voices else ""
+
+        return {key: str(value) for key, value in changes.items()}
 
     def update_saved(self, changes: dict[str, str]) -> dict[str, str]:
         """Set or clear panel values, and write the file.

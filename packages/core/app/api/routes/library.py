@@ -11,7 +11,7 @@ from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
 from ...services import LibraryFileError
 from ..deps import get_app, require_article
-from ..schemas import (
+from ..schemas.library import (
     ArticleDetailResponse,
     DeleteArticleResponse,
     LibraryResponse,
