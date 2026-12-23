@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import re
 from pathlib import Path
+from types import ModuleType
 
 from app.api.routes import ROUTERS
+from app.config import TTS_PROVIDERS
 from app.languages.pairs import BUILTIN_PAIRS
 from app.storage.schema import SCHEMA_VERSION
 
@@ -18,6 +21,8 @@ API_DOC_PATH = REPO_ROOT / "docs" / "API.md"
 ARCH_DOC_PATH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
 DEV_DOC_PATH = REPO_ROOT / "docs" / "DEVELOPMENT.md"
 PAIRS_DOC_PATH = REPO_ROOT / "docs" / "LANGUAGE_PAIRS.md"
+CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+SYNC_SCRIPT_PATH = REPO_ROOT / "tools" / "sync_extension_assets.py"
 
 _ENV_LINE_RE = re.compile(r"^\s*#?\s*([A-Z][A-Z0-9_]+)\s*=", re.MULTILINE)
 _API_TABLE_ROW_RE = re.compile(
@@ -25,6 +30,23 @@ _API_TABLE_ROW_RE = re.compile(
     re.MULTILINE,
 )
 _API_INLINE_ROUTE_RE = re.compile(r"`(GET|POST|PUT|PATCH|DELETE)\s+(/api/[^`?\s]+)`")
+_REPO_PREFIX_RE = re.compile(
+    r"`((?:packages|tools|docs|tests|corpus|lexicons|assets|\.github)/[^`\s]+|"
+    r"pyproject\.toml|pytest\.ini|requirements(?:-dev)?\.txt|run\.py)`"
+)
+_MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#\s]+)\)")
+_LANG_REL_RE = re.compile(r"`(languages/[A-Za-z0-9_./-]+)`")
+_TREE_BLOCK_RE = re.compile(r"```text\s*\n(.*?)\n```", re.DOTALL)
+_TREE_ENTRY_RE = re.compile(r"^(?P<prefix>(?:│   |    )*)(?:├── |└── )(?P<name>[^#\n]+?)(?:\s+#.*)?$")
+_CI_JOB_RE = re.compile(r"^  ([a-zA-Z0-9_-]+):\s*$")
+
+_SKIP_PATH_PREFIXES = (
+    "data/",
+    "dist/",
+    "build/",
+    "packages/win/dist/",
+    "packages/win/build/",
+)
 
 
 def _extract_config_env_vars() -> set[str]:
@@ -115,3 +137,154 @@ def test_docs_reflect_schema_version_and_builtin_pairs() -> None:
     ):
         missing_pairs = [pid for pid in pair_ids if pid not in text]
         assert not missing_pairs, f"{doc_name} is missing BUILTIN_PAIRS entries: {missing_pairs}"
+
+
+def _load_sync_extension_assets_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("sync_extension_assets", SYNC_SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None, f"unable to load {SYNC_SCRIPT_PATH}"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _is_dynamic_or_placeholder_path(raw: str) -> bool:
+    if any(ch in raw for ch in ("*", "<", ">", "{", "}", "...")):
+        return True
+    normalized = raw.lstrip("./")
+    return any(normalized.startswith(prefix) for prefix in _SKIP_PATH_PREFIXES)
+
+
+def _extract_architecture_tree_paths(arch_text: str) -> list[str]:
+    match = _TREE_BLOCK_RE.search(arch_text)
+    assert match is not None, "docs/ARCHITECTURE.md must contain a ```text repository layout block"
+    stack: list[str] = []
+    paths: list[str] = []
+    for line in match.group(1).splitlines():
+        entry = _TREE_ENTRY_RE.match(line)
+        if not entry:
+            continue
+        depth = len(entry.group("prefix")) // 4
+        name = entry.group("name").strip().rstrip("/")
+        if not name:
+            continue
+        stack = stack[:depth]
+        stack.append(name)
+        paths.append("/".join(stack))
+    return paths
+
+
+def _extract_ci_job_ids(ci_text: str) -> list[str]:
+    in_jobs = False
+    jobs: list[str] = []
+    for line in ci_text.splitlines():
+        if line.strip() == "jobs:":
+            in_jobs = True
+            continue
+        if in_jobs:
+            if line and not line.startswith(" "):
+                break
+            match = _CI_JOB_RE.match(line)
+            if match:
+                jobs.append(match.group(1))
+    return jobs
+
+
+def test_documented_repo_paths_exist() -> None:
+    arch_text = ARCH_DOC_PATH.read_text(encoding="utf-8")
+    tree_paths = _extract_architecture_tree_paths(arch_text)
+    assert tree_paths, "expected entries in docs/ARCHITECTURE.md repository layout tree"
+
+    missing_tree = sorted(
+        rel for rel in tree_paths if not _is_dynamic_or_placeholder_path(rel) and not (REPO_ROOT / rel).exists()
+    )
+    assert not missing_tree, f"docs/ARCHITECTURE.md tree references non-existent paths: {missing_tree}"
+
+    missing_refs: list[str] = []
+    for doc_path in (ARCH_DOC_PATH, PAIRS_DOC_PATH, README_PATH, DEV_DOC_PATH):
+        text = doc_path.read_text(encoding="utf-8")
+        rel_doc = doc_path.relative_to(REPO_ROOT).as_posix()
+
+        for raw in _REPO_PREFIX_RE.findall(text):
+            cleaned = raw.rstrip(".,:;")
+            if _is_dynamic_or_placeholder_path(cleaned):
+                continue
+            if not (REPO_ROOT / cleaned).exists():
+                missing_refs.append(f"{rel_doc}: `{cleaned}`")
+
+        for target in _MD_LINK_RE.findall(text):
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            if _is_dynamic_or_placeholder_path(target):
+                continue
+            resolved = (doc_path.parent / target).resolve()
+            if not resolved.exists():
+                missing_refs.append(f"{rel_doc}: link ({target})")
+
+    pairs_text = PAIRS_DOC_PATH.read_text(encoding="utf-8")
+    for rel_lang in _LANG_REL_RE.findall(pairs_text):
+        cleaned = rel_lang.rstrip(".,:;")
+        if _is_dynamic_or_placeholder_path(cleaned):
+            continue
+        if not (REPO_ROOT / "packages" / "core" / "app" / cleaned).exists():
+            missing_refs.append(f"docs/LANGUAGE_PAIRS.md: `{cleaned}`")
+
+    assert not missing_refs, f"docs reference non-existent repository paths: {sorted(set(missing_refs))}"
+
+
+def test_architecture_doc_covers_sync_map_assets() -> None:
+    sync_mod = _load_sync_extension_assets_module()
+    sync_map: tuple[tuple[Path, Path], ...] = sync_mod.SYNC_MAP
+    vendor_dir: Path = sync_mod.VENDOR_DIR
+    icon_sizes: tuple[int, ...] = sync_mod.ICON_SIZES
+
+    arch_text = ARCH_DOC_PATH.read_text(encoding="utf-8")
+    dev_text = DEV_DOC_PATH.read_text(encoding="utf-8")
+
+    missing_targets = sorted(
+        dst.relative_to(vendor_dir).as_posix()
+        for _src, dst in sync_map
+        if dst.relative_to(vendor_dir).as_posix() not in arch_text
+    )
+    assert not missing_targets, (
+        f"docs/ARCHITECTURE.md is missing SYNC_MAP vendor targets from tools/sync_extension_assets.py: {missing_targets}"
+    )
+
+    vendor_count = str(len(sync_map))
+    icon_count = str(len(icon_sizes))
+    assert vendor_count in arch_text, f"docs/ARCHITECTURE.md must mention {vendor_count} SYNC_MAP vendor files"
+    assert vendor_count in dev_text, f"docs/DEVELOPMENT.md must mention {vendor_count} SYNC_MAP vendor files"
+    assert icon_count in arch_text, f"docs/ARCHITECTURE.md must mention {icon_count} synced extension PNG icons"
+    assert icon_count in dev_text, f"docs/DEVELOPMENT.md must mention {icon_count} synced extension PNG icons"
+    assert "default-pair.js" in arch_text
+    assert "default-pair.js" in dev_text
+
+
+def test_dev_docs_and_readme_cover_ci_commands_and_tts_providers() -> None:
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    dev_text = DEV_DOC_PATH.read_text(encoding="utf-8")
+    ci_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+    required_commands = (
+        "python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90",
+        "python -m ruff check packages/ tools/",
+        "python -m mypy",
+        "python tools/sync_extension_assets.py --check",
+        "python tools/segment_qa.py --strict",
+        "node --test tests/js/*.test.mjs",
+        "python tools/build_extension.py --browser all",
+        "node tools/ui_verify.mjs",
+    )
+
+    for doc_name, text in (("README.md", readme_text), ("docs/DEVELOPMENT.md", dev_text)):
+        missing_cmds = [cmd for cmd in required_commands if cmd not in text]
+        assert not missing_cmds, f"{doc_name} is missing CI/QA verification commands: {missing_cmds}"
+
+    ci_jobs = _extract_ci_job_ids(ci_text)
+    assert ci_jobs, "expected jobs in .github/workflows/ci.yml"
+    assert ".github/workflows/ci.yml" in dev_text
+    missing_jobs = [job for job in ci_jobs if f"`{job}`" not in dev_text]
+    assert not missing_jobs, f"docs/DEVELOPMENT.md is missing CI jobs from .github/workflows/ci.yml: {missing_jobs}"
+
+    missing_tts = [provider for provider in TTS_PROVIDERS if f"`{provider}`" not in dev_text]
+    assert not missing_tts, f"docs/DEVELOPMENT.md is missing TTS_PROVIDERS from config.py: {missing_tts}"
+
