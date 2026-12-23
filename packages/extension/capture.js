@@ -87,6 +87,75 @@
     }
   }
 
+  function stripRubyAnnotations(root) {
+    if (!root) return;
+    if (typeof root.querySelectorAll === 'function') {
+      const nodes = root.querySelectorAll('rt, rp');
+      for (let i = 0; i < nodes.length; i += 1) {
+        const el = nodes[i];
+        if (el && typeof el.remove === 'function') {
+          el.remove();
+        } else if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
+          el.parentNode.removeChild(el);
+        }
+      }
+      return;
+    }
+    if (Array.isArray(root.childNodes)) {
+      for (let i = root.childNodes.length - 1; i >= 0; i -= 1) {
+        const child = root.childNodes[i];
+        const tag = child && child.nodeType === 1 ? String(child.tagName || '').toLowerCase() : '';
+        if (tag === 'rt' || tag === 'rp') {
+          root.childNodes.splice(i, 1);
+        } else if (child && child.nodeType === 1) {
+          stripRubyAnnotations(child);
+        }
+      }
+    }
+  }
+
+  function extractTextWithoutRuby(node) {
+    if (!node) return '';
+    if (typeof node.cloneNode === 'function') {
+      try {
+        const clone = node.cloneNode(true);
+        if (clone) {
+          stripRubyAnnotations(clone);
+          return String(clone.innerText || clone.textContent || '').trim();
+        }
+      } catch {
+        // Fall back to direct text extraction when cloning fails.
+      }
+    }
+    return String(node.innerText || node.textContent || '').trim();
+  }
+
+  function extractSelectionText(sel, docRef) {
+    if (!sel) return '';
+    if (
+      typeof sel.rangeCount === 'number'
+      && sel.rangeCount > 0
+      && typeof sel.getRangeAt === 'function'
+      && docRef
+      && typeof docRef.createElement === 'function'
+    ) {
+      try {
+        const container = docRef.createElement('div');
+        for (let i = 0; i < sel.rangeCount; i += 1) {
+          const range = sel.getRangeAt(i);
+          if (range && typeof range.cloneContents === 'function') {
+            container.appendChild(range.cloneContents());
+          }
+        }
+        stripRubyAnnotations(container);
+        return String(container.innerText || container.textContent || '').trim();
+      } catch {
+        // Fall through to sel.toString()
+      }
+    }
+    return String(sel.toString ? sel.toString() : sel).trim();
+  }
+
   function selectLargestPrimaryContainer(doc) {
     let candidates = [];
     if (doc && typeof doc.querySelectorAll === 'function') {
@@ -156,6 +225,70 @@
     }
   }
 
+  function cloneJsonLdScript(liveNode, doc) {
+    if (!isJsonLdScript(liveNode)) return null;
+    const clone = doc.createElement('script');
+    clone.setAttribute('type', 'application/ld+json');
+    clone.textContent = liveNode.textContent || '';
+    return clone;
+  }
+
+  function cloneHeadNode(liveNode, tag, doc) {
+    if (tag === 'title') {
+      const clone = doc.createElement(tag);
+      copySafeAttributes(liveNode, clone, tag);
+      clone.textContent = liveNode.textContent || '';
+      return clone;
+    }
+    if (tag === 'meta') {
+      if (isSensitiveMeta(liveNode)) return null;
+      const clone = doc.createElement(tag);
+      copySafeAttributes(liveNode, clone, tag);
+      return clone;
+    }
+    if (tag === 'link' && isCanonicalLink(liveNode)) {
+      const clone = doc.createElement(tag);
+      copySafeAttributes(liveNode, clone, tag);
+      return clone;
+    }
+    if (tag === 'script') {
+      return cloneJsonLdScript(liveNode, doc);
+    }
+    return null;
+  }
+
+  function resolveShadowChildren(liveNode, tag, state) {
+    const entersMain = state.inMain
+      || tag === 'article'
+      || tag === 'main'
+      || String((liveNode.getAttribute && liveNode.getAttribute('role')) || '').toLowerCase() === 'main';
+
+    let shouldFlattenShadow = false;
+    if (liveNode.shadowRoot) {
+      if (entersMain) {
+        shouldFlattenShadow = true;
+      } else if (tag.includes('-')) {
+        shouldFlattenShadow = typeof state.shouldFlattenCustomShadows === 'function'
+          ? state.shouldFlattenCustomShadows()
+          : Boolean(state.flattenCustomShadows);
+      }
+    }
+
+    const childState = {
+      inHead: tag === 'head',
+      inMain: entersMain,
+      flattenCustomShadows: state.flattenCustomShadows,
+      shouldFlattenCustomShadows: state.shouldFlattenCustomShadows,
+      inShadow: shouldFlattenShadow || state.inShadow,
+    };
+
+    const sourceChildren = shouldFlattenShadow
+      ? (liveNode.shadowRoot.childNodes || [])
+      : (liveNode.childNodes || []);
+
+    return { sourceChildren, childState };
+  }
+
   function appendSanitizedChildren(targetClone, nodes, doc, win, state) {
     for (let i = 0; i < nodes.length; i += 1) {
       const node = nodes[i];
@@ -187,60 +320,10 @@
     }
   }
 
-  function cloneSanitizedNode(liveNode, doc, win, state) {
-    if (!liveNode) return null;
-    if (liveNode.nodeType === 3) {
-      return doc.createTextNode(liveNode.nodeValue || '');
-    }
-    if (liveNode.nodeType !== 1) {
-      return null;
-    }
-
-    const tag = String(liveNode.tagName || '').toLowerCase();
-    if (!tag) return null;
-
-    if (state.inHead) {
-      if (tag === 'title') {
-        const clone = doc.createElement(tag);
-        copySafeAttributes(liveNode, clone, tag);
-        clone.textContent = liveNode.textContent || '';
-        return clone;
-      }
-      if (tag === 'meta') {
-        if (isSensitiveMeta(liveNode)) return null;
-        const clone = doc.createElement(tag);
-        copySafeAttributes(liveNode, clone, tag);
-        return clone;
-      }
-      if (tag === 'link' && isCanonicalLink(liveNode)) {
-        const clone = doc.createElement(tag);
-        copySafeAttributes(liveNode, clone, tag);
-        return clone;
-      }
-      if (tag === 'script' && isJsonLdScript(liveNode)) {
-        const clone = doc.createElement('script');
-        clone.setAttribute('type', 'application/ld+json');
-        clone.textContent = liveNode.textContent || '';
-        return clone;
-      }
-      return null;
-    }
-
-    if (tag === 'meta' && isSensitiveMeta(liveNode)) {
-      return null;
-    }
-
-    if (tag === 'script') {
-      if (!isJsonLdScript(liveNode)) return null;
-      const clone = doc.createElement('script');
-      clone.setAttribute('type', 'application/ld+json');
-      clone.textContent = liveNode.textContent || '';
-      return clone;
-    }
-
-    if (STRIP_TAGS.has(tag)) {
-      return null;
-    }
+  function cloneBodyElement(liveNode, tag, doc, win, state) {
+    if (tag === 'meta' && isSensitiveMeta(liveNode)) return null;
+    if (tag === 'script') return cloneJsonLdScript(liveNode, doc);
+    if (STRIP_TAGS.has(tag)) return null;
 
     if (tag !== 'html' && tag !== 'body' && tag !== 'head' && isElementHidden(liveNode, win)) {
       const stub = doc.createElement(tag);
@@ -260,83 +343,27 @@
       return clone;
     }
 
-    const entersMain = state.inMain
-      || tag === 'article'
-      || tag === 'main'
-      || String((liveNode.getAttribute && liveNode.getAttribute('role')) || '').toLowerCase() === 'main';
-
-    let shouldFlattenShadow = false;
-    if (liveNode.shadowRoot) {
-      if (entersMain) {
-        shouldFlattenShadow = true;
-      } else if (tag.includes('-')) {
-        const flattenCustom = typeof state.shouldFlattenCustomShadows === 'function'
-          ? state.shouldFlattenCustomShadows()
-          : Boolean(state.flattenCustomShadows);
-        shouldFlattenShadow = flattenCustom;
-      }
-    }
-
-    const childState = {
-      inHead: tag === 'head',
-      inMain: entersMain,
-      flattenCustomShadows: state.flattenCustomShadows,
-      shouldFlattenCustomShadows: state.shouldFlattenCustomShadows,
-      inShadow: shouldFlattenShadow || state.inShadow,
-    };
-
-    const sourceChildren = shouldFlattenShadow
-      ? (liveNode.shadowRoot.childNodes || [])
-      : (liveNode.childNodes || []);
-
+    const { sourceChildren, childState } = resolveShadowChildren(liveNode, tag, state);
     appendSanitizedChildren(clone, sourceChildren, doc, win, childState);
     return clone;
   }
 
+  function cloneSanitizedNode(liveNode, doc, win, state) {
+    if (!liveNode) return null;
+    if (liveNode.nodeType === 3) {
+      return doc.createTextNode(liveNode.nodeValue || '');
+    }
+    if (liveNode.nodeType !== 1) return null;
+
+    const tag = String(liveNode.tagName || '').toLowerCase();
+    if (!tag) return null;
+    if (state.inHead) {
+      return cloneHeadNode(liveNode, tag, doc);
+    }
+    return cloneBodyElement(liveNode, tag, doc, win, state);
+  }
+
   function serializeDocumentForDiglota(doc, win) {
-    function stripRubyAnnotations(root) {
-      if (!root) return;
-      if (typeof root.querySelectorAll === 'function') {
-        const nodes = root.querySelectorAll('rt, rp');
-        for (let i = 0; i < nodes.length; i += 1) {
-          const el = nodes[i];
-          if (el && typeof el.remove === 'function') {
-            el.remove();
-          } else if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
-            el.parentNode.removeChild(el);
-          }
-        }
-        return;
-      }
-      if (Array.isArray(root.childNodes)) {
-        for (let i = root.childNodes.length - 1; i >= 0; i -= 1) {
-          const child = root.childNodes[i];
-          const tag = child && child.nodeType === 1 ? String(child.tagName || '').toLowerCase() : '';
-          if (tag === 'rt' || tag === 'rp') {
-            root.childNodes.splice(i, 1);
-          } else if (child && child.nodeType === 1) {
-            stripRubyAnnotations(child);
-          }
-        }
-      }
-    }
-
-    function extractTextWithoutRuby(node) {
-      if (!node) return '';
-      if (typeof node.cloneNode === 'function') {
-        try {
-          const clone = node.cloneNode(true);
-          if (clone) {
-            stripRubyAnnotations(clone);
-            return String(clone.innerText || clone.textContent || '').trim();
-          }
-        } catch {
-          // Fall back to direct text extraction when cloning fails.
-        }
-      }
-      return String(node.innerText || node.textContent || '').trim();
-    }
-
     let cachedBodyText = null;
     function getBodyText() {
       if (cachedBodyText === null) {
@@ -424,59 +451,6 @@
       };
     }
 
-    function stripSelectionRuby(root) {
-      if (!root) return;
-      if (typeof root.querySelectorAll === 'function') {
-        const nodes = root.querySelectorAll('rt, rp');
-        for (let i = 0; i < nodes.length; i += 1) {
-          const el = nodes[i];
-          if (el && typeof el.remove === 'function') {
-            el.remove();
-          } else if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
-            el.parentNode.removeChild(el);
-          }
-        }
-        return;
-      }
-      if (Array.isArray(root.childNodes)) {
-        for (let i = root.childNodes.length - 1; i >= 0; i -= 1) {
-          const child = root.childNodes[i];
-          const tag = child && child.nodeType === 1 ? String(child.tagName || '').toLowerCase() : '';
-          if (tag === 'rt' || tag === 'rp') {
-            root.childNodes.splice(i, 1);
-          } else if (child && child.nodeType === 1) {
-            stripSelectionRuby(child);
-          }
-        }
-      }
-    }
-
-    function extractSelectionText(sel, docRef) {
-      if (!sel) return '';
-      if (
-        typeof sel.rangeCount === 'number'
-        && sel.rangeCount > 0
-        && typeof sel.getRangeAt === 'function'
-        && docRef
-        && typeof docRef.createElement === 'function'
-      ) {
-        try {
-          const container = docRef.createElement('div');
-          for (let i = 0; i < sel.rangeCount; i += 1) {
-            const range = sel.getRangeAt(i);
-            if (range && typeof range.cloneContents === 'function') {
-              container.appendChild(range.cloneContents());
-            }
-          }
-          stripSelectionRuby(container);
-          return String(container.innerText || container.textContent || '').trim();
-        } catch {
-          // Fall through to sel.toString()
-        }
-      }
-      return String(sel.toString ? sel.toString() : sel).trim();
-    }
-
     let selectionText = '';
     let selectionCharCount = 0;
     try {
@@ -504,15 +478,26 @@
     };
   }
 
+  const exportedHelpers = {
+    serializeDocumentForDiglota,
+    captureCurrentPage,
+    UNSUPPORTED_PROTOCOLS,
+    cloneHeadNode,
+    cloneJsonLdScript,
+    cloneBodyElement,
+    resolveShadowChildren,
+    stripRubyAnnotations,
+  };
+
   globalScope.__diglotaSerializeDocument = serializeDocumentForDiglota;
   globalScope.__diglotaCapture = captureCurrentPage;
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { serializeDocumentForDiglota, captureCurrentPage };
+    module.exports = exportedHelpers;
   }
 
   if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     return captureCurrentPage(document, window);
   }
-  return { serializeDocumentForDiglota, captureCurrentPage };
+  return exportedHelpers;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

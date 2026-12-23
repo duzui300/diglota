@@ -7,6 +7,7 @@ export const APP_EVENTS = Object.freeze({
   WORD_SAVED: 'diglota:word-saved',
   LIBRARY_CHANGED: 'diglota:library-changed',
   READING_MODE_CHANGED: 'diglota:reading-mode-changed',
+  SWITCH_TO_PASTE: 'diglota:switch-to-paste',
 });
 
 export function emitEvent(type, detail) {
@@ -56,4 +57,12 @@ export function emitReadingModeChanged(readingMode) {
 
 export function onReadingModeChanged(handler) {
   return subscribeEvent(APP_EVENTS.READING_MODE_CHANGED, handler);
+}
+
+export function emitSwitchToPaste(detail) {
+  emitEvent(APP_EVENTS.SWITCH_TO_PASTE, detail);
+}
+
+export function onSwitchToPaste(handler) {
+  return subscribeEvent(APP_EVENTS.SWITCH_TO_PASTE, handler);
 }

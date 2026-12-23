@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   countSelectionWords,
+  findMatchingLanguagePair,
   primaryLangSubtag,
 } from '../../packages/ui/static/js/lib/text-utils.js';
 import {
@@ -17,11 +18,17 @@ import {
 } from '../../packages/ui/static/js/lib/theme.js';
 import {
   buildSettledJobNotification,
+  classifyJobTransition,
+  collectJobStatusTransitions,
   isActiveJobStatus,
   isSettledJobStatus,
   mergePolledJob,
   targetLabelForJob,
 } from '../../packages/ui/static/js/lib/job-status.js';
+import {
+  clearJobCardCache,
+  reconcileJobCards,
+} from '../../packages/ui/static/js/lib/job-list-reconciler.js';
 import { createPoller } from '../../packages/ui/static/js/lib/poller.js';
 
 describe('text-utils.js', () => {
@@ -39,6 +46,23 @@ describe('text-utils.js', () => {
     assert.equal(countSelectionWords('one two three four'), 4);
     assert.equal(countSelectionWords('東京に行ったとても楽しかった'), 7);
     assert.equal(countSelectionWords('a'.repeat(1200)), 240);
+  });
+
+  it('finds matching language pairs via findMatchingLanguagePair', () => {
+    const pairs = [
+      { id: 'en-es', base: { code: 'en' }, target: { code: 'es' } },
+      { id: 'fr-en', base: { code: 'fr' }, target: { code: 'en' } },
+      { id: 'ja-es', base: { code: 'ja' }, target: { code: 'es' } },
+      { id: 'fr-es', base: { code: 'fr' }, target: { code: 'es' } },
+    ];
+    // Already matches active base
+    assert.equal(findMatchingLanguagePair('en-US', 'en', 'es', pairs), null);
+    // Prefers keeping current target language (fr-es over fr-en)
+    assert.equal(findMatchingLanguagePair('fr-CA', 'en', 'es', pairs)?.id, 'fr-es');
+    // Falls back to first pair with detected base when target does not match
+    assert.equal(findMatchingLanguagePair('ja', 'en', 'de', pairs)?.id, 'ja-es');
+    // Unknown language returns null
+    assert.equal(findMatchingLanguagePair('ko', 'en', 'es', pairs), null);
   });
 });
 
@@ -198,5 +222,166 @@ describe('poller.js', () => {
     poller.stop();
     assert.equal(poller.isActive(), false);
     assert.equal(timers.size, 0);
+  });
+});
+
+describe('job-status transitions & job-list-reconciler.js', () => {
+  it('classifies single transitions and collects batch transitions', () => {
+    assert.deepEqual(
+      classifyJobTransition(null, { id: 'j1', status: 'running' }),
+      { settled: false, justSettled: false, justStarted: true, notificationKind: 'started' },
+    );
+    assert.deepEqual(
+      classifyJobTransition({ id: 'j1', status: 'running' }, { id: 'j1', status: 'done' }),
+      { settled: true, justSettled: true, justStarted: false, notificationKind: 'done' },
+    );
+    assert.deepEqual(
+      classifyJobTransition({ id: 'j1', status: 'done' }, { id: 'j1', status: 'done' }, { alreadyNotified: true }),
+      { settled: true, justSettled: false, justStarted: false, notificationKind: null },
+    );
+
+    const init = collectJobStatusTransitions(
+      new Map(),
+      [{ id: 'j1', status: 'running' }],
+      { initialized: false },
+    );
+    assert.equal(init.transitions.length, 0);
+    assert.equal(init.nextStatuses.get('j1'), 'running');
+
+    const step2 = collectJobStatusTransitions(
+      init.nextStatuses,
+      [
+        { id: 'j1', status: 'done' },
+        { id: 'j2', status: 'queued' },
+      ],
+      { initialized: true },
+    );
+    assert.deepEqual(
+      step2.transitions.map((t) => `${t.job.id}:${t.kind}`),
+      ['j1:done', 'j2:started'],
+    );
+  });
+
+  it('reconciles job cards incrementally while preserving details open state and focus', () => {
+    function makeNode(id, html, { detailsOpen = false } = {}) {
+      let focused = false;
+      const details = { open: detailsOpen };
+      const cancelBtn = {
+        dataset: { jobCancel: id },
+        disabled: false,
+        hidden: false,
+        focus() {
+          focused = true;
+          fakeDoc.activeElement = cancelBtn;
+        },
+        closest(sel) {
+          return sel === '[data-job-id]' ? card : null;
+        },
+      };
+      const card = {
+        dataset: { jobId: id },
+        _html: html,
+        parentNode: null,
+        _details: details,
+        _cancelBtn: cancelBtn,
+        _isFocused: () => focused,
+        querySelector(sel) {
+          if (sel === '.job-details') return details;
+          if (sel === '[data-job-cancel]' || sel.includes('[data-job-cancel]')) return cancelBtn;
+          return null;
+        },
+        remove() {
+          if (this.parentNode) {
+            const idx = this.parentNode.children.indexOf(this);
+            if (idx >= 0) this.parentNode.children.splice(idx, 1);
+            this.parentNode = null;
+          }
+        },
+      };
+      return card;
+    }
+
+    const container = {
+      children: [],
+      innerHTML: '',
+      contains(el) {
+        return this.children.some((c) => c === el || c._cancelBtn === el);
+      },
+      appendChild(node) {
+        node.parentNode = this;
+        this.children.push(node);
+      },
+      replaceChild(nextNode, oldNode) {
+        const idx = this.children.indexOf(oldNode);
+        if (idx >= 0) {
+          oldNode.parentNode = null;
+          nextNode.parentNode = this;
+          this.children[idx] = nextNode;
+        }
+      },
+      insertBefore(node, refNode) {
+        const existingIdx = this.children.indexOf(node);
+        if (existingIdx >= 0) this.children.splice(existingIdx, 1);
+        node.parentNode = this;
+        if (!refNode) {
+          this.children.push(node);
+          return;
+        }
+        const refIdx = this.children.indexOf(refNode);
+        if (refIdx >= 0) this.children.splice(refIdx, 0, node);
+        else this.children.push(node);
+      },
+      replaceChildren() {
+        this.children.forEach((c) => { c.parentNode = null; });
+        this.children = [];
+      },
+    };
+
+    const fakeDoc = {
+      activeElement: null,
+      createElement() {
+        return {
+          _html: '',
+          firstElementChild: null,
+          set innerHTML(val) {
+            this._html = val;
+            const match = val.match(/data-job-id="([^"]+)"/);
+            this.firstElementChild = makeNode(match ? match[1] : 'x', val);
+          },
+        };
+      },
+    };
+
+    reconcileJobCards(
+      container,
+      [{ id: 'j1', html: '<div data-job-id="j1">v1</div>', job: { id: 'j1', status: 'running' } }],
+      { doc: fakeDoc },
+    );
+    assert.equal(container.children.length, 1);
+    const firstCard = container.children[0];
+    firstCard._details.open = true;
+    fakeDoc.activeElement = firstCard._cancelBtn;
+
+    // Identical HTML keeps same DOM node
+    reconcileJobCards(
+      container,
+      [{ id: 'j1', html: '<div data-job-id="j1">v1</div>', job: { id: 'j1', status: 'running' } }],
+      { doc: fakeDoc },
+    );
+    assert.equal(container.children[0], firstCard);
+
+    // Changed HTML replaces node, retains details.open and restores focus to [data-job-cancel]
+    reconcileJobCards(
+      container,
+      [{ id: 'j1', html: '<div data-job-id="j1">v2</div>', job: { id: 'j1', status: 'running' } }],
+      { doc: fakeDoc },
+    );
+    assert.notEqual(container.children[0], firstCard);
+    assert.equal(container.children[0]._details.open, true);
+    assert.equal(container.children[0]._isFocused(), true);
+
+    clearJobCardCache(container);
+    reconcileJobCards(container, [], { doc: fakeDoc });
+    assert.equal(container.children.length, 0);
   });
 });

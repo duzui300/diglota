@@ -23,8 +23,8 @@ import {
 } from './lib/state.js';
 import { syncLanguageLabels } from './components/shell.js';
 import { invalidateImportOptions } from './components/import-controls.js';
+import { initSpeech } from './components/read-player.js';
 import {
-  initSpeech,
   reader,
   refreshVoices,
   stopReading,
@@ -44,12 +44,13 @@ import {
   isPaletteOpen,
   openPalette,
   openShortcutsModal,
+  registerPaletteActions,
 } from './components/palette.js';
 import { closeActivity, connectJobStream, initJobs, onJobUpdate } from './components/jobs.js';
 import { invalidateLibraryCache, viewLibrary } from './views/library.js';
 import { currentReaderProgress, hydrateInlineIpaCues, saveProgress, viewReader } from './views/reader.js';
 import { resetCardsState } from './views/cards.js';
-import { viewCards, viewReview } from './views/review.js';
+import { openCardsWithQuery, viewCards, viewReview } from './views/review.js';
 import { viewStats } from './views/stats.js';
 import { openImport, openSettings } from './modals/modals.js';
 
@@ -388,6 +389,7 @@ $$('.theme-switch button').forEach((button) =>
   button.addEventListener('click', () => savePref('theme', button.dataset.themeSet)));
 
 installGlobalErrorHandlers('ui');
+registerPaletteActions({ openImport, openSettings, openCardsWithQuery });
 initSpeech();
 initOverlays();
 initJobs();
