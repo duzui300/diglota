@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CDP_TIMEOUT_MS = 15000;
+const DEFAULT_CDP_STARTUP_TIMEOUT_MS = 25000;
+const DEFAULT_BROWSER_LAUNCH_ATTEMPTS = 3;
 const MAX_BACKEND_STDERR_BYTES = 64 * 1024;
 
 const args = process.argv.slice(2);
@@ -125,11 +127,70 @@ async function startMockRejectingLlmServer() {
   };
 }
 
-async function openCdp(port) {
-  const res = await waitForHttp(`http://127.0.0.1:${port}/json/list`, 15000);
-  const targets = await res.json();
-  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-  if (!pageTarget) throw new Error('No CDP page target available');
+async function waitForCdpPageTarget(port, timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAborted = null) {
+  const url = `http://127.0.0.1:${port}/json/list`;
+  const deadline = Date.now() + timeoutMs;
+  let lastDetail = '';
+  while (Date.now() < deadline) {
+    if (isAborted) {
+      const reason = isAborted();
+      if (reason) throw new Error(reason);
+    }
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const targets = await res.json();
+        const pageTarget = Array.isArray(targets)
+          ? targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
+          : null;
+        if (pageTarget) return pageTarget;
+        lastDetail = ' (CDP endpoint responded without a page target)';
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for ${url}${lastDetail}`);
+}
+
+function buildBrowserArgs(cdpPort, profileDir) {
+  const browserArgs = [
+    '--headless=new',
+    `--remote-debugging-port=${cdpPort}`,
+    '--disable-gpu',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--window-size=1440,900',
+    `--user-data-dir=${profileDir}`,
+  ];
+  if (process.platform === 'linux') {
+    browserArgs.push('--no-sandbox', '--disable-dev-shm-usage');
+  }
+  browserArgs.push('about:blank');
+  return browserArgs;
+}
+
+async function terminateProcess(proc) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  try {
+    proc.kill();
+  } catch {}
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill('SIGKILL'); } catch {}
+      }
+      resolve();
+    }, 1000);
+    if (typeof timer.unref === 'function') timer.unref();
+    proc.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+async function openCdp(port, { timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAborted = null } = {}) {
+  const pageTarget = await waitForCdpPageTarget(port, timeoutMs, isAborted);
 
   const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
@@ -848,6 +909,53 @@ async function runSuite(cdp, baseUrl) {
   check('zero console errors', cdp.consoleErrors.length === 0, cdp.consoleErrors.join('; '));
 }
 
+async function launchBrowserWithCdp(browserBin, tempRoot, maxAttempts = DEFAULT_BROWSER_LAUNCH_ATTEMPTS) {
+  let lastError = null;
+  let lastBrowserStderr = '';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const cdpPort = await findFreePort();
+    const profileDir = path.join(tempRoot, `chrome-profile-${attempt}`);
+    fs.mkdirSync(profileDir, { recursive: true });
+
+    const browserStderr = createBoundedBuffer();
+    let browserExitedEarly = null;
+    const browserProc = spawn(browserBin, buildBrowserArgs(cdpPort, profileDir), {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    browserProc.stderr?.on('data', (chunk) => browserStderr.append(chunk));
+    browserProc.once('error', (err) => {
+      browserExitedEarly = `Browser process failed to start: ${err.message}`;
+    });
+    browserProc.once('exit', (code, signal) => {
+      browserExitedEarly = `Browser process exited before CDP was ready (code=${code}, signal=${signal})`;
+    });
+
+    try {
+      const cdp = await openCdp(cdpPort, {
+        timeoutMs: DEFAULT_CDP_STARTUP_TIMEOUT_MS,
+        isAborted: () => browserExitedEarly,
+      });
+      return { browserProc, cdp, browserStderr };
+    } catch (err) {
+      lastError = err;
+      lastBrowserStderr = browserStderr.text().trim();
+      await terminateProcess(browserProc);
+      if (attempt < maxAttempts) {
+        console.warn(
+          `CDP browser launch attempt ${attempt}/${maxAttempts} failed (${err.message}); retrying...`
+        );
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+  }
+
+  if (lastBrowserStderr) {
+    console.error('\n--- Captured browser stderr ---\n' + lastBrowserStderr + '\n--- End browser stderr ---');
+  }
+  throw lastError;
+}
+
 async function main() {
   let serverProc = null;
   let browserProc = null;
@@ -857,9 +965,7 @@ async function main() {
   let runError = null;
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'diglota-ui-verify-'));
   const dataDir = path.join(tempRoot, 'data');
-  const profileDir = path.join(tempRoot, 'chrome-profile');
   fs.mkdirSync(dataDir, { recursive: true });
-  fs.mkdirSync(profileDir, { recursive: true });
 
   try {
     let baseUrl = externalUrl;
@@ -894,19 +1000,7 @@ async function main() {
     }
 
     const browserBin = findBrowser();
-    const cdpPort = await findFreePort();
-    browserProc = spawn(browserBin, [
-      '--headless=new',
-      `--remote-debugging-port=${cdpPort}`,
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--window-size=1440,900',
-      `--user-data-dir=${profileDir}`,
-      'about:blank',
-    ], { stdio: 'ignore' });
-
-    cdp = await openCdp(cdpPort);
+    ({ browserProc, cdp } = await launchBrowserWithCdp(browserBin, tempRoot));
     console.log(`Diglota UI verify (${baseUrl})`);
     await runSuite(cdp, baseUrl);
   } catch (err) {
