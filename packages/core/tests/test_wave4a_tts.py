@@ -373,9 +373,9 @@ def test_tts_voices_ttl_cache_refresh_negative_cache_and_isolation(tmp_path: Pat
         assert [v["id"] for v in r3.json()["voices"]] == ["ef_dora", "af_heart"]
         assert len(upstream_calls) == 1
 
-        # ?refresh=1 bypasses cache and updates cached voices
+        # POST /api/tts/voices/probe with refresh=True bypasses cache and updates cached voices
         mode[0] = "ok_v2"
-        r_ref = client.get("/api/tts/voices?refresh=1")
+        r_ref = client.post("/api/tts/voices/probe", json={"refresh": True})
         assert r_ref.status_code == 200
         assert [v["id"] for v in r_ref.json()["voices"]] == ["bf_emma"]
         assert len(upstream_calls) == 2
@@ -1462,7 +1462,10 @@ def test_wave12a_voices_probe_diagnostics_candidate_lookup_and_browser_neural(tm
     assert test_res.status_code == 400
 
     # 2. Candidate preset discovery rejects invalid URL schemes
-    bad_res = client.get("/api/tts/voices", params={"provider": "kokoro", "base_url": "file:///etc/passwd"})
+    bad_res = client.post(
+        "/api/tts/voices/probe",
+        json={"provider": "kokoro", "base_url": "file:///etc/passwd"},
+    )
     assert bad_res.status_code == 400
 
     # 3. Unreachable local server reports reachable=False, fallback_used=True, and non-empty error
@@ -1470,9 +1473,9 @@ def test_wave12a_voices_probe_diagnostics_candidate_lookup_and_browser_neural(tm
         raise net.NetError("Connection refused on 127.0.0.1:8880", status_code=None)
 
     with mock.patch("app.tts.net.http_request", side_effect=fail_http_request):
-        probe_fail = client.get(
-            "/api/tts/voices",
-            params={"provider": "kokoro", "base_url": "http://localhost:8880/v1", "refresh": "true"},
+        probe_fail = client.post(
+            "/api/tts/voices/probe",
+            json={"provider": "kokoro", "base_url": "http://localhost:8880/v1", "refresh": True},
         )
         assert probe_fail.status_code == 200
         data = probe_fail.json()
@@ -1493,9 +1496,9 @@ def test_wave12a_voices_probe_diagnostics_candidate_lookup_and_browser_neural(tm
         )
 
     with mock.patch("app.tts.net.http_request", side_effect=ok_http_request):
-        probe_ok = client.get(
-            "/api/tts/voices",
-            params={"provider": "kokoro", "base_url": "http://localhost:8880/v1", "refresh": "true"},
+        probe_ok = client.post(
+            "/api/tts/voices/probe",
+            json={"provider": "kokoro", "base_url": "http://localhost:8880/v1", "refresh": True},
         )
         assert probe_ok.status_code == 200
         ok_data = probe_ok.json()

@@ -26,6 +26,12 @@ class TTSTestBody(BaseModel):
     text: str | None = Field(default=None, max_length=500)
 
 
+class TTSVoicesProbeBody(BaseModel):
+    provider: str | None = Field(default=None, max_length=64)
+    base_url: str | None = Field(default=None, max_length=2048)
+    refresh: bool = False
+
+
 class TTSVoiceItem(BaseModel):
     id: str
     name: str | None = None

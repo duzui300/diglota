@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
@@ -209,20 +210,32 @@ def sample_sentence_for(lang_code: str) -> str:
     return SAMPLE_SENTENCES.get(code, SAMPLE_SENTENCES["en"])
 
 
+def _endpoint_url(base_url: str, *, suffix: str, replace_suffix: str | None = None) -> str:
+    cleaned = (base_url or "").strip()
+    parsed = urllib.parse.urlsplit(cleaned)
+    if not parsed.scheme or not parsed.netloc:
+        base = cleaned.rstrip("/")
+        if replace_suffix and base.endswith(replace_suffix):
+            return base[: -len(replace_suffix)] + suffix
+        if base.endswith(suffix):
+            return base
+        return f"{base}{suffix}"
+    path = (parsed.path or "").rstrip("/")
+    if replace_suffix and path.endswith(replace_suffix):
+        new_path = path[: -len(replace_suffix)] + suffix
+    elif path.endswith(suffix):
+        new_path = path
+    else:
+        new_path = f"{path}{suffix}"
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, "", ""))
+
+
 def speech_endpoint_url(base_url: str) -> str:
-    cleaned = (base_url or "").strip().rstrip("/")
-    if cleaned.endswith("/audio/speech"):
-        return cleaned
-    return f"{cleaned}/audio/speech"
+    return _endpoint_url(base_url, suffix="/audio/speech")
 
 
 def voices_endpoint_url(base_url: str) -> str:
-    cleaned = (base_url or "").strip().rstrip("/")
-    if cleaned.endswith("/audio/speech"):
-        return cleaned[: -len("/speech")] + "/voices"
-    if cleaned.endswith("/audio/voices"):
-        return cleaned
-    return f"{cleaned}/audio/voices"
+    return _endpoint_url(base_url, suffix="/audio/voices", replace_suffix="/audio/speech")
 
 
 def cache_key_for(
