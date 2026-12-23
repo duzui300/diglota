@@ -8,7 +8,7 @@ import {
   splitTargetTokens,
   targetTextAttrs,
 } from '../../lib/language.js';
-import { isFocusTermSaved, isSpanMature, wordMastery } from './vocab-actions.js';
+import { focusSaveButtonState, isFocusTermSaved, isSpanMature, wordMastery } from './vocab-actions.js';
 
 export function splitIntoRuns(spans, pair = null) {
   const runs = [];
@@ -79,6 +79,11 @@ export function sliceRunAnnotations(span, runOffset, runLength) {
   return out;
 }
 
+function isAdaptiveRubyActive(aidKind) {
+  if (typeof document === 'undefined' || !aidKind) return false;
+  return Boolean(document.body?.classList?.contains?.(`aid-${aidKind}-adaptive`));
+}
+
 export function renderAnnotatedText(text, annotations, {
   isTarget, lang, knownStages, savedSet, pair = null, precomputedTokens = null,
 }) {
@@ -86,6 +91,7 @@ export function renderAnnotatedText(text, annotations, {
     return isTarget ? targetWordsHtml(text, knownStages, savedSet, pair, precomputedTokens) : escapeHtml(text);
   }
   const aidKind = aidClassForLang(lang, pair);
+  const adaptiveBaseRuby = !isTarget && isAdaptiveRubyActive(aidKind);
   const parts = [];
   let cursor = 0;
   for (const ann of annotations) {
@@ -95,12 +101,17 @@ export function renderAnnotatedText(text, annotations, {
       parts.push(isTarget ? targetWordsHtml(plain, knownStages, savedSet, pair) : escapeHtml(plain));
     }
     const baseText = text.slice(ann.start, ann.end);
-    const rubyHtml = `<ruby class="aid-${aidKind}">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`;
+    const escapedBase = escapeHtml(baseText);
+    const escapedAidKind = escapeHtml(aidKind);
+    const rubyHtml = `<ruby class="aid-${escapedAidKind}">${escapedBase}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`;
     if (isTarget) {
       const cleanWord = baseText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || baseText.trim();
       parts.push(wordSpanHtml(cleanWord, rubyHtml, knownStages, savedSet, pair));
     } else {
-      parts.push(`<ruby class="aid-${aidKind}" tabindex="0">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
+      const triggerAttrs = adaptiveBaseRuby
+        ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle ${escapedAidKind} reading for ${escapedBase}"`
+        : '';
+      parts.push(`<ruby class="aid-${escapedAidKind}"${triggerAttrs}>${escapedBase}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
     }
     cursor = ann.end;
   }
@@ -191,12 +202,13 @@ export function renderToc(article) {
 }
 
 function defaultFocusItemHtml(f, langDir, alreadySaved) {
+  const btn = focusSaveButtonState(f.es, alreadySaved);
   return `
       <div class="vocab-item">
         <div class="vocab-body">
           <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
-        <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${alreadySaved ? ' disabled' : ''}>${alreadySaved ? 'Saved' : 'Save'}</button>
+        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' disabled' : ''}>${escapeHtml(btn.text)}</button>
       </div>`;
 }
 

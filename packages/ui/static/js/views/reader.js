@@ -2,14 +2,16 @@ import { $, $$, announce, escapeHtml, hostOf, safeHttpUrl, toast } from '../lib/
 import { api, ensureGlossary } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { emitLibraryChanged, emitWordSaved, onReadingModeChanged } from '../lib/events.js';
+import { hasOpenOverlay } from '../lib/focus.js';
 import {
   applyPrefs,
   prefs,
   refreshDuePill,
   registerRouteCleanup,
   setActiveTab,
+  setReaderPair,
 } from '../lib/state.js';
-import { clearReadingModeClasses, syncLanguageLabels } from '../components/shell.js';
+import { clearReadingModeClasses, syncAdaptiveRubyTriggers, syncLanguageLabels } from '../components/shell.js';
 import {
   pauseReading,
   readAloud,
@@ -41,9 +43,11 @@ import {
   sentenceContextAround,
 } from './reader/prose-renderer.js';
 import {
+  applyFocusSaveButtonState,
   applySavedWordToProseState,
   buildProseWordIndex,
   findWordInProse,
+  focusSaveButtonState,
   hydrateInlineIpaCuesForState,
   normalizeKnownStages,
   quickSaveWordAction,
@@ -141,19 +145,70 @@ export async function quickSaveWord(wordEl, slug, options = {}) {
   });
 }
 
+const ADAPTIVE_RUBY_KINDS = ['furigana', 'pinyin', 'hanja'];
+
 function renderFocusVocabItem(f, langDir, alreadySaved) {
+  const btn = focusSaveButtonState(f.es, alreadySaved);
   return `
       <div class="vocab-item">
         <div class="vocab-body">
           <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
-        <button type="button" class="btn ghost xs add" title="Save to your deck" aria-label="Save ${escapeHtml(f.es)} to your deck" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${alreadySaved ? ' disabled' : ''}>${alreadySaved ? 'Saved' : 'Save'}</button>
+        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' disabled' : ''}>${escapeHtml(btn.text)}</button>
       </div>`;
 }
 
-function toggleGlossPeek(glossEl) {
-  const expanded = glossEl.classList.toggle('gloss-peek');
-  glossEl.setAttribute('aria-expanded', String(expanded));
+function setAidPeek(el, expanded) {
+  if (!el) return false;
+  const next = Boolean(expanded);
+  el.classList?.toggle?.('aid-peek', next);
+  if (el.classList?.contains?.('gloss-known')) {
+    el.classList.toggle('gloss-peek', next);
+  }
+  if (el.hasAttribute?.('aria-expanded')) {
+    el.setAttribute('aria-expanded', String(next));
+  }
+  return next;
+}
+
+function toggleAidPeek(el) {
+  if (!el) return false;
+  const isOpen = Boolean(el.classList?.contains?.('aid-peek') || el.classList?.contains?.('gloss-peek'));
+  return setAidPeek(el, !isOpen);
+}
+
+function dismissAllAidPeeks(prose, { except = null } = {}) {
+  if (!prose || typeof prose.querySelectorAll !== 'function') return false;
+  const active = $$('.aid-peek, .gloss-peek', prose);
+  let dismissed = false;
+  for (const el of active) {
+    if (except && (el === except || el.contains?.(except))) continue;
+    setAidPeek(el, false);
+    dismissed = true;
+  }
+  return dismissed;
+}
+
+function rubyKindForElement(rubyEl) {
+  if (!rubyEl) return '';
+  if (rubyEl.dataset?.aidKind) return rubyEl.dataset.aidKind;
+  for (const kind of ADAPTIVE_RUBY_KINDS) {
+    if (rubyEl.classList?.contains?.(`aid-${kind}`)) return kind;
+  }
+  return '';
+}
+
+function isAdaptiveRubyKindActive(kind) {
+  if (!kind || typeof document === 'undefined') return false;
+  return Boolean(document.body?.classList?.contains?.(`aid-${kind}-adaptive`));
+}
+
+function hasHiddenAdaptiveRuby(wordEl) {
+  if (!wordEl || !wordEl.classList?.contains?.('stage-mature')) return false;
+  if (wordEl.classList?.contains?.('aid-peek')) return false;
+  const ruby = wordEl.querySelector?.('ruby');
+  const kind = rubyKindForElement(ruby);
+  return isAdaptiveRubyKindActive(kind);
 }
 
 function openWordLookup(wordEl, slug, pair) {
@@ -169,7 +224,21 @@ function openWordLookup(wordEl, slug, pair) {
 }
 
 function wireProseInteractions(prose, slug, pair) {
+  let lastPointerType = '';
+
+  prose.addEventListener('pointerdown', (event) => {
+    lastPointerType = event?.pointerType || '';
+  });
+
+  prose.addEventListener('touchstart', () => {
+    lastPointerType = 'touch';
+  }, { passive: true });
+
   prose.addEventListener('click', (event) => {
+    const pointerType = event?.pointerType || lastPointerType;
+    lastPointerType = '';
+    const isTouch = pointerType === 'touch' || pointerType === 'pen';
+
     const playBtn = event.target.closest('.sent-play');
     if (playBtn) {
       event.preventDefault();
@@ -181,7 +250,13 @@ function wireProseInteractions(prose, slug, pair) {
     const glossEl = event.target.closest('.gloss.gloss-known');
     if (glossEl) {
       event.preventDefault();
-      toggleGlossPeek(glossEl);
+      toggleAidPeek(glossEl);
+      return;
+    }
+    const baseRuby = event.target.closest('.en ruby');
+    if (baseRuby && isAdaptiveRubyKindActive(rubyKindForElement(baseRuby))) {
+      event.preventDefault();
+      toggleAidPeek(baseRuby);
       return;
     }
     if (event.altKey) {
@@ -201,6 +276,12 @@ function wireProseInteractions(prose, slug, pair) {
     }
     if (window.getSelection()?.toString().trim()) return;
     if (consumeDismissedPopoverAnchor(wordEl)) return;
+    if (isTouch && hasHiddenAdaptiveRuby(wordEl)) {
+      event.preventDefault();
+      dismissAllAidPeeks(prose, { except: wordEl });
+      setAidPeek(wordEl, true);
+      return;
+    }
     openWordLookup(wordEl, slug, pair);
   });
 
@@ -209,7 +290,13 @@ function wireProseInteractions(prose, slug, pair) {
     const glossEl = event.target.closest('.gloss.gloss-known');
     if (glossEl) {
       event.preventDefault();
-      toggleGlossPeek(glossEl);
+      toggleAidPeek(glossEl);
+      return;
+    }
+    const baseRuby = event.target.closest('.en ruby');
+    if (baseRuby && isAdaptiveRubyKindActive(rubyKindForElement(baseRuby))) {
+      event.preventDefault();
+      toggleAidPeek(baseRuby);
       return;
     }
     const wordEl = event.target.closest('.w');
@@ -242,8 +329,7 @@ function wireRailAndActions(slug, pair) {
         applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
         emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
       }
-      button.textContent = 'Saved';
-      button.disabled = true;
+      applyFocusSaveButtonState(button, term, true);
       toast(`Saved “${term}”. Your deck now holds ${result.total} words.`);
       refreshDuePill();
     } catch (err) { toast(err.message, 'err'); }
@@ -292,6 +378,7 @@ function wireReader(article, pair = null) {
   const slug = article.slug;
   const prose = $('#prose');
   if (readerState) readerState.wordIndex = buildProseWordIndex(prose, pair);
+  syncAdaptiveRubyTriggers(prose);
 
   wireProseInteractions(prose, slug, pair);
   wireRailAndActions(slug, pair);
@@ -314,10 +401,24 @@ function wireReader(article, pair = null) {
     prose.setAttribute('dir', proseDirection(mode, pair || undefined));
   };
   const handleReaderKeydown = createReaderKeydownHandler({ pair });
+  const handlePeekDismissKeydown = (event) => {
+    if (event?.key !== 'Escape' || hasOpenOverlay()) return;
+    if (dismissAllAidPeeks(prose)) {
+      event.preventDefault?.();
+    }
+  };
+  const handlePeekOutsideClick = (event) => {
+    const target = event?.target || null;
+    if (!target) return;
+    const interactivePeek = target.closest?.('.aid-peek, .gloss-peek');
+    dismissAllAidPeeks(prose, { except: interactivePeek });
+  };
 
   // Sync #prose dir when diglota:reading-mode-changed fires.
   const unsubscribeReadingMode = onReadingModeChanged(handleReadingModeChanged);
   document.addEventListener?.('keydown', handleReaderKeydown);
+  document.addEventListener?.('keydown', handlePeekDismissKeydown);
+  document.addEventListener?.('click', handlePeekOutsideClick);
   window.addEventListener('scroll', scrollCtl.onScroll, { passive: true });
 
   const detachListeners = () => {
@@ -325,6 +426,8 @@ function wireReader(article, pair = null) {
     scrollCtl.cleanupToc();
     unsubscribeReadingMode();
     document.removeEventListener?.('keydown', handleReaderKeydown);
+    document.removeEventListener?.('keydown', handlePeekDismissKeydown);
+    document.removeEventListener?.('click', handlePeekOutsideClick);
     window.removeEventListener('scroll', scrollCtl.onScroll);
     if (readerState) readerState.wordIndex = null;
   };
@@ -334,7 +437,9 @@ function wireReader(article, pair = null) {
     saveProgress(slug, false);
     stopReading({ announceStatus: false });
     setSpeechPair(null);
+    setReaderPair(null);
     syncLanguageLabels();
+    applyPrefs();
     hideSelectionBar();
     activeScrollCleanup = null;
   });
@@ -423,6 +528,7 @@ export async function viewReader(slug) {
     scrollRestored: false,
   };
   setSpeechPair(articlePair);
+  setReaderPair(articlePair);
   syncReaderModeLabels(articlePair);
   clearReadingModeClasses();
   applyPrefs();

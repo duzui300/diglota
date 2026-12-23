@@ -1,4 +1,3 @@
-import { escapeRegExp } from './dom.js';
 import {
   baseCode,
   getLanguagePair,
@@ -127,6 +126,10 @@ export function formatBrowserVoiceLabel(voice) {
   return `${name}${langTag}${onlineTag}`;
 }
 
+function matchesLocalePrefix(lang, prefix) {
+  return Boolean(prefix) && (lang === prefix || lang.startsWith(`${prefix}-`));
+}
+
 export function scoreVoice(voice, roleOrProfile = 'target', options = {}) {
   if (!voice) return -1;
   const rawLang = normalizeLocaleTag(voice.lang);
@@ -148,8 +151,7 @@ export function scoreVoice(voice, roleOrProfile = 'target', options = {}) {
   if (exactIdx >= 0) {
     localeScore = 100 - Math.min(exactIdx * 6, 30);
   } else if (code) {
-    const prefixRe = new RegExp(`^${escapeRegExp(code)}(?:$|-)`, 'i');
-    if (prefixRe.test(vLang)) {
+    if (matchesLocalePrefix(vLang, code)) {
       const regionMatch = specific.some((loc) => {
         const region = loc.split('-')[1];
         return region && vLang.includes(`-${region}`);
@@ -161,8 +163,7 @@ export function scoreVoice(voice, roleOrProfile = 'target', options = {}) {
     for (let i = 0; i < locales.length; i += 1) {
       const want = normalize(locales[i]);
       if (!want) continue;
-      const re = new RegExp(`^${escapeRegExp(want)}(?:$|-)`, 'i');
-      if (re.test(vLang)) {
+      if (matchesLocalePrefix(vLang, want)) {
         localeScore = 55 - Math.min(i * 4, 20);
         break;
       }
