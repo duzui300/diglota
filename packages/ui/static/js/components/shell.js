@@ -135,11 +135,13 @@ export function syncLanguageLabels() {
   const availableProfiles = getAvailableProfiles();
 
   if (document.documentElement) {
-    document.documentElement.lang = baseCode();
+    document.documentElement.lang = 'en';
   }
   const tName = targetName();
   const bName = baseName();
-  document.title = `Diglota: ${pairLabel(activePair)}`;
+  if (!document.title || document.title === 'Diglota' || document.title.startsWith('Diglota:')) {
+    document.title = `Diglota: ${pairLabel(activePair)}`;
+  }
 
   const btnFade = document.getElementById('btn-mode-fade');
   if (btnFade) {

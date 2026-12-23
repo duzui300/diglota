@@ -3,8 +3,8 @@ import { api, localEntry } from '../lib/api.js';
 import { emitWordSaved } from '../lib/events.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { getLanguagePair, setTargetLang, targetDirAttr, targetLangAttr } from '../lib/language.js';
-import { restoreFocus, saveFocus } from '../lib/focus.js';
+import { getLanguagePair, setTargetLang, targetTextAttrs } from '../lib/language.js';
+import { bindOverlayFocus, restoreFocus, saveFocus } from '../lib/focus.js';
 import { createFrameScheduler, streamSse } from '../lib/sse.js';
 
 export { createFrameScheduler };
@@ -102,6 +102,10 @@ export function closePopover({ restore = true } = {}) {
 }
 
 export function initPopoverListeners() {
+  const popEl = $('#popover');
+  if (popEl) {
+    bindOverlayFocus(popEl);
+  }
   $('#pop-close')?.addEventListener('click', () => closePopover());
   // Capture-phase mousedown closes before a click on another word reopens.
   document.addEventListener('mousedown', (event) => {
@@ -141,6 +145,7 @@ export function showLookupPanel(term, anchor, statusMessage = 'Asking the tutor�
   popoverAnchor = anchor;
   const popTerm = $('#pop-term');
   popTerm.removeAttribute('lang');
+  popTerm.removeAttribute('dir');
   popTerm.textContent = term.length > 60 ? `${term.slice(0, 60)}…` : term;
   $('#pop-sub').textContent = 'working…';
   $('#pop-body').innerHTML = '<div class="loading"><span class="spinner" aria-hidden="true"></span> asking the tutor</div>';
@@ -310,7 +315,7 @@ function restorePopoverFocus(pop, focusWasInPopover, activeId) {
 
 function buildEntryBodyHtml(data, provisional, pair = null) {
   const p = pair || undefined;
-  const langDir = `${targetLangAttr(p)}${targetDirAttr(p)}`;
+  const langDir = targetTextAttrs(p);
   const bits = [];
   if (data.looked_up_before > 1) {
     bits.push(`<div class="nudge">You have looked this up ${data.looked_up_before} times.

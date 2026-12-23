@@ -447,12 +447,23 @@ export function baseLangAttr(pair = activePair) {
   return `lang="${escapeHtml(baseCode(pair))}"`;
 }
 
+export function targetTextAttrs(pair = activePair) {
+  return `lang="${escapeHtml(targetCode(pair))}" dir="${targetDirection(pair)}"`;
+}
+
+export function baseTextAttrs(pair = activePair) {
+  return `lang="${escapeHtml(baseCode(pair))}" dir="${baseDirection(pair)}"`;
+}
+
 export function setTargetLang(el, pair = activePair) {
   if (el && typeof el.setAttribute === 'function') {
     el.setAttribute('lang', targetCode(pair));
+    el.setAttribute('dir', targetDirection(pair));
   }
   return el;
 }
+
+export const setTargetTextAttrs = setTargetLang;
 
 export function accentChars() {
   const raw = String((activePair && activePair.target && activePair.target.accent_chars) || '');
@@ -1237,7 +1248,7 @@ export function dictionaryForm(card) {
   const term = String((card && card.term) || '').trim();
   if (!lemma || !term || foldForCompare(lemma) === foldForCompare(term)) return '';
   const label = String((card && card.pos) || '').toLowerCase() === 'verb' ? 'infinitive' : 'dictionary form';
-  return `<div class="form-of">${escapeHtml(label)} <b ${targetLangAttr()}>${escapeHtml(lemma)}</b></div>`;
+  return `<div class="form-of">${escapeHtml(label)} <b ${targetTextAttrs()}>${escapeHtml(lemma)}</b></div>`;
 }
 
 export function highlightIn(sentence, term) {

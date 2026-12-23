@@ -124,7 +124,10 @@ export async function preloadArticleGlossary(slug) {
 
 export async function ensureGlossary(slug = null) {
   const activeSlug = slug || currentReaderSlug();
-  const articlePromise = activeSlug ? preloadArticleGlossary(activeSlug) : null;
+  const tasks = [];
+  if (activeSlug) {
+    tasks.push(preloadArticleGlossary(activeSlug));
+  }
   if (!glossaryIndex) {
     if (!glossaryLoading) {
       const req = api('/api/glossary')
@@ -143,9 +146,9 @@ export async function ensureGlossary(slug = null) {
         });
       glossaryLoading = req;
     }
-    await glossaryLoading;
+    tasks.push(glossaryLoading);
   }
-  if (articlePromise) await articlePromise;
+  if (tasks.length) await Promise.all(tasks);
   return glossaryIndex || {};
 }
 

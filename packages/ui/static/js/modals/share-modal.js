@@ -6,9 +6,8 @@ import {
   getLanguagePair,
   pairLabel,
   resolveLanguagePair,
-  targetDirAttr,
-  targetLangAttr,
   targetName,
+  targetTextAttrs,
 } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 import { findPairById } from './import-modal.js';
@@ -158,7 +157,7 @@ function buildShareWarnings(report, { isCrossPair, lessonPairName, activePair })
 export function buildShareTeachesHtml(teaches, lessonPair = null) {
   if (!teaches.length) return '';
   const pair = lessonPair || getLanguagePair();
-  const attrs = `${targetLangAttr(pair)}${targetDirAttr(pair)}`;
+  const attrs = targetTextAttrs(pair);
   const chips = teaches.slice(0, 14)
     .map((t) => `<span class="chip"><span ${attrs}>${escapeHtml(t.es)}</span>${t.en ? ` <span class="muted">${escapeHtml(t.en)}</span>` : ''}</span>`)
     .join('');

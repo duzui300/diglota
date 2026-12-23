@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   STAGE_ORDER,
@@ -8,7 +8,7 @@ import {
   statusInfo,
 } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { baseName, foldForCompare, targetDirAttr, targetLangAttr, targetName } from '../lib/language.js';
+import { baseName, foldForCompare, targetName, targetTextAttrs } from '../lib/language.js';
 import { aidChipsHtml, cardsShellHtml, dueText, leechBadgeHtml } from './study-tabs.js';
 
 const DECK_PAGE_SIZE = 100;
@@ -18,11 +18,11 @@ let cardsState = {
 };
 let cardsFetchGen = 0;
 let cardsAbortController = null;
-const cardArmTimers = new Set();
+const cardConfirmCleanups = new Set();
 
-function clearCardArmTimers() {
-  for (const id of cardArmTimers) clearTimeout(id);
-  cardArmTimers.clear();
+function clearCardConfirmCleanups() {
+  for (const cleanup of cardConfirmCleanups) cleanup();
+  cardConfirmCleanups.clear();
 }
 
 function visibleCards() {
@@ -45,7 +45,7 @@ function cardEditRowHtml(card) {
   return `<div class="deck-row is-editing" data-word-id="${id}">
     <div class="deck-edit-head">
       <div class="deck-edit-title">
-        <span class="es" ${targetLangAttr()}${targetDirAttr()}>${escapeHtml(card.term)}</span>
+        <span class="es" ${targetTextAttrs()}>${escapeHtml(card.term)}</span>
         <span class="small muted">${escapeHtml(metaParts)}</span>
       </div>
       <span class="deck-edit-badge">Editing</span>
@@ -58,7 +58,7 @@ function cardEditRowHtml(card) {
           <input type="text" id="edit-pos-${id}" name="pos" value="${escapeHtml(card.pos || '')}" placeholder="noun, verb, phrase…"></div>
       </div>
       <div class="deck-edit-field"><label for="edit-context-${id}">Context sentence</label>
-        <input type="text" id="edit-context-${id}" name="context" ${targetLangAttr()} value="${escapeHtml(card.context || '')}" placeholder="Example sentence"></div>
+        <input type="text" id="edit-context-${id}" name="context" ${targetTextAttrs()} value="${escapeHtml(card.context || '')}" placeholder="Example sentence"></div>
       <div class="deck-edit-field"><label for="edit-note-${id}">Note</label>
         <input type="text" id="edit-note-${id}" name="note" value="${escapeHtml(card.note || '')}" placeholder="Grammar or study note"></div>
       <div class="deck-edit-actions">
@@ -80,15 +80,15 @@ function cardRowHtml(card) {
   const lapses = card.lapses ? `, ${card.lapses} missed` : '';
   return `<div class="deck-row" data-word-id="${escapeHtml(card.id)}">
     <div class="deck-word">
-      <div class="deck-word-head"${targetDirAttr()}>
-        <button type="button" class="btn-link es" ${targetLangAttr()}${targetDirAttr()} data-hear="${escapeHtml(card.term)}"
+      <div class="deck-word-head">
+        <button type="button" class="btn-link es" ${targetTextAttrs()} data-hear="${escapeHtml(card.term)}"
                 title="Hear it">${escapeHtml(card.term)}</button>
         ${aidChipsHtml(card, 'deck-aid', 'deck-aid-ipa')}
         ${leechBadgeHtml(card)}
       </div>
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
-        <span ${targetLangAttr()}>${escapeHtml(lemma)}</span></div>` : ''}
-      ${card.context ? `<div class="deck-context" ${targetLangAttr()}>${escapeHtml(card.context)}</div>` : ''}
+        <span ${targetTextAttrs()}>${escapeHtml(lemma)}</span></div>` : ''}
+      ${card.context ? `<div class="deck-context" ${targetTextAttrs()}>${escapeHtml(card.context)}</div>` : ''}
       ${card.note ? `<div class="deck-note">Note: ${escapeHtml(card.note)}</div>` : ''}
     </div>
     <div class="deck-gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
@@ -178,13 +178,13 @@ function buildPaginationHtml() {
   const label = cardsState.rows.length
     ? `Showing ${pageStart}–${pageEnd} of ${cardsState.matched} ${unit}`
     : `${cardsState.matched} ${unit} total`;
-  return `<div class="deck-pagination" aria-label="Saved words pagination">
+  return `<nav class="deck-pagination" aria-label="Saved words pagination">
     <span class="small muted">${label}</span>
     <div class="row">
       <button type="button" class="btn ghost sm" id="cards-prev" ${cardsState.offset > 0 ? '' : 'disabled'}>Previous</button>
       <button type="button" class="btn ghost sm" id="cards-next" ${pageEnd < cardsState.matched ? '' : 'disabled'}>Next</button>
     </div>
-  </div>`;
+  </nav>`;
 }
 
 function emptyCardsMessage() {
@@ -258,68 +258,46 @@ function focusAfterDelete(host, deletedIndex) {
 
 function wireCardDropButtons(host) {
   $$('[data-drop-card]', host).forEach((button) => {
-    let armTimer = null;
-    const defaults = {
-      text: button.textContent || '✕',
-      aria: button.getAttribute('aria-label') || 'Remove',
-      title: button.title || 'Remove',
-    };
-    const disarm = () => {
-      button.dataset.armed = '0';
-      button.classList.remove('danger');
-      button.textContent = defaults.text;
-      button.setAttribute('aria-label', defaults.aria);
-      button.title = defaults.title;
-    };
-    button.addEventListener('click', async () => {
-      const id = button.dataset.dropCard;
-      const row = cardsState.rows.find((item) => String(item.id) === String(id));
-      if (button.dataset.armed !== '1') {
-        const confirmLabel = row?.term ? `Confirm remove ${row.term}` : 'Confirm remove';
-        button.dataset.armed = '1';
-        button.classList.add('danger');
-        button.textContent = 'Confirm remove';
-        button.setAttribute('aria-label', confirmLabel);
-        button.title = 'Click again to remove this word';
-        announce(`${confirmLabel}. Activate again to remove.`);
-        armTimer = setTimeout(() => {
-          cardArmTimers.delete(armTimer);
-          armTimer = null;
-          if (button.isConnected && button.dataset.armed === '1') disarm();
-        }, 3500);
-        cardArmTimers.add(armTimer);
-        return;
-      }
-      if (armTimer !== null) { clearTimeout(armTimer); cardArmTimers.delete(armTimer); armTimer = null; }
-      const currentVisible = visibleCards();
-      const deletedIndex = currentVisible.findIndex((item) => String(item.id) === String(id));
-      const wasLastOnPage = currentVisible.length <= 1 && cardsState.offset > 0;
-      button.disabled = true;
-      try {
-        await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
-        if (wasLastOnPage) {
-          cardsState.offset = Math.max(0, cardsState.offset - (cardsState.limit || DECK_PAGE_SIZE));
+    const id = button.dataset.dropCard;
+    const row = cardsState.rows.find((item) => String(item.id) === String(id));
+    const confirmLabel = row?.term ? `Confirm remove ${row.term}` : 'Confirm remove';
+    const handle = bindConfirmAction(button, {
+      confirmText: 'Confirm remove',
+      confirmAriaLabel: confirmLabel,
+      confirmTitle: 'Click again to remove this word',
+      announceMessage: `${confirmLabel}. Activate again to remove.`,
+      onConfirm: async (_event, { disarm }) => {
+        const currentVisible = visibleCards();
+        const deletedIndex = currentVisible.findIndex((item) => String(item.id) === String(id));
+        const wasLastOnPage = currentVisible.length <= 1 && cardsState.offset > 0;
+        button.disabled = true;
+        try {
+          await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
+          if (wasLastOnPage) {
+            cardsState.offset = Math.max(0, cardsState.offset - (cardsState.limit || DECK_PAGE_SIZE));
+          }
+          toast('Removed from your saved words');
+          const applied = await fetchCardsPage();
+          if (applied) {
+            focusAfterDelete($('#cards-list') || host, deletedIndex);
+          }
+          refreshDuePill();
+        } catch (err) {
+          button.disabled = false;
+          disarm();
+          toast(err.message, 'err');
         }
-        toast('Removed from your saved words');
-        const applied = await fetchCardsPage();
-        if (applied) {
-          focusAfterDelete($('#cards-list') || host, deletedIndex);
-        }
-        refreshDuePill();
-      } catch (err) {
-        button.disabled = false;
-        disarm();
-        toast(err.message, 'err');
-      }
+      },
     });
+    cardConfirmCleanups.add(handle.destroy);
   });
 }
 
 function renderCardList() {
   const host = $('#cards-list');
   if (!host) return;
-  clearCardArmTimers();
+  clearCardConfirmCleanups();
   const rows = visibleCards();
   const summary = $('#cards-summary');
   const savedBadge = $('#sub-tab-saved-count');
@@ -434,7 +412,7 @@ export async function viewCards() {
     clearTimeout(timer);
     if (cardsAbortController) { cardsAbortController.abort(); cardsAbortController = null; }
     cardsFetchGen += 1;
-    clearCardArmTimers();
+    clearCardConfirmCleanups();
   });
 
   await fetchCardsPage();

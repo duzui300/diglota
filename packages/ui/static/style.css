@@ -1362,7 +1362,8 @@ input[type="range"] { width: 100%; min-height: 28px; margin: 10px 0 0; accent-co
 .pair-select:focus-visible {
   background: var(--surface-2);
   color: var(--ink);
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 .pair-swap {
@@ -1384,7 +1385,8 @@ input[type="range"] { width: 100%; min-height: 28px; margin: 10px 0 0; accent-co
 .pair-swap:focus-visible {
   background: var(--surface-2);
   color: var(--ink);
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 .pair-select:disabled, .pair-swap:disabled { opacity: 0.55; cursor: wait; }
@@ -2432,7 +2434,7 @@ body.read-player-open .toasts { bottom: calc(var(--read-player-h) + 28px); }
 }
 .shelf .card .card-open { gap: 10px; }
 .shelf .card:has(.card-open:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus-line); }
-.shelf .card .card-open:focus-visible { outline: none; }
+.shelf .card .card-open:focus-visible { outline: 2px solid transparent; outline-offset: -2px; }
 .palette {
   position: fixed;
   inset: 0;
@@ -2514,7 +2516,8 @@ body.read-player-open .toasts { bottom: calc(var(--read-player-h) + 28px); }
   border-left-color: var(--accent);
 }
 .palette-item:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
   background: var(--accent-soft);
   border-left-color: var(--focus-line);
 }
@@ -3488,5 +3491,39 @@ body.aid-ipa-on .ipa-cue { display: inline; }
     animation-iteration-count: 1 !important;
     transition-duration: .001ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .theme-switch button.active,
+  .reader-seg button.active {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+  .reader-progress {
+    background: Canvas;
+    border-top: 1px solid ButtonBorder;
+    forced-color-adjust: none;
+  }
+  .reader-progress-fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .chart .col i,
+  .activity-chart .seg-read,
+  .activity-chart .seg-review,
+  .legend-dot {
+    background: Highlight;
+    border: 1px solid ButtonBorder;
+    forced-color-adjust: none;
+  }
+  .chart .col.zero i {
+    background: Canvas;
+    border: 1px solid GrayText;
+  }
+  .activity-chart .seg-review {
+    background: CanvasText;
   }
 }

@@ -1,4 +1,4 @@
-import { $, clearFieldError, escapeHtml, toast } from '../lib/dom.js';
+import { $, announce, clearFieldError, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
@@ -209,6 +209,7 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
   } catch (err) {
     if (err?.name === 'AbortError' || !isCurrent()) return;
     if (els.fileStatus) els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
+    announce(err.message, { politeness: 'assertive' });
     toast(err.message, 'err');
   } finally {
     if (state.abortController === controller) state.abortController = null;
@@ -235,11 +236,13 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
   const onFile = (chosen) => extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById });
 
   if (els.chapterSelect) {
-    els.chapterSelect.addEventListener('change', () =>
+    els.chapterSelect.addEventListener('change', () => {
+      clearFieldError(els.chapterSelect, $('#import-file-error'));
       selectChapterFromState(state, Number(els.chapterSelect.value) || 0, {
         chapterPreview: els.chapterPreview,
         resetSubmitButton,
-      }));
+      });
+    });
   }
   if (els.dropzone && els.fileInput) {
     els.dropzone.addEventListener('click', () => els.fileInput.click());

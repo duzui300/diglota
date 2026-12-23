@@ -168,7 +168,7 @@ describe('cross-pair renderSentence and TTS scoping', () => {
       { span: { lang: 'fr', text: 'plus personnel', target: true, gloss: 'more personal' }, text: 'plus personnel', offset: 0, endsSpan: true },
     ];
     const frHtml = renderSentence(frRuns, null, new Set(), EN_FR);
-    assert.ok(frHtml.includes('<bdi class="es target" lang="fr">'));
+    assert.ok(frHtml.includes('<bdi class="es target" lang="fr" dir="ltr">'));
     assert.ok(frHtml.includes('class="w" data-word="plus"'));
     assert.ok(frHtml.includes('class="w" data-word="personnel"'));
     assert.ok(frHtml.includes('<span class="gloss-text">more personal</span>'));
@@ -253,7 +253,7 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
 
   it('emits lesson target lang and dir="rtl" in share preview chips', () => {
     const frHtml = buildShareTeachesHtml([{ es: 'bonjour', en: 'hello' }], EN_FR);
-    assert.ok(frHtml.includes('<span lang="fr">bonjour</span>'));
+    assert.ok(frHtml.includes('<span lang="fr" dir="ltr">bonjour</span>'));
     assert.ok(!frHtml.includes('dir="rtl"'));
 
     const arHtml = buildShareTeachesHtml([{ es: 'مرحبا', en: 'hello' }], EN_AR);

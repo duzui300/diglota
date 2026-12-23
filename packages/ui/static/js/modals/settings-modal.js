@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { onPairChanged } from '../lib/events.js';
 import { prefs, refreshDuePill, savePref } from '../lib/state.js';
@@ -194,33 +194,26 @@ function wirePresetGroup({ selector, attr, presets, urlId, modelId, keyId, resul
 }
 
 function wireQuitButton() {
-  $('#settings-quit').addEventListener('click', async (event) => {
-    const button = event.currentTarget;
-    if (button.dataset.armed !== '1') {
-      button.dataset.armed = '1';
-      button.classList.add('danger');
-      button.textContent = 'Quit the app?';
-      setTimeout(() => {
-        if (button.dataset.armed === '1') {
-          button.dataset.armed = '0';
-          button.classList.remove('danger');
-          button.textContent = 'Quit the app';
-        }
-      }, 3500);
-      return;
-    }
-    button.disabled = true;
-    try {
-      await api('/api/quit', { method: 'POST' });
-      closeModal();
-      toast('Stopped. Everything is saved. You can close this tab.');
-    } catch (err) {
-      button.disabled = false;
-      button.dataset.armed = '0';
-      button.classList.remove('danger');
-      button.textContent = 'Quit the app';
-      toast(err.message, 'err');
-    }
+  const button = $('#settings-quit');
+  if (!button) return;
+  bindConfirmAction(button, {
+    confirmText: 'Quit the app?',
+    confirmAriaLabel: 'Confirm quit the app',
+    confirmTitle: 'Click again to stop Diglota',
+    announceMessage: () => 'Confirm quit the app. Activate again to stop Diglota.',
+    onConfirm: async (_event, { disarm }) => {
+      button.disabled = true;
+      try {
+        await api('/api/quit', { method: 'POST' });
+        closeModal();
+        toast('Stopped. Everything is saved. You can close this tab.');
+      } catch (err) {
+        button.disabled = false;
+        disarm();
+        announce(err.message || 'Could not stop the app.', { politeness: 'assertive' });
+        toast(err.message, 'err');
+      }
+    },
   });
 }
 

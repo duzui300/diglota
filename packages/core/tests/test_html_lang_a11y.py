@@ -60,12 +60,14 @@ globalThis.document = {
 const {
   baseCode,
   baseLangAttr,
+  baseTextAttrs,
   dictionaryForm,
   setLanguagePair,
   setTargetLang,
   syncLanguageLabels,
   targetCode,
   targetLangAttr,
+  targetTextAttrs,
 } = await importLocal('packages/ui/static/js/lib/language.js');
 
 const {
@@ -135,21 +137,24 @@ for (const pair of PAIRS) {
   setLanguagePair(pair);
   syncLanguageLabels();
 
-  assert.equal(document.documentElement.lang, pair.base.code);
+  assert.equal(document.documentElement.lang, 'en');
   assert.equal(baseCode(), pair.base.code);
   assert.equal(targetCode(), pair.target.code);
   assert.equal(targetLangAttr(), `lang="${pair.target.code}"`);
   assert.equal(baseLangAttr(), `lang="${pair.base.code}"`);
+  assert.equal(targetTextAttrs(), `lang="${pair.target.code}" dir="ltr"`);
+  assert.equal(baseTextAttrs(), `lang="${pair.base.code}" dir="ltr"`);
 
   const targetEl = makeEl();
   assert.equal(setTargetLang(targetEl), targetEl);
   assert.equal(targetEl.getAttribute('lang'), pair.target.code);
+  assert.equal(targetEl.getAttribute('dir'), 'ltr');
   assert.equal(setTargetLang(null), null);
 
   const formHtml = dictionaryForm(pair.card);
   assert.equal(
     formHtml,
-    `<div class="form-of">${pair.labelText} <b lang="${pair.target.code}">${pair.card.lemma}</b></div>`,
+    `<div class="form-of">${pair.labelText} <b lang="${pair.target.code}" dir="ltr">${pair.card.lemma}</b></div>`,
   );
 
   const exampleHtml = weaveExampleHtml(pair.example, targetCode());
@@ -243,7 +248,8 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     assert "formatPlaybackSpeedAriaLabel" in speech_js
 
     # <bdi> isolation and reading-mode-scoped #prose dir in reader.js.
-    assert '<bdi class="${classes}" ${targetLangAttr(p)}${targetDirAttr(p)}>${body}</bdi>' in reader_js
+    assert '<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>' in reader_js
+    assert '<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>' in reader_js
     assert 'id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}"' in reader_js
     assert "diglota:reading-mode-changed" in reader_js
 

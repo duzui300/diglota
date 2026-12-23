@@ -6,7 +6,7 @@ import {
   refreshDuePill,
   setActiveTab,
 } from '../lib/state.js';
-import { targetLangAttr, targetName } from '../lib/language.js';
+import { targetName, targetTextAttrs } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 
 function activityChartHtml(series) {
@@ -112,11 +112,12 @@ function lookupsHtml(lookups) {
       ${lookups.map((item) => `
         <div class="lookup-row">
           <div class="lookup-main">
-            <span class="lookup-term" ${targetLangAttr()}>${escapeHtml(item.term || item.lemma)}</span>
+            <span class="lookup-term" ${targetTextAttrs()}>${escapeHtml(item.term || item.lemma)}</span>
             ${item.gloss ? `<span class="lookup-gloss">${escapeHtml(item.gloss)}</span>` : ''}
             <span class="chip">${Number(item.times || 0)}×</span>
           </div>
           <button type="button" class="btn sm" data-save-lookup="${escapeHtml(item.lemma || item.term)}"
+                  aria-label="Save ${escapeHtml(item.term || item.lemma)} to your deck"
                   data-term="${escapeHtml(item.term || item.lemma)}"
                   data-gloss="${escapeHtml(item.gloss || '')}"
                   data-slug="${escapeHtml(item.article_slug || '')}"

@@ -518,8 +518,10 @@ function renderWeaveSection() {
   const host = $('#weave-controls-host');
   if (!host || !state.options) return;
   const targetLabel = targetLabelFromStatus(state.status);
-  host.innerHTML = renderWeaveControlsHtml(state.options, state.choice, { targetLabel });
+  const targetLang = state.status?.language?.target?.code || '';
+  host.innerHTML = renderWeaveControlsHtml(state.options, state.choice, { targetLabel, targetLang });
   bindWeaveControls(host, state.options, state.choice, {
+    targetLang,
     fetchPreview: (body) => state.api('/api/import/preview', { method: 'POST', body }),
     onChange: (choice) => {
       updateSubmitEnabled();
