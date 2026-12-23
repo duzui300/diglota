@@ -20,10 +20,6 @@ export const KOKORO_BROWSER_VOICES = Object.freeze([
   { id: 'ef_dora', name: 'Dora (Spanish)', lang: 'es' },
   { id: 'em_alex', name: 'Alex (Spanish)', lang: 'es' },
   { id: 'ff_siwis', name: 'Siwis (French)', lang: 'fr' },
-  { id: 'jf_alpha', name: 'Alpha (Japanese)', lang: 'ja' },
-  { id: 'jm_kumo', name: 'Kumo (Japanese)', lang: 'ja' },
-  { id: 'zf_xiaobei', name: 'Xiaobei (Chinese)', lang: 'zh' },
-  { id: 'zm_yunjian', name: 'Yunjian (Chinese)', lang: 'zh' },
   { id: 'if_sara', name: 'Sara (Italian)', lang: 'it' },
   { id: 'pf_dora', name: 'Dora (Portuguese)', lang: 'pt' },
   { id: 'hf_alpha', name: 'Alpha (Hindi)', lang: 'hi' },
@@ -33,12 +29,15 @@ const KOKORO_LANG_DEFAULTS = Object.freeze({
   en: 'af_heart',
   es: 'ef_dora',
   fr: 'ff_siwis',
-  ja: 'jf_alpha',
-  zh: 'zf_xiaobei',
   it: 'if_sara',
   pt: 'pf_dora',
   hi: 'hf_alpha',
 });
+
+const KOKORO_BROWSER_VOICE_PREFIXES = new Set([
+  'af', 'am', 'bf', 'bm',
+  'ef', 'em', 'ff', 'fm', 'hf', 'hm', 'if', 'im', 'pf', 'pm',
+]);
 
 let worker = null;
 let workerFactory = null;
@@ -92,9 +91,14 @@ export function setBrowserNeuralWorkerFactory(factory) {
   workerFactory = typeof factory === 'function' ? factory : null;
 }
 
+export function isKokoroBrowserVoiceSupported(voice) {
+  const prefix = String(voice || '').trim().slice(0, 2).toLowerCase();
+  return KOKORO_BROWSER_VOICE_PREFIXES.has(prefix);
+}
+
 export function defaultKokoroVoiceForLang(lang) {
   const code = String(lang || '').trim().toLowerCase().replace('_', '-').split('-')[0];
-  return (code && KOKORO_LANG_DEFAULTS[code]) || 'af_heart';
+  return (code && KOKORO_LANG_DEFAULTS[code]) || '';
 }
 
 export function isBrowserNeuralSupported() {
@@ -479,7 +483,16 @@ export async function synthesizeBrowserNeural(
   if (!cleaned) {
     throw new Error('Text to synthesize must not be empty.');
   }
-  const effVoice = String(voice || '').trim() || defaultKokoroVoiceForLang(lang);
+  const requestedVoice = String(voice || '').trim();
+  const effVoice = requestedVoice || defaultKokoroVoiceForLang(lang);
+  if (!effVoice || !isKokoroBrowserVoiceSupported(effVoice)) {
+    const shown = requestedVoice || String(lang || '').trim() || 'this language';
+    throw new Error(
+      `Browser Neural (Kokoro) does not support ${shown} offline. `
+      + 'Use English, Spanish, French, Hindi, Italian, or Portuguese voices, '
+      + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
+    );
+  }
   const result = await enqueueSynthesisRequest(
     {
       type: 'synthesize',

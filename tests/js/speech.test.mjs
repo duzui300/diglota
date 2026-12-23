@@ -1381,7 +1381,133 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
     }
   });
 
-  it('kokoro-worker coalesces concurrent loads during async WebGPU discovery and falls back from WebGPU to WASM', async () => {
+  it('phonemizes non-English Kokoro voices with the bundled multilingual eSpeak runtime', async () => {
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const workerMessages = [];
+    const listeners = new Map();
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      postMessage(msg) {
+        workerMessages.push(msg);
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+
+    const calls = { init: [], setVoice: [], phonemes: [], tokenize: [], genIds: [], generate: [] };
+    const mockRuntime = {
+      env: { wasmPaths: '' },
+      KokoroTTS: {
+        async from_pretrained() {
+          return {
+            async generate(...args) {
+              calls.generate.push(args);
+              return { audio: new Float32Array([0.1]), sampling_rate: 24000 };
+            },
+            tokenizer(text, opts) {
+              calls.tokenize.push([text, opts]);
+              return { input_ids: { dims: [1, 4] } };
+            },
+            async generate_from_ids(ids, opts) {
+              calls.genIds.push([ids, opts]);
+              return { audio: new Float32Array([0.1, -0.1]), sampling_rate: 24000 };
+            },
+          };
+        },
+      },
+    };
+
+    let workerMod;
+    try {
+      workerMod = await import(`../../packages/ui/static/js/lib/kokoro-worker.js?multilingual=${Date.now()}`);
+      workerMod.setKokoroRuntimeLoaderForTests(async () => mockRuntime);
+      workerMod.setKokoroPhonemizerLoaderForTests(async () => ({
+        async initialize(base) {
+          calls.init.push(base);
+        },
+        async setVoice(lang) {
+          calls.setVoice.push(lang);
+        },
+        getPhonemes(text) {
+          calls.phonemes.push(text);
+          return [
+            { phonemes: 'ˈola', terminator: ',', isSentenceEnd: false },
+            { phonemes: 'mˈundo- ðe- βˈoθ', terminator: '.', isSentenceEnd: true },
+          ];
+        },
+      }));
+      const onMessage = listeners.get('message')?.[0];
+      await onMessage({
+        data: {
+          type: 'synthesize',
+          id: 7,
+          text: 'Hola, mundo de voz.',
+          voice: 'ef_dora',
+          model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+        },
+      });
+
+      assert.equal(calls.init.length, 1);
+      assert.match(calls.init[0], /\/vendor\/espeak-phonemizer$/);
+      assert.deepEqual(calls.setVoice, ['es']);
+      assert.deepEqual(calls.phonemes, ['Hola, mundo de voz.']);
+      assert.deepEqual(calls.generate, [], 'non-English voices must bypass kokoro-js English-only generate');
+      assert.equal(calls.tokenize.length, 1);
+      assert.equal(calls.tokenize[0][0], 'ˈola, mˈundo ðe βˈoθ.');
+      assert.equal(calls.tokenize[0][1].truncation, true);
+      assert.equal(calls.genIds.length, 1);
+      assert.equal(calls.genIds[0][1].voice, 'ef_dora');
+      assert.ok(workerMessages.some((m) => m.type === 'audio' && m.id === 7));
+
+      await onMessage({
+        data: { type: 'synthesize', id: 8, text: 'こんにちは', voice: 'jf_alpha' },
+      });
+      const unsupported = workerMessages.find((m) => m.type === 'error' && m.id === 8);
+      assert.ok(unsupported, 'unsupported voice should produce an error message');
+      assert.match(unsupported.error, /does not support voice "jf_alpha" offline/);
+    } finally {
+      workerMod?.setKokoroRuntimeLoaderForTests(null);
+      workerMod?.setKokoroPhonemizerLoaderForTests(null);
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+
+  it('rejects unsupported Browser Neural languages before dispatching a worker request', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const posted = [];
+    neural.setBrowserNeuralWorkerFactory(() => ({
+      addEventListener() {},
+      postMessage(msg) { posted.push(msg); },
+      terminate() {},
+    }));
+    try {
+      assert.equal(neural.defaultKokoroVoiceForLang('ja'), '');
+      assert.equal(neural.defaultKokoroVoiceForLang('es'), 'ef_dora');
+      assert.equal(neural.KOKORO_BROWSER_VOICES.some((v) => v.id.startsWith('jf_') || v.id.startsWith('zf_')), false);
+      await assert.rejects(
+        () => neural.synthesizeBrowserNeural('こんにちは', { lang: 'ja' }),
+        /does not support ja offline/,
+      );
+      await assert.rejects(
+        () => neural.synthesizeBrowserNeural('hola', { voice: 'jf_alpha' }),
+        /does not support jf_alpha offline/,
+      );
+      assert.equal(posted.length, 0);
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('kokoro-worker coalesces concurrent loads and always uses local WASM q8 even when WebGPU is advertised', async () => {
     const origSelf = globalThis.self;
     const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 
@@ -1396,11 +1522,13 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
         workerMessages.push(msg);
       },
     };
+    let adapterRequests = 0;
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
       value: {
         gpu: {
           async requestAdapter() {
+            adapterRequests += 1;
             await new Promise((r) => setTimeout(r, 15));
             return { name: 'mock-webgpu-adapter' };
           },
@@ -1415,9 +1543,6 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
       KokoroTTS: {
         async from_pretrained(modelId, opts) {
           loadCalls.push({ modelId, device: opts.device, dtype: opts.dtype });
-          if (opts.device === 'webgpu') {
-            throw new Error('WebGPU OOM');
-          }
           opts.progress_callback?.({ status: 'downloading', file: 'model.onnx', progress: 100, loaded: 10, total: 10 });
           return {
             async generate(text, { voice }) {
@@ -1435,7 +1560,7 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
       const onMessage = listeners.get('message')?.[0];
       assert.equal(typeof onMessage, 'function', 'worker must register message listener');
 
-      // Post active synthesize and immediate prefetch concurrently before async requestAdapter resolves
+      // Post active synthesize and immediate prefetch concurrently while a WebGPU adapter is advertised
       const p1 = onMessage({
         data: {
           type: 'synthesize',
@@ -1456,21 +1581,30 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
       });
       await Promise.all([p1, p2]);
 
+      assert.equal(adapterRequests, 0, 'worker must not probe WebGPU when pinned to local WASM');
       assert.deepEqual(
         loadCalls,
         [
-          { modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX', device: 'webgpu', dtype: 'fp32' },
           { modelId: 'onnx-community/Kokoro-82M-v1.0-ONNX', device: 'wasm', dtype: 'q8' },
         ],
-        'must coalesce concurrent loads and retry with wasm/q8 when webgpu fails',
+        'must coalesce concurrent loads and always load with wasm/q8',
       );
       assert.match(mockEnv.wasmPaths, /\/vendor\/kokoro\/$/, 'worker must point ONNX wasmPaths at local vendor directory');
       const errors = workerMessages.filter((m) => m.type === 'error');
       assert.equal(errors.length, 0, `unexpected worker errors: ${JSON.stringify(errors)}`);
+      const progressMsgs = workerMessages.filter((m) => m.type === 'progress');
+      assert.ok(progressMsgs.length > 0, 'worker should report progress while loading');
+      for (const msg of progressMsgs) {
+        assert.equal(msg.device, 'wasm', `progress message must report wasm device: ${JSON.stringify(msg)}`);
+      }
       const audios = workerMessages.filter((m) => m.type === 'audio');
       assert.deepEqual(audios.map((m) => m.id).sort(), [1, 2]);
       const readyMsg = workerMessages.find((m) => m.type === 'ready');
       assert.equal(readyMsg?.device, 'wasm');
+      await onMessage({ data: { type: 'load', id: 3, model: 'onnx-community/Kokoro-82M-v1.0-ONNX' } });
+      const loadedMsg = workerMessages.find((m) => m.type === 'loaded' && m.id === 3);
+      assert.equal(loadedMsg?.device, 'wasm');
+      assert.equal(loadCalls.length, 1, 'cached load must not re-run from_pretrained');
     } finally {
       workerMod?.setKokoroRuntimeLoaderForTests(null);
       if (origSelf === undefined) delete globalThis.self;

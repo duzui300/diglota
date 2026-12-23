@@ -193,7 +193,7 @@ function browserNeuralPanelHtml(provider) {
         ? 'Kokoro ONNX model is cached in this browser for offline neural speech.'
         : (st.status === 'error'
           ? `Download failed: ${st.error || 'check your connection'}`
-          : `Zero-setup neural voices running locally in a Web Worker (~${ESTIMATED_MODEL_SIZE_MB} MB one-time download, cached in browser).`)));
+          : `Zero-setup neural voices for English, Spanish, French, Hindi, Italian, and Portuguese running locally in a Web Worker (~${ESTIMATED_MODEL_SIZE_MB} MB one-time download, cached in browser).`)));
 
   return `
     <div id="settings-tts-browser-neural-panel" class="settings-browser-neural" ${hidden ? 'hidden' : ''}>
@@ -258,7 +258,7 @@ export function ttsSectionHtml(tts, ttsVoicesPayload) {
           ${TTS_PRESETS.map((p) => {
             const active = p.id === ttsProvider;
             const title = p.base_url
-              || (p.id === 'browser_neural' ? 'In-browser Kokoro ONNX neural TTS (Web Worker)' : 'Built-in browser speechSynthesis');
+              || (p.id === 'browser_neural' ? 'In-browser Kokoro ONNX neural TTS (English, Spanish, French, Hindi, Italian, Portuguese)' : 'Built-in browser speechSynthesis');
             return `<button type="button" class="choice sm${active ? ' active' : ''}" data-tts-preset="${escapeHtml(p.id)}" aria-pressed="${active ? 'true' : 'false'}"
                     title="${escapeHtml(title)}">${escapeHtml(p.label)}</button>`;
           }).join('')}
@@ -972,7 +972,7 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
             ? `Kokoro ONNX model is cached in this browser for offline neural speech${st.device ? ` (${st.device.toUpperCase()})` : ''}.`
             : (st.status === 'error'
               ? `Download failed: ${st.error || 'check your connection'}`
-              : `Zero-setup neural voices running locally in a Web Worker (~${ESTIMATED_MODEL_SIZE_MB} MB one-time download, cached in browser).`)));
+              : `Zero-setup neural voices for English, Spanish, French, Hindi, Italian, and Portuguese running locally in a Web Worker (~${ESTIMATED_MODEL_SIZE_MB} MB one-time download, cached in browser).`)));
     }
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     const hideDl = downloading || cached || unsupported;
