@@ -1,6 +1,6 @@
-import { $, $$, escapeHtml, fold, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetLangAttr, targetName } from '../lib/language.js';
+import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName, targetTextAttrs } from '../lib/language.js';
 import { prefs, savePref, switchLanguagePair } from '../lib/state.js';
 import { restoreFocus, saveFocus, setBackgroundInert, trapTab } from '../lib/focus.js';
 import { openImport, openSettings } from '../modals/modals.js';
@@ -359,6 +359,7 @@ function renderResults() {
     sections.push({ key, label, items: chosen, startIdx });
   }
 
+  const paletteOpen = isPaletteOpen();
   currentItems = flat;
   if (!flat.length) {
     activeIndex = 0;
@@ -370,14 +371,19 @@ function renderResults() {
       input.setAttribute('aria-expanded', 'false');
       input.removeAttribute('aria-activedescendant');
     }
+    if (paletteOpen) {
+      announce(stillLoading ? 'Loading library…' : `No matches for ${query}`);
+    }
     return;
   }
 
   activeIndex = Math.max(0, Math.min(activeIndex, flat.length - 1));
   if (input) input.setAttribute('aria-expanded', 'true');
-  host.innerHTML = sections.map((section) => `
-    <div class="palette-group" data-group="${escapeHtml(section.key)}">
-      <div class="palette-group-title">${escapeHtml(section.label)}</div>
+  host.innerHTML = sections.map((section) => {
+    const headingId = `palette-group-${escapeHtml(section.key)}`;
+    return `
+    <div class="palette-group" role="group" aria-labelledby="${headingId}" data-group="${escapeHtml(section.key)}">
+      <div class="palette-group-title" id="${headingId}">${escapeHtml(section.label)}</div>
       ${section.items.map((item, offset) => {
         const idx = section.startIdx + offset;
         const selected = idx === activeIndex;
@@ -385,15 +391,19 @@ function renderResults() {
           id="palette-opt-${idx}" role="option" aria-selected="${selected ? 'true' : 'false'}"
           data-palette-idx="${idx}">
           <span class="palette-item-main">
-            <span class="palette-item-title${section.key === 'words' ? ' is-term' : ''}"${section.key === 'words' ? ` ${targetLangAttr()}` : ''}>${escapeHtml(item.title)}</span>
+            <span class="palette-item-title${section.key === 'words' ? ' is-term' : ''}"${section.key === 'words' ? ` ${targetTextAttrs()}` : ''}>${escapeHtml(item.title)}</span>
             ${item.sub ? `<span class="palette-item-sub">${escapeHtml(item.sub)}</span>` : ''}
           </span>
           ${item.meta ? `<span class="palette-item-meta">${escapeHtml(item.meta)}</span>` : ''}
         </button>`;
       }).join('')}
-    </div>`).join('');
+    </div>`;
+  }).join('');
 
   syncActiveItem(false);
+  if (paletteOpen && query) {
+    announce(`${flat.length} ${flat.length === 1 ? 'result' : 'results'}`);
+  }
 }
 
 function syncActiveItem(scrollIntoView = true) {
@@ -446,6 +456,16 @@ function bindPaletteEvents(el) {
     }
   });
 
+  el.addEventListener('focusin', (event) => {
+    const row = event.target?.closest ? event.target.closest('[data-palette-idx]') : null;
+    if (!row) return;
+    const idx = Number(row.dataset.paletteIdx);
+    if (Number.isInteger(idx) && idx >= 0 && idx < currentItems.length && idx !== activeIndex) {
+      activeIndex = idx;
+      syncActiveItem(false);
+    }
+  });
+
   el.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -471,7 +491,13 @@ function bindPaletteEvents(el) {
     }
     if (event.key === 'Enter') {
       event.preventDefault();
-      runIndex(activeIndex);
+      const focusedRow = event.target?.closest
+        ? event.target.closest('[data-palette-idx]')
+        : (typeof document !== 'undefined' && document.activeElement?.closest
+          ? document.activeElement.closest('[data-palette-idx]')
+          : null);
+      const targetIdx = focusedRow ? Number(focusedRow.dataset.paletteIdx) : activeIndex;
+      runIndex(Number.isInteger(targetIdx) ? targetIdx : activeIndex);
       return;
     }
     if (event.key === 'Tab') {

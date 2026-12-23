@@ -1,9 +1,12 @@
 import { $, $$, escapeHtml, toast } from './lib/dom.js';
+import { api } from './lib/api.js';
 import { installGlobalErrorHandlers } from './lib/diag.js';
 import { onLibraryChanged, onPairChanged, onWordSaved } from './lib/events.js';
+import { hasOpenOverlay } from './lib/focus.js';
 import {
   activeReadingAids,
   baseCode,
+  getLanguagePair,
   pairLabel,
   targetCode,
 } from './lib/language.js';
@@ -42,9 +45,9 @@ import {
   openPalette,
   openShortcutsModal,
 } from './components/palette.js';
-import { closeActivity, connectJobStream, initJobs, loadJobs, onJobUpdate } from './components/jobs.js';
+import { closeActivity, connectJobStream, initJobs, onJobUpdate } from './components/jobs.js';
 import { invalidateLibraryCache, viewLibrary } from './views/library.js';
-import { currentReaderProgress, saveProgress, viewReader } from './views/reader.js';
+import { currentReaderProgress, hydrateInlineIpaCues, saveProgress, viewReader } from './views/reader.js';
 import { resetCardsState } from './views/cards.js';
 import { viewCards, viewReview } from './views/review.js';
 import { viewStats } from './views/stats.js';
@@ -166,7 +169,7 @@ document.addEventListener('keydown', (event) => {
     }
   }
 
-  if (typing || isPaletteOpen() || !$('#modal').hidden) return;
+  if (typing || hasOpenOverlay()) return;
   if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
 
   if (event.key === '?') {
@@ -389,7 +392,13 @@ initSpeech();
 initOverlays();
 initJobs();
 applyPrefs();
-refreshDuePill().finally(() => {
+const initialPairId = getLanguagePair().id;
+const initialLlmReady = Boolean(statusInfo?.llm?.ready);
+const initialHasIpa = activeReadingAids().some((aid) => aid.id === 'ipa');
+
+const statusReady = refreshDuePill();
+route();
+statusReady.finally(() => {
   if (statusInfo?.tts) {
     syncTtsConfig(statusInfo.tts);
     const ttsProvider = statusInfo.tts.provider || 'browser';
@@ -405,8 +414,21 @@ refreshDuePill().finally(() => {
   renderReaderAids();
   applyPrefs();
   refreshVoices();
-  route();
+  const hydratedPairId = getLanguagePair().id;
+  const hydratedLlmReady = Boolean(statusInfo?.llm?.ready);
+  const hydratedHasIpa = activeReadingAids().some((aid) => aid.id === 'ipa');
+  if (hydratedPairId !== initialPairId) {
+    invalidateLibraryCache();
+    invalidatePaletteCache();
+    route();
+  } else if (hydratedLlmReady !== initialLlmReady && (location.hash === '' || location.hash === '#/library')) {
+    if ($('#onboarding-strip')) {
+      viewLibrary({ backgroundRefresh: true });
+    }
+  } else if (hydratedHasIpa && !initialHasIpa && location.hash.startsWith('#/read/')) {
+    const slug = decodeURIComponent(location.hash.replace('#/read/', ''));
+    if (slug) hydrateInlineIpaCues(slug);
+  }
 });
 setInterval(refreshDuePill, 60000);
-loadJobs();
 connectJobStream();

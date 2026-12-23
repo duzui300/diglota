@@ -1,4 +1,4 @@
-import { $, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
+import { $, announce, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel } from '../lib/language.js';
 import { primaryLangSubtag } from '../lib/text-utils.js';
@@ -27,7 +27,7 @@ function buildLangMismatchHtml(detectedLang) {
     ? `<button type="button" class="btn sm" data-preflight-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(pairLabel(matchingPair))}</button>`
     : '';
   return `
-    <div class="import-lang-mismatch" role="status">
+    <div class="import-lang-mismatch">
       <span>This article looks like <strong>${escapeHtml(detectedLang)}</strong>, but your active pair starts from <strong>${escapeHtml(baseName())}</strong> (${escapeHtml(pairLabel(getLanguagePair()))}).</span>
       ${switchBtn}
     </div>`;
@@ -37,7 +37,6 @@ export function renderPreflightResult(mode, inspected) {
   const host = preflightHostFor(mode);
   if (!host) return;
   if (!inspected) {
-    host.hidden = true;
     host.innerHTML = '';
     return;
   }
@@ -73,10 +72,11 @@ export function renderPreflightError(mode, err, failedUrl, { applyImportMode, re
   const message = err?.message || 'Could not inspect this article.';
   host.hidden = false;
   host.innerHTML = `
-    <div class="import-preflight-card is-error" role="alert">
+    <div class="import-preflight-card is-error">
       <p class="small" style="margin:0;color:var(--bad)">${escapeHtml(message)}</p>
       ${mode === 'link' ? '<div class="row" style="margin-top:8px"><button type="button" class="btn sm" id="import-preflight-paste">Switch to Paste</button></div>' : ''}
     </div>`;
+  announce(message, { politeness: 'assertive' });
   const pasteBtn = $('#import-preflight-paste', host);
   if (pasteBtn) {
     pasteBtn.addEventListener('click', () => {

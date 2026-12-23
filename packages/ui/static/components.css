@@ -286,3 +286,31 @@ fieldset.field {
 .job-recovery-actions { gap: 8px; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
+
+@media (forced-colors: active) {
+  .bar {
+    background: Canvas;
+    border: 1px solid ButtonBorder;
+    forced-color-adjust: none;
+  }
+  .bar > i {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .choice.active,
+  .btn.primary {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+  .job {
+    border: 1px solid CanvasText;
+  }
+  .job.running {
+    border-left: 3px solid Highlight;
+  }
+  .job.failed {
+    border-left: 3px solid Mark;
+  }
+}

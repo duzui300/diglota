@@ -58,7 +58,7 @@ function linkFieldsHtml(prefill, visible) {
       <button type="button" class="btn sm" id="import-preview-btn">Preview</button>
     </div>
     <p class="field-error" id="import-url-error" role="alert" hidden></p>
-    <div id="import-link-preflight" hidden></div>
+    <div id="import-link-preflight" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>`;
 }
 
@@ -68,14 +68,14 @@ function fileFieldsHtml(visible) {
     <div class="dropzone" id="import-dropzone" tabindex="0" role="button" aria-label="Drop or choose an .epub, .txt, or .md file">
       <input type="file" id="import-file-input" accept=".epub,.txt,.md,.markdown,application/epub+zip,text/plain,text/markdown" hidden>
       <div class="dropzone-title">Drop or choose a file (<code>.epub</code>, <code>.txt</code>, <code>.md</code>)</div>
-      <div class="small muted" id="import-file-status">Pick a book chapter, plain text, or a ready-made lesson file.</div>
+      <div class="small muted" id="import-file-status" role="status" aria-live="polite" aria-atomic="true">Pick a book chapter, plain text, or a ready-made lesson file.</div>
     </div>
     <p class="field-error" id="import-file-error" role="alert" hidden></p>
     <div id="import-diglot-callout" hidden></div>
     <div class="field" id="import-chapter-field" hidden style="margin-top:12px">
       <label for="import-chapter">Chapter</label>
       <select id="import-chapter"></select>
-      <p class="small muted" id="import-chapter-preview" style="margin:6px 0 0"></p>
+      <p class="small muted" id="import-chapter-preview" role="status" aria-live="polite" aria-atomic="true" style="margin:6px 0 0"></p>
     </div>
   </div>`;
 }
@@ -90,7 +90,7 @@ function pasteFieldsHtml(visible) {
               placeholder="Copy an article from your browser and paste it here, headline and all."></textarea>
     <p class="field-error" id="import-text-error" role="alert" hidden></p>
     <p class="small muted" style="margin:6px 0 0">Keep blank lines between paragraphs so each paragraph weaves cleanly.</p>
-    <div id="import-paste-preflight" hidden></div>
+    <div id="import-paste-preflight" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>`;
 }
 
@@ -145,6 +145,7 @@ function applyImportMode(mode) {
   syncToggleGroup($$('[data-way]'), (b) => b.dataset.way === valid);
   clearFieldError($('#import-url'), $('#import-url-error'));
   clearFieldError($('#import-dropzone'), $('#import-file-error'));
+  clearFieldError($('#import-chapter'), $('#import-file-error'));
   clearFieldError($('#import-text'), $('#import-text-error'));
   const link = valid === 'link';
   const file = valid === 'file';
@@ -211,7 +212,11 @@ function validateImportInput(fileCtrl) {
     return null;
   }
   if (file && fileCtrl.isChapterTooShort()) {
-    setFieldError(fileCtrl.dropzone, $('#import-file-error'), `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick a longer chapter.`);
+    const chapterField = $('#import-chapter-field');
+    const chapterTarget = (chapterField && !chapterField.hidden && $('#import-chapter'))
+      ? $('#import-chapter')
+      : fileCtrl.dropzone;
+    setFieldError(chapterTarget, $('#import-file-error'), `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick a longer chapter.`);
     return null;
   }
   if (!link && !file && !text) {
@@ -339,7 +344,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     preflightState.lastKey = '';
     preflightState.lastData = null;
     const host = $(hostSel);
-    if (host) { host.hidden = true; host.innerHTML = ''; }
+    if (host) { host.innerHTML = ''; }
     resetSubmitButton();
   };
   $('#import-url')?.addEventListener('input', () => clearPreflight('#import-url', '#import-url-error', '#import-link-preflight'));

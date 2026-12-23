@@ -1,14 +1,15 @@
-import { $, $$, announce, escapeHtml, fold, hostOf, shortenText, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, bindConfirmAction, escapeHtml, fold, hostOf, shortenText, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { emitLibraryChanged, onLibraryChanged, onPairChanged } from '../lib/events.js';
+import { emitLibraryChanged, onLibraryChanged, onPairChanged, onWordSaved } from '../lib/events.js';
 import {
   refreshDuePill,
+  registerRouteCleanup,
   setActiveTab,
   statusInfo,
   store,
 } from '../lib/state.js';
 import { clearReadingModeClasses } from '../components/shell.js';
-import { baseName, targetLangAttr, targetName } from '../lib/language.js';
+import { baseName, targetName, targetTextAttrs } from '../lib/language.js';
 import { restoreFocus } from '../lib/focus.js';
 import { openImport, openSettings, openSharedLesson } from '../modals/modals.js';
 
@@ -33,6 +34,13 @@ let libraryFilter = store.get('libraryFilter', 'all');
 let librarySort = store.get('librarySort', 'recommended');
 let libraryQuery = '';
 let cachedData = null;
+let revalidationPromise = null;
+let libraryConfirmCleanups = [];
+
+function clearLibraryConfirmCleanups() {
+  libraryConfirmCleanups.forEach((fn) => fn());
+  libraryConfirmCleanups = [];
+}
 
 export function invalidateLibraryCache() {
   cachedData = null;
@@ -40,6 +48,7 @@ export function invalidateLibraryCache() {
 
 onLibraryChanged(invalidateLibraryCache);
 onPairChanged(invalidateLibraryCache);
+onWordSaved(invalidateLibraryCache);
 
 function targetRatioOf(article) {
   const stats = article.stats || {};
@@ -279,6 +288,7 @@ function articleCard(article) {
     </a>
     ${article.imported ? `<div class="card-foot">
       <button type="button" class="btn ghost xs danger-hover" data-remove-lesson="${escapeHtml(article.slug)}"
+              aria-label="Remove ${escapeHtml(article.title)}"
               title="Delete this lesson file and its reading progress. Saved words stay in your deck.">Remove</button>
     </div>` : ''}
   </article>`;
@@ -391,31 +401,12 @@ function restoreLibraryFocus(view, savedFocus, focusTarget) {
   focusEmptyHeadingOrView(view);
 }
 
-export async function viewLibrary(options = {}) {
-  const backgroundRefresh = Boolean(options && options.backgroundRefresh);
-  const focusTarget = options && options.focusTarget ? options.focusTarget : null;
-  setActiveTab('library');
-  $('#reader-bar').hidden = true;
-  clearReadingModeClasses();
-  const view = $('#view');
-  view.className = 'view';
-  if (!backgroundRefresh) {
-    view.setAttribute('aria-busy', 'true');
-    view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading library…</span></div>';
-    announce('Loading library…');
-  }
+function isOnLibraryRoute() {
+  return typeof location === 'undefined' || !location.hash || location.hash === '#/library';
+}
 
-  let data;
-  try {
-    data = await api('/api/library');
-  } finally {
-    view.setAttribute('aria-busy', 'false');
-  }
-  if (backgroundRefresh && typeof location !== 'undefined' && location.hash && location.hash !== '#/library') {
-    return;
-  }
-  cachedData = data;
-  const savedFocus = (backgroundRefresh && !focusTarget) ? captureLibraryFocus(view) : null;
+function renderLibraryData(view, data, { backgroundRefresh = false, focusTarget = null, savedFocus = null } = {}) {
+  clearLibraryConfirmCleanups();
 
   if (!data.articles.length) {
     const langLabel = targetName();
@@ -439,6 +430,7 @@ export async function viewLibrary(options = {}) {
     $('#onboarding-dismiss', view)?.addEventListener('click', () => {
       store.set('onboardingDismissed', true);
       $('#onboarding-strip', view)?.remove();
+      restoreFocus($('#empty-import', view), view);
     });
     if (backgroundRefresh || focusTarget) {
       restoreLibraryFocus(view, savedFocus, focusTarget);
@@ -516,7 +508,7 @@ export async function viewLibrary(options = {}) {
             data-gloss="${escapeHtml(word.gloss || '')}" data-term="${escapeHtml(word.term)}"
             data-context="${escapeHtml(word.context || '')}" data-slug="${escapeHtml(word.article_slug || '')}"
             title="Looked up ${word.times} times">
-          <span ${targetLangAttr()}>${escapeHtml(word.term)}</span> <span class="muted">${word.times}×</span></button>`).join('')}
+          <span ${targetTextAttrs()}>${escapeHtml(word.term)}</span> <span class="muted">${word.times}×</span></button>`).join('')}
       </div>
     </div></div>`);
   }
@@ -528,51 +520,48 @@ export async function viewLibrary(options = {}) {
   $('#onboarding-dismiss', view)?.addEventListener('click', () => {
     store.set('onboardingDismissed', true);
     $('#onboarding-strip', view)?.remove();
+    const heading = $('.page-head h1', view);
+    if (heading && !heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+    restoreFocus(heading || $('#library-search', view), view);
   });
 
   const openShare = $('#btn-open-share', view);
   if (openShare) openShare.addEventListener('click', openSharedLesson);
 
   const wireCards = (scope) => {
-    $$('[data-remove-lesson]', scope).forEach((button) => button.addEventListener('click', async (event) => {
-      event.stopPropagation();
-      if (button.dataset.armed !== '1') {
-        button.dataset.armed = '1';
-        button.classList.add('danger');
-        button.textContent = 'Remove it?';
-        setTimeout(() => {
-          if (button.dataset.armed === '1') {
-            button.dataset.armed = '0';
-            button.classList.remove('danger');
-            button.textContent = 'Remove';
+    clearLibraryConfirmCleanups();
+    $$('[data-remove-lesson]', scope).forEach((button) => {
+      const handle = bindConfirmAction(button, {
+        confirmText: 'Remove it?',
+        confirmAriaLabel: button.getAttribute('aria-label') ? `${button.getAttribute('aria-label')} — press again to confirm` : '',
+        announceMessage: 'Press again to remove this lesson, or Escape to cancel.',
+        stopPropagation: true,
+        onConfirm: async () => {
+          button.disabled = true;
+          const slug = button.dataset.removeLesson;
+          const cards = $$('.card[data-slug]', view);
+          const idx = cards.findIndex((card) => card.dataset.slug === slug);
+          const nextSlug = idx >= 0 && idx + 1 < cards.length ? cards[idx + 1].dataset.slug : '';
+          const prevSlug = idx > 0 ? cards[idx - 1].dataset.slug : '';
+          try {
+            const result = await api(`/api/article/${encodeURIComponent(slug)}`,
+              { method: 'DELETE' });
+            invalidateLibraryCache();
+            emitLibraryChanged();
+            toast(`Removed. Your ${result.words_kept} saved words stay in the deck.`);
+            await viewLibrary({
+              backgroundRefresh: true,
+              focusTarget: { slugs: [nextSlug, prevSlug].filter(Boolean) },
+            });
+          } catch (err) {
+            button.disabled = false;
+            handle.disarm();
+            toast(err.message, 'err');
           }
-        }, 3500);
-        return;
-      }
-      button.disabled = true;
-      const slug = button.dataset.removeLesson;
-      const cards = $$('.card[data-slug]', view);
-      const idx = cards.findIndex((card) => card.dataset.slug === slug);
-      const nextSlug = idx >= 0 && idx + 1 < cards.length ? cards[idx + 1].dataset.slug : '';
-      const prevSlug = idx > 0 ? cards[idx - 1].dataset.slug : '';
-      try {
-        const result = await api(`/api/article/${encodeURIComponent(slug)}`,
-          { method: 'DELETE' });
-        invalidateLibraryCache();
-        emitLibraryChanged();
-        toast(`Removed. Your ${result.words_kept} saved words stay in the deck.`);
-        await viewLibrary({
-          backgroundRefresh: true,
-          focusTarget: { slugs: [nextSlug, prevSlug].filter(Boolean) },
-        });
-      } catch (err) {
-        button.disabled = false;
-        button.dataset.armed = '0';
-        button.classList.remove('danger');
-        button.textContent = 'Remove';
-        toast(err.message, 'err');
-      }
-    }));
+        },
+      });
+      libraryConfirmCleanups.push(handle.destroy);
+    });
   };
   wireCards(view);
 
@@ -583,14 +572,14 @@ export async function viewLibrary(options = {}) {
   const worthWrap = $('#library-worth-wrap', view);
 
   const filtered = () => {
-    const articles = (cachedData && cachedData.articles) || [];
+    const articles = data.articles || [];
     const q = libraryQuery.trim();
     return articles.filter((a) => articleMatchesFilter(a, libraryFilter) && articleMatchesQuery(a, q));
   };
 
   const paintMatch = (rows) => {
     if (!match) return;
-    const total = ((cachedData && cachedData.articles) || []).length;
+    const total = (data.articles || []).length;
     const active = libraryFilter !== 'all' || Boolean(libraryQuery.trim());
     match.textContent = active
       ? `${rows.length} of ${total} ${rows.length === 1 ? 'lesson' : 'lessons'}`
@@ -658,6 +647,7 @@ export async function viewLibrary(options = {}) {
           context: button.dataset.context || null,
         },
       });
+      invalidateLibraryCache();
       button.disabled = true;
       button.innerHTML = `${escapeHtml(button.dataset.term)} saved`;
       toast(`Saved. Your deck now holds ${result.total} words.`);
@@ -668,4 +658,64 @@ export async function viewLibrary(options = {}) {
   if (backgroundRefresh || focusTarget) {
     restoreLibraryFocus(view, savedFocus, focusTarget);
   }
+}
+
+function revalidateLibrary(view) {
+  if (revalidationPromise) return revalidationPromise;
+  const previousSnapshot = cachedData ? JSON.stringify(cachedData) : null;
+  revalidationPromise = api('/api/library')
+    .then((fresh) => {
+      if (!isOnLibraryRoute()) {
+        cachedData = fresh;
+        return fresh;
+      }
+      const changed = previousSnapshot === null || JSON.stringify(fresh) !== previousSnapshot;
+      cachedData = fresh;
+      if (changed) {
+        const savedFocus = captureLibraryFocus(view);
+        renderLibraryData(view, fresh, { backgroundRefresh: true, savedFocus });
+      }
+      return fresh;
+    })
+    .finally(() => {
+      revalidationPromise = null;
+    });
+  return revalidationPromise;
+}
+
+export async function viewLibrary(options = {}) {
+  const backgroundRefresh = Boolean(options && options.backgroundRefresh);
+  const focusTarget = options && options.focusTarget ? options.focusTarget : null;
+  setActiveTab('library');
+  $('#reader-bar').hidden = true;
+  clearReadingModeClasses();
+  const view = $('#view');
+  view.className = 'view';
+  registerRouteCleanup(clearLibraryConfirmCleanups);
+
+  if (!backgroundRefresh && cachedData) {
+    view.setAttribute('aria-busy', 'false');
+    renderLibraryData(view, cachedData, { backgroundRefresh: false, focusTarget });
+    revalidateLibrary(view).catch(() => {});
+    return;
+  }
+
+  if (!backgroundRefresh) {
+    view.setAttribute('aria-busy', 'true');
+    view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading library…</span></div>';
+    announce('Loading library…');
+  }
+
+  let data;
+  try {
+    data = await api('/api/library');
+  } finally {
+    view.setAttribute('aria-busy', 'false');
+  }
+  if (backgroundRefresh && !isOnLibraryRoute()) {
+    return;
+  }
+  cachedData = data;
+  const savedFocus = (backgroundRefresh && !focusTarget) ? captureLibraryFocus(view) : null;
+  renderLibraryData(view, data, { backgroundRefresh, focusTarget, savedFocus });
 }

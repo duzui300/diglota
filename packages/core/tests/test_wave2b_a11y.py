@@ -580,10 +580,10 @@ def test_wave2b_browser_e2e() -> None:
                 assert page.locator("#card-answer").get_attribute("role") == "status"
                 assert page.locator("#card-answer").get_attribute("aria-live") == "polite"
 
-                # Recognise mode: reveal -> focus first grade button; grade -> focus next card #review-reveal; undo -> focus #review-reveal
+                # Recognise mode: reveal -> focus #card-answer (Tab reaches first grade button); grade -> focus next card #review-reveal; undo -> focus #review-reveal
                 page.locator("#review-reveal").click()
                 page.wait_for_selector("#card-grades button", timeout=5000)
-                assert page.evaluate("() => document.activeElement?.dataset?.rating") == "again"
+                assert page.evaluate("() => document.activeElement?.id") == "card-answer"
                 page.locator('#card-grades button[data-rating="good"]').click()
                 page.wait_for_selector("#review-undo", state="visible", timeout=5000)
                 assert page.evaluate("() => document.activeElement?.id") in ("review-reveal", "cloze-answer")
@@ -594,14 +594,14 @@ def test_wave2b_browser_e2e() -> None:
                 )
                 assert page.evaluate("() => document.activeElement?.id") == "review-reveal"
 
-                # Produce mode: checkCloze -> focus first grade button
+                # Produce mode: checkCloze -> focus #card-answer
                 page.locator('[data-mode="produce"]').click()
                 page.wait_for_selector("#cloze-answer", timeout=5000)
                 assert page.evaluate("() => document.activeElement?.id") == "cloze-answer"
                 page.locator("#cloze-answer").fill("test")
                 page.locator("#cloze-check").click()
                 page.wait_for_selector("#card-grades button", timeout=5000)
-                assert page.evaluate("() => document.activeElement?.dataset?.rating") == "again"
+                assert page.evaluate("() => document.activeElement?.id") == "card-answer"
 
                 assert not page_errors, f"Uncaught page errors: {page_errors}"
                 browser.close()

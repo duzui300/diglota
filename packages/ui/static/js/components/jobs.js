@@ -37,8 +37,11 @@ const JOB_CONTROL_SELECTOR = [
 const EMPTY_ACTIVITY_HTML = `<p class="muted small" data-activity-empty="1" style="padding:20px 4px">
       No active weaves. Lessons you weave in the background will appear here.</p>`;
 
+const SNAPSHOT_TIMEOUT_MS = 3000;
+
 let eventSource = null;
 let reconnectTimer = null;
+let snapshotTimer = null;
 let jobsInitialized = false;
 let activityPreviousFocus = null;
 let degradedMessage = '';
@@ -525,6 +528,10 @@ export function openActivity() {
     activityPreviousFocus = saveFocus();
   }
   panel.hidden = false;
+  const trigger = $('#btn-activity');
+  if (trigger && typeof trigger.setAttribute === 'function') {
+    trigger.setAttribute('aria-expanded', 'true');
+  }
   const scrim = $('#activity-scrim');
   if (scrim) scrim.hidden = false;
   setBackgroundInert(getActivityInertRoot(), true);
@@ -536,13 +543,16 @@ export function closeActivity({ restore = true } = {}) {
   const panel = $('#activity');
   const wasOpen = Boolean(panel && !panel.hidden);
   if (panel) panel.hidden = true;
+  const trigger = $('#btn-activity');
+  if (trigger && typeof trigger.setAttribute === 'function') {
+    trigger.setAttribute('aria-expanded', 'false');
+  }
   const scrim = $('#activity-scrim');
   if (scrim) scrim.hidden = true;
   setBackgroundInert(getActivityInertRoot(), false);
   const prev = activityPreviousFocus;
   activityPreviousFocus = null;
   if (wasOpen && restore) {
-    const trigger = $('#btn-activity');
     restoreFocus(prev || trigger, trigger && !trigger.hidden ? trigger : null);
   }
 }
@@ -621,13 +631,21 @@ const jobsPoller = createPoller(pollJobsTick, {
   },
 });
 
+function clearSnapshotTimer() {
+  if (snapshotTimer !== null) {
+    clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+  }
+}
+
 export function stopPolling() {
   jobsPoller.stop();
   clearTimeout(reconnectTimer);
   reconnectTimer = null;
+  clearSnapshotTimer();
 }
 
-export function connectJobStream() {
+export function connectJobStream({ snapshotTimeoutMs = SNAPSHOT_TIMEOUT_MS } = {}) {
   stopPolling();
   if (eventSource) {
     eventSource.close();
@@ -637,8 +655,17 @@ export function connectJobStream() {
     pollJobs();
     return;
   }
-  eventSource = new EventSource('/api/jobs/stream');
-  eventSource.onmessage = (event) => {
+  const source = new EventSource('/api/jobs/stream');
+  eventSource = source;
+  if (snapshotTimeoutMs > 0) {
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = null;
+      if (eventSource === source) {
+        loadJobs();
+      }
+    }, snapshotTimeoutMs);
+  }
+  source.onmessage = (event) => {
     let message;
     try {
       message = JSON.parse(event.data);
@@ -646,6 +673,7 @@ export function connectJobStream() {
       logWarn('jobs', 'Malformed job stream payload', err);
       return;
     }
+    clearSnapshotTimer();
     clearJobStreamDegraded();
     if (message.type === 'snapshot') {
       (message.jobs || []).forEach((job) => {
@@ -658,7 +686,8 @@ export function connectJobStream() {
       updateJob(message.job);
     }
   };
-  eventSource.onerror = (err) => {
+  source.onerror = (err) => {
+    clearSnapshotTimer();
     logWarn('jobs', 'Job stream disconnected; falling back to polling', err?.message ? err : null);
     if (eventSource) {
       eventSource.close();

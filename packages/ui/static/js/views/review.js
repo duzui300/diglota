@@ -3,8 +3,9 @@ import { api } from '../lib/api.js';
 import { prefs, refreshDuePill, registerRouteCleanup, setActiveTab, statusInfo, store } from '../lib/state.js';
 import { cancelSpeech, speak, speakBilingualText } from '../lib/speech.js';
 import {
-  blankOut, dictionaryForm, foldForCompare, setTargetLang, targetLangAttr, targetName,
+  blankOut, dictionaryForm, foldForCompare, setTargetLang, targetName, targetTextAttrs,
 } from '../lib/language.js';
+import { hasOpenOverlay } from '../lib/focus.js';
 import {
   buildCardStageHtml, cardAidsAnswerHtml, formatDuration,
   reviewEmptyHtml, reviewGradesHtml, reviewShellHtml, reviewSummaryHtml,
@@ -60,14 +61,8 @@ function isInteractiveSpaceTarget(target) {
   return Boolean(target.closest(INTERACTIVE_SPACE_SELECTOR));
 }
 
-function isOverlayOpen() {
-  const palette = $('#palette');
-  const modal = $('#modal');
-  return Boolean((palette && !palette.hidden) || (modal && !modal.hidden));
-}
-
 function onReviewKeydown(event) {
-  if (!prefs.shortcutsEnabled || isOverlayOpen()) return;
+  if (!prefs.shortcutsEnabled || hasOpenOverlay()) return;
 
   if (event.altKey && !event.ctrlKey && !event.metaKey
     && (event.key.toLowerCase() === 's' || event.code === 'KeyS')) {
@@ -367,11 +362,11 @@ function lockProduceControls() {
 function renderProduceAnswer(card, { matchHtml = '', typedAnswer = '' } = {}) {
   session.revealed = true;
   const typedHtml = typedAnswer
-    ? `<div class="review-typed small muted">You typed: <strong ${targetLangAttr()}>${escapeHtml(typedAnswer)}</strong></div>`
+    ? `<div class="review-typed small muted">You typed: <strong ${targetTextAttrs()}>${escapeHtml(typedAnswer)}</strong></div>`
     : '';
   $('#card-answer').innerHTML = `<div class="answer">
     ${matchHtml}
-    <div class="gloss" ${targetLangAttr()}>${escapeHtml(card.term)}</div>
+    <div class="gloss" ${targetTextAttrs()}>${escapeHtml(card.term)}</div>
     ${cardAidsAnswerHtml(card)}${dictionaryForm(card)}${typedHtml}
     <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
   </div>`;
@@ -440,7 +435,16 @@ function renderGrades(card) {
   $('#card-grades').innerHTML = reviewGradesHtml(card, session.practice);
   $$('#card-grades button').forEach((button) =>
     button.addEventListener('click', () => gradeCard(button.dataset.rating)));
-  $('#card-grades button')?.focus();
+  const answerEl = $('#card-answer');
+  if (answerEl && typeof answerEl.focus === 'function') {
+    try {
+      answerEl.focus({ preventScroll: true });
+    } catch {
+      answerEl.focus();
+    }
+  } else {
+    $('#card-grades button')?.focus();
+  }
 }
 
 export function revealCard() {

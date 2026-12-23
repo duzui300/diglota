@@ -13,7 +13,7 @@ import {
   scrollIntoViewRespectingMotion,
   toast,
 } from '../lib/dom.js';
-import { api, cacheLocalEntry, ensureGlossary, localEntry, preloadArticleGlossary } from '../lib/api.js';
+import { api, cacheLocalEntry, ensureGlossary, localEntry } from '../lib/api.js';
 import { emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import {
   applyPrefs,
@@ -39,6 +39,7 @@ import {
   SENTENCE_END,
   activeReadingAids,
   baseName,
+  baseTextAttrs,
   foldForCompare,
   getLanguagePair,
   isTargetLang,
@@ -52,10 +53,10 @@ import {
   splitTargetTokens,
   stemWord,
   syncLanguageLabels,
-  targetDirAttr,
-  targetLangAttr,
   targetName,
+  targetTextAttrs,
 } from '../lib/language.js';
+import { hasOpenOverlay } from '../lib/focus.js';
 import {
   consumeDismissedPopoverAnchor,
   hideSelectionBar,
@@ -230,7 +231,7 @@ export function renderSentence(runs, knownStages, savedSet, pair = null) {
       const body = renderAnnotatedText(run.text, runAnnotations, {
         isTarget: false, lang: span.lang, knownStages, savedSet, pair: p,
       });
-      return `<span class="en">${body}</span>`;
+      return `<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>`;
     }
     const classes = `es${span.target ? ' target' : ''}${span.bold ? ' bold' : ''}`;
     const canReuseTokens = Boolean(run.offset === 0 && run.endsSpan && !runAnnotations.length && span.gloss);
@@ -248,7 +249,7 @@ export function renderSentence(runs, knownStages, savedSet, pair = null) {
     const body = renderAnnotatedText(run.text, runAnnotations, {
       isTarget: true, lang: span.lang, knownStages, savedSet, pair: p, precomputedTokens,
     });
-    return `<bdi class="${classes}" ${targetLangAttr(p)}${targetDirAttr(p)}>${body}</bdi>${gloss}`;
+    return `<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>${gloss}`;
   }).join('');
   return `<span class="sent"><button type="button" class="sent-play" aria-label="Read aloud from this sentence" title="Read aloud from here (or Alt+Click)">▸</button>${html}</span>`;
 }
@@ -330,9 +331,15 @@ function applyCurrentSection(nextIndex) {
   if (!readerState || !readerState.tocLinkByIndex) return;
   if (readerState.currentSectionIndex === nextIndex) return;
   const prevLink = readerState.tocLinkByIndex.get(readerState.currentSectionIndex);
-  if (prevLink) prevLink.classList.remove('current');
+  if (prevLink) {
+    prevLink.classList.remove('current');
+    prevLink.removeAttribute?.('aria-current');
+  }
   const nextLink = readerState.tocLinkByIndex.get(nextIndex);
-  if (nextLink) nextLink.classList.add('current');
+  if (nextLink) {
+    nextLink.classList.add('current');
+    nextLink.setAttribute?.('aria-current', 'location');
+  }
   readerState.currentSectionIndex = nextIndex;
 }
 
@@ -407,7 +414,7 @@ function renderRail(article, pair = null, knownStages = null, savedSet = null) {
   const p = pair || undefined;
   const stages = knownStages || readerState?.knownStages || null;
   const saved = savedSet || readerState?.saved || null;
-  const langDir = `${targetLangAttr(p)}${targetDirAttr(p)}`;
+  const langDir = targetTextAttrs(p);
   const vocab = article.vocab || [];
   const focus = article.focus || [];
   const grammar = article.grammar || [];
@@ -614,6 +621,7 @@ export async function saveProgress(slug, completed) {
       method: 'POST',
       body: { position, seconds, completed: finished },
     });
+    invalidateLibraryCache();
     if (finished) {
       if (readerState && readerState.article?.slug === slug) {
         readerState.article.progress = {
@@ -628,7 +636,6 @@ export async function saveProgress(slug, completed) {
           btn.classList.remove('primary');
         }
       }
-      invalidateLibraryCache();
     }
   } catch {}
 }
@@ -1196,10 +1203,7 @@ function wireReader(article, pair = null) {
   const handleReaderKeydown = (event) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || '')
       || Boolean(event.target && event.target.isContentEditable);
-    const palette = $('#palette');
-    const modal = $('#modal');
-    const popover = $('#popover');
-    if (typing || (palette && !palette.hidden) || (modal && !modal.hidden) || (popover && !popover.hidden)) return;
+    if (typing || hasOpenOverlay()) return;
     if (!prefs.shortcutsEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
 
     const langLabel = targetName(pair || undefined);
@@ -1308,6 +1312,8 @@ export async function viewReader(slug) {
   view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading article…</span></div>';
   announce('Loading article…');
 
+  const glossaryReady = ensureGlossary(slug).catch(() => {});
+
   let article;
   try {
     article = await api(
@@ -1344,11 +1350,6 @@ export async function viewReader(slug) {
     scrollRestored: false,
   };
   setSpeechPair(articlePair);
-  if (isCrossPair) {
-    preloadArticleGlossary(slug);
-  } else {
-    ensureGlossary(slug);
-  }
   $('#reader-bar').hidden = false;
   const fadeBtn = $('#btn-mode-fade');
   if (fadeBtn) {
@@ -1376,7 +1377,7 @@ export async function viewReader(slug) {
   const crossPairBadge = isCrossPair
     ? `<span class="chip accent" data-reader-pair="${escapeHtml(articlePair.id)}" title="Reading in ${escapeHtml(pairLabel(articlePair))} while your active pair remains ${escapeHtml(pairLabel(globalPair))}">${escapeHtml(pairLabel(articlePair))}</span>`
     : '';
-  const unknownChipAttrs = `${targetLangAttr(articlePair)}${targetDirAttr(articlePair)}`;
+  const unknownChipAttrs = targetTextAttrs(articlePair);
 
   view.innerHTML = `
     <div class="reader-wrap ${rail ? 'has-rail' : ''}">
@@ -1418,7 +1419,7 @@ export async function viewReader(slug) {
     </div>`;
 
   wireReader(article, articlePair);
-  (isCrossPair ? preloadArticleGlossary(slug) : ensureGlossary(slug))
+  glossaryReady
     .then(() => {
       if (gen !== readerFetchGen) return;
       hydrateInlineIpaCues(slug);

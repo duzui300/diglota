@@ -530,3 +530,19 @@ fieldset.field > legend {
   min-height: 24px;
   color: inherit;
 }
+
+@media (forced-colors: active) {
+  .status-dot {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    forced-color-adjust: none;
+  }
+  .status-pill.is-online .status-dot {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .status-pill.is-offline .status-dot {
+    background: Mark;
+    border-color: Mark;
+  }
+}
