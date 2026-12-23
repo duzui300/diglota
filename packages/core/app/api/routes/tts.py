@@ -11,14 +11,14 @@ from fastapi.responses import Response
 from ...config import is_local_base_url, parse_tts_voices, url_origin, validate_base_url
 from ...tts import (
     TTS_PRESETS,
-    clear_remote_voices_cache,
     default_voice_for_lang,
     probe_remote_voices,
     sample_sentence_for,
     synthesize_speech,
 )
 from ..deps import get_app
-from ..schemas import (
+from ..probes import resolve_probe_credentials
+from ..schemas.tts import (
     TTSCacheClearResponse,
     TTSSpeakBody,
     TTSTestBody,
@@ -131,6 +131,7 @@ def tts_voices(
                 provider=eff_provider,
                 proxy=application.settings.proxy or None,
                 refresh=refresh,
+                voice_cache=application.tts_voices_cache,
             )
             voices = probe.voices
             reachable = probe.reachable
@@ -217,31 +218,14 @@ def tts_test(body: TTSTestBody) -> Response:
     if provider == "browser_neural":
         raise HTTPException(400, "Browser Neural (Kokoro) is tested directly in your browser.")
 
-    raw_url = (body.base_url or "").strip()
-    if raw_url:
-        try:
-            base_url = validate_base_url(raw_url)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
-    else:
-        base_url = saved.base_url
-
-    if not base_url:
-        raise HTTPException(400, "Enter a TTS API base URL first.")
-
-    raw_key = (body.api_key or "").strip()
-    if raw_key:
-        api_key = raw_key
-    elif url_origin(base_url) and url_origin(base_url) == url_origin(saved.base_url):
-        api_key = saved.api_key
-    else:
-        api_key = ""
-
-    if not api_key and not is_local_base_url(base_url):
-        raise HTTPException(
-            400,
-            "Enter a TTS API key (keys are optional only for localhost or LAN endpoints).",
-        )
+    base_url, api_key = resolve_probe_credentials(
+        raw_url=body.base_url,
+        raw_key=body.api_key,
+        saved_base_url=saved.base_url,
+        saved_api_key=saved.api_key,
+        missing_url_detail="Enter a TTS API base URL first.",
+        missing_key_detail="Enter a TTS API key (keys are optional only for localhost or LAN endpoints).",
+    )
 
     model = (body.model or "").strip() or saved.model
     role_key = "base" if body.role == "base" else "target"
@@ -290,5 +274,5 @@ def tts_cache_clear() -> dict[str, int]:
     """Delete all cached TTS audio clips from ``data/tts_cache/``."""
     application = get_app()
     cache = application.tts_cache
-    clear_remote_voices_cache()
+    application.tts_voices_cache.clear()
     return cache.clear()

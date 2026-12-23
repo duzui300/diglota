@@ -54,12 +54,13 @@ def _parse_retry_after(value: str | None) -> float | None:
         return None
 
 
-def _wait_retry(
+def wait_retry(
     delay: float,
     *,
     cancel_check: Callable[[], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> None:
+    """Sleep for ``delay`` seconds while honoring cancellation checks or events."""
     if delay <= 0:
         return
     if cancel_event is not None:
@@ -78,6 +79,9 @@ def _wait_retry(
             break
         time.sleep(min(0.05, rem))
     cancel_check()
+
+
+_wait_retry = wait_retry
 
 
 def _backoff_delay(attempt: int, retry_after_header: str | None, deadline: float) -> float | None:

@@ -14,6 +14,7 @@ from .client import (
     _wait_retry,
     http_request,
     open_http_stream,
+    wait_retry,
 )
 from .decompress import (
     _brotli,
@@ -41,6 +42,7 @@ from .policy import (
     _READ_CHUNK_BYTES,
     _REDIRECT_STATUSES,
     _SSL_CONTEXT_LOCK,
+    BROWSER_USER_AGENT,
     HttpPolicy,
     HttpResponse,
     NetError,
@@ -52,6 +54,7 @@ from .policy import (
     _PoolKey,
     _remaining_timeout,
     _strip_headers_case_insensitive,
+    redact_secret,
 )
 from .pool import (
     _CONNECTION_POOL,
@@ -93,6 +96,7 @@ from .security import (
 )
 
 __all__ = [
+    "BROWSER_USER_AGENT",
     "_BODY_DROP_STRIP_HEADERS",
     "_CONNECTION_POOL",
     "_CROSS_ORIGIN_STRIP_HEADERS",
@@ -163,10 +167,12 @@ __all__ = [
     "normalize_redirect_location",
     "open_http_stream",
     "read_bounded",
+    "redact_secret",
     "socket",
     "ssl",
     "supported_accept_encoding",
     "validate_public_url",
     "validate_redirect",
     "validate_redirect_target",
+    "wait_retry",
 ]
