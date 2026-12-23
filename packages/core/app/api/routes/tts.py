@@ -1,4 +1,4 @@
-"""TTS proxy endpoints: ``/api/tts/speak``, ``/api/tts/voices``, ``/api/tts/test``, ``/api/tts/cache/clear``."""
+"""TTS proxy endpoints: ``/api/tts/speak``, ``/api/tts/voices``, ``/api/tts/voices/probe``, ``/api/tts/test``, ``/api/tts/cache/clear``."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from ..schemas.tts import (
     TTSCacheClearResponse,
     TTSSpeakBody,
     TTSTestBody,
+    TTSVoicesProbeBody,
     TTSVoicesResponse,
 )
 
@@ -75,48 +76,16 @@ def _resolve_voice(
     return default_voice_for_lang(eff_provider, eff_lang, remote_voices=remote_voices)
 
 
-@router.get("/api/tts/voices", response_model=TTSVoicesResponse)
-def tts_voices(
+def _build_tts_voices_response(
+    application: Any,
+    *,
+    eff_provider: str,
+    eff_model: str,
+    eff_base_url: str,
+    eff_api_key: str,
+    eff_ready: bool,
     refresh: bool = False,
-    provider: str | None = None,
-    base_url: str | None = None,
 ) -> dict[str, Any]:
-    """Return active or candidate TTS provider info, available remote voices, probe status, presets, and cache stats."""
-    application = get_app()
-    saved = application.settings.resolve_tts()
-    cache = application.tts_cache
-
-    eff_provider = (provider or saved.provider or "browser").strip().lower()
-    eff_model = saved.model
-    eff_base_url = saved.base_url
-    eff_api_key = saved.api_key
-    eff_ready = saved.ready
-
-    if provider is not None or base_url is not None:
-        raw_url = (base_url or "").strip()
-        if eff_provider in ("browser", "browser_neural"):
-            eff_base_url = ""
-            eff_api_key = ""
-            eff_ready = True
-        else:
-            if raw_url:
-                try:
-                    eff_base_url = validate_base_url(raw_url).rstrip("/")
-                except ValueError as exc:
-                    raise HTTPException(400, str(exc)) from None
-            else:
-                preset_match = next((p for p in TTS_PRESETS if p["id"] == eff_provider), None)
-                eff_base_url = (
-                    str(preset_match["base_url"]).rstrip("/")
-                    if preset_match and preset_match.get("base_url")
-                    else saved.base_url
-                )
-            if url_origin(eff_base_url) and url_origin(eff_base_url) == url_origin(saved.base_url):
-                eff_api_key = saved.api_key
-            else:
-                eff_api_key = ""
-            eff_ready = bool(eff_base_url and (eff_api_key or is_local_base_url(eff_base_url)))
-
     voices: list[dict[str, str]] = []
     reachable = True
     error: str | None = None
@@ -154,12 +123,77 @@ def tts_voices(
         "voices": voices,
         "saved_voices": parse_tts_voices(application.settings.tts_voices),
         "presets": [dict(p) for p in TTS_PRESETS],
-        "cache": cache.stats(),
+        "cache": application.tts_cache.stats(),
         "reachable": reachable,
         "error": error,
         "fallback_used": fallback_used,
         "latency_ms": latency_ms,
     }
+
+
+@router.get("/api/tts/voices", response_model=TTSVoicesResponse)
+def tts_voices() -> dict[str, Any]:
+    """Return active saved TTS provider info, available remote voices, presets, and cache stats."""
+    application = get_app()
+    saved = application.settings.resolve_tts()
+    eff_provider = (saved.provider or "browser").strip().lower()
+    return _build_tts_voices_response(
+        application,
+        eff_provider=eff_provider,
+        eff_model=saved.model,
+        eff_base_url=saved.base_url,
+        eff_api_key=saved.api_key,
+        eff_ready=saved.ready,
+        refresh=False,
+    )
+
+
+@router.post("/api/tts/voices/probe", response_model=TTSVoicesResponse)
+def tts_voices_probe(body: TTSVoicesProbeBody) -> dict[str, Any]:
+    """Probe a candidate or saved TTS provider for available remote voices (CSRF-protected)."""
+    application = get_app()
+    saved = application.settings.resolve_tts()
+
+    eff_provider = (body.provider or saved.provider or "browser").strip().lower()
+    eff_model = saved.model
+    eff_base_url = saved.base_url
+    eff_api_key = saved.api_key
+    eff_ready = saved.ready
+
+    if body.provider is not None or body.base_url is not None:
+        raw_url = (body.base_url or "").strip()
+        if eff_provider in ("browser", "browser_neural"):
+            eff_base_url = ""
+            eff_api_key = ""
+            eff_ready = True
+        else:
+            if raw_url:
+                try:
+                    eff_base_url = validate_base_url(raw_url).rstrip("/")
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+            else:
+                preset_match = next((p for p in TTS_PRESETS if p["id"] == eff_provider), None)
+                eff_base_url = (
+                    str(preset_match["base_url"]).rstrip("/")
+                    if preset_match and preset_match.get("base_url")
+                    else saved.base_url
+                )
+            if url_origin(eff_base_url) and url_origin(eff_base_url) == url_origin(saved.base_url):
+                eff_api_key = saved.api_key
+            else:
+                eff_api_key = ""
+            eff_ready = bool(eff_base_url and (eff_api_key or is_local_base_url(eff_base_url)))
+
+    return _build_tts_voices_response(
+        application,
+        eff_provider=eff_provider,
+        eff_model=eff_model,
+        eff_base_url=eff_base_url,
+        eff_api_key=eff_api_key,
+        eff_ready=eff_ready,
+        refresh=body.refresh,
+    )
 
 
 @router.post("/api/tts/speak")

@@ -938,12 +938,10 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
   const probeCandidateVoices = async (provider, baseUrl, { refresh = true } = {}) => {
     const mySeq = ++probeSeq;
     syncStatusChip({ checking: true });
-    const params = new URLSearchParams();
-    params.set('provider', provider);
-    if (baseUrl) params.set('base_url', baseUrl);
-    if (refresh) params.set('refresh', '1');
+    const body = { provider, refresh: Boolean(refresh) };
+    if (baseUrl) body.base_url = baseUrl;
     try {
-      const payload = await api(`/api/tts/voices?${params.toString()}`);
+      const payload = await api('/api/tts/voices/probe', { method: 'POST', body });
       if (mySeq !== probeSeq || selectedProvider !== provider) return null;
       latestProbe = payload;
       remoteVoices = Array.isArray(payload?.voices) ? payload.voices : [];

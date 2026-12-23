@@ -20,6 +20,7 @@ import {
   getFallbackWarned,
   getSpeakSeq,
   getSpeechPair,
+  getTtsConfig,
   hasActiveAudio,
   hasSuspendedAudio,
   isAbortError,
@@ -252,7 +253,7 @@ export function sentenceRuns(sentence, { targetOnly = false } = {}) {
   return runs.filter((run) => run.text && !PUNCT_ONLY_RE.test(run.text));
 }
 
-async function speakRunAsync(run, token, { needsCancel = false } = {}) {
+async function speakRunAsync(run, token, { needsCancel = false, onAudioReady = null } = {}) {
   const text = String(run?.text || '').trim();
   if (!text || reader.token !== token) return { status: 'canceled' };
   const role = run.role || 'target';
@@ -262,6 +263,9 @@ async function speakRunAsync(run, token, { needsCancel = false } = {}) {
     try {
       const url = await fetchTtsAudioUrl(text, role, reader.rate, { slot: 'active' });
       if (reader.token !== token) return { status: 'canceled' };
+      if (typeof onAudioReady === 'function') {
+        try { onAudioReady(); } catch (err) { logWarn('speech', 'TTS onAudioReady hook failed', err); }
+      }
       const res = await playAudioUrl(url, () => reader.token === token, {
         role,
         rateMultiplier: reader.rate,
@@ -577,8 +581,20 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
       highlightRun(run);
       spokeAnyRun = true;
 
-      const speakPromise = speakRunAsync(run, myToken, { needsCancel });
-      prefetchNextRun(sentences, i, r, runs);
+      const deferPrefetch = getTtsConfig().provider === 'browser_neural';
+      const speakPromise = speakRunAsync(run, myToken, {
+        needsCancel,
+        onAudioReady: deferPrefetch
+          ? () => {
+            if (reader.token === myToken && reader.state === 'playing') {
+              prefetchNextRun(sentences, i, r, runs);
+            }
+          }
+          : null,
+      });
+      if (!deferPrefetch) {
+        prefetchNextRun(sentences, i, r, runs);
+      }
       const result = await speakPromise;
       needsCancel = false;
       if (reader.token !== myToken) return;
