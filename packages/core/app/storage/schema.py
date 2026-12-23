@@ -58,16 +58,18 @@ CREATE TABLE IF NOT EXISTS cards (
     lapses        INTEGER NOT NULL DEFAULT 0,
     last_review   TEXT,
     due_at        TEXT NOT NULL,
+    language_pair TEXT NOT NULL DEFAULT '',
     UNIQUE (word_id, kind)
 );
 
 CREATE TABLE IF NOT EXISTS reviews (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    card_id     INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-    rating      TEXT NOT NULL,
-    reviewed_at TEXT NOT NULL,
-    elapsed_ms  INTEGER DEFAULT 0,
-    prev_state  TEXT
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_id       INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    rating        TEXT NOT NULL,
+    reviewed_at   TEXT NOT NULL,
+    elapsed_ms    INTEGER DEFAULT 0,
+    prev_state    TEXT,
+    language_pair TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS article_progress (
@@ -106,6 +108,17 @@ CREATE TABLE IF NOT EXISTS lookups (
     language_pair TEXT NOT NULL DEFAULT 'en-es'
 );
 
+CREATE TABLE IF NOT EXISTS lookup_stats (
+    language_pair TEXT NOT NULL DEFAULT 'en-es',
+    lemma         TEXT NOT NULL,
+    times         INTEGER NOT NULL DEFAULT 0,
+    term          TEXT NOT NULL,
+    gloss         TEXT,
+    context       TEXT,
+    article_slug  TEXT,
+    PRIMARY KEY (language_pair, lemma)
+);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id            TEXT PRIMARY KEY,
     kind          TEXT NOT NULL,
@@ -134,12 +147,172 @@ CREATE INDEX IF NOT EXISTS idx_lookups_pair_lemma ON lookups (language_pair, lem
 CREATE INDEX IF NOT EXISTS idx_words_pair_created ON words (language_pair, created_at);
 CREATE INDEX IF NOT EXISTS idx_article_progress_pair_completed ON article_progress (language_pair, completed_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cards_pair_due_active ON cards (language_pair, due_at) WHERE NOT (reps = 0 AND lapses = 0);
+CREATE INDEX IF NOT EXISTS idx_cards_pair_new ON cards (language_pair) WHERE reps = 0 AND lapses = 0;
+CREATE INDEX IF NOT EXISTS idx_cards_pair_stage ON cards (language_pair, interval_days, reps, state);
+CREATE INDEX IF NOT EXISTS idx_reviews_pair_at ON reviews (language_pair, reviewed_at);
+CREATE INDEX IF NOT EXISTS idx_events_pair_day ON events (language_pair, substr(at, 1, 10));
+CREATE INDEX IF NOT EXISTS idx_lookup_stats_pair_times ON lookup_stats (language_pair, times DESC, term ASC);
+
+CREATE TRIGGER IF NOT EXISTS trg_cards_fill_pair
+AFTER INSERT ON cards
+WHEN NEW.language_pair = '' OR NEW.language_pair IS NULL
+BEGIN
+    UPDATE cards
+       SET language_pair = COALESCE(
+           (SELECT language_pair FROM words WHERE id = NEW.word_id),
+           'en-es'
+       )
+     WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_reviews_fill_pair
+AFTER INSERT ON reviews
+WHEN NEW.language_pair = '' OR NEW.language_pair IS NULL
+BEGIN
+    UPDATE reviews
+       SET language_pair = COALESCE(
+           (SELECT language_pair FROM cards WHERE id = NEW.card_id AND language_pair != ''),
+           (SELECT w.language_pair FROM cards c JOIN words w ON w.id = c.word_id WHERE c.id = NEW.card_id),
+           'en-es'
+       )
+     WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_lookups_stats_insert
+AFTER INSERT ON lookups
+WHEN NEW.lemma IS NOT NULL
+BEGIN
+    INSERT INTO lookup_stats (language_pair, lemma, times, term, gloss, context, article_slug)
+    VALUES (NEW.language_pair, NEW.lemma, 1, NEW.term, NEW.gloss, NEW.context, NEW.article_slug)
+    ON CONFLICT(language_pair, lemma) DO UPDATE SET
+        times = lookup_stats.times + 1,
+        term = CASE
+            WHEN excluded.term > lookup_stats.term THEN excluded.term
+            ELSE lookup_stats.term
+        END,
+        gloss = CASE
+            WHEN lookup_stats.gloss IS NULL THEN excluded.gloss
+            WHEN excluded.gloss IS NULL THEN lookup_stats.gloss
+            WHEN excluded.gloss > lookup_stats.gloss THEN excluded.gloss
+            ELSE lookup_stats.gloss
+        END,
+        context = CASE
+            WHEN lookup_stats.context IS NULL THEN excluded.context
+            WHEN excluded.context IS NULL THEN lookup_stats.context
+            WHEN excluded.context > lookup_stats.context THEN excluded.context
+            ELSE lookup_stats.context
+        END,
+        article_slug = CASE
+            WHEN lookup_stats.article_slug IS NULL THEN excluded.article_slug
+            WHEN excluded.article_slug IS NULL THEN lookup_stats.article_slug
+            WHEN excluded.article_slug > lookup_stats.article_slug THEN excluded.article_slug
+            ELSE lookup_stats.article_slug
+        END;
+END;
 """
 
 _V5_COMPOSITE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_events_pair_at ON events (language_pair, at)",
     "CREATE INDEX IF NOT EXISTS idx_reviews_card_id ON reviews (card_id, id)",
     "CREATE INDEX IF NOT EXISTS idx_lookups_pair_lemma ON lookups (language_pair, lemma)",
+)
+
+_V6_PERF_INDEXES: tuple[tuple[str, str], ...] = (
+    (
+        "idx_cards_pair_due_active",
+        "CREATE INDEX IF NOT EXISTS idx_cards_pair_due_active ON cards (language_pair, due_at) WHERE NOT (reps = 0 AND lapses = 0)",
+    ),
+    (
+        "idx_cards_pair_new",
+        "CREATE INDEX IF NOT EXISTS idx_cards_pair_new ON cards (language_pair) WHERE reps = 0 AND lapses = 0",
+    ),
+    (
+        "idx_cards_pair_stage",
+        "CREATE INDEX IF NOT EXISTS idx_cards_pair_stage ON cards (language_pair, interval_days, reps, state)",
+    ),
+    (
+        "idx_reviews_pair_at",
+        "CREATE INDEX IF NOT EXISTS idx_reviews_pair_at ON reviews (language_pair, reviewed_at)",
+    ),
+    (
+        "idx_events_pair_day",
+        "CREATE INDEX IF NOT EXISTS idx_events_pair_day ON events (language_pair, substr(at, 1, 10))",
+    ),
+    (
+        "idx_lookup_stats_pair_times",
+        "CREATE INDEX IF NOT EXISTS idx_lookup_stats_pair_times ON lookup_stats (language_pair, times DESC, term ASC)",
+    ),
+)
+
+_V6_LOOKUP_STATS_DDL = """
+CREATE TABLE IF NOT EXISTS lookup_stats (
+    language_pair TEXT NOT NULL DEFAULT 'en-es',
+    lemma         TEXT NOT NULL,
+    times         INTEGER NOT NULL DEFAULT 0,
+    term          TEXT NOT NULL,
+    gloss         TEXT,
+    context       TEXT,
+    article_slug  TEXT,
+    PRIMARY KEY (language_pair, lemma)
+)
+"""
+
+_V6_PERF_TRIGGERS: tuple[str, ...] = (
+    """CREATE TRIGGER IF NOT EXISTS trg_cards_fill_pair
+AFTER INSERT ON cards
+WHEN NEW.language_pair = '' OR NEW.language_pair IS NULL
+BEGIN
+    UPDATE cards
+       SET language_pair = COALESCE(
+           (SELECT language_pair FROM words WHERE id = NEW.word_id),
+           'en-es'
+       )
+     WHERE id = NEW.id;
+END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_reviews_fill_pair
+AFTER INSERT ON reviews
+WHEN NEW.language_pair = '' OR NEW.language_pair IS NULL
+BEGIN
+    UPDATE reviews
+       SET language_pair = COALESCE(
+           (SELECT language_pair FROM cards WHERE id = NEW.card_id AND language_pair != ''),
+           (SELECT w.language_pair FROM cards c JOIN words w ON w.id = c.word_id WHERE c.id = NEW.card_id),
+           'en-es'
+       )
+     WHERE id = NEW.id;
+END""",
+    """CREATE TRIGGER IF NOT EXISTS trg_lookups_stats_insert
+AFTER INSERT ON lookups
+WHEN NEW.lemma IS NOT NULL
+BEGIN
+    INSERT INTO lookup_stats (language_pair, lemma, times, term, gloss, context, article_slug)
+    VALUES (NEW.language_pair, NEW.lemma, 1, NEW.term, NEW.gloss, NEW.context, NEW.article_slug)
+    ON CONFLICT(language_pair, lemma) DO UPDATE SET
+        times = lookup_stats.times + 1,
+        term = CASE
+            WHEN excluded.term > lookup_stats.term THEN excluded.term
+            ELSE lookup_stats.term
+        END,
+        gloss = CASE
+            WHEN lookup_stats.gloss IS NULL THEN excluded.gloss
+            WHEN excluded.gloss IS NULL THEN lookup_stats.gloss
+            WHEN excluded.gloss > lookup_stats.gloss THEN excluded.gloss
+            ELSE lookup_stats.gloss
+        END,
+        context = CASE
+            WHEN lookup_stats.context IS NULL THEN excluded.context
+            WHEN excluded.context IS NULL THEN lookup_stats.context
+            WHEN excluded.context > lookup_stats.context THEN excluded.context
+            ELSE lookup_stats.context
+        END,
+        article_slug = CASE
+            WHEN lookup_stats.article_slug IS NULL THEN excluded.article_slug
+            WHEN excluded.article_slug IS NULL THEN lookup_stats.article_slug
+            WHEN excluded.article_slug > lookup_stats.article_slug THEN excluded.article_slug
+            ELSE lookup_stats.article_slug
+        END;
+END""",
 )
 
 _V6_WORD_COLUMNS = (
@@ -195,6 +368,99 @@ def _ensure_word_search_text(conn: sqlite3.Connection) -> None:
     conn.executemany("UPDATE words SET search_text = ? WHERE id = ?", updates)
 
 
+def _ensure_pair_columns(conn: sqlite3.Connection) -> bool:
+    """Add ``language_pair`` to existing ``cards`` and ``reviews`` tables if missing."""
+    changed = False
+    for table in ("cards", "reviews"):
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if existing and "language_pair" not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN language_pair TEXT NOT NULL DEFAULT ''")
+            changed = True
+    return changed
+
+
+def _ensure_pair_denormalization_and_indexes(conn: sqlite3.Connection) -> None:
+    """Idempotently add pair columns, backfill rows, build ``lookup_stats``, indexes, and triggers."""
+    changed = _ensure_pair_columns(conn)
+
+    cards_need_backfill = (
+        conn.execute("SELECT 1 FROM cards WHERE language_pair = '' LIMIT 1").fetchone() is not None
+    )
+    reviews_need_backfill = (
+        conn.execute("SELECT 1 FROM reviews WHERE language_pair = '' LIMIT 1").fetchone() is not None
+    )
+
+    has_lookup_stats = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lookup_stats'"
+        ).fetchone()
+        is not None
+    )
+    if not has_lookup_stats:
+        conn.execute(_V6_LOOKUP_STATS_DDL)
+        changed = True
+
+    stats_need_backfill = (
+        conn.execute("SELECT 1 FROM lookup_stats LIMIT 1").fetchone() is None
+        and conn.execute("SELECT 1 FROM lookups WHERE lemma IS NOT NULL LIMIT 1").fetchone()
+        is not None
+    )
+
+    if cards_need_backfill or reviews_need_backfill or stats_need_backfill:
+        started_tx = not conn.in_transaction
+        if started_tx:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            if cards_need_backfill:
+                conn.execute(
+                    """UPDATE cards
+                          SET language_pair = COALESCE(
+                              (SELECT language_pair FROM words WHERE words.id = cards.word_id),
+                              'en-es'
+                          )
+                        WHERE language_pair = ''"""
+                )
+            if reviews_need_backfill:
+                conn.execute(
+                    """UPDATE reviews
+                          SET language_pair = COALESCE(
+                              (SELECT language_pair FROM cards WHERE cards.id = reviews.card_id AND cards.language_pair != ''),
+                              'en-es'
+                          )
+                        WHERE language_pair = ''"""
+                )
+            if stats_need_backfill:
+                conn.execute(
+                    """INSERT INTO lookup_stats (language_pair, lemma, times, term, gloss, context, article_slug)
+                       SELECT language_pair, lemma, COUNT(*), MAX(term), MAX(gloss), MAX(context), MAX(article_slug)
+                         FROM lookups
+                        WHERE lemma IS NOT NULL
+                        GROUP BY language_pair, lemma"""
+                )
+            if started_tx and conn.in_transaction:
+                conn.execute("COMMIT")
+        except BaseException:
+            if started_tx and conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        changed = True
+
+    existing_indexes = {
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
+    }
+    for index_name, statement in _V6_PERF_INDEXES:
+        if index_name not in existing_indexes:
+            conn.execute(statement)
+            changed = True
+
+    for trigger_sql in _V6_PERF_TRIGGERS:
+        conn.execute(trigger_sql)
+
+    if changed:
+        conn.execute("ANALYZE")
+
+
 def _user_tables(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
@@ -233,6 +499,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
         _ensure_v6_word_columns(conn)
         _ensure_v6_job_columns(conn)
         _ensure_word_search_text(conn)
+        _ensure_pair_denormalization_and_indexes(conn)
         return None
     if version > SCHEMA_VERSION:
         raise RuntimeError(
@@ -244,12 +511,14 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
     has_disk_file = db_path is not None and str(db_path) != ":memory:" and db_path.exists()
 
     if version == 5:
+        _ensure_pair_columns(conn)
         conn.executescript(SCHEMA)
         _ensure_v6_word_columns(conn)
         _ensure_v6_job_columns(conn)
         _ensure_word_search_text(conn)
         for statement in _V5_COMPOSITE_INDEXES:
             conn.execute(statement)
+        _ensure_pair_denormalization_and_indexes(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         return None
 
@@ -268,6 +537,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
         finally:
             conn.execute("PRAGMA foreign_keys=ON")
         _ensure_v6_word_columns(conn)
+        _ensure_pair_columns(conn)
     elif (0 < version < 4) or (version == 0 and bool(tables)):
         if has_disk_file and db_path is not None:
             backup_path = _backup_legacy(conn, db_path, version)
@@ -288,5 +558,6 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
     _ensure_v6_word_columns(conn)
     _ensure_v6_job_columns(conn)
     _ensure_word_search_text(conn)
+    _ensure_pair_denormalization_and_indexes(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return backup_path

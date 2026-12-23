@@ -75,13 +75,9 @@ def lookup(body: LookupWordBody) -> dict[str, Any]:
     pair = application.pair_for_slug(body.slug, pair=body.pair)
     pair_id = pair.id
     data = application.resolve_word(
-        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh, pair=pair
+        term, body.sentence, body.slug, deep=body.deep, fresh=body.fresh, pair=pair, log_lookup=True
     )
     lemma = str(data.get("lemma") or term)
-    application.store.log_lookup(
-        term=term, lemma=lemma, gloss=data.get("gloss"),
-        article_slug=body.slug, context=body.sentence or None, language_pair=pair_id,
-    )
     data["looked_up_before"] = application.store.lookup_count(lemma, language_pair=pair_id)
     return data
 

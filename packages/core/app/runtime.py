@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -48,6 +49,16 @@ class _WeaveCache:
         self._store.cache_put(key, value)
 
 
+@dataclass
+class _GlossaryFlight:
+    """Single-flight coordination state for a concurrent glossary rebuild."""
+
+    event: threading.Event = field(default_factory=threading.Event)
+    result: Glossary | None = None
+    error: BaseException | None = None
+    stale: bool = False
+
+
 class App:
     """Everything the routes need, built once at startup with thread-safe reloads."""
 
@@ -71,7 +82,9 @@ class App:
         self._glossary_deck = -1
         self._glossary_pair = ""
         self._glossary_epoch = 0
-        # Per-pair cache for cross-pair glossaries: pair_id -> (lib_rev, deck_rev, Glossary).
+        # Single-flight rebuild table: (pair_id, epoch, lib_rev, vocab_rev) -> flight.
+        self._glossary_inflight: dict[tuple[str, int, int, int], _GlossaryFlight] = {}
+        # Per-pair cache for cross-pair glossaries: pair_id -> (lib_rev, vocab_rev, Glossary).
         self._pair_glossaries: dict[str, tuple[int, int, Glossary]] = {}
         # Bounded per-pair cache: pair_id -> (deck_rev, known_terms, stage_map, next_due_at).
         self._deck_view_cache: dict[
@@ -222,6 +235,11 @@ class App:
             self._glossary_pair = ""
             self._pair_glossaries.clear()
             self.glossary = Glossary(pair=self.active_pair)
+            inflight = list(self._glossary_inflight.values())
+            self._glossary_inflight.clear()
+            for flight in inflight:
+                flight.stale = True
+                flight.event.set()
         with self._deck_view_lock:
             self._deck_view_cache.clear()
 
@@ -243,79 +261,140 @@ class App:
         )
 
     def ensure_glossary(self, pair: LanguagePair | str | None = None) -> Glossary:
-        """Rebuild the local glossary if the pair, shelves, or deck have changed."""
+        """Rebuild the local glossary if the pair, shelves, or vocabulary have changed."""
         resolved = self.pair_for_slug(pair=pair) if pair is not None else self.active_pair
         pair_id = resolved.id
         if pair_id != self.active_pair.id:
             return self._ensure_pair_glossary(resolved)
-        deck_rev = self.store.deck_revision(pair_id)
+        vocab_rev = self.store.vocab_revision(pair_id)
         lib_rev = self.library.revision
+        leader = False
         with self._glossary_lock:
             if (
                 pair_id == self._glossary_pair
                 and lib_rev == self._glossary_revision
-                and deck_rev == self._glossary_deck
+                and vocab_rev == self._glossary_deck
             ):
                 return self.glossary
             epoch = self._glossary_epoch
+            flight_key = (pair_id, epoch, lib_rev, vocab_rev)
+            flight = self._glossary_inflight.get(flight_key)
+            if flight is None:
+                flight = _GlossaryFlight()
+                self._glossary_inflight[flight_key] = flight
+                leader = True
 
-        # Snapshot library and deck revisions before reading articles and rows so
+        if not leader:
+            flight.event.wait()
+            if flight.error is not None:
+                raise flight.error
+            if flight.result is not None:
+                return flight.result
+            with self._glossary_lock:
+                return self.glossary
+
+        # Snapshot library and vocabulary revisions before reading articles and rows so
         # any concurrent mutation triggers a refresh on the next call.
-        snapshot_lib_rev = self.library.revision
-        snapshot_deck_rev = self.store.deck_revision(pair_id)
-        articles = [entry.article for entry in self.library.all(pair_id=pair_id)]
-        deck = self.store.list_glossary_words(limit=5000, language_pair=pair_id)
-        rebuilt = Glossary(pair=resolved).build(articles, deck)
+        try:
+            snapshot_lib_rev = self.library.revision
+            snapshot_vocab_rev = self.store.vocab_revision(pair_id)
+            articles = [entry.article for entry in self.library.all(pair_id=pair_id)]
+            deck = self.store.list_glossary_words(limit=5000, language_pair=pair_id)
+            rebuilt = Glossary(pair=resolved).build(articles, deck)
+        except BaseException as exc:
+            with self._glossary_lock:
+                if self._glossary_inflight.get(flight_key) is flight:
+                    self._glossary_inflight.pop(flight_key, None)
+                flight.error = exc
+                flight.event.set()
+            raise
 
         with self._glossary_lock:
+            if self._glossary_inflight.get(flight_key) is flight:
+                self._glossary_inflight.pop(flight_key, None)
             if self.active_pair.id != pair_id or self._glossary_epoch != epoch:
-                return self.glossary
-            if self._glossary_pair == pair_id and (
+                result = self.glossary
+            elif self._glossary_pair == pair_id and (
                 snapshot_lib_rev < self._glossary_revision
-                or snapshot_deck_rev < self._glossary_deck
+                or snapshot_vocab_rev < self._glossary_deck
                 or (
                     snapshot_lib_rev == self._glossary_revision
-                    and snapshot_deck_rev == self._glossary_deck
+                    and snapshot_vocab_rev == self._glossary_deck
                 )
             ):
-                return self.glossary
-            self.glossary = rebuilt
-            self._glossary_pair = pair_id
-            self._glossary_revision = snapshot_lib_rev
-            self._glossary_deck = snapshot_deck_rev
-            log.info("glossary rebuilt (%s): %d entries", pair_id, len(self.glossary))
-            return self.glossary
+                result = self.glossary
+            else:
+                self.glossary = rebuilt
+                self._glossary_pair = pair_id
+                self._glossary_revision = snapshot_lib_rev
+                self._glossary_deck = snapshot_vocab_rev
+                log.info("glossary rebuilt (%s): %d entries", pair_id, len(self.glossary))
+                result = self.glossary
+            flight.result = result
+            flight.event.set()
+            return result
 
     def _ensure_pair_glossary(self, pair: LanguagePair) -> Glossary:
         """Build or return a cached glossary for a non-active language pair."""
         pair_id = pair.id
-        deck_rev = self.store.deck_revision(pair_id)
+        vocab_rev = self.store.vocab_revision(pair_id)
         lib_rev = self.library.revision
+        leader = False
         with self._glossary_lock:
             cached = self._pair_glossaries.get(pair_id)
-            if cached is not None and cached[0] == lib_rev and cached[1] == deck_rev:
+            if cached is not None and cached[0] == lib_rev and cached[1] == vocab_rev:
                 return cached[2]
             epoch = self._glossary_epoch
+            flight_key = (pair_id, epoch, lib_rev, vocab_rev)
+            flight = self._glossary_inflight.get(flight_key)
+            if flight is None:
+                flight = _GlossaryFlight()
+                self._glossary_inflight[flight_key] = flight
+                leader = True
 
-        snapshot_lib_rev = self.library.revision
-        snapshot_deck_rev = self.store.deck_revision(pair_id)
-        articles = [entry.article for entry in self.library.all(pair_id=pair_id)]
-        deck = self.store.list_glossary_words(limit=5000, language_pair=pair_id)
-        rebuilt = Glossary(pair=pair).build(articles, deck)
+        if not leader:
+            flight.event.wait()
+            if flight.error is not None:
+                raise flight.error
+            if flight.result is not None:
+                return flight.result
+            with self._glossary_lock:
+                return self.glossary
+
+        try:
+            snapshot_lib_rev = self.library.revision
+            snapshot_vocab_rev = self.store.vocab_revision(pair_id)
+            articles = [entry.article for entry in self.library.all(pair_id=pair_id)]
+            deck = self.store.list_glossary_words(limit=5000, language_pair=pair_id)
+            rebuilt = Glossary(pair=pair).build(articles, deck)
+        except BaseException as exc:
+            with self._glossary_lock:
+                if self._glossary_inflight.get(flight_key) is flight:
+                    self._glossary_inflight.pop(flight_key, None)
+                flight.error = exc
+                flight.event.set()
+            raise
 
         with self._glossary_lock:
+            if self._glossary_inflight.get(flight_key) is flight:
+                self._glossary_inflight.pop(flight_key, None)
             if self._glossary_epoch != epoch:
-                return rebuilt
-            cached = self._pair_glossaries.get(pair_id)
-            if cached is not None and (
-                snapshot_lib_rev < cached[0]
-                or snapshot_deck_rev < cached[1]
-                or (snapshot_lib_rev == cached[0] and snapshot_deck_rev == cached[1])
-            ):
-                return cached[2]
-            self._pair_glossaries[pair_id] = (snapshot_lib_rev, snapshot_deck_rev, rebuilt)
-            log.info("glossary rebuilt (%s): %d entries", pair_id, len(rebuilt))
-            return rebuilt
+                result = rebuilt
+            else:
+                cached = self._pair_glossaries.get(pair_id)
+                if cached is not None and (
+                    snapshot_lib_rev < cached[0]
+                    or snapshot_vocab_rev < cached[1]
+                    or (snapshot_lib_rev == cached[0] and snapshot_vocab_rev == cached[1])
+                ):
+                    result = cached[2]
+                else:
+                    self._pair_glossaries[pair_id] = (snapshot_lib_rev, snapshot_vocab_rev, rebuilt)
+                    log.info("glossary rebuilt (%s): %d entries", pair_id, len(rebuilt))
+                    result = rebuilt
+            flight.result = result
+            flight.event.set()
+            return result
 
     def article_deck_view(
         self,
@@ -364,10 +443,11 @@ class App:
         deep: bool = False,
         fresh: bool = False,
         pair: LanguagePair | str | None = None,
+        log_lookup: bool = False,
     ) -> dict[str, Any]:
         """Answer a lookup, cheapest source first."""
         return self.lookup_service.resolve_word(
-            term, sentence, slug, deep=deep, fresh=fresh, pair=pair
+            term, sentence, slug, deep=deep, fresh=fresh, pair=pair, log_lookup=log_lookup
         )
 
     def _run_tutor_lookup(

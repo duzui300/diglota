@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +34,17 @@ class OpsRepo:
             conn.execute(
                 "INSERT OR REPLACE INTO cache (key, value, created_at) VALUES (?, ?, ?)",
                 (key, json.dumps(value, ensure_ascii=False), now_iso()),
+            )
+
+    def cache_put_many(self, items: Sequence[tuple[str, Any]]) -> None:
+        if not items:
+            return
+        stamp = now_iso()
+        rows = [(key, json.dumps(value, ensure_ascii=False), stamp) for key, value in items]
+        with self._db.write() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO cache (key, value, created_at) VALUES (?, ?, ?)",
+                rows,
             )
 
     def cache_forget(self, key: str) -> None:

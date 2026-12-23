@@ -141,13 +141,20 @@ class VocabularyRepo:
         db: Database,
         *,
         on_change: Callable[[str | None], Any] | None = None,
+        on_vocab_change: Callable[[str | None], Any] | None = None,
     ) -> None:
         self._db = db
         self._on_change = on_change
+        self._on_vocab_change = on_vocab_change
 
     def _notify_change(self, language_pair: str | None = None) -> None:
         if self._on_change is not None:
             self._on_change(language_pair)
+
+    def _notify_vocab_change(self, language_pair: str | None = None) -> None:
+        if self._on_vocab_change is not None:
+            self._on_vocab_change(language_pair)
+        self._notify_change(language_pair)
 
     def add_word(
         self,
@@ -208,11 +215,11 @@ class VocabularyRepo:
             )
             word_id = cursor.lastrowid
             conn.execute(
-                "INSERT INTO cards (word_id, kind, state, due_at) VALUES (?, 'recall', 'new', ?)",
-                (word_id, stamp),
+                "INSERT INTO cards (word_id, kind, state, due_at, language_pair) VALUES (?, 'recall', 'new', ?, ?)",
+                (word_id, stamp, language_pair),
             )
             row = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
-        self._notify_change(language_pair)
+        self._notify_vocab_change(language_pair)
         data = dict(row)
         data.pop("search_text", None)
         data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
@@ -392,7 +399,7 @@ class VocabularyRepo:
             cursor = conn.execute("DELETE FROM words WHERE id = ?", (word_id,))
             deleted = cursor.rowcount > 0
         if deleted:
-            self._notify_change(pair_id)
+            self._notify_vocab_change(pair_id)
         return deleted
 
     def update_word(self, word_id: int, **fields: Any) -> bool:
@@ -422,7 +429,7 @@ class VocabularyRepo:
             )
             updated = cursor.rowcount > 0
         if updated:
-            self._notify_change(pair_id)
+            self._notify_vocab_change(pair_id)
         return updated
 
     @staticmethod
@@ -454,7 +461,7 @@ class VocabularyRepo:
         language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> list[dict[str, Any]]:
         stamp = now_iso()
-        pair_clause = " AND w.language_pair = ?" if language_pair else ""
+        pair_clause = " AND c.language_pair = ?" if language_pair else ""
         due_params: list[Any] = [stamp]
         if language_pair:
             due_params.append(language_pair)
@@ -548,8 +555,8 @@ class VocabularyRepo:
                 ),
             )
             rev_cur = conn.execute(
-                "INSERT INTO reviews (card_id, rating, reviewed_at, elapsed_ms, prev_state) VALUES (?, ?, ?, ?, ?)",
-                (card_id, rating_name, stamp, elapsed_ms, snapshot),
+                "INSERT INTO reviews (card_id, rating, reviewed_at, elapsed_ms, prev_state, language_pair) VALUES (?, ?, ?, ?, ?, ?)",
+                (card_id, rating_name, stamp, elapsed_ms, snapshot, row["language_pair"]),
             )
             if rev_cur.lastrowid is None:
                 raise RuntimeError("INSERT INTO reviews did not return a rowid")
@@ -667,11 +674,11 @@ class VocabularyRepo:
         if language_pair:
             return int(
                 self._db.conn.execute(
-                    """SELECT COUNT(*) FROM cards c JOIN words w ON w.id = c.word_id
-                        WHERE c.due_at IS NOT NULL AND c.due_at <= ?
-                          AND NOT (c.reps = 0 AND c.lapses = 0)
-                          AND w.language_pair = ?""",
-                    (now_iso(), language_pair),
+                    """SELECT COUNT(*) FROM cards
+                        WHERE language_pair = ?
+                          AND due_at IS NOT NULL AND due_at <= ?
+                          AND NOT (reps = 0 AND lapses = 0)""",
+                    (language_pair, now_iso()),
                 ).fetchone()[0]
             )
         return int(
@@ -687,8 +694,8 @@ class VocabularyRepo:
         if language_pair:
             return int(
                 self._db.conn.execute(
-                    """SELECT COUNT(*) FROM cards c JOIN words w ON w.id = c.word_id
-                        WHERE c.reps = 0 AND c.lapses = 0 AND w.language_pair = ?""",
+                    """SELECT COUNT(*) FROM cards
+                        WHERE language_pair = ? AND reps = 0 AND lapses = 0""",
                     (language_pair,),
                 ).fetchone()[0]
             )

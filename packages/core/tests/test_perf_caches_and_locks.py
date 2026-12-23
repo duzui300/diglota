@@ -525,3 +525,323 @@ def test_ensure_glossary_uses_list_glossary_words_and_article_glossary_avoids_to
         application.jobs.stop()
         application.store.close()
 
+
+def test_store_vocab_revision_splits_word_and_review_mutations(tmp_path: Path):
+    store = Store(tmp_path / "vocab-rev.db")
+    try:
+        assert store.vocab_revision("en-es") == 0
+        assert store.vocab_revision("en-fr") == 0
+        assert store.deck_revision("en-es") == 0
+
+        w1 = store.add_word(term="anales", lemma="anales", gloss="annals", language_pair="en-es")
+        v1_es = store.vocab_revision("en-es")
+        d1_es = store.deck_revision("en-es")
+        assert v1_es > 0
+        assert d1_es > 0
+        assert store.vocab_revision("en-fr") == 0
+
+        # Reviewing, recording, and undoing bump deck_revision without bumping vocab_revision.
+        card_id = store.due_cards(language_pair="en-es")[0]["card_id"]
+        rev1 = store.review_card(card_id, "good")
+        assert store.deck_revision("en-es") > d1_es
+        assert store.vocab_revision("en-es") == v1_es
+
+        undone = store.undo_review(rev1["review_id"])
+        assert undone is not None
+        d_after_undo = store.deck_revision("en-es")
+        assert d_after_undo > d1_es
+        assert store.vocab_revision("en-es") == v1_es
+
+        store.record_review(card_id, "hard")
+        d_after_record = store.deck_revision("en-es")
+        assert d_after_record > d_after_undo
+        assert store.vocab_revision("en-es") == v1_es
+
+        # update_word bumps both vocab_revision and deck_revision for only the affected pair.
+        assert store.update_word(w1["id"], gloss="chronicles") is True
+        v2_es = store.vocab_revision("en-es")
+        assert v2_es > v1_es
+        assert store.deck_revision("en-es") > d_after_record
+        assert store.vocab_revision("en-fr") == 0
+
+        # French add + delete bumps only en-fr.
+        w_fr = store.add_word(term="bonjour", lemma="bonjour", gloss="hello", language_pair="en-fr")
+        v1_fr = store.vocab_revision("en-fr")
+        assert v1_fr > 0
+        assert store.vocab_revision("en-es") == v2_es
+        assert store.delete_word(w_fr["id"]) is True
+        v2_fr = store.vocab_revision("en-fr")
+        assert v2_fr > v1_fr
+        assert store.vocab_revision("en-es") == v2_es
+
+        # reset(keep_words=True) bumps deck_revision globally, NOT vocab_revision.
+        d_before_reset = store.deck_revision("en-es")
+        store.reset(keep_words=True)
+        assert store.deck_revision("en-es") > d_before_reset
+        assert store.vocab_revision("en-es") == v2_es
+        assert store.vocab_revision("en-fr") == v2_fr
+
+        # reset(keep_words=False) bumps both globally.
+        store.reset(keep_words=False)
+        assert store.vocab_revision("en-es") > v2_es
+        assert store.vocab_revision("en-fr") > v2_fr
+        assert store.vocab_revision("en-es") == store.vocab_revision("en-fr")
+    finally:
+        store.close()
+
+
+def test_review_and_undo_keep_glossary_and_coverage_caches_warm(tmp_path: Path, monkeypatch):
+    from app.glossary import Glossary
+
+    application, client = _make_client(tmp_path, monkeypatch)
+    try:
+        application.store.add_word(term="anales", lemma="anales", gloss="annals")
+        card_id = application.store.due_cards()[0]["card_id"]
+
+        # Warm glossary, library catalogue, and article coverage/deck-view caches.
+        glossary_before = application.ensure_glossary()
+        lib_before = client.get("/api/library")
+        assert lib_before.status_code == 200
+        art_before = client.get("/api/article/cached-reading-article")
+        assert art_before.status_code == 200
+        assert art_before.json()["known_stages"]["lemmas"]["anales"] == "new"
+
+        build_calls = 0
+        orig_build = Glossary.build
+
+        def counting_build(self, articles, deck):
+            nonlocal build_calls
+            build_calls += 1
+            return orig_build(self, articles, deck)
+
+        coverage_measure_calls = 0
+        orig_measure = Library._measure_coverage
+
+        def counting_measure(self, *args, **kwargs):
+            nonlocal coverage_measure_calls
+            coverage_measure_calls += 1
+            return orig_measure(self, *args, **kwargs)
+
+        list_words_calls = 0
+        orig_list_words = application.store.list_words
+
+        def counting_list_words(*args, **kwargs):
+            nonlocal list_words_calls
+            list_words_calls += 1
+            return orig_list_words(*args, **kwargs)
+
+        monkeypatch.setattr(Glossary, "build", counting_build)
+        monkeypatch.setattr(Library, "_measure_coverage", counting_measure)
+        monkeypatch.setattr(application.store, "list_words", counting_list_words)
+
+        # Review the card: glossary and coverage caches stay warm while article_deck_view updates.
+        review = application.store.review_card(card_id, "good")
+        glossary_after = application.ensure_glossary()
+        assert glossary_after is glossary_before
+        assert build_calls == 0
+
+        lib_after = client.get("/api/library")
+        assert lib_after.status_code == 200
+        assert lib_after.json()["articles"][0]["coverage"] == lib_before.json()["articles"][0]["coverage"]
+        assert list_words_calls == 0
+        assert coverage_measure_calls == 0
+
+        art_after = client.get("/api/article/cached-reading-article")
+        assert art_after.status_code == 200
+        assert art_after.json()["coverage"] == art_before.json()["coverage"]
+        assert art_after.json()["known_stages"]["lemmas"]["anales"] != "new"
+        assert coverage_measure_calls == 0
+
+        # Undo the review: caches still stay warm while stage reverts to 'new'.
+        assert application.store.undo_review(review["review_id"]) is not None
+        assert application.ensure_glossary() is glossary_before
+        assert build_calls == 0
+        art_undone = client.get("/api/article/cached-reading-article")
+        assert art_undone.status_code == 200
+        assert art_undone.json()["known_stages"]["lemmas"]["anales"] == "new"
+        assert coverage_measure_calls == 0
+    finally:
+        application.jobs.stop()
+        application.store.close()
+
+
+def test_ensure_glossary_single_flight_coalesces_concurrent_rebuilds_and_handles_invalidation_and_errors(
+    tmp_path: Path, monkeypatch
+):
+    from app.glossary import Glossary
+
+    application, _ = _make_client(tmp_path, monkeypatch)
+    try:
+        application.ensure_glossary()
+        application.store.add_word(term="el genoma", lemma="genoma", gloss="the genome")
+
+        build_calls = 0
+        build_entered = threading.Event()
+        allow_finish = threading.Event()
+        orig_build = Glossary.build
+
+        def gated_build(self, articles, deck):
+            nonlocal build_calls
+            build_calls += 1
+            build_entered.set()
+            assert allow_finish.wait(timeout=5)
+            return orig_build(self, articles, deck)
+
+        monkeypatch.setattr(Glossary, "build", gated_build)
+
+        results: list[Glossary] = []
+        errors: list[BaseException] = []
+
+        def worker():
+            try:
+                results.append(application.ensure_glossary())
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        threads[0].start()
+        assert build_entered.wait(timeout=5)
+        for t in threads[1:]:
+            t.start()
+        # Give waiters a moment to join the single-flight waiter queue.
+        threading.Event().wait(0.05)
+
+        # Lock must remain free while builder runs and waiters block.
+        assert application._glossary_lock.acquire(timeout=0.5)
+        application._glossary_lock.release()
+
+        allow_finish.set()
+        for t in threads:
+            t.join(timeout=5)
+            assert not t.is_alive()
+
+        assert not errors
+        assert build_calls == 1
+        assert len(results) == 4
+        assert all(g.lookup("genoma") is not None for g in results)
+
+        # Error propagation: builder exception releases waiters cleanly and allows subsequent recovery.
+        application.store.add_word(term="estrella", lemma="estrella", gloss="star")
+        fail_entered = threading.Event()
+        allow_fail = threading.Event()
+
+        def failing_build(self, articles, deck):
+            fail_entered.set()
+            assert allow_fail.wait(timeout=5)
+            raise RuntimeError("boom during build")
+
+        monkeypatch.setattr(Glossary, "build", failing_build)
+        fail_errors: list[BaseException] = []
+
+        def fail_worker():
+            try:
+                application.ensure_glossary()
+            except BaseException as exc:
+                fail_errors.append(exc)
+
+        f1 = threading.Thread(target=fail_worker)
+        f2 = threading.Thread(target=fail_worker)
+        f1.start()
+        assert fail_entered.wait(timeout=5)
+        f2.start()
+        threading.Event().wait(0.05)
+        allow_fail.set()
+        f1.join(timeout=5)
+        f2.join(timeout=5)
+        assert len(fail_errors) == 2
+        assert all(isinstance(e, RuntimeError) and "boom" in str(e) for e in fail_errors)
+
+        # Invalidation mid-flight releases waiters immediately without hanging.
+        inv_entered = threading.Event()
+        allow_inv = threading.Event()
+
+        def slow_inv_build(self, articles, deck):
+            inv_entered.set()
+            assert allow_inv.wait(timeout=5)
+            return orig_build(self, articles, deck)
+
+        monkeypatch.setattr(Glossary, "build", slow_inv_build)
+        inv_results: list[Glossary] = []
+        w1 = threading.Thread(target=lambda: inv_results.append(application.ensure_glossary()))
+        w2 = threading.Thread(target=lambda: inv_results.append(application.ensure_glossary()))
+        w1.start()
+        assert inv_entered.wait(timeout=5)
+        w2.start()
+        threading.Event().wait(0.05)
+        application.invalidate_pair_caches()
+        # Waiter w2 must wake up even before leader w1 is unblocked.
+        w2.join(timeout=2)
+        assert not w2.is_alive(), "waiter hung after invalidate_pair_caches()"
+        allow_inv.set()
+        w1.join(timeout=5)
+        assert not w1.is_alive()
+
+        monkeypatch.setattr(Glossary, "build", orig_build)
+        recovered = application.ensure_glossary()
+        assert recovered.lookup("estrella") is not None
+    finally:
+        application.jobs.stop()
+        application.store.close()
+
+
+def test_library_summaries_omit_vocab_and_grammar_while_article_detail_keeps_them(
+    tmp_path: Path, monkeypatch
+):
+    from app.api.schemas import LibraryArticleSummary
+
+    application, client = _make_client(tmp_path, monkeypatch)
+    try:
+        entry = application.library.get("cached-reading-article")
+        assert entry is not None
+
+        summary_dict = entry.article.to_dict(with_blocks=False)
+        assert "vocab" not in summary_dict
+        assert "grammar" not in summary_dict
+        assert "blocks" not in summary_dict
+
+        full_dict = entry.article.to_dict(with_blocks=True)
+        assert "vocab" in full_dict and len(full_dict["vocab"]) >= 1
+        assert "grammar" in full_dict
+        assert "blocks" in full_dict and len(full_dict["blocks"]) >= 1
+
+        # LibraryArticleSummary ignores undeclared extra keys while preserving register alias.
+        parsed = LibraryArticleSummary.model_validate({
+            "slug": "demo",
+            "title": "Demo",
+            "register": "fiction",
+            "stats": {
+                "words": 10,
+                "target_words": 4,
+                "base_words": 6,
+                "target_ratio": 0.4,
+                "paragraphs": 1,
+            },
+            "vocab": [{"term": "hola"}],
+            "grammar": [{"title": "note"}],
+            "unexpected_extra": 123,
+        })
+        dumped = parsed.model_dump(by_alias=True)
+        assert dumped["register"] == "fiction"
+        assert "vocab" not in dumped
+        assert "grammar" not in dumped
+        assert "unexpected_extra" not in dumped
+
+        # HTTP endpoints: /api/library omits vocab/grammar, /api/article/{slug} keeps them.
+        lib_resp = client.get("/api/library")
+        assert lib_resp.status_code == 200
+        lib_article = lib_resp.json()["articles"][0]
+        assert "vocab" not in lib_article
+        assert "grammar" not in lib_article
+        assert "blocks" not in lib_article
+
+        art_resp = client.get("/api/article/cached-reading-article")
+        assert art_resp.status_code == 200
+        art_payload = art_resp.json()
+        assert "blocks" in art_payload and len(art_payload["blocks"]) >= 1
+        assert "vocab" in art_payload and len(art_payload["vocab"]) >= 1
+        assert "grammar" in art_payload
+    finally:
+        application.jobs.stop()
+        application.store.close()
+
+

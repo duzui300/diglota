@@ -68,6 +68,7 @@ class Database:
         )
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("PRAGMA synchronous=NORMAL")
         return conn
 
     @property
@@ -120,6 +121,10 @@ class Database:
         for conn, conn_lock in conns:
             with conn_lock:
                 try:
+                    conn.execute("PRAGMA optimize")
+                except Exception:
+                    pass
+                try:
                     conn.close()
                 except Exception:
                     pass
@@ -131,7 +136,7 @@ class Database:
     def reset(self, keep_words: bool = False) -> None:
         """Clear accumulated study history while keeping the corpus files intact."""
         tables = [
-            "cards", "reviews", "events", "article_progress", "cache", "lookups", "jobs",
+            "cards", "reviews", "events", "article_progress", "cache", "lookups", "lookup_stats", "jobs",
         ]
         if not keep_words:
             tables.append("words")

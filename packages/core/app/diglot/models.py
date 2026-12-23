@@ -190,11 +190,11 @@ class Article:
             "base_lang": self.base_lang,
             "target_lang": self.target_lang,
             "source": self.source,
-            "vocab": [v.to_dict() for v in self.vocab],
-            "grammar": [g.to_dict() for g in self.grammar],
             "stats": self.stats(),
         }
         if with_blocks:
+            data["vocab"] = [v.to_dict() for v in self.vocab]
+            data["grammar"] = [g.to_dict() for g in self.grammar]
             data["blocks"] = [b.to_dict() for b in self.blocks]
         return data
 

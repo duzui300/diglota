@@ -32,7 +32,14 @@ class Store:
         self._deck_rev_seq = 0
         self._deck_global_rev = 0
         self._deck_revisions: dict[str, int] = {}
-        self.vocab = VocabularyRepo(self.db, on_change=self._bump_deck_revision)
+        self._vocab_rev_seq = 0
+        self._vocab_global_rev = 0
+        self._vocab_revisions: dict[str, int] = {}
+        self.vocab = VocabularyRepo(
+            self.db,
+            on_change=self._bump_deck_revision,
+            on_vocab_change=self._bump_vocab_revision,
+        )
         self.reading = ReadingRepo(self.db)
         self.ops = OpsRepo(self.db)
 
@@ -47,12 +54,30 @@ class Store:
                 self._deck_revisions.clear()
             return rev
 
+    def _bump_vocab_revision(self, language_pair: str | None = None) -> int:
+        with self._rev_lock:
+            self._vocab_rev_seq += 1
+            rev = self._vocab_rev_seq
+            if language_pair:
+                self._vocab_revisions[language_pair] = rev
+            else:
+                self._vocab_global_rev = rev
+                self._vocab_revisions.clear()
+            return rev
+
     def deck_revision(self, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         """Return the monotonic in-process deck revision for ``language_pair``."""
         with self._rev_lock:
             if language_pair:
                 return max(self._deck_revisions.get(language_pair, 0), self._deck_global_rev)
             return self._deck_rev_seq
+
+    def vocab_revision(self, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        """Return the monotonic in-process vocabulary content revision for ``language_pair``."""
+        with self._rev_lock:
+            if language_pair:
+                return max(self._vocab_revisions.get(language_pair, 0), self._vocab_global_rev)
+            return self._vocab_rev_seq
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -220,6 +245,9 @@ class Store:
     def cache_put(self, key: str, value: Any) -> None:
         self.ops.cache_put(key, value)
 
+    def cache_put_many(self, items: Sequence[tuple[str, Any]]) -> None:
+        self.ops.cache_put_many(items)
+
     def cache_forget(self, key: str) -> None:
         self.ops.cache_forget(key)
 
@@ -238,6 +266,8 @@ class Store:
     def reset(self, keep_words: bool = False) -> None:
         self.db.reset(keep_words=keep_words)
         self._bump_deck_revision(None)
+        if not keep_words:
+            self._bump_vocab_revision(None)
 
     def backup(self, folder: Path) -> Path:
         return self.db.backup(folder)

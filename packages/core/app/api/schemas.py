@@ -489,7 +489,7 @@ class NextLessonRef(BaseModel):
 
 
 class LibraryArticleSummary(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="ignore")
 
     slug: str
     title: str
