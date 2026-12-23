@@ -15,6 +15,48 @@ export function isSettledJobStatus(status) {
 }
 
 /**
+ * Classify a single job state transition for UI toast/announcement handling.
+ */
+export function classifyJobTransition(prevJob, nextJob, { alreadyNotified = false } = {}) {
+  const status = nextJob?.status || '';
+  const settled = isSettledJobStatus(status);
+  const justSettled = Boolean(settled && !alreadyNotified);
+  const justStarted = Boolean(!justSettled && !prevJob && isActiveJobStatus(status));
+  const notificationKind = justSettled ? status : (justStarted ? 'started' : null);
+  return { settled, justSettled, justStarted, notificationKind };
+}
+
+/**
+ * Pure batch job-status transition detector for polled job lists (e.g. popup).
+ * Returns `{ nextStatuses, transitions }` where each transition carries
+ * `{ job, kind, prevStatus, nextStatus }`.
+ */
+export function collectJobStatusTransitions(prevStatuses, jobs, { initialized = true } = {}) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const nextStatuses = new Map();
+  const transitions = [];
+
+  for (const job of list) {
+    if (!job || !job.id) continue;
+    const id = String(job.id);
+    const status = String(job.status || '');
+    nextStatuses.set(id, status);
+    if (!initialized) continue;
+
+    const prevStatus = prevStatuses?.get(id);
+    if (prevStatus === status) continue;
+
+    const prevJob = prevStatus === undefined ? null : { id, status: prevStatus };
+    const { notificationKind } = classifyJobTransition(prevJob, job, { alreadyNotified: false });
+    if (notificationKind) {
+      transitions.push({ job, kind: notificationKind, prevStatus, nextStatus: status });
+    }
+  }
+
+  return { nextStatuses, transitions };
+}
+
+/**
  * Resolve the display label for a job's target language from available pairs,
  * active pair, job metadata, or a caller-provided fallback.
  */

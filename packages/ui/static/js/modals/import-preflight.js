@@ -1,7 +1,7 @@
 import { $, announce, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel } from '../lib/language.js';
-import { primaryLangSubtag } from '../lib/text-utils.js';
+import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel, targetCode } from '../lib/language.js';
+import { findMatchingLanguagePair, primaryLangSubtag } from '../lib/text-utils.js';
 
 export { primaryLangSubtag };
 
@@ -22,7 +22,7 @@ function buildLangMismatchHtml(detectedLang) {
   const detectedSubtag = primaryLangSubtag(detectedLang);
   const activeBaseSubtag = primaryLangSubtag(baseCode());
   if (!detectedSubtag || !activeBaseSubtag || detectedSubtag === activeBaseSubtag) return '';
-  const matchingPair = getAvailablePairs().find((p) => primaryLangSubtag(p.base?.code) === detectedSubtag);
+  const matchingPair = findMatchingLanguagePair(detectedLang, baseCode(), targetCode(), getAvailablePairs());
   const switchBtn = matchingPair
     ? `<button type="button" class="btn sm" data-preflight-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(pairLabel(matchingPair))}</button>`
     : '';

@@ -1,5 +1,6 @@
 import { $, $$, clearFieldError, escapeHtml, setFieldError, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { onSwitchToPaste } from '../lib/events.js';
 import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
 import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
 import { openModal } from '../components/overlays.js';
@@ -24,11 +25,12 @@ export { findPairById, primaryLangSubtag };
 
 let importMode = store.get('importMode', 'link');
 let switchToPasteBound = false;
+let activeResetSubmitButton = null;
 
 function bindSwitchToPasteEvent() {
-  if (switchToPasteBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  if (switchToPasteBound) return;
   switchToPasteBound = true;
-  window.addEventListener('diglota:switch-to-paste', (event) => {
+  onSwitchToPaste((event) => {
     const detail = event?.detail || {};
     const url = detail.url || '';
     const title = detail.title || '';
@@ -41,7 +43,7 @@ function bindSwitchToPasteEvent() {
       const titleInput = $('#import-title');
       if (titleInput && title && !titleInput.value.trim()) titleInput.value = title;
       $('#import-text')?.focus();
-      form.dispatchEvent(new CustomEvent('diglota:reset-import-go'));
+      activeResetSubmitButton?.();
       return;
     }
     openImport('', title, { mode: 'paste', sourceUrl: url });
@@ -325,10 +327,10 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     button.disabled = preflightState.inFlight || isFileBlocked();
   };
 
+  activeResetSubmitButton = resetSubmitButton;
   fileCtrl = createFileImportController({ applyImportMode, resetSubmitButton, findPairById });
   const runPreflight = createPreflightRunner({ preflightState, applyImportMode, resetSubmitButton, isFileBlocked });
 
-  $('#import-form')?.addEventListener('diglota:reset-import-go', () => resetSubmitButton());
   $('#import-preview-btn')?.addEventListener('click', () => runPreflight('link'));
   $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
   wirePairSelector(preflightState, resetSubmitButton);

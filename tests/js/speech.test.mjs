@@ -527,9 +527,13 @@ describe('speech-reader.js readAloud reliability', () => {
 });
 
 describe('speech.js / read-player.js acyclic module graph', () => {
-  it('has no circular import between speech.js and read-player.js', () => {
+  it('enforces strict layer isolation between lib/speech.js and components/read-player.js', () => {
     const readPlayerSrc = fs.readFileSync(
       path.join(ROOT, 'packages/ui/static/js/components/read-player.js'),
+      'utf8',
+    );
+    const speechBarrelSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/speech.js'),
       'utf8',
     );
     assert.equal(
@@ -537,11 +541,14 @@ describe('speech.js / read-player.js acyclic module graph', () => {
       false,
       'read-player.js must not import from lib/speech.js',
     );
-    assert.strictEqual(speechBarrel.PLAYER_TOGGLE_ARIA_LABELS, readPlayer.PLAYER_TOGGLE_ARIA_LABELS);
-    assert.strictEqual(speechBarrel.formatPlaybackSpeedAriaLabel, readPlayer.formatPlaybackSpeedAriaLabel);
-    assert.equal(speechBarrel.PLAYER_TOGGLE_ARIA_LABELS.play, 'Play read aloud (R)');
-    assert.equal(speechBarrel.PLAYER_TOGGLE_ARIA_LABELS.pause, 'Pause read aloud (R)');
-    assert.equal(speechBarrel.formatPlaybackSpeedAriaLabel('1.2×'), 'Playback speed 1.2×');
+    assert.equal(
+      /from\s+['"]\.\.\/components\/read-player\.js['"]/.test(speechBarrelSrc),
+      false,
+      'lib/speech.js must not import or re-export from components/read-player.js',
+    );
+    assert.equal(readPlayer.PLAYER_TOGGLE_ARIA_LABELS.play, 'Play read aloud (R)');
+    assert.equal(readPlayer.PLAYER_TOGGLE_ARIA_LABELS.pause, 'Pause read aloud (R)');
+    assert.equal(readPlayer.formatPlaybackSpeedAriaLabel('1.2×'), 'Playback speed 1.2×');
   });
 });
 
@@ -1474,7 +1481,8 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
 
 describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll', () => {
   it('toggles #btn-read-aloud aria-pressed and keeps #player-pos silent during playback while announcing pause, stop, and paused step', async () => {
-    const { syncPlayerUi, syncTtsConfig, pauseReading, stopReading, stepReading, readAloud, reader } = await import('../../packages/ui/static/js/lib/speech.js');
+    const { syncTtsConfig, pauseReading, stopReading, stepReading, readAloud, reader } = await import('../../packages/ui/static/js/lib/speech.js');
+    const { syncPlayerUi } = readPlayer;
     syncTtsConfig({ provider: 'browser', ready: false });
 
     const prevDoc = globalThis.document;

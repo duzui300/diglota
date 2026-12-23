@@ -27,3 +27,27 @@ export function countSelectionWords(text) {
   const cjk = (trimmed.match(CJK_HANGUL_CHAR_RE) || []).length;
   return Math.max(spaced.length, Math.floor(cjk / 2));
 }
+
+/**
+ * Find a language pair whose base language matches a detected article language
+ * when it differs from the active pair's base language. Prefers keeping the
+ * current target language when multiple pairs share the detected base language.
+ */
+export function findMatchingLanguagePair(detectedLang, activeBaseCode, activeTargetCode, pairs = []) {
+  const detectedSubtag = primaryLangSubtag(detectedLang);
+  const activeBaseSubtag = primaryLangSubtag(activeBaseCode);
+  if (!detectedSubtag || !activeBaseSubtag || detectedSubtag === activeBaseSubtag) {
+    return null;
+  }
+  const list = Array.isArray(pairs) ? pairs : [];
+  const activeTargetSubtag = primaryLangSubtag(activeTargetCode);
+  if (activeTargetSubtag) {
+    const sameTarget = list.find(
+      (p) => p
+        && primaryLangSubtag(p.base?.code || p.base_code) === detectedSubtag
+        && primaryLangSubtag(p.target?.code || p.target_code) === activeTargetSubtag,
+    );
+    if (sameTarget) return sameTarget;
+  }
+  return list.find((p) => p && primaryLangSubtag(p.base?.code || p.base_code) === detectedSubtag) || null;
+}

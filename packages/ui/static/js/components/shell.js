@@ -4,6 +4,7 @@
  */
 
 import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { registerShellHooks } from '../lib/state.js';
 import { applyThemeToDocument } from '../lib/theme.js';
 import {
   baseCode,
@@ -206,3 +207,10 @@ export function syncLanguageLabels() {
     switcher.value = activePair.id;
   }
 }
+
+registerShellHooks({
+  syncActiveTab,
+  syncDuePill,
+  syncLanguageLabels,
+  syncShellPrefs,
+});

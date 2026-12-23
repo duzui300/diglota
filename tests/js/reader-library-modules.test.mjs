@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  articleSections,
+  groupSentences,
+  renderToc,
+  sliceRunAnnotations,
+  splitIntoRuns,
+} from '../../packages/ui/static/js/views/reader/prose-renderer.js';
+import {
+  isSpanMature,
+  normalizeKnownStages,
+  promoteStage,
+  wordMastery,
+} from '../../packages/ui/static/js/views/reader/vocab-actions.js';
+import { findCurrentSectionIndex } from '../../packages/ui/static/js/views/reader/scroll-toc.js';
+import { createReaderKeydownHandler } from '../../packages/ui/static/js/views/reader/shortcuts.js';
+import {
+  articleMatchesFilter,
+  articleMatchesQuery,
+  countFilterMatches,
+  nextLesson,
+  sortArticles,
+} from '../../packages/ui/static/js/views/library/query.js';
+import { libraryShelvesHtml } from '../../packages/ui/static/js/views/library/templates.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '../..');
+
+describe('views/reader sub-modules', () => {
+  it('views/reader.js does not import from ./library.js and uses emitLibraryChanged', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/views/reader.js'), 'utf8');
+    assert.equal(/from\s+['"]\.\/library\.js['"]/.test(src), false);
+    assert.equal(src.includes('emitLibraryChanged()'), true);
+    assert.equal(src.includes('pickNextLesson'), false);
+  });
+
+  it('splits spans into sentence runs, slices annotations, and builds unique TOC sections', () => {
+    const runs = splitIntoRuns([
+      { lang: 'en', text: 'First sentence. Second sentence.' },
+    ]);
+    const sentences = groupSentences(runs);
+    assert.equal(sentences.length, 2);
+
+    const anns = sliceRunAnnotations(
+      { annotations: [{ start: 2, end: 8, aid: 'kana' }, { start: 20, end: 25, aid: 'skip' }] },
+      4,
+      6,
+    );
+    assert.deepEqual(anns, [{ start: 0, end: 4, aid: 'kana' }]);
+
+    const article = {
+      slug: 'demo',
+      blocks: [
+        { kind: 'h', level: 2, spans: [{ text: 'Intro' }] },
+        { kind: 'p', spans: [{ text: 'Body' }] },
+        { kind: 'h', level: 2, spans: [{ text: 'Dup' }] },
+        { kind: 'h', level: 2, spans: [{ text: 'Dup' }] },
+        { kind: 'h', level: 3, spans: [{ text: 'Outro' }] },
+      ],
+    };
+    const sections = articleSections(article);
+    assert.deepEqual(sections.map((s) => s.text), ['Intro', 'Outro']);
+    const tocHtml = renderToc(article);
+    assert.ok(tocHtml.includes('id="toc"'));
+    assert.ok(tocHtml.includes('Intro'));
+    assert.ok(!tocHtml.includes('Dup'));
+  });
+
+  it('evaluates word mastery, stage promotion, and mature span detection', () => {
+    const stages = normalizeKnownStages({
+      lemmas: { casa: 'mature', libro: 'young' },
+      stems: {},
+      due_lemmas: ['libro'],
+    });
+    assert.deepEqual(wordMastery('casa', stages, new Set()), { stage: 'mature', due: false });
+    assert.deepEqual(wordMastery('libro', stages, new Set()), { stage: 'young', due: true });
+    assert.equal(isSpanMature('casa', stages, new Set()), true);
+    assert.equal(isSpanMature('libro', stages, new Set()), false);
+
+    const promo = promoteStage(stages.lemmas, 'libro', 'mature');
+    assert.deepEqual(promo, { changed: true, crossedMature: true });
+    assert.equal(stages.lemmas.libro, 'mature');
+  });
+
+  it('finds current section index via binary search', () => {
+    const entries = [
+      { index: 1, top: 100 },
+      { index: 4, top: 450 },
+      { index: 9, top: 900 },
+    ];
+    assert.equal(findCurrentSectionIndex(entries, 50), -1);
+    assert.equal(findCurrentSectionIndex(entries, 100), 1);
+    assert.equal(findCurrentSectionIndex(entries, 600), 4);
+    assert.equal(findCurrentSectionIndex(entries, 1200), 9);
+  });
+
+  it('dispatches reader shortcuts with typing, overlay, and playback guards', () => {
+    const calls = [];
+    const prefs = { shortcutsEnabled: true, readingMode: 'bilingual', glossMode: 'adaptive' };
+    const handler = createReaderKeydownHandler({
+      prefs,
+      savePref: (k, v) => { prefs[k] = v; calls.push(['pref', k, v]); },
+      toast: (msg) => calls.push(['toast', msg]),
+      hasOpenOverlay: () => false,
+      speechReader: { active: true, paused: false },
+      toggleReading: () => calls.push(['toggleReading']),
+      stepReading: (d) => calls.push(['stepReading', d]),
+      stepReadRate: (d) => { calls.push(['stepReadRate', d]); return 1.1; },
+      speak: (t) => calls.push(['speak', t]),
+      extractSelectionPlainText: () => '',
+      baseName: () => 'English',
+      targetName: () => 'Spanish',
+    });
+
+    const mkEvent = (key, extra = {}) => ({
+      key,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: { tagName: 'DIV', isContentEditable: false },
+      preventDefault: () => calls.push(['preventDefault', key]),
+      ...extra,
+    });
+
+    handler(mkEvent('r'));
+    handler(mkEvent('g'));
+    handler(mkEvent('f'));
+    handler(mkEvent('['));
+    handler(mkEvent('+'));
+    handler(mkEvent('r', { target: { tagName: 'INPUT', isContentEditable: false } }));
+
+    assert.equal(calls.filter(([c]) => c === 'toggleReading').length, 1);
+    assert.deepEqual(prefs.glossMode, 'all');
+    assert.deepEqual(prefs.readingMode, 'fade');
+    assert.ok(calls.some(([c, v]) => c === 'stepReading' && v === -1));
+    assert.ok(calls.some(([c, v]) => c === 'stepReadRate' && v === 1));
+  });
+});
+
+describe('views/library sub-modules', () => {
+  const sampleArticles = [
+    {
+      slug: 'a',
+      title: 'Alpha Story',
+      author: 'Ana',
+      shelf: 'Starter',
+      level: 'B1',
+      stats: { words: 600, target_ratio: 0.3 },
+      coverage: { text: { token_ratio: 0.4, types: 10 } },
+      progress: { position: 0, completed: false },
+    },
+    {
+      slug: 'b',
+      title: 'Beta Essay',
+      author: 'Beto',
+      shelf: 'Starter',
+      level: 'A2',
+      stats: { words: 300, target_ratio: 0.15 },
+      coverage: { text: { token_ratio: 0.85, types: 10 } },
+      progress: { position: 0.45, completed: false, last_opened_at: '2026-02-01T10:00:00Z' },
+    },
+    {
+      slug: 'c',
+      title: 'Gamma Poem',
+      author: 'Carla',
+      shelf: 'Advanced',
+      level: 'C1',
+      stats: { words: 900, target_ratio: 0.7 },
+      coverage: { text: { token_ratio: 0.9, types: 10 } },
+      progress: { position: 1, completed: true, completed_at: '2026-03-01T10:00:00Z' },
+    },
+  ];
+
+  it('filters, searches, counts, sorts, and picks next lesson accurately', () => {
+    assert.equal(articleMatchesFilter(sampleArticles[0], 'unread'), true);
+    assert.equal(articleMatchesFilter(sampleArticles[1], 'reading'), true);
+    assert.equal(articleMatchesFilter(sampleArticles[2], 'finished'), true);
+    assert.equal(articleMatchesQuery(sampleArticles[1], 'beto'), true);
+    assert.equal(articleMatchesQuery(sampleArticles[1], 'gamma'), false);
+
+    assert.deepEqual(countFilterMatches(sampleArticles), {
+      all: 3,
+      unread: 1,
+      reading: 1,
+      finished: 1,
+    });
+    assert.equal(nextLesson(sampleArticles).slug, 'b');
+    assert.deepEqual(sortArticles(sampleArticles, 'shortest').map((a) => a.slug), ['b', 'a', 'c']);
+    assert.deepEqual(sortArticles(sampleArticles, 'level').map((a) => a.slug), ['b', 'a', 'c']);
+    assert.deepEqual(sortArticles(sampleArticles, 'known').map((a) => a.slug), ['c', 'b', 'a']);
+  });
+
+  it('renders empty and sorted shelf templates', () => {
+    const emptySearch = libraryShelvesHtml([], 'xyz', 'recommended', 'all');
+    assert.ok(emptySearch.includes('library-search-clear'));
+    const sorted = libraryShelvesHtml(sampleArticles, '', 'shortest', 'all');
+    assert.ok(sorted.includes('Sorted by Shortest'));
+    assert.ok(sorted.includes('data-slug="b"'));
+  });
+});

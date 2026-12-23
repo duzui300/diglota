@@ -4,10 +4,20 @@ import { logWarn } from '../lib/diag.js';
 import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName, targetTextAttrs } from '../lib/language.js';
 import { prefs, savePref, switchLanguagePair } from '../lib/state.js';
 import { restoreFocus, saveFocus, setBackgroundInert, trapTab } from '../lib/focus.js';
-import { openImport, openSettings } from '../modals/modals.js';
 import { closePopover, openModal } from './overlays.js';
-import { openCardsWithQuery } from '../views/review.js';
 import { cycleReadRate, reader, toggleReadTargetOnly, toggleReading } from '../lib/speech.js';
+
+const paletteActions = {
+  openImport: () => {},
+  openSettings: () => {},
+  openCardsWithQuery: () => {},
+};
+
+export function registerPaletteActions(actions = {}) {
+  if (typeof actions.openImport === 'function') paletteActions.openImport = actions.openImport;
+  if (typeof actions.openSettings === 'function') paletteActions.openSettings = actions.openSettings;
+  if (typeof actions.openCardsWithQuery === 'function') paletteActions.openCardsWithQuery = actions.openCardsWithQuery;
+}
 
 const CATEGORY_ORDER = [
   ['actions', 'Actions'],
@@ -165,7 +175,7 @@ function buildActions() {
       sub: 'Turn a link, EPUB, or pasted text into a bilingual lesson',
       meta: '',
       keywords: 'weave import add upload epub url link paste',
-      run: () => { openImport(); },
+      run: () => { paletteActions.openImport(); },
     },
     {
       id: 'act-review',
@@ -201,7 +211,7 @@ function buildActions() {
       sub: 'AI models, Voice & Audio (TTS), and shortcuts',
       meta: '',
       keywords: 'preferences config llm provider ollama lmstudio tts voice audio speech kokoro',
-      run: () => { openSettings(); },
+      run: () => { paletteActions.openSettings(); },
     },
     ...(location.hash.startsWith('#/read/') ? [
       {
@@ -290,7 +300,7 @@ function mapWords(words) {
     sub: word.gloss || '',
     meta: word.stage || 'new',
     keywords: [word.lemma, word.gloss, word.pos, word.stage, word.article_title].filter(Boolean).join(' '),
-    run: () => { openCardsWithQuery(word.term); },
+    run: () => { paletteActions.openCardsWithQuery(word.term); },
   }));
 }
 

@@ -2,11 +2,16 @@
  * Read-aloud player bar DOM bindings, bilingual Voices popover, and UI synchronization.
  */
 
-import { $, escapeHtml } from '../lib/dom.js';
+import { $ } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onReadingModeChanged } from '../lib/events.js';
 import { KOKORO_BROWSER_VOICES } from '../lib/browser-neural-tts.js';
+import {
+  DEFAULT_REMOTE_VOICES,
+  engineLabelFor,
+  fillGroupedSelect,
+} from '../lib/voice-picker.js';
 import {
   baseName,
   buildBrowserVoiceGroups,
@@ -56,14 +61,6 @@ let unloadBound = false;
 let eventsBound = false;
 let voicesChangedBound = false;
 
-function engineLabelFor(provider) {
-  if (provider === 'browser_neural') return 'Kokoro ONNX';
-  if (provider === 'kokoro') return 'Kokoro';
-  if (provider === 'openedai') return 'OpenedAI';
-  if (provider === 'openai') return 'OpenAI';
-  return 'Neural';
-}
-
 function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices }) {
   if (!select) return;
   const isBase = role === 'base';
@@ -73,70 +70,43 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
   select.setAttribute('aria-label', `${langLabel} voice`);
 
   const savedVoice = getVoiceOverride(role, pair.id);
-  const flatValues = [];
-  const htmlParts = [];
-  const sigParts = [];
-
-  const pushOption = (value, label) => {
-    flatValues.push(value);
-    sigParts.push(`${value}=${label}`);
-    htmlParts.push(`<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`);
-  };
-
-  const pushGroup = (groupLabel, items) => {
-    if (!items.length) return;
-    sigParts.push(`[${groupLabel}]`);
-    const optsHtml = items.map((item) => {
-      flatValues.push(item.value);
-      sigParts.push(`${item.value}=${item.label}`);
-      return `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`;
-    }).join('');
-    htmlParts.push(`<optgroup label="${escapeHtml(groupLabel)}">${optsHtml}</optgroup>`);
-  };
 
   if (ttsConfig.provider !== 'browser' && ttsConfig.ready) {
     const engineLabel = engineLabelFor(ttsConfig.provider);
-    pushOption('', `${engineLabel}: Auto`);
     const list = ttsConfig.remoteVoices.length
       ? ttsConfig.remoteVoices
-      : (ttsConfig.provider === 'browser_neural'
-        ? KOKORO_BROWSER_VOICES
-        : [
-          { id: 'alloy', name: 'Alloy' },
-          { id: 'nova', name: 'Nova' },
-          { id: 'shimmer', name: 'Shimmer' },
-        ]);
-    for (const v of list) {
-      const id = String(v.id || v.name || '').trim();
-      if (!id) continue;
-      pushOption(id, `${engineLabel}: ${v.name || id}`);
-    }
-    if (savedVoice && !flatValues.includes(savedVoice)) {
-      pushOption(savedVoice, `${engineLabel}: ${savedVoice}`);
-    }
-  } else {
-    const partitioned = partitionVoicesFor(allBrowserVoices, role, { pair });
-    const pickedVoice = isBase ? getBaseVoice() : getTargetVoice();
-    const autoLabel = pickedVoice
-      ? `Auto (${pickedVoice.name}${isOnlineBrowserVoice(pickedVoice) ? ' · Online' : ''})`
-      : 'Auto (Browser)';
-    pushOption('', autoLabel);
-
-    for (const group of buildBrowserVoiceGroups(partitioned, langLabel)) {
-      pushGroup(group.label, group.options);
-    }
-
-    if (savedVoice && !flatValues.includes(savedVoice)) {
-      pushOption(savedVoice, savedVoice);
-    }
+      : (ttsConfig.provider === 'browser_neural' ? KOKORO_BROWSER_VOICES : DEFAULT_REMOTE_VOICES);
+    const flatOptions = list
+      .map((v) => {
+        const id = String(v.id || v.name || '').trim();
+        return id ? { value: id, label: `${engineLabel}: ${v.name || id}` } : null;
+      })
+      .filter(Boolean);
+    fillGroupedSelect(
+      select,
+      {
+        autoLabel: `${engineLabel}: Auto`,
+        flatOptions,
+        formatUnknownLabel: (val) => `${engineLabel}: ${val}`,
+      },
+      savedVoice,
+    );
+    return;
   }
 
-  const signature = sigParts.join('|');
-  if (select.dataset.sig !== signature) {
-    select.innerHTML = htmlParts.join('');
-    select.dataset.sig = signature;
-  }
-  select.value = flatValues.includes(savedVoice) ? savedVoice : '';
+  const partitioned = partitionVoicesFor(allBrowserVoices, role, { pair });
+  const pickedVoice = isBase ? getBaseVoice() : getTargetVoice();
+  const autoLabel = pickedVoice
+    ? `Auto (${pickedVoice.name}${isOnlineBrowserVoice(pickedVoice) ? ' · Online' : ''})`
+    : 'Auto (Browser)';
+  fillGroupedSelect(
+    select,
+    {
+      autoLabel,
+      groups: buildBrowserVoiceGroups(partitioned, langLabel),
+    },
+    savedVoice,
+  );
 }
 
 export function closeVoicesPopover({ restoreFocus = false } = {}) {
