@@ -1,0 +1,92 @@
+"""Phonetic transcription and IPA normalization package.
+
+Provides:
+- ``spanish_to_ipa(text)``: deterministic broad phonemic IPA transcription for
+  Spanish words and phrases (Latin American broad standard).
+- ``french_to_ipa(text)``: deterministic broad phonemic IPA transcription for
+  French words and phrases (Standard Metropolitan French).
+- ``deterministic_ipa(text, lang_code)``: registry-based dispatcher returning
+  normalized ``/.../`` IPA for supported languages (``es``, ``fr``).
+- ``normalize_ipa(raw)``: validates and normalizes IPA strings into ``/.../``
+  form, rejecting English respellings, prose explanations, and garbage.
+- ``resolve_surface_ipa(...)``: normalizes raw IPA with optional deterministic
+  surface fallback.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+
+from .es import _spanish_to_raw_ipa, spanish_to_ipa
+from .fr import _french_to_raw_ipa, french_to_ipa
+from .ipa import _VALID_IPA_RE, _is_valid_ipa_char, normalize_ipa
+
+Transcriber = Callable[[str | None], str | None]
+
+_TRANSCRIBERS: dict[str, Transcriber] = {
+    "es": spanish_to_ipa,
+    "fr": french_to_ipa,
+}
+
+_RAW_FOR_BUILTIN: dict[Transcriber, Transcriber] = {
+    spanish_to_ipa: _spanish_to_raw_ipa,
+    french_to_ipa: _french_to_raw_ipa,
+}
+
+_MAX_CACHEABLE_INPUT_LEN = 256
+
+
+def _dispatch_ipa(text: str, lang_code: str) -> str | None:
+    transcriber = _TRANSCRIBERS.get(lang_code)
+    if transcriber is None:
+        return None
+    raw_transcriber = _RAW_FOR_BUILTIN.get(transcriber)
+    if raw_transcriber is not None:
+        raw = raw_transcriber(text)
+        return normalize_ipa(raw) if raw else None
+    return transcriber(text)
+
+
+@functools.lru_cache(maxsize=8192)
+def _deterministic_ipa_cached(text: str, lang_code: str) -> str | None:
+    return _dispatch_ipa(text, lang_code)
+
+
+def deterministic_ipa(text: str | None, lang_code: str | None) -> str | None:
+    """Return deterministic normalized ``/.../`` IPA for supported languages."""
+    if not text or not isinstance(text, str) or not lang_code or not isinstance(lang_code, str):
+        return None
+    code = lang_code.strip().lower()
+    if code not in _TRANSCRIBERS:
+        return None
+    if len(text) > _MAX_CACHEABLE_INPUT_LEN:
+        return _dispatch_ipa(text, code)
+    return _deterministic_ipa_cached(text, code)
+
+
+def resolve_surface_ipa(
+    raw_ipa: str | None,
+    *,
+    term: str,
+    target_code: str,
+    allow_fallback: bool = True,
+) -> str | None:
+    """Normalize ``raw_ipa`` and optionally fall back to deterministic surface IPA."""
+    normalized = normalize_ipa(raw_ipa if isinstance(raw_ipa, str) else None)
+    if normalized:
+        return normalized
+    if allow_fallback:
+        return deterministic_ipa(term, target_code)
+    return None
+
+
+__all__ = [
+    "_VALID_IPA_RE",
+    "_is_valid_ipa_char",
+    "deterministic_ipa",
+    "french_to_ipa",
+    "normalize_ipa",
+    "resolve_surface_ipa",
+    "spanish_to_ipa",
+]
