@@ -639,7 +639,7 @@ def test_schema_v4_to_v5_migration_preserves_core_data_and_drops_dead_tables(tmp
         }
         assert tables == {
             "words", "cards", "reviews", "article_progress",
-            "events", "cache", "lookups", "jobs",
+            "events", "cache", "lookups", "lookup_stats", "jobs",
         }
         assert not (tables & set(DEAD_V4_TABLES))
         assert store.word_count(language_pair="en-es") == 1
