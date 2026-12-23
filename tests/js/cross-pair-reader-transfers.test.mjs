@@ -2,9 +2,14 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  activeReadingAids,
+  foldForCompare,
   getLanguagePair,
   hydrateLanguage,
   isTargetLang,
+  isWordSpaced,
+  minStemLength,
+  minWordLength,
   pickVoiceFor,
   proseDirection,
   resolveLanguagePair,
@@ -714,6 +719,234 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
       globalThis.fetch = origFetch;
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
+    }
+  });
+
+  it('hydrates cross-pair reading aids, script, word_spaced, and TTS metadata from slim /api/status summaries', async () => {
+    const origFetch = globalThis.fetch;
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+
+    hydrateLanguage({
+      active_pair: 'en-es',
+      language: {
+        id: 'en-es',
+        label: 'Spanish in English',
+        aliases: [],
+        base: {
+          ...EN_PROFILE,
+          native_name: 'English',
+          min_word_length: 3,
+          min_stem_length: 3,
+          reading_aids: [],
+        },
+        target: {
+          ...ES_PROFILE,
+          native_name: 'Español',
+          min_word_length: 3,
+          min_stem_length: 3,
+          reading_aids: [{
+            id: 'ipa',
+            label: 'IPA',
+            kind: 'inline',
+            default_mode: 'off',
+            applies_to: 'target',
+            modes: ['off', 'on'],
+          }],
+        },
+        reading_aids: [{
+          id: 'ipa',
+          label: 'IPA',
+          kind: 'inline',
+          default_mode: 'off',
+          applies_to: 'target',
+          modes: ['off', 'on'],
+          lang: 'es',
+          role: 'target',
+        }],
+      },
+      languages: [
+        {
+          id: 'en-es',
+          label: 'Spanish in English',
+          aliases: [],
+          base_code: 'en',
+          target_code: 'es',
+          base: { code: 'en', name: 'English' },
+          target: { code: 'es', name: 'Spanish' },
+        },
+        {
+          id: 'en-fr',
+          label: 'French in English',
+          aliases: [],
+          base_code: 'en',
+          target_code: 'fr',
+          base: { code: 'en', name: 'English' },
+          target: { code: 'fr', name: 'French' },
+        },
+        {
+          id: 'en-ja',
+          label: 'Japanese in English',
+          aliases: ['en-jp'],
+          base_code: 'en',
+          target_code: 'ja',
+          base: { code: 'en', name: 'English' },
+          target: { code: 'ja', name: 'Japanese' },
+        },
+      ],
+      profiles: [
+        {
+          code: 'en',
+          name: 'English',
+          native_name: 'English',
+          script: 'latin',
+          direction: 'ltr',
+          word_spaced: true,
+          min_word_length: 3,
+          min_stem_length: 3,
+          tts_locales: ['en-US', 'en'],
+          tts_rate: 1.0,
+          reading_aids: [],
+        },
+        {
+          code: 'es',
+          name: 'Spanish',
+          native_name: 'Español',
+          script: 'latin',
+          direction: 'ltr',
+          word_spaced: true,
+          min_word_length: 3,
+          min_stem_length: 3,
+          tts_locales: ['es-ES', 'es'],
+          tts_rate: 0.92,
+          reading_aids: [{
+            id: 'ipa',
+            label: 'IPA',
+            kind: 'inline',
+            default_mode: 'off',
+            applies_to: 'target',
+            modes: ['off', 'on'],
+          }],
+        },
+        {
+          code: 'fr',
+          name: 'French',
+          native_name: 'Français',
+          script: 'latin',
+          direction: 'ltr',
+          word_spaced: true,
+          min_word_length: 2,
+          min_stem_length: 3,
+          tts_locales: ['fr-FR', 'fr'],
+          tts_rate: 0.94,
+          reading_aids: [{
+            id: 'ipa',
+            label: 'IPA',
+            kind: 'inline',
+            default_mode: 'off',
+            applies_to: 'target',
+            modes: ['off', 'on'],
+          }],
+        },
+        {
+          code: 'ja',
+          name: 'Japanese',
+          native_name: '日本語',
+          script: 'kana',
+          direction: 'ltr',
+          word_spaced: false,
+          min_word_length: 1,
+          min_stem_length: 1,
+          tts_locales: ['ja-JP', 'ja'],
+          tts_rate: 0.92,
+          reading_aids: [{
+            id: 'furigana',
+            label: 'Furigana',
+            kind: 'ruby',
+            default_mode: 'adaptive',
+            applies_to: 'target',
+            modes: ['adaptive', 'all', 'off'],
+          }],
+        },
+      ],
+    });
+
+    const frPair = resolveLanguagePair('en-fr');
+    assert.deepEqual(frPair.target.reading_aids.map((a) => a.id), ['ipa']);
+    assert.deepEqual(activeReadingAids(frPair).map((a) => a.id), ['ipa']);
+    assert.equal(ttsLangFor('target', null, frPair), 'fr-FR');
+
+    const jaPair = resolveLanguagePair('en-ja');
+    assert.deepEqual(jaPair.target.reading_aids.map((a) => a.id), ['furigana']);
+    assert.deepEqual(activeReadingAids(jaPair).map((a) => `${a.id}:${a.kind}`), ['furigana:ruby']);
+    assert.equal(minWordLength(jaPair), 1);
+    assert.equal(minStemLength(jaPair), 1);
+    assert.equal(isWordSpaced('target', jaPair), false);
+    assert.equal(ttsLangFor('target', null, jaPair), 'ja-JP');
+    assert.equal(foldForCompare('ＴＥＳＴ', jaPair), 'test');
+
+    // Ruby aid class uses furigana (not generic aid-ruby fallback) for cross-pair Japanese prose.
+    const jaHtml = renderSentence(
+      [{
+        span: {
+          lang: 'ja',
+          text: '東京',
+          annotations: [{ start: 0, end: 2, aid: 'とうきょう' }],
+        },
+        text: '東京',
+        offset: 0,
+        endsSpan: true,
+      }],
+      null,
+      new Set(),
+      jaPair,
+    );
+    assert.match(jaHtml, /<ruby class="aid-furigana">/);
+    assert.doesNotMatch(jaHtml, /aid-ruby/);
+
+    // hydrateInlineIpaCues must hydrate French inline IPA cues for cross-pair articles.
+    globalThis.window = { location: { origin: 'http://localhost' } };
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/api/glossary/article/fr-slim')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            slug: 'fr-slim',
+            entries: { 'w:bonjour': [{ term: 'bonjour', lemma: 'bonjour', gloss: 'hello', ipa: '/bɔ̃.ʒuʁ/' }] },
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+    const wordEl = {
+      dataset: { word: 'bonjour' },
+      nextElementSibling: null,
+      insertAdjacentElement(pos, el) {
+        if (pos === 'afterend') this.nextElementSibling = el;
+      },
+    };
+    const prose = { querySelectorAll: () => [wordEl] };
+    globalThis.document = {
+      createElement() {
+        return {
+          className: '',
+          textContent: '',
+          classList: { contains(cls) { return this.className.split(/\s+/).includes(cls); } },
+        };
+      },
+    };
+
+    try {
+      invalidateGlossary();
+      await preloadArticleGlossary('fr-slim');
+      hydrateInlineIpaCues('fr-slim', { pair: frPair, prose });
+      assert.equal(wordEl.nextElementSibling?.textContent, '/bɔ̃.ʒuʁ/');
+    } finally {
+      invalidateGlossary();
+      globalThis.fetch = origFetch;
+      globalThis.document = origDoc;
+      globalThis.window = origWin;
     }
   });
 });

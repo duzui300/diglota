@@ -77,6 +77,16 @@ class ReadingAid:
             out["prompt_hint"] = self.prompt_hint
         return out
 
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "kind": self.kind,
+            "default_mode": self.default_mode,
+            "applies_to": self.applies_to,
+            "modes": list(self.modes),
+        }
+
 
 @dataclass(frozen=True)
 class LanguageProfile:
@@ -260,6 +270,12 @@ class LanguageProfile:
             "native_name": self.native_name,
             "script": self.script,
             "direction": self.direction,
+            "word_spaced": self.word_spaced,
+            "min_word_length": self.min_word_length,
+            "min_stem_length": self.min_stem_length,
+            "tts_locales": list(self.tts_locales),
+            "tts_rate": self.tts_rate,
+            "reading_aids": [aid.to_summary_dict() for aid in self.reading_aids],
         }
 
     def to_dict(self) -> dict[str, Any]:

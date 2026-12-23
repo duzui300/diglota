@@ -81,6 +81,27 @@ function mergeProfile(fallback, incoming) {
   };
 }
 
+function findAvailableProfile(code) {
+  const needle = String(code || '').trim().toLowerCase();
+  if (!needle) return null;
+  return availableProfiles.find((p) => String(p?.code || '').toLowerCase() === needle) || null;
+}
+
+function enrichProfileFromAvailable(profile) {
+  if (!profile || typeof profile !== 'object') return profile;
+  const match = findAvailableProfile(profile.code);
+  return match ? mergeProfile(match, profile) : cloneProfile(profile);
+}
+
+function hydratePairFromProfiles(pair) {
+  return {
+    ...pair,
+    base: enrichProfileFromAvailable(pair.base),
+    target: enrichProfileFromAvailable(pair.target),
+    reading_aids: Array.isArray(pair.reading_aids) ? cloneAids(pair.reading_aids) : undefined,
+  };
+}
+
 export function getLanguagePair() {
   return activePair;
 }
@@ -194,16 +215,18 @@ export function pairLabel(pair = activePair) {
 
 export function hydrateLanguage(payload) {
   if (!payload || typeof payload !== 'object') return activePair;
-  const list = Array.isArray(payload.pairs)
-    ? payload.pairs
-    : (Array.isArray(payload.languages) ? payload.languages : null);
-  if (list && list.length) {
-    availablePairs = list.filter((p) => p && typeof p === 'object' && p.id && p.target && p.base);
-  }
   if (Array.isArray(payload.profiles) && payload.profiles.length) {
     availableProfiles = payload.profiles
       .filter((p) => p && typeof p === 'object' && p.code && p.name)
       .map(cloneProfile);
+  }
+  const list = Array.isArray(payload.pairs)
+    ? payload.pairs
+    : (Array.isArray(payload.languages) ? payload.languages : null);
+  if (list && list.length) {
+    availablePairs = list
+      .filter((p) => p && typeof p === 'object' && p.id && p.target && p.base)
+      .map(hydratePairFromProfiles);
   }
 
   let candidate = null;

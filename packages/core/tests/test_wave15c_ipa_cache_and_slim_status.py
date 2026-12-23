@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -14,7 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import glossary as glossary_module
 from app.api import create_app
-from app.api.schemas.system import LanguagePairSummary, LanguageProfileSummary
+from app.api.schemas.system import (
+    LanguagePairSummary,
+    LanguageProfileSummary,
+    ReadingAidSummary,
+)
 from app.config import Settings
 from app.diglot import parse_article
 from app.glossary import Glossary
@@ -207,12 +213,29 @@ def test_registry_caches_composed_pairs_without_mutating_list_pairs() -> None:
 
 def test_summary_schemas_forbid_extra_nlp_fields() -> None:
     with pytest.raises(ValidationError):
+        ReadingAidSummary.model_validate({
+            "id": "furigana",
+            "label": "Furigana",
+            "kind": "ruby",
+            "default_mode": "adaptive",
+            "applies_to": "target",
+            "modes": ["adaptive", "all", "off"],
+            "prompt_hint": "LLM-only hint",
+        })
+
+    with pytest.raises(ValidationError):
         LanguageProfileSummary.model_validate({
             "code": "en",
             "name": "English",
             "native_name": "English",
             "script": "latin",
             "direction": "ltr",
+            "word_spaced": True,
+            "min_word_length": 3,
+            "min_stem_length": 3,
+            "tts_locales": ["en-US"],
+            "tts_rate": 1.0,
+            "reading_aids": [],
             "stopwords": ["the"],
         })
 
@@ -257,11 +280,36 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
                 assert forbidden not in pair_summary["base"]
                 assert forbidden not in pair_summary["target"]
 
-        # Slim profile summaries omit heavy NLP fields.
+        # Slim profile summaries preserve lightweight cross-pair UI metadata
+        # while omitting heavy NLP tables (stem_rules, stopwords, etc.).
+        expected_profile_keys = {
+            "code",
+            "name",
+            "native_name",
+            "script",
+            "direction",
+            "word_spaced",
+            "min_word_length",
+            "min_stem_length",
+            "tts_locales",
+            "tts_rate",
+            "reading_aids",
+        }
+        profiles_by_code = {}
         for prof_summary in data["profiles"]:
-            assert set(prof_summary.keys()) == {"code", "name", "native_name", "script", "direction"}
-            for forbidden in ("stem_rules", "stopwords", "derived_suffixes", "abbreviations", "reading_aids"):
+            assert set(prof_summary.keys()) == expected_profile_keys
+            for forbidden in ("stem_rules", "stopwords", "derived_suffixes", "abbreviations", "accent_chars"):
                 assert forbidden not in prof_summary
+            for aid in prof_summary["reading_aids"]:
+                assert "prompt_hint" not in aid
+            profiles_by_code[prof_summary["code"]] = prof_summary
+
+        assert any(aid["id"] == "ipa" for aid in profiles_by_code["fr"]["reading_aids"])
+        assert any(aid["id"] == "furigana" for aid in profiles_by_code["ja"]["reading_aids"])
+        assert profiles_by_code["ja"]["word_spaced"] is False
+        assert profiles_by_code["ja"]["min_word_length"] == 1
+        assert profiles_by_code["ja"]["min_stem_length"] == 1
+        assert profiles_by_code["ja"]["tts_locales"] == ["ja-JP", "ja"]
 
         # Active language pair preserves full metadata (including stem_rules & stopwords).
         active = data["language"]
@@ -286,7 +334,7 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
         data_after = resp_after.json()
         assert len(data_after["languages"]) == initial_pair_count
         assert len(resp_after.content) < 16_384
-        assert len(json.dumps(data_after).encode("utf-8")) < 16_384
+        assert len(json.dumps(data_after, separators=(",", ":")).encode("utf-8")) < 16_384
 
         # GET /api/languages continues to expose full metadata.
         langs_resp = client.get("/api/languages")
@@ -299,3 +347,66 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
     finally:
         application.jobs.stop()
         application.store.close()
+
+
+def test_real_status_payload_hydrates_cross_pair_ui_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    application, client = _make_client(tmp_path, monkeypatch)
+    try:
+        resp = client.get("/api/status")
+        assert resp.status_code == 200
+        status_json = resp.text
+    finally:
+        application.jobs.stop()
+        application.store.close()
+
+    repo_root = Path(__file__).resolve().parents[3]
+    lang_module = (repo_root / "packages/ui/static/js/lib/language.js").as_uri()
+    script = f"""
+import assert from 'node:assert/strict';
+import {{
+  activeReadingAids,
+  foldForCompare,
+  hydrateLanguage,
+  isWordSpaced,
+  minStemLength,
+  minWordLength,
+  resolveLanguagePair,
+  ttsLangFor,
+}} from {json.dumps(lang_module)};
+
+const status = JSON.parse(process.argv[1]);
+hydrateLanguage(status);
+
+const frPair = resolveLanguagePair('en-fr');
+assert.ok(frPair.target.reading_aids.some((a) => a.id === 'ipa'));
+assert.ok(activeReadingAids(frPair).some((a) => a.id === 'ipa' && a.lang === 'fr'));
+assert.equal(ttsLangFor('target', null, frPair), 'fr-FR');
+
+const jaPair = resolveLanguagePair('en-ja');
+assert.ok(jaPair.target.reading_aids.some((a) => a.id === 'furigana'));
+assert.ok(activeReadingAids(jaPair).some((a) => a.id === 'furigana' && a.kind === 'ruby' && a.lang === 'ja'));
+assert.equal(minWordLength(jaPair), 1);
+assert.equal(minStemLength(jaPair), 1);
+assert.equal(isWordSpaced('target', jaPair), false);
+assert.equal(ttsLangFor('target', null, jaPair), 'ja-JP');
+assert.equal(foldForCompare('ＴＥＳＴ', jaPair), 'test');
+
+const composed = resolveLanguagePair('fr-ja');
+assert.ok(activeReadingAids(composed).some((a) => a.id === 'furigana' && a.lang === 'ja'));
+assert.equal(isWordSpaced('target', composed), false);
+assert.equal(minWordLength(composed), 1);
+assert.equal(ttsLangFor('target', null, composed), 'ja-JP');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script, status_json],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node verification failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"

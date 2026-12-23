@@ -71,6 +71,17 @@ class LanguageProfileStub(BaseModel):
     name: str
 
 
+class ReadingAidSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    label: str
+    kind: str
+    default_mode: str
+    applies_to: str
+    modes: list[str]
+
+
 class LanguageProfileSummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -79,6 +90,12 @@ class LanguageProfileSummary(BaseModel):
     native_name: str
     script: str
     direction: str
+    word_spaced: bool
+    min_word_length: int
+    min_stem_length: int
+    tts_locales: list[str] = Field(default_factory=list)
+    tts_rate: float
+    reading_aids: list[ReadingAidSummary] = Field(default_factory=list)
 
 
 class LanguagePairSummary(BaseModel):
