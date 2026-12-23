@@ -312,3 +312,159 @@ def test_stream_chat_downgrades_on_http_400_and_422_with_bounded_error_read(monk
     assert fp_422.read_args == [_MAX_HTTP_ERROR_BYTES] and fp_422.closed is True
 
 
+# ----------------------------------------- Wave 17D SSE, reasoning & error tests --
+
+
+class _FakeSSEResponse:
+    def __init__(self, lines: list[bytes], content_type: str = "text/event-stream; charset=utf-8"):
+        self._lines = list(lines)
+        self._idx = 0
+        self.headers = {"Content-Type": content_type}
+
+    def readline(self, limit: int = -1) -> bytes:
+        if self._idx >= len(self._lines):
+            return b""
+        line = self._lines[self._idx]
+        self._idx += 1
+        return line
+
+    def read(self, amt: int = -1) -> bytes:
+        raw = b"".join(self._lines[self._idx :])
+        self._idx = len(self._lines)
+        return raw if amt < 0 else raw[:amt]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args) -> bool:
+        return False
+
+
+def test_read_completion_response_sse_error_reasoning_and_malformed_lines():
+    from app.llm import _read_completion_response, _validate_completion_envelope
+
+    # 1. SSE error chunk short-circuits immediately
+    err_stream = _FakeSSEResponse(
+        [
+            b": keepalive\n",
+            b"data: {not-valid-json}\n",
+            b'data: {"error": {"message": "rate limit exceeded"}}\n',
+            b'data: {"choices": [{"delta": {"content": "never reached"}}]}\n',
+        ]
+    )
+    assert _read_completion_response(err_stream) == {"error": {"message": "rate limit exceeded"}}
+
+    # 2. Aggregates reasoning_content and reasoning deltas, typed content parts, usage, and ignores malformed JSON
+    cancel_calls = 0
+
+    def track_cancel() -> None:
+        nonlocal cancel_calls
+        cancel_calls += 1
+
+    reasoning_stream = _FakeSSEResponse(
+        [
+            b"\n",
+            b"data: {broken\n",
+            b'data: {"model": "reason-1", "choices": [{"delta": {"reasoning_content": "step 1; "}}]}\n',
+            b'data: {"choices": [{"delta": {"reasoning": "step 2"}}]}\n',
+            b'data: {"choices": [{"delta": {"content": [{"type": "text", "text": "Hello "}, "world"]}}]}\n',
+            b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 7}}\n',
+            b"data: [DONE]\n",
+        ]
+    )
+    parsed = _read_completion_response(reasoning_stream, cancel_check=track_cancel)
+    assert cancel_calls > 0
+    assert parsed["model"] == "reason-1"
+    assert parsed["choices"][0]["finish_reason"] == "stop"
+    assert parsed["choices"][0]["message"]["content"] == "Hello world"
+    assert parsed["choices"][0]["message"]["reasoning_content"] == "step 1; step 2"
+    assert parsed["usage"] == {"prompt_tokens": 5, "completion_tokens": 7}
+
+    # 3. Non-event-stream header whose body starts with "data:" still parses as SSE
+    mislabelled = _FakeSSEResponse(
+        [
+            b'data: {"choices": [{"delta": {"content": "from-data-prefix"}, "finish_reason": "stop"}]}\n',
+            b"data: [DONE]\n",
+        ],
+        content_type="text/plain",
+    )
+    assert _read_completion_response(mislabelled)["choices"][0]["message"]["content"] == "from-data-prefix"
+
+    # 4. _validate_completion_envelope rejects non-dict and missing choices
+    with pytest.raises(LLMError, match="malformed completion payload"):
+        _validate_completion_envelope(["not-a-dict"])
+    with pytest.raises(LLMError, match=r"missing choices \(keys="):
+        _validate_completion_envelope({"foo": 1}, include_keys=True)
+    with pytest.raises(LLMError, match=r"missing choices$"):
+        _validate_completion_envelope({"foo": 1}, include_keys=False)
+
+
+def test_complete_and_stream_chat_propagate_upstream_sse_and_payload_errors(monkeypatch):
+    # 1. LLMClient.complete propagates SSE error dict as LLMError
+    sse_err_lines = [b'data: {"error": {"message": "upstream overloaded"}}\n']
+    monkeypatch.setattr(
+        "app.llm.urllib.request.urlopen",
+        lambda req, timeout=None: _FakeSSEResponse(sse_err_lines),
+    )
+    llm = LLMClient("https://example.invalid/v1", "k", "scripted", max_attempts=1)
+    with pytest.raises(LLMError, match="upstream error in response: upstream overloaded"):
+        llm.complete("hi", stream=True)
+
+    # 2. LLMClient.stream_chat propagates SSE error chunk as LLMError
+    monkeypatch.setattr(
+        "app.llm.urllib.request.urlopen",
+        lambda req, timeout=None: _FakeSSEResponse(
+            [
+                b'data: {"choices": [{"delta": {"content": "partial "}}]}\n',
+                b'data: {"error": "stream aborted"}\n',
+            ]
+        ),
+    )
+    gen = llm.stream_chat(None, "hi")
+    assert next(gen) == "partial "
+    with pytest.raises(LLMError, match="upstream error in stream: stream aborted"):
+        list(gen)
+
+    # 3. LLMClient.stream_chat rejects malformed JSON on non-SSE response
+    monkeypatch.setattr(
+        "app.llm.urllib.request.urlopen",
+        lambda req, timeout=None: io.BytesIO(b"{bad json"),
+    )
+    with pytest.raises(LLMError, match="malformed completion payload"):
+        list(llm.stream_chat(None, "hi"))
+
+    # 4. LLMClient.stream_chat wraps unexpected transport exception in LLMError
+    def explode(req, timeout=None):
+        raise RuntimeError("socket vanished")
+
+    monkeypatch.setattr("app.llm.urllib.request.urlopen", explode)
+    with pytest.raises(LLMError, match="LLM stream failed: socket vanished"):
+        list(llm.stream_chat(None, "hi"))
+
+    # 5. LLMClient.complete aggregates SSE reasoning tokens and escalates budget when content is empty
+    calls = 0
+
+    def reasoning_then_answer(req, timeout=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _FakeSSEResponse(
+                [
+                    b'data: {"choices": [{"delta": {"reasoning_content": "thinking..."}, "finish_reason": "length"}]}\n',
+                    b"data: [DONE]\n",
+                ]
+            )
+        return _FakeSSEResponse(
+            [
+                b'data: {"choices": [{"delta": {"reasoning": "brief"}, "finish_reason": null}]}\n',
+                b'data: {"choices": [{"delta": {"content": "Final answer"}, "finish_reason": "stop"}]}\n',
+                b"data: [DONE]\n",
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.urllib.request.urlopen", reasoning_then_answer)
+    res = llm.complete("solve", max_tokens=200, stream=True)
+    assert res.text == "Final answer"
+    assert calls == 2
+
+

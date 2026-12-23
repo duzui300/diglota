@@ -1663,3 +1663,304 @@ def test_wave13c_fetch_remote_voices_logs_failures_without_leaking_api_key(
         for r in caplog.records
     )
 
+
+# ----------------------------------------- Wave 17D TTS error & fallback tests --
+
+
+def test_tts_extract_error_detail_and_format_tts_error_with_secret_redaction():
+    from app.tts import _extract_error_detail, _format_tts_error
+
+    secret = "sk-super-secret-tts-key-12345"
+
+    # Known HTTP status codes (401, 403, 404)
+    assert "401" in _extract_error_detail(b"anything", 401, secret)
+    assert "403" in _extract_error_detail(b"anything", 403, secret)
+    assert "404" in _extract_error_detail(b"anything", 404, secret)
+
+    # JSON error.message, string error, detail, and non-dict JSON with API-key redaction
+    msg_nested = _extract_error_detail(
+        f'{{"error": {{"message": "Bad key {secret} for model"}}}}'.encode(),
+        500,
+        secret,
+    )
+    assert "Bad key" in msg_nested
+    assert secret not in msg_nested
+
+    msg_str_err = _extract_error_detail(
+        f'{{"error": "Quota exceeded for {secret}"}}'.encode(),
+        429,
+        secret,
+    )
+    assert "Quota exceeded" in msg_str_err
+    assert secret not in msg_str_err
+
+    msg_detail = _extract_error_detail(
+        f'{{"detail": "Upstream failed with {secret}"}}'.encode(),
+        502,
+        secret,
+    )
+    assert "Upstream failed" in msg_detail
+    assert secret not in msg_detail
+
+    # Non-dict JSON & plain-text fallback with secret redaction
+    msg_list = _extract_error_detail(f'["err {secret}"]'.encode(), 500, secret)
+    assert "HTTP 500" in msg_list
+    assert secret not in msg_list
+
+    msg_empty_json = _extract_error_detail(b"{}", 500, secret)
+    assert "HTTP 500" in msg_empty_json
+
+    # Empty body fallback
+    assert _extract_error_detail(b"   ", 503, secret) == "TTS request failed with HTTP 503."
+
+    # _format_tts_error dispatches to _extract_error_detail when status_code is present
+    http_err = net.NetError(
+        f"HTTP 401 with {secret}",
+        code="http_error",
+        status_code=401,
+        body=b"",
+    )
+    assert "401" in _format_tts_error(http_err, secret)
+
+    http_500 = net.NetError(
+        "HTTP 500",
+        code="http_error",
+        status_code=500,
+        body=f'{{"detail": "boom {secret}"}}'.encode(),
+    )
+    formatted_500 = _format_tts_error(http_500, secret)
+    assert "boom" in formatted_500
+    assert secret not in formatted_500
+
+    # _format_tts_error sanitizes secret when status_code is None
+    conn_err = net.NetError(f"connection failed for {secret}", code="network", status_code=None)
+    formatted_conn = _format_tts_error(conn_err, secret)
+    assert "connection failed" in formatted_conn
+    assert secret not in formatted_conn
+
+
+def test_synthesize_speech_validation_and_error_paths(tmp_path: Path, caplog):
+    from app.tts import TTSError
+
+    secret = "sk-synth-secret-98765"
+
+    # Input validation errors
+    with pytest.raises(TTSError) as empty_text:
+        synthesize_speech(
+            base_url="https://tts.example/v1",
+            api_key=secret,
+            model="tts-1",
+            voice="alloy",
+            text="   ",
+        )
+    assert empty_text.value.status_code == 400
+
+    with pytest.raises(TTSError) as no_url:
+        synthesize_speech(
+            base_url="   ",
+            api_key=secret,
+            model="tts-1",
+            voice="alloy",
+            text="hola",
+        )
+    assert no_url.value.status_code == 400
+
+    with pytest.raises(TTSError) as no_key:
+        synthesize_speech(
+            base_url="https://tts.example/v1",
+            api_key="",
+            model="tts-1",
+            voice="alloy",
+            text="hola",
+        )
+    assert no_key.value.status_code == 400
+
+    # Unexpected transport exception -> TTSError 502
+    with mock.patch("app.tts.net.http_request", side_effect=RuntimeError("socket exploded")):
+        with pytest.raises(TTSError) as transport_err:
+            synthesize_speech(
+                base_url="https://tts.example/v1",
+                api_key=secret,
+                model="tts-1",
+                voice="alloy",
+                text="hola",
+                response_format="unknown_fmt",
+            )
+    assert transport_err.value.status_code == 502
+    assert "RuntimeError" in str(transport_err.value)
+
+    # HTTP >= 400 response -> TTSError with status and redacted secret
+    resp_500 = HttpResponse(
+        url="https://tts.example/v1/audio/speech",
+        status=500,
+        headers={"content-type": "application/json"},
+        body=f'{{"error": {{"message": "Server fail {secret}"}}}}'.encode(),
+        content_type="application/json",
+        charset_hint="utf-8",
+    )
+    with mock.patch("app.tts.net.http_request", return_value=resp_500):
+        with pytest.raises(TTSError) as http_err:
+            synthesize_speech(
+                base_url="https://tts.example/v1",
+                api_key=secret,
+                model="tts-1",
+                voice="alloy",
+                text="hola",
+            )
+    assert http_err.value.status_code == 500
+    assert secret not in str(http_err.value)
+
+    # Empty audio body on HTTP 200 -> TTSError 502
+    resp_empty = HttpResponse(
+        url="https://tts.example/v1/audio/speech",
+        status=200,
+        headers={"content-type": "audio/mpeg"},
+        body=b"",
+        content_type="audio/mpeg",
+        charset_hint=None,
+    )
+    with mock.patch("app.tts.net.http_request", return_value=resp_empty):
+        with pytest.raises(TTSError) as empty_audio:
+            synthesize_speech(
+                base_url="https://tts.example/v1",
+                api_key=secret,
+                model="tts-1",
+                voice="alloy",
+                text="hola",
+            )
+    assert empty_audio.value.status_code == 502
+    assert "empty audio" in str(empty_audio.value).lower()
+
+    # JSON or text payload on HTTP 200 -> TTSError 502
+    for ct, payload in (
+        ("application/json", f'{{"detail": "json on 200 {secret}"}}'.encode()),
+        ("text/plain", f"plain error {secret}".encode()),
+    ):
+        resp_bad_ct = HttpResponse(
+            url="https://tts.example/v1/audio/speech",
+            status=200,
+            headers={"content-type": ct},
+            body=payload,
+            content_type=ct,
+            charset_hint="utf-8",
+        )
+        with mock.patch("app.tts.net.http_request", return_value=resp_bad_ct):
+            with pytest.raises(TTSError) as bad_ct_err:
+                synthesize_speech(
+                    base_url="https://tts.example/v1",
+                    api_key=secret,
+                    model="tts-1",
+                    voice="alloy",
+                    text="hola",
+                )
+        assert bad_ct_err.value.status_code == 502
+        assert secret not in str(bad_ct_err.value)
+
+    # TTSDiskCache.put raising OSError logs warning and still returns audio
+    cache = TTSDiskCache(tmp_path / "tts_cache_oserr")
+    resp_ok = HttpResponse(
+        url="https://tts.example/v1/audio/speech",
+        status=200,
+        headers={"content-type": "audio/mpeg"},
+        body=b"ID3-audio-bytes",
+        content_type="audio/mpeg",
+        charset_hint=None,
+    )
+    caplog.clear()
+    with (
+        caplog.at_level("WARNING", logger="diglot.tts"),
+        mock.patch("app.tts.net.http_request", return_value=resp_ok),
+        mock.patch.object(cache, "put", side_effect=OSError("disk full")),
+    ):
+        result = synthesize_speech(
+            base_url="https://tts.example/v1",
+            api_key=secret,
+            model="tts-1",
+            voice="alloy",
+            text="hola",
+            cache=cache,
+        )
+    assert result.audio == b"ID3-audio-bytes"
+    assert result.cached is False
+    assert any("tts cache write failed" in r.getMessage() for r in caplog.records)
+
+
+def test_probe_remote_voices_static_invalid_json_secret_redaction_and_dict_normalization(caplog):
+    from app.tts import _normalize_voice_list, probe_remote_voices
+
+    clear_remote_voices_cache()
+
+    # Static provider probes (browser, empty base_url, openai with/without key)
+    browser_probe = probe_remote_voices(base_url="", api_key="", provider="browser")
+    assert browser_probe.reachable is True
+    assert browser_probe.voices == []
+
+    no_url_probe = probe_remote_voices(base_url="", api_key="", provider="openai_compat")
+    assert no_url_probe.reachable is False
+    assert no_url_probe.fallback_used is True
+
+    openai_no_key = probe_remote_voices(base_url="https://api.openai.com/v1", api_key="", provider="openai")
+    assert openai_no_key.reachable is False
+    assert openai_no_key.error is not None
+
+    openai_with_key = probe_remote_voices(base_url="https://api.openai.com/v1", api_key="sk-ok", provider="openai")
+    assert openai_with_key.reachable is True
+    assert openai_with_key.error is None
+
+    # Invalid JSON response -> fallback to defaults + secret redacted in warning log and error
+    secret = "sk-voice-probe-secret-777"
+    bad_json_resp = HttpResponse(
+        url="https://tts.example/v1/audio/voices",
+        status=200,
+        headers={"content-type": "application/json"},
+        body=b"not-valid-json{",
+        content_type="application/json",
+        charset_hint="utf-8",
+    )
+    caplog.clear()
+    with (
+        caplog.at_level("WARNING", logger="diglot.tts"),
+        mock.patch("app.tts.net.http_request", return_value=bad_json_resp),
+        mock.patch("app.tts.voices.json.loads", side_effect=ValueError(f"bad json leaking {secret}")),
+    ):
+        probe = probe_remote_voices(
+            base_url="https://tts.example/v1",
+            api_key=secret,
+            provider="openai_compat",
+            refresh=True,
+        )
+    assert probe.reachable is False
+    assert probe.fallback_used is True
+    assert probe.voices == [dict(v) for v in OPENAI_DEFAULT_VOICES]
+    assert probe.error is not None
+    assert "Invalid voice list response" in probe.error
+    assert secret not in probe.error
+    warn_msgs = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("invalid JSON" in m for m in warn_msgs)
+    assert all(secret not in m for m in warn_msgs)
+
+    # _normalize_voice_list: dict metadata, language keys, deduplication, and invalid items
+    raw_list = [
+        {"id": "v1", "name": "Voice One", "lang": "es-ES"},
+        {"voice_id": "v2", "name": "Voice Two", "language": "fr-FR"},
+        {"name": "v3", "locale": "ja-JP"},
+        {"id": "v1", "name": "Duplicate Voice One", "lang": "en-US"},
+        {"id": "   "},
+        "  v4  ",
+        "v4",
+        "   ",
+        123,
+    ]
+    normalized = _normalize_voice_list(raw_list)
+    assert normalized == [
+        {"id": "v1", "name": "Voice One", "lang": "es-ES"},
+        {"id": "v2", "name": "Voice Two", "lang": "fr-FR"},
+        {"id": "v3", "name": "v3", "lang": "ja-JP"},
+        {"id": "v4", "name": "v4", "lang": ""},
+    ]
+    assert _normalize_voice_list({"data": [{"voice_id": "d1", "locale": "de-DE"}]}) == [
+        {"id": "d1", "name": "d1", "lang": "de-DE"}
+    ]
+    assert _normalize_voice_list({"unrelated": "value"}) == []
+
+
