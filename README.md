@@ -98,9 +98,9 @@ The extension auto-discovers both the web server (`http://127.0.0.1:8787`) and t
 
 - **`data/`** (gitignored) holds the SQLite v6 database (`diglot.db`), Settings overrides (`settings.json`), app-imported lessons (`library/`), cached TTS audio clips (`tts_cache/`), automatic backups (`backups/`), and logs. Upgrading from SQLite v5 migrates in place (adding reading-aid columns on `words` and `meta` on `jobs`), and upgrading from v4 backs up the existing database into `data/backups/` before migrating in place.
 - **`corpus/`** holds curated Markdown lessons. Diglota ships 35 starter lessons (`8` for `en-es`, `6` for `en-fr`, `5` for `ja-ko`, `5` for `en-ja`, `5` for `en-ko`, `3` for `en-de`, and `3` for `en-zh`), and you can drop your own `.md` lessons into this folder.
-- **`lexicons/`** holds prebuilt offline SQLite word lexicons (`en-es.db`, `en-fr.db`, `ja-ko.db`), rebuilt with `python tools/build_lexicons.py` and loaded via `packages/core/app/lexicon.py`.
+- **`lexicons/`** holds 42 prebuilt offline SQLite word lexicons (`*.db`, covering all ordered combinations of the 7 language profiles), rebuilt with `python tools/build_lexicons.py` and loaded via `packages/core/app/lexicon.py`.
 
-Configure AI endpoints, pluggable TTS, and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, pluggable **TTS** presets (**Browser Web Speech**, **Kokoro**, **OpenedAI Speech**, **OpenAI**), and live **Test connection** checks. You can also configure defaults through `.env` (see [`.env.example`](.env.example)):
+Configure AI endpoints, pluggable TTS, and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, pluggable **TTS** presets (**Browser Web Speech**, **Browser Neural (Kokoro)**, **Kokoro**, **OpenedAI Speech**, **OpenAI**), and live **Test connection** checks. You can also configure defaults through `.env` (see [`.env.example`](.env.example)):
 
 ```env
 # Optional: default model for weaving, grammar explanations, and sentence translations
@@ -139,7 +139,7 @@ TTS_VOICES=
 DIGLOT_ALLOWED_EXTENSION_IDS=
 ```
 
-> **Key and network safety.** API keys never leave the server (`repr=False` on `Settings`; the browser receives only `key_set` and a masked `key_hint`). Changing an endpoint origin clears any saved key for that role unless you enter a new one. Local endpoints enforce loopback `Host` header checks (blocking DNS rebinding), same-origin CSRF checks, and a strict extension route allowlist (optionally pinned via `DIGLOT_ALLOWED_EXTENSION_IDS`). Outbound HTTP fetching (`net.py`) uses pinned-DNS SSRF validation across redirects, strips `Authorization` and `Cookie` headers on cross-origin redirects, and enforces wire and decompression caps.
+> **Key and network safety.** API keys never leave the server (`repr=False` on `Settings`; the browser receives only `key_set` and a masked `key_hint`). Changing an endpoint origin clears any saved key for that role unless you enter a new one. Local endpoints enforce loopback `Host` header checks (blocking DNS rebinding), same-origin CSRF checks, and a strict extension route allowlist (optionally pinned via `DIGLOT_ALLOWED_EXTENSION_IDS`). Outbound HTTP fetching (`packages/core/app/net/`) uses pinned-DNS SSRF validation across redirects, strips `Authorization` and `Cookie` headers on cross-origin redirects, and enforces wire and decompression caps.
 
 ### Feature availability matrix
 
@@ -208,13 +208,18 @@ Configure a fast local OpenAI-compatible model (such as Ollama or LM Studio on `
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest -q
-python tools/bench_hotpaths.py
-python tools/segment_qa.py
+python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90
+python -m ruff check packages/ tools/
+python -m mypy
+python tools/sync_extension_assets.py --check
+python tools/segment_qa.py --strict
+node --test tests/js/*.test.mjs
 node tools/ui_verify.mjs
+python tools/build_extension.py --browser all
+python tools/bench_hotpaths.py
 ```
 
-See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for browser verification details, corpus QA tools, and Windows packaging commands.
+See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for CI workflow jobs (`.github/workflows/ci.yml`), static analysis configuration (`pyproject.toml`), browser verification details, corpus QA tools, and Windows packaging commands.
 
 ---
 

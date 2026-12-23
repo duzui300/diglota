@@ -18,19 +18,19 @@ flowchart LR
 
     subgraph Frontend["packages/ui/static/ (Zero-Build ES Modules)"]
         MainJS["js/main.js (Hash Router & Shell)"]
-        SharedJS["tokens.css + js/lib/{api,dom,weave-controls,job-card}.js"]
+        SharedJS["14 SYNC_MAP Assets (tokens/components.css, 10 js/lib/*.js, 2 brand SVGs)"]
         LangJS["js/lib/language.js (Active Pair & Script Helpers)"]
         Views["js/views/*, js/modals/*, js/components/*"]
     end
 
     subgraph Core["packages/core/app/"]
-        API["api/ (FastAPI Factory, Host/CSRF/Extension CORS Middleware, 7 Route Modules)"]
+        API["api/ (FastAPI Factory, Host/CSRF/Extension CORS Middleware, Schemas, 7 Route Modules)"]
         FacadeS["server.py (Compatibility Facade)"]
         Runtime["runtime.py (Thread-Safe App Container)"]
-        Domain["Domain Modules (diglot, vocab, glossary, lexicon, tts, library, levels, transfer, net, fetch, ingest, llm, tutor, srs, jobs)"]
-        LangPy["languages/ (Profiles, Pair Builder, Registry, Segmenters)"]
+        Domain["Domain Packages & Modules (diglot/, net/, fetch/, ingest/, llm/, tts/, services/, vocab, glossary, lexicon, library, levels, transfer, tutor, srs, jobs)"]
+        LangPy["languages/ (Profiles, Pair Builder, Registry, Segmenters, Phonetics)"]
         FacadeDB["store.py (Store Facade)"]
-        Storage["storage/ (Database Pool, Schema v6, 3 Domain Repos)"]
+        Storage["storage/ (Database Pool, Schema v6, Migrations, Domain Repos)"]
     end
 
     Browser --> Frontend
@@ -56,55 +56,80 @@ flowchart LR
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── ci.yml                    # GitHub Actions CI: pytest, quality, and ui-verify
 ├── packages/
 │   ├── core/
 │   │   ├── app/
 │   │   │   ├── languages/            # Modular profile-first language layer
-│   │   │   │   ├── types.py          # LanguageProfile, LanguagePair, SameScriptHMMSegmenter, CrossScriptSegmenter
+│   │   │   │   ├── types.py          # ReadingAid, LanguageProfile, LanguagePair
+│   │   │   │   ├── segmenters.py     # DiglotSegmenter, viterbi_decode, SameScriptHMMSegmenter, CrossScriptSegmenter
+│   │   │   │   ├── text.py           # fold_text, slugify_text, strip_ruby_markup, preview & sentence helpers
+│   │   │   │   ├── scripts.py        # script_predicate Unicode writing-system character predicates
+│   │   │   │   ├── prompts.py        # tutor_system_prompt, translation_system_prompt
+│   │   │   │   ├── phonetics/        # es.py, fr.py, ipa.py (deterministic IPA & normalization)
 │   │   │   │   ├── builder.py        # build_pair() automatic segmenter & shelf assembly
 │   │   │   │   ├── registry.py       # Thread-safe LanguageRegistry with pair aliases
-│   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py
-│   │   │   │   └── pairs/            # en_es.py, en_fr.py, ja_ko.py, en_ja.py, en_ko.py
+│   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py, de.py, zh.py (7 profiles)
+│   │   │   │   └── pairs/            # en_es.py, en_fr.py, ja_ko.py, en_ja.py, en_ko.py, en_de.py, en_zh.py (7 pairs)
 │   │   │   ├── storage/              # Modular SQLite persistence
 │   │   │   │   ├── db.py             # Thread-tracked pool, BEGIN IMMEDIATE transactions, backup/reset
-│   │   │   │   ├── schema.py         # 8-table DDL + PRAGMA user_version = 6 migrations
-│   │   │   │   ├── vocabulary.py     # Words, FSRS-4.5 cards, reviews, undo, Anki export
+│   │   │   │   ├── schema.py         # PRAGMA user_version = 6 entrypoints
+│   │   │   │   ├── schema_ddl.py     # 8-table DDL definitions
+│   │   │   │   ├── migrations.py     # In-place v4/v5 -> v6 schema migrations
+│   │   │   │   ├── vocabulary.py     # Words, FSRS-4.5 cards, Anki export
+│   │   │   │   ├── reviews.py        # Card grading, review log, atomic undo
 │   │   │   │   ├── reading.py        # Progress, lookups, 30-day activity, streak, stats
-│   │   │   │   └── ops.py            # Prompt-versioned AI cache and background job persistence
+│   │   │   │   ├── ops.py            # Prompt-versioned AI cache and background job persistence
+│   │   │   │   └── search_text.py    # Accent-folded vocabulary search helpers
 │   │   │   ├── api/                  # FastAPI HTTP/SSE layer
-│   │   │   │   ├── __init__.py       # create_app(), lifespan, CSRF guard, JS MIME static handler
+│   │   │   │   ├── __init__.py       # create_app(), lifespan, JS MIME static handler
 │   │   │   │   ├── deps.py           # get_app(), require_tutor(), require_weave_tutor(), require_article()
-│   │   │   │   ├── schemas.py        # Pydantic request models
+│   │   │   │   ├── errors.py         # Structured HTTP exception handlers
+│   │   │   │   ├── middleware.py     # Host/CSRF guard, extension CORS allowlist, request IDs
+│   │   │   │   ├── probes.py         # Endpoint connectivity probes for Settings Test connection
+│   │   │   │   ├── schemas/          # Pydantic request models (common, exercises, imports, jobs, library, system, tts, vocabulary)
 │   │   │   │   └── routes/           # system, library, vocabulary, exercises, imports, jobs, tts (7 modules)
+│   │   │   ├── services/             # Application service orchestration
+│   │   │   │   ├── imports.py        # URL/file/text/clip import coordination
+│   │   │   │   ├── library_files.py  # Writable library file lifecycle helpers
+│   │   │   │   └── lookup.py         # Offline + LLM word lookup and deep dictionary resolution
+│   │   │   ├── diglot/               # Diglot Markdown parser, anchors, inline glosses, span segmenter & corpus helpers
+│   │   │   ├── net/                  # Shared stdlib HTTP transport (pinned-DNS SSRF, redirect/auth guards, decompression caps, pool, policy)
+│   │   │   ├── fetch/                # Charset/HTML/JSON-LD readability extractor, anti-bot diagnostics, and local .epub/.txt/.md reader
+│   │   │   ├── ingest/               # ImportSource (url/html/text) -> deck-aware woven Markdown lesson pipeline
+│   │   │   ├── llm/                  # OpenAI-compatible HTTP client, streaming SSE, capabilities & thinking/protocol helpers
+│   │   │   ├── tts/                  # Pluggable OpenAI-compatible TTS client, presets, voices & LRU disk cache (data/tts_cache/)
 │   │   │   ├── runtime.py            # Thread-safe App container (hot model reload, glossary cache, singleflight lookup)
 │   │   │   ├── server.py             # Compatibility facade exporting app, App, ctx, schemas, and route callables
-│   │   │   ├── store.py              # Store facade composing VocabularyRepo, ReadingRepo, and OpsRepo
+│   │   │   ├── store.py              # Store facade composing storage repositories
 │   │   │   ├── config.py             # Settings precedence (.env / DIGLOT_ENV_FILE vs data/settings.json)
-│   │   │   ├── diglot.py             # Diglot Markdown parser & span segmenter
+│   │   │   ├── cache_keys.py         # Deterministic prompt-versioned cache key builders
+│   │   │   ├── errors.py             # Shared domain exception hierarchy
+│   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
 │   │   │   ├── glossary.py           # Offline morphological glossary mined from corpus + deck
 │   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
-│   │   │   ├── tts.py                # Pluggable OpenAI-compatible TTS client & LRU disk cache (data/tts_cache/)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
 │   │   │   ├── levels.py             # CEFR levels, target-share presets (15% to 75%), and weave grains
 │   │   │   ├── transfer.py           # diglot/1 portable Markdown export, digest verification, and import
-│   │   │   ├── net.py                # Shared stdlib HTTP transport (pinned-DNS SSRF, redirect/auth guards, retries, deadlines)
-│   │   │   ├── fetch.py              # Charset/HTML/JSON-LD readability extractor, anti-bot diagnostics, and local .epub/.txt/.md reader
-│   │   │   ├── ingest.py             # ImportSource (url/html/text) -> deck-aware woven Markdown lesson pipeline
-│   │   │   ├── llm.py                # OpenAI-compatible HTTP client with streaming SSE and retry/budget handling
 │   │   │   ├── tutor.py              # Chat LLM prompts, streaming helpers, and PROMPT_VERSION cache keys
 │   │   │   ├── srs.py                # Pure-Python FSRS-4.5 spaced repetition scheduler
 │   │   │   └── jobs.py               # Bounded thread-pool job manager with SQLite history & SSE stream
 │   │   └── tests/                    # Core pytest suite
-│   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, style.css, js/, brand/, fonts/)
-│   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/)
+│   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, components.css, style.css, js/, brand/, fonts/)
+│   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/, icons/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
-│   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests
+│   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests/
 ├── corpus/                           # 35 starter lessons (8 en-es, 6 en-fr, 5 ja-ko, 5 en-ja, 5 en-ko, 3 en-de, 3 en-zh)
-├── lexicons/                         # Prebuilt offline SQLite lexicons (en-es.db, en-fr.db, ja-ko.db)
+├── lexicons/                         # 42 prebuilt offline SQLite lexicons (*.db for all ordered pairs of the 7 profiles)
+├── tests/js/                         # Node.js built-in test runner unit tests (*.test.mjs) for UI, extension, and ui_verify.mjs
 ├── assets/                           # Brand SVG sources & README screenshots
-├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_seed_data.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
+├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_seed_data.py, lexicon_seed_expansion.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
 ├── docs/                             # ARCHITECTURE.md, LANGUAGE_PAIRS.md, API.md, DEVELOPMENT.md
+├── pyproject.toml                    # Ruff, Mypy, and pytest coverage configuration
+├── pytest.ini                        # Pytest testpaths and pythonpath configuration
 ├── run.py                            # Root launcher delegating to packages/web/run.py
 └── Open Diglota.vbs                  # Windows windowless browser launcher
 ```
@@ -134,7 +159,7 @@ flowchart LR
 6. **Zero-build native ES modules on the frontend.**
    - `packages/ui/static/index.html` loads `<script type="module" src="/static/js/main.js"></script>`.
    - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome.
-   - `packages/ui/static/tokens.css` and pure ES modules (`js/lib/api.js`, `js/lib/dom.js`, `js/lib/weave-controls.js`, `js/lib/job-card.js`) are the single canonical source synced into `packages/extension/vendor/` by `tools/sync_extension_assets.py` (enforced by `test_extension_sync.py`).
+   - `tools/sync_extension_assets.py` syncs **14** canonical frontend files (`SYNC_MAP`) from `packages/ui/static/` into `packages/extension/vendor/` — `tokens.css`, `components.css`, `dom.js`, `diag.js`, `api.js`, `weave-controls.js`, `job-card.js`, `job-list-reconciler.js`, `text-utils.js`, `theme.js`, `job-status.js`, `poller.js`, `brand/diglota-mark.svg`, and `brand/diglota-mark-night.svg` — alongside **4** PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js` fallback snapshot (enforced by `python tools/sync_extension_assets.py --check` and `test_extension_sync.py`).
    - `packages/ui/static/js/lib/language.js` centralizes active pair metadata, script-aware tokenization, TTS voice selection, and Unicode-safe cloze logic.
 7. **Storage compatibility identifiers.**
    - Environment variables (`DIGLOT_*`), database filename (`data/diglot.db`), CSV export filename (`diglot-vocabulary.csv`), `localStorage` prefix (`diglot.*`), and lesson sharing format (`diglot/1`) keep the `diglot` prefix for upgrade compatibility.
@@ -163,6 +188,6 @@ Upgrading a v5 database migrates in place by adding the nullable v6 reading-aid 
 ## 5. Security and concurrency boundaries
 
 - **Same-origin CSRF and extension guard.** `same_origin_csrf_guard` enforces loopback `Host` headers (blocking DNS rebinding) and rejects cross-origin `POST`, `PUT`, `PATCH`, and `DELETE` requests from external websites. Valid `chrome-extension://` and `moz-extension://` origins (optionally pinned via `DIGLOT_ALLOWED_EXTENSION_IDS`) receive CORS headers only on an explicit clipping/job route allowlist and must send `X-Diglota-Request: 1` on mutations.
-- **SSRF and payload caps (`net.py` / `fetch.py`).** Rejects non-`http(s)` schemes and loopback, private, link-local, multicast, reserved, or non-global IP targets across initial requests and HTTP redirects with pinned-DNS connections. Enforces a 5 MiB wire cap and 20 MiB decompression cap.
+- **SSRF and payload caps (`net/` / `fetch/`).** Rejects non-`http(s)` schemes and loopback, private, link-local, multicast, reserved, or non-global IP targets across initial requests and HTTP redirects with pinned-DNS connections. Enforces a 5 MiB wire cap and 20 MiB decompression cap.
 - **XSS and CSV formula defense.** Frontend validates `http(s):` via `safeHttpUrl()` before rendering external article links. `/api/export.csv` prefixes cells starting with `=`, `+`, `-`, `@`, `\t`, `\r`, or `\n` — or whose left-stripped text begins with `=`, `+`, `-`, or `@` — with `'`.
 - **Thread safety and clean shutdown.** `App` synchronizes model reloads (`_model_lock`), glossary rebuilds (`_glossary_lock`), and singleflight lookup coalescing (`_inflight_lock`). `JobManager.stop()` wakes every open `/api/jobs/stream` subscriber with a sentinel so SSE streams exit immediately on shutdown.

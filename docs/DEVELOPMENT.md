@@ -6,7 +6,7 @@ This guide covers local environment setup, automated tests, headless browser ver
 
 ## 1. Local environment setup
 
-Requires Python 3.11 or newer (tested on Python 3.13). Node 22 or newer is used for the zero-dependency CDP UI verification script (`tools/ui_verify.mjs`).
+Requires Python 3.11 or newer (CI runs on Python 3.12). Node 22 or newer is used for the zero-dependency frontend unit test suite (`tests/js/*.test.mjs`) and CDP UI verification script (`tools/ui_verify.mjs`).
 
 ```bash
 # Core web server dependencies
@@ -38,10 +38,10 @@ Copy `.env.example` to `.env` for machine-level defaults. Every variable is opti
 | `WEAVE_LLM_MODEL` | *(empty)* | Optional model name for lesson weaving. |
 | `DIGLOT_CORPUS` | `./corpus` | Directory of curated Markdown lessons. |
 | `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `tts_cache/`, `backups/`, and logs. |
-| `DIGLOT_LEXICONS` | `./lexicons` | Directory of prebuilt offline SQLite lexicons (`en-es.db`, `en-fr.db`, `ja-ko.db`). |
+| `DIGLOT_LEXICONS` | `./lexicons` | Directory of 42 prebuilt offline SQLite lexicons (`*.db` for all ordered combinations of the 7 language profiles). |
 | `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound URL fetching. Empty connects directly. |
 | `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, any of the 42 composed pairs, or aliases such as `jp-kr`). |
-| `TTS_PROVIDER` | `browser` | Active TTS provider (`browser`, `kokoro`, `openedai`, `openai`, `openai_compat`). Configurable in **Settings**. |
+| `TTS_PROVIDER` | `browser` | Active TTS provider (`browser`, `browser_neural`, `kokoro`, `openedai`, `openai`, `openai_compat`). Configurable in **Settings**. |
 | `TTS_BASE_URL` | *(empty)* | Optional OpenAI-compatible TTS endpoint base URL (such as Kokoro or OpenedAI Speech). |
 | `TTS_API_KEY` | *(empty)* | Optional API key for the TTS endpoint (optional for localhost and private LAN endpoints). |
 | `TTS_MODEL` | *(empty)* | Optional TTS model name (for example `kokoro` or `tts-1`). |
@@ -75,10 +75,37 @@ python -m diglota_win
 `pytest.ini` sets `testpaths = packages/core/tests packages/win/tests` and `pythonpath = packages/core packages/win`, keeping scripts under `tools/` out of pytest discovery.
 
 ```bash
+# Full suite with core >= 90% coverage gate (matches CI)
+python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90
+
+# Quick run without coverage
 python -m pytest -q
+
+# Windows desktop shell tests with coverage report
+python -m pytest packages/win/tests --cov=packages/win --cov-report=term-missing -q
 ```
 
 Calibration tests in `packages/core/tests/corpus_support.py` require at least `MIN_REAL_CORPUS = 15` Markdown files in `DIGLOT_CORPUS` and skip cleanly when fewer lessons are present.
+
+### Static analysis (`ruff` and `mypy`)
+
+Linting and static type checking are configured in [`pyproject.toml`](../pyproject.toml) (`mypy` checks `packages/core/app`, `packages/web`, `packages/win`, and `tools`):
+
+```bash
+# Lint and import sorting
+python -m ruff check packages/ tools/
+
+# Static type checking (uses files configured in pyproject.toml)
+python -m mypy
+```
+
+### Frontend Node unit tests (`tests/js/`)
+
+Frontend ES modules, extension controllers, and `tools/ui_verify.mjs` lifecycle helpers are tested with Node's built-in test runner with zero npm dependencies:
+
+```bash
+node --test tests/js/*.test.mjs
+```
 
 ### Headless browser smoke suite (`tools/ui_verify.mjs`)
 
@@ -113,28 +140,38 @@ python tools/segment_qa.py --strict
 # Rebuild offline SQLite lexicons under lexicons/
 python tools/build_lexicons.py
 
-# Preview how diglot.py segments a single lesson
+# Preview how app.diglot segments a single lesson
 python tools/segment_preview.py corpus/why-reading-teaches-a-language.md
 python tools/segment_preview.py corpus/ja-ko-morning-market.md
 ```
 
 ### Frontend syntax check and browser extension (`packages/extension/`)
 
-The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/), and [`packages/extension/`](../packages/extension/README.md) ships a zero-build Manifest V3 browser extension that reuses canonical CSS tokens and JS helpers synced into `packages/extension/vendor/`.
+The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/), and [`packages/extension/`](../packages/extension/README.md) ships a zero-build Manifest V3 browser extension that reuses 14 canonical CSS/JS/brand assets (`SYNC_MAP`) synced into `packages/extension/vendor/` plus 4 PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js`.
 
 ```bash
-# Sync shared tokens, JS modules, brand marks, and PNG icons into packages/extension/
+# Sync 14 shared vendor files, 4 PNG icons, and default-pair.js
 python tools/sync_extension_assets.py
 
-# Verify extension vendor assets and icons have not drifted (also enforced by pytest)
+# Verify extension vendor assets, icons, and default-pair.js have not drifted (also enforced by pytest)
 python tools/sync_extension_assets.py --check
 
-# Package dist/diglota-extension-2.1.0.zip
-python -m tools.build_extension
+# Validate manifest/CSP and package Chrome and Firefox extension archives into dist/
+python tools/build_extension.py --browser all
 
-# Check frontend ES module syntax
-node --check packages/ui/static/js/main.js
+# Check JavaScript syntax across frontend, extension, tests, and tools
+find packages/ui/static/js packages/extension tests/js tools -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n1 node --check
 ```
+
+### Continuous Integration (`.github/workflows/ci.yml`)
+
+GitHub Actions (`.github/workflows/ci.yml`) runs three jobs on `pull_request` and pushes to `stitch-staging` and `main`:
+
+| Job | Runner(s) | Checks |
+|---|---|---|
+| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs` and non-blocking `packages/win/tests` coverage report. |
+| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, JS `node --check` syntax pass, `node --test tests/js/*.test.mjs`, and `python tools/build_extension.py --browser all`. |
+| `ui-verify` | `ubuntu-latest`, `windows-latest` | Headless Chrome/Edge CDP smoke suite via `node tools/ui_verify.mjs`. |
 
 ---
 
