@@ -572,14 +572,14 @@ function renderLibraryData(view, data, { backgroundRefresh = false, focusTarget 
   const worthWrap = $('#library-worth-wrap', view);
 
   const filtered = () => {
-    const articles = (cachedData && cachedData.articles) || [];
+    const articles = data.articles || [];
     const q = libraryQuery.trim();
     return articles.filter((a) => articleMatchesFilter(a, libraryFilter) && articleMatchesQuery(a, q));
   };
 
   const paintMatch = (rows) => {
     if (!match) return;
-    const total = ((cachedData && cachedData.articles) || []).length;
+    const total = (data.articles || []).length;
     const active = libraryFilter !== 'all' || Boolean(libraryQuery.trim());
     match.textContent = active
       ? `${rows.length} of ${total} ${rows.length === 1 ? 'lesson' : 'lessons'}`

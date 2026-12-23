@@ -328,3 +328,213 @@ test('Static HTML and view templates meet Wave 12D ARIA contracts', () => {
   assert.match(importModalJs, /id="import-chapter-preview"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
   assert.doesNotMatch(importPreflightJs, /role="status"|role="alert"/);
 });
+
+test('library.js worth-save invalidates cache without breaking in-view filter, sort, or search', async () => {
+  const readerBar = makeElement('div', { id: 'reader-bar' });
+  const view = makeElement('main', { id: 'view' });
+  const srLive = makeElement('div', { id: 'sr-live' });
+  const duePill = makeElement('span', { id: 'due-pill' });
+
+  let filterBtns = [];
+  let worthBtns = [];
+  let shelvesEl = null;
+  let searchEl = null;
+  let sortEl = null;
+  let matchEl = null;
+  let featureWrapEl = null;
+  let worthWrapEl = null;
+
+  Object.defineProperty(view, 'innerHTML', {
+    get() { return this._html || ''; },
+    set(html) {
+      this._html = String(html);
+      filterBtns = [];
+      worthBtns = [];
+      shelvesEl = null;
+      searchEl = null;
+      sortEl = null;
+      matchEl = null;
+      featureWrapEl = null;
+      worthWrapEl = null;
+
+      if (this._html.includes('id="library-shelves"')) {
+        shelvesEl = makeElement('div', { id: 'library-shelves', parent: view });
+        shelvesEl.querySelector = () => null;
+        shelvesEl.querySelectorAll = () => [];
+      }
+      if (this._html.includes('id="library-search"')) {
+        searchEl = makeElement('input', { id: 'library-search', parent: view });
+        searchEl.value = '';
+      }
+      if (this._html.includes('id="library-sort"')) {
+        sortEl = makeElement('select', { id: 'library-sort', parent: view });
+        sortEl.value = 'recommended';
+      }
+      if (this._html.includes('id="library-match"')) {
+        matchEl = makeElement('span', { id: 'library-match', parent: view });
+      }
+      if (this._html.includes('id="library-feature-wrap"')) {
+        featureWrapEl = makeElement('div', { id: 'library-feature-wrap', parent: view });
+      }
+      if (this._html.includes('id="library-worth-wrap"')) {
+        worthWrapEl = makeElement('div', { id: 'library-worth-wrap', parent: view });
+      }
+      for (const m of this._html.matchAll(/data-filter="([^"]+)"/g)) {
+        const btn = makeElement('button', { parent: view });
+        btn.dataset.filter = m[1];
+        filterBtns.push(btn);
+      }
+      for (const m of this._html.matchAll(/data-worth="([^"]+)"[^>]*data-gloss="([^"]*)"[^>]*data-term="([^"]+)"/g)) {
+        const btn = makeElement('button', { parent: view });
+        btn.dataset.worth = m[1];
+        btn.dataset.gloss = m[2];
+        btn.dataset.term = m[3];
+        btn.dataset.context = '';
+        btn.dataset.slug = 'alpha-story';
+        worthBtns.push(btn);
+      }
+    },
+  });
+
+  view.querySelector = (sel) => {
+    if (sel === '#library-shelves') return shelvesEl;
+    if (sel === '#library-search') return searchEl;
+    if (sel === '#library-sort') return sortEl;
+    if (sel === '#library-match') return matchEl;
+    if (sel === '#library-feature-wrap') return featureWrapEl;
+    if (sel === '#library-worth-wrap') return worthWrapEl;
+    return null;
+  };
+  view.querySelectorAll = (sel) => {
+    if (sel === '[data-filter]') return filterBtns;
+    if (sel === '[data-worth]') return worthBtns;
+    return [];
+  };
+
+  const byId = new Map([
+    ['reader-bar', readerBar],
+    ['view', view],
+    ['sr-live', srLive],
+    ['due-pill', duePill],
+  ]);
+
+  const storage = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => { storage.set(k, String(v)); },
+  };
+  globalThis.location = { hash: '#/library' };
+  globalThis.window = {
+    localStorage: globalThis.localStorage,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => {},
+  };
+  globalThis.CustomEvent = class CustomEvent {
+    constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
+  };
+  const bodyChildren = [];
+  globalThis.document = {
+    title: '',
+    activeElement: null,
+    documentElement: { lang: 'en', dataset: {}, style: { setProperty: () => {} } },
+    body: {
+      classList: { remove: () => {}, toggle: () => {} },
+      appendChild: (child) => {
+        bodyChildren.push(child);
+        if (child.id) byId.set(child.id, child);
+        return child;
+      },
+    },
+    createElement: (tag) => {
+      const n = makeElement(tag);
+      n.remove = () => {};
+      return n;
+    },
+    getElementById: (id) => byId.get(id) || null,
+    querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const libraryPayload = {
+    words: 5,
+    articles: [
+      {
+        slug: 'alpha-story',
+        title: 'Alpha Story',
+        shelf: 'Starter',
+        stats: { words: 200, target_ratio: 0.1 },
+        progress: { position: 0, completed: false },
+      },
+      {
+        slug: 'beta-essay',
+        title: 'Beta Essay',
+        shelf: 'Starter',
+        stats: { words: 120, target_ratio: 0.2 },
+        progress: { position: 0.5, completed: false },
+      },
+    ],
+    worth_saving: [
+      { lemma: 'hablar', term: 'hablar', gloss: 'to speak', times: 3, article_slug: 'alpha-story', context: '' },
+    ],
+  };
+
+  const fetchCalls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    fetchCalls.push(`${method} ${url}`);
+    if (url === '/api/library') {
+      return { ok: true, status: 200, text: async () => JSON.stringify(libraryPayload) };
+    }
+    if (url === '/api/word/save' && method === 'POST') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ total: 6 }) };
+    }
+    if (url === '/api/status') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ due: 1 }) };
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  };
+
+  const { invalidateLibraryCache, viewLibrary } = await importLocal('packages/ui/static/js/views/library.js');
+  invalidateLibraryCache();
+
+  await viewLibrary();
+  assert.equal(worthBtns.length, 1);
+
+  // Save a worth-saving word; this invalidates the module cache while the view stays mounted.
+  worthBtns[0].dispatchEvent({ type: 'click' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(fetchCalls.includes('POST /api/word/save'));
+  assert.equal(worthBtns[0].disabled, true);
+
+  // 1. Clicking a shelf filter chip still renders matching lessons.
+  const readingBtn = filterBtns.find((b) => b.dataset.filter === 'reading');
+  readingBtn.dispatchEvent({ type: 'click' });
+  assert.match(shelvesEl.innerHTML, /data-slug="beta-essay"/);
+  assert.doesNotMatch(shelvesEl.innerHTML, /data-slug="alpha-story"/);
+  assert.equal(matchEl.textContent, '1 of 2 lesson');
+
+  // 2. Switching back to All and searching in #library-search still finds lessons.
+  const allBtn = filterBtns.find((b) => b.dataset.filter === 'all');
+  allBtn.dispatchEvent({ type: 'click' });
+  searchEl.value = 'Alpha';
+  searchEl.dispatchEvent({ type: 'input' });
+  assert.match(shelvesEl.innerHTML, /data-slug="alpha-story"/);
+  assert.doesNotMatch(shelvesEl.innerHTML, /data-slug="beta-essay"/);
+  assert.equal(matchEl.textContent, '1 of 2 lesson');
+
+  // 3. Clearing search and changing #library-sort still renders sorted lessons.
+  searchEl.value = '';
+  searchEl.dispatchEvent({ type: 'input' });
+  sortEl.value = 'shortest';
+  sortEl.dispatchEvent({ type: 'change' });
+  assert.ok(shelvesEl.innerHTML.indexOf('data-slug="beta-essay"') < shelvesEl.innerHTML.indexOf('data-slug="alpha-story"'));
+
+  // 4. Re-entering viewLibrary() fetches fresh data because the cache was invalidated.
+  const libraryGetsBefore = fetchCalls.filter((c) => c === 'GET /api/library').length;
+  await viewLibrary();
+  const libraryGetsAfter = fetchCalls.filter((c) => c === 'GET /api/library').length;
+  assert.equal(libraryGetsAfter, libraryGetsBefore + 1);
+});
