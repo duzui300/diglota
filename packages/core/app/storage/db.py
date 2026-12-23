@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..languages import fold_text
-from .schema import migrate
+from .migrations import migrate
 
 
 def now_iso() -> str:
