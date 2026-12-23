@@ -6,22 +6,24 @@ from collections.abc import Callable, Sequence
 
 from ..languages import DEFAULT_PAIR, LanguagePair
 from ..levels import Level, Weave, level_for, weave_for
-from ..tutor import Tutor
+from ..llm import LLMClient
 from .compat import call_compat
 from .models import (
     PARAGRAPH_MARK,
     ImportError_,
+    WeaveClientContext,
     _clean_deck_words,
     _focus_gloss,
     _focus_target,
     _prioritize_taught,
     _sample_text,
     _UsageCounter,
+    resolve_weave_context,
 )
 
 
 def choose_focus_vocabulary(
-    tutor: Tutor,
+    tutor: WeaveClientContext | LLMClient,
     *,
     title: str,
     text: str,
@@ -33,7 +35,8 @@ def choose_focus_vocabulary(
     cancel_check: Callable[[], None] | None = None,
 ) -> list[dict[str, str]]:
     """Pick the phrases the lesson will teach, before any weaving happens."""
-    resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
+    ctx = resolve_weave_context(tutor, pair=pair)
+    resolved = ctx.pair or DEFAULT_PAIR
     target_name = resolved.target.name
     base_name = resolved.base.name
     level = level_for(level, pair=resolved)
@@ -100,7 +103,7 @@ Title: {title}
     if cancel_check is not None:
         cancel_check()
     data, llm_res = call_compat(
-        tutor.client.complete_json,
+        ctx.client.complete_json,
         prompt,
         system=resolved.system_prompt(),
         max_tokens=4000,
@@ -297,7 +300,7 @@ PASSAGE
 
 
 def build_anchors(
-    tutor: Tutor,
+    tutor: WeaveClientContext | LLMClient,
     *,
     title: str,
     woven: str,
@@ -308,7 +311,8 @@ def build_anchors(
     cancel_check: Callable[[], None] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Generate the post-reading Recycled Vocabulary Box and Grammar Breakdown."""
-    resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
+    ctx = resolve_weave_context(tutor, pair=pair)
+    resolved = ctx.pair or DEFAULT_PAIR
     target_name = resolved.target.name
     base_name = resolved.base.name
     avoid_block = ""
@@ -355,7 +359,7 @@ Title: {title}
     if cancel_check is not None:
         cancel_check()
     data, llm_res = call_compat(
-        tutor.client.complete_json,
+        ctx.client.complete_json,
         prompt,
         system=resolved.system_prompt(),
         max_tokens=6000,
