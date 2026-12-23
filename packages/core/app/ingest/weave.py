@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from ..diglot import parse_spans
+from ..errors import OperationCancelled
 from ..languages import DEFAULT_PAIR, LanguagePair
 from ..levels import Level, Weave, resolve_level, resolve_weave, tolerance_for
 from ..llm import LLMError, _strip_thinking
@@ -308,6 +311,138 @@ def _evaluate_weave_attempt(
     )
 
 
+_SALVAGE_MAX_WORKERS = 4
+
+
+@contextmanager
+def _acquire_llm_slot(
+    semaphore: threading.Semaphore | None,
+    *,
+    cancel_check: Callable[[], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Iterator[None]:
+    """Acquire a shared LLM concurrency slot around a leaf completion call."""
+    if semaphore is None:
+        yield
+        return
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelled("cancelled")
+        if cancel_check is not None:
+            cancel_check()
+        if semaphore.acquire(timeout=0.05):
+            break
+    try:
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelled("cancelled")
+        if cancel_check is not None:
+            cancel_check()
+        yield
+    finally:
+        semaphore.release()
+
+
+def _check_salvage_cancelled(
+    progress: Any,
+    cancel_event: threading.Event | None,
+    local_abort: threading.Event | None = None,
+) -> None:
+    if local_abort is not None and local_abort.is_set():
+        raise OperationCancelled("cancelled")
+    if cancel_event is not None and cancel_event.is_set():
+        raise OperationCancelled("cancelled")
+    if progress is not None:
+        progress.check()
+
+
+def _record_salvage_piece_result(
+    zero_idx: int,
+    piece: str,
+    woven_piece: str | None,
+    llm_err: LLMError | None,
+    *,
+    total_pieces: int,
+    chunk_label: str,
+    salvaged: list[str],
+    piece_notes: dict[int, str],
+    piece_errors: int,
+    result: WovenChunk,
+) -> int:
+    if llm_err is None:
+        salvaged[zero_idx] = woven_piece if woven_piece is not None else piece
+        return piece_errors
+
+    piece_errors += 1
+    piece_notes[zero_idx] = f"piece {zero_idx + 1} failed: {llm_err}"
+    log.warning(
+        "weave %s piece %d/%d failed: %s",
+        chunk_label or "chunk", zero_idx + 1, total_pieces, llm_err,
+    )
+    if getattr(llm_err, "fatal", False) or piece_errors >= 2:
+        for note_idx in sorted(piece_notes):
+            result.notes.append(piece_notes[note_idx])
+        raise ImportError_(
+            f"weave model failed: {llm_err}",
+            status_code=getattr(llm_err, "status_code", None),
+            retryable=not getattr(llm_err, "fatal", False),
+        ) from None
+    salvaged[zero_idx] = piece
+    return piece_errors
+
+
+def _run_salvage_parallel(
+    pieces: list[str],
+    *,
+    run_piece: Callable[[str, threading.Event | None], tuple[str | None, LLMError | None]],
+    progress: Any,
+    cancel_event: threading.Event | None,
+    chunk_label: str,
+    salvaged: list[str],
+    piece_notes: dict[int, str],
+    result: WovenChunk,
+) -> None:
+    salvage_abort = threading.Event()
+    max_workers = min(_SALVAGE_MAX_WORKERS, len(pieces))
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    futures = {
+        pool.submit(run_piece, piece, salvage_abort): zero_idx
+        for zero_idx, piece in enumerate(pieces)
+    }
+    aborted = False
+    piece_errors = 0
+    try:
+        pending_set = set(futures.keys())
+        while pending_set:
+            _check_salvage_cancelled(progress, cancel_event)
+            done_set, pending_set = wait(pending_set, timeout=0.1, return_when=FIRST_COMPLETED)
+            for future in done_set:
+                _check_salvage_cancelled(progress, cancel_event)
+                zero_idx = futures[future]
+                woven_piece, llm_err = future.result()
+                piece_errors = _record_salvage_piece_result(
+                    zero_idx,
+                    pieces[zero_idx],
+                    woven_piece,
+                    llm_err,
+                    total_pieces=len(pieces),
+                    chunk_label=chunk_label,
+                    salvaged=salvaged,
+                    piece_notes=piece_notes,
+                    piece_errors=piece_errors,
+                    result=result,
+                )
+    except BaseException:
+        aborted = True
+        salvage_abort.set()
+        for pending in futures:
+            pending.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    finally:
+        if not aborted:
+            pool.shutdown(wait=True)
+
+
 def _salvage_chunk_pieces(
     tutor: Tutor,
     *,
@@ -327,6 +462,8 @@ def _salvage_chunk_pieces(
     result: WovenChunk,
     last_llm_error: LLMError | None,
     consecutive_llm_errors: int,
+    llm_semaphore: threading.Semaphore | None = None,
+    single_slot_local: bool = False,
 ) -> None:
     if len(wanted) > 1:
         pieces = wanted
@@ -345,46 +482,79 @@ def _salvage_chunk_pieces(
     if not pieces:
         return
 
-    salvaged: list[str] = []
-    piece_errors = 0
-    for idx, piece in enumerate(pieces, start=1):
-        if progress is not None:
-            progress.check()
+    def _run_piece(
+        piece: str,
+        local_abort: threading.Event | None = None,
+    ) -> tuple[str | None, LLMError | None]:
+        def piece_cancel_check() -> None:
+            _check_salvage_cancelled(progress, cancel_event, local_abort)
+
+        piece_cancel_check()
         prompt = _weave_prompt(
             chunk=piece, focus=focus, target=target, level=level,
             weave=grain, pair=resolved, mature_words=mature_words, review_words=review_words,
         )
         piece_budget = min(5000, max(1500, int(_count_units(piece, pair=resolved) * 5.0) + 800))
+        effective_cancel_event = local_abort if local_abort is not None else cancel_event
         try:
-            response = call_compat(
-                tutor.client.complete,
-                prompt,
-                system=resolved.system_prompt(),
-                max_tokens=piece_budget,
-                temperature=0.5,
-                effort="low",
-                attempts=1,
-                stream=True,
-                cancel_check=(progress.check if progress is not None else None),
-                cancel_event=cancel_event,
-            )
+            with _acquire_llm_slot(
+                llm_semaphore,
+                cancel_check=piece_cancel_check,
+                cancel_event=effective_cancel_event,
+            ):
+                response = call_compat(
+                    tutor.client.complete,
+                    prompt,
+                    system=resolved.system_prompt(),
+                    max_tokens=piece_budget,
+                    temperature=0.5,
+                    effort="low",
+                    attempts=1,
+                    stream=True,
+                    cancel_check=piece_cancel_check,
+                    cancel_event=effective_cancel_event,
+                )
             if usage is not None:
                 usage.add(response)
-            piece_errors = 0
         except LLMError as exc:
-            piece_errors += 1
-            result.notes.append(f"piece {idx} failed: {exc}")
-            log.warning("weave %s piece %d/%d failed: %s", chunk_label or "chunk", idx, len(pieces), exc)
-            if getattr(exc, "fatal", False) or piece_errors >= 2:
-                raise ImportError_(
-                    f"weave model failed: {exc}",
-                    status_code=getattr(exc, "status_code", None),
-                    retryable=not getattr(exc, "fatal", False),
-                ) from None
-            salvaged.append(piece)
-            continue
+            return None, exc
         parts = _split_paragraphs(response.text)
-        salvaged.append(parts[0] if parts else piece)
+        return (parts[0] if parts else piece), None
+
+    salvaged: list[str] = list(pieces)
+    piece_notes: dict[int, str] = {}
+
+    if single_slot_local or len(pieces) <= 1:
+        piece_errors = 0
+        for zero_idx, piece in enumerate(pieces):
+            _check_salvage_cancelled(progress, cancel_event)
+            woven_piece, llm_err = _run_piece(piece)
+            piece_errors = _record_salvage_piece_result(
+                zero_idx,
+                piece,
+                woven_piece,
+                llm_err,
+                total_pieces=len(pieces),
+                chunk_label=chunk_label,
+                salvaged=salvaged,
+                piece_notes=piece_notes,
+                piece_errors=piece_errors,
+                result=result,
+            )
+    else:
+        _run_salvage_parallel(
+            pieces,
+            run_piece=_run_piece,
+            progress=progress,
+            cancel_event=cancel_event,
+            chunk_label=chunk_label,
+            salvaged=salvaged,
+            piece_notes=piece_notes,
+            result=result,
+        )
+
+    for note_idx in sorted(piece_notes):
+        result.notes.append(piece_notes[note_idx])
 
     result.paragraphs = salvaged if len(wanted) > 1 else [" ".join(salvaged)]
     result.ratio = _measure("\n\n".join(result.paragraphs), pair=resolved)
@@ -400,19 +570,26 @@ def _invoke_weave_llm(
     progress: Any,
     cancel_event: threading.Event | None,
     usage: _UsageCounter | None,
+    llm_semaphore: threading.Semaphore | None = None,
 ) -> Any:
-    response = call_compat(
-        tutor.client.complete,
-        prompt,
-        system=system,
-        max_tokens=max_tokens,
-        temperature=0.5,
-        effort="low",
-        attempts=attempts,
-        stream=True,
-        cancel_check=(progress.check if progress is not None else None),
+    cancel_check = progress.check if progress is not None else None
+    with _acquire_llm_slot(
+        llm_semaphore,
+        cancel_check=cancel_check,
         cancel_event=cancel_event,
-    )
+    ):
+        response = call_compat(
+            tutor.client.complete,
+            prompt,
+            system=system,
+            max_tokens=max_tokens,
+            temperature=0.5,
+            effort="low",
+            attempts=attempts,
+            stream=True,
+            cancel_check=cancel_check,
+            cancel_event=cancel_event,
+        )
     if usage is not None:
         usage.add(response)
     return response
@@ -433,6 +610,8 @@ def weave_chunk(
     mature_words: Sequence[str] = (),
     review_words: Sequence[str] = (),
     cancel_event: threading.Event | None = None,
+    llm_semaphore: threading.Semaphore | None = None,
+    single_slot_local: bool = False,
 ) -> WovenChunk:
     """Weave one chunk, measuring the result, retrying with feedback, and keeping the best attempt."""
     resolved = pair or getattr(tutor, "pair", None) or DEFAULT_PAIR
@@ -471,6 +650,7 @@ def weave_chunk(
             response = _invoke_weave_llm(
                 tutor, prompt, system=resolved.system_prompt(), max_tokens=budget,
                 attempts=2, progress=progress, cancel_event=cancel_event, usage=usage,
+                llm_semaphore=llm_semaphore,
             )
             consecutive_llm_errors = 0
         except LLMError as exc:
@@ -525,5 +705,6 @@ def weave_chunk(
             chunk_label=chunk_label, mature_words=mature_words, review_words=review_words,
             cancel_event=cancel_event, report=_report, result=result,
             last_llm_error=last_llm_error, consecutive_llm_errors=consecutive_llm_errors,
+            llm_semaphore=llm_semaphore, single_slot_local=single_slot_local,
         )
     return result

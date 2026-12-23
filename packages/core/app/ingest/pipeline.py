@@ -201,20 +201,30 @@ def _resolve_focus_vocabulary(
     return focus
 
 
-def _weave_remaining_parallel(
-    remaining: list[tuple[int, list[str]]],
+_CLOUD_WEAVE_CONCURRENCY = 4
+_FIRST_CHUNK_DISPATCH_HEADSTART_S = 0.005
+
+
+def _weave_groups_parallel(
+    items: list[tuple[int, list[str]]],
     *,
-    single_slot_local: bool,
+    max_workers: int,
     weave_one: Any,
     record_chunk: Any,
     progress: Any,
     abort_event: threading.Event,
 ) -> None:
-    max_workers = 1 if single_slot_local else min(3, len(remaining))
-    pool = ThreadPoolExecutor(max_workers=max_workers)
-    futures = {pool.submit(weave_one, idx, group): idx for idx, group in remaining}
+    pool = ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(items))))
+    futures: dict[Any, int] = {}
     aborted = False
     try:
+        first_idx, first_group = items[0]
+        first_future = pool.submit(weave_one, first_idx, first_group)
+        futures[first_future] = first_idx
+        if len(items) > 1:
+            wait({first_future}, timeout=_FIRST_CHUNK_DISPATCH_HEADSTART_S)
+            for idx, group in items[1:]:
+                futures[pool.submit(weave_one, idx, group)] = idx
         pending_set = set(futures.keys())
         while pending_set:
             progress.check()
@@ -271,6 +281,8 @@ def _weave_all_groups(
     abort_event = threading.Event()
     worker_progress = _AbortableProgress(progress, abort_event)
     weave_fn = _seam("weave_chunk", weave_chunk)
+    llm_concurrency = 1 if single_slot_local else _CLOUD_WEAVE_CONCURRENCY
+    llm_semaphore = threading.BoundedSemaphore(llm_concurrency)
 
     def weave_one(index: int, group: list[str]) -> WovenChunk:
         worker_progress.check()
@@ -289,6 +301,7 @@ def _weave_all_groups(
             level=requested_level, weave=grain, pair=pair, usage=usage,
             progress=worker_progress, chunk_label=f"passage {index + 1} of {len(groups)}",
             mature_words=mature_words, review_words=review_words, cancel_event=abort_event,
+            llm_semaphore=llm_semaphore, single_slot_local=single_slot_local,
         )
         if abort_event.is_set():
             raise _AbortWeave("aborted")
@@ -308,19 +321,26 @@ def _weave_all_groups(
             detail=f"passage {done_units - 2} of {len(groups)}",
         )
 
-    if groups:
+    if not groups:
+        return woven, done_units
+
+    if single_slot_local or len(groups) == 1:
+        for idx, group in enumerate(groups):
+            progress.check()
+            progress.step(
+                f"Weaving {target_name} into the text", done=done_units, total=total_units,
+                detail=f"passage {idx + 1} of {len(groups)}",
+            )
+            _record_chunk(idx, weave_one(idx, group))
+    else:
         progress.check()
         progress.step(
             f"Weaving {target_name} into the text", done=done_units, total=total_units,
             detail=f"passage 1 of {len(groups)}",
         )
-        _record_chunk(0, weave_one(0, groups[0]))
-
-    remaining = list(enumerate(groups[1:], start=1))
-    if remaining:
-        _weave_remaining_parallel(
-            remaining,
-            single_slot_local=single_slot_local,
+        _weave_groups_parallel(
+            list(enumerate(groups)),
+            max_workers=llm_concurrency,
             weave_one=weave_one,
             record_chunk=_record_chunk,
             progress=progress,
