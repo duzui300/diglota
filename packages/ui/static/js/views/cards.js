@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, fold, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import {
   STAGE_ORDER,
@@ -26,25 +26,16 @@ function clearCardArmTimers() {
 }
 
 function visibleCards() {
-  const rows = cardsState.stage === 'all'
+  return cardsState.stage === 'all'
     ? [...cardsState.rows]
     : cardsState.rows.filter((row) => row.stage === cardsState.stage);
-  if (cardsState.sort === 'alpha') {
-    return rows.sort((a, b) => foldForCompare(a.term).localeCompare(foldForCompare(b.term)));
-  }
-  if (cardsState.sort === 'due') {
-    return rows.sort((a, b) => {
-      const diff = (a.stage === 'new' ? 1 : 0) - (b.stage === 'new' ? 1 : 0);
-      if (diff !== 0) return diff;
-      const da = fold(a.due_at || '9999');
-      const db = fold(b.due_at || '9999');
-      return da < db ? -1 : da > db ? 1 : 0;
-    });
-  }
-  if (cardsState.sort === 'stuck') {
-    return rows.sort((a, b) => (b.lapses || 0) - (a.lapses || 0) || (a.interval_days || 0) - (b.interval_days || 0));
-  }
-  return rows;
+}
+
+export function resetCardsState() {
+  cardsState.query = '';
+  cardsState.stage = 'all';
+  cardsState.offset = 0;
+  cardsState.editingId = null;
 }
 
 function cardEditRowHtml(card) {
@@ -300,21 +291,21 @@ function wireCardDropButtons(host) {
         return;
       }
       if (armTimer !== null) { clearTimeout(armTimer); cardArmTimers.delete(armTimer); armTimer = null; }
-      const deletedIndex = visibleCards().findIndex((item) => String(item.id) === String(id));
+      const currentVisible = visibleCards();
+      const deletedIndex = currentVisible.findIndex((item) => String(item.id) === String(id));
+      const wasLastOnPage = currentVisible.length <= 1 && cardsState.offset > 0;
       button.disabled = true;
       try {
         await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        cardsState.rows = cardsState.rows.filter((item) => String(item.id) !== String(id));
-        cardsState.total = Math.max(0, cardsState.total - 1);
-        cardsState.matched = Math.max(0, cardsState.matched - 1);
-        if (row && cardsState.stages && row.stage in cardsState.stages) {
-          cardsState.stages[row.stage] = Math.max(0, Number(cardsState.stages[row.stage] || 0) - 1);
-        }
         if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
+        if (wasLastOnPage) {
+          cardsState.offset = Math.max(0, cardsState.offset - (cardsState.limit || DECK_PAGE_SIZE));
+        }
         toast('Removed from your saved words');
-        renderStageChips();
-        renderCardList();
-        focusAfterDelete(host, deletedIndex);
+        const applied = await fetchCardsPage();
+        if (applied) {
+          focusAfterDelete($('#cards-list') || host, deletedIndex);
+        }
         refreshDuePill();
       } catch (err) {
         button.disabled = false;
@@ -372,23 +363,28 @@ async function fetchCardsPage({ resetOffset = false } = {}) {
   if (listHost) listHost.setAttribute('aria-busy', 'true');
 
   const params = new URLSearchParams({
-    search: cardsState.query, limit: String(cardsState.limit || DECK_PAGE_SIZE),
-    offset: String(cardsState.offset || 0), include_preview: 'false',
+    search: cardsState.query,
+    sort: cardsState.sort || 'recent',
+    limit: String(cardsState.limit || DECK_PAGE_SIZE),
+    offset: String(cardsState.offset || 0),
+    include_preview: 'false',
   });
   if (cardsState.stage && cardsState.stage !== 'all') params.set('stage', cardsState.stage);
 
   try {
     const data = await api(`/api/words?${params.toString()}`, { signal: controller.signal });
-    if (gen !== cardsFetchGen) return;
+    if (gen !== cardsFetchGen) return false;
     if (cardsAbortController === controller) cardsAbortController = null;
     if (listHost) listHost.setAttribute('aria-busy', 'false');
     applyFetchedCards(data);
+    return true;
   } catch (err) {
-    if (err?.name === 'AbortError' || gen !== cardsFetchGen) return;
+    if (err?.name === 'AbortError' || gen !== cardsFetchGen) return false;
     if (listHost) {
       listHost.setAttribute('aria-busy', 'false');
       listHost.innerHTML = `<div class="empty"><p>${escapeHtml(err.message || 'Could not load saved words.')}</p></div>`;
     }
+    return false;
   }
 }
 
@@ -430,7 +426,8 @@ export async function viewCards() {
   });
   $('#cards-sort').addEventListener('change', (event) => {
     cardsState.sort = event.target.value;
-    renderCardList();
+    cardsState.editingId = null;
+    fetchCardsPage({ resetOffset: true });
   });
 
   registerRouteCleanup(() => {

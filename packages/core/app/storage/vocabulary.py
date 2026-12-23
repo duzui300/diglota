@@ -18,7 +18,7 @@ _CARD_SELECT = """
            c.interval_days, c.reps, c.lapses, c.last_review,
            w.id AS word_id, w.term, w.lemma, w.gloss, w.pos, w.note,
            w.reading, w.hanja, w.ipa, w.pronunciation_note,
-           w.context, w.article_slug, w.language_pair
+           w.context, w.context_runs, w.article_slug, w.language_pair
       FROM cards c JOIN words w ON w.id = c.word_id
 """
 
@@ -55,6 +55,50 @@ _STAGE_CASE_SQL = f"""CASE
     WHEN COALESCE(c.reps, 0) >= 1 OR COALESCE(c.state, '{srs.STATE_NEW}') IN ('{srs.STATE_LEARNING}', '{srs.STATE_RELEARNING}') THEN '{srs.LEARNING}'
     ELSE '{srs.NEW}'
 END"""
+
+_WORD_SORT_ORDER_SQL: dict[str, str] = {
+    "recent": "w.created_at DESC, w.id DESC",
+    "alpha": "diglot_fold(COALESCE(w.term, '')) ASC, w.id DESC",
+    "due": f"CASE WHEN ({_STAGE_CASE_SQL}) = '{srs.NEW}' THEN 1 ELSE 0 END ASC, COALESCE(c.due_at, '9999') ASC, w.id DESC",
+    "stuck": "COALESCE(c.lapses, 0) DESC, COALESCE(c.interval_days, 0.0) ASC, w.id DESC",
+}
+
+
+def _serialize_context_runs(runs: Sequence[dict[str, Any]] | None) -> str | None:
+    if not runs:
+        return None
+    cleaned: list[dict[str, str]] = []
+    for item in runs:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        text = str(item.get("text") or "")
+        if role in ("base", "target") and text:
+            cleaned.append({"role": role, "text": text})
+    return json.dumps(cleaned, ensure_ascii=False) if cleaned else None
+
+
+def _deserialize_context_runs(raw: Any) -> list[dict[str, str]] | None:
+    if not raw:
+        return None
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+        if isinstance(parsed, list):
+            cleaned = [
+                {"role": str(item["role"]), "text": str(item["text"])}
+                for item in parsed
+                if isinstance(item, dict)
+                and item.get("role") in ("base", "target")
+                and isinstance(item.get("text"), str)
+                and item.get("text")
+            ]
+            return cleaned or None
+    return None
 
 
 class UndoReviewStatus(Enum):
@@ -119,12 +163,14 @@ class VocabularyRepo:
         pronunciation_note: str | None = None,
         article_slug: str | None = None,
         context: str | None = None,
+        context_runs: Sequence[dict[str, Any]] | None = None,
         language_pair: str = DEFAULT_PAIR_ID,
     ) -> dict[str, Any]:
         """Save a word and create its recall card (idempotent and race-safe)."""
         key = (lemma or term).strip().lower()
         clean_term = term.strip()
         stamp = now_iso()
+        serialized_runs = _serialize_context_runs(context_runs)
         search_text = build_word_search_text(
             term=clean_term,
             lemma=key,
@@ -145,18 +191,19 @@ class VocabularyRepo:
             if existing:
                 data = dict(existing)
                 data.pop("search_text", None)
+                data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
                 return data
             cursor = conn.execute(
                 """INSERT INTO words (
                        lemma, term, gloss, pos, note,
                        reading, hanja, ipa, pronunciation_note,
-                       article_slug, context, created_at, language_pair, search_text
+                       article_slug, context, context_runs, created_at, language_pair, search_text
                    )
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     key, clean_term, gloss, pos, note,
                     reading, hanja, ipa, pronunciation_note,
-                    article_slug, context, stamp, language_pair, search_text,
+                    article_slug, context, serialized_runs, stamp, language_pair, search_text,
                 ),
             )
             word_id = cursor.lastrowid
@@ -168,6 +215,7 @@ class VocabularyRepo:
         self._notify_change(language_pair)
         data = dict(row)
         data.pop("search_text", None)
+        data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
         return data
 
     @staticmethod
@@ -223,17 +271,20 @@ class VocabularyRepo:
     def list_words(
         self, *, limit: int = 500, offset: int = 0, search: str | None = None,
         article_slugs: Sequence[str] | None = None, stage: str | None = None,
+        sort: str | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
         where_sql, params = self._word_filter_clause(
             language_pair=language_pair, search=search, article_slugs=article_slugs, stage=stage
         )
+        sort_key = (sort or "").strip().lower()
+        order_sql = _WORD_SORT_ORDER_SQL.get(sort_key, _WORD_SORT_ORDER_SQL["recent"])
         sql = f"""
             SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
                    c.reps, c.lapses, c.last_review, c.due_at
               FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'
             {where_sql}
-             ORDER BY w.created_at DESC, w.id DESC LIMIT ? OFFSET ?
+             ORDER BY {order_sql} LIMIT ? OFFSET ?
         """
         params.extend([max(1, int(limit)), max(0, int(offset))])
         return [
@@ -384,6 +435,7 @@ class VocabularyRepo:
     def _word_row(row: sqlite3.Row, *, include_preview: bool = True) -> dict[str, Any]:
         data = dict(row)
         data.pop("search_text", None)
+        data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
         state = _state_from_dict(data)
         data["stability"] = round(state.stability, 4)
         data["difficulty"] = round(state.difficulty, 4)
@@ -434,6 +486,7 @@ class VocabularyRepo:
     @staticmethod
     def _card_row(row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)
+        data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
         state = _state_from_dict(data)
         data["stability"] = round(state.stability, 4)
         data["difficulty"] = round(state.difficulty, 4)

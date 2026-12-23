@@ -1051,12 +1051,27 @@ export function playAudioUrl(
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch((err) => {
-          if (!isValid()) finish({ status: 'canceled' });
-          else finish({ status: 'error', error: err?.message || 'audio-play-rejected' });
+          if (!isValid()) {
+            finish({ status: 'canceled' });
+            return;
+          }
+          const isAutoplayBlock = err?.name === 'NotAllowedError'
+            || /notallowederror|not allowed|user gesture|autoplay/i.test(String(err?.message || ''));
+          if (isAutoplayBlock) {
+            finish({ status: 'autoplay-blocked', error: err?.name || 'NotAllowedError' });
+            return;
+          }
+          finish({ status: 'error', error: err?.message || 'audio-play-rejected' });
         });
       }
     } catch (err) {
-      finish({ status: 'error', error: err?.message || 'audio-play-threw' });
+      const isAutoplayBlock = err?.name === 'NotAllowedError'
+        || /notallowederror|not allowed|user gesture|autoplay/i.test(String(err?.message || ''));
+      if (isAutoplayBlock) {
+        finish({ status: 'autoplay-blocked', error: err?.name || 'NotAllowedError' });
+      } else {
+        finish({ status: 'error', error: err?.message || 'audio-play-threw' });
+      }
     }
   });
 }
@@ -1100,6 +1115,7 @@ export function speakViaWebSpeech(
     onStart = null,
     onEnd = null,
     onError = null,
+    silentOnAutoplayBlock = false,
   } = {},
 ) {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
@@ -1161,6 +1177,10 @@ export function speakViaWebSpeech(
       activeUtterance = null;
       const errCode = String(event?.error || '').toLowerCase();
       if (!isValid() || CANCELED_ERRORS.has(errCode)) return;
+      if (silentOnAutoplayBlock && errCode === 'not-allowed') {
+        onError?.(errCode, formatSpeechErrorMessage(errCode));
+        return;
+      }
       if (!NO_FALLBACK_ERRORS.has(errCode) && tryFallback(errCode || 'synthesis-failed')) return;
       const detail = errCode || 'synthesis-failed';
       const msg = formatSpeechErrorMessage(detail);

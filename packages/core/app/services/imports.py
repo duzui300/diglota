@@ -11,7 +11,7 @@ from typing import Any
 from ..config import Settings
 from ..ingest import HtmlSource, ImportSource, TextSource, import_article
 from ..jobs import Job, JobManager
-from ..languages import LanguagePair
+from ..languages import LanguagePair, get_pair
 from ..levels import clamp_ratio, resolve_level, resolve_weave
 from ..library import Library
 from ..llm import LLMError
@@ -20,8 +20,17 @@ from ..tutor import Tutor
 
 DEFAULT_DECK_PAGE_LIMIT = 2000
 _MAX_RETRY_TEXT_CHARS = 50_000
+_MAX_RETRY_HTML_BYTES = 512 * 1024
 _MATURE_SIGNAL_LIMIT = 30
 _REVIEW_SIGNAL_LIMIT = 15
+
+
+def _bounded_retry_html(html: str | None) -> str | None:
+    if not html or not html.strip():
+        return None
+    if len(html.encode("utf-8")) <= _MAX_RETRY_HTML_BYTES:
+        return html
+    return None
 
 
 def job_title(url: str, title_hint: str | None) -> str:
@@ -136,11 +145,18 @@ def _source_job_metadata(
 
     if isinstance(source, HtmlSource):
         label = hint or job_title(source.source_url or "", None) or "Captured page"
-        retry = (
-            {"source_url": source.source_url, "title_hint": hint, **base_params}
-            if source.source_url
-            else None
-        )
+        retry_html = _bounded_retry_html(source.html)
+        if retry_html is not None:
+            retry = {
+                "html": retry_html,
+                "source_url": source.source_url,
+                "title_hint": hint,
+                **base_params,
+            }
+        elif source.source_url:
+            retry = {"source_url": source.source_url, "title_hint": hint, **base_params}
+        else:
+            retry = None
         return label, retry
 
     label = hint or job_title(source.url or "", None)
@@ -164,11 +180,18 @@ def _legacy_job_metadata(
     if (html or "").strip():
         label = title_hint or job_title(source_url or url or "", None) or "Captured page"
         target_url = source_url or url
-        retry = (
-            {"source_url": target_url, "title_hint": title_hint, **base_params}
-            if target_url
-            else None
-        )
+        retry_html = _bounded_retry_html(html)
+        if retry_html is not None:
+            retry: dict[str, Any] | None = {
+                "html": retry_html,
+                "source_url": target_url,
+                "title_hint": title_hint,
+                **base_params,
+            }
+        elif target_url:
+            retry = {"source_url": target_url, "title_hint": title_hint, **base_params}
+        else:
+            retry = None
         return label, retry
 
     if (text or "").strip():
@@ -271,13 +294,15 @@ class ImportService:
         source_url: str | None = None,
         html: str | None = None,
         source: ImportSource | None = None,
+        language_pair: str | None = None,
     ) -> Job:
         if self._get_weave_tutor() is None:
             raise LLMError("the weave model is not configured")
         chosen = resolve_level(level)
         grain = resolve_weave(weave)
         amount = clamp_ratio(ratio, chosen)
-        pair = self._get_active_pair()
+        clean_pair = (language_pair or "").strip()
+        pair = get_pair(clean_pair) if clean_pair else self._get_active_pair()
 
         def work(progress: Any) -> Any:
             tutor = self._get_weave_tutor()
@@ -308,7 +333,12 @@ class ImportService:
             self._library.refresh()
             return result
 
-        base_params = {"level": chosen.code, "ratio": amount, "weave": grain.code}
+        base_params = {
+            "level": chosen.code,
+            "ratio": amount,
+            "weave": grain.code,
+            "language_pair": pair.id,
+        }
         if source is not None:
             label, retry_params = _source_job_metadata(source, title_hint, base_params)
         else:

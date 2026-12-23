@@ -280,6 +280,7 @@ fieldset.field > legend {
 
 .field input[type="range"] {
   width: 100%;
+  min-height: 28px;
   accent-color: var(--accent);
   margin: 2px 0 4px;
 }

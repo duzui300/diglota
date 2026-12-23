@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -32,6 +32,11 @@ class LookupWordBody(BaseModel):
     fresh: bool = False
 
 
+class ContextRunItem(BaseModel):
+    role: Literal["base", "target"]
+    text: str = Field(min_length=1, max_length=2000)
+
+
 class SaveWordBody(BaseModel):
     term: str = Field(min_length=1, max_length=200)
     gloss: str | None = Field(default=None, max_length=1000)
@@ -44,6 +49,7 @@ class SaveWordBody(BaseModel):
     pronunciation_note: str | None = Field(default=None, max_length=1000)
     article_slug: str | None = Field(default=None, max_length=200)
     context: str | None = Field(default=None, max_length=4000)
+    context_runs: list[ContextRunItem] | None = Field(default=None, max_length=200)
 
     @field_validator("term")
     @classmethod
@@ -93,6 +99,7 @@ class ImportBody(BaseModel):
     level: str | None = Field(default=None, max_length=32)
     ratio: float | None = Field(default=None, ge=0.0, le=1.0)
     weave: str | None = Field(default=None, max_length=64)
+    language_pair: str | None = Field(default=None, max_length=64)
 
 
 class InspectBody(BaseModel):
@@ -665,6 +672,7 @@ class SavedWordItem(BaseModel):
     pronunciation_note: str | None = None
     article_slug: str | None = None
     context: str | None = None
+    context_runs: list[ContextRunItem] | None = None
     created_at: str | None = None
     language_pair: str | None = None
 
@@ -735,6 +743,7 @@ class ReviewCardItem(BaseModel):
     ipa: str | None = None
     pronunciation_note: str | None = None
     context: str | None = None
+    context_runs: list[ContextRunItem] | None = None
     article_slug: str | None = None
     language_pair: str | None = None
     retrievability: float

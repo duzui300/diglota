@@ -421,6 +421,7 @@ class App:
         source_url: str | None = None,
         html: str | None = None,
         source: ImportSource | None = None,
+        language_pair: str | None = None,
     ) -> Job:
         return self.import_service.start_import(
             url,
@@ -432,6 +433,7 @@ class App:
             source_url=source_url,
             html=html,
             source=source,
+            language_pair=language_pair,
         )
 
 

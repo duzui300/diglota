@@ -45,6 +45,7 @@ import {
 import { closeActivity, connectJobStream, initJobs, loadJobs, onJobUpdate } from './components/jobs.js';
 import { invalidateLibraryCache, viewLibrary } from './views/library.js';
 import { currentReaderProgress, saveProgress, viewReader } from './views/reader.js';
+import { resetCardsState } from './views/cards.js';
 import { viewCards, viewReview } from './views/review.js';
 import { viewStats } from './views/stats.js';
 import { openImport, openSettings } from './modals/modals.js';
@@ -343,6 +344,7 @@ if (pairSwap) {
 }
 
 onPairChanged(() => {
+  resetCardsState();
   invalidateImportOptions();
   invalidateLibraryCache();
   invalidatePaletteCache();

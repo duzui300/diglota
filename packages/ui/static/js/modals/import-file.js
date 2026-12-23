@@ -49,13 +49,19 @@ export async function doOfflineDiglotImport(
   }
 }
 
-async function renderDiglotCallout(diglotCallout, rawText, findPairById) {
+async function renderDiglotCallout(diglotCallout, rawText, findPairById, { signal = null, isCurrent = () => true } = {}) {
   let inspectedShare = null;
   try {
-    inspectedShare = await api('/api/transfer/inspect', { method: 'POST', body: { text: rawText } });
-  } catch {
+    inspectedShare = await api('/api/transfer/inspect', {
+      method: 'POST',
+      ...(signal ? { signal } : {}),
+      body: { text: rawText },
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError' || !isCurrent()) return;
     inspectedShare = null;
   }
+  if (!isCurrent()) return;
   const lessonPairId = inspectedShare?.ok ? inspectedShare.language_pair : null;
   const lessonPair = lessonPairId ? findPairById(lessonPairId) : null;
   const isCrossPair = Boolean(lessonPairId && lessonPairId !== getLanguagePair().id);
@@ -150,6 +156,15 @@ function selectChapterFromState(state, idx, { chapterPreview, resetSubmitButton 
 
 async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById }) {
   if (!chosen) return;
+  if (state.abortController) {
+    try { state.abortController.abort(); } catch {}
+    state.abortController = null;
+  }
+  const seq = ++state.fileSeq;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  state.abortController = controller;
+  const isCurrent = () => state.fileSeq === seq;
+
   applyImportMode('file');
   clearFieldError(els.dropzone, $('#import-file-error'));
   state.extractedDoc = null;
@@ -162,10 +177,13 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
 
   try {
     const content_base64 = arrayBufferToBase64(await chosen.arrayBuffer());
+    if (!isCurrent()) return;
     const data = await api('/api/import/extract', {
       method: 'POST',
+      ...(controller ? { signal: controller.signal } : {}),
       body: { filename: chosen.name, content_base64 },
     });
+    if (!isCurrent()) return;
     state.extractedDoc = data;
     const chapters = data.chapters || [];
     if (!chapters.length) throw new Error('No readable text found in that file.');
@@ -183,11 +201,17 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
     const looksDiglot = Boolean(data.is_diglot)
       || (data.kind === 'md' && (rawText.includes('diglot/1') || /^##\s+Read\b/m.test(rawText)));
     if (looksDiglot && els.diglotCallout) {
-      await renderDiglotCallout(els.diglotCallout, rawText, findPairById);
+      await renderDiglotCallout(els.diglotCallout, rawText, findPairById, {
+        signal: controller?.signal || null,
+        isCurrent,
+      });
     }
   } catch (err) {
+    if (err?.name === 'AbortError' || !isCurrent()) return;
     if (els.fileStatus) els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
     toast(err.message, 'err');
+  } finally {
+    if (state.abortController === controller) state.abortController = null;
   }
 }
 
@@ -201,7 +225,13 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     chapterPreview: $('#import-chapter-preview'),
     diglotCallout: $('#import-diglot-callout'),
   };
-  const state = { extractedDoc: null, selectedChapterText: '', chapterTooShort: false };
+  const state = {
+    extractedDoc: null,
+    selectedChapterText: '',
+    chapterTooShort: false,
+    fileSeq: 0,
+    abortController: null,
+  };
   const onFile = (chosen) => extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById });
 
   if (els.chapterSelect) {

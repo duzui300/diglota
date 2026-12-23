@@ -119,14 +119,40 @@ function setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit) {
 }
 
 export function createPreflightRunner({ preflightState, applyImportMode, resetSubmitButton, isFileBlocked }) {
-  return async (mode, { fromSubmit = false } = {}) => {
-    if (preflightState.inFlight) return null;
+  let preflightSeq = 0;
+  let activeController = null;
+  let activePreviewBtn = null;
+  let activePrevLabel = '';
+
+  const cancel = () => {
+    preflightSeq += 1;
+    if (activeController) {
+      try { activeController.abort(); } catch {}
+      activeController = null;
+    }
+    preflightState.inFlight = false;
+    if (activePreviewBtn) {
+      activePreviewBtn.disabled = false;
+      activePreviewBtn.textContent = activePrevLabel;
+      activePreviewBtn = null;
+      activePrevLabel = '';
+    }
+  };
+
+  const run = async (mode, { fromSubmit = false } = {}) => {
     const inputs = readPreflightInputs(mode);
     if (!inputs) return null;
+
+    cancel();
+    const seq = ++preflightSeq;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeController = controller;
 
     const { isLink, url, text } = inputs;
     const previewBtn = isLink ? $('#import-preview-btn') : $('#import-paste-preview-btn');
     const prevLabel = previewBtn ? previewBtn.textContent : '';
+    activePreviewBtn = previewBtn;
+    activePrevLabel = prevLabel;
     const submitBtn = $('#import-go');
     const submitWasDisabled = submitBtn ? submitBtn.disabled : false;
     preflightState.inFlight = true;
@@ -134,6 +160,7 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
     try {
       const inspected = await api('/api/import/inspect', {
         method: 'POST',
+        ...(controller ? { signal: controller.signal } : {}),
         body: {
           url: isLink ? url : null,
           text: isLink ? null : text,
@@ -141,19 +168,31 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
           title_hint: $('#import-title')?.value.trim() || null,
         },
       });
+      if (seq !== preflightSeq) return null;
       preflightState.lastKey = isLink ? `link:${url}` : `paste:${text.slice(0, 200)}:${text.length}`;
       preflightState.lastData = { mode, inspected };
       renderPreflightResult(mode, inspected);
       return inspected;
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== preflightSeq) return null;
       preflightState.lastKey = '';
       preflightState.lastData = null;
       renderPreflightError(mode, err, url, { applyImportMode, resetSubmitButton });
       return null;
     } finally {
-      preflightState.inFlight = false;
-      if (previewBtn) { previewBtn.disabled = false; previewBtn.textContent = prevLabel; }
-      if (submitBtn && !fromSubmit && !submitWasDisabled) submitBtn.disabled = isFileBlocked();
+      if (seq === preflightSeq) {
+        if (activeController === controller) activeController = null;
+        preflightState.inFlight = false;
+        if (previewBtn) { previewBtn.disabled = false; previewBtn.textContent = prevLabel; }
+        activePreviewBtn = null;
+        activePrevLabel = '';
+        if (submitBtn && !fromSubmit && !submitWasDisabled) {
+          submitBtn.disabled = Boolean(preflightState.submitting) || isFileBlocked();
+        }
+      }
     }
   };
+
+  run.cancel = cancel;
+  return run;
 }

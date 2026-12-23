@@ -451,9 +451,38 @@ function textOffsetWithin(root, node) {
   return -1;
 }
 
-function sentenceAround(node) {
+function extractContextRuns(clone, start, end) {
+  const runs = [];
+  const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  let current;
+  while ((current = walker.nextNode())) {
+    const raw = current.textContent || '';
+    const nextPos = pos + raw.length;
+    if (nextPos > start && pos < end) {
+      const sliceStart = Math.max(0, start - pos);
+      const sliceEnd = Math.min(raw.length, end - pos);
+      const piece = raw.slice(sliceStart, sliceEnd).replace(/\s+/g, ' ').trim();
+      if (piece) {
+        const parentEl = current.parentElement;
+        const role = parentEl && parentEl.closest('.es') ? 'target' : 'base';
+        const last = runs[runs.length - 1];
+        if (last && last.role === role) {
+          last.text = `${last.text} ${piece}`.replace(/\s+([.,!?;:)\]}”’»。、！？）」』】）])/g, '$1');
+        } else {
+          runs.push({ role, text: piece });
+        }
+      }
+    }
+    pos = nextPos;
+    if (pos >= end) break;
+  }
+  return runs;
+}
+
+function sentenceContextAround(node) {
   const paragraph = node.closest('.sent') || node.closest('p, li, blockquote') || node.parentElement;
-  if (!paragraph) return node.textContent;
+  if (!paragraph) return { text: node.textContent || '', runs: [] };
   const marker = 'data-diglot-ctx-target';
   node.setAttribute(marker, '1');
   const clone = paragraph.cloneNode(true);
@@ -462,7 +491,12 @@ function sentenceAround(node) {
   const clonedNode = clone.hasAttribute(marker) ? clone : clone.querySelector(`[${marker}]`);
   const text = clone.textContent;
   const offset = clonedNode ? textOffsetWithin(clone, clonedNode) : -1;
-  if (offset < 0) return text.replace(/\s+/g, ' ').trim();
+  if (offset < 0) {
+    return {
+      text: text.replace(/\s+/g, ' ').trim(),
+      runs: extractContextRuns(clone, 0, text.length),
+    };
+  }
   const nodeLen = clonedNode.textContent.length;
   const before = text.slice(0, offset);
   const after = text.slice(offset + nodeLen);
@@ -477,7 +511,14 @@ function sentenceAround(node) {
   ) + 1;
   const endMatch = after.match(/[.!?。！？]/);
   const end = endMatch ? offset + nodeLen + endMatch.index + 1 : text.length;
-  return text.slice(start, end).replace(/\s+/g, ' ').trim();
+  return {
+    text: text.slice(start, end).replace(/\s+/g, ' ').trim(),
+    runs: extractContextRuns(clone, start, end),
+  };
+}
+
+function sentenceAround(node) {
+  return sentenceContextAround(node).text;
 }
 
 function computeScrollPosition(preRead = null) {
@@ -861,7 +902,7 @@ export function applySavedWordToProse({
 export async function quickSaveWord(wordEl, slug, options = {}) {
   const word = wordEl.dataset.word;
   if (!word) return;
-  const sentence = sentenceAround(wordEl);
+  const { text: sentence, runs: contextRuns } = sentenceContextAround(wordEl);
   const pair = options.pair || readerState?.pair || null;
   const activePairId = getLanguagePair().id;
   const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
@@ -902,6 +943,7 @@ export async function quickSaveWord(wordEl, slug, options = {}) {
         pronunciation_note: (entry && entry.pronunciation_note) || null,
         article_slug: slug,
         context: sentence,
+        context_runs: contextRuns.length ? contextRuns : null,
       },
     });
     applySavedWordToProse({ term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry });
@@ -989,8 +1031,8 @@ function wireReader(article, pair = null) {
     if (consumeDismissedPopoverAnchor(wordEl)) return;
 
     if (speechReader.active) pauseReading();
-    const sentence = sentenceAround(wordEl);
-    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse, pair });
+    const { text: sentence, runs: contextRuns } = sentenceContextAround(wordEl);
+    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse, pair, contextRuns });
   });
 
   prose.addEventListener('keydown', (event) => {
@@ -1012,8 +1054,8 @@ function wireReader(article, pair = null) {
       return;
     }
     if (speechReader.active) pauseReading();
-    const sentence = sentenceAround(wordEl);
-    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse, pair });
+    const { text: sentence, runs: contextRuns } = sentenceContextAround(wordEl);
+    lookupWord(word, sentence, slug, wordEl, readerState.saved, { onSaved: applySavedWordToProse, pair, contextRuns });
   });
 
   $$('.rail [data-save-term]').forEach((button) => button.addEventListener('click', async (event) => {
@@ -1043,8 +1085,12 @@ function wireReader(article, pair = null) {
 
   $$('[data-look]', $('#view')).forEach((chip) => chip.addEventListener('click', () => {
     const matchEl = findWordInProse(chip.dataset.look);
-    const context = matchEl ? sentenceAround(matchEl) : '';
-    lookupWord(chip.dataset.look, context, slug, chip, readerState.saved, { onSaved: applySavedWordToProse, pair });
+    const ctx = matchEl ? sentenceContextAround(matchEl) : { text: '', runs: [] };
+    lookupWord(chip.dataset.look, ctx.text, slug, chip, readerState.saved, {
+      onSaved: applySavedWordToProse,
+      pair,
+      contextRuns: ctx.runs,
+    });
   }));
 
   wireSelectionBar(slug, pair);
