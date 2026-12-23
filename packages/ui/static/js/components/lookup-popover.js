@@ -359,14 +359,14 @@ function formatEntrySource(source) {
   return source === 'focus' ? 'from this lesson' : `from ${source}`;
 }
 
-function renderEntryActions(data, { word, sentence, slug, anchor, savedTerm, provisional, onSaved, pair = null }) {
+function renderEntryActions(data, { word, sentence, slug, anchor, savedTerm, provisional, onSaved, pair = null, contextRuns = null }) {
   const already = isAlreadySaved(savedTerm, data, word);
   const saveBtnHtml = `<button type="button" class="btn sm ${already ? '' : 'primary'}" id="pop-save" ${already ? 'disabled' : ''}>${already ? 'Saved' : 'Save word'}</button>`;
   const speakOpts = pair ? { role: 'target', pair } : 'target';
   if (provisional) {
     $('#pop-actions').innerHTML = `${saveBtnHtml}<button type="button" class="btn sm ghost" id="pop-say">Hear it</button>`;
     $('#pop-say').addEventListener('click', () => speak(data.display || word, speakOpts));
-    wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved });
+    wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved, contextRuns });
     return;
   }
   const fromCorpus = !data.model && !data.error;
@@ -375,10 +375,10 @@ function renderEntryActions(data, { word, sentence, slug, anchor, savedTerm, pro
     ${fromCorpus ? '<button type="button" class="btn sm ghost" id="pop-deep" title="Ask the tutor for the lemma, an example and a note">Full entry</button>' : ''}
     <button type="button" class="btn sm ghost" id="pop-explain">Explain</button>`;
   $('#pop-deep')?.addEventListener('click', () =>
-    lookupWord(word, sentence, slug, anchor, savedTerm, { deep: true, onSaved, pair }));
+    lookupWord(word, sentence, slug, anchor, savedTerm, { deep: true, onSaved, pair, contextRuns }));
   $('#pop-explain').addEventListener('click', () => explainPassage(data.display || word, sentence, anchor, { slug, pair }));
   $('#pop-say').addEventListener('click', () => speak(data.display || word, speakOpts));
-  wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved });
+  wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved, contextRuns });
 }
 
 export function paintEntry(data, ctx) {

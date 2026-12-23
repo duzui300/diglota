@@ -491,8 +491,20 @@ async function runSuite(cdp, baseUrl) {
       && popoverSemantics.modal !== 'true',
     JSON.stringify(popoverSemantics));
   await cdp.evalJson(`document.getElementById('pop-save').click()`);
-  await cdp.waitFor(`document.getElementById('pop-save')?.disabled === true`, 10000, 'word saved state');
+  await cdp.waitFor(`document.getElementById('pop-save')?.disabled === true && document.getElementById('pop-save')?.textContent?.trim() === 'Saved'`, 10000, 'word saved state');
   check('word click popover resolves offline glossary and saves to deck', true);
+  const savedCardRuns = await cdp.evalJson(`(async () => {
+    const res = await fetch('/api/review', { headers: { 'X-Diglota-Request': '1' } });
+    const data = await res.json();
+    const card = (data.cards || [])[0] || null;
+    return { count: (data.cards || []).length, contextRuns: card ? card.context_runs : null };
+  })()`);
+  check('word click popover save persists structured context_runs on review card',
+    savedCardRuns.count >= 1
+      && Array.isArray(savedCardRuns.contextRuns)
+      && savedCardRuns.contextRuns.length > 0
+      && savedCardRuns.contextRuns.some((r) => r.role === 'target' && r.text),
+    JSON.stringify(savedCardRuns));
   await cdp.evalJson(`document.getElementById('pop-close').click()`);
 
   const tocFocus = await cdp.evalJson(`(() => {
