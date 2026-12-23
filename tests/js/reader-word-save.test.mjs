@@ -167,4 +167,69 @@ describe('Wave 12B: incremental word-save DOM index and maturity-guarded gloss r
       setLanguagePair(originalPair);
     }
   });
+
+  it('refreshes adaptive glosses when saving an exact stage="new" overrides a mature stem', () => {
+    const originalPair = getLanguagePair();
+    const prevDoc = globalThis.document;
+
+    const wHablando = makeWordEl('hablando');
+    wHablando.classList.add('saved', 'stage-mature');
+    wHablando.dataset.stage = 'mature';
+
+    const glossHablando = makeGlossEl('hablando');
+    glossHablando.classList.add('gloss-known');
+    glossHablando.setAttribute('role', 'button');
+    glossHablando.setAttribute('tabindex', '0');
+
+    let glossQueryCount = 0;
+    const prose = {
+      isConnected: true,
+      querySelectorAll(sel) {
+        if (sel === '.w') return [wHablando];
+        if (sel === '.gloss') {
+          glossQueryCount += 1;
+          return [glossHablando];
+        }
+        return [];
+      },
+    };
+
+    globalThis.document = {
+      querySelector: (sel) => (sel === '#prose' ? prose : null),
+      querySelectorAll: () => [],
+    };
+
+    try {
+      setLanguagePair(EN_ES_PAIR);
+      const wordIndex = buildProseWordIndex(prose, EN_ES_PAIR);
+      const state = {
+        article: { slug: 'es-test' },
+        pair: EN_ES_PAIR,
+        saved: new Set(),
+        knownStages: {
+          lemmas: {},
+          stems: { habl: 'mature' },
+          dueLemmas: new Set(),
+          dueStems: new Set(),
+        },
+        wordIndex,
+      };
+
+      // Saving 'hablando' as 'new' overrides the mature 'habl' stem via exact lemma precedence
+      applySavedWordToProse({ term: 'hablando', lemma: 'hablando', word: 'hablando', stage: 'new' }, { state });
+      assert.equal(wHablando.dataset.stage, 'new');
+      assert.equal(wHablando.classList.contains('stage-new'), true);
+      assert.equal(wHablando.classList.contains('stage-mature'), false);
+      assert.equal(glossQueryCount, 1, 'Exact-over-stem maturity loss must trigger refreshAdaptiveGlosses');
+      assert.equal(glossHablando.classList.contains('gloss-known'), false, 'Stale gloss-known class must be removed');
+      assert.equal(glossHablando.getAttribute('role'), null);
+
+      // Re-saving 'hablando' as 'new' when already overridden does not re-trigger gloss refresh
+      applySavedWordToProse({ term: 'hablando', lemma: 'hablando', word: 'hablando', stage: 'new' }, { state });
+      assert.equal(glossQueryCount, 1, 'Repeated non-maturity-changing save should skip refreshAdaptiveGlosses');
+    } finally {
+      globalThis.document = prevDoc;
+      setLanguagePair(originalPair);
+    }
+  });
 });

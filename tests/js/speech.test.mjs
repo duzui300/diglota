@@ -1704,6 +1704,134 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
       globalThis.window = prevWin;
     }
   });
+
+  it('announces Check connection and Refresh voices results politely on success and assertively on error', async () => {
+    const { wireTtsSection } = await import('../../packages/ui/static/js/modals/settings-tts.js');
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+
+    const livePolite = { id: 'live-polite', textContent: '' };
+    const liveAssertive = { id: 'live-assertive', textContent: '' };
+    const testResult = { id: 'settings-tts-test-result', hidden: true, className: '', textContent: '' };
+    const listeners = new Map();
+    const makeBtn = (id, label) => ({
+      id,
+      disabled: false,
+      textContent: label,
+      addEventListener: (t, fn) => listeners.set(`${id}:${t}`, fn),
+    });
+    const checkConnBtn = makeBtn('settings-tts-check-connection', 'Check connection');
+    const refreshVoicesBtn = makeBtn('settings-tts-refresh-voices', 'Refresh voices');
+    const targetSel = { value: '', innerHTML: '', dataset: {}, isConnected: true };
+    const baseSel = { value: '', innerHTML: '', dataset: {}, isConnected: true };
+    const baseUrlInput = { value: 'http://127.0.0.1:8880' };
+
+    globalThis.document = {
+      body: { appendChild: () => {}, classList: { contains: () => false, toggle: () => {} } },
+      getElementById: (id) => ({ 'live-polite': livePolite, 'live-assertive': liveAssertive }[id] || null),
+      createElement: () => ({ setAttribute: () => {}, appendChild: () => {} }),
+      querySelector: (sel) => ({
+        '#settings-tts-check-connection': checkConnBtn,
+        '#settings-tts-refresh-voices': refreshVoicesBtn,
+        '#settings-tts-test-result': testResult,
+        '#set-tts-target-voice': targetSel,
+        '#set-tts-base-voice': baseSel,
+        '#set-tts-base-url': baseUrlInput,
+      }[sel] || null),
+      querySelectorAll: () => [],
+    };
+
+    try {
+      // 1. Check connection (remote provider): success -> polite, failure -> assertive
+      let mockPayload = {
+        provider: 'kokoro_local',
+        reachable: true,
+        latency_ms: 42,
+        voices: [{ id: 'ef_dora', name: 'Dora', lang: 'es' }],
+      };
+      globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => mockPayload,
+        text: async () => JSON.stringify(mockPayload),
+      });
+
+      wireTtsSection({
+        tts: { provider: 'kokoro_local', base_url: 'http://127.0.0.1:8880' },
+        ttsVoicesPayload: { voices: [] },
+      });
+
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-check-connection:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result ok');
+      assert.match(testResult.textContent, /Connected in 42 ms \(1 voices\)/);
+      assert.match(livePolite.textContent, /Connected in 42 ms \(1 voices\)/);
+      assert.equal(liveAssertive.textContent, '');
+
+      mockPayload = {
+        provider: 'kokoro_local',
+        reachable: false,
+        error: 'Connection refused',
+        voices: [],
+      };
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-check-connection:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result err');
+      assert.match(testResult.textContent, /Connection refused/);
+      assert.match(liveAssertive.textContent, /Connection refused/);
+      assert.equal(livePolite.textContent, '');
+
+      // 2. Refresh voices (browser provider): found voices -> polite, 0 voices -> assertive
+      listeners.clear();
+      let browserVoices = [{ name: 'Monica', lang: 'es-ES', localService: true }];
+      globalThis.window = {
+        speechSynthesis: {
+          speaking: false,
+          pending: false,
+          getVoices: () => browserVoices,
+          cancel: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+      };
+
+      wireTtsSection({
+        tts: { provider: 'browser' },
+        ttsVoicesPayload: { voices: [] },
+      });
+
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-refresh-voices:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result ok');
+      assert.match(testResult.textContent, /Found 1 browser voice\./);
+      assert.match(livePolite.textContent, /Found 1 browser voice\./);
+      assert.equal(liveAssertive.textContent, '');
+
+      browserVoices = [];
+      globalThis.window = {};
+      livePolite.textContent = '';
+      liveAssertive.textContent = '';
+      await listeners.get('settings-tts-refresh-voices:click')?.();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(testResult.className, 'settings-test-result err');
+      assert.match(testResult.textContent, /0 Web Speech voices/);
+      assert.match(liveAssertive.textContent, /0 Web Speech voices/);
+      assert.equal(livePolite.textContent, '');
+    } finally {
+      globalThis.fetch = prevFetch;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
 });
 
 

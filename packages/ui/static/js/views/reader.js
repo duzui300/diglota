@@ -769,6 +769,7 @@ export function applySavedWordToProse({
   let crossedMature = false;
 
   const trackFormKeys = (rawForm) => {
+    const prevEffectiveStage = wordMastery(rawForm, stages, activeState.saved, pair).stage;
     const lower = String(rawForm).toLowerCase();
     if (lower) affectedLower.add(lower);
     const folded = foldForCompare(rawForm, pair || undefined);
@@ -786,6 +787,10 @@ export function applySavedWordToProse({
         affectedStems.add(s);
         if (promoteStage(stages.stems, s, stage).crossedMature) crossedMature = true;
       }
+    }
+    const nextEffectiveStage = wordMastery(rawForm, stages, activeState.saved, pair).stage;
+    if ((prevEffectiveStage === 'mature') !== (nextEffectiveStage === 'mature')) {
+      crossedMature = true;
     }
   };
 
@@ -833,6 +838,9 @@ export function applySavedWordToProse({
     if (!mastery.stage) return;
     el.classList.add('saved');
     const prevStage = el.dataset.stage;
+    if ((prevStage === 'mature') !== (mastery.stage === 'mature')) {
+      crossedMature = true;
+    }
     if (prevStage && prevStage !== mastery.stage) {
       el.classList.remove(`stage-${prevStage}`);
     }

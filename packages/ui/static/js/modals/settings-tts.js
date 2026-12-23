@@ -865,10 +865,14 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
           if (res.reachable) {
             ttsTestResult.className = 'settings-test-result ok';
             const lat = Number.isFinite(res.latency_ms) ? ` in ${res.latency_ms} ms` : '';
-            ttsTestResult.textContent = `✓ Connected${lat} (${(res.voices || []).length} voices)`;
+            const msg = `Connected${lat} (${(res.voices || []).length} voices)`;
+            ttsTestResult.textContent = `✓ ${msg}`;
+            announce(msg, { politeness: 'polite' });
           } else {
             ttsTestResult.className = 'settings-test-result err';
-            ttsTestResult.textContent = `✗ ${res.error || 'Endpoint unreachable'}`;
+            const errMsg = res.error || 'Endpoint unreachable';
+            ttsTestResult.textContent = `✗ ${errMsg}`;
+            announce(errMsg, { politeness: 'assertive' });
           }
         }
       } finally {
@@ -1028,10 +1032,17 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
         });
         if (ttsTestResult && selectedProvider === 'browser') {
           ttsTestResult.hidden = false;
-          ttsTestResult.className = voices.length ? 'settings-test-result ok' : 'settings-test-result err';
-          ttsTestResult.textContent = voices.length
-            ? `✓ Found ${voices.length} browser voice${voices.length === 1 ? '' : 's'}.`
-            : '✗ Browser still reported 0 Web Speech voices.';
+          if (voices.length) {
+            ttsTestResult.className = 'settings-test-result ok';
+            const msg = `Found ${voices.length} browser voice${voices.length === 1 ? '' : 's'}.`;
+            ttsTestResult.textContent = `✓ ${msg}`;
+            announce(msg, { politeness: 'polite' });
+          } else {
+            ttsTestResult.className = 'settings-test-result err';
+            const errMsg = 'Browser still reported 0 Web Speech voices.';
+            ttsTestResult.textContent = `✗ ${errMsg}`;
+            announce(errMsg, { politeness: 'assertive' });
+          }
         }
       } finally {
         refreshVoicesBtn.disabled = false;
