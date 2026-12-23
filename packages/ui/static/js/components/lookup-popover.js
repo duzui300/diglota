@@ -11,6 +11,7 @@ export { createFrameScheduler };
 
 let popoverAnchor = null;
 let popoverPreviousFocus = null;
+let dismissedAnchorOnMousedown = null;
 let lookupController = null;
 let activeStreamScheduler = null;
 
@@ -78,6 +79,12 @@ function setPopoverBusy(busy) {
   if (body) body.setAttribute('aria-busy', busy ? 'true' : 'false');
 }
 
+export function consumeDismissedPopoverAnchor(anchor) {
+  if (!anchor || dismissedAnchorOnMousedown !== anchor) return false;
+  dismissedAnchorOnMousedown = null;
+  return true;
+}
+
 export function closePopover({ restore = true } = {}) {
   const pop = $('#popover');
   const wasOpen = Boolean(pop && !pop.hidden);
@@ -88,6 +95,7 @@ export function closePopover({ restore = true } = {}) {
   abortActiveStream();
   popoverAnchor = null;
   popoverPreviousFocus = null;
+  dismissedAnchorOnMousedown = null;
   if (wasOpen && restore) {
     restoreFocus(anchor && typeof anchor.focus === 'function' ? anchor : prev);
   }
@@ -98,10 +106,26 @@ export function initPopoverListeners() {
   // Capture-phase mousedown closes before a click on another word reopens.
   document.addEventListener('mousedown', (event) => {
     const pop = $('#popover');
-    if (!pop || pop.hidden) return;
+    if (!pop || pop.hidden) {
+      dismissedAnchorOnMousedown = null;
+      return;
+    }
     const target = event.target;
     if (target.closest && (target.closest('#popover') || target.closest('#selection-bar'))) return;
+    const activeAnchor = popoverAnchor;
+    const clickedSameAnchor = Boolean(
+      activeAnchor
+      && target
+      && (
+        target === activeAnchor
+        || (typeof activeAnchor.contains === 'function' && activeAnchor.contains(target))
+        || (typeof target.closest === 'function' && target.closest('.w') === activeAnchor)
+      ),
+    );
     closePopover({ restore: false });
+    if (clickedSameAnchor) {
+      dismissedAnchorOnMousedown = activeAnchor;
+    }
   }, true);
 
   window.addEventListener('resize', () => {

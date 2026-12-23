@@ -151,6 +151,21 @@ export function announce(message, { politeness = 'polite' } = {}) {
   }
 }
 
+export function prefersReducedMotion() {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+}
+
+export function scrollIntoViewRespectingMotion(el, options = {}) {
+  if (!el || typeof el.scrollIntoView !== 'function') return;
+  const opts = options && typeof options === 'object' ? { ...options } : {};
+  if (opts.behavior === 'smooth' && prefersReducedMotion()) {
+    opts.behavior = 'auto';
+  }
+  el.scrollIntoView(opts);
+}
+
 export function toast(message, kind = '') {
   announce(message, { politeness: kind === 'err' ? 'assertive' : 'polite' });
   const container = $('#toasts');

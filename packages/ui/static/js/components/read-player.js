@@ -193,6 +193,7 @@ export function syncPlayerUi() {
   if (headerBtn) {
     headerBtn.textContent = playing ? 'Pause' : (reader.state === 'paused' ? 'Resume' : 'Read aloud');
     headerBtn.classList.toggle('active', open);
+    headerBtn.setAttribute('aria-pressed', String(playing));
   }
 
   const bar = $('#read-player');

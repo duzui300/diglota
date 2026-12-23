@@ -3,7 +3,7 @@
  * highlighting backed by speech-engine.js and state.js:store.
  */
 
-import { $$, extractPlainText, toast } from './dom.js';
+import { $$, announce, extractPlainText, scrollIntoViewRespectingMotion, toast } from './dom.js';
 import { logWarn } from './diag.js';
 import { isNonSpacedRole, isWordSpaced, targetName } from './language.js';
 import { store } from './state.js';
@@ -345,9 +345,12 @@ export function handlePageUnload() {
   clearPrefetchCache();
 }
 
-export function pauseReading() {
+export function pauseReading({ announceStatus = true } = {}) {
   if (reader.state !== 'playing') return;
   reader.state = 'paused';
+  const pauseMessage = reader.total > 0 && reader.index >= 0
+    ? `Read aloud paused at sentence ${reader.index + 1} of ${reader.total}.`
+    : 'Read aloud paused.';
   if (useNeuralTts() && hasActiveAudio() && suspendActiveAudio()) {
     if (activeWordNode) {
       activeWordNode.classList?.remove('speaking-word');
@@ -358,6 +361,7 @@ export function pauseReading() {
       reader.node.classList.add('speaking-paused');
     }
     notifyPlayerUi();
+    if (announceStatus) announce(pauseMessage);
     return;
   }
   reader.token += 1;
@@ -365,6 +369,7 @@ export function pauseReading() {
   cancelActiveSpeech();
   if (reader.node) highlight(reader.node, { paused: true });
   notifyPlayerUi();
+  if (announceStatus) announce(pauseMessage);
 }
 
 export function resumeReading() {
@@ -392,7 +397,8 @@ export function resumeReading() {
   readAloud(target, { startRun });
 }
 
-export function stopReading() {
+export function stopReading({ announceStatus = true } = {}) {
+  const wasActive = reader.state !== 'idle';
   reader.state = 'idle';
   reader.token += 1;
   bumpSpeakSeq();
@@ -402,6 +408,7 @@ export function stopReading() {
   cancelActiveSpeech();
   highlight(null);
   notifyPlayerUi();
+  if (wasActive && announceStatus) announce('Read aloud stopped.');
 }
 
 export function stepReading(delta) {
@@ -421,8 +428,9 @@ export function stepReading(delta) {
       cancelActiveSpeech();
     }
     highlight(sentence, { paused: true });
-    sentence.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    scrollIntoViewRespectingMotion(sentence, { block: 'center', behavior: 'smooth' });
     notifyPlayerUi();
+    announce(`Sentence ${next + 1} of ${sentences.length}.`);
     return;
   }
   readAloud(sentence, { startRun: 0 });
@@ -531,7 +539,7 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
 
     highlight(sentence, { paused: false });
     notifyPlayerUi();
-    sentence.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    scrollIntoViewRespectingMotion(sentence, { block: 'center', behavior: 'smooth' });
 
     for (let r = initialRun; r < runs.length; r += 1) {
       if (reader.token !== myToken || reader.state !== 'playing') return;
@@ -569,7 +577,7 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
   if (!spokeAnyRun && reader.targetOnly) {
     toast(`No ${targetName(getSpeechPair())} phrases to read here`);
   }
-  stopReading();
+  stopReading({ announceStatus: false });
 }
 
 export function toggleReading() {
@@ -590,7 +598,7 @@ export function speak(text, roleOrOptions = 'target') {
   const rate = Number.isFinite(Number(opts.rate)) ? Number(opts.rate) : reader.rate;
 
   if (reader.state === 'playing') {
-    pauseReading();
+    pauseReading({ announceStatus: false });
   }
   if (hasSuspendedAudio()) {
     reader.token += 1;

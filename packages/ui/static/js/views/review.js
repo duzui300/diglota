@@ -18,6 +18,8 @@ export { openCardsWithQuery, viewCards } from './cards.js';
 let reviewMode = store.get('reviewMode', 'recognise');
 let reviewAutoAudio = Boolean(store.get('reviewAutoAudio', false));
 let renderGeneration = 0;
+let reviewAbortController = null;
+let reviewFetchGen = 0;
 let session = createSession([]);
 let requeueTimer = null;
 
@@ -119,6 +121,23 @@ function updateHeaderControls() {
 }
 
 export async function viewReview() {
+  if (reviewAbortController) {
+    try { reviewAbortController.abort(); } catch {}
+    reviewAbortController = null;
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  reviewAbortController = controller;
+  const gen = ++reviewFetchGen;
+
+  registerRouteCleanup(() => {
+    if (reviewAbortController === controller) reviewAbortController = null;
+    try { controller?.abort(); } catch {}
+    reviewFetchGen += 1;
+    document.removeEventListener?.('keydown', onReviewKeydown);
+    renderGeneration += 1;
+    clearRequeueTimer();
+  });
+
   setActiveTab('review');
   $('#reader-bar').hidden = true;
   const view = $('#view');
@@ -129,10 +148,17 @@ export async function viewReview() {
 
   let data;
   try {
-    data = await api('/api/review');
-  } finally {
+    data = await api('/api/review', controller ? { signal: controller.signal } : {});
+  } catch (err) {
+    if (err?.name === 'AbortError' || gen !== reviewFetchGen) return;
     view.setAttribute('aria-busy', 'false');
+    throw err;
+  } finally {
+    if (reviewAbortController === controller) reviewAbortController = null;
+    if (gen === reviewFetchGen) view.setAttribute('aria-busy', 'false');
   }
+  if (gen !== reviewFetchGen) return;
+
   session = createSession(data.cards || []);
   const langLabel = targetName();
   const savedCount = data.total_words ?? statusInfo?.words ?? null;
@@ -160,11 +186,6 @@ export async function viewReview() {
   $('#review-undo').addEventListener('click', () => undoLastReview());
 
   document.addEventListener?.('keydown', onReviewKeydown);
-  registerRouteCleanup(() => {
-    document.removeEventListener?.('keydown', onReviewKeydown);
-    renderGeneration += 1;
-    clearRequeueTimer();
-  });
   renderCard();
 }
 

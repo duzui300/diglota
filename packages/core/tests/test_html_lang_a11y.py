@@ -227,8 +227,10 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     )
 
     # Static accessible names in index.html match visible text and label icon-like buttons.
-    assert 'id="font-down" title="Smaller text" aria-label="Decrease text size"><span aria-hidden="true">A−</span>' in index_html
-    assert 'id="font-up" title="Larger text" aria-label="Increase text size"><span aria-hidden="true">A+</span>' in index_html
+    assert 'id="font-down" title="Smaller text" aria-label="Decrease text size"><svg ' in index_html
+    assert 'id="font-up" title="Larger text" aria-label="Increase text size"><svg ' in index_html
+    assert 'id="btn-read-aloud" aria-pressed="false" aria-controls="read-player"' in index_html
+    assert 'id="player-pos"></span>' in index_html
     assert 'id="player-prev" title="Previous sentence" aria-label="Previous sentence"><span aria-hidden="true">‹</span> Previous' in index_html
     assert 'id="player-stop" title="Stop reading aloud (Esc)" aria-label="Close read aloud">Close' in index_html
     assert 'id="player-rate" title="Playback speed (- / +)" aria-label="Playback speed 1.0×">1.0×' in index_html
