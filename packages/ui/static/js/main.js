@@ -1,6 +1,6 @@
 import { $, $$, escapeHtml, toast } from './lib/dom.js';
 import { api } from './lib/api.js';
-import { installGlobalErrorHandlers } from './lib/diag.js';
+import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
 import { onLibraryChanged, onPairChanged, onReaderPairChanged, onWordSaved } from './lib/events.js';
 import { hasOpenOverlay } from './lib/focus.js';
 import {
@@ -416,7 +416,9 @@ statusReady.finally(() => {
         .then((voicesPayload) => {
           if (voicesPayload) syncTtsConfig(voicesPayload);
         })
-        .catch(() => {});
+        .catch((err) => {
+          logWarn('ui', 'Failed to fetch TTS voices on startup', err);
+        });
     }
   }
   syncLanguageLabels();

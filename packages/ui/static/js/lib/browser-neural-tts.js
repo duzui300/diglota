@@ -5,6 +5,8 @@
  * Cache Storage persistence/clearing, cancellation, and WAV Blob synthesis.
  */
 
+import { logError, logWarn } from './diag.js';
+
 export const DEFAULT_BROWSER_NEURAL_MODEL = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 export const ESTIMATED_MODEL_SIZE_MB = 86;
 
@@ -61,7 +63,11 @@ let state = {
 function notifyState() {
   const snapshot = getBrowserNeuralState();
   for (const fn of Array.from(stateListeners)) {
-    try { fn(snapshot); } catch {}
+    try {
+      fn(snapshot);
+    } catch (err) {
+      logWarn('browser-neural-tts', 'State listener failed', err);
+    }
   }
 }
 
@@ -274,6 +280,7 @@ function ensureWorker() {
 
   const handleError = (event) => {
     const errMsg = event?.message || 'Browser neural TTS worker encountered an error.';
+    logError('browser-neural-tts', 'Browser neural TTS worker crashed', event?.error || errMsg);
     setState({ status: 'error', error: errMsg });
     rejectAllPending(new Error(errMsg));
     terminateWorker();
@@ -350,7 +357,8 @@ export async function getBrowserNeuralCacheStatus() {
       setState({ cached, status: cached && state.status === 'idle' ? 'ready' : state.status });
     }
     return { cached, entries, supported };
-  } catch {
+  } catch (err) {
+    logWarn('browser-neural-tts', 'Failed to inspect browser neural TTS cache', err);
     return { cached: state.cached, entries: 0, supported };
   }
 }
@@ -405,8 +413,8 @@ export async function clearBrowserNeuralCache() {
           }
         }
       }
-    } catch {
-      // Ignore storage access errors in private contexts
+    } catch (err) {
+      logWarn('browser-neural-tts', 'Failed to clear browser neural TTS cache', err);
     }
   }
   setState({

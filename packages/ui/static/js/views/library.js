@@ -1,5 +1,6 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { onLibraryChanged, onPairChanged, onWordSaved } from '../lib/events.js';
 import { registerRouteCleanup, setActiveTab, store } from '../lib/state.js';
 import { clearReadingModeClasses } from '../components/shell.js';
@@ -239,7 +240,9 @@ export async function viewLibrary(options = {}) {
   if (!backgroundRefresh && cachedData) {
     view.setAttribute('aria-busy', 'false');
     renderLibraryData(view, cachedData, { backgroundRefresh: false, focusTarget });
-    revalidateLibrary(view).catch(() => {});
+    revalidateLibrary(view).catch((err) => {
+      logWarn('library', 'Background library refresh failed', err);
+    });
     return;
   }
 

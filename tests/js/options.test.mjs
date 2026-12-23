@@ -341,4 +341,59 @@ describe('packages/extension/options.js controller', () => {
     assert.match(status.textContent, /per-profile UUID/i);
     assert.match(status.textContent, /DIGLOT_ALLOWED_EXTENSION_IDS/);
   });
+
+  it('installs global error handlers and logs init failures via diag.js during browser boot', async () => {
+    const { clearRecentErrors, getRecentErrors } = await import('../../packages/extension/vendor/diag.js');
+    clearRecentErrors();
+
+    const prevDocument = globalThis.document;
+    const prevChrome = globalThis.chrome;
+    const prevAddEventListener = globalThis.addEventListener;
+    const prevRemoveEventListener = globalThis.removeEventListener;
+    const listeners = new Map();
+
+    globalThis.addEventListener = (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    };
+    globalThis.removeEventListener = (type, fn) => {
+      const list = listeners.get(type);
+      if (list) listeners.set(type, list.filter((item) => item !== fn));
+    };
+    globalThis.document = {
+      documentElement: { dataset: {} },
+      querySelector: () => null,
+    };
+    globalThis.chrome = {
+      runtime: { id: 'ext-boot-test' },
+      storage: {
+        local: {
+          async get() {
+            throw new Error('storage boom');
+          },
+          async set() {},
+        },
+      },
+    };
+
+    try {
+      await import(`../../packages/extension/options.js?bootdiag=${Date.now()}`);
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(typeof listeners.get('error')?.[0], 'function', 'options boot should install error listener');
+      assert.equal(typeof listeners.get('unhandledrejection')?.[0], 'function', 'options boot should install unhandledrejection listener');
+
+      const entries = getRecentErrors();
+      assert.ok(
+        entries.some((e) => e.level === 'error' && e.scope === 'extension-options' && e.error?.message === 'storage boom'),
+        `expected extension-options init error in diag log, got ${JSON.stringify(entries)}`,
+      );
+    } finally {
+      globalThis.document = prevDocument;
+      globalThis.chrome = prevChrome;
+      globalThis.addEventListener = prevAddEventListener;
+      globalThis.removeEventListener = prevRemoveEventListener;
+      clearRecentErrors();
+    }
+  });
 });

@@ -2657,6 +2657,87 @@ describe('Wave 16A: neural TTS ARIA, focus handoff, serialized preview audio, to
       85, // 55 fallback locale[0] prefix + 30 local
     );
   });
+
+  it('kokoro-worker installs global error and unhandledrejection listeners on self via diag.js', async () => {
+    const diag = await import('../../packages/ui/static/js/lib/diag.js');
+    diag.clearRecentErrors();
+    const origSelf = globalThis.self;
+    const listeners = new Map();
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      postMessage() {},
+    };
+
+    try {
+      await import(`../../packages/ui/static/js/lib/kokoro-worker.js?diag=${Date.now()}`);
+      const onError = listeners.get('error')?.[0];
+      const onRej = listeners.get('unhandledrejection')?.[0];
+      assert.equal(typeof onError, 'function');
+      assert.equal(typeof onRej, 'function');
+
+      onError({ message: 'worker boom', filename: 'https://example.local/worker.js?token=secret', lineno: 42 });
+      onRej({ reason: new Error('worker promise failed') });
+
+      const entries = diag.getRecentErrors();
+      assert.ok(entries.some((e) => e.scope === 'kokoro-worker' && e.level === 'error' && e.error?.message === 'worker boom'));
+      assert.ok(entries.some((e) => e.scope === 'kokoro-worker' && e.level === 'error' && e.error?.message === 'worker promise failed'));
+    } finally {
+      globalThis.self = origSelf;
+      diag.clearRecentErrors();
+    }
+  });
+
+  it('browser-neural-tts logs worker crashes, listener errors, and cache failures via diag.js', async () => {
+    const diag = await import('../../packages/ui/static/js/lib/diag.js');
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    diag.clearRecentErrors();
+    neural.resetBrowserNeuralForTests();
+
+    const origCaches = globalThis.caches;
+    let workerErrorHandler = null;
+    neural.setBrowserNeuralWorkerFactory(() => ({
+      addEventListener(type, fn) {
+        if (type === 'error') workerErrorHandler = fn;
+      },
+      postMessage() {},
+      terminate() {},
+    }));
+
+    const unsub = neural.subscribeBrowserNeuralState(() => {
+      throw new Error('listener exploded');
+    });
+
+    try {
+      const pending = neural.preloadBrowserNeuralModel().catch(() => {});
+      assert.equal(typeof workerErrorHandler, 'function');
+      workerErrorHandler({ message: 'worker crashed hard' });
+      await pending;
+
+      globalThis.caches = {
+        async keys() {
+          throw new Error('cache blocked');
+        },
+      };
+      const status = await neural.getBrowserNeuralCacheStatus();
+      assert.equal(status.entries, 0);
+      const cleared = await neural.clearBrowserNeuralCache();
+      assert.equal(cleared.cleared, 0);
+
+      const entries = diag.getRecentErrors();
+      assert.ok(entries.some((e) => e.scope === 'browser-neural-tts' && e.level === 'warn' && e.error?.message === 'listener exploded'));
+      assert.ok(entries.some((e) => e.scope === 'browser-neural-tts' && e.level === 'error' && e.error?.message === 'worker crashed hard'));
+      assert.ok(entries.filter((e) => e.scope === 'browser-neural-tts' && e.level === 'warn' && e.error?.message === 'cache blocked').length >= 2);
+    } finally {
+      unsub();
+      neural.resetBrowserNeuralForTests();
+      globalThis.caches = origCaches;
+      diag.clearRecentErrors();
+    }
+  });
 });
 
 

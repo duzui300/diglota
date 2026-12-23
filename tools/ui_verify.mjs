@@ -17,8 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CDP_TIMEOUT_MS = 15000;
-const DEFAULT_CDP_STARTUP_TIMEOUT_MS = 25000;
-const DEFAULT_BROWSER_LAUNCH_ATTEMPTS = 3;
+const DEFAULT_CDP_STARTUP_TIMEOUT_MS = 20000;
+const DEFAULT_BROWSER_LAUNCH_ATTEMPTS = 2;
 const MAX_BACKEND_STDERR_BYTES = 64 * 1024;
 
 const args = process.argv.slice(2);
@@ -152,41 +152,142 @@ async function waitForCdpPageTarget(port, timeoutMs = DEFAULT_CDP_STARTUP_TIMEOU
   throw new Error(`Timed out waiting for ${url}${lastDetail}`);
 }
 
-function buildBrowserArgs(cdpPort, profileDir) {
+function parseDevToolsPortFromStderr(stderrText) {
+  const match = String(stderrText || '').match(
+    /DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//i,
+  );
+  if (!match) return null;
+  const port = Number.parseInt(match[1], 10);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+async function readDevToolsPort(
+  profileDir,
+  {
+    timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS,
+    isAborted = null,
+    getStderr = null,
+    pollIntervalMs = 50,
+  } = {},
+) {
+  const activePortPath = path.join(profileDir, 'DevToolsActivePort');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isAborted) {
+      const reason = isAborted();
+      if (reason) throw new Error(reason);
+    }
+    try {
+      const raw = fs.readFileSync(activePortPath, 'utf8');
+      const firstLine = raw.split(/\r?\n/, 1)[0]?.trim() || '';
+      if (/^\d+$/.test(firstLine)) {
+        const port = Number.parseInt(firstLine, 10);
+        if (Number.isInteger(port) && port > 0 && port <= 65535) {
+          return port;
+        }
+      }
+    } catch {}
+    if (typeof getStderr === 'function') {
+      const stderrPort = parseDevToolsPortFromStderr(getStderr());
+      if (stderrPort) return stderrPort;
+    }
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+  }
+  throw new Error(`Timed out waiting for DevToolsActivePort in ${profileDir}`);
+}
+
+function buildBrowserArgs(profileDir, platform = process.platform, env = process.env) {
   const browserArgs = [
     '--headless=new',
-    `--remote-debugging-port=${cdpPort}`,
+    '--remote-debugging-port=0',
     '--disable-gpu',
     '--no-first-run',
     '--no-default-browser-check',
     '--window-size=1440,900',
     `--user-data-dir=${profileDir}`,
   ];
-  if (process.platform === 'linux') {
-    browserArgs.push('--no-sandbox', '--disable-dev-shm-usage');
+  if (platform === 'linux') {
+    browserArgs.push('--disable-dev-shm-usage');
+    if (env?.CI) {
+      browserArgs.push('--no-sandbox');
+    }
   }
   browserArgs.push('about:blank');
   return browserArgs;
 }
 
-async function terminateProcess(proc) {
+function killPosixGroupOrProcess(proc, signal) {
+  if (!proc?.pid) return;
+  try {
+    process.kill(-proc.pid, signal);
+    return;
+  } catch (err) {
+    if (err?.code === 'ESRCH') {
+      try {
+        process.kill(proc.pid, signal);
+      } catch (innerErr) {
+        if (innerErr?.code !== 'ESRCH') throw innerErr;
+      }
+      return;
+    }
+  }
+  try {
+    proc.kill(signal);
+  } catch {}
+}
+
+async function terminateProcessTree(proc, timeoutMs = 2000) {
   if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+
+  const waitForExit = (waitMs) => new Promise((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) {
+      resolve(true);
+      return;
+    }
+    let done = false;
+    const finish = (exited) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      proc.removeListener('exit', onExit);
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), waitMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    proc.once('exit', onExit);
+  });
+
+  if (process.platform !== 'win32') {
+    try {
+      killPosixGroupOrProcess(proc, 'SIGTERM');
+    } catch {}
+    const exited = await waitForExit(timeoutMs);
+    if (!exited && proc.exitCode === null && proc.signalCode === null) {
+      try {
+        killPosixGroupOrProcess(proc, 'SIGKILL');
+      } catch {}
+      await waitForExit(500);
+    }
+    return;
+  }
+
   try {
     proc.kill();
   } catch {}
-  await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      if (proc.exitCode === null && proc.signalCode === null) {
-        try { proc.kill('SIGKILL'); } catch {}
+  const exited = await waitForExit(timeoutMs);
+  if (!exited && proc.exitCode === null && proc.signalCode === null && proc.pid) {
+    await new Promise((resolve) => {
+      try {
+        const killer = spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+        killer.once('exit', () => resolve());
+        killer.once('error', () => resolve());
+      } catch {
+        resolve();
       }
-      resolve();
-    }, 1000);
-    if (typeof timer.unref === 'function') timer.unref();
-    proc.once('exit', () => {
-      clearTimeout(timer);
-      resolve();
     });
-  });
+    await waitForExit(500);
+  }
 }
 
 async function openCdp(port, { timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAborted = null } = {}) {
@@ -914,14 +1015,14 @@ async function launchBrowserWithCdp(browserBin, tempRoot, maxAttempts = DEFAULT_
   let lastBrowserStderr = '';
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const cdpPort = await findFreePort();
     const profileDir = path.join(tempRoot, `chrome-profile-${attempt}`);
     fs.mkdirSync(profileDir, { recursive: true });
 
     const browserStderr = createBoundedBuffer();
     let browserExitedEarly = null;
-    const browserProc = spawn(browserBin, buildBrowserArgs(cdpPort, profileDir), {
+    const browserProc = spawn(browserBin, buildBrowserArgs(profileDir), {
       stdio: ['ignore', 'ignore', 'pipe'],
+      detached: process.platform !== 'win32',
     });
     browserProc.stderr?.on('data', (chunk) => browserStderr.append(chunk));
     browserProc.once('error', (err) => {
@@ -932,6 +1033,11 @@ async function launchBrowserWithCdp(browserBin, tempRoot, maxAttempts = DEFAULT_
     });
 
     try {
+      const cdpPort = await readDevToolsPort(profileDir, {
+        timeoutMs: DEFAULT_CDP_STARTUP_TIMEOUT_MS,
+        isAborted: () => browserExitedEarly,
+        getStderr: () => browserStderr.text(),
+      });
       const cdp = await openCdp(cdpPort, {
         timeoutMs: DEFAULT_CDP_STARTUP_TIMEOUT_MS,
         isAborted: () => browserExitedEarly,
@@ -940,7 +1046,7 @@ async function launchBrowserWithCdp(browserBin, tempRoot, maxAttempts = DEFAULT_
     } catch (err) {
       lastError = err;
       lastBrowserStderr = browserStderr.text().trim();
-      await terminateProcess(browserProc);
+      await terminateProcessTree(browserProc);
       if (attempt < maxAttempts) {
         console.warn(
           `CDP browser launch attempt ${attempt}/${maxAttempts} failed (${err.message}); retrying...`
@@ -959,6 +1065,7 @@ async function launchBrowserWithCdp(browserBin, tempRoot, maxAttempts = DEFAULT_
 async function main() {
   let serverProc = null;
   let browserProc = null;
+  let browserStderr = null;
   let cdp = null;
   const backendStderr = createBoundedBuffer();
   let serverExitedEarly = null;
@@ -1000,25 +1107,24 @@ async function main() {
     }
 
     const browserBin = findBrowser();
-    ({ browserProc, cdp } = await launchBrowserWithCdp(browserBin, tempRoot));
+    ({ browserProc, cdp, browserStderr } = await launchBrowserWithCdp(browserBin, tempRoot));
     console.log(`Diglota UI verify (${baseUrl})`);
     await runSuite(cdp, baseUrl);
   } catch (err) {
     runError = err;
   } finally {
     if (cdp) cdp.close();
-    if (browserProc && !browserProc.killed) {
-      try { browserProc.kill(); } catch {}
-    }
-    if (serverProc && !serverProc.killed) {
-      try { serverProc.kill(); } catch {}
-    }
-    await new Promise((r) => setTimeout(r, 300));
+    await terminateProcessTree(browserProc);
+    await terminateProcessTree(serverProc);
     try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
   }
 
   const capturedStderr = backendStderr.text().trim();
+  const capturedBrowserStderr = browserStderr?.text().trim() || '';
   if (runError) {
+    if (capturedBrowserStderr) {
+      console.error('\n--- Captured browser stderr ---\n' + capturedBrowserStderr + '\n--- End browser stderr ---');
+    }
     if (capturedStderr) {
       console.error('\n--- Captured backend stderr ---\n' + capturedStderr + '\n--- End backend stderr ---');
     }
@@ -1028,6 +1134,9 @@ async function main() {
   console.log(`\n${passed.length} passed, ${failed.length} failed`);
   if (failed.length) {
     for (const item of failed) console.error(`  - ${item}`);
+    if (capturedBrowserStderr) {
+      console.error('\n--- Captured browser stderr ---\n' + capturedBrowserStderr + '\n--- End browser stderr ---');
+    }
     if (capturedStderr) {
       console.error('\n--- Captured backend stderr ---\n' + capturedStderr + '\n--- End backend stderr ---');
     }
@@ -1035,7 +1144,22 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+export {
+  buildBrowserArgs,
+  createBoundedBuffer,
+  openCdp,
+  parseDevToolsPortFromStderr,
+  readDevToolsPort,
+  terminateProcessTree,
+};
+
+const isDirectRun = Boolean(
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url),
+);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

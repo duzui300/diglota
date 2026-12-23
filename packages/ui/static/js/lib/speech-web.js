@@ -419,7 +419,9 @@ export function scheduleMissingVoiceWarning(pair = null, synth = null) {
   }
   ensureVoicesLoaded()
     .then((loaded) => maybeWarn(loaded))
-    .catch(() => {});
+    .catch((err) => {
+      logWarn('speech', 'Failed to load browser speech voices', err);
+    });
 }
 
 /**
