@@ -1,7 +1,7 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { prefs, refreshDuePill, registerRouteCleanup, setActiveTab, statusInfo, store } from '../lib/state.js';
-import { speak } from '../lib/speech.js';
+import { cancelSpeech, speak, speakBilingualText } from '../lib/speech.js';
 import {
   blankOut, dictionaryForm, foldForCompare, setTargetLang, targetLangAttr, targetName,
 } from '../lib/language.js';
@@ -136,6 +136,7 @@ export async function viewReview() {
     document.removeEventListener?.('keydown', onReviewKeydown);
     renderGeneration += 1;
     clearRequeueTimer();
+    cancelSpeech();
   });
 
   setActiveTab('review');
@@ -186,23 +187,57 @@ export async function viewReview() {
   $('#review-undo').addEventListener('click', () => undoLastReview());
 
   document.addEventListener?.('keydown', onReviewKeydown);
-  renderCard();
+  renderCard({ passiveAutoAudio: true });
 }
 
-function renderSummary(stage) {
-  const reviewed = session.reviewedCount;
-  const accuracy = reviewed > 0 ? Math.round(((reviewed - session.againCount) / reviewed) * 100) : 100;
-  const elapsed = formatDuration(Date.now() - session.startedAt);
-  const missed = [...session.missedMap.values()];
-
-  stage.innerHTML = reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practice: session.practice });
+function wireSummaryActions(stage, missed) {
   $$('[data-hear]', stage).forEach((btn) => btn.addEventListener('click', () => speak(btn.dataset.hear)));
   $('#review-practice-missed', stage)?.addEventListener('click', () => {
     session = createSession(missed.map((card) => ({ ...card, _relearning: true })), { practice: true });
     renderCard({ focusPrimary: true });
   });
+  $('#review-continue', stage)?.addEventListener('click', () => {
+    viewReview();
+  });
+}
+
+function renderSummary(stage, { generation = renderGeneration, focusPrimary = false } = {}) {
+  const reviewed = session.reviewedCount;
+  const accuracy = reviewed > 0 ? Math.round(((reviewed - session.againCount) / reviewed) * 100) : 100;
+  const elapsed = formatDuration(Date.now() - session.startedAt);
+  const missed = [...session.missedMap.values()];
+  const initialRemaining = !session.practice
+    ? Math.max(0, Number(statusInfo?.due || 0) + Number(statusInfo?.new_ready || 0))
+    : 0;
+
+  stage.innerHTML = reviewSummaryHtml({
+    reviewed, accuracy, elapsed, missed, practice: session.practice, remaining: initialRemaining,
+  });
+  wireSummaryActions(stage, missed);
   updateHeaderControls();
-  if (!session.practice) refreshDuePill();
+  if (focusPrimary) {
+    const nextAction = $('#review-continue', stage)
+      || $('#review-practice-missed', stage)
+      || $('.review-summary a, .review-summary button', stage);
+    if (nextAction && typeof nextAction.focus === 'function') nextAction.focus();
+  }
+  if (!session.practice) {
+    refreshDuePill().then((status) => {
+      if (generation !== renderGeneration || !status) return;
+      const liveRemaining = Math.max(0, Number(status.due || 0) + Number(status.new_ready || 0));
+      if (liveRemaining === initialRemaining) return;
+      stage.innerHTML = reviewSummaryHtml({
+        reviewed, accuracy, elapsed, missed, practice: session.practice, remaining: liveRemaining,
+      });
+      wireSummaryActions(stage, missed);
+      if (focusPrimary) {
+        const nextAction = $('#review-continue', stage)
+          || $('#review-practice-missed', stage)
+          || $('.review-summary a, .review-summary button', stage);
+        if (nextAction && typeof nextAction.focus === 'function') nextAction.focus();
+      }
+    });
+  }
 }
 
 function insertAtCursor(input, text) {
@@ -223,6 +258,8 @@ function upgradeClozeFromTutor(card, generation) {
     body: { word: card.term, sentence: card.context },
   }).then((res) => {
     if (generation !== renderGeneration || session.revealed) return;
+    const input = $('#cloze-answer');
+    if (input && (input.value.length > 0 || input.dataset.userTyped === '1')) return;
     if (!res?.sentence?.includes('_____')) return;
     const host = $('#produce-prompt');
     if (!host) return;
@@ -234,25 +271,33 @@ function upgradeClozeFromTutor(card, generation) {
 
 function wireProduceInteractions(stage, card, { blank, generation }) {
   const input = $('#cloze-answer');
+  input.dataset.userTyped = '0';
   input.focus();
   const submit = () => checkCloze(card);
   $('#cloze-check').addEventListener('click', submit);
+  input.addEventListener('input', () => {
+    input.dataset.userTyped = '1';
+  });
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submit(); }
   });
   $$('.diacritic-btn', stage).forEach((btn) => {
     btn.addEventListener('mousedown', (event) => event.preventDefault());
     btn.addEventListener('click', (event) => {
+      input.dataset.userTyped = '1';
       insertAtCursor(input, event.shiftKey ? btn.dataset.char.toUpperCase() : btn.dataset.char);
     });
   });
   if (!blank && card.context) upgradeClozeFromTutor(card, generation);
 }
 
-function wireCardInteractions(stage, card, { isProduce, blank, generation, focusPrimary }) {
+function wireCardInteractions(stage, card, { isProduce, blank, generation, focusPrimary, passiveAutoAudio = false }) {
   $('#card-hear').addEventListener('click', (event) => { event.stopPropagation(); speak(card.term, 'target'); });
   if (card.context) {
-    $('#card-context-hear')?.addEventListener('click', (event) => { event.stopPropagation(); speak(card.context, 'target'); });
+    $('#card-context-hear')?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      speakBilingualText(card.context, { runs: card.context_runs, term: card.term });
+    });
   }
   const hintBtn = $('#card-aid-hint-btn');
   const hintBox = $('#card-aid-hint');
@@ -280,10 +325,13 @@ function wireCardInteractions(stage, card, { isProduce, blank, generation, focus
     revealCard();
   });
   if (focusPrimary && revealBtn && typeof revealBtn.focus === 'function') revealBtn.focus();
-  if (reviewAutoAudio) speak(card.term);
+  if (reviewAutoAudio) {
+    speak(card.term, { role: 'target', silentOnAutoplayBlock: passiveAutoAudio });
+  }
 }
 
-function renderCard({ focusPrimary = false } = {}) {
+function renderCard({ focusPrimary = false, passiveAutoAudio = false } = {}) {
+  cancelSpeech();
   const stage = $('#review-stage');
   if (!stage) return;
   renderGeneration += 1;
@@ -291,11 +339,7 @@ function renderCard({ focusPrimary = false } = {}) {
 
   if (session.index >= session.queue.length) {
     session.revealed = false;
-    renderSummary(stage);
-    if (focusPrimary) {
-      const nextAction = $('#review-practice-missed', stage) || $('.review-summary a, .review-summary button', stage);
-      if (nextAction && typeof nextAction.focus === 'function') nextAction.focus();
-    }
+    renderSummary(stage, { generation, focusPrimary });
     return;
   }
 
@@ -309,7 +353,7 @@ function renderCard({ focusPrimary = false } = {}) {
   stage.innerHTML = buildCardStageHtml(card, {
     isProduce, blank, langLabel: targetName(), index: session.index, total: session.queue.length,
   });
-  wireCardInteractions(stage, card, { isProduce, blank, generation, focusPrimary });
+  wireCardInteractions(stage, card, { isProduce, blank, generation, focusPrimary, passiveAutoAudio });
 }
 
 function lockProduceControls() {
@@ -341,26 +385,54 @@ function revealProduceDirectly(card) {
   renderProduceAnswer(card);
 }
 
+const EDGE_PUNCT_RE = /^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu;
+
+export function normalizeProduceAnswer(value) {
+  return String(value ?? '')
+    .normalize('NFKC')
+    .replace(EDGE_PUNCT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function evaluateProduceAnswer(answer, card) {
+  const normAnswer = normalizeProduceAnswer(answer);
+  if (!normAnswer) return { kind: 'empty' };
+  const normTerm = normalizeProduceAnswer(card?.term);
+  const normLemma = normalizeProduceAnswer(card?.lemma);
+  const normReading = normalizeProduceAnswer(card?.reading);
+
+  if (normAnswer === normTerm || (Boolean(normLemma) && normAnswer === normLemma)) {
+    return { kind: 'exact' };
+  }
+  const foldedAnswer = foldForCompare(normAnswer);
+  if (Boolean(normReading) && (normAnswer === normReading || foldedAnswer === foldForCompare(normReading))) {
+    return { kind: 'reading' };
+  }
+  const foldedMatch = foldedAnswer === foldForCompare(normTerm)
+    || (Boolean(normLemma) && foldedAnswer === foldForCompare(normLemma));
+  if (foldedMatch) {
+    return { kind: 'close' };
+  }
+  return { kind: 'diff' };
+}
+
 function checkCloze(card) {
   const input = $('#cloze-answer');
   if (!input || input.disabled) return;
   const answer = input.value.trim();
-  if (!answer) { toast('Write something first'); return; }
+  const verdict = evaluateProduceAnswer(answer, card);
+  if (verdict.kind === 'empty') { toast('Write something first'); return; }
   lockProduceControls();
 
-  const norm = (s) => String(s || '').trim().toLowerCase().normalize('NFKC');
-  const normAnswer = norm(answer);
-  const normLemma = norm(card.lemma);
-  const exact = normAnswer === norm(card.term) || (Boolean(normLemma) && normAnswer === normLemma);
-  const foldedMatch = !exact && (
-    foldForCompare(answer) === foldForCompare(card.term)
-    || (Boolean(card.lemma) && foldForCompare(answer) === foldForCompare(card.lemma))
-  );
-  const matchHtml = exact
+  const matchHtml = verdict.kind === 'exact'
     ? '<div class="review-match is-exact">Exact match</div>'
-    : foldedMatch
-      ? '<div class="review-match is-close">Close — check accents or spelling</div>'
-      : '<div class="review-match is-diff">Compare your answer below and rate yourself</div>';
+    : verdict.kind === 'reading'
+      ? '<div class="review-match is-exact">Reading match</div>'
+      : verdict.kind === 'close'
+        ? '<div class="review-match is-close">Close — check accents or spelling</div>'
+        : '<div class="review-match is-diff">Compare your answer below and rate yourself</div>';
   renderProduceAnswer(card, { matchHtml, typedAnswer: answer });
 }
 

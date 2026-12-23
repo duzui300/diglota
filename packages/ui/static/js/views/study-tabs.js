@@ -2,9 +2,8 @@ import { escapeHtml } from '../lib/dom.js';
 import { accentChars, baseName, highlightIn, targetDirAttr, targetLangAttr, targetName } from '../lib/language.js';
 
 export function subTabsHtml(active, { dueCount, savedCount } = {}) {
-  const dueBadge = Number(dueCount || 0) > 0
-    ? ` <span class="sub-tab-count" id="sub-tab-due-count">${Number(dueCount)}</span>`
-    : '';
+  const dueNum = Number(dueCount || 0);
+  const dueBadge = ` <span class="sub-tab-count" id="sub-tab-due-count"${dueNum > 0 ? '' : ' hidden'}>${dueNum}</span>`;
   const savedBadge = savedCount != null
     ? ` <span class="sub-tab-count" id="sub-tab-saved-count">${Number(savedCount)}</span>`
     : '';
@@ -114,8 +113,13 @@ export function reviewShellHtml({ dueCount, savedCount, langLabel, reviewMode, r
     </section>`;
 }
 
-export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practice }) {
+export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practice, remaining = 0 }) {
   const heading = practice ? 'Practice complete' : 'Session complete';
+  const remainingCount = !practice ? Math.max(0, Number(remaining || 0)) : 0;
+  const continueBtnHtml = remainingCount > 0
+    ? `<button type="button" class="btn primary" id="review-continue">Review more (${remainingCount} remaining)</button>`
+    : '';
+  const libraryBtnClass = remainingCount > 0 ? 'btn ghost' : 'btn primary';
   const missedHtml = missed.length ? `
     <div class="review-missed">
       <div class="review-missed-head">
@@ -140,7 +144,8 @@ export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practic
     </div>
     ${missedHtml}
     <div class="row review-summary-actions">
-      <a class="btn primary" href="#/library">Back to library</a>
+      ${continueBtnHtml}
+      <a class="${libraryBtnClass}" href="#/library">Back to library</a>
       <a class="btn ghost" href="#/cards">Saved words</a>
       <a class="btn ghost" href="#/stats">See progress</a>
     </div>

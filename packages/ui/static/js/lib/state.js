@@ -129,7 +129,10 @@ export async function refreshDuePill() {
     syncDuePill(status);
     hydrateLanguage(status);
     syncLanguageLabels();
-  } catch {}
+    return status;
+  } catch {
+    return null;
+  }
 }
 
 export async function switchLanguagePair(pairId) {

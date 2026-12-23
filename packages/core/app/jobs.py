@@ -210,6 +210,7 @@ class JobManager:
                 if job.running:
                     job.status = FAILED
                     job.error = "interrupted: the server restarted while this was running"
+                    job.retryable = bool(job.retry_params)
                     job.finished_at = time.time()
                     self._persist(job)
                 self._jobs[job.id] = job

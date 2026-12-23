@@ -70,22 +70,25 @@ class Store:
         reading: str | None = None, hanja: str | None = None,
         ipa: str | None = None, pronunciation_note: str | None = None,
         article_slug: str | None = None, context: str | None = None,
+        context_runs: Sequence[dict[str, Any]] | None = None,
         language_pair: str = DEFAULT_PAIR_ID,
     ) -> dict[str, Any]:
         return self.vocab.add_word(
             term=term, gloss=gloss, lemma=lemma, pos=pos, note=note,
             reading=reading, hanja=hanja, ipa=ipa, pronunciation_note=pronunciation_note,
-            article_slug=article_slug, context=context, language_pair=language_pair,
+            article_slug=article_slug, context=context, context_runs=context_runs,
+            language_pair=language_pair,
         )
 
     def list_words(
         self, *, limit: int = 500, offset: int = 0, search: str | None = None,
         article_slugs: Sequence[str] | None = None, stage: str | None = None,
+        sort: str | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
         return self.vocab.list_words(
             limit=limit, offset=offset, search=search, article_slugs=article_slugs,
-            stage=stage, language_pair=language_pair, include_preview=include_preview,
+            stage=stage, sort=sort, language_pair=language_pair, include_preview=include_preview,
         )
 
     def list_glossary_words(

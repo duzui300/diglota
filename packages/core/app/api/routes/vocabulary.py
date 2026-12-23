@@ -176,6 +176,7 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
         note=body.note, reading=body.reading, hanja=body.hanja,
         ipa=body.ipa, pronunciation_note=body.pronunciation_note,
         article_slug=body.article_slug, context=body.context,
+        context_runs=[run.model_dump() for run in body.context_runs] if body.context_runs else None,
         language_pair=pair_id,
     )
     return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
@@ -185,6 +186,7 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
 def words(
     search: str | None = None,
     stage: str | None = None,
+    sort: str | None = None,
     limit: int = DECK_PAGE_LIMIT,
     offset: int = 0,
     include_preview: bool = True,
@@ -196,6 +198,9 @@ def words(
     stage_filter = (stage or "").strip().lower() or None
     if stage_filter == "all":
         stage_filter = None
+    sort_mode = (sort or "").strip().lower()
+    if sort_mode not in {"recent", "alpha", "due", "stuck"}:
+        sort_mode = "recent"
     titles = {
         entry.article.slug: entry.article.title
         for entry in application.library.all(pair_id=pair_id)
@@ -212,6 +217,7 @@ def words(
         search=query or None,
         article_slugs=matching_slugs,
         stage=stage_filter,
+        sort=sort_mode,
         language_pair=pair_id,
         include_preview=False,
     )

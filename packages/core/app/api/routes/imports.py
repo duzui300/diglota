@@ -114,14 +114,18 @@ def import_url(body: ImportBody) -> dict[str, Any]:
         source_url=body.source_url,
         title_hint=body.title_hint,
     )
-    job = application.start_import(
-        None,
-        source.title_hint,
-        body.level,
-        body.ratio,
-        body.weave,
-        source=source,
-    )
+    try:
+        job = application.start_import(
+            None,
+            source.title_hint,
+            body.level,
+            body.ratio,
+            body.weave,
+            source=source,
+            language_pair=body.language_pair,
+        )
+    except KeyError as exc:
+        raise HTTPException(422, f"unknown language pair: {body.language_pair}") from exc
     return {"job_id": job.id, "status": job.status, "queued": application.jobs.active > 1}
 
 

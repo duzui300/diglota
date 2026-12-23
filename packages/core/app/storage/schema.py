@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS words (
     pronunciation_note TEXT,
     article_slug       TEXT,
     context            TEXT,
+    context_runs       TEXT,
     created_at         TEXT NOT NULL,
     language_pair      TEXT NOT NULL DEFAULT 'en-es',
     search_text        TEXT,
@@ -146,6 +147,7 @@ _V6_WORD_COLUMNS = (
     "hanja",
     "ipa",
     "pronunciation_note",
+    "context_runs",
 )
 
 

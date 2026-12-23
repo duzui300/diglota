@@ -3,7 +3,7 @@
  * highlighting backed by speech-engine.js and state.js:store.
  */
 
-import { $$, announce, extractPlainText, scrollIntoViewRespectingMotion, toast } from './dom.js';
+import { $, $$, announce, extractPlainText, scrollIntoViewRespectingMotion, toast } from './dom.js';
 import { logWarn } from './diag.js';
 import { isNonSpacedRole, isWordSpaced, targetName } from './language.js';
 import { store } from './state.js';
@@ -397,6 +397,35 @@ export function resumeReading() {
   readAloud(target, { startRun });
 }
 
+function scrollSentenceIntoView(sentence) {
+  if (!sentence || typeof sentence.getBoundingClientRect !== 'function' || typeof window === 'undefined') {
+    scrollIntoViewRespectingMotion(sentence, { block: 'nearest', behavior: 'smooth' });
+    return;
+  }
+  const rect = sentence.getBoundingClientRect();
+  const bar = $('#reader-bar');
+  const player = $('#read-player');
+  const barRect = bar && !bar.hidden ? bar.getBoundingClientRect() : null;
+  const playerRect = player && !player.hidden ? player.getBoundingClientRect() : null;
+  const safeTop = barRect && barRect.bottom > 0 ? barRect.bottom + 8 : 12;
+  const safeBottom = playerRect && playerRect.top > 0
+    ? Math.min(window.innerHeight, playerRect.top - 8)
+    : window.innerHeight - 12;
+  if (rect.top >= safeTop && rect.bottom <= safeBottom) {
+    return;
+  }
+  scrollIntoViewRespectingMotion(sentence, { block: 'nearest', behavior: 'smooth' });
+}
+
+export function cancelSpeech() {
+  if (reader.state !== 'idle') {
+    stopReading({ announceStatus: false });
+    return;
+  }
+  bumpSpeakSeq();
+  cancelActiveSpeech();
+}
+
 export function stopReading({ announceStatus = true } = {}) {
   const wasActive = reader.state !== 'idle';
   reader.state = 'idle';
@@ -428,7 +457,7 @@ export function stepReading(delta) {
       cancelActiveSpeech();
     }
     highlight(sentence, { paused: true });
-    scrollIntoViewRespectingMotion(sentence, { block: 'center', behavior: 'smooth' });
+    scrollSentenceIntoView(sentence);
     notifyPlayerUi();
     announce(`Sentence ${next + 1} of ${sentences.length}.`);
     return;
@@ -539,7 +568,7 @@ export async function readAloud(fromNode, { startRun = 0 } = {}) {
 
     highlight(sentence, { paused: false });
     notifyPlayerUi();
-    scrollIntoViewRespectingMotion(sentence, { block: 'center', behavior: 'smooth' });
+    scrollSentenceIntoView(sentence);
 
     for (let r = initialRun; r < runs.length; r += 1) {
       if (reader.token !== myToken || reader.state !== 'playing') return;
@@ -616,6 +645,7 @@ export function speak(text, roleOrOptions = 'target') {
     onEnd: opts.onEnd,
     onError: opts.onError,
     startupTimeoutMs: opts.startupTimeoutMs,
+    silentOnAutoplayBlock: Boolean(opts.silentOnAutoplayBlock),
   };
 
   if (opts.provider !== 'browser' && useNeuralTts()) {
@@ -627,6 +657,14 @@ export function speak(text, roleOrOptions = 'target') {
       })
       .then((res) => {
         if (!isValid() || !res || res.status === 'ok' || res.status === 'canceled') return;
+        if (res.status === 'autoplay-blocked') {
+          if (!opts.silentOnAutoplayBlock) {
+            const msg = formatSpeechErrorMessage('not-allowed');
+            toast(msg, 'err');
+            opts.onError?.('not-allowed', msg);
+          }
+          return;
+        }
         throw new Error(res.error || 'audio error');
       })
       .catch((err) => {
@@ -641,4 +679,160 @@ export function speak(text, roleOrOptions = 'target') {
   }
 
   speakViaWebSpeech(cleaned, role, rate, isValid, webSpeechOpts);
+}
+
+function normalizeBilingualRuns(runs) {
+  if (!Array.isArray(runs) || !runs.length) return [];
+  const out = [];
+  for (const item of runs) {
+    if (!item || typeof item !== 'object') continue;
+    const role = item.role === 'base' ? 'base' : item.role === 'target' ? 'target' : null;
+    const text = String(item.text || '').trim();
+    if (!role || !text || PUNCT_ONLY_RE.test(text)) continue;
+    const last = out[out.length - 1];
+    if (last && last.role === role) {
+      last.text = joinRunText(last.text, text, role);
+    } else {
+      out.push({ role, text });
+    }
+  }
+  return out;
+}
+
+function inferBilingualRuns(text, { term = '', pair = null } = {}) {
+  const cleaned = String(text ?? '').trim();
+  if (!cleaned) return [];
+  const effectivePair = pair || getSpeechPair();
+  const baseScript = effectivePair?.base?.script || 'latin';
+  const targetScript = effectivePair?.target?.script || 'latin';
+
+  // If scripts differ, split on script boundaries using whitespace/punctuation-aware segments.
+  if (baseScript !== targetScript) {
+    const tokens = cleaned.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Greek}]+|[^\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Greek}]+/gu) || [cleaned];
+    const runs = [];
+    for (const part of tokens) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      if (PUNCT_ONLY_RE.test(trimmed)) {
+        const last = runs[runs.length - 1];
+        if (last) last.text = joinRunText(last.text, trimmed, last.role);
+        continue;
+      }
+      const role = resolveSpeakRole(trimmed, 'auto', effectivePair);
+      const last = runs[runs.length - 1];
+      if (last && last.role === role) {
+        last.text = joinRunText(last.text, trimmed, role);
+      } else {
+        runs.push({ role, text: trimmed });
+      }
+    }
+    if (runs.length) return runs;
+  }
+
+  // Same-script fallback: if the saved term appears in the sentence, speak surrounding text in base voice
+  // when the sentence is longer than the term, and the term itself in target voice.
+  const cleanTerm = String(term || '').trim();
+  if (cleanTerm) {
+    const lowerText = cleaned.toLowerCase();
+    const lowerTerm = cleanTerm.toLowerCase();
+    const idx = lowerText.indexOf(lowerTerm);
+    if (idx >= 0 && cleanTerm.length < cleaned.length) {
+      const runs = [];
+      const before = cleaned.slice(0, idx).trim();
+      const matched = cleaned.slice(idx, idx + cleanTerm.length).trim();
+      const after = cleaned.slice(idx + cleanTerm.length).trim();
+      if (before && !PUNCT_ONLY_RE.test(before)) runs.push({ role: 'base', text: before });
+      if (matched) runs.push({ role: 'target', text: matched });
+      if (after && !PUNCT_ONLY_RE.test(after)) runs.push({ role: 'base', text: after });
+      if (runs.length) return runs;
+    }
+  }
+
+  return [{ role: resolveSpeakRole(cleaned, 'target', effectivePair), text: cleaned }];
+}
+
+export async function speakBilingualText(
+  text,
+  {
+    runs = null,
+    term = '',
+    pair = null,
+    rate = null,
+    provider = null,
+    silentOnAutoplayBlock = false,
+  } = {},
+) {
+  const cleaned = String(text ?? '').trim();
+  const effectivePair = pair || getSpeechPair();
+  const normalizedRuns = normalizeBilingualRuns(runs);
+  const plan = normalizedRuns.length
+    ? normalizedRuns
+    : inferBilingualRuns(cleaned, { term, pair: effectivePair });
+  if (!plan.length) return;
+
+  const effectiveRate = Number.isFinite(Number(rate)) ? Number(rate) : reader.rate;
+
+  if (reader.state === 'playing') {
+    pauseReading({ announceStatus: false });
+  }
+  if (hasSuspendedAudio()) {
+    reader.token += 1;
+    cancelActiveSpeech();
+    if (reader.node) highlight(reader.node, { paused: true });
+  }
+
+  const mySeq = bumpSpeakSeq();
+  const isValid = () => getSpeakSeq() === mySeq;
+  cancelActiveSpeech();
+
+  for (let i = 0; i < plan.length; i += 1) {
+    if (!isValid()) return;
+    const run = plan[i];
+    const role = run.role === 'base' ? 'base' : 'target';
+    let handled = false;
+
+    if (provider !== 'browser' && useNeuralTts()) {
+      try {
+        const url = await fetchTtsAudioUrl(run.text, role, effectiveRate, { slot: 'snippet', pair: effectivePair });
+        if (!isValid()) return;
+        const res = await playAudioUrl(url, isValid, { role, rateMultiplier: effectiveRate, pair: effectivePair });
+        if (!isValid() || res.status === 'canceled') return;
+        if (res.status === 'ok') {
+          handled = true;
+        } else if (res.status === 'autoplay-blocked') {
+          if (!silentOnAutoplayBlock) {
+            toast(formatSpeechErrorMessage('not-allowed'), 'err');
+          }
+          return;
+        } else {
+          throw new Error(res.error || 'audio error');
+        }
+      } catch (err) {
+        if (!isValid() || isAbortError(err)) return;
+        if (!getFallbackWarned()) {
+          markFallbackWarned();
+          toast(`Neural TTS unavailable (${err.message}); using browser voice.`);
+        }
+      }
+    }
+
+    if (handled) continue;
+
+    const chunks = chunkTextForSpeech(run.text, { role });
+    for (let c = 0; c < chunks.length; c += 1) {
+      if (!isValid()) return;
+      const res = await speakChunkWebSpeech(chunks[c].text, role, effectiveRate, isValid, {
+        needsCancel: i === 0 && c === 0,
+        pair: effectivePair,
+      });
+      if (!isValid() || res.status === 'canceled') return;
+      if (res.status === 'error' || res.status === 'timeout') {
+        const detail = res.error || (res.status === 'timeout' ? 'startup-timeout' : 'synthesis-failed');
+        if (!(silentOnAutoplayBlock && detail === 'not-allowed')) {
+          toast(formatSpeechErrorMessage(detail), 'err');
+        }
+        return;
+      }
+    }
+  }
 }

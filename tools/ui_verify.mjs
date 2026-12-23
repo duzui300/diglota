@@ -759,6 +759,24 @@ async function runSuite(cdp, baseUrl) {
     searchStable.sameNode && searchStable.stillFocused && searchStable.rows >= 1,
     JSON.stringify(searchStable));
 
+  // Verify Wave 12C mobile Saved Words reflow (zero horizontal overflow at 375x812).
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 375, height: 812, deviceScaleFactor: 2, mobile: true,
+  });
+  await new Promise((r) => setTimeout(r, 150));
+  const mobileCardsMetrics = await cdp.evalJson(`({
+    innerWidth: window.innerWidth,
+    docScrollWidth: document.documentElement.scrollWidth,
+    bodyScrollWidth: document.body.scrollWidth,
+    rowCount: document.querySelectorAll('.deck-row').length,
+  })`);
+  check('Saved words has zero horizontal overflow on 375x812 mobile viewport',
+    mobileCardsMetrics.rowCount >= 1
+      && mobileCardsMetrics.docScrollWidth <= mobileCardsMetrics.innerWidth
+      && mobileCardsMetrics.bodyScrollWidth <= mobileCardsMetrics.innerWidth,
+    JSON.stringify(mobileCardsMetrics));
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+
   // Verify deleting a saved card via two-click arm + confirm.
   await cdp.evalJson(`document.querySelector('[data-drop-card]').click()`);
   const cardDropArmed = await cdp.evalJson(`document.querySelector('[data-drop-card]')?.dataset?.armed === '1'`);
@@ -774,10 +792,45 @@ async function runSuite(cdp, baseUrl) {
     hasHistoryRow: document.querySelectorAll('.history-row').length >= 1,
     hasActivity: Boolean(document.getElementById('activity-chart')),
     hasRemovedMap: /passage map|weekly challenge/i.test(document.getElementById('view').textContent || ''),
+    summaryHeight: document.querySelector('.chart-data-details summary')?.getBoundingClientRect()?.height || 0,
   })`);
   check('Progress view shows finished article, 30-day activity, and zero removed sections',
     progressInfo.tiles === 4 && progressInfo.finishedText === '1' && progressInfo.hasHistoryRow && progressInfo.hasActivity && !progressInfo.hasRemovedMap,
     JSON.stringify(progressInfo));
+  check('30-day activity details summary meets 24px minimum target height',
+    progressInfo.summaryHeight >= 24,
+    `height=${progressInfo.summaryHeight}`);
+
+  // Verify #import-ratio meets 24px minimum target height in Import modal.
+  await cdp.evalJson(`document.getElementById('btn-import')?.click()`);
+  await cdp.waitFor(`!document.getElementById('modal')?.hidden && Boolean(document.getElementById('import-ratio'))`, 10000, 'import modal range input');
+  const importRatioHeight = await cdp.evalJson(`document.getElementById('import-ratio')?.getBoundingClientRect()?.height || 0`);
+  check('Import ratio slider meets 24px minimum target height',
+    importRatioHeight >= 24,
+    `height=${importRatioHeight}`);
+  await cdp.evalJson(`document.getElementById('modal-close')?.click()`);
+  await cdp.waitFor(`Boolean(document.getElementById('modal')?.hidden)`, 5000, 'import modal closed');
+
+  // Verify mobile Read Aloud start keeps article heading below sticky #reader-bar.
+  await cdp.goto(`${baseUrl}/#/read/${encodeURIComponent(firstStarterSlug)}`);
+  await cdp.waitFor(`document.querySelectorAll('#prose .sent').length > 0`, 10000, 'reader for mobile read aloud');
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 375, height: 812, deviceScaleFactor: 2, mobile: true,
+  });
+  await cdp.evalJson(`window.scrollTo(0, 0)`);
+  await new Promise((r) => setTimeout(r, 150));
+  await cdp.evalJson(`document.getElementById('btn-read-aloud')?.click()`);
+  await new Promise((r) => setTimeout(r, 350));
+  const readAloudMobile = await cdp.evalJson(`(() => {
+    const bar = document.getElementById('reader-bar')?.getBoundingClientRect();
+    const h1 = document.querySelector('.article-head h1')?.getBoundingClientRect();
+    return { barBottom: bar ? bar.bottom : 0, h1Top: h1 ? h1.top : 0 };
+  })()`);
+  await cdp.evalJson(`document.getElementById('player-stop')?.click()`);
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  check('Mobile Read Aloud start keeps article heading below sticky reader bar',
+    readAloudMobile.h1Top >= readAloudMobile.barBottom - 2,
+    JSON.stringify(readAloudMobile));
 
   check('zero uncaught JS exceptions', cdp.pageErrors.length === 0, cdp.pageErrors.join('; '));
   check('zero console errors', cdp.consoleErrors.length === 0, cdp.consoleErrors.join('; '));

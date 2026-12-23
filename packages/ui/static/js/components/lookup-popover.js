@@ -200,18 +200,19 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   const fresh = options.fresh === true;
   const onSaved = typeof options.onSaved === 'function' ? options.onSaved : null;
   const pair = options.pair || null;
+  const contextRuns = Array.isArray(options.contextRuns) && options.contextRuns.length ? options.contextRuns : null;
   const controller = startStreamController();
   const pop = openLookupLoading(word, anchor, deep, pair);
 
   const isCrossPair = Boolean(pair && pair.id && pair.id !== getLanguagePair().id);
   const local = (deep || fresh || isCrossPair) ? null : localEntry(word, slug);
   if (local) {
-    paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: true, onSaved, pair });
+    paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: true, onSaved, pair, contextRuns });
     placePopover(pop, anchor);
   }
 
-  const retry = () => lookupWord(word, sentence, slug, anchor, savedTerm, { deep, fresh: true, onSaved, pair });
-  const ctx = { word, sentence, slug, anchor, savedTerm, provisional: false, onSaved, pair };
+  const retry = () => lookupWord(word, sentence, slug, anchor, savedTerm, { deep, fresh: true, onSaved, pair, contextRuns });
+  const ctx = { word, sentence, slug, anchor, savedTerm, provisional: false, onSaved, pair, contextRuns };
   const lookupBody = { term: word, sentence: sentence || '', slug: slug || null, deep, fresh };
   if (pair?.id) lookupBody.pair = pair.id;
   let data;
@@ -260,16 +261,17 @@ function notifyWordSaved(payload, onSaved) {
   emitWordSaved(payload);
 }
 
-function buildSavePayload(data, { termToSave, lemmaToSave, slug, sentence }) {
+function buildSavePayload(data, { termToSave, lemmaToSave, slug, sentence, contextRuns = null }) {
   return {
     term: termToSave, lemma: lemmaToSave, gloss: data.gloss || null, pos: data.pos || null,
     note: [data.sense, data.note].filter(Boolean).join('. ') || null,
     reading: data.reading || null, hanja: data.hanja || null, ipa: data.ipa || null,
     pronunciation_note: data.pronunciation_note || null, article_slug: slug, context: sentence,
+    context_runs: Array.isArray(contextRuns) && contextRuns.length ? contextRuns : null,
   };
 }
 
-function wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved }) {
+function wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved, contextRuns = null }) {
   const saveBtn = $('#pop-save');
   if (!saveBtn || saveBtn.disabled) return;
   saveBtn.addEventListener('click', async () => {
@@ -280,7 +282,7 @@ function wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved }) {
     try {
       const result = await api('/api/word/save', {
         method: 'POST',
-        body: buildSavePayload(data, { termToSave, lemmaToSave, slug, sentence }),
+        body: buildSavePayload(data, { termToSave, lemmaToSave, slug, sentence, contextRuns }),
       });
       const activeBtn = $('#pop-save') || saveBtn;
       activeBtn.disabled = true;

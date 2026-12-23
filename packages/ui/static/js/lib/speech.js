@@ -22,6 +22,7 @@ export {
 } from './speech-engine.js';
 
 export {
+  cancelSpeech,
   cycleReadRate,
   pauseReading,
   readAloud,
@@ -30,6 +31,7 @@ export {
   resumeReading,
   sentenceRuns,
   speak,
+  speakBilingualText,
   stepReadRate,
   stepReading,
   stopReading,

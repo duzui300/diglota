@@ -222,19 +222,24 @@ function validateImportInput(fileCtrl) {
 }
 
 async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmitButton }) {
-  if (preflightState.inFlight) return;
+  if (preflightState.submitting || preflightState.inFlight) return;
   const validated = validateImportInput(fileCtrl);
   if (!validated) return;
+  preflightState.submitting = true;
   const button = $('#import-go');
   button.disabled = true;
   button.innerHTML = '<span class="spinner"></span> queueing';
-  if (validated.link && preflightState.lastKey !== `link:${validated.url}`) {
-    button.innerHTML = '<span class="spinner"></span> checking…';
-    const inspected = await runPreflight('link', { fromSubmit: true });
-    if (!inspected) { resetSubmitButton(); return; }
-    button.innerHTML = '<span class="spinner"></span> queueing';
-  }
   try {
+    if (validated.link && preflightState.lastKey !== `link:${validated.url}`) {
+      button.innerHTML = '<span class="spinner"></span> checking…';
+      const inspected = await runPreflight('link', { fromSubmit: true });
+      if (!inspected) {
+        preflightState.submitting = false;
+        resetSubmitButton();
+        return;
+      }
+      button.innerHTML = '<span class="spinner"></span> queueing';
+    }
     const response = await api('/api/import', {
       method: 'POST',
       body: {
@@ -255,7 +260,10 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
     button.disabled = true;
   } catch (err) {
     toast(err.message, 'err');
+    preflightState.submitting = false;
     resetSubmitButton();
+  } finally {
+    preflightState.submitting = false;
   }
 }
 
@@ -276,7 +284,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     importMode = 'link';
   }
   const weaveReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
-  const preflightState = { inFlight: false, lastKey: '', lastData: null };
+  const preflightState = { inFlight: false, submitting: false, lastKey: '', lastData: null };
   const noticeHtml = weaveReady ? '' : `
     <div class="llm-notice-banner" id="import-llm-banner">
       <div>
@@ -303,6 +311,10 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   const resetSubmitButton = () => {
     const button = $('#import-go');
     if (!button) return;
+    if (preflightState.submitting) {
+      button.disabled = true;
+      return;
+    }
     button.classList.add('primary');
     button.textContent = `Weave into ${targetName()}`;
     button.disabled = preflightState.inFlight || isFileBlocked();
@@ -323,6 +335,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
 
   const clearPreflight = (inputSel, errSel, hostSel) => {
     clearFieldError($(inputSel), $(errSel));
+    runPreflight.cancel?.();
     preflightState.lastKey = '';
     preflightState.lastData = null;
     const host = $(hostSel);

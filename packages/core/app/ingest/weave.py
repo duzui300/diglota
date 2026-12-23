@@ -333,7 +333,11 @@ def _salvage_chunk_pieces(
         result.notes.append("falling back to paragraph-by-paragraph weaving")
         report(f"splitting into {len(pieces)} paragraphs")
     elif last_llm_error is not None and consecutive_llm_errors >= 2:
-        raise ImportError_(f"weave model failed: {last_llm_error}") from None
+        raise ImportError_(
+            f"weave model failed: {last_llm_error}",
+            status_code=getattr(last_llm_error, "status_code", None),
+            retryable=not getattr(last_llm_error, "fatal", False),
+        ) from None
     else:
         pieces = resolved.split_sentences(wanted[0])
         result.notes.append(f"falling back to sentence-by-sentence weaving ({len(pieces)} sentences)")
@@ -372,7 +376,11 @@ def _salvage_chunk_pieces(
             result.notes.append(f"piece {idx} failed: {exc}")
             log.warning("weave %s piece %d/%d failed: %s", chunk_label or "chunk", idx, len(pieces), exc)
             if getattr(exc, "fatal", False) or piece_errors >= 2:
-                raise ImportError_(f"weave model failed: {exc}") from None
+                raise ImportError_(
+                    f"weave model failed: {exc}",
+                    status_code=getattr(exc, "status_code", None),
+                    retryable=not getattr(exc, "fatal", False),
+                ) from None
             salvaged.append(piece)
             continue
         parts = _split_paragraphs(response.text)
@@ -471,7 +479,11 @@ def weave_chunk(
             result.notes.append(f"attempt {attempt}: {exc}")
             log.warning("weave %s attempt %d failed: %s", chunk_label or "chunk", attempt, exc)
             if getattr(exc, "fatal", False):
-                raise ImportError_(f"weave model rejected the request: {exc}") from None
+                raise ImportError_(
+                    f"weave model rejected the request: {exc}",
+                    status_code=getattr(exc, "status_code", None),
+                    retryable=not getattr(exc, "fatal", False),
+                ) from None
             feedback = None
             if consecutive_llm_errors >= 2:
                 break

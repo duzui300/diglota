@@ -190,7 +190,7 @@ export function jobCard(job) {
 async function retryJobById(jobId, host = null) {
   const job = jobState.get(jobId);
   const rp = job && job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
-  if (!job?.retryable || !rp || (!rp.url && !rp.text)) {
+  if (!job?.retryable || !rp || (!rp.url && !rp.text && !rp.html)) {
     toast('This job cannot be retried automatically. Switch to Paste instead.', 'err');
     return;
   }
@@ -198,12 +198,14 @@ async function retryJobById(jobId, host = null) {
     method: 'POST',
     body: {
       url: rp.url || null,
+      html: rp.html || null,
       text: rp.text || null,
       source_url: rp.source_url || null,
       title_hint: rp.title_hint || null,
       level: rp.level || null,
       ratio: rp.ratio ?? null,
       weave: rp.weave || null,
+      language_pair: rp.language_pair || job.language_pair || null,
     },
   });
   const fresh = await api(`/api/jobs/${encodeURIComponent(response.job_id)}`);
