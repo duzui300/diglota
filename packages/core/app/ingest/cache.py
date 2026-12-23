@@ -5,9 +5,9 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 
+from ..cache_keys import cache_key
 from ..languages import LanguagePair
 from ..levels import Level, Weave, resolve_weave
-from ..tutor import cache_key
 from .models import _clean_deck_words, _focus_target
 
 

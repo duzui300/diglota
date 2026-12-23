@@ -6,7 +6,9 @@ import logging
 from collections.abc import Iterator
 from typing import Any
 
-from .languages import DEFAULT_PAIR, DEFAULT_PAIR_ID, LanguagePair, normalize_ipa, spanish_to_ipa
+from .cache_keys import PROMPT_VERSION as PROMPT_VERSION
+from .cache_keys import cache_key as cache_key
+from .languages import DEFAULT_PAIR, LanguagePair, normalize_ipa, spanish_to_ipa
 from .llm import LLMClient, LLMError
 
 log = logging.getLogger("diglot.tutor")
@@ -43,24 +45,6 @@ Always respond with a single compact JSON object containing exactly these keys:
   "related": ["up to 3 useful related forms, e.g. base form or key inflections"]
 }}
 Keep every field concise and accurate. Output JSON only."""
-
-PROMPT_VERSION = {
-    "gloss": 2,
-    "explain": 2,
-    "translate": 1,
-    "focus": 1,
-    "weave": 5,
-    "anchors": 1,
-    "cloze": 1,
-}
-
-
-def cache_key(feature: str, *parts: str, pair: str | LanguagePair | None = None) -> str:
-    """A cache key that changes when the prompt (or non-default language pair) changes."""
-    pair_id = pair.id if isinstance(pair, LanguagePair) else (pair or DEFAULT_PAIR_ID)
-    if pair_id and pair_id != DEFAULT_PAIR_ID:
-        return ":".join([feature, f"v{PROMPT_VERSION.get(feature, 1)}", pair_id, *parts])
-    return ":".join([feature, f"v{PROMPT_VERSION.get(feature, 1)}", *parts])
 
 
 def _count_answer_units(text: str, pair: LanguagePair | None) -> int:

@@ -7,12 +7,12 @@ import re
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from ..errors import OperationCancelled
 from ..fetch import FetchError, count_source_units
 from ..languages import LanguagePair, join_sentences
-from ..llm import LLMResult
+from ..llm import LLMClient, LLMResult
 
 log = logging.getLogger("diglot.ingest")
 
@@ -40,8 +40,41 @@ MIN_PARAGRAPH_WORDS = 30
 MIN_LENGTH_RATIO = 0.72
 
 
+@runtime_checkable
+class WeaveClientContext(Protocol):
+    """Structural boundary for any LLM-backed weaving context (e.g. WeaveContext or Tutor)."""
+
+    @property
+    def client(self) -> Any: ...
+
+    @property
+    def pair(self) -> LanguagePair | None: ...
+
+
+@dataclass(frozen=True)
+class WeaveContext:
+    """Narrow LLM client and language pair context for article ingestion."""
+
+    client: Any
+    pair: LanguagePair | None = None
+
+
+def resolve_weave_context(
+    context: WeaveClientContext | LLMClient,
+    *,
+    pair: LanguagePair | None = None,
+) -> WeaveContext:
+    """Normalize a WeaveContext, Tutor-like object, or bare LLMClient into a WeaveContext."""
+    if isinstance(context, WeaveContext):
+        return WeaveContext(client=context.client, pair=pair or context.pair)
+    if hasattr(context, "client"):
+        return WeaveContext(client=context.client, pair=pair or getattr(context, "pair", None))
+    return WeaveContext(client=context, pair=pair)
+
+
 def _client_model(tutor: Any) -> str:
-    return str(getattr(getattr(tutor, "client", None), "model", "") or "").strip()
+    client = getattr(tutor, "client", tutor)
+    return str(getattr(client, "model", "") or "").strip()
 
 
 def _sample_text(text: str, max_chars: int) -> str:
