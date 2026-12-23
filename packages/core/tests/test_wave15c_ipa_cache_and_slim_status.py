@@ -410,3 +410,141 @@ assert.equal(ttsLangFor('target', null, composed), 'ja-JP');
         check=False,
     )
     assert proc.returncode == 0, f"Node verification failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_real_status_payload_lazily_hydrates_full_cross_pair_nlp_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    application, client = _make_client(tmp_path, monkeypatch)
+    try:
+        status_resp = client.get("/api/status")
+        assert status_resp.status_code == 200
+        assert len(status_resp.content) < 16_384
+        status_json = status_resp.text
+
+        langs_resp = client.get("/api/languages")
+        assert langs_resp.status_code == 200
+        langs_json = langs_resp.text
+    finally:
+        application.jobs.stop()
+        application.store.close()
+
+    repo_root = Path(__file__).resolve().parents[3]
+    lang_module = (repo_root / "packages/ui/static/js/lib/language.js").as_uri()
+    lang_state_module = (repo_root / "packages/ui/static/js/lib/language-state.js").as_uri()
+    vocab_actions_module = (repo_root / "packages/ui/static/js/views/reader/vocab-actions.js").as_uri()
+    script = f"""
+import assert from 'node:assert/strict';
+import {{
+  ensureLanguagePairDetails,
+  getLanguagePair,
+  hasFullLanguagePairMetadata,
+  hydrateLanguage,
+  isTargetStopword,
+  resolveLanguagePair,
+  selectionTarget,
+  splitSentencePieces,
+  stemWord,
+}} from {json.dumps(lang_module)};
+import {{ onLanguagePairChange }} from {json.dumps(lang_state_module)};
+import {{
+  isSpanMature,
+  normalizeKnownStages,
+  wordMastery,
+}} from {json.dumps(vocab_actions_module)};
+
+const status = JSON.parse(process.argv[1]);
+const languages = JSON.parse(process.argv[2]);
+
+hydrateLanguage(status);
+
+// Active pair (en-es) and its reverse (es-en) already have full profiles from status.language.
+assert.equal(getLanguagePair().id, 'en-es');
+assert.equal(hasFullLanguagePairMetadata('en-es'), true);
+assert.equal(hasFullLanguagePairMetadata('es-en'), true);
+assert.equal(hasFullLanguagePairMetadata('en-fr'), false);
+assert.equal(hasFullLanguagePairMetadata('fr-ja'), false);
+
+let fetchCount = 0;
+const fetcher = async (url) => {{
+  assert.equal(url, '/api/languages');
+  fetchCount += 1;
+  return languages;
+}};
+
+// Same-pair open must not fetch /api/languages.
+const samePair = await ensureLanguagePairDetails('en-es', fetcher);
+assert.equal(samePair.id, 'en-es');
+assert.equal(fetchCount, 0);
+
+// Concurrent cross-pair resolutions must deduplicate into a single /api/languages fetch
+// and must not mutate activePair or trigger pair-change listeners.
+let pairChangeEvents = 0;
+const unsub = onLanguagePairChange(() => {{ pairChangeEvents += 1; }});
+const [frPair, frJaPair] = await Promise.all([
+  ensureLanguagePairDetails('en-fr', fetcher),
+  ensureLanguagePairDetails('fr-ja', fetcher),
+]);
+unsub();
+
+assert.equal(fetchCount, 1);
+assert.equal(getLanguagePair().id, 'en-es');
+assert.equal(pairChangeEvents, 0);
+assert.equal(hasFullLanguagePairMetadata('en-fr'), true);
+assert.equal(hasFullLanguagePairMetadata('fr-ja'), true);
+
+// Verify full French NLP metadata & reader behaviors match full /api/languages profiles.
+assert.ok(frPair.target.stopwords.length > 100);
+assert.ok(Object.keys(frPair.target.stem_rules).length > 0);
+assert.ok(frPair.target.abbreviations.length > 0);
+assert.ok(frPair.target.accent_chars.length > 0);
+
+assert.equal(stemWord('pris', frPair), 'prend');
+assert.equal(isTargetStopword('pour', frPair), true);
+assert.deepEqual(
+  splitSentencePieces('Dr. Martin arrive. Il part.', frPair),
+  ['Dr. Martin arrive.', 'Il part.'],
+);
+assert.equal(selectionTarget('Il écrit', frPair), 'English');
+assert.deepEqual(
+  wordMastery('pris', normalizeKnownStages({{ stems: {{ prend: 'mature' }} }}), new Set(), frPair),
+  {{ stage: 'mature', due: false }},
+);
+assert.equal(
+  isSpanMature('Cette chat', normalizeKnownStages({{ lemmas: {{ chat: 'mature' }} }}), new Set(), frPair),
+  true,
+);
+
+// Composed cross-pair (fr-ja) also receives full base & target metadata.
+assert.equal(stemWord('食べました', frJaPair), '食べ');
+assert.ok(frJaPair.base.abbreviations.length > 0);
+
+// Subsequent slim /api/status re-hydration (e.g. refreshDuePill) must preserve full profiles
+// and avoid re-fetching /api/languages.
+hydrateLanguage(status);
+const frAfterStatus = resolveLanguagePair('en-fr');
+assert.equal(stemWord('pris', frAfterStatus), 'prend');
+assert.equal(isTargetStopword('pour', frAfterStatus), true);
+assert.deepEqual(
+  splitSentencePieces('Dr. Martin arrive. Il part.', frAfterStatus),
+  ['Dr. Martin arrive.', 'Il part.'],
+);
+assert.equal(selectionTarget('Il écrit', frAfterStatus), 'English');
+
+const dePair = await ensureLanguagePairDetails('en-de', fetcher);
+assert.equal(fetchCount, 1);
+assert.ok(dePair.target.stopwords.length > 0);
+assert.ok(Object.keys(dePair.target.stem_rules).length > 0);
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script, status_json, langs_json],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node verification failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+

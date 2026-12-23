@@ -3,17 +3,24 @@ import assert from 'node:assert/strict';
 
 import {
   activeReadingAids,
+  ensureLanguagePairDetails,
   foldForCompare,
   getLanguagePair,
+  hasFullLanguagePairMetadata,
   hydrateLanguage,
   isTargetLang,
+  isTargetStopword,
   isWordSpaced,
   minStemLength,
   minWordLength,
   pickVoiceFor,
   proseDirection,
+  resetFullProfileCache,
   resolveLanguagePair,
+  selectionTarget,
   setVoiceOverride,
+  splitSentencePieces,
+  stemWord,
   targetCode,
   targetDirAttr,
   targetLangAttr,
@@ -39,6 +46,11 @@ import {
   quickSaveWord,
   renderSentence,
 } from '../../packages/ui/static/js/views/reader.js';
+import {
+  isSpanMature,
+  normalizeKnownStages,
+  wordMastery,
+} from '../../packages/ui/static/js/views/reader/vocab-actions.js';
 import {
   acceptShared,
   buildShareTeachesHtml,
@@ -947,6 +959,187 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
       globalThis.fetch = origFetch;
       globalThis.document = origDoc;
       globalThis.window = origWin;
+    }
+  });
+
+  it('lazily fetches full /api/languages profiles for cross-pair NLP metadata and preserves them across slim /api/status re-hydration', async () => {
+    resetFullProfileCache();
+    const slimStatus = {
+      active_pair: 'en-es',
+      language: {
+        id: 'en-es',
+        label: 'Spanish in English',
+        base: {
+          ...EN_PROFILE,
+          abbreviations: ['Mr', 'Mrs', 'Dr'],
+          accent_chars: '',
+          stem_rules: { suffixes: ['ing', 'ed'] },
+          stopwords: ['the', 'and', 'in'],
+        },
+        target: {
+          ...ES_PROFILE,
+          abbreviations: ['Sr', 'Sra', 'Dr'],
+          accent_chars: 'áéíóúüñ',
+          stem_rules: { suffixes: ['ando', 'iendo'] },
+          stopwords: ['el', 'la', 'de'],
+        },
+      },
+      languages: [
+        {
+          id: 'en-es',
+          label: 'Spanish in English',
+          aliases: [],
+          base_code: 'en',
+          target_code: 'es',
+          base: { code: 'en', name: 'English' },
+          target: { code: 'es', name: 'Spanish' },
+        },
+        {
+          id: 'en-fr',
+          label: 'French in English',
+          aliases: [],
+          base_code: 'en',
+          target_code: 'fr',
+          base: { code: 'en', name: 'English' },
+          target: { code: 'fr', name: 'French' },
+        },
+      ],
+      profiles: [
+        {
+          code: 'en',
+          name: 'English',
+          native_name: 'English',
+          script: 'latin',
+          direction: 'ltr',
+          word_spaced: true,
+          min_word_length: 2,
+          min_stem_length: 3,
+          tts_locales: ['en-US', 'en'],
+          tts_rate: 1.0,
+          reading_aids: [],
+        },
+        {
+          code: 'es',
+          name: 'Spanish',
+          native_name: 'Español',
+          script: 'latin',
+          direction: 'ltr',
+          word_spaced: true,
+          min_word_length: 2,
+          min_stem_length: 3,
+          tts_locales: ['es-ES', 'es'],
+          tts_rate: 0.92,
+          reading_aids: [],
+        },
+        {
+          code: 'fr',
+          name: 'French',
+          native_name: 'Français',
+          script: 'latin',
+          direction: 'ltr',
+          word_spaced: true,
+          min_word_length: 2,
+          min_stem_length: 3,
+          tts_locales: ['fr-FR', 'fr'],
+          tts_rate: 0.94,
+          reading_aids: [{
+            id: 'ipa',
+            label: 'IPA',
+            kind: 'inline',
+            default_mode: 'off',
+            applies_to: 'target',
+            modes: ['off', 'on'],
+          }],
+        },
+      ],
+    };
+
+    const fullLanguagesPayload = {
+      active: 'en-es',
+      pairs: [
+        slimStatus.language,
+        {
+          id: 'en-fr',
+          label: 'French in English',
+          base: slimStatus.language.base,
+          target: {
+            ...FR_PROFILE,
+            min_word_length: 2,
+            min_stem_length: 3,
+            abbreviations: ['M', 'Mme', 'Dr'],
+            accent_chars: 'éèêëàâçùûôîï',
+            stem_rules: { irregulars: { pris: 'prend' }, suffixes: ['ment', 'tion'] },
+            stopwords: ['le', 'la', 'pour', 'cette', 'il'],
+          },
+        },
+      ],
+      profiles: [
+        slimStatus.language.base,
+        slimStatus.language.target,
+        {
+          ...FR_PROFILE,
+          min_word_length: 2,
+          min_stem_length: 3,
+          abbreviations: ['M', 'Mme', 'Dr'],
+          accent_chars: 'éèêëàâçùûôîï',
+          stem_rules: { irregulars: { pris: 'prend' }, suffixes: ['ment', 'tion'] },
+          stopwords: ['le', 'la', 'pour', 'cette', 'il'],
+        },
+      ],
+    };
+
+    try {
+      hydrateLanguage(slimStatus);
+      assert.equal(hasFullLanguagePairMetadata('en-es'), true);
+      assert.equal(hasFullLanguagePairMetadata('en-fr'), false);
+
+      let fetchCalls = 0;
+      const failOnceFetcher = async () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) throw new Error('temporary network error');
+        return fullLanguagesPayload;
+      };
+
+      // Same-pair needs 0 fetches.
+      await ensureLanguagePairDetails('en-es', failOnceFetcher);
+      assert.equal(fetchCalls, 0);
+
+      // Transient error falls back gracefully and allows retry.
+      const fallbackFr = await ensureLanguagePairDetails('en-fr', failOnceFetcher);
+      assert.equal(fetchCalls, 1);
+      assert.equal(fallbackFr.id, 'en-fr');
+      assert.equal(hasFullLanguagePairMetadata('en-fr'), false);
+
+      // Retry succeeds and hydrates full French NLP metadata without changing activePair.
+      const frPair = await ensureLanguagePairDetails('en-fr', failOnceFetcher);
+      assert.equal(fetchCalls, 2);
+      assert.equal(getLanguagePair().id, 'en-es');
+      assert.equal(hasFullLanguagePairMetadata('en-fr'), true);
+
+      assert.equal(stemWord('pris', frPair), 'prend');
+      assert.equal(isTargetStopword('pour', frPair), true);
+      assert.deepEqual(
+        splitSentencePieces('Dr. Martin arrive. Il part.', frPair),
+        ['Dr. Martin arrive.', 'Il part.'],
+      );
+      assert.equal(selectionTarget('Il écrit', frPair), 'English');
+      assert.deepEqual(
+        wordMastery('pris', normalizeKnownStages({ stems: { prend: 'mature' } }), new Set(), frPair),
+        { stage: 'mature', due: false },
+      );
+      assert.equal(
+        isSpanMature('Cette chat', normalizeKnownStages({ lemmas: { chat: 'mature' } }), new Set(), frPair),
+        true,
+      );
+
+      // Re-hydrating with a slim /api/status payload preserves cached full profiles.
+      hydrateLanguage(slimStatus);
+      const frAfterPoll = await ensureLanguagePairDetails('en-fr', failOnceFetcher);
+      assert.equal(fetchCalls, 2);
+      assert.equal(stemWord('pris', frAfterPoll), 'prend');
+      assert.equal(isTargetStopword('pour', frAfterPoll), true);
+    } finally {
+      resetFullProfileCache();
     }
   });
 });
