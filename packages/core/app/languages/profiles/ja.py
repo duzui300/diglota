@@ -233,4 +233,7 @@ JA_PROFILE = LanguageProfile(
     tokenizer=japanese_tokenize,
     stemmer=japanese_stem,
     stem_rules=_JA_STEM_RULES,
+    explain_headings=("意味", "文法", "注意点"),
+    byline_prefix="著者: ",
+    fallback_vocab_example="レッスン内で **{term}** を探して文脈の中で読んでみましょう。",
 )

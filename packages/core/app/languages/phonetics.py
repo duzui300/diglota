@@ -338,3 +338,19 @@ def deterministic_ipa(text: str | None, lang_code: str | None) -> str | None:
     if len(text) > _MAX_CACHEABLE_INPUT_LEN:
         return spanish_to_ipa(text) if code == "es" else french_to_ipa(text)
     return _deterministic_ipa_cached(text, code)
+
+
+def resolve_surface_ipa(
+    raw_ipa: str | None,
+    *,
+    term: str,
+    target_code: str,
+    allow_fallback: bool = True,
+) -> str | None:
+    """Normalize ``raw_ipa`` and optionally fall back to deterministic surface IPA."""
+    normalized = normalize_ipa(raw_ipa if isinstance(raw_ipa, str) else None)
+    if normalized:
+        return normalized
+    if allow_fallback:
+        return deterministic_ipa(term, target_code)
+    return None

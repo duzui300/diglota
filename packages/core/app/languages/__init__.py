@@ -11,7 +11,13 @@ from .pairs import (
     EN_ZH_PAIR,
     JA_KO_PAIR,
 )
-from .phonetics import deterministic_ipa, french_to_ipa, normalize_ipa, spanish_to_ipa
+from .phonetics import (
+    deterministic_ipa,
+    french_to_ipa,
+    normalize_ipa,
+    resolve_surface_ipa,
+    spanish_to_ipa,
+)
 from .profiles import (
     BUILTIN_PROFILES,
     DE_PROFILE,
@@ -48,6 +54,7 @@ from .registry import (
     resolve_language_name,
 )
 from .scripts import script_predicate
+from .text import is_quote_heavy, join_sentences, shorten_preview, strip_ruby_markup
 from .types import (
     CrossScriptSegmenter,
     DiglotSegmenter,
@@ -105,8 +112,10 @@ __all__ = [
     "get_pair_or_default",
     "get_profile",
     "get_registry",
+    "is_quote_heavy",
     "japanese_stem",
     "japanese_tokenize",
+    "join_sentences",
     "korean_stem",
     "list_pairs",
     "list_profiles",
@@ -114,8 +123,11 @@ __all__ = [
     "register_pair",
     "register_profile",
     "resolve_language_name",
+    "resolve_surface_ipa",
     "script_predicate",
+    "shorten_preview",
     "slugify_text",
     "spanish_stem",
     "spanish_to_ipa",
+    "strip_ruby_markup",
 ]

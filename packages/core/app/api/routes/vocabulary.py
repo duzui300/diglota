@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
-from ...languages import deterministic_ipa, get_pair_or_default
+from ...languages import deterministic_ipa, get_pair_or_default, resolve_surface_ipa
 from ...runtime import DECK_PAGE_LIMIT
 from ...storage.vocabulary import UndoReviewStatus
 from ...tutor import cache_key
@@ -167,10 +167,17 @@ def lookups(minimum: int = Query(default=2, ge=1, le=1000)) -> dict[str, Any]:
 def save_word(body: SaveWordBody) -> dict[str, Any]:
     application = get_app()
     pair_id = _pair_id_for_slug(application, body.article_slug)
+    pair = get_pair_or_default(pair_id)
+    resolved_ipa = resolve_surface_ipa(
+        body.ipa,
+        term=body.term,
+        target_code=pair.target.code,
+        allow_fallback=True,
+    )
     word = application.store.add_word(
         term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
         note=body.note, reading=body.reading, hanja=body.hanja,
-        ipa=body.ipa, pronunciation_note=body.pronunciation_note,
+        ipa=resolved_ipa, pronunciation_note=body.pronunciation_note,
         article_slug=body.article_slug, context=body.context,
         context_runs=[run.model_dump() for run in body.context_runs] if body.context_runs else None,
         language_pair=pair_id,
@@ -252,6 +259,15 @@ def update_word(word_id: int, body: UpdateWordBody) -> dict[str, Any]:
         key: (value.strip() or None) if isinstance(value, str) else value
         for key, value in raw_changes.items()
     }
+    if "ipa" in changes:
+        raw_ipa = changes["ipa"]
+        word_pair = get_pair_or_default(existing.get("language_pair"))
+        changes["ipa"] = resolve_surface_ipa(
+            raw_ipa if isinstance(raw_ipa, str) else None,
+            term=str(existing.get("term") or ""),
+            target_code=word_pair.target.code,
+            allow_fallback=raw_ipa is not None,
+        )
     if changes:
         application.store.update_word(word_id, **changes)
     updated = application.store.get_word(word_id, include_preview=False)

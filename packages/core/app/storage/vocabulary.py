@@ -32,9 +32,11 @@ _SEARCH_COLS = (
     "reading",
     "hanja",
     "ipa",
+    "pronunciation_note",
     "context",
     "article_slug",
 )
+_BACKFILL_AID_COLS = ("reading", "hanja", "ipa", "pronunciation_note")
 _SEARCH_DELIM = "\x1f"
 
 
@@ -187,42 +189,77 @@ class VocabularyRepo:
             reading=reading,
             hanja=hanja,
             ipa=ipa,
+            pronunciation_note=pronunciation_note,
             context=context,
             article_slug=article_slug,
         )
+        incoming_aids = {
+            "reading": reading,
+            "hanja": hanja,
+            "ipa": ipa,
+            "pronunciation_note": pronunciation_note,
+        }
+        backfilled = False
         with self._db.write() as conn:
             existing = conn.execute(
                 "SELECT * FROM words WHERE language_pair = ? AND lemma = ?",
                 (language_pair, key),
             ).fetchone()
             if existing:
+                backfill_updates: dict[str, Any] = {}
+                for col in _BACKFILL_AID_COLS:
+                    current_val = existing[col]
+                    incoming_val = incoming_aids[col]
+                    if (
+                        (current_val is None or not str(current_val).strip())
+                        and isinstance(incoming_val, str)
+                        and incoming_val.strip()
+                    ):
+                        backfill_updates[col] = incoming_val.strip()
+                if backfill_updates:
+                    merged = {col: existing[col] for col in _SEARCH_COLS}
+                    merged.update(backfill_updates)
+                    updates_with_search = {
+                        **backfill_updates,
+                        "search_text": build_word_search_text(merged),
+                    }
+                    clause = ", ".join(f"{col} = ?" for col in updates_with_search)
+                    conn.execute(
+                        f"UPDATE words SET {clause} WHERE id = ?",
+                        (*updates_with_search.values(), existing["id"]),
+                    )
+                    existing = conn.execute(
+                        "SELECT * FROM words WHERE id = ?", (existing["id"],)
+                    ).fetchone()
+                    backfilled = True
                 data = dict(existing)
                 data.pop("search_text", None)
                 data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
-                return data
-            cursor = conn.execute(
-                """INSERT INTO words (
-                       lemma, term, gloss, pos, note,
-                       reading, hanja, ipa, pronunciation_note,
-                       article_slug, context, context_runs, created_at, language_pair, search_text
-                   )
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    key, clean_term, gloss, pos, note,
-                    reading, hanja, ipa, pronunciation_note,
-                    article_slug, context, serialized_runs, stamp, language_pair, search_text,
-                ),
-            )
-            word_id = cursor.lastrowid
-            conn.execute(
-                "INSERT INTO cards (word_id, kind, state, due_at, language_pair) VALUES (?, 'recall', 'new', ?, ?)",
-                (word_id, stamp, language_pair),
-            )
-            row = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
-        self._notify_vocab_change(language_pair)
-        data = dict(row)
-        data.pop("search_text", None)
-        data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
+            else:
+                cursor = conn.execute(
+                    """INSERT INTO words (
+                           lemma, term, gloss, pos, note,
+                           reading, hanja, ipa, pronunciation_note,
+                           article_slug, context, context_runs, created_at, language_pair, search_text
+                       )
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        key, clean_term, gloss, pos, note,
+                        reading, hanja, ipa, pronunciation_note,
+                        article_slug, context, serialized_runs, stamp, language_pair, search_text,
+                    ),
+                )
+                word_id = cursor.lastrowid
+                conn.execute(
+                    "INSERT INTO cards (word_id, kind, state, due_at, language_pair) VALUES (?, 'recall', 'new', ?, ?)",
+                    (word_id, stamp, language_pair),
+                )
+                row = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
+                data = dict(row)
+                data.pop("search_text", None)
+                data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
+        if existing is None or backfilled:
+            self._notify_vocab_change(language_pair)
         return data
 
     @staticmethod
@@ -376,6 +413,15 @@ class VocabularyRepo:
                 ).fetchone()[0]
             )
         return int(self._db.conn.execute("SELECT COUNT(*) FROM words").fetchone()[0])
+
+    def review_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        if language_pair:
+            return int(
+                self._db.conn.execute(
+                    "SELECT COUNT(*) FROM reviews WHERE language_pair = ?", (language_pair,)
+                ).fetchone()[0]
+            )
+        return int(self._db.conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0])
 
     def known_terms(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> set[str]:
         if language_pair:

@@ -72,7 +72,17 @@ export function reviewEmptyHtml({ dueCount, savedCount, langLabel }) {
     </div>`;
 }
 
-export function reviewShellHtml({ dueCount, savedCount, langLabel, reviewMode, reviewAutoAudio, queueLength }) {
+const VALID_REVIEW_AID_MODES = new Set(['off', 'hint', 'show']);
+
+export function normalizeReviewAidMode(value) {
+  const mode = String(value || '').trim().toLowerCase();
+  return VALID_REVIEW_AID_MODES.has(mode) ? mode : 'hint';
+}
+
+export function reviewShellHtml({
+  dueCount, savedCount, langLabel, reviewMode, reviewAutoAudio, reviewAidMode = 'hint', queueLength,
+}) {
+  const aidMode = normalizeReviewAidMode(reviewAidMode);
   return `${subTabsHtml('review', { dueCount, savedCount })}
     <h1 class="sr-only">Review</h1>
     <div class="review-stage">
@@ -84,6 +94,17 @@ export function reviewShellHtml({ dueCount, savedCount, langLabel, reviewMode, r
           <button type="button" data-mode="produce" class="${reviewMode === 'produce' ? 'active' : ''}"
             aria-pressed="${reviewMode === 'produce' ? 'true' : 'false'}"
             title="Recall and type the ${escapeHtml(langLabel)} word">Produce</button>
+        </div>
+        <div class="segmented" role="group" aria-label="Reading aids" id="review-aid-mode">
+          <button type="button" data-aid-mode="off" class="${aidMode === 'off' ? 'active' : ''}"
+            aria-pressed="${aidMode === 'off' ? 'true' : 'false'}"
+            title="Hide reading aids on the card front">Off</button>
+          <button type="button" data-aid-mode="hint" class="${aidMode === 'hint' ? 'active' : ''}"
+            aria-pressed="${aidMode === 'hint' ? 'true' : 'false'}"
+            title="Show reading aids behind a hint button">Hint</button>
+          <button type="button" data-aid-mode="show" class="${aidMode === 'show' ? 'active' : ''}"
+            aria-pressed="${aidMode === 'show' ? 'true' : 'false'}"
+            title="Always show reading aids on the card front">Show</button>
         </div>
         <label class="toggle review-auto-audio" title="Speak each word automatically">
           <input type="checkbox" id="review-auto-audio" ${reviewAutoAudio ? 'checked' : ''}>
@@ -197,29 +218,32 @@ function buildProducePromptHtml(card, blank, langLabel) {
     ${card.note ? '<div class="small muted" style="margin-top:6px">Hint available after checking</div>' : ''}`;
 }
 
-function recogniseHintHtml(card) {
-  const hintBits = [
-    card.reading ? `<span class="card-aid-chip" ${targetTextAttrs()}>${escapeHtml(card.reading)}</span>` : '',
-    card.hanja ? `<span class="card-aid-chip" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
-  ].filter(Boolean).join('');
+function recogniseHintHtml(card, reviewAidMode = 'hint') {
+  const mode = normalizeReviewAidMode(reviewAidMode);
+  if (mode === 'off') return '';
+  const hintBits = aidChipsHtml(card);
   if (!hintBits) return '';
+  if (mode === 'show') {
+    return `<div class="card-aids">${hintBits}</div>`;
+  }
   return `<div class="card-aid-hint-wrap">
     <button type="button" class="btn ghost xs card-aid-hint-btn" id="card-aid-hint-btn" aria-expanded="false">Show reading hint</button>
     <div class="card-aid-hint" id="card-aid-hint" hidden>${hintBits}</div></div>`;
 }
 
-function buildRecognisePromptHtml(card) {
+function buildRecognisePromptHtml(card, reviewAidMode = 'hint') {
   const context = card.context ? highlightIn(card.context, card.term) : '';
   return `<div class="prompt" ${targetTextAttrs()}>${escapeHtml(card.term)}</div>
-    ${card.ipa ? `<div class="card-ipa">${escapeHtml(card.ipa)}</div>` : ''}
-    ${recogniseHintHtml(card)}
+    ${recogniseHintHtml(card, reviewAidMode)}
     ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
     ${context ? `<div class="context-row"><div class="context" ${targetTextAttrs()}>${context}</div>
       <button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" aria-label="Hear context sentence" title="Hear context sentence">Hear</button></div>` : ''}`;
 }
 
-export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, total }) {
-  const promptHtml = isProduce ? buildProducePromptHtml(card, blank, langLabel) : buildRecognisePromptHtml(card);
+export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, total, reviewAidMode = 'hint' }) {
+  const promptHtml = isProduce
+    ? buildProducePromptHtml(card, blank, langLabel)
+    : buildRecognisePromptHtml(card, reviewAidMode);
   const relearningBadge = card._relearning
     ? '<span class="chip relearning" title="Missed earlier in this session">Relearning</span>'
     : '';

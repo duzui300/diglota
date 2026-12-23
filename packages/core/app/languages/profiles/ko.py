@@ -241,4 +241,7 @@ KO_PROFILE = LanguageProfile(
     ),
     stemmer=korean_stem,
     stem_rules=_KO_STEM_RULES,
+    explain_headings=("의미", "문법", "주의"),
+    byline_prefix="작성: ",
+    fallback_vocab_example="레슨에서 **{term}**을(를) 찾아 문맥 속에서 읽어 보세요.",
 )

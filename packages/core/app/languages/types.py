@@ -129,6 +129,9 @@ class LanguageProfile:
     tts_locales: tuple[str, ...] = ()
     tts_rate: float = 1.0
     reading_aids: tuple[ReadingAid, ...] = ()
+    explain_headings: tuple[str, str, str] = ("Means", "Grammar", "Watch out")
+    byline_prefix: str = "By "
+    fallback_vocab_example: str = "Search the lesson for **{term}** and read it in place."
 
     # Optional pluggable callables for language-specific NLP.
     stemmer: Callable[[str], str] | None = field(default=None, repr=False, compare=False)

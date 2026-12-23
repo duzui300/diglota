@@ -149,6 +149,9 @@ class Store:
     def word_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         return self.vocab.word_count(language_pair=language_pair)
 
+    def review_count(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
+        return self.vocab.review_count(language_pair=language_pair)
+
     def known_terms(self, *, language_pair: str | None = DEFAULT_PAIR_ID) -> set[str]:
         return self.vocab.known_terms(language_pair=language_pair)
 

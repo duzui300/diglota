@@ -15,6 +15,7 @@ from ..languages import (
     LanguagePair,
     get_pair_or_default,
     get_registry,
+    list_profiles,
     slugify_text,
 )
 from .anchors import _parse_grammar, _parse_vocab_box, _strip_ruby
@@ -84,14 +85,53 @@ def _normalise(text: str) -> str:
     return re.sub(r"[^\w]+", " ", unicodedata.normalize("NFKC", text).lower()).strip()
 
 
-def _drop_repeated_front_matter(blocks: list[Block], title: str | None, author: str | None) -> list[Block]:
+def _strip_byline_prefix(text: str, pair: LanguagePair | None = None) -> str | None:
+    """Strip a recognized byline prefix (English or localized) and return the author text."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return None
+    prefixes: list[str] = []
+    if pair is not None and pair.base.byline_prefix:
+        prefixes.append(pair.base.byline_prefix)
+    for profile in list_profiles():
+        if profile.byline_prefix:
+            prefixes.append(profile.byline_prefix)
+    prefixes.append("By ")
+    seen: set[str] = set()
+    low = stripped.lower()
+    for raw_prefix in prefixes:
+        key = raw_prefix.lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        if low.startswith(key):
+            rest = stripped[len(raw_prefix) :].strip()
+            if rest:
+                return rest
+        trimmed_prefix = raw_prefix.strip()
+        if trimmed_prefix and trimmed_prefix[-1] in ":：" and low.startswith(trimmed_prefix.lower()):
+            rest = stripped[len(trimmed_prefix) :].strip()
+            if rest:
+                return rest
+    return None
+
+
+def _drop_repeated_front_matter(
+    blocks: list[Block],
+    title: str | None,
+    author: str | None,
+    *,
+    pair: LanguagePair | None = None,
+) -> list[Block]:
     """Remove the title, byline, and date the body repeats from the front matter."""
     out = list(blocks)
     if out and out[0].kind == "h" and title and _normalise(out[0].plain) == _normalise(title):
         out.pop(0)
     if out and out[0].kind == "byline" and author:
-        byline = _normalise(re.sub(r"^by\s+", "", out[0].plain, flags=re.I))
-        if byline and (_normalise(author).startswith(byline) or byline.startswith(_normalise(author))):
+        stripped = _strip_byline_prefix(out[0].plain, pair)
+        byline = _normalise(stripped if stripped is not None else re.sub(r"^by\s+", "", out[0].plain, flags=re.I))
+        norm_author = _normalise(author)
+        if byline and (norm_author.startswith(byline) or byline.startswith(norm_author)):
             out.pop(0)
     if out and out[0].kind == "date":
         out.pop(0)
@@ -231,7 +271,7 @@ def _handle_front_matter_line(state: _ArticleParseState, line: str, stripped: st
 def _handle_bold_body_line(state: _ArticleParseState, inner: str) -> bool:
     """Classify a full-line ``**...**`` directive in the body; return True if consumed."""
     base_code = state.resolved_pair.base.code
-    if inner.lower().startswith("by "):
+    if _strip_byline_prefix(inner, state.resolved_pair) is not None:
         _flush_paragraph(state)
         state.body.append(Block(kind="byline", spans=[Span(lang=base_code, text=inner)]))
         return True
@@ -336,7 +376,7 @@ def parse_article(
     if not state.body or title is None:
         return None
     vocab, grammar = _finalize_anchors(state)
-    body = _drop_repeated_front_matter(state.body, title, state.author)
+    body = _drop_repeated_front_matter(state.body, title, state.author, pair=state.resolved_pair)
     return Article(
         slug=_slugify(title, fallback_slug),
         title=title,

@@ -8,7 +8,7 @@ import {
 } from '../lib/language.js';
 import { hasOpenOverlay } from '../lib/focus.js';
 import {
-  buildCardStageHtml, cardAidsAnswerHtml, formatDuration,
+  buildCardStageHtml, cardAidsAnswerHtml, formatDuration, normalizeReviewAidMode,
   reviewEmptyHtml, reviewGradesHtml, reviewShellHtml, reviewSummaryHtml,
 } from './study-tabs.js';
 
@@ -19,6 +19,7 @@ export { openCardsWithQuery, viewCards } from './cards.js';
 
 let reviewMode = store.get('reviewMode', 'recognise');
 let reviewAutoAudio = Boolean(store.get('reviewAutoAudio', false));
+let reviewAidMode = normalizeReviewAidMode(store.get('reviewAidMode', 'hint'));
 let renderGeneration = 0;
 let reviewAbortController = null;
 let reviewFetchGen = 0;
@@ -167,7 +168,7 @@ export async function viewReview() {
   }
 
   view.innerHTML = reviewShellHtml({
-    dueCount, savedCount, langLabel, reviewMode, reviewAutoAudio, queueLength: session.queue.length,
+    dueCount, savedCount, langLabel, reviewMode, reviewAutoAudio, reviewAidMode, queueLength: session.queue.length,
   });
 
   $$('[data-mode]', view).forEach((button) => button.addEventListener('click', () => {
@@ -175,6 +176,12 @@ export async function viewReview() {
     store.set('reviewMode', reviewMode);
     syncToggleGroup($$('[data-mode]', view), (b) => b.dataset.mode === reviewMode);
     renderCard({ focusPrimary: true });
+  }));
+  $$('[data-aid-mode]', view).forEach((button) => button.addEventListener('click', () => {
+    reviewAidMode = normalizeReviewAidMode(button.dataset.aidMode);
+    store.set('reviewAidMode', reviewAidMode);
+    syncToggleGroup($$('[data-aid-mode]', view), (b) => b.dataset.aidMode === reviewAidMode);
+    if (!session.revealed) renderCard();
   }));
   $('#review-auto-audio').addEventListener('change', (event) => {
     reviewAutoAudio = event.target.checked;
@@ -349,7 +356,7 @@ function renderCard({ focusPrimary = false, passiveAutoAudio = false } = {}) {
   const isProduce = reviewMode === 'produce';
   const blank = isProduce && card.context ? blankOut(card.context, card.term) : null;
   stage.innerHTML = buildCardStageHtml(card, {
-    isProduce, blank, langLabel: targetName(), index: session.index, total: session.queue.length,
+    isProduce, blank, langLabel: targetName(), index: session.index, total: session.queue.length, reviewAidMode,
   });
   wireCardInteractions(stage, card, { isProduce, blank, generation, focusPrimary, passiveAutoAudio });
 }

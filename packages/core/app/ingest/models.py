@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from ..errors import OperationCancelled
 from ..fetch import FetchError, count_source_units
-from ..languages import LanguagePair
+from ..languages import LanguagePair, join_sentences
 from ..llm import LLMResult
 
 log = logging.getLogger("diglot.ingest")
@@ -83,17 +83,9 @@ def _count_units(text: str, pair: LanguagePair | None = None) -> int:
     return pair.base.count_units(source)
 
 
-def _join_sentences(sentences: Sequence[str]) -> str:
-    out: list[str] = []
-    for sent in sentences:
-        piece = sent.strip()
-        if not piece:
-            continue
-        if out and not out[-1].endswith(("。", "！", "？", "」", "』")):
-            out.append(" " + piece)
-        else:
-            out.append(piece)
-    return "".join(out)
+def _join_sentences(sentences: Sequence[str], *, pair: LanguagePair | None = None) -> str:
+    word_spaced = False if (pair is not None and not pair.base.word_spaced) else None
+    return join_sentences(sentences, word_spaced=word_spaced)
 
 
 def _prioritize_taught(items: Sequence[str], text: str, *, limit: int = 50) -> tuple[list[str], int]:

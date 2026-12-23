@@ -270,4 +270,7 @@ ES_PROFILE = LanguageProfile(
     ),
     stemmer=spanish_stem,
     stem_rules=_ES_STEM_RULES,
+    explain_headings=("Significado", "Gramática", "Cuidado"),
+    byline_prefix="Por ",
+    fallback_vocab_example="Busca **{term}** en la lección y léelo en contexto.",
 )

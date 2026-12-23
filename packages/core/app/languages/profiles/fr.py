@@ -250,4 +250,7 @@ FR_PROFILE = LanguageProfile(
     ),
     stemmer=french_stem,
     stem_rules=_FR_STEM_RULES,
+    explain_headings=("Sens", "Grammaire", "Attention"),
+    byline_prefix="Par ",
+    fallback_vocab_example="Cherchez **{term}** dans la leçon et lisez-le en contexte.",
 )
