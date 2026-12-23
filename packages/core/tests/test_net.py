@@ -2123,3 +2123,174 @@ def test_pool_pinned_https_connection_factory_and_unvalidated_key():
     assert unvalidated.value.code == "ssrf_blocked"
 
 
+# ----------------------------------------- net/redirect.py policy & handler paths --
+
+
+def test_normalize_redirect_location_scheme_empty_path_and_invalid_url():
+    from app.net.redirect import normalize_redirect_location
+
+    with pytest.raises(NetError) as bad_scheme:
+        normalize_redirect_location("https://example.com/a", "ftp://example.com/file")
+    assert bad_scheme.value.code == "invalid_url"
+
+    assert normalize_redirect_location("https://example.com/a", "https://other.example") == "https://other.example/"
+
+    with pytest.raises(NetError) as bad_url:
+        normalize_redirect_location("https://example.com/a", "http://[::1")
+    assert bad_url.value.code == "invalid_url"
+
+
+def test_validate_redirect_target_pinning_hop_limit_and_loop_detection(monkeypatch: pytest.MonkeyPatch):
+    from app.net import redirect as redirect_mod
+    from app.net.policy import ValidatedUrl
+    from app.net.redirect import validate_redirect_target
+
+    fake_addrs = ((socket.AF_INET, ("93.184.216.34", 443)),)
+
+    def fake_validate_public_url(url: str, *, resolve_dns: bool = True) -> ValidatedUrl:
+        import urllib.parse
+
+        parsed = urllib.parse.urlparse(url)
+        return ValidatedUrl(
+            parsed=parsed,
+            host=parsed.hostname or "other.example",
+            port=parsed.port or 443,
+            addresses=fake_addrs,
+        )
+
+    monkeypatch.setattr(redirect_mod, "validate_public_url", fake_validate_public_url)
+
+    pinned: dict[tuple[str, int], tuple[tuple[int, tuple[Any, ...]], ...]] = {}
+    policy = HttpPolicy(allow_private=False, max_redirects=2)
+    visited: dict[str, int] = {}
+
+    decision = validate_redirect_target(
+        current_url="https://example.com/a",
+        new_url="https://other.example/b",
+        method="GET",
+        status_code=302,
+        policy=policy,
+        pinned_targets=pinned,
+        hop_count=0,
+        visited=visited,
+    )
+    assert decision.cross_origin is True
+    assert decision.hop_count == 1
+    assert pinned[("other.example", 443)] == fake_addrs
+
+    # Exceeding max_redirects
+    with pytest.raises(NetError) as too_many:
+        validate_redirect_target(
+            current_url="https://example.com/a",
+            new_url="https://other.example/c",
+            method="GET",
+            status_code=302,
+            policy=policy,
+            pinned_targets=pinned,
+            hop_count=2,
+            visited=visited,
+        )
+    assert too_many.value.code == "too_many_redirects"
+    assert too_many.value.status_code == 302
+
+    # Redirect loop detection (visited count reaches max_repeats)
+    loop_visited = {"https://other.example/loop": 3}
+    with pytest.raises(NetError) as loop_err:
+        validate_redirect_target(
+            current_url="https://example.com/a",
+            new_url="https://other.example/loop",
+            method="GET",
+            status_code=302,
+            policy=HttpPolicy(allow_private=True, max_redirects=10),
+            pinned_targets={},
+            hop_count=0,
+            visited=loop_visited,
+            max_repeats=4,
+        )
+    assert loop_err.value.code == "too_many_redirects"
+    assert "loop" in str(loop_err.value).lower()
+
+
+def test_safe_redirect_handler_uri_fallback_none_req_close_error_and_cross_origin_stripping(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from app.net.redirect import _build_opener, _SafeRedirectHandler
+
+    policy = HttpPolicy(allow_private=True, strip_auth_on_cross_origin=True, use_ephemeral_cookies=True)
+    handler = _SafeRedirectHandler(policy=policy, pinned_targets={})
+
+    opened: list[urllib.request.Request] = []
+
+    class _FakeParent:
+        def open(self, req: urllib.request.Request, timeout: float | None = None) -> str:
+            opened.append(req)
+            return "ok"
+
+    handler.parent = _FakeParent()  # type: ignore[assignment]
+
+    class _ExplodingFP:
+        def close(self) -> None:
+            raise OSError("close failed")
+
+    # Missing both location and uri -> returns None
+    req0 = urllib.request.Request("https://origin-a.example/start", method="GET")
+    assert handler.http_error_302(req0, _ExplodingFP(), 302, "Found", {}) is None
+
+    # uri header fallback + cross-origin auth-header stripping + fp.close() error tolerance
+    req1 = urllib.request.Request(
+        "https://origin-a.example/start",
+        headers={"Authorization": "Bearer top-secret", "Cookie": "sid=abc", "X-Keep": "1"},
+        method="GET",
+    )
+    req1.add_unredirected_header("Authorization", "Bearer unredirected-secret")
+    result = handler.http_error_302(
+        req1,
+        _ExplodingFP(),
+        302,
+        "Found",
+        {"uri": "https://origin-b.example/next"},
+    )
+    assert result == "ok"
+    assert len(opened) == 1
+    next_req = opened[0]
+    assert next_req.full_url == "https://origin-b.example/next"
+    assert all(k.lower() not in ("authorization", "cookie") for k in next_req.headers)
+    assert all(k.lower() not in ("authorization", "cookie") for k in next_req.unredirected_hdrs)
+    assert next_req.headers.get("X-keep") == "1"
+
+    # 307 preserves method & body via build_redirect_request and strips cross-origin auth
+    req307 = urllib.request.Request(
+        "https://origin-a.example/post",
+        data=b'{"x":1}',
+        headers={"Authorization": "Bearer secret-307", "Content-Type": "application/json"},
+        method="POST",
+    )
+    direct_req = handler.redirect_request(
+        req307,
+        _ExplodingFP(),
+        307,
+        "Temporary Redirect",
+        {},
+        "https://origin-b.example/post2",
+    )
+    assert direct_req is not None
+    assert direct_req.get_method() == "POST"
+    assert direct_req.data == b'{"x":1}'
+    assert all(k.lower() != "authorization" for k in direct_req.headers)
+
+    # When super().redirect_request returns None, http_error_302 returns None
+    monkeypatch.setattr(urllib.request.HTTPRedirectHandler, "redirect_request", lambda *a, **k: None)
+    assert (
+        handler.http_error_302(
+            req0,
+            _ExplodingFP(),
+            302,
+            "Found",
+            {"location": "https://origin-a.example/after"},
+        )
+        is None
+    )
+
+    # _build_opener attaches HTTPCookieProcessor when use_ephemeral_cookies=True
+    opener = _build_opener(policy, pinned_targets={})
+    assert any(isinstance(h, urllib.request.HTTPCookieProcessor) for h in opener.handlers)

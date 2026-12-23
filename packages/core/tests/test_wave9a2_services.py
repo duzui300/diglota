@@ -562,3 +562,111 @@ def test_srs_and_vocabulary_sql_share_exact_stage_thresholds(tmp_path: Path) -> 
         }
     finally:
         application.store.close()
+
+
+def test_import_service_helpers_edge_cases_and_legacy_normalization(tmp_path: Path) -> None:
+    from app.services import imports as imports_mod
+    from app.services.imports import (
+        _bounded_retry_html,
+        _collect_weave_candidates,
+        _is_card_due,
+        _rank_review_lemmas,
+        _source_job_metadata,
+        job_title,
+    )
+
+    assert not hasattr(imports_mod, "_legacy_job_metadata")
+
+    # _bounded_retry_html empty/whitespace and oversized
+    assert _bounded_retry_html("") is None
+    assert _bounded_retry_html("   ") is None
+    assert _bounded_retry_html("x" * (512 * 1024 + 1)) is None
+
+    # job_title malformed URL fallback
+    assert job_title("http://[::1", None) == "http://[::1"
+
+    # _is_card_due edge cases: missing due_at / zero reps, invalid ISO date, naive timestamp
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    assert _is_card_due({"reps": 0, "lapses": 0, "due_at": "2026-05-01T00:00:00+00:00"}, now) is False
+    assert _is_card_due({"reps": 1, "lapses": 0, "due_at": "not-an-iso-date"}, now) is False
+    assert _is_card_due({"reps": 1, "lapses": 0, "due_at": "2026-05-01T00:00:00"}, now) is True
+    assert _is_card_due({"reps": 1, "lapses": 0, "due_at": "2026-07-01T00:00:00"}, now) is False
+
+    # _collect_weave_candidates blank lemma skip & _rank_review_lemmas dedupe + limit
+    mature, candidates, mature_seen = _collect_weave_candidates(
+        [{"lemma": "   ", "term": "", "stage": "mature"}],
+        now,
+    )
+    assert mature == []
+    assert candidates == []
+    assert mature_seen == set()
+
+    ranked = _rank_review_lemmas(
+        [(3, 2, "casa"), (2, 1, "CASA"), (1, 1, "perro"), (1, 0, "gato")],
+        exclude_keys=set(),
+        limit=2,
+    )
+    assert ranked == ["casa", "perro"]
+
+    # _source_job_metadata oversized HTML falls back to source_url (or None if no source_url)
+    oversized_html = "<p>" + ("a" * (512 * 1024 + 10)) + "</p>"
+    base_params = {"level": "B1", "ratio": 0.25, "weave": "word", "language_pair": "en-es"}
+    label_with_url, retry_with_url = _source_job_metadata(
+        HtmlSource(html=oversized_html, source_url="https://example.com/big", title_hint="Big"),
+        None,
+        base_params,
+    )
+    assert label_with_url == "Big"
+    assert retry_with_url == {"source_url": "https://example.com/big", "title_hint": "Big", **base_params}
+
+    _, retry_no_url = _source_job_metadata(
+        HtmlSource(html=oversized_html, source_url="", title_hint="Big"),
+        None,
+        base_params,
+    )
+    assert retry_no_url is None
+
+    # Legacy keyword inputs to ImportService.start_import normalize through _source_job_metadata
+    # and worker-time missing weave tutor raises LLMError.
+    application = _make_app(tmp_path)
+    try:
+        submitted: list[dict[str, Any]] = []
+
+        class StubJobs:
+            def submit(self, **kwargs: Any) -> Any:
+                submitted.append(kwargs)
+                return SimpleNamespace(id="job-legacy", status="queued", **kwargs)
+
+        tutor_holder: list[Any] = [object()]
+        service = ImportService(
+            settings=application.settings,
+            store=application.store,
+            library=application.library,
+            jobs=StubJobs(),  # type: ignore[arg-type]
+            weave_cache=application.weave_cache,
+            get_active_pair=lambda: application.active_pair,
+            get_weave_tutor=lambda: tutor_holder[0],
+        )
+
+        # Legacy html=
+        service.start_import(None, "Captured", html="<p>hello</p>", source_url="https://example.com/h")
+        assert submitted[-1]["retry_params"]["html"] == "<p>hello</p>"
+        assert submitted[-1]["retry_params"]["source_url"] == "https://example.com/h"
+
+        # Legacy text=
+        service.start_import(None, None, text="My Pasted Heading\n\nBody text.")
+        assert submitted[-1]["title"].startswith("My Pasted Heading, pasted text.")
+        assert submitted[-1]["retry_params"]["text"] == "My Pasted Heading\n\nBody text."
+
+        # Legacy url=
+        service.start_import("https://example.com/legacy-article", None)
+        assert submitted[-1]["retry_params"]["url"] == "https://example.com/legacy-article"
+
+        # Worker-time missing tutor check
+        work_fn = submitted[-1]["work"]
+        tutor_holder[0] = None
+        with pytest.raises(LLMError, match="weave model is not configured"):
+            work_fn(lambda *_a, **_k: None)
+    finally:
+        application.store.close()
+
