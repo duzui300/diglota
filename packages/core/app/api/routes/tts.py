@@ -11,7 +11,6 @@ from fastapi.responses import Response
 from ...config import is_local_base_url, parse_tts_voices, url_origin, validate_base_url
 from ...tts import (
     TTS_PRESETS,
-    TTSError,
     clear_remote_voices_cache,
     default_voice_for_lang,
     probe_remote_voices,
@@ -183,23 +182,19 @@ def tts_speak(body: TTSSpeakBody) -> Response:
         provider=endpoint.provider,
     )
     cache = application.tts_cache
-    try:
-        result = synthesize_speech(
-            base_url=endpoint.base_url,
-            api_key=endpoint.api_key,
-            model=endpoint.model,
-            voice=voice,
-            text=body.text,
-            speed=body.speed,
-            response_format=body.response_format,
-            provider=endpoint.provider,
-            lang=body.lang,
-            proxy=application.settings.proxy or None,
-            cache=cache,
-        )
-    except TTSError as exc:
-        status = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 502
-        raise HTTPException(status, str(exc)) from None
+    result = synthesize_speech(
+        base_url=endpoint.base_url,
+        api_key=endpoint.api_key,
+        model=endpoint.model,
+        voice=voice,
+        text=body.text,
+        speed=body.speed,
+        response_format=body.response_format,
+        provider=endpoint.provider,
+        lang=body.lang,
+        proxy=application.settings.proxy or None,
+        cache=cache,
+    )
 
     return Response(
         content=result.audio,
@@ -264,24 +259,20 @@ def tts_test(body: TTSTestBody) -> Response:
     text = (body.text or "").strip() or sample_sentence_for(lang)
 
     started = time.perf_counter()
-    try:
-        result = synthesize_speech(
-            base_url=base_url,
-            api_key=api_key,
-            model=model,
-            voice=voice,
-            text=text,
-            speed=1.0,
-            response_format="mp3",
-            provider=provider,
-            lang=lang,
-            proxy=application.settings.proxy or None,
-            timeout=12.0,
-            cache=None,
-        )
-    except TTSError as exc:
-        status = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 502
-        raise HTTPException(status, str(exc)) from None
+    result = synthesize_speech(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        voice=voice,
+        text=text,
+        speed=1.0,
+        response_format="mp3",
+        provider=provider,
+        lang=lang,
+        proxy=application.settings.proxy or None,
+        timeout=12.0,
+        cache=None,
+    )
 
     latency_ms = int((time.perf_counter() - started) * 1000)
     return Response(

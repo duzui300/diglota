@@ -82,6 +82,12 @@ export function createApiClient({ baseUrl = '', extraHeaders = {}, fetchImpl } =
       const error = new Error(formatErrorDetail(detail, response.status));
       error.status = response.status;
       error.data = data;
+      const bodyRequestId = data && typeof data.request_id === 'string' ? data.request_id.trim() : '';
+      const headerRequestId = typeof response.headers?.get === 'function'
+        ? String(response.headers.get('X-Request-ID') || '').trim()
+        : '';
+      const requestId = bodyRequestId || headerRequestId;
+      if (requestId) error.requestId = requestId;
       throw error;
     }
     return data;

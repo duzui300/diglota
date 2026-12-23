@@ -46,6 +46,14 @@ function formatError(err) {
     if (typeof err.code === 'string' && err.code.trim()) {
       out.code = truncate(err.code, 64);
     }
+    const rawRequestId = typeof err.requestId === 'string' && err.requestId.trim()
+      ? err.requestId
+      : (err.data && typeof err.data.request_id === 'string' && err.data.request_id.trim()
+        ? err.data.request_id
+        : '');
+    if (rawRequestId) {
+      out.requestId = truncate(rawRequestId, 64);
+    }
     if (Object.keys(out).length > 0) return out;
   }
   return { message: truncate(err, MAX_MESSAGE_CHARS) };

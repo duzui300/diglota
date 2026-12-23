@@ -756,6 +756,8 @@ def probe_remote_voices(
     probe: RemoteVoicesProbe | None = None
     ttl = REMOTE_VOICES_NEGATIVE_TTL_SECONDS
     started = time.perf_counter()
+    raw_origin = url_origin(cleaned_url)
+    origin = f"{raw_origin[0]}://{raw_origin[1]}:{raw_origin[2]}" if raw_origin else "<unknown>"
     try:
         try:
             response = net.http_request(
@@ -771,10 +773,17 @@ def probe_remote_voices(
                     parsed = _normalize_voice_list(data)
                 except (ValueError, json.JSONDecodeError) as exc:
                     parsed = []
+                    sanitized = _sanitize_secret(str(exc), api_key)
+                    log.warning(
+                        "TTS voice discovery returned invalid JSON from %s (%s): %s",
+                        origin,
+                        norm_provider,
+                        sanitized,
+                    )
                     probe = RemoteVoicesProbe(
                         voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
                         reachable=False,
-                        error=f"Invalid voice list response from server: {exc}",
+                        error=f"Invalid voice list response from server: {sanitized}",
                         fallback_used=True,
                         latency_ms=elapsed_ms,
                     )
@@ -788,6 +797,11 @@ def probe_remote_voices(
                     )
                     ttl = REMOTE_VOICES_TTL_SECONDS
                 elif probe is None:
+                    log.debug(
+                        "TTS voice discovery at %s (%s) returned HTTP 200 with no voices; using defaults",
+                        origin,
+                        norm_provider,
+                    )
                     probe = RemoteVoicesProbe(
                         voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
                         reachable=True,
@@ -797,6 +811,13 @@ def probe_remote_voices(
                     )
             else:
                 err_msg = _extract_error_detail(response.body or b"", response.status, api_key)
+                log.warning(
+                    "TTS voice discovery failed at %s (%s) with HTTP %d: %s",
+                    origin,
+                    norm_provider,
+                    response.status,
+                    err_msg,
+                )
                 probe = RemoteVoicesProbe(
                     voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
                     reachable=False,
@@ -806,19 +827,33 @@ def probe_remote_voices(
                 )
         except net.NetError as exc:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
+            err_msg = _format_tts_error(exc, api_key)
+            log.warning(
+                "TTS voice discovery network error at %s (%s): %s",
+                origin,
+                norm_provider,
+                err_msg,
+            )
             probe = RemoteVoicesProbe(
                 voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
                 reachable=False,
-                error=_format_tts_error(exc, api_key),
+                error=err_msg,
                 fallback_used=True,
                 latency_ms=elapsed_ms,
             )
         except Exception as exc:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
+            err_msg = _sanitize_secret(f"{type(exc).__name__}: {exc}", api_key)
+            log.warning(
+                "TTS voice discovery unexpected error at %s (%s): %s",
+                origin,
+                norm_provider,
+                err_msg,
+            )
             probe = RemoteVoicesProbe(
                 voices=[dict(v) for v in OPENAI_DEFAULT_VOICES],
                 reachable=False,
-                error=_sanitize_secret(f"{type(exc).__name__}: {exc}", api_key),
+                error=err_msg,
                 fallback_used=True,
                 latency_ms=elapsed_ms,
             )

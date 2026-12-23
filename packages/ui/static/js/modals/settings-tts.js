@@ -1,5 +1,6 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import {
   DEFAULT_BROWSER_NEURAL_MODEL,
   ESTIMATED_MODEL_SIZE_MB,
@@ -533,7 +534,9 @@ async function runRemoteTtsTest(provider, role, chosenVoice, langCode, sampleTex
       try { URL.revokeObjectURL(url); } catch {}
       announce('Voice sample playback failed.', { politeness: 'assertive' });
     };
-    await audio.play().catch(() => {});
+    await audio.play().catch((err) => {
+      logWarn('settings-tts', 'Voice sample playback failed', err);
+    });
     ttsTestResult.className = 'settings-test-result ok';
     ttsTestResult.textContent = `✓ Sample synthesized${latency ? ` in ${latency} ms` : ''}`;
   } catch (err) {
@@ -956,7 +959,9 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
           try { URL.revokeObjectURL(url); } catch {}
           announce('Browser neural sample playback failed.', { politeness: 'assertive' });
         };
-        await audio.play().catch(() => {});
+        await audio.play().catch((err) => {
+          logWarn('settings-tts', 'Browser neural voice sample playback failed', err);
+        });
         ttsTestResult.className = 'settings-test-result ok';
         ttsTestResult.textContent = `✓ Sample synthesized locally in ${elapsed} ms`;
       } catch (err) {

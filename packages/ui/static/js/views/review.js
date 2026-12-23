@@ -1,5 +1,6 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { prefs, refreshDuePill, registerRouteCleanup, setActiveTab, statusInfo, store } from '../lib/state.js';
 import { cancelSpeech, speak, speakBilingualText } from '../lib/speech.js';
 import {
@@ -261,7 +262,9 @@ function upgradeClozeFromTutor(card, generation) {
     host.className = 'cloze-sentence';
     setTargetLang(host);
     host.innerHTML = escapeHtml(res.sentence).replace('_____', '<span class="blank">_____</span>');
-  }).catch(() => {});
+  }).catch((err) => {
+    logWarn('review', 'Failed to upgrade cloze prompt from tutor', err);
+  });
 }
 
 function wireProduceInteractions(stage, card, { blank, generation }) {

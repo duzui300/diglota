@@ -18,7 +18,8 @@ known-first-party = ["app", "diglota_win"]
 [tool.mypy]
 python_version = "3.12"
 mypy_path = ["packages/core", "packages/win"]
-files = ["packages/core/app"]
+files = ["packages/core/app", "packages/web"]
+check_untyped_defs = true
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
