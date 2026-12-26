@@ -208,9 +208,15 @@ class UninstallerApp:
             common.remove_uninstall_entry()
             self.events.put(("done", self.kept, existed))
         except common.SetupError as exc:
-            self.events.put(("error", str(exc)))
+            log_path = common.log_setup_error("uninstaller", exc, self.target)
+            detail = f"{exc}\nLog: {log_path}" if log_path else str(exc)
+            self.events.put(("error", detail))
         except Exception as exc:
-            self.events.put(("error", f"{type(exc).__name__}: {exc}"))
+            log_path = common.log_setup_error("uninstaller", exc, self.target)
+            detail = f"{type(exc).__name__}: {exc}"
+            if log_path:
+                detail += f"\nLog: {log_path}"
+            self.events.put(("error", detail))
 
     def _poll(self) -> None:
         try:
@@ -278,7 +284,12 @@ def _relaunch_from_temp(target: Path, silent: bool, keep: bool) -> int | None:
         try:
             result = subprocess.run(child, creationflags=_NO_WINDOW,
                                     capture_output=True, text=True)
-        except OSError:
+        except OSError as exc:
+            log_path = common.log_setup_error("uninstaller (temp relaunch)", exc, target)
+            detail = f"{type(exc).__name__}: {exc}"
+            if log_path:
+                detail += f" (details in {log_path})"
+            common.say(f"Diglota could not relaunch the uninstaller: {detail}", error=True)
             return 1
         # A windowed child's stdout is not the parent's terminal; relay it so a
         # script calling `Uninstall.exe --silent` still sees the outcome. The
@@ -290,7 +301,12 @@ def _relaunch_from_temp(target: Path, silent: bool, keep: bool) -> int | None:
         return result.returncode
     try:
         subprocess.Popen(child, close_fds=True)
-    except OSError:
+    except OSError as exc:
+        log_path = common.log_setup_error("uninstaller (temp relaunch)", exc, target)
+        detail = f"{type(exc).__name__}: {exc}"
+        if log_path:
+            detail += f" (details in {log_path})"
+        common.say(f"Diglota could not relaunch the uninstaller: {detail}", error=True)
         return 1
     return 0
 
@@ -320,7 +336,16 @@ def remove_silently(target: Path, keep: bool) -> int:
         common.remove_shortcuts()
         common.remove_uninstall_entry()
     except common.SetupError as exc:
-        common.say(f"Diglota was not removed: {exc}", error=True)
+        log_path = common.log_setup_error("uninstaller (silent)", exc, target)
+        detail = f"{exc} (details in {log_path})" if log_path else str(exc)
+        common.say(f"Diglota was not removed: {detail}", error=True)
+        return 1
+    except Exception as exc:
+        log_path = common.log_setup_error("uninstaller (silent)", exc, target)
+        detail = f"{type(exc).__name__}: {exc}"
+        if log_path:
+            detail += f" (details in {log_path})"
+        common.say(f"Diglota was not removed: {detail}", error=True)
         return 1
     _finish_installed_copy(target, keep)
     where = "Your lessons and settings were kept." if keep else "Its folder was deleted."

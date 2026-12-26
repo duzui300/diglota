@@ -23,8 +23,11 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import tempfile
 import threading
 import time
+import traceback
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -51,6 +54,7 @@ if TYPE_CHECKING:
 SPLASH_SIZE = (720, 520)
 
 log = logging.getLogger("diglot.desktop")
+_ACTIVE_LOG_PATH: Path | None = None
 
 
 def _workspace_root() -> Path:
@@ -110,22 +114,29 @@ class Bridge:
 def _boot(state: DesktopState) -> None:
     log.info("boot thread entered; waiting for the splash to load")
     window = state.window
-    if not state.splash_loaded.wait(10):
-        log.warning("splash never reported loaded; starting the engine anyway")
+    try:
+        if not state.splash_loaded.wait(10):
+            log.warning("splash never reported loaded; starting the engine anyway")
 
-    _ensure_core_path()
-    from app.api import create_app, set_shutdown_hook
+        _ensure_core_path()
+        from app.api import create_app, set_shutdown_hook
 
-    asgi_app = create_app()
-    set_shutdown_hook(asgi_app, state.request_quit)
-    engine = Engine(state.settings, asgi_app=asgi_app)
-    state.engine = engine
-    log.info("starting the engine")
-    ok = engine.start()
-    if not ok:
-        log.error("engine did not start: %s", engine.error)
+        asgi_app = create_app()
+        set_shutdown_hook(asgi_app, state.request_quit)
+        engine = Engine(state.settings, asgi_app=asgi_app)
+        state.engine = engine
+        log.info("starting the engine")
+        ok = engine.start()
+        if not ok:
+            log.error("engine did not start: %s", engine.error)
+            _js(window, "window.diglota && window.diglota.fail({}, {})".format(
+                json.dumps(engine.error or "No reason was reported."),
+                json.dumps(str(state.log_path))))
+            return
+    except Exception as exc:
+        log.exception("desktop boot failed")
         _js(window, "window.diglota && window.diglota.fail({}, {})".format(
-            json.dumps(engine.error or "No reason was reported."),
+            json.dumps(f"{type(exc).__name__}: {exc}"),
             json.dumps(str(state.log_path))))
         return
 
@@ -157,6 +168,8 @@ def _boot(state: DesktopState) -> None:
 
 
 def _js(window: Any, code: str) -> None:
+    if window is None:
+        return
     try:
         window.evaluate_js(code)
     except Exception:
@@ -180,6 +193,7 @@ def _remember_theme(window: Any, state: DesktopState) -> None:
 # -- logging and the last word on failure --------------------------------- #
 
 def _setup_logging(settings: Settings) -> Path:
+    global _ACTIVE_LOG_PATH
     _ensure_core_path()
     from app.logging_setup import configure_logging
 
@@ -194,6 +208,7 @@ def _setup_logging(settings: Settings) -> Path:
         console=False,
         redirect_stdio="missing",
     )
+    _ACTIVE_LOG_PATH = path
     return path
 
 
@@ -258,15 +273,42 @@ def main() -> int:
     return 0
 
 
+def _write_fallback_log(exc: BaseException) -> Path | None:
+    """Write a crash record directly to disk when normal logging is not yet active."""
+    candidates = [
+        WORKSPACE / "data" / "desktop.log",
+        Path(tempfile.gettempdir()) / "diglota-desktop.log",
+    ]
+    timestamp = datetime.now(UTC).isoformat(timespec="seconds")
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    entry = f"[{timestamp}] desktop app failed: {type(exc).__name__}: {exc}\n{tb}\n"
+    for candidate in candidates:
+        try:
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            with open(candidate, "a", encoding="utf-8") as handle:
+                handle.write(entry)
+            return candidate
+        except OSError:
+            continue
+    return None
+
+
 def run() -> int:
     """Entry point that never dies silently: a windowed build has no console, so a
     startup failure writes the log and shows the one message it can."""
+    global _ACTIVE_LOG_PATH
+    _ACTIVE_LOG_PATH = None
     try:
         return main()
     except BaseException as exc:
         log.exception("desktop app failed")
-        _message_box(f"Diglota could not start.\n\n{type(exc).__name__}: {exc}\n\n"
-                     f"The details are in:\n{WORKSPACE / 'data' / 'desktop.log'}")
+        log_path = _ACTIVE_LOG_PATH
+        if log_path is None:
+            log_path = _write_fallback_log(exc)
+        message = f"Diglota could not start.\n\n{type(exc).__name__}: {exc}"
+        if log_path is not None:
+            message += f"\n\nThe details are in:\n{log_path}"
+        _message_box(message)
         return 1
 
 

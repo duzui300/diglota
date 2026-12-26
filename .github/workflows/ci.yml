@@ -46,8 +46,8 @@ jobs:
       - name: Run unit tests with core coverage gate
         run: python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs
 
-      - name: Report Windows shell coverage (non-blocking)
-        run: python -m pytest packages/win/tests --cov=packages/win --cov-report=term-missing -q -rs
+      - name: Run Windows package tests with coverage gate
+        run: python -m pytest packages/win/tests --cov=packages/win --cov-report=term-missing --cov-fail-under=65 -q -rs
 
   quality:
     name: Quality & extension packaging
