@@ -1,4 +1,5 @@
-import { $, $$, escapeHtml, toast } from './lib/dom.js';
+import { $, $$, escapeHtml } from './lib/dom.js';
+import { toast } from './lib/toast.js';
 import { api, invalidateGlossary } from './lib/api.js';
 import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
 import { onLibraryChanged, onPairChanged, onReaderPairChanged, onVocabChanged } from './lib/events.js';

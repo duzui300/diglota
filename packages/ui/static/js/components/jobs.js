@@ -1,4 +1,5 @@
-import { $, $$, announce, toast } from '../lib/dom.js';
+import { $, $$, announce } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { logError } from '../lib/diag.js';

@@ -199,7 +199,8 @@ globalThis.document = {
 };
 
 const { setBackgroundInert, restoreFocus, trapTab } = await importLocal('packages/ui/static/js/lib/focus.js');
-const { announce, toast } = await importLocal('packages/ui/static/js/lib/dom.js');
+const { announce } = await importLocal('packages/ui/static/js/lib/dom.js');
+const { toast } = await importLocal('packages/ui/static/js/lib/toast.js');
 
 // 1. Background inert + aria-hidden fallback + exclusions (#toasts, live regions, script)
 setBackgroundInert(modal, true);

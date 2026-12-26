@@ -3,10 +3,12 @@
  * highlighting backed by speech-engine.js and state.js:store.
  */
 
-import { announce, extractPlainText, toast } from './dom.js';
+import { PUNCT_ONLY_RE, joinRunText, sentenceRuns as extractSentenceRuns } from './bilingual-runs.js';
+import { announce, extractPlainText } from './dom.js';
 import { logWarn } from './diag.js';
-import { isNonSpacedRole, isWordSpaced, targetName } from './language.js';
+import { targetName } from './language.js';
 import { store } from './state.js';
+import { toast } from './toast.js';
 import {
   RATE_STEPS,
   abortTtsController,
@@ -40,10 +42,6 @@ import {
   updateTtsConfig,
   useNeuralTts,
 } from './speech-engine.js';
-
-const PUNCT_ONLY_RE = /^[\p{P}\p{S}\s]+$/u;
-const CLOSING_PUNCT_RE = /^[.,!?;:)\]}”’»。、！？）」』】）…]+/;
-const OPENING_PUNCT_RE = /[([{“‘«（「『【（¡¿]$/;
 
 const DEFAULT_READER_PRESENTER = Object.freeze({
   getSentences: () => [],
@@ -183,71 +181,8 @@ function highlight(node, { paused = false } = {}) {
   readerPresenter.highlightSentence(prevNode, node, { paused });
 }
 
-function joinRunText(existing, addition, role) {
-  if (!existing) return addition;
-  if (!addition) return existing;
-  const pair = getSpeechPair();
-  const nonSpaced = !isWordSpaced(role, pair) || isNonSpacedRole(role, `${existing}${addition}`, pair);
-  if (nonSpaced) return `${existing}${addition}`;
-  if (CLOSING_PUNCT_RE.test(addition) || OPENING_PUNCT_RE.test(existing)) {
-    return `${existing}${addition}`;
-  }
-  return `${existing} ${addition}`;
-}
-
-/* Join adjacent same-language spans cleanly: no ASCII spaces in non-spaced scripts,
- * merge punctuation-only spans into adjacent runs, and skip standalone punctuation. */
-export function sentenceRuns(sentence, { targetOnly = false } = {}) {
-  const runs = [];
-  let pendingLeadingText = '';
-  let pendingLeadingNodes = [];
-
-  const children = sentence && sentence.children ? Array.from(sentence.children) : [];
-  for (const child of children) {
-    if (
-      child.classList?.contains('gloss')
-      || child.classList?.contains('sent-play')
-      || child.classList?.contains('reading-aid')
-      || child.classList?.contains('ipa-cue')
-    ) continue;
-
-    const role = child.classList?.contains('es') ? 'target' : 'base';
-    if (targetOnly && role !== 'target') continue;
-
-    const text = extractPlainText(child);
-    if (!text) continue;
-
-    if (PUNCT_ONLY_RE.test(text)) {
-      const last = runs[runs.length - 1];
-      if (last) {
-        last.text = joinRunText(last.text, text, last.role);
-        last.nodes.push(child);
-      } else {
-        pendingLeadingText = pendingLeadingText ? `${pendingLeadingText}${text}` : text;
-        pendingLeadingNodes.push(child);
-      }
-      continue;
-    }
-
-    let piece = text;
-    const nodes = [child];
-    if (pendingLeadingText) {
-      piece = joinRunText(pendingLeadingText, piece, role);
-      nodes.unshift(...pendingLeadingNodes);
-      pendingLeadingText = '';
-      pendingLeadingNodes = [];
-    }
-
-    const last = runs[runs.length - 1];
-    if (last && last.role === role) {
-      last.text = joinRunText(last.text, piece, role);
-      last.nodes.push(...nodes);
-    } else {
-      runs.push({ role, text: piece, nodes });
-    }
-  }
-
-  return runs.filter((run) => run.text && !PUNCT_ONLY_RE.test(run.text));
+export function sentenceRuns(sentence, { targetOnly = false, pair = getSpeechPair() } = {}) {
+  return extractSentenceRuns(sentence, { targetOnly, pair });
 }
 
 function warnNeuralFallbackOnce(err) {
@@ -777,7 +712,7 @@ export function speak(text, roleOrOptions = 'target') {
   speakViaWebSpeech(cleaned, role, rate, isValid, webSpeechOpts);
 }
 
-function normalizeBilingualRuns(runs) {
+function normalizeBilingualRuns(runs, pair = getSpeechPair()) {
   if (!Array.isArray(runs) || !runs.length) return [];
   const out = [];
   for (const item of runs) {
@@ -787,7 +722,7 @@ function normalizeBilingualRuns(runs) {
     if (!role || !text || PUNCT_ONLY_RE.test(text)) continue;
     const last = out[out.length - 1];
     if (last && last.role === role) {
-      last.text = joinRunText(last.text, text, role);
+      last.text = joinRunText(last.text, text, role, pair);
     } else {
       out.push({ role, text });
     }
@@ -811,13 +746,13 @@ function inferBilingualRuns(text, { term = '', pair = null } = {}) {
       if (!trimmed) continue;
       if (PUNCT_ONLY_RE.test(trimmed)) {
         const last = runs[runs.length - 1];
-        if (last) last.text = joinRunText(last.text, trimmed, last.role);
+        if (last) last.text = joinRunText(last.text, trimmed, last.role, effectivePair);
         continue;
       }
       const role = resolveSpeakRole(trimmed, 'auto', effectivePair);
       const last = runs[runs.length - 1];
       if (last && last.role === role) {
-        last.text = joinRunText(last.text, trimmed, role);
+        last.text = joinRunText(last.text, trimmed, role, effectivePair);
       } else {
         runs.push({ role, text: trimmed });
       }
@@ -875,7 +810,7 @@ export async function speakBilingualText(
 ) {
   const cleaned = String(text ?? '').trim();
   const effectivePair = pair || getSpeechPair();
-  const normalizedRuns = normalizeBilingualRuns(runs);
+  const normalizedRuns = normalizeBilingualRuns(runs, effectivePair);
   const plan = runsMatchText(normalizedRuns, cleaned)
     ? normalizedRuns
     : inferBilingualRuns(cleaned, { term, pair: effectivePair });

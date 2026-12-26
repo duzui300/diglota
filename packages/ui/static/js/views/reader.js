@@ -1,4 +1,5 @@
-import { $, $$, announce, escapeHtml, hostOf, safeHttpUrl, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, hostOf, safeHttpUrl } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api, ensureGlossary } from '../lib/api.js';
 import { runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js';
 import { logWarn } from '../lib/diag.js';

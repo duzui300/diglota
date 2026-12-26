@@ -3,7 +3,7 @@
  * construction, and a unified retry/fallback/watchdog runner.
  */
 
-import { toast } from './dom.js';
+import { toast } from './toast.js';
 import { logWarn } from './diag.js';
 import {
   baseName,

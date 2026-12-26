@@ -1,4 +1,5 @@
-import { $, $$, announce, clearFieldError, escapeHtml, setFieldError, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, clearFieldError, escapeHtml, setFieldError, syncToggleGroup } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { onSwitchToPaste } from '../lib/events.js';

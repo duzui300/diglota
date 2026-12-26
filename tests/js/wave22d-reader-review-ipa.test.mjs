@@ -12,7 +12,7 @@ import {
   wordMastery,
 } from '../../packages/ui/static/js/views/reader/vocab-actions.js';
 import { createReaderKeydownHandler } from '../../packages/ui/static/js/views/reader/shortcuts.js';
-import { extractSelectionBilingual } from '../../packages/ui/static/js/lib/dom.js';
+import { extractSelectionBilingual } from '../../packages/ui/static/js/lib/bilingual-runs.js';
 import { resolveSelectionTranslateTarget } from '../../packages/ui/static/js/components/selection-bar.js';
 import { paintEntry } from '../../packages/ui/static/js/components/lookup-popover.js';
 import {

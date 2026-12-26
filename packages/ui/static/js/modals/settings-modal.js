@@ -1,4 +1,6 @@
-import { $, $$, announce, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { bindConfirmAction } from '../lib/confirm-action.js';
+import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { clearRecentErrors, getRecentErrors, logWarn } from '../lib/diag.js';

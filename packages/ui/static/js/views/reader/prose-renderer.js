@@ -1,4 +1,6 @@
-import { STRIP_AID_SELECTOR, escapeHtml, mdInline } from '../../lib/dom.js';
+import { extractContextRuns } from '../../lib/bilingual-runs.js';
+import { STRIP_AID_SELECTOR, escapeHtml } from '../../lib/dom.js';
+import { mdInline } from '../../lib/markdown.js';
 import {
   SENTENCE_END,
   activeReadingAids,
@@ -390,31 +392,7 @@ export function textOffsetWithin(root, node) {
   return -1;
 }
 
-export function extractContextRuns(clone, start, end) {
-  const runs = [];
-  const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
-  let pos = 0;
-  let current;
-  while ((current = walker.nextNode())) {
-    const raw = current.textContent || '';
-    const nextPos = pos + raw.length;
-    if (nextPos > start && pos < end) {
-      const piece = raw.slice(Math.max(0, start - pos), Math.min(raw.length, end - pos)).replace(/\s+/g, ' ').trim();
-      if (piece) {
-        const role = current.parentElement?.closest('.es') ? 'target' : 'base';
-        const last = runs[runs.length - 1];
-        if (last && last.role === role) {
-          last.text = `${last.text} ${piece}`.replace(/\s+([.,!?;:)\]}”’»。、！？）」』】）])/g, '$1');
-        } else {
-          runs.push({ role, text: piece });
-        }
-      }
-    }
-    pos = nextPos;
-    if (pos >= end) break;
-  }
-  return runs;
-}
+export { extractContextRuns };
 
 export function sentenceContextAround(node) {
   const paragraph = node.closest('.sent') || node.closest('p, li, blockquote') || node.parentElement;

@@ -190,7 +190,8 @@ test('dom.js bindConfirmAction is timeout-free and setFieldError guards aria-inv
     },
   };
 
-  const { bindConfirmAction, setFieldError } = await importLocal('packages/ui/static/js/lib/dom.js');
+  const { bindConfirmAction } = await importLocal('packages/ui/static/js/lib/confirm-action.js');
+  const { setFieldError } = await importLocal('packages/ui/static/js/lib/dom.js');
 
   // setFieldError sets aria-invalid on native inputs, not role="button" divs.
   setFieldError(inputEl, errorEl, 'Bad input');

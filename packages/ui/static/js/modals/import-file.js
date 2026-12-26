@@ -1,4 +1,5 @@
-import { $, announce, clearFieldError, escapeHtml, toast } from '../lib/dom.js';
+import { $, announce, clearFieldError, escapeHtml } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';

@@ -1,4 +1,5 @@
-import { $, $$, announce, escapeHtml, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { emitWordSaved } from '../lib/events.js';

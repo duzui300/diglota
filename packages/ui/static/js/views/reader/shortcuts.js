@@ -1,4 +1,6 @@
-import { extractSelectionBilingual, extractSelectionPlainText, toast } from '../../lib/dom.js';
+import { extractSelectionBilingual } from '../../lib/bilingual-runs.js';
+import { extractSelectionPlainText } from '../../lib/dom.js';
+import { toast } from '../../lib/toast.js';
 import { hasOpenOverlay } from '../../lib/focus.js';
 import { baseName, targetName } from '../../lib/language.js';
 import { prefs, savePref } from '../../lib/state.js';

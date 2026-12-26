@@ -1,4 +1,5 @@
-import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onLibraryChanged, onPairChanged, onVocabChanged } from '../lib/events.js';
