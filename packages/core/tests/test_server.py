@@ -578,10 +578,8 @@ def test_ensure_glossary_builds_outside_lock_and_drops_stale_swap(server, monkey
     t.start()
     assert build_started.wait(timeout=5), "slow_build never started"
 
-    # While build is running, _glossary_lock is NOT held and self.glossary is still populated.
-    acquired = server._glossary_lock.acquire(timeout=0.5)
-    assert acquired, "_glossary_lock was held during Glossary.build()"
-    server._glossary_lock.release()
+    # While build is running, the glossary cache lock is NOT held and self.glossary is still populated.
+    assert server.glossary_cache.is_lock_free(timeout=0.5), "glossary lock was held during Glossary.build()"
     assert len(server.glossary) > 0
     assert server.glossary.lookup("anales") is not None
 
@@ -592,9 +590,8 @@ def test_ensure_glossary_builds_outside_lock_and_drops_stale_swap(server, monkey
     assert not t.is_alive()
 
     # The stale build must not have overwritten the invalidated state.
-    assert server._glossary_pair == ""
-    assert server._glossary_revision == -1
-    assert server._glossary_deck == -1
+    assert not server.glossary_cache.is_cached(server.active_pair.id)
+    assert server.glossary_cache.cached_revisions(server.active_pair.id) is None
 
     # Restoring normal build allows the next ensure_glossary() to build fresh with the new word.
     monkeypatch.setattr(Glossary, "build", orig_build)
