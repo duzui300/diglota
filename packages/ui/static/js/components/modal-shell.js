@@ -1,4 +1,5 @@
 import { $ } from '../lib/dom.js';
+import { logWarn } from '../lib/diag.js';
 import {
   focusFirst,
   restoreFocus,
@@ -14,7 +15,11 @@ function runModalOnClose() {
   const fn = modalOnClose;
   modalOnClose = null;
   if (typeof fn === 'function') {
-    try { fn(); } catch {}
+    try {
+      fn();
+    } catch (err) {
+      logWarn('modal-shell', 'Modal onClose callback failed', err);
+    }
   }
 }
 

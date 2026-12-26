@@ -77,6 +77,7 @@ export async function playPreviewBlob({
       resultEl.textContent = formatSuccess(loaded);
     }
   } catch (err) {
+    logWarn('settings-tts', 'Voice preview failed', err);
     const errText = err?.message || fallbackError;
     if (resultEl) {
       resultEl.className = 'settings-test-result err';
@@ -172,11 +173,23 @@ export async function runRemoteTtsTest(provider, role, chosenVoice, langCode, sa
       });
       if (!res.ok) {
         let detail = `HTTP ${res.status}`;
+        let data = null;
         try {
-          const data = await res.json();
+          data = await res.json();
           if (data?.detail) detail = data.detail;
-        } catch {}
-        throw new Error(detail);
+        } catch (err) {
+          logWarn('settings-tts', 'Failed to parse TTS test error response', err, { status: res.status });
+        }
+        const error = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+        error.status = res.status;
+        if (data && typeof data === 'object') error.data = data;
+        const bodyRequestId = data && typeof data.request_id === 'string' ? data.request_id.trim() : '';
+        const headerRequestId = typeof res.headers?.get === 'function'
+          ? String(res.headers.get('X-Request-ID') || '').trim()
+          : '';
+        const requestId = bodyRequestId || headerRequestId;
+        if (requestId) error.requestId = requestId;
+        throw error;
       }
       return { blob: await res.blob(), latency: res.headers.get('X-TTS-Latency-Ms') };
     },

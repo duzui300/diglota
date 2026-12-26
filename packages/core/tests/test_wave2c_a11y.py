@@ -755,7 +755,7 @@ try {
   })()`);
   assert.equal(spinnerAnim, 'none', `Expected .spinner animationName=none under reduced motion, got ${spinnerAnim}`);
 
-  // 3. options.html has <main> landmark wrapping both cards
+  // 3. options.html has <main> landmark wrapping all cards
   await send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/options.html` });
   await new Promise((r) => setTimeout(r, 250));
   const optionsInfo = await evaluate(`(() => {
@@ -763,10 +763,12 @@ try {
     return {
       hasMain: Boolean(main),
       cardsInMain: main ? main.querySelectorAll(':scope > section.card').length : 0,
+      totalCards: document.querySelectorAll('section.card').length,
     };
   })()`);
   assert.equal(optionsInfo.hasMain, true, 'options.html must have <main> inside .wrap');
-  assert.equal(optionsInfo.cardsInMain, 2, 'options.html <main> must wrap both section.card elements');
+  assert.equal(optionsInfo.cardsInMain, 3, 'options.html <main> must wrap all section.card elements');
+  assert.equal(optionsInfo.cardsInMain, optionsInfo.totalCards, 'all section.card elements must live inside <main>');
 
   ws.close();
   console.log('wave6c chromium 360px layout + a11y checks passed');

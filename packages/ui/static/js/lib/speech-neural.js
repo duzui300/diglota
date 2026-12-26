@@ -394,14 +394,25 @@ async function fetchRemoteTtsBlob({ text, roleKey, voice, lang, pair, signal, is
   if (!res.ok) {
     if (isStale()) throw createAbortError();
     let detail = `HTTP ${res.status}`;
+    let data = null;
     try {
-      const data = await res.json();
+      data = await res.json();
       if (data?.detail) detail = data.detail;
     } catch (err) {
       logWarn('speech', 'Failed to parse TTS error response', err, { status: res.status });
     }
     if (isStale()) throw createAbortError();
-    throw new Error(detail);
+    const error = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    error.status = res.status;
+    if (data && typeof data === 'object') error.data = data;
+    const bodyRequestId = data && typeof data.request_id === 'string' ? data.request_id.trim() : '';
+    const headerRequestId = typeof res.headers?.get === 'function'
+      ? String(res.headers.get('X-Request-ID') || '').trim()
+      : '';
+    const requestId = bodyRequestId || headerRequestId;
+    if (requestId) error.requestId = requestId;
+    logWarn('speech', 'Remote TTS request failed', error, { status: res.status });
+    throw error;
   }
   return res.blob();
 }

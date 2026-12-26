@@ -462,6 +462,22 @@ function startSpeculativeEspeak() {
   return promise;
 }
 
+const MAX_WORKER_STACK_CHARS = 800;
+
+function formatWorkerError(err, fallbackMessage) {
+  const name = typeof err?.name === 'string' && err.name.trim() ? err.name.trim() : 'Error';
+  const message = typeof err?.message === 'string' && err.message.trim()
+    ? err.message.trim()
+    : fallbackMessage;
+  const rawStack = typeof err?.stack === 'string' ? err.stack.trim() : '';
+  const stack = rawStack.length > MAX_WORKER_STACK_CHARS
+    ? `${rawStack.slice(0, MAX_WORKER_STACK_CHARS - 1)}…`
+    : rawStack;
+  const payload = { error: message, name };
+  if (stack) payload.stack = stack;
+  return payload;
+}
+
 self.addEventListener('message', async (event) => {
   const msg = event?.data || {};
   const { type, id } = msg;
@@ -492,7 +508,7 @@ self.addEventListener('message', async (event) => {
       self.postMessage({
         type: 'error',
         id,
-        error: err?.message || 'Failed to load Kokoro ONNX model.',
+        ...formatWorkerError(err, 'Failed to load Kokoro ONNX model.'),
       });
     }
     return;
@@ -539,7 +555,7 @@ self.addEventListener('message', async (event) => {
       self.postMessage({
         type: 'error',
         id,
-        error: err?.message || 'Browser neural synthesis failed.',
+        ...formatWorkerError(err, 'Browser neural synthesis failed.'),
       });
     }
   }

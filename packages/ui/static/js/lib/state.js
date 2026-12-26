@@ -24,15 +24,22 @@ export function registerShellHooks(hooks = {}) {
 
 export const store = {
   get(key, fallback) {
+    if (typeof localStorage === 'undefined') return fallback;
     try {
       const raw = localStorage.getItem(`diglot.${key}`);
       return raw === null ? fallback : JSON.parse(raw);
-    } catch {
+    } catch (err) {
+      logWarn('state', 'Failed to read preference from localStorage', err, { key });
       return fallback;
     }
   },
   set(key, value) {
-    try { localStorage.setItem(`diglot.${key}`, JSON.stringify(value)); } catch {}
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(`diglot.${key}`, JSON.stringify(value));
+    } catch (err) {
+      logWarn('state', 'Failed to save preference to localStorage', err, { key });
+    }
   },
 };
 
