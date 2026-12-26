@@ -169,6 +169,79 @@ export function syncActiveTab(name) {
   });
 }
 
+function setButtonLabel(id, text, title) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.title = title;
+}
+
+function syncModeButtonLabels(bName, tName) {
+  setButtonLabel('btn-mode-fade', `Fade ${bName}`, `Fade ${bName} so ${tName} stands out (F)`);
+  setButtonLabel('btn-mode-target', `${tName} only`, `Hide ${bName} and read only ${tName} (E)`);
+  setButtonLabel('player-target-only', `${tName} only`, `Read only ${tName} phrases aloud`);
+}
+
+function addProfileIfMissing(profileMap, prof) {
+  if (prof?.code && !profileMap.has(prof.code)) {
+    profileMap.set(prof.code, prof);
+  }
+}
+
+function collectShellProfiles(availableProfiles, availablePairs, activePair) {
+  const profileMap = new Map();
+  for (const prof of availableProfiles) {
+    if (prof && prof.code) profileMap.set(prof.code, prof);
+  }
+  for (const pair of availablePairs) {
+    addProfileIfMissing(profileMap, pair?.base);
+    addProfileIfMissing(profileMap, pair?.target);
+  }
+  addProfileIfMissing(profileMap, activePair?.base);
+  addProfileIfMissing(profileMap, activePair?.target);
+  return [...profileMap.values()];
+}
+
+function syncProfileSelects(availableProfiles, availablePairs, activePair) {
+  const baseSelect = document.getElementById('pair-base');
+  const targetSelect = document.getElementById('pair-target');
+  if (!baseSelect || !targetSelect) return;
+
+  const profiles = collectShellProfiles(availableProfiles, availablePairs, activePair);
+  const desired = profiles.map((p) => `${p.code}:${p.name}`).join('|');
+  if (baseSelect.dataset.profiles !== desired) {
+    const optionsHtml = profiles
+      .map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.name)}</option>`)
+      .join('');
+    baseSelect.innerHTML = optionsHtml;
+    targetSelect.innerHTML = optionsHtml;
+    baseSelect.dataset.profiles = desired;
+    targetSelect.dataset.profiles = desired;
+  }
+  baseSelect.value = baseCode();
+  targetSelect.value = targetCode();
+  baseSelect.dataset.current = baseCode();
+  targetSelect.dataset.current = targetCode();
+}
+
+function syncPairSwitcher(availablePairs, activePair) {
+  const switcher = document.getElementById('pair-switcher');
+  if (!switcher) return;
+
+  const pairs = availablePairs.length ? [...availablePairs] : [activePair];
+  if (activePair?.id && !pairs.some((p) => p && p.id === activePair.id)) {
+    pairs.push(activePair);
+  }
+  const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
+  if (switcher.dataset.pairs !== desired) {
+    switcher.innerHTML = pairs
+      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`)
+      .join('');
+    switcher.dataset.pairs = desired;
+  }
+  switcher.value = activePair.id;
+}
+
 export function syncLanguageLabels() {
   if (typeof document === 'undefined') return;
   const activePair = getLanguagePair();
@@ -184,71 +257,9 @@ export function syncLanguageLabels() {
     document.title = `Diglota: ${pairLabel(activePair)}`;
   }
 
-  const btnFade = document.getElementById('btn-mode-fade');
-  if (btnFade) {
-    btnFade.textContent = `Fade ${bName}`;
-    btnFade.title = `Fade ${bName} so ${tName} stands out (F)`;
-  }
-  const btnTarget = document.getElementById('btn-mode-target');
-  if (btnTarget) {
-    btnTarget.textContent = `${tName} only`;
-    btnTarget.title = `Hide ${bName} and read only ${tName} (E)`;
-  }
-  const playerTargetOnly = document.getElementById('player-target-only');
-  if (playerTargetOnly) {
-    playerTargetOnly.textContent = `${tName} only`;
-    playerTargetOnly.title = `Read only ${tName} phrases aloud`;
-  }
-
-  const baseSelect = document.getElementById('pair-base');
-  const targetSelect = document.getElementById('pair-target');
-  if (baseSelect && targetSelect) {
-    const profileMap = new Map();
-    for (const prof of availableProfiles) {
-      if (prof && prof.code) profileMap.set(prof.code, prof);
-    }
-    for (const pair of availablePairs) {
-      if (pair?.base?.code && !profileMap.has(pair.base.code)) profileMap.set(pair.base.code, pair.base);
-      if (pair?.target?.code && !profileMap.has(pair.target.code)) profileMap.set(pair.target.code, pair.target);
-    }
-    if (activePair?.base?.code && !profileMap.has(activePair.base.code)) {
-      profileMap.set(activePair.base.code, activePair.base);
-    }
-    if (activePair?.target?.code && !profileMap.has(activePair.target.code)) {
-      profileMap.set(activePair.target.code, activePair.target);
-    }
-    const profiles = [...profileMap.values()];
-    const desired = profiles.map((p) => `${p.code}:${p.name}`).join('|');
-    if (baseSelect.dataset.profiles !== desired) {
-      const optionsHtml = profiles
-        .map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.name)}</option>`)
-        .join('');
-      baseSelect.innerHTML = optionsHtml;
-      targetSelect.innerHTML = optionsHtml;
-      baseSelect.dataset.profiles = desired;
-      targetSelect.dataset.profiles = desired;
-    }
-    baseSelect.value = baseCode();
-    targetSelect.value = targetCode();
-    baseSelect.dataset.current = baseCode();
-    targetSelect.dataset.current = targetCode();
-  }
-
-  const switcher = document.getElementById('pair-switcher');
-  if (switcher) {
-    const pairs = availablePairs.length ? [...availablePairs] : [activePair];
-    if (activePair?.id && !pairs.some((p) => p && p.id === activePair.id)) {
-      pairs.push(activePair);
-    }
-    const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
-    if (switcher.dataset.pairs !== desired) {
-      switcher.innerHTML = pairs
-        .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`)
-        .join('');
-      switcher.dataset.pairs = desired;
-    }
-    switcher.value = activePair.id;
-  }
+  syncModeButtonLabels(bName, tName);
+  syncProfileSelects(availableProfiles, availablePairs, activePair);
+  syncPairSwitcher(availablePairs, activePair);
 }
 
 registerShellHooks({

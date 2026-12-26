@@ -1,36 +1,17 @@
 import { api, invalidateGlossary } from './api.js';
-import { $ } from './dom.js';
 import { logWarn } from './diag.js';
 import { emitPairChanged, emitReaderPairChanged, emitReadingModeChanged } from './events.js';
 import {
   activeReadingAids,
   getLanguagePair,
   hydrateLanguage,
-  syncLanguageLabels as defaultSyncLanguageLabels,
 } from './language-state.js';
 import { normalizeTheme } from './theme.js';
 
-function defaultSyncDuePill(status) {
-  if (typeof document === 'undefined' || !status) return;
-  const due = Number(status.due || 0);
-  const newReady = Number(status.new_ready || 0);
-  const reviewable = due + newReady;
-  const pill = $('#due-pill');
-  if (pill) {
-    pill.hidden = !reviewable;
-    pill.textContent = reviewable;
-  }
-  const subDue = $('#sub-tab-due-count');
-  if (subDue) {
-    subDue.hidden = !reviewable;
-    subDue.textContent = reviewable;
-  }
-}
-
 const shellHooks = {
   syncActiveTab: () => {},
-  syncDuePill: defaultSyncDuePill,
-  syncLanguageLabels: defaultSyncLanguageLabels,
+  syncDuePill: () => {},
+  syncLanguageLabels: () => {},
   syncShellPrefs: () => {},
 };
 
