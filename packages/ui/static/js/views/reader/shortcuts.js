@@ -1,10 +1,11 @@
-import { extractSelectionPlainText, toast } from '../../lib/dom.js';
+import { extractSelectionBilingual, extractSelectionPlainText, toast } from '../../lib/dom.js';
 import { hasOpenOverlay } from '../../lib/focus.js';
 import { baseName, targetName } from '../../lib/language.js';
 import { prefs, savePref } from '../../lib/state.js';
 import {
   reader as speechReader,
   speak,
+  speakBilingualText,
   stepReadRate,
   stepReading,
   toggleReading,
@@ -46,8 +47,16 @@ export const READER_SHORTCUTS = Object.freeze({
   },
   s: (_event, ctx) => {
     const selection = typeof window !== 'undefined' ? window.getSelection?.() : null;
-    const plain = ctx.extractSelectionPlainText(selection);
-    if (plain) ctx.speak(plain, ctx.pair ? { role: 'auto', pair: ctx.pair } : 'auto');
+    const extracted = typeof ctx.extractSelectionBilingual === 'function'
+      ? ctx.extractSelectionBilingual(selection)
+      : { text: ctx.extractSelectionPlainText(selection), runs: [] };
+    const plain = extracted.text || ctx.extractSelectionPlainText(selection);
+    if (!plain) return;
+    if (extracted.runs?.length && typeof ctx.speakBilingualText === 'function') {
+      ctx.speakBilingualText(plain, { runs: extracted.runs, pair: ctx.pair || undefined });
+    } else {
+      ctx.speak(plain, ctx.pair ? { role: 'auto', pair: ctx.pair } : 'auto');
+    }
   },
 });
 
@@ -90,6 +99,8 @@ export function createReaderKeydownHandler(deps = {}) {
     stepReading: deps.stepReading || stepReading,
     stepReadRate: deps.stepReadRate || stepReadRate,
     speak: deps.speak || speak,
+    speakBilingualText: deps.speakBilingualText || speakBilingualText,
+    extractSelectionBilingual: deps.extractSelectionBilingual || extractSelectionBilingual,
     extractSelectionPlainText: deps.extractSelectionPlainText || extractSelectionPlainText,
     baseName: deps.baseName || baseName,
     targetName: deps.targetName || targetName,

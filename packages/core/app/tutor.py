@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from .cache_keys import PROMPT_VERSION as PROMPT_VERSION
@@ -206,8 +207,8 @@ Rules: no preamble, do not restate the question or the sentence, do not explain 
             timeout=EXPLAIN_TIMEOUT,
         )
 
-    def cloze_candidates(self, *, word: str, sentence: str) -> str | None:
-        """A sentence from the article with the target word blanked out."""
+    def cloze_candidates_result(self, *, word: str, sentence: str) -> ClozeOutcome:
+        """Return a typed cloze outcome distinguishing LLMError from genuine non-matches."""
         pair = self.pair
         target_name = pair.target.name
         prompt = f"""In this {target_name} sentence, the learner is studying the word "{word}":
@@ -221,11 +222,15 @@ Return JSON: {{"surface": "the exact substring of the sentence to replace with a
                 timeout=GLOSS_TIMEOUT, attempts=1,
             )
         except LLMError:
-            return None
+            return ClozeOutcome(sentence=None, error=True)
         surface = str(_as_dict(data).get("surface") or "").strip()
         if surface and surface in sentence:
-            return sentence.replace(surface, "_____", 1)
-        return None
+            return ClozeOutcome(sentence=sentence.replace(surface, "_____", 1), error=False)
+        return ClozeOutcome(sentence=None, error=False)
+
+    def cloze_candidates(self, *, word: str, sentence: str) -> str | None:
+        """A sentence from the article with the target word blanked out."""
+        return self.cloze_candidates_result(word=word, sentence=sentence).sentence
 
     def _sentence_translation_prompt(self, *, sentence: str, target: str) -> str:
         return f"""Translate this sentence into {target}. Return only the translation, no commentary.
@@ -254,6 +259,14 @@ Return JSON: {{"surface": "the exact substring of the sentence to replace with a
             effort="low",
             timeout=GLOSS_TIMEOUT,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ClozeOutcome:
+    """Result of a tutor cloze generation attempt."""
+
+    sentence: str | None
+    error: bool = False
 
 
 def _as_dict(data: Any) -> dict[str, Any]:

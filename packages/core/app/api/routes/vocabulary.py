@@ -11,7 +11,8 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
-from ...languages import get_pair_or_default, resolve_surface_ipa
+from ...languages import deterministic_ipa, get_pair_or_default, resolve_surface_ipa
+from ...llm import LLMError
 from ...runtime import DECK_PAGE_LIMIT
 from ...services.vocabulary import article_lexicon_entries, list_deck_words
 from ...storage import UndoReviewStatus
@@ -43,6 +44,51 @@ router = APIRouter()
 
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 _CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
+_CLOZE_MISS_TTL_SECONDS = 86_400
+
+
+def _article_ipa_map(
+    application: Any,
+    slug: str,
+    pair: Any,
+    glossary_entries: dict[str, list[Any]],
+    lex_entries: dict[str, list[dict[str, Any]]],
+) -> dict[str, str]:
+    """Build deterministic IPA fallback map for all target tokens lacking IPA in glossary/lexicon."""
+    lib_entry = application.library.get(slug)
+    if lib_entry is None:
+        return {}
+    article = lib_entry.article
+    target = pair.target
+    target_code = getattr(article, "target_lang", target.code)
+    if deterministic_ipa("a", target.code) is None:
+        return {}
+
+    ipa_map: dict[str, str] = {}
+    seen: set[str] = set()
+    for block in article.blocks:
+        for span in block.spans:
+            if span.lang != target_code:
+                continue
+            for token in target.tokenize(span.text):
+                folded = target.fold(token)
+                if not folded:
+                    continue
+                key = f"w:{folded}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                if any(
+                    (entry.get("ipa") if isinstance(entry, dict) else getattr(entry, "ipa", None))
+                    for entry in glossary_entries.get(key, ())
+                ):
+                    continue
+                if any(entry.get("ipa") for entry in lex_entries.get(key, ())):
+                    continue
+                det = deterministic_ipa(token, target.code)
+                if det:
+                    ipa_map[key] = det
+    return ipa_map
 
 
 def _csv_safe(value: Any) -> str:
@@ -93,7 +139,7 @@ def glossary(slug: str | None = None) -> dict[str, Any]:
 
 @router.get("/api/glossary/article/{slug}", response_model=ArticleGlossaryResponse)
 def article_glossary(slug: str) -> dict[str, Any]:
-    """Return article-scoped offline lexicon entries for uncovered words in ``slug``."""
+    """Return article-scoped offline lexicon entries and deterministic IPA map for ``slug``."""
     application = get_app()
     pair = application.pair_for_slug(slug)
     index = application.ensure_glossary(pair=pair)
@@ -105,7 +151,8 @@ def article_glossary(slug: str) -> dict[str, Any]:
         slug,
         exclude_keys=compact_keys,
     )
-    return {"slug": slug, "entries": lex_entries, "count": len(lex_entries)}
+    ipa_map = _article_ipa_map(application, slug, pair, getattr(index, "entries", None) or {}, lex_entries)
+    return {"slug": slug, "entries": lex_entries, "count": len(lex_entries), "ipa": ipa_map}
 
 
 @router.get("/api/lookups", response_model=LookupsResponse)
@@ -302,13 +349,27 @@ def review_cloze(body: ClozeBody) -> dict[str, Any]:
     key = cache_key("cloze", vocab.fold(word), digest, pair=pair_id)
     cached = application.store.cache_get(key)
     if isinstance(cached, dict) and "sentence" in cached:
-        return {"sentence": cached["sentence"], "cached": True}
+        if cached["sentence"] is not None:
+            return {"sentence": cached["sentence"], "cached": True}
+        fresh_miss = application.store.cache_get(key, max_age_seconds=_CLOZE_MISS_TTL_SECONDS)
+        if isinstance(fresh_miss, dict) and "sentence" in fresh_miss:
+            return {"sentence": None, "cached": True}
 
     tutor = application.lookup_tutor or application.tutor
     if tutor is None:
         return {"sentence": None, "cached": False}
 
-    blanked = tutor.cloze_candidates(word=word, sentence=sentence)
+    if hasattr(tutor, "cloze_candidates_result"):
+        outcome = tutor.cloze_candidates_result(word=word, sentence=sentence)
+        if outcome.error:
+            return {"sentence": None, "cached": False}
+        blanked = outcome.sentence
+    else:
+        try:
+            blanked = tutor.cloze_candidates(word=word, sentence=sentence)
+        except LLMError:
+            return {"sentence": None, "cached": False}
+
     application.store.cache_put(key, {"sentence": blanked})
     return {"sentence": blanked, "cached": False}
 

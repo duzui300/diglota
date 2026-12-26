@@ -84,41 +84,141 @@ function isAdaptiveRubyActive(aidKind) {
   return Boolean(document.body?.classList?.contains?.(`aid-${aidKind}-adaptive`));
 }
 
+function normalizeAnnotations(annotations, textLength) {
+  if (!Array.isArray(annotations) || !annotations.length) return [];
+  const valid = [];
+  for (const ann of annotations) {
+    const aid = String(ann?.aid || '').trim();
+    const start = Number(ann?.start);
+    const end = Number(ann?.end);
+    if (!aid || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+    const clampedStart = Math.max(0, Math.min(textLength, Math.trunc(start)));
+    const clampedEnd = Math.max(0, Math.min(textLength, Math.trunc(end)));
+    if (clampedEnd > clampedStart) valid.push({ start: clampedStart, end: clampedEnd, aid });
+  }
+  valid.sort((a, b) => a.start - b.start || a.end - b.end);
+  const nonOverlapping = [];
+  let prevEnd = 0;
+  for (const ann of valid) {
+    if (ann.start < prevEnd) continue;
+    nonOverlapping.push(ann);
+    prevEnd = ann.end;
+  }
+  return nonOverlapping;
+}
+
+function projectUnitRubyHtml(unitText, unitStart, unitAnns, escapedAidKind) {
+  if (!unitAnns.length) return escapeHtml(unitText);
+  const parts = [];
+  let cursor = 0;
+  for (const ann of unitAnns) {
+    const relStart = Math.max(cursor, ann.start - unitStart);
+    const relEnd = Math.min(unitText.length, ann.end - unitStart);
+    if (relEnd <= relStart) continue;
+    if (relStart > cursor) parts.push(escapeHtml(unitText.slice(cursor, relStart)));
+    const baseText = unitText.slice(relStart, relEnd);
+    parts.push(`<ruby class="aid-${escapedAidKind}">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
+    cursor = relEnd;
+  }
+  if (cursor < unitText.length) parts.push(escapeHtml(unitText.slice(cursor)));
+  return parts.join('');
+}
+
+function renderAnnotatedTargetText(text, validAnns, {
+  aidKind, knownStages, savedSet, pair = null, precomputedTokens = null,
+}) {
+  const p = pair || undefined;
+  const tokens = precomputedTokens || splitTargetTokens(text, p);
+  let offset = 0;
+  const indexed = tokens.map((seg) => {
+    const start = offset;
+    const end = start + seg.text.length;
+    offset = end;
+    return { ...seg, start, end };
+  });
+
+  const escapedAidKind = escapeHtml(aidKind);
+  const parts = [];
+  let annIdx = 0;
+
+  for (let i = 0; i < indexed.length; i += 1) {
+    const uStart = indexed[i].start;
+    let uEnd = indexed[i].end;
+    let isWord = indexed[i].isWord;
+    const tokenWord = indexed[i].word;
+
+    while (annIdx < validAnns.length && validAnns[annIdx].end <= uStart) annIdx += 1;
+
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (let a = annIdx; a < validAnns.length; a += 1) {
+        const ann = validAnns[a];
+        if (ann.start >= uEnd) break;
+        if (ann.end <= uStart) continue;
+        if (ann.end > uEnd) {
+          while (i + 1 < indexed.length && indexed[i + 1].start < ann.end) {
+            i += 1;
+            uEnd = indexed[i].end;
+            isWord = isWord || indexed[i].isWord;
+          }
+          expanded = true;
+        }
+      }
+    }
+
+    const unitAnns = [];
+    let a = annIdx;
+    while (a < validAnns.length && validAnns[a].start < uEnd) {
+      unitAnns.push(validAnns[a]);
+      a += 1;
+    }
+    annIdx = a;
+
+    const unitText = text.slice(uStart, uEnd);
+    const innerHtml = projectUnitRubyHtml(unitText, uStart, unitAnns, escapedAidKind);
+    const hasAnns = unitAnns.length > 0;
+    const cleanWord = hasAnns
+      ? (unitText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || unitText.trim())
+      : tokenWord;
+
+    if ((isWord || hasAnns) && cleanWord) {
+      parts.push(wordSpanHtml(cleanWord, innerHtml, knownStages, savedSet, p));
+    } else {
+      parts.push(innerHtml);
+    }
+  }
+  return parts.join('');
+}
+
 export function renderAnnotatedText(text, annotations, {
   isTarget, lang, knownStages, savedSet, pair = null, precomputedTokens = null,
 }) {
-  if (!annotations.length) {
+  const validAnns = normalizeAnnotations(annotations, text.length);
+  if (!validAnns.length) {
     return isTarget ? targetWordsHtml(text, knownStages, savedSet, pair, precomputedTokens) : escapeHtml(text);
   }
   const aidKind = aidClassForLang(lang, pair);
-  const adaptiveBaseRuby = !isTarget && isAdaptiveRubyActive(aidKind);
+  if (isTarget) {
+    return renderAnnotatedTargetText(text, validAnns, {
+      aidKind, knownStages, savedSet, pair, precomputedTokens,
+    });
+  }
+  const adaptiveBaseRuby = isAdaptiveRubyActive(aidKind);
+  const escapedAidKind = escapeHtml(aidKind);
   const parts = [];
   let cursor = 0;
-  for (const ann of annotations) {
-    if (ann.start < cursor) continue;
-    if (ann.start > cursor) {
-      const plain = text.slice(cursor, ann.start);
-      parts.push(isTarget ? targetWordsHtml(plain, knownStages, savedSet, pair) : escapeHtml(plain));
-    }
+  for (const ann of validAnns) {
+    if (ann.start > cursor) parts.push(escapeHtml(text.slice(cursor, ann.start)));
     const baseText = text.slice(ann.start, ann.end);
     const escapedBase = escapeHtml(baseText);
-    const escapedAidKind = escapeHtml(aidKind);
-    const rubyHtml = `<ruby class="aid-${escapedAidKind}">${escapedBase}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`;
-    if (isTarget) {
-      const cleanWord = baseText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || baseText.trim();
-      parts.push(wordSpanHtml(cleanWord, rubyHtml, knownStages, savedSet, pair));
-    } else {
-      const triggerAttrs = adaptiveBaseRuby
-        ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle ${escapedAidKind} reading for ${escapedBase}"`
-        : '';
-      parts.push(`<ruby class="aid-${escapedAidKind}" data-aid-base="${escapedBase}"${triggerAttrs}>${escapedBase}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
-    }
+    const triggerAttrs = adaptiveBaseRuby
+      ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle ${escapedAidKind} reading for ${escapedBase}"`
+      : '';
+    parts.push(`<ruby class="aid-${escapedAidKind}" data-aid-base="${escapedBase}"${triggerAttrs}>${escapedBase}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
     cursor = ann.end;
   }
-  if (cursor < text.length) {
-    const tail = text.slice(cursor);
-    parts.push(isTarget ? targetWordsHtml(tail, knownStages, savedSet, pair) : escapeHtml(tail));
-  }
+  if (cursor < text.length) parts.push(escapeHtml(text.slice(cursor)));
   return parts.join('');
 }
 
@@ -144,7 +244,7 @@ export function renderSentence(runs, knownStages, savedSet, pair = null) {
       return `<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>`;
     }
     const classes = `es${span.target ? ' target' : ''}${span.bold ? ' bold' : ''}`;
-    const canReuseTokens = Boolean(run.offset === 0 && run.endsSpan && !runAnnotations.length && span.gloss);
+    const canReuseTokens = Boolean(run.offset === 0 && run.endsSpan && span.gloss);
     const precomputedTokens = canReuseTokens ? splitTargetTokens(run.text, p) : null;
     const gloss = (run.endsSpan && span.gloss)
       ? renderSpanGloss(span, knownStages, savedSet, p, precomputedTokens)

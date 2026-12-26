@@ -17,7 +17,12 @@ import {
   promoteStage,
   wordMastery,
 } from '../../packages/ui/static/js/views/reader/vocab-actions.js';
-import { findCurrentSectionIndex } from '../../packages/ui/static/js/views/reader/scroll-toc.js';
+import {
+  computeScrollPosition,
+  findCurrentSectionIndex,
+  readProgressMetrics,
+  restoreScroll,
+} from '../../packages/ui/static/js/views/reader/scroll-toc.js';
 import { createReaderKeydownHandler } from '../../packages/ui/static/js/views/reader/shortcuts.js';
 import {
   articleMatchesFilter,
@@ -97,6 +102,165 @@ describe('views/reader sub-modules', () => {
     assert.equal(findCurrentSectionIndex(entries, 100), 1);
     assert.equal(findCurrentSectionIndex(entries, 600), 4);
     assert.equal(findCurrentSectionIndex(entries, 1200), 9);
+  });
+
+  it('aligns computeScrollPosition, readProgressMetrics, and restoreScroll across viewports and article heights', () => {
+    // Guard height <= 0
+    assert.equal(computeScrollPosition({ rect: { top: 0 }, height: 0, viewportHeight: 900 }), 0);
+
+    // Normal articles (400px to 5000px) across 768px, 900px, 1080px viewports with ~205px footer below #prose
+    for (const viewportHeight of [768, 900, 1080]) {
+      for (const height of [400, 1200, 2400, 5000]) {
+        const bottomTop = viewportHeight - 205 - height;
+        const metrics = readProgressMetrics({ rect: { top: bottomTop }, height, viewportHeight });
+        assert.equal(metrics.pct, 100, `pct should reach 100 for height=${height} vh=${viewportHeight}`);
+        assert.ok(metrics.pos >= 0.98, `pos=${metrics.pos} should reach >= 0.98 for height=${height} vh=${viewportHeight}`);
+      }
+    }
+
+    // Short article pushed below fold by tall header stays < 1 until bottom of #prose is visible
+    const belowFold = computeScrollPosition({ rect: { top: 750 }, height: 300, viewportHeight: 900 });
+    assert.equal(belowFold, 0.5);
+    const fullyVisible = computeScrollPosition({ rect: { top: 550 }, height: 300, viewportHeight: 900 });
+    assert.equal(fullyVisible, 1);
+
+    // restoreScroll is the inverse of computeScrollPosition
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+    const origRaf = globalThis.requestAnimationFrame;
+    const scrolledTo = [];
+    const fakeProse = {
+      offsetTop: 200,
+      offsetHeight: 2000,
+      getBoundingClientRect: () => ({ top: 200 - (scrolledTo.at(-1)?.top || 0) }),
+    };
+    globalThis.document = {
+      querySelector: (sel) => (sel === '#prose' ? fakeProse : null),
+      getElementById: () => null,
+    };
+    globalThis.window = {
+      innerHeight: 900,
+      scrollTo: (opts) => scrolledTo.push(opts),
+    };
+    globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+    try {
+      const state = { scrollRestored: false, lastPosition: 0 };
+      restoreScroll(state, 0.5);
+      const expectedTarget = 200 + 0.5 * (2000 - 450) - 360;
+      assert.equal(scrolledTo.at(-1).top, expectedTarget);
+      const recomputed = computeScrollPosition({
+        rect: { top: 200 - expectedTarget },
+        height: 2000,
+        viewportHeight: 900,
+      });
+      assert.ok(Math.abs(recomputed - 0.5) < 1e-9);
+    } finally {
+      globalThis.document = origDoc;
+      globalThis.window = origWin;
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  });
+
+  it('guards currentReaderProgress unload auto-completion with a 3-second minimum dwell since openedAt', async () => {
+    const { currentReaderProgress, viewReader } = await import('../../packages/ui/static/js/views/reader.js');
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+    const origFetch = globalThis.fetch;
+    const origRaf = globalThis.requestAnimationFrame;
+    const origDateNow = Date.now;
+
+    let fakeNow = 1_000_000;
+    Date.now = () => fakeNow;
+
+    const fakeEl = () => ({
+      hidden: false,
+      className: '',
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      style: {},
+      offsetTop: 100,
+      offsetHeight: 2000,
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute() { return null; },
+      addEventListener() {},
+      removeEventListener() {},
+      appendChild() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getBoundingClientRect: () => ({ top: -1500 }),
+    });
+
+    const elements = new Map([
+      ['#view', fakeEl()],
+      ['#reader-bar', fakeEl()],
+      ['#prose', fakeEl()],
+      ['#btn-done', fakeEl()],
+      ['#btn-share', fakeEl()],
+      ['#selection-bar', fakeEl()],
+    ]);
+
+    globalThis.document = {
+      documentElement: { style: { setProperty() {} } },
+      body: fakeEl(),
+      getElementById: (id) => elements.get(`#${id}`) || null,
+      querySelector: (sel) => elements.get(sel) || null,
+      querySelectorAll: () => [],
+      createElement: () => fakeEl(),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    globalThis.window = {
+      innerHeight: 900,
+      scrollY: 0,
+      scrollTo() {},
+      addEventListener() {},
+      removeEventListener() {},
+      getSelection: () => null,
+    };
+    globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/api/article/dwell-demo')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => '' },
+          text: async () => JSON.stringify({
+            slug: 'dwell-demo',
+            title: 'Dwell Demo',
+            language_pair: 'en-es',
+            blocks: [{ kind: 'p', spans: [{ lang: 'es', text: 'Hola mundo.' }] }],
+            stats: { words: 2, target_ratio: 1 },
+            progress: { position: 0 },
+          }),
+        };
+      }
+      return { ok: true, status: 200, headers: { get: () => '' }, text: async () => JSON.stringify({ entries: {} }) };
+    };
+
+    try {
+      await viewReader('dwell-demo');
+      // At 1 second after open, position is 1.0 but completed must be false
+      fakeNow += 1000;
+      const early = currentReaderProgress('dwell-demo');
+      assert.equal(early.position, 1);
+      assert.equal(early.completed, false);
+
+      // At 3 seconds after open, completed becomes true
+      fakeNow += 2000;
+      const settled = currentReaderProgress('dwell-demo');
+      assert.equal(settled.position, 1);
+      assert.equal(settled.completed, true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } finally {
+      Date.now = origDateNow;
+      globalThis.document = origDoc;
+      globalThis.window = origWin;
+      globalThis.fetch = origFetch;
+      globalThis.requestAnimationFrame = origRaf;
+    }
   });
 
   it('dispatches reader shortcuts with typing, overlay, and playback guards', () => {

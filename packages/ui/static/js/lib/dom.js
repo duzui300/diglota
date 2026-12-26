@@ -64,6 +64,152 @@ export function extractSelectionPlainText(selection) {
   return String(selection.toString ? selection.toString() : '').replace(/\s+/g, ' ').trim();
 }
 
+function collectTextNodes(root, out = []) {
+  if (!root) return out;
+  if (root.nodeType === 3) {
+    out.push(root);
+    return out;
+  }
+  if (typeof document !== 'undefined' && typeof document.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let current;
+    while ((current = walker.nextNode())) out.push(current);
+    return out;
+  }
+  const children = root.childNodes || [];
+  for (let i = 0; i < children.length; i += 1) {
+    collectTextNodes(children[i], out);
+  }
+  return out;
+}
+
+function elementForNode(node) {
+  if (!node) return null;
+  return node.nodeType === 1 ? node : (node.parentElement || node.parentNode || null);
+}
+
+function isStrippedAidNode(node) {
+  const el = elementForNode(node);
+  return Boolean(el && typeof el.closest === 'function' && el.closest(STRIP_AID_SELECTOR));
+}
+
+function bilingualRoleForNode(node) {
+  const el = elementForNode(node);
+  if (!el || typeof el.closest !== 'function') return null;
+  const span = el.closest('.es, .en');
+  if (!span) return null;
+  return span.classList?.contains?.('es') ? 'target' : 'base';
+}
+
+function appendBilingualPiece(rawRuns, role, piece) {
+  if (!piece) return;
+  if (!role) {
+    if (!piece.trim() && rawRuns.length) {
+      rawRuns[rawRuns.length - 1].raw += piece;
+    }
+    return;
+  }
+  const last = rawRuns[rawRuns.length - 1];
+  if (last && last.role === role) {
+    last.raw += piece;
+  } else {
+    rawRuns.push({ role, raw: piece });
+  }
+}
+
+/**
+ * Extract readable plain text and ordered `{ role: 'target' | 'base', text }` runs
+ * from a live browser Selection by inspecting `.es`/`.en` DOM ancestry while
+ * skipping nodes matching `STRIP_AID_SELECTOR`.
+ */
+export function extractSelectionBilingual(selection) {
+  if (!selection || selection.isCollapsed) return { text: '', runs: [] };
+  if (typeof selection.rangeCount !== 'number' || selection.rangeCount <= 0 || typeof selection.getRangeAt !== 'function') {
+    return { text: extractSelectionPlainText(selection), runs: [] };
+  }
+
+  const textParts = [];
+  const rawRuns = [];
+  let sawLiveRange = false;
+
+  for (let i = 0; i < selection.rangeCount; i += 1) {
+    let range;
+    try {
+      range = selection.getRangeAt(i);
+    } catch {
+      continue;
+    }
+    if (!range || range.collapsed) continue;
+    const ancestor = range.commonAncestorContainer;
+    if (!ancestor) continue;
+    sawLiveRange = true;
+
+    if (ancestor.nodeType === 3) {
+      if (isStrippedAidNode(ancestor)) continue;
+      const raw = String(ancestor.textContent || '');
+      const start = Math.max(0, Number(range.startOffset) || 0);
+      const end = Math.min(raw.length, typeof range.endOffset === 'number' ? range.endOffset : raw.length);
+      if (end <= start) continue;
+      const piece = raw.slice(start, end);
+      textParts.push(piece);
+      appendBilingualPiece(rawRuns, bilingualRoleForNode(ancestor), piece);
+      continue;
+    }
+
+    const textNodes = collectTextNodes(ancestor);
+    const hasIntersects = typeof range.intersectsNode === 'function';
+    let inBounds = !range.startContainer || range.startContainer.nodeType !== 3;
+    for (const textNode of textNodes) {
+      if (hasIntersects) {
+        let intersects = false;
+        try {
+          intersects = Boolean(range.intersectsNode(textNode));
+        } catch {
+          intersects = false;
+        }
+        if (!intersects) continue;
+      } else {
+        if (textNode === range.startContainer) inBounds = true;
+        if (!inBounds) continue;
+      }
+
+      const raw = String(textNode.textContent || '');
+      const start = textNode === range.startContainer ? Math.max(0, Number(range.startOffset) || 0) : 0;
+      const end = textNode === range.endContainer
+        ? Math.min(raw.length, typeof range.endOffset === 'number' ? range.endOffset : raw.length)
+        : raw.length;
+      if (end > start && !isStrippedAidNode(textNode)) {
+        const piece = raw.slice(start, end);
+        textParts.push(piece);
+        appendBilingualPiece(rawRuns, bilingualRoleForNode(textNode), piece);
+      }
+
+      if (!hasIntersects && textNode === range.endContainer) {
+        inBounds = false;
+        break;
+      }
+    }
+  }
+
+  if (!sawLiveRange) {
+    return { text: extractSelectionPlainText(selection), runs: [] };
+  }
+
+  const text = textParts.join('').replace(/\s+/g, ' ').trim();
+  const runs = [];
+  for (const item of rawRuns) {
+    const cleaned = item.raw.replace(/\s+/g, ' ').trim();
+    if (!cleaned) continue;
+    const prev = runs[runs.length - 1];
+    if (prev && prev.role === item.role) {
+      prev.text = `${prev.text} ${cleaned}`.replace(/\s+/g, ' ').trim();
+    } else {
+      runs.push({ role: item.role, text: cleaned });
+    }
+  }
+  return { text, runs };
+}
+
 export const fold = (text) => String(text ?? '').toLowerCase()
   .normalize('NFD').replace(/\p{M}/gu, '');
 

@@ -84,11 +84,13 @@ export function currentReaderProgress(slug) {
   if (!readerState || !readerState.article || readerState.article.slug !== slug) return null;
   const livePos = readerState.scrollRestored ? computeScrollPosition() : null;
   const position = livePos !== null ? livePos : (readerState.lastPosition ?? 0);
-  const seconds = Math.max(0, Math.round((Date.now() - readerState.startedAt) / 1000));
+  const now = Date.now();
+  const seconds = Math.max(0, Math.round((now - readerState.startedAt) / 1000));
+  const dwellSeconds = Math.max(0, Math.round((now - (readerState.openedAt ?? readerState.startedAt)) / 1000));
   return {
     position,
     seconds,
-    completed: Boolean(readerState.article.progress?.completed_at) || position >= 0.98,
+    completed: Boolean(readerState.article.progress?.completed_at) || (position >= 0.98 && dwellSeconds >= 3),
   };
 }
 
@@ -525,10 +527,12 @@ export async function viewReader(slug) {
   );
   const knownStages = normalizeKnownStages(article.known_stages);
   const savedSet = new Set((article.known || []).map((w) => String(w).toLowerCase()));
+  const mountTime = Date.now();
   readerState = {
     article,
     pair: articlePair,
-    startedAt: Date.now(),
+    openedAt: mountTime,
+    startedAt: mountTime,
     saved: savedSet,
     knownStages,
     lastPosition: Number(progress.position || 0),

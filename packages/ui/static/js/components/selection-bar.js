@@ -1,5 +1,5 @@
-import { $, $$, announce, escapeHtml, extractPlainText, extractSelectionPlainText, mdBlock } from '../lib/dom.js';
-import { speak } from '../lib/speech.js';
+import { $, $$, announce, escapeHtml, extractPlainText, extractSelectionBilingual, mdBlock } from '../lib/dom.js';
+import { speak, speakBilingualText } from '../lib/speech.js';
 import { baseName, minWordLength, selectionTarget, targetName } from '../lib/language.js';
 import {
   currentHeaderHeight,
@@ -15,10 +15,28 @@ let selectionBarTimer = null;
 let pointerReleaseTimer = null;
 let scrollRafId = null;
 let cachedSelectionText = '';
+let cachedSelectionRuns = [];
 let cachedSelectionSentence = '';
 let cachedSelectionRect = null;
 let selectionSlug = null;
 let selectionPair = null;
+
+export function resolveSelectionTranslateTarget(text, runs, pair = undefined) {
+  if (Array.isArray(runs) && runs.length) {
+    let targetChars = 0;
+    let baseChars = 0;
+    for (const run of runs) {
+      const len = String(run?.text || '').replace(/\s+/g, '').length;
+      if (!len) continue;
+      if (run.role === 'target') targetChars += len;
+      else if (run.role === 'base') baseChars += len;
+    }
+    if (targetChars > 0 || baseChars > 0) {
+      return targetChars >= baseChars ? baseName(pair) : targetName(pair);
+    }
+  }
+  return selectionTarget(text, pair);
+}
 
 export function captureSelectionSentence(selection) {
   if (!selection) return '';
@@ -133,6 +151,7 @@ export function hideSelectionBar() {
   const bar = $('#selection-bar');
   if (bar) bar.hidden = true;
   cachedSelectionText = '';
+  cachedSelectionRuns = [];
   cachedSelectionSentence = '';
   cachedSelectionRect = null;
   interactingWithSelectionBar = false;
@@ -197,7 +216,8 @@ function showSelectionBar() {
   if (!bar) return;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed) { hideIfUnfocused(bar); return; }
-  const text = extractSelectionPlainText(selection);
+  const extracted = extractSelectionBilingual(selection);
+  const text = extracted.text;
   const prose = $('#prose');
   const inProse = Boolean(
     prose && selection.anchorNode && selection.focusNode
@@ -208,6 +228,7 @@ function showSelectionBar() {
   if (!rect) { hideIfUnfocused(bar); return; }
 
   cachedSelectionText = text;
+  cachedSelectionRuns = extracted.runs;
   cachedSelectionSentence = captureSelectionSentence(selection);
   cachedSelectionRect = rect;
   bar.hidden = false;
@@ -318,18 +339,25 @@ export function wireSelectionBar(slug = null, pair = null) {
     button.addEventListener('touchstart', beginBarInteraction, { passive: true });
     button.addEventListener('click', async () => {
       const activeSelection = window.getSelection();
-      const text = extractSelectionPlainText(activeSelection) || cachedSelectionText;
+      const extracted = extractSelectionBilingual(activeSelection);
+      const text = extracted.text || cachedSelectionText;
+      const runs = extracted.text ? extracted.runs : cachedSelectionRuns;
       const sentence = captureSelectionSentence(activeSelection) || cachedSelectionSentence || text;
       const anchorRect = captureSelectionRect() || cachedSelectionRect;
       hideSelectionBar();
       if (!text) return;
       if (button.dataset.sel === 'speak') {
-        speak(text, selectionPair ? { role: 'auto', pair: selectionPair } : 'auto');
+        if (runs.length) {
+          speakBilingualText(text, { runs, pair: selectionPair || undefined });
+        } else {
+          speak(text, selectionPair ? { role: 'auto', pair: selectionPair } : 'auto');
+        }
         return;
       }
       const anchor = anchorRect || $('#prose');
       if (button.dataset.sel === 'translate') {
-        await streamSelectionTranslate(text, selectionTarget(text, selectionPair || undefined), anchor, selectionPair, selectionSlug);
+        const targetLang = resolveSelectionTranslateTarget(text, runs, selectionPair || undefined);
+        await streamSelectionTranslate(text, targetLang, anchor, selectionPair, selectionSlug);
       } else {
         await streamSelectionExplain(text, anchor, { slug: selectionSlug, pair: selectionPair, sentence });
       }
