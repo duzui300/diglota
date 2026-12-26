@@ -19,6 +19,7 @@ export const DEFAULT_CHOICE = Object.freeze({
 });
 
 export const MIN_SELECTION_WORDS = 120;
+export const DEFAULT_SUBMIT_LABEL = 'Weave & save to Diglota';
 
 export const UNSUPPORTED_PROTOCOLS = new Set([
   'chrome:',
@@ -69,4 +70,11 @@ export function pairCodeFromStatus(status) {
   const target = status?.language?.target?.code;
   if (base && target) return `${base.toUpperCase()} → ${target.toUpperCase()}`;
   return (status?.active_pair || status?.language_pair || 'Diglota').toUpperCase();
+}
+
+export function isFocusWithin(doc, container) {
+  if (!doc || !container) return false;
+  const active = doc.activeElement;
+  if (!active) return false;
+  return active === container || (typeof container.contains === 'function' && container.contains(active));
 }

@@ -70,6 +70,10 @@ def _is_loopback_host(host_header: str) -> bool:
     return host.lower() in _ALLOWED_HOST_NAMES
 
 
+def _is_valid_extension_origin_format(origin: str) -> bool:
+    return bool(_CHROME_EXT_ORIGIN_RE.match(origin) or _MOZ_EXT_ORIGIN_RE.match(origin))
+
+
 def _is_extension_origin(origin: str, allowed_ids: Sequence[str] = ()) -> bool:
     match = _CHROME_EXT_ORIGIN_RE.match(origin) or _MOZ_EXT_ORIGIN_RE.match(origin)
     if not match:
@@ -152,14 +156,19 @@ def _check_extension_request(
     has_marker: bool,
 ) -> tuple[Response | None, str | None]:
     if not _is_extension_origin(origin, allowed_ids):
-        return (
-            _csrf_refused(
-                request,
-                _extension_origin_refused_detail(origin, allowed_ids),
-                reason="extension origin not allowed",
-            ),
-            None,
+        refused = _csrf_refused(
+            request,
+            _extension_origin_refused_detail(origin, allowed_ids),
+            reason="extension origin not allowed",
         )
+        if (
+            request.method == "GET"
+            and request.url.path == "/api/status"
+            and _is_valid_extension_origin_format(origin)
+        ):
+            refused.headers["Access-Control-Allow-Origin"] = origin
+            _add_vary_origin(refused)
+        return refused, None
     if not _is_extension_route(request.method, request.url.path):
         return (
             _csrf_refused(

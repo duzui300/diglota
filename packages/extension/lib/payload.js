@@ -21,7 +21,20 @@ export function capSourceUrl(raw) {
   }
 }
 
-export function capText(raw) {
+export const TRUNCATION_WARNINGS = Object.freeze({
+  page: 'This page was very large, so only the main article or first part was captured.',
+  text: `Text exceeded the ${MAX_TEXT_CHARS.toLocaleString()}-character limit and was trimmed.`,
+});
+
+export function capTextWithMeta(raw) {
   const trimmed = String(raw || '').trim();
-  return trimmed ? trimmed.slice(0, MAX_TEXT_CHARS) : null;
+  if (!trimmed) return { text: null, truncated: false };
+  if (trimmed.length > MAX_TEXT_CHARS) {
+    return { text: trimmed.slice(0, MAX_TEXT_CHARS), truncated: true };
+  }
+  return { text: trimmed, truncated: false };
+}
+
+export function capText(raw) {
+  return capTextWithMeta(raw).text;
 }
