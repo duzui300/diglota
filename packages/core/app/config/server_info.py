@@ -8,7 +8,7 @@ import os
 import uuid
 from pathlib import Path
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 
 
 def _client_url_host(host: str) -> str:

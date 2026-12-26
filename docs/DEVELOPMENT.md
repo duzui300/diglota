@@ -199,7 +199,7 @@ The Windows desktop build embeds the FastAPI engine and static ES-module UI into
 # 1. Portable desktop folder -> packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# 2. Full release: portable folder + uninstaller + Diglota-Setup-2.2.0.exe
+# 2. Full release: portable folder + uninstaller + Diglota-Setup-2.3.0.exe
 python packages/win/build.py --installer
 
 # 3. Rebuild only the installer from an existing dist/Diglota/
@@ -210,7 +210,7 @@ python packages/win/build.py --installer-only
 
 ```powershell
 # Unattended install
-.\Diglota-Setup-2.2.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
+.\Diglota-Setup-2.3.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
 
 # Unattended uninstall (keep or delete user library and data)
 .\Uninstall.exe --silent --keep-library
