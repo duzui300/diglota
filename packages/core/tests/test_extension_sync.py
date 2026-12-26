@@ -2343,10 +2343,11 @@ const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
   assert.ok(xss.includes('<ruby>') && xss.includes('<rt class="reading-aid">'));
 }
 
-// 2. reader.js wires f.hanja, data-save-hanja, and posts hanja to /api/word/save
+// 2. prose-renderer.js and reader.js wire f.hanja, data-save-hanja, and post hanja to /api/word/save
 const readerSrc = fs.readFileSync(path.join(root, 'packages/ui/static/js/views/reader.js'), 'utf8');
-assert.ok(readerSrc.includes('f.hanja'), 'renderRail must display f.hanja');
-assert.ok(readerSrc.includes('data-save-hanja='), 'renderRail must bind data-save-hanja');
+const proseRendererSrc = fs.readFileSync(path.join(root, 'packages/ui/static/js/views/reader/prose-renderer.js'), 'utf8');
+assert.ok(proseRendererSrc.includes('f.hanja'), 'renderRail must display f.hanja');
+assert.ok(proseRendererSrc.includes('data-save-hanja='), 'renderRail must bind data-save-hanja');
 assert.ok(readerSrc.includes('hanja: button.dataset.saveHanja || null'), 'save handler must send hanja');
 
 // 3. capture.js strips <rt> and <rp> from selectionText and fallbackText, with safe fallback
