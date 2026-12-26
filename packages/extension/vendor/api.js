@@ -9,6 +9,7 @@ let glossaryIndex = null;
 let glossaryLoading = null;
 const articleLexiconIndex = new Map();
 const articleLexiconLoading = new Map();
+const articleIpaIndex = new Map();
 
 function currentReaderSlug() {
   if (typeof location === 'undefined' || !location.hash) return null;
@@ -101,6 +102,7 @@ export function invalidateGlossary() {
   glossaryLoading = null;
   articleLexiconIndex.clear();
   articleLexiconLoading.clear();
+  articleIpaIndex.clear();
 }
 
 export async function preloadArticleGlossary(slug) {
@@ -111,7 +113,9 @@ export async function preloadArticleGlossary(slug) {
     const req = api(`/api/glossary/article/${encodeURIComponent(cleanSlug)}`)
       .then((data) => {
         const entries = (data && data.entries) || {};
+        const ipa = (data && data.ipa && typeof data.ipa === 'object') ? data.ipa : {};
         articleLexiconIndex.set(cleanSlug, entries);
+        articleIpaIndex.set(cleanSlug, ipa);
         return entries;
       })
       .catch((err) => {
@@ -226,4 +230,13 @@ export function localEntry(term, slug, options = null) {
   const lexCandidates = articleEntries ? articleEntries[key] : null;
   if (lexCandidates && lexCandidates.length) return lexCandidates[0];
   return null;
+}
+
+export function localIpa(term, slug = null) {
+  const key = `w:${fold(term)}`;
+  if (key === 'w:') return '';
+  const activeSlug = slug || currentReaderSlug();
+  const ipaMap = activeSlug ? articleIpaIndex.get(activeSlug) : null;
+  const value = ipaMap ? ipaMap[key] : null;
+  return typeof value === 'string' ? value : '';
 }

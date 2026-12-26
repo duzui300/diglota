@@ -122,20 +122,20 @@ export function computeScrollPosition(preRead = null) {
     rect = prose.getBoundingClientRect();
     height = prose.offsetHeight;
   }
-  const seen = Math.min(Math.max(-rect.top + viewportHeight * 0.4, 0), height);
-  return Math.min(seen / Math.max(height, 1), 1);
+  if (height <= 0) return 0;
+  const scrollableSpan = height - viewportHeight * 0.5;
+  if (scrollableSpan > 0) {
+    const seen = Math.min(Math.max(-rect.top + viewportHeight * 0.4, 0), scrollableSpan);
+    return Math.min(Math.max(seen / scrollableSpan, 0), 1);
+  }
+  const visible = viewportHeight - rect.top;
+  return Math.min(Math.max(visible / height, 0), 1);
 }
 
-export function readProgressMetrics() {
-  const prose = $('#prose');
-  if (!prose) return null;
-  const rect = prose.getBoundingClientRect();
-  const height = prose.offsetHeight;
-  const viewportHeight = window.innerHeight;
-  const total = height - viewportHeight * 0.5;
-  const seen = Math.min(Math.max(-rect.top + viewportHeight * 0.4, 0), Math.max(total, 1));
-  const pct = Math.max(0, Math.min(100, Math.round((seen / Math.max(total, 1)) * 100)));
-  const pos = computeScrollPosition({ rect, height, viewportHeight });
+export function readProgressMetrics(preRead = null) {
+  const pos = computeScrollPosition(preRead);
+  if (pos === null) return null;
+  const pct = Math.max(0, Math.min(100, Math.round(pos * 100)));
   return { pct, pos };
 }
 
@@ -166,7 +166,8 @@ export function restoreScroll(readerState, position) {
   requestAnimationFrame(() => {
     const prose = $('#prose');
     if (!prose) return;
-    const target = prose.offsetTop + position * prose.offsetHeight - window.innerHeight * 0.3;
+    const scrollableSpan = Math.max(prose.offsetHeight - window.innerHeight * 0.5, 0);
+    const target = prose.offsetTop + position * scrollableSpan - window.innerHeight * 0.4;
     window.scrollTo({ top: Math.max(target, 0), behavior: 'instant' in window ? 'instant' : 'auto' });
     if (readerState) {
       readerState.scrollRestored = true;

@@ -4,7 +4,7 @@ import { logWarn } from '../lib/diag.js';
 import { prefs, refreshDuePill, registerRouteCleanup, setActiveTab, statusInfo, store } from '../lib/state.js';
 import { cancelSpeech, speak, speakBilingualText } from '../lib/speech.js';
 import {
-  blankOut, dictionaryForm, foldForCompare, setTargetLang, targetName, targetTextAttrs,
+  blankOut, dictionaryForm, foldForCompare, getLanguagePair, setTargetLang, targetName, targetTextAttrs,
 } from '../lib/language.js';
 import { hasOpenOverlay } from '../lib/focus.js';
 import {
@@ -30,7 +30,7 @@ function createSession(cards, { practice = false } = {}) {
   return {
     queue: cards.map((card) => ({ ...card })), index: 0, revealed: false, shownAt: 0,
     startedAt: Date.now(), reviewedCount: 0, againCount: 0, missedMap: new Map(),
-    lastAction: null, busy: false, practice: Boolean(practice),
+    lastAction: null, phase: 'idle', practice: Boolean(practice),
   };
 }
 
@@ -41,8 +41,17 @@ function clearRequeueTimer() {
   }
 }
 
+function finalizePendingRequeue() {
+  if (session.phase !== 'requeue_pause') return false;
+  clearRequeueTimer();
+  session.phase = 'idle';
+  session.index += 1;
+  return true;
+}
+
 export const isReviewRevealed = () => session.revealed;
 export const currentReviewCard = () => session.queue[session.index] || null;
+export const currentReviewPhase = () => session.phase;
 
 const INTERACTIVE_SPACE_SELECTOR = [
   'button',
@@ -107,7 +116,7 @@ function updateHeaderControls() {
   const undoBtn = $('#review-undo');
   if (undoBtn) {
     undoBtn.hidden = !session.lastAction;
-    undoBtn.disabled = session.busy;
+    undoBtn.disabled = session.phase === 'submitting';
   }
   const practiceBadge = $('#review-practice-badge');
   if (practiceBadge) practiceBadge.hidden = !session.practice;
@@ -172,16 +181,18 @@ export async function viewReview() {
   });
 
   $$('[data-mode]', view).forEach((button) => button.addEventListener('click', () => {
+    if (session.phase === 'submitting') return;
     reviewMode = button.dataset.mode;
     store.set('reviewMode', reviewMode);
     syncToggleGroup($$('[data-mode]', view), (b) => b.dataset.mode === reviewMode);
+    finalizePendingRequeue();
     renderCard({ focusPrimary: true });
   }));
   $$('[data-aid-mode]', view).forEach((button) => button.addEventListener('click', () => {
     reviewAidMode = normalizeReviewAidMode(button.dataset.aidMode);
     store.set('reviewAidMode', reviewAidMode);
     syncToggleGroup($$('[data-aid-mode]', view), (b) => b.dataset.aidMode === reviewAidMode);
-    if (!session.revealed) renderCard();
+    if (!session.revealed && reviewMode !== 'produce' && session.phase === 'idle') renderCard();
   }));
   $('#review-auto-audio').addEventListener('change', (event) => {
     reviewAutoAudio = event.target.checked;
@@ -336,6 +347,7 @@ function wireCardInteractions(stage, card, { isProduce, blank, generation, focus
 }
 
 function renderCard({ focusPrimary = false, passiveAutoAudio = false } = {}) {
+  finalizePendingRequeue();
   cancelSpeech();
   const stage = $('#review-stage');
   if (!stage) return;
@@ -391,17 +403,58 @@ function revealProduceDirectly(card) {
 }
 
 const EDGE_PUNCT_RE = /^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu;
+const APOSTROPHE_RE = /[\u2018\u2019\u02BC]/g;
+const LATIN_SCRIPT_RE = /\p{Script=Latin}/u;
+const PINYIN_TONE_DIGIT_RE = /(?<=\p{Script=Latin})[1-5](?![0-9])/gu;
 
 export function normalizeProduceAnswer(value) {
   return String(value ?? '')
     .normalize('NFKC')
+    .replace(APOSTROPHE_RE, "'")
     .replace(EDGE_PUNCT_RE, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
 }
 
-export function evaluateProduceAnswer(answer, card) {
+function katakanaToHiragana(text) {
+  return String(text ?? '').replace(/[\u30A1-\u30F6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+}
+
+function foldLatinProduceReading(text, { stripSpaces = false, stripToneDigits = false } = {}) {
+  let out = String(text ?? '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .normalize('NFC');
+  if (stripToneDigits) {
+    out = out.replace(PINYIN_TONE_DIGIT_RE, '');
+  }
+  if (stripSpaces) {
+    out = out.replace(/\s+/g, '');
+  }
+  return out;
+}
+
+function foldProduceForCompare(text, pair, { isReading = false } = {}) {
+  const script = pair?.target?.script || 'latin';
+  const isNonSpaced = script === 'cjk' || script === 'kana';
+  if (isReading && LATIN_SCRIPT_RE.test(text)) {
+    return foldLatinProduceReading(text, {
+      stripSpaces: isNonSpaced,
+      stripToneDigits: script === 'cjk',
+    });
+  }
+  if (script === 'kana') {
+    return katakanaToHiragana(text).replace(/\s+/g, '');
+  }
+  if (script === 'cjk') {
+    return String(text ?? '').replace(/\s+/g, '');
+  }
+  return foldForCompare(text, pair);
+}
+
+export function evaluateProduceAnswer(answer, card, pair = null) {
+  const activePair = pair || getLanguagePair();
   const normAnswer = normalizeProduceAnswer(answer);
   if (!normAnswer) return { kind: 'empty' };
   const normTerm = normalizeProduceAnswer(card?.term);
@@ -411,12 +464,17 @@ export function evaluateProduceAnswer(answer, card) {
   if (normAnswer === normTerm || (Boolean(normLemma) && normAnswer === normLemma)) {
     return { kind: 'exact' };
   }
-  const foldedAnswer = foldForCompare(normAnswer);
-  if (Boolean(normReading) && (normAnswer === normReading || foldedAnswer === foldForCompare(normReading))) {
-    return { kind: 'reading' };
+  if (Boolean(normReading)) {
+    if (normAnswer === normReading) return { kind: 'reading' };
+    const foldedReadingAnswer = foldProduceForCompare(normAnswer, activePair, { isReading: true });
+    const foldedReadingTarget = foldProduceForCompare(normReading, activePair, { isReading: true });
+    if (foldedReadingAnswer && foldedReadingAnswer === foldedReadingTarget) {
+      return { kind: 'reading' };
+    }
   }
-  const foldedMatch = foldedAnswer === foldForCompare(normTerm)
-    || (Boolean(normLemma) && foldedAnswer === foldForCompare(normLemma));
+  const foldedAnswer = foldProduceForCompare(normAnswer, activePair);
+  const foldedMatch = foldedAnswer === foldProduceForCompare(normTerm, activePair)
+    || (Boolean(normLemma) && foldedAnswer === foldProduceForCompare(normLemma, activePair));
   if (foldedMatch) {
     return { kind: 'close' };
   }
@@ -503,6 +561,8 @@ function recordLastAction(card, response, meta) {
 }
 
 function scheduleSingleCardRequeue() {
+  session.phase = 'requeue_pause';
+  updateHeaderControls();
   const gradesHost = $('#card-grades');
   if (gradesHost) {
     gradesHost.innerHTML = '<div class="review-requeue-notice" role="status">Missed — bringing this card back in a moment…</div>';
@@ -512,20 +572,20 @@ function scheduleSingleCardRequeue() {
   clearRequeueTimer();
   requeueTimer = setTimeout(() => {
     requeueTimer = null;
-    if (pauseGen !== renderGeneration) return;
-    session.busy = false;
+    if (pauseGen !== renderGeneration || session.phase !== 'requeue_pause') return;
+    session.phase = 'idle';
     session.index += 1;
     renderCard({ focusPrimary: true });
   }, 750);
 }
 
 export async function gradeCard(rating) {
-  if (session.busy) return;
+  if (session.phase !== 'idle') return;
   if (!session.revealed) { revealCard(); return; }
   const card = session.queue[session.index];
   if (!card) return;
 
-  session.busy = true;
+  session.phase = 'submitting';
   $$('#card-grades button').forEach((btn) => { btn.disabled = true; });
   updateHeaderControls();
 
@@ -537,7 +597,7 @@ export async function gradeCard(rating) {
         body: { rating, elapsed_ms: Date.now() - session.shownAt },
       });
     } catch (err) {
-      session.busy = false;
+      session.phase = 'idle';
       $$('#card-grades button').forEach((btn) => { btn.disabled = false; });
       updateHeaderControls();
       toast(err.message, 'err');
@@ -563,16 +623,17 @@ export async function gradeCard(rating) {
     scheduleSingleCardRequeue();
     return;
   }
-  session.busy = false;
+  session.phase = 'idle';
   session.index += 1;
   renderCard({ focusPrimary: true });
 }
 
 export async function undoLastReview() {
-  if (!session.lastAction || session.busy) return;
+  if (!session.lastAction || session.phase === 'submitting') return;
   const action = session.lastAction;
+  const wasRequeuePause = session.phase === 'requeue_pause';
   clearRequeueTimer();
-  session.busy = true;
+  session.phase = 'submitting';
   updateHeaderControls();
 
   let restored = null;
@@ -581,8 +642,13 @@ export async function undoLastReview() {
       const res = await api('/api/review/undo', { method: 'POST', body: { review_id: action.reviewId } });
       restored = res?.card || null;
     } catch (err) {
-      session.busy = false;
-      updateHeaderControls();
+      session.phase = 'idle';
+      if (wasRequeuePause) {
+        session.index += 1;
+        renderCard({ focusPrimary: true });
+      } else {
+        updateHeaderControls();
+      }
       toast(err.message, 'err');
       return;
     }
@@ -604,7 +670,7 @@ export async function undoLastReview() {
     if (!action.prevMissedHadCard) session.missedMap.delete(action.card.card_id);
   }
   session.lastAction = null;
-  session.busy = false;
+  session.phase = 'idle';
   renderCard({ focusPrimary: true });
   if (!action.practice) refreshDuePill();
   toast(action.practice ? 'Undid last practice rating' : 'Undid last rating');

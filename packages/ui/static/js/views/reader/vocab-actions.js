@@ -1,5 +1,5 @@
 import { $, $$, extractPlainText, fold, toast } from '../../lib/dom.js';
-import { api, cacheLocalEntry, localEntry } from '../../lib/api.js';
+import { api, cacheLocalEntry, localEntry, localIpa } from '../../lib/api.js';
 import { logWarn } from '../../lib/diag.js';
 import { emitWordSaved } from '../../lib/events.js';
 import { refreshDuePill } from '../../lib/state.js';
@@ -452,11 +452,12 @@ export function hydrateInlineIpaCuesForState(slug, readerState, options = {}) {
       activePair: activePairId,
       skipGlobalGlossary: isCrossPair,
     });
-    if (!entry || !entry.ipa) return;
+    const ipa = (entry && entry.ipa) || localIpa(word, slug);
+    if (!ipa) return;
     const cue = document.createElement('span');
     cue.className = 'ipa-cue';
     cue.setAttribute?.('aria-hidden', 'true');
-    cue.textContent = String(entry.ipa);
+    cue.textContent = String(ipa);
     el.insertAdjacentElement('afterend', cue);
     inserted += 1;
   });

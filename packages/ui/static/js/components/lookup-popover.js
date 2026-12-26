@@ -14,6 +14,7 @@ let popoverPreviousFocus = null;
 let dismissedAnchorOnMousedown = null;
 let lookupController = null;
 let activeStreamScheduler = null;
+const pendingSaveTerms = new Set();
 
 function abortActiveStream() {
   if (activeStreamScheduler) { activeStreamScheduler.cancel(); activeStreamScheduler = null; }
@@ -242,6 +243,12 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   paintEntry(data, ctx);
 }
 
+function pendingKey(raw, pair = null) {
+  const key = raw ? String(raw).toLowerCase() : '';
+  if (!key) return '';
+  return pair?.id ? `${pair.id}:${key}` : key;
+}
+
 function addSavedKeys(savedTerm, candidates) {
   const added = [];
   if (!savedTerm || typeof savedTerm.add !== 'function') return added;
@@ -253,6 +260,27 @@ function addSavedKeys(savedTerm, candidates) {
     }
   }
   return added;
+}
+
+function addPendingSaveKeys(candidates, pair = null) {
+  const added = [];
+  for (const raw of candidates) {
+    const key = pendingKey(raw, pair);
+    if (key && !pendingSaveTerms.has(key)) {
+      pendingSaveTerms.add(key);
+      added.push(key);
+    }
+  }
+  return added;
+}
+
+function isSavePending(data, word, pair = null) {
+  if (!pendingSaveTerms.size) return false;
+  const candidates = [data.lemma, data.display || data.term || word, word];
+  return candidates.some((raw) => {
+    const key = pendingKey(raw, pair);
+    return Boolean(key && pendingSaveTerms.has(key));
+  });
 }
 
 function notifyWordSaved(payload, onSaved) {
@@ -276,30 +304,40 @@ function buildSavePayload(data, { termToSave, lemmaToSave, slug, sentence, conte
   };
 }
 
-function wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved, contextRuns = null }) {
+function wireSaveButton(data, { word, sentence, slug, anchor, savedTerm, onSaved, pair = null, contextRuns = null, already = false }) {
   const saveBtn = $('#pop-save');
-  if (!saveBtn || saveBtn.disabled) return;
+  if (!saveBtn || already) return;
   saveBtn.addEventListener('click', async () => {
+    if (saveBtn.disabled || isAlreadySaved(savedTerm, data, word) || isSavePending(data, word, pair)) return;
     saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving…';
     const termToSave = data.display || data.term || word;
     const lemmaToSave = data.lemma || data.term || word.toLowerCase();
-    const addedKeys = addSavedKeys(savedTerm, [lemmaToSave, termToSave, word]);
+    const pendingKeys = addPendingSaveKeys([lemmaToSave, termToSave, word], pair);
     try {
       const result = await api('/api/word/save', {
         method: 'POST',
         body: buildSavePayload(data, { termToSave, lemmaToSave, slug, sentence, contextRuns }),
       });
-      const activeBtn = $('#pop-save') || saveBtn;
-      activeBtn.disabled = true;
-      activeBtn.textContent = 'Saved';
-      activeBtn.classList.remove('primary');
+      for (const key of pendingKeys) pendingSaveTerms.delete(key);
+      addSavedKeys(savedTerm, [lemmaToSave, termToSave, word]);
+      if (!popoverAnchor || popoverAnchor === anchor) {
+        const activeBtn = $('#pop-save') || saveBtn;
+        activeBtn.disabled = true;
+        activeBtn.textContent = 'Saved';
+        activeBtn.classList.remove('primary');
+      }
       notifyWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry: data }, onSaved);
       toast(`Saved “${data.lemma || word}”. Your deck now holds ${result.total} ${result.total === 1 ? 'word' : 'words'}.`);
       refreshDuePill();
     } catch (err) {
-      for (const key of addedKeys) savedTerm.delete(key);
-      const activeBtn = $('#pop-save') || saveBtn;
-      activeBtn.disabled = false;
+      for (const key of pendingKeys) pendingSaveTerms.delete(key);
+      if (!popoverAnchor || popoverAnchor === anchor) {
+        const activeBtn = $('#pop-save') || saveBtn;
+        activeBtn.disabled = false;
+        activeBtn.textContent = 'Save word';
+        activeBtn.classList.add('primary');
+      }
       toast(err.message, 'err');
     }
   });
@@ -366,12 +404,15 @@ function formatEntrySource(source) {
 
 function renderEntryActions(data, { word, sentence, slug, anchor, savedTerm, provisional, onSaved, pair = null, contextRuns = null }) {
   const already = isAlreadySaved(savedTerm, data, word);
-  const saveBtnHtml = `<button type="button" class="btn sm ${already ? '' : 'primary'}" id="pop-save" ${already ? 'disabled' : ''}>${already ? 'Saved' : 'Save word'}</button>`;
+  const saving = !already && isSavePending(data, word, pair);
+  const disabled = already || saving;
+  const label = already ? 'Saved' : (saving ? 'Saving…' : 'Save word');
+  const saveBtnHtml = `<button type="button" class="btn sm ${already ? '' : 'primary'}" id="pop-save" ${disabled ? 'disabled' : ''}>${label}</button>`;
   const speakOpts = pair ? { role: 'target', pair } : 'target';
   if (provisional) {
     $('#pop-actions').innerHTML = `${saveBtnHtml}<button type="button" class="btn sm ghost" id="pop-say">Hear it</button>`;
     $('#pop-say').addEventListener('click', () => speak(data.display || word, speakOpts));
-    wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved, contextRuns });
+    wireSaveButton(data, { word, sentence, slug, anchor, savedTerm, onSaved, pair, contextRuns, already });
     return;
   }
   const fromCorpus = !data.model && !data.error;
@@ -383,7 +424,7 @@ function renderEntryActions(data, { word, sentence, slug, anchor, savedTerm, pro
     lookupWord(word, sentence, slug, anchor, savedTerm, { deep: true, onSaved, pair, contextRuns }));
   $('#pop-explain').addEventListener('click', () => explainPassage(data.display || word, sentence, anchor, { slug, pair }));
   $('#pop-say').addEventListener('click', () => speak(data.display || word, speakOpts));
-  wireSaveButton(data, { word, sentence, slug, savedTerm, onSaved, contextRuns });
+  wireSaveButton(data, { word, sentence, slug, anchor, savedTerm, onSaved, pair, contextRuns, already });
 }
 
 export function paintEntry(data, ctx) {

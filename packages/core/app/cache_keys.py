@@ -11,7 +11,7 @@ PROMPT_VERSION = {
     "focus": 1,
     "weave": 5,
     "anchors": 1,
-    "cloze": 1,
+    "cloze": 2,
 }
 
 
