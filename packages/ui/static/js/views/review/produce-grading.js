@@ -1,0 +1,81 @@
+import { getLanguagePair } from '../../lib/language-state.js';
+import { foldForCompare } from '../../lib/language-tokenize.js';
+
+const EDGE_PUNCT_RE = /^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu;
+const APOSTROPHE_RE = /[\u2018\u2019\u02BC]/g;
+const LATIN_SCRIPT_RE = /\p{Script=Latin}/u;
+const PINYIN_TONE_DIGIT_RE = /(?<=\p{Script=Latin})[1-5](?![0-9])/gu;
+
+export function normalizeProduceAnswer(value) {
+  return String(value ?? '')
+    .normalize('NFKC')
+    .replace(APOSTROPHE_RE, "'")
+    .replace(EDGE_PUNCT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function katakanaToHiragana(text) {
+  return String(text ?? '').replace(/[\u30A1-\u30F6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+}
+
+export function foldLatinProduceReading(text, { stripSpaces = false, stripToneDigits = false } = {}) {
+  let out = String(text ?? '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .normalize('NFC');
+  if (stripToneDigits) {
+    out = out.replace(PINYIN_TONE_DIGIT_RE, '');
+  }
+  if (stripSpaces) {
+    out = out.replace(/\s+/g, '');
+  }
+  return out;
+}
+
+export function foldProduceForCompare(text, pair = null, { isReading = false } = {}) {
+  const script = pair?.target?.script || 'latin';
+  const isNonSpaced = script === 'cjk' || script === 'kana';
+  if (isReading && LATIN_SCRIPT_RE.test(text)) {
+    return foldLatinProduceReading(text, {
+      stripSpaces: isNonSpaced,
+      stripToneDigits: script === 'cjk',
+    });
+  }
+  if (script === 'kana') {
+    return katakanaToHiragana(text).replace(/\s+/g, '');
+  }
+  if (script === 'cjk') {
+    return String(text ?? '').replace(/\s+/g, '');
+  }
+  return foldForCompare(text, pair);
+}
+
+export function evaluateProduceAnswer(answer, card, pair = null) {
+  const activePair = pair || getLanguagePair();
+  const normAnswer = normalizeProduceAnswer(answer);
+  if (!normAnswer) return { kind: 'empty' };
+  const normTerm = normalizeProduceAnswer(card?.term);
+  const normLemma = normalizeProduceAnswer(card?.lemma);
+  const normReading = normalizeProduceAnswer(card?.reading);
+
+  if (normAnswer === normTerm || (Boolean(normLemma) && normAnswer === normLemma)) {
+    return { kind: 'exact' };
+  }
+  if (Boolean(normReading)) {
+    if (normAnswer === normReading) return { kind: 'reading' };
+    const foldedReadingAnswer = foldProduceForCompare(normAnswer, activePair, { isReading: true });
+    const foldedReadingTarget = foldProduceForCompare(normReading, activePair, { isReading: true });
+    if (foldedReadingAnswer && foldedReadingAnswer === foldedReadingTarget) {
+      return { kind: 'reading' };
+    }
+  }
+  const foldedAnswer = foldProduceForCompare(normAnswer, activePair);
+  const foldedMatch = foldedAnswer === foldProduceForCompare(normTerm, activePair)
+    || (Boolean(normLemma) && foldedAnswer === foldProduceForCompare(normLemma, activePair));
+  if (foldedMatch) {
+    return { kind: 'close' };
+  }
+  return { kind: 'diff' };
+}
