@@ -56,6 +56,10 @@ class PreviewBody(BaseModel):
 
 class ImportPairBody(BaseModel):
     active_pair: str = Field(min_length=3, max_length=32)
+    level: str | None = Field(default=None, max_length=32)
+    ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    weave: str | None = Field(default=None, max_length=64)
+    subject: str | None = Field(default=None, max_length=200)
 
 
 class ImportJobResponse(BaseModel):
@@ -128,18 +132,21 @@ class ImportOptionsResponse(BaseModel):
     default_weave: str
 
 
-class ImportPairResponse(BaseModel):
-    ok: bool
-    active_pair: str
-    language: LanguagePairInfo
-
-
 class ImportPreviewResponse(BaseModel):
     level: str
     ratio: float
     weave: str
     weave_name: str
     description: str
+
+
+class ImportPairResponse(BaseModel):
+    ok: bool
+    active_pair: str
+    language: LanguagePairInfo
+    weave_ready: bool
+    options: ImportOptionsResponse
+    preview: ImportPreviewResponse | None = None
 
 
 class TransferInspectResponse(BaseModel):

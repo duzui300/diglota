@@ -9,8 +9,10 @@ import {
   MAX_TEXT_CHARS,
   MAX_TITLE_CHARS,
   MAX_URL_CHARS,
+  TRUNCATION_WARNINGS,
   capSourceUrl,
   capText,
+  capTextWithMeta,
   capTitleHint,
 } from '../../packages/extension/lib/payload.js';
 import { createServiceWorkerController } from '../../packages/extension/service-worker.js';
@@ -22,6 +24,7 @@ import {
   registerContextMenus,
 } from '../../packages/extension/lib/sw-context-menu.js';
 import { createPopupCaptureController } from '../../packages/extension/lib/popup-capture.js';
+import { createPopupPairController } from '../../packages/extension/lib/popup-pair.js';
 import { createPopupJobsController } from '../../packages/extension/lib/popup-jobs.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -50,11 +53,18 @@ describe('extension/lib/payload.js', () => {
     assert.equal(capSourceUrl(longPathUrl), null);
   });
 
-  it('caps text at MAX_TEXT_CHARS and returns null for empty strings', () => {
+  it('caps text at MAX_TEXT_CHARS, exposes truncation metadata, and returns null for empty strings', () => {
     assert.equal(capText('   \n\t  '), null);
     assert.equal(capText('  hello world  '), 'hello world');
+    assert.deepEqual(capTextWithMeta('   '), { text: null, truncated: false });
+    assert.deepEqual(capTextWithMeta('  hello world  '), { text: 'hello world', truncated: false });
     const huge = 'b'.repeat(MAX_TEXT_CHARS + 100);
     assert.equal(capText(huge).length, MAX_TEXT_CHARS);
+    const hugeMeta = capTextWithMeta(huge);
+    assert.equal(hugeMeta.text.length, MAX_TEXT_CHARS);
+    assert.equal(hugeMeta.truncated, true);
+    assert.ok(TRUNCATION_WARNINGS.page.length > 0);
+    assert.ok(TRUNCATION_WARNINGS.text.length > 0);
   });
 });
 
@@ -185,21 +195,61 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
     assert.equal(typeof router.onMessage, 'function');
     assert.equal(typeof router.handleAction, 'function');
 
+    const captureState = {
+      baseUrl: 'http://127.0.0.1:8787',
+      status: {
+        active_pair: 'en-es',
+        language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+        profiles: [{ code: 'en', name: 'English' }, { code: 'es', name: 'Spanish' }, { code: 'ja', name: 'Japanese' }],
+      },
+      capture: { url: 'https://example.com/post' },
+      mode: 'edit',
+      lastAnnouncements: new Map(),
+      inspectSeq: 0,
+      inspectController: null,
+    };
+    const metaEl = { textContent: '' };
+    const warningsEl = { hidden: true, innerHTML: '' };
+    const miniDoc = {
+      activeElement: null,
+      querySelector: (sel) => (sel === '#clip-meta' ? metaEl : sel === '#clip-warnings' ? warningsEl : null),
+      querySelectorAll: () => [],
+    };
+    let stateChangeCount = 0;
     const popupCapture = createPopupCaptureController({
+      state: captureState,
+      doc: miniDoc,
       chromeApi: stub.chromeApi,
-      query: () => null,
-      showSection: () => {},
-      setConnectStatus: () => {},
-      getState: () => ({ baseUrl: 'http://127.0.0.1:8787' }),
-      setState: () => {},
+      announceOnce: () => {},
+      moveFocusIfLost: () => false,
+      onStateChange: () => { stateChangeCount += 1; },
     });
     assert.equal(typeof popupCapture.captureActiveTab, 'function');
+    popupCapture.updateEditModeMeta('日本語の文章を編集するテストです');
+    assert.match(metaEl.textContent, /words \(edited\) · example\.com/);
+    assert.equal(warningsEl.hidden, true);
+    popupCapture.showCaptureReady();
+    assert.equal(stateChangeCount, 1);
+
+    let refreshedCount = 0;
+    const popupPair = createPopupPairController({
+      state: captureState,
+      doc: miniDoc,
+      announceOnce: () => {},
+      moveFocusIfLost: () => false,
+      onStatusRefreshed: () => { refreshedCount += 1; },
+      onInspectNeeded: () => {},
+    });
+    assert.equal(typeof popupPair.handlePairChange, 'function');
+    assert.deepEqual(popupPair.resolveActiveCodes(captureState.status), { activeBase: 'en', activeTarget: 'es' });
+    assert.equal(popupPair.resolveMismatchTargetPair('ja')?.id, 'ja-es');
+    assert.equal(refreshedCount, 0);
 
     const popupJobs = createPopupJobsController({
-      chromeApi: stub.chromeApi,
-      query: () => null,
-      getState: () => ({ baseUrl: 'http://127.0.0.1:8787', jobs: [] }),
-      setState: () => {},
+      state: { baseUrl: 'http://127.0.0.1:8787', jobs: [], lastJobStatuses: new Map() },
+      doc: miniDoc,
+      sendBg: async () => ({ ok: true }),
+      moveFocusIfLost: () => false,
     });
     assert.equal(typeof popupJobs.renderJobs, 'function');
   });

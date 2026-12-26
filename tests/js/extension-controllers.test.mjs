@@ -424,3 +424,328 @@ describe('extension popup.js createPopupController', () => {
     assert.equal(ctrl.state.jobs.length, 1);
   });
 });
+
+describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, lazy capture & consolidated pair switch', () => {
+  it('sends GET /api/status as a CORS simple request without X-Diglota-Request', async () => {
+    const { probeServer } = await import('../../packages/extension/lib/server.js');
+    let capturedInit = null;
+    const res = await probeServer('http://127.0.0.1:8787', {
+      fetchImpl: async (_url, init) => {
+        capturedInit = init;
+        return { ok: true, status: 200, json: async () => ({ app: 'diglota', mode: 'web' }) };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(capturedInit.method, 'GET');
+    assert.equal(capturedInit.headers, undefined, 'probeServer must not send custom headers that trigger CORS preflight');
+  });
+
+  it('strips <rt>/<rp> ruby nodes in context-menu selection and appends truncation notice to notifications', async () => {
+    const {
+      MENU_PAGE,
+      MENU_SELECTION,
+      createContextMenuWeaveHandler,
+      readRubyStrippedSelection,
+    } = await import('../../packages/extension/lib/sw-context-menu.js');
+    const { MAX_TEXT_CHARS } = await import('../../packages/extension/lib/payload.js');
+
+    // 1. Test readRubyStrippedSelection directly with ruby DOM nodes
+    const origWin = globalThis.window;
+    const origDoc = globalThis.document;
+    try {
+      const rtNode = { tagName: 'RT', removed: false, remove() { this.removed = true; } };
+      const rpNode = { tagName: 'RP', removed: false, remove() { this.removed = true; } };
+      const fakeContainer = {
+        appended: [],
+        appendChild(frag) { this.appended.push(frag); },
+        querySelectorAll(sel) {
+          assert.equal(sel, 'rt, rp');
+          return [rtNode, rpNode];
+        },
+        get innerText() {
+          return rtNode.removed && rpNode.removed ? '東京に行く' : '東京(とうきょう)に行く';
+        },
+      };
+      globalThis.document = { createElement: () => fakeContainer };
+      globalThis.window = {
+        getSelection: () => ({
+          rangeCount: 1,
+          getRangeAt: () => ({ cloneContents: () => ({ ok: true }) }),
+          toString: () => '東京(とうきょう)に行く',
+        }),
+      };
+      assert.equal(readRubyStrippedSelection(), '東京に行く');
+
+      // 2. Fallback to sel.toString() when rangeCount is 0
+      globalThis.window = {
+        getSelection: () => ({ rangeCount: 0, toString: () => 'Fallback selection text' }),
+      };
+      assert.equal(readRubyStrippedSelection(), 'Fallback selection text');
+    } finally {
+      globalThis.window = origWin;
+      globalThis.document = origDoc;
+    }
+
+    // 3. Context-menu selection fallback to info.selectionText + truncation notice on oversized text
+    const notifications = [];
+    const chromeApi = createChromeMock();
+    chromeApi.scripting = {
+      executeScript: async ({ files }) => {
+        if (files) {
+          return [{
+            result: {
+              ok: true,
+              url: 'https://example.com/big',
+              title: 'Big Page',
+              html: '<article><p>Content</p></article>',
+              fallbackText: '',
+              truncated: true,
+            },
+          }];
+        }
+        throw new Error('blocked');
+      },
+    };
+    const jobsManager = {
+      discoverCurrentServer: async () => ({ ok: true, baseUrl: 'http://127.0.0.1:8787', status: { weave_ready: true } }),
+      getSavedChoice: async () => ({ level: 'auto', ratio: null, weave: 'chunk' }),
+      notify: async (id, title, message) => notifications.push({ id, title, message }),
+      trackJob: async (job) => [job],
+    };
+    const handler = createContextMenuWeaveHandler({
+      chromeApi,
+      jobsManager,
+      submitImportAndTrackImpl: async ({ body }) => ({
+        queued: { job_id: 'j-1' },
+        job: { id: 'j-1', status: 'running', title: body.title_hint || 'Current page' },
+        jobs: [],
+      }),
+    });
+
+    await handler(
+      { menuItemId: MENU_SELECTION, selectionText: `${'word '.repeat(130)}${'x'.repeat(MAX_TEXT_CHARS)}` },
+      { id: 7, url: 'https://example.com/ja', title: 'Japanese Essay' },
+    );
+    assert.match(notifications.at(-1).message, /truncated due to length/i);
+
+    await handler(
+      { menuItemId: MENU_PAGE },
+      { id: 7, url: 'https://example.com/big', title: 'Big Page' },
+    );
+    assert.match(notifications.at(-1).message, /truncated due to length/i);
+  });
+
+  it('uses countSelectionWords in Edit mode, skips capture.js in selection mode, and consolidates pair switches', async () => {
+    const { MAX_TEXT_CHARS } = await import('../../packages/extension/lib/payload.js');
+    const byId = new Map();
+    const makeEl = (id, extra = {}) => {
+      const listeners = new Map();
+      const classes = new Set();
+      const el = {
+        id,
+        hidden: false,
+        disabled: false,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        dataset: {},
+        classList: {
+          toggle(c, f) { if (f) classes.add(c); else classes.delete(c); },
+          contains: (c) => classes.has(c),
+        },
+        setAttribute() {},
+        removeAttribute() {},
+        addEventListener(t, fn) {
+          if (!listeners.has(t)) listeners.set(t, []);
+          listeners.get(t).push(fn);
+        },
+        async trigger(t, e = {}) {
+          for (const fn of listeners.get(t) || []) await fn({ target: el, ...e });
+        },
+        focus() { doc.activeElement = el; },
+        contains: (other) => other === el,
+        closest: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        scrollIntoView() {},
+        ...extra,
+      };
+      if (id) byId.set(id, el);
+      return el;
+    };
+
+    for (const id of [
+      'btn-theme', 'status-pill', 'status-text', 'status-sr', 'llm-warning',
+      'btn-submit', 'submit-error', 'offline-panel', 'offline-title', 'offline-desc',
+      'capture-section', 'weave-section', 'weave-controls-host', 'jobs-section', 'jobs-list',
+      'capture-loading', 'capture-error', 'capture-error-text', 'capture-ready',
+      'clip-title', 'clip-meta', 'clip-warnings', 'clip-lang-mismatch',
+      'excerpt-box', 'clip-excerpt', 'edit-text-field', 'clip-text',
+      'mode-chips', 'selection-hint', 'clip-pair-row',
+      'clip-pair-base', 'clip-pair-target', 'clip-pair-swap',
+    ]) makeEl(id);
+
+    const modePage = makeEl('', { dataset: { mode: 'page' } });
+    const modeSel = makeEl('', { dataset: { mode: 'selection' } });
+    const modeEdit = makeEl('', { dataset: { mode: 'edit' } });
+    byId.get('mode-chips').querySelector = (s) => (s === '[data-mode="selection"]' ? modeSel : null);
+    byId.get('mode-chips').querySelectorAll = (s) => (s === '[data-mode]' ? [modePage, modeSel, modeEdit] : []);
+
+    const doc = {
+      activeElement: null,
+      documentElement: { dataset: {} },
+      querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+      querySelectorAll: () => [],
+    };
+
+    const scriptCalls = [];
+    const apiCalls = [];
+    const chromeApi = createChromeMock();
+    chromeApi.scripting = {
+      executeScript: async (args) => {
+        scriptCalls.push(args);
+        if (args.files) {
+          return [{
+            result: {
+              ok: true,
+              url: 'https://example.com/article',
+              title: 'Article',
+              html: '<article><p>Full HTML</p></article>',
+              selectionText: 'word '.repeat(130).trim(),
+              selectionCharCount: 650,
+              fallbackText: '',
+              truncated: true,
+            },
+          }];
+        }
+        return [{
+          result: {
+            ok: true,
+            url: 'https://example.com/article',
+            title: 'Article',
+            html: '',
+            selectionText: 'word '.repeat(130).trim(),
+            selectionCharCount: 650,
+            fallbackText: '',
+            truncated: false,
+            fullCaptured: false,
+          },
+        }];
+      },
+    };
+    chromeApi.runtime.sendMessage = async (msg) => {
+      if (msg.action === ACTIONS.GET_STATE) return { ok: true, jobs: [], choice: { level: 'B1', ratio: 0.35, weave: 'chunk' } };
+      if (msg.action === ACTIONS.DISCOVER) {
+        return {
+          ok: true,
+          baseUrl: 'http://127.0.0.1:8787',
+          status: {
+            app: 'diglota',
+            mode: 'web',
+            weave_ready: true,
+            active_pair: 'en-es',
+            language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+            profiles: [
+              { code: 'en', name: 'English' },
+              { code: 'es', name: 'Spanish' },
+              { code: 'ja', name: 'Japanese' },
+            ],
+          },
+        };
+      }
+      if (msg.action === ACTIONS.POLL_NOW) return { ok: true, jobs: [] };
+      return { ok: true };
+    };
+
+    let releaseInspect = null;
+    const apiClient = async (endpoint, init = {}) => {
+      apiCalls.push({ endpoint, method: init.method || 'GET', body: init.body });
+      if (endpoint === '/api/import/options') {
+        return { default_level: 'B1', levels: [{ code: 'B1', name: 'B1', grammar: '', suggested_ratio: 0.35 }], amounts: [], weaves: [] };
+      }
+      if (endpoint === '/api/import/preview') {
+        return { description: 'Initial preview', ratio: 0.35 };
+      }
+      if (endpoint === '/api/import/inspect') {
+        if (releaseInspect === 'HOLD') {
+          await new Promise((resolve) => { releaseInspect = resolve; });
+        }
+        return { ok: true, title: 'Article', words: 130, paragraphs: 2, lang: 'en', plain_text: 'Body text', excerpt: 'Body' };
+      }
+      if (endpoint === '/api/import/pair') {
+        const [b, t] = init.body.active_pair.split('-');
+        const names = { en: 'English', es: 'Spanish', ja: 'Japanese' };
+        return {
+          ok: true,
+          active_pair: init.body.active_pair,
+          language: { base: { code: b, name: names[b] }, target: { code: t, name: names[t] } },
+          weave_ready: true,
+          options: { default_level: 'B1', levels: [{ code: 'B1', name: 'B1', grammar: '', suggested_ratio: 0.35 }], amounts: [], weaves: [] },
+          preview: { level: 'B1', ratio: 0.35, weave: 'chunk', weave_name: 'Mixed', description: `Consolidated ${init.body.active_pair}` },
+        };
+      }
+      throw new Error(`Unexpected endpoint: ${endpoint}`);
+    };
+
+    const ctrl = createPopupController({
+      doc,
+      win: { matchMedia: () => ({ matches: false }), addEventListener() {} },
+      chromeApi,
+      createApiClientImpl: () => apiClient,
+    });
+    ctrl.bind();
+    await ctrl.boot();
+
+    // 1. Two-phase lazy capture: valid selection skips capture.js injection
+    assert.equal(ctrl.state.mode, 'selection');
+    assert.equal(scriptCalls.length, 1);
+    assert.equal(typeof scriptCalls[0].func, 'function');
+    assert.equal(scriptCalls[0].files, undefined);
+
+    // 2. Switching to page mode lazily injects capture.js and surfaces capture.truncated warning
+    ctrl.setMode('page');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(scriptCalls.length, 2);
+    assert.deepEqual(scriptCalls[1].files, ['capture.js']);
+    assert.equal(byId.get('clip-warnings').hidden, false);
+    assert.match(byId.get('clip-warnings').innerHTML, /very large/i);
+
+    // 3. Target-only pair switch (en-es -> en-ja): 1 HTTP request, zero /api/status, /options, /preview, /inspect
+    apiCalls.length = 0;
+    byId.get('clip-pair-target').value = 'ja';
+    await byId.get('clip-pair-target').trigger('change');
+    assert.deepEqual(apiCalls.map((c) => c.endpoint), ['/api/import/pair']);
+    assert.equal(byId.get('status-text').textContent, 'EN → JA · web');
+
+    // 4. Base-language pair switch (en-ja -> ja-en): unlocks pair controls immediately while inspect is in-flight
+    apiCalls.length = 0;
+    releaseInspect = 'HOLD';
+    await ctrl.handleSwapPair();
+    assert.equal(byId.get('clip-pair-base').disabled, false, 'pair controls must unlock before inspect finishes');
+    assert.equal(byId.get('clip-pair-target').disabled, false);
+    assert.equal(byId.get('clip-pair-swap').disabled, false);
+    assert.deepEqual(apiCalls.map((c) => c.endpoint), ['/api/import/pair', '/api/import/inspect']);
+    releaseInspect();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // 5. Edit mode CJK word counting on mode entry and input + text-cap truncation warning
+    const clipText = byId.get('clip-text');
+    clipText.value = '日本語の長い文章をスペースなしで入力したときの単語数を正しく数えます。';
+    ctrl.setMode('edit');
+    assert.match(byId.get('clip-meta').textContent, /^17 words \(edited\)/);
+
+    clipText.value = '这是一段没有空格的中文测试文章用来验证编辑模式下的字数统计是否正确。';
+    await clipText.trigger('input');
+    assert.match(byId.get('clip-meta').textContent, /^16 words \(edited\)/);
+
+    clipText.value = 'a'.repeat(MAX_TEXT_CHARS + 10);
+    await clipText.trigger('input');
+    assert.equal(byId.get('clip-warnings').hidden, false);
+    assert.match(byId.get('clip-warnings').innerHTML, /480,000/);
+
+    clipText.value = '   ';
+    await clipText.trigger('input');
+    assert.match(byId.get('clip-meta').textContent, /^0 words \(edited\)/);
+    assert.equal(byId.get('clip-warnings').hidden, true);
+  });
+});
