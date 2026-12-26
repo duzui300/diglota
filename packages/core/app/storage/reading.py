@@ -6,8 +6,10 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
+from .. import srs
 from ..languages import DEFAULT_PAIR_ID
 from .db import Database, now_iso
+from .stage_sql import stage_sum_columns_sql
 
 
 class ReadingRepo:
@@ -202,19 +204,19 @@ class ReadingRepo:
         self, *, word_count: int, due_count: int,
         language_pair: str = DEFAULT_PAIR_ID,
     ) -> dict[str, Any]:
-        stage_rows = self._db.conn.execute(
-            """SELECT CASE
-                          WHEN interval_days >= 21 THEN 'mature'
-                          WHEN reps >= 1 AND interval_days >= 1 THEN 'young'
-                          WHEN reps >= 1 OR state IN ('learning', 'relearning') THEN 'learning'
-                          ELSE 'new'
-                      END AS stage, COUNT(*) AS n
-                 FROM cards
-                WHERE language_pair = ?
-                GROUP BY stage""",
-            (language_pair,),
-        ).fetchall()
-        stages = {r["stage"]: r["n"] for r in stage_rows}
+        stage_sql = f"""SELECT {stage_sum_columns_sql()}
+                          FROM cards
+                         WHERE language_pair = ? AND kind = 'recall'"""
+        mature, young, learning, new_cards = (
+            int(v) for v in self._db.conn.execute(stage_sql, (language_pair,)).fetchone()
+        )
+        orphans = max(0, int(word_count) - (mature + young + learning + new_cards))
+        stages = {
+            srs.NEW: new_cards + orphans,
+            srs.LEARNING: learning,
+            srs.YOUNG: young,
+            srs.MATURE: mature,
+        }
         today = datetime.now(UTC).date()
         today_start = today.isoformat()
         tomorrow_start = (today + timedelta(days=1)).isoformat()
@@ -236,7 +238,7 @@ class ReadingRepo:
         ).fetchone()[0]
         return {
             "words": word_count,
-            "stages": {k: stages.get(k, 0) for k in ("new", "learning", "young", "mature")},
+            "stages": stages,
             "due": due_count,
             "reviews_today": reviews_today,
             "reviews_total": total_reviews,

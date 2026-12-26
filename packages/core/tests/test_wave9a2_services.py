@@ -461,11 +461,11 @@ def test_typed_undo_review_and_api_status_mapping_without_server_import(tmp_path
         r2 = application.store.review_card(card_id, "easy")
 
         # Direct repository typed outcomes: NOT_FOUND and NOT_LATEST.
-        not_found = application.store.vocab.undo_review(999_999, with_status=True)
+        not_found = application.store.reviews.undo_review(999_999, with_status=True)
         assert not_found.status is UndoReviewStatus.NOT_FOUND
         assert not_found.card is None
 
-        not_latest = application.store.vocab.undo_review(r1["review_id"], with_status=True)
+        not_latest = application.store.reviews.undo_review(r1["review_id"], with_status=True)
         assert not_latest.status is UndoReviewStatus.NOT_LATEST
         assert not_latest.card is None
 
@@ -485,7 +485,7 @@ def test_typed_undo_review_and_api_status_mapping_without_server_import(tmp_path
             assert resp_200.json()["card"]["reps"] == r1["reps"]
 
             # Now r1 is latest and restores cleanly via typed repo call.
-            restored = application.store.vocab.undo_review(r1["review_id"], with_status=True)
+            restored = application.store.reviews.undo_review(r1["review_id"], with_status=True)
             assert restored.status is UndoReviewStatus.RESTORED
             assert restored.card is not None
             assert restored.card["reps"] == 0
