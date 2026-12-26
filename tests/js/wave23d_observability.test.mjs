@@ -255,7 +255,7 @@ describe('Wave 23D: Request correlation & diagnostics panel', () => {
     };
     try {
       const workerUrl = new URL('../../packages/ui/static/js/lib/kokoro-worker.js', import.meta.url);
-      await import(`${workerUrl.href}?wave23d=${Date.now()}`);
+      await import(workerUrl.href);
       const onMessage = listeners.get('message');
       assert.equal(typeof onMessage, 'function');
 

@@ -274,11 +274,15 @@ export function createOptionsController({
   };
 }
 
-if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome?.storage?.local) {
+export function bootOptionsPage() {
   installGlobalErrorHandlers('extension-options');
   const controller = createOptionsController();
   controller.bind();
-  controller.init().catch((err) => {
+  return controller.init().catch((err) => {
     logError('extension-options', 'Options initialization failed', err);
   });
+}
+
+if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome?.storage?.local) {
+  bootOptionsPage();
 }

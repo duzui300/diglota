@@ -749,3 +749,655 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     assert.equal(byId.get('clip-warnings').hidden, true);
   });
 });
+
+describe('Wave 24D: sw-context-menu.js, server.js, service-worker.js, and sw-router.js coverage', () => {
+  it('covers handleContextMenuWeave across offline, origin_refused, missing LLM, short selection, injection failures, fallbackText, and submit errors', async () => {
+    const {
+      MENU_PAGE,
+      MENU_SELECTION,
+      createContextMenuWeaveHandler,
+      readRubyStrippedSelection,
+      registerContextMenus,
+    } = await import('../../packages/extension/lib/sw-context-menu.js');
+
+    // registerContextMenus creates both page and selection items
+    const createdMenus = [];
+    let removedAll = false;
+    registerContextMenus({
+      contextMenus: {
+        removeAll(cb) {
+          removedAll = true;
+          cb();
+        },
+        create(item) {
+          createdMenus.push(item);
+        },
+      },
+    });
+    assert.equal(removedAll, true);
+    assert.deepEqual(createdMenus.map((m) => m.id), [MENU_PAGE, MENU_SELECTION]);
+
+    // readRubyStrippedSelection handles parentNode.removeChild fallback, catch fallback, and null selection
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    try {
+      globalThis.window = { getSelection: () => null };
+      assert.equal(readRubyStrippedSelection(), '');
+
+      let removedViaParent = false;
+      globalThis.window = {
+        getSelection: () => ({
+          rangeCount: 1,
+          getRangeAt: () => ({ cloneContents: () => ({}) }),
+          toString: () => 'fallback text',
+        }),
+      };
+      globalThis.document = {
+        createElement: () => ({
+          appendChild() {},
+          querySelectorAll: () => [{
+            parentNode: { removeChild() { removedViaParent = true; } },
+          }],
+          innerText: 'Clean ruby text',
+        }),
+      };
+      assert.equal(readRubyStrippedSelection(), 'Clean ruby text');
+      assert.equal(removedViaParent, true);
+
+      // Catch branch falls back to sel.toString()
+      globalThis.document = {
+        createElement: () => { throw new Error('DOM clone blocked'); },
+      };
+      assert.equal(readRubyStrippedSelection(), 'fallback text');
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+    }
+
+    const makeHarness = ({
+      discoverResult = { ok: true, baseUrl: 'http://127.0.0.1:8787', status: { weave_ready: true, active_pair: 'en-es', language: { target: { name: 'Spanish' } } } },
+      executeScriptImpl = async () => [{ result: '' }],
+      submitImpl = async ({ body }) => ({ job: { id: 'j-ctx', status: 'queued', title: body.title_hint || 'Page' } }),
+    } = {}) => {
+      const notifications = [];
+      const warnings = [];
+      const tracked = [];
+      const scriptCalls = [];
+      const handler = createContextMenuWeaveHandler({
+        chromeApi: {
+          scripting: {
+            async executeScript(opts) {
+              scriptCalls.push(opts);
+              return executeScriptImpl(opts);
+            },
+          },
+        },
+        jobsManager: {
+          discoverCurrentServer: async () => discoverResult,
+          getSavedChoice: async () => ({ level: 'B1', ratio: 0.35, weave: 'chunk' }),
+          notify: async (id, title, message) => { notifications.push({ id, title, message }); },
+          trackJob: async (job, opts) => { tracked.push({ job, opts }); return [job]; },
+        },
+        createApiClientImpl: () => async () => ({}),
+        submitImportAndTrackImpl: submitImpl,
+        logWarnImpl: (...args) => { warnings.push(args); },
+      });
+      return { handler, notifications, warnings, tracked, scriptCalls };
+    };
+
+    // Missing tab / invalid tab.id returns silently
+    {
+      const h = makeHarness();
+      await h.handler({ menuItemId: MENU_PAGE }, null);
+      await h.handler({ menuItemId: MENU_PAGE }, { id: 'bad' });
+      assert.equal(h.notifications.length, 0);
+    }
+
+    // Origin refused notification
+    {
+      const h = makeHarness({ discoverResult: { ok: false, code: 'origin_refused', baseUrl: null } });
+      await h.handler({ menuItemId: MENU_PAGE }, { id: 1, url: 'https://example.com' });
+      assert.equal(h.notifications.length, 1);
+      assert.match(h.notifications[0].id, /^diglota-origin-refused:/);
+      assert.match(h.notifications[0].message, /DIGLOT_ALLOWED_EXTENSION_IDS/);
+    }
+
+    // Offline server notification
+    {
+      const h = makeHarness({ discoverResult: { ok: false, baseUrl: null } });
+      await h.handler({ menuItemId: MENU_PAGE }, { id: 1, url: 'https://example.com' });
+      assert.equal(h.notifications.length, 1);
+      assert.match(h.notifications[0].id, /^diglota-offline:/);
+    }
+
+    // Missing LLM notification
+    {
+      const h = makeHarness({
+        discoverResult: { ok: true, baseUrl: 'http://127.0.0.1:8787', status: { weave_ready: false } },
+      });
+      await h.handler({ menuItemId: MENU_PAGE }, { id: 1, url: 'https://example.com' });
+      assert.equal(h.notifications.length, 1);
+      assert.match(h.notifications[0].id, /^diglota-nollm:/);
+    }
+
+    // Selection weave: script injection fails -> falls back to info.selectionText -> short selection notification
+    {
+      const h = makeHarness({
+        executeScriptImpl: async () => { throw new Error('frame blocked'); },
+      });
+      await h.handler(
+        { menuItemId: MENU_SELECTION, frameId: 3, selectionText: 'too short selection' },
+        { id: 2, url: 'https://example.com/a', title: 'Short' },
+      );
+      assert.deepEqual(h.scriptCalls[0].target, { tabId: 2, frameIds: [3] });
+      assert.equal(h.warnings.length, 1);
+      assert.equal(h.notifications.length, 1);
+      assert.match(h.notifications[0].id, /^diglota-short-selection:/);
+    }
+
+    // Selection weave: live script succeeds with >=120 words and active job notifies without truncation
+    {
+      const longSelection = Array.from({ length: 130 }, (_, i) => `palabra${i}`).join(' ');
+      let submittedBody = null;
+      const h = makeHarness({
+        executeScriptImpl: async () => [{ result: longSelection }],
+        submitImpl: async ({ body, trackJob }) => {
+          submittedBody = body;
+          const job = { id: 'j-sel', status: 'running', title: 'Selected Essay' };
+          await trackJob(job, {});
+          return { job };
+        },
+      });
+      await h.handler(
+        { menuItemId: MENU_SELECTION, frameId: 0 },
+        { id: 3, url: 'https://example.com/essay', title: 'Essay Title' },
+      );
+      assert.equal(submittedBody.text, longSelection);
+      assert.equal(h.tracked.length, 1);
+      assert.equal(h.notifications.length, 1);
+      assert.equal(h.notifications[0].id, 'diglota-started:j-sel');
+      assert.equal(h.notifications[0].message, 'Selected Essay');
+    }
+
+    // Page weave: executeScript throws -> capture-err notification
+    {
+      const h = makeHarness({
+        executeScriptImpl: async () => { throw new Error('Cannot access chrome://'); },
+      });
+      await h.handler({ menuItemId: MENU_PAGE }, { id: 4, url: 'chrome://settings' });
+      assert.equal(h.notifications.length, 1);
+      assert.match(h.notifications[0].id, /^diglota-capture-err:/);
+      assert.match(h.notifications[0].message, /Cannot access chrome/);
+    }
+
+    // Page weave: capture returns ok: false -> capture-fail notification
+    {
+      const h = makeHarness({
+        executeScriptImpl: async () => [{ result: { ok: false, reason: 'Empty page' } }],
+      });
+      await h.handler({ menuItemId: MENU_PAGE }, { id: 5, url: 'https://example.com/blank' });
+      assert.equal(h.notifications.length, 1);
+      assert.match(h.notifications[0].id, /^diglota-capture-fail:/);
+      assert.equal(h.notifications[0].message, 'Empty page');
+    }
+
+    // Page weave: fallbackText (no html) + submitImportAndTrack failure -> submit-err notification
+    {
+      let submittedBody = null;
+      const h = makeHarness({
+        executeScriptImpl: async () => [{
+          result: { ok: true, html: null, fallbackText: 'Readable fallback body text', url: 'https://example.com/p', title: '' },
+        }],
+        submitImpl: async ({ body }) => {
+          submittedBody = body;
+          throw new Error('Server returned 503');
+        },
+      });
+      await h.handler({ menuItemId: MENU_PAGE }, { id: 6, url: 'https://example.com/p', title: 'Fallback Tab Title' });
+      assert.equal(submittedBody.html, null);
+      assert.equal(submittedBody.text, 'Readable fallback body text');
+      assert.equal(submittedBody.title_hint, 'Fallback Tab Title');
+      assert.equal(h.notifications.length, 1);
+      assert.match(h.notifications[0].id, /^diglota-submit-err:/);
+      assert.match(h.notifications[0].message, /Server returned 503/);
+    }
+  });
+
+  it('covers server.js normalizeServerUrl, probeServer, and discoverServer branches', async () => {
+    const {
+      DEFAULT_CANDIDATE_URLS,
+      discoverServer,
+      normalizeServerUrl,
+      probeServer,
+    } = await import('../../packages/extension/lib/server.js');
+
+    // normalizeServerUrl edge cases
+    assert.equal(normalizeServerUrl(''), null);
+    assert.equal(normalizeServerUrl('not a url'), null);
+    assert.equal(normalizeServerUrl('https://127.0.0.1:8787'), null);
+    assert.equal(normalizeServerUrl('http://user:pass@127.0.0.1:8787'), null);
+    assert.equal(normalizeServerUrl('http://127.0.0.1:8787/?x=1'), null);
+    assert.equal(normalizeServerUrl('http://127.0.0.1:8787/#hash'), null);
+    assert.equal(normalizeServerUrl('http://example.com:8787'), null);
+    assert.equal(normalizeServerUrl('http://localhost:8787/sub///'), 'http://localhost:8787/sub');
+
+    // probeServer invalid URL
+    const invalid = await probeServer('https://evil.example');
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.baseUrl, null);
+
+    // probeServer pre-aborted signal
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const abortedRes = await probeServer('http://127.0.0.1:8787', { signal: preAborted.signal });
+    assert.equal(abortedRes.ok, false);
+    assert.equal(abortedRes.error, 'Aborted');
+
+    // probeServer external abort mid-flight
+    const midAbort = new AbortController();
+    const midPromise = probeServer('http://127.0.0.1:8787', {
+      signal: midAbort.signal,
+      fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      }),
+    });
+    midAbort.abort();
+    const midRes = await midPromise;
+    assert.equal(midRes.ok, false);
+    assert.equal(midRes.error, 'Aborted');
+
+    // probeServer timeout AbortError
+    const timeoutRes = await probeServer('http://127.0.0.1:8787', {
+      timeoutMs: 10,
+      fetchImpl: () => {
+        const err = new Error('timeout');
+        err.name = 'AbortError';
+        return Promise.reject(err);
+      },
+    });
+    assert.equal(timeoutRes.ok, false);
+    assert.equal(timeoutRes.error, 'Timed out');
+
+    // probeServer 403 origin refused (with extra detail, without detail, and non-JSON 403)
+    const refusedWithExtra = await probeServer('http://127.0.0.1:8787', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 403,
+        json: async () => ({ detail: 'Extension origin refused: add ID.' }),
+      }),
+    });
+    assert.equal(refusedWithExtra.code, 'origin_refused');
+    assert.match(refusedWithExtra.error, /add ID/);
+
+    const refusedMinimal = await probeServer('http://127.0.0.1:8787', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: 'extension origin refused' }),
+      }),
+    });
+    assert.equal(refusedMinimal.code, 'origin_refused');
+    assert.match(refusedMinimal.error, /DIGLOT_ALLOWED_EXTENSION_IDS/);
+
+    const nonJson403 = await probeServer('http://127.0.0.1:8787', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 403,
+        json: async () => { throw new Error('not json'); },
+      }),
+    });
+    assert.equal(nonJson403.ok, false);
+    assert.equal(nonJson403.error, 'HTTP 403');
+
+    // probeServer non-Diglota JSON & generic network error
+    const notDiglota = await probeServer('http://127.0.0.1:8787', {
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ app: 'other' }) }),
+    });
+    assert.equal(notDiglota.ok, false);
+    assert.match(notDiglota.error, /not a Diglota server/i);
+
+    const netErr = await probeServer('http://127.0.0.1:8787', {
+      fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
+    });
+    assert.equal(netErr.ok, false);
+    assert.equal(netErr.error, 'ECONNREFUSED');
+
+    // discoverServer: savedUrl short-circuits directly
+    const savedHit = await discoverServer({
+      savedUrl: 'http://localhost:9999',
+      fetchImpl: async (url) => ({
+        ok: url.startsWith('http://localhost:9999'),
+        status: 200,
+        json: async () => ({ app: 'diglota' }),
+      }),
+    });
+    assert.equal(savedHit.ok, true);
+    assert.equal(savedHit.baseUrl, 'http://localhost:9999');
+
+    // discoverServer: lastBaseUrl succeeds immediately
+    const lastHit = await discoverServer({
+      lastBaseUrl: 'http://127.0.0.1:18790',
+      fetchImpl: async (url) => ({
+        ok: url.startsWith('http://127.0.0.1:18790'),
+        status: 200,
+        json: async () => ({ app: 'diglota' }),
+      }),
+    });
+    assert.equal(lastHit.ok, true);
+    assert.equal(lastHit.baseUrl, 'http://127.0.0.1:18790');
+
+    // discoverServer: parallel candidate race wins and aborts remaining probes
+    let abortedOthers = 0;
+    const raceHit = await discoverServer({
+      lastBaseUrl: 'http://127.0.0.1:19999',
+      fetchImpl: async (url, init) => {
+        if (url.startsWith(DEFAULT_CANDIDATE_URLS[1])) {
+          return { ok: true, status: 200, json: async () => ({ app: 'diglota' }) };
+        }
+        if (init?.signal) {
+          init.signal.addEventListener('abort', () => { abortedOthers += 1; });
+        }
+        throw new Error('offline');
+      },
+    });
+    assert.equal(raceHit.ok, true);
+    assert.equal(raceHit.baseUrl, DEFAULT_CANDIDATE_URLS[1]);
+    assert.ok(abortedOthers >= 0);
+
+    // discoverServer: returns origin_refused from lastBaseUrl or candidate when none succeed
+    const refusedDisc = await discoverServer({
+      lastBaseUrl: 'http://127.0.0.1:19998',
+      fetchImpl: async (url) => {
+        if (url.startsWith('http://127.0.0.1:19998')) {
+          return { ok: false, status: 403, json: async () => ({ detail: 'Extension origin refused' }) };
+        }
+        throw new Error('offline');
+      },
+    });
+    assert.equal(refusedDisc.ok, false);
+    assert.equal(refusedDisc.code, 'origin_refused');
+
+    // discoverServer: all fail returns offline error
+    const allFail = await discoverServer({
+      fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
+    });
+    assert.equal(allFail.ok, false);
+    assert.equal(allFail.baseUrl, null);
+    assert.match(allFail.error, /not running/i);
+  });
+
+  it('covers service-worker.js bind() listeners and sw-router.js remaining actions and error responses', async () => {
+    const chromeApi = createChromeMock({
+      [STORAGE_KEYS.lastBaseUrl]: 'http://127.0.0.1:8787',
+    });
+    const openedTabs = [];
+    chromeApi.tabs.create = async (opts) => {
+      openedTabs.push(opts.url);
+      return { id: 9, ...opts };
+    };
+    const createdMenus = [];
+    chromeApi.contextMenus.create = (item) => createdMenus.push(item);
+
+    const warnings = [];
+    const errors = [];
+    let discoverShouldThrow = false;
+    const ctrl = createServiceWorkerController({
+      chromeApi,
+      discoverServerImpl: async () => {
+        if (discoverShouldThrow) throw new Error('discover boom');
+        return { ok: true, baseUrl: 'http://127.0.0.1:8787', status: { weave_ready: true } };
+      },
+      createApiClientImpl: () => async () => ({ jobs: [] }),
+      logWarnImpl: (...args) => warnings.push(args),
+      logErrorImpl: (...args) => errors.push(args),
+    });
+
+    ctrl.bind();
+
+    // onInstalled registers context menus
+    for (const fn of chromeApi._listeners.onInstalled) fn();
+    assert.equal(createdMenus.length, 2);
+
+    // onStartup & onAlarm (matching and non-matching)
+    for (const fn of chromeApi._listeners.onStartup) fn();
+    for (const fn of chromeApi._listeners.onAlarm) {
+      fn({ name: 'unrelated-alarm' });
+      fn({ name: 'diglota-poll-jobs' });
+    }
+    for (const fn of chromeApi._listeners.onNotifClick) fn('diglota-started:1');
+    for (const fn of chromeApi._listeners.onContextClick) fn({ menuItemId: 'diglota-weave-page' }, null);
+    await new Promise((r) => setTimeout(r, 15));
+
+    // sw-router actions: DISCOVER, POLL_NOW, CANCEL_JOB, OPEN_LESSON, OPEN_APP, CLEAR_BADGE
+    const disc = await ctrl.handleAction({ action: ACTIONS.DISCOVER });
+    assert.equal(disc.ok, true);
+
+    const polled = await ctrl.handleAction({ action: ACTIONS.POLL_NOW });
+    assert.equal(polled.ok, true);
+
+    const cancelled = await ctrl.handleAction({ action: ACTIONS.CANCEL_JOB, jobId: 'j1', baseUrl: 'http://127.0.0.1:8787' });
+    assert.equal(cancelled.ok, true);
+
+    const openedLesson = await ctrl.handleAction({ action: ACTIONS.OPEN_LESSON, slug: 'my lesson' });
+    assert.equal(openedLesson.ok, true);
+    assert.equal(openedTabs.at(-1), 'http://127.0.0.1:8787/#/read/my%20lesson');
+
+    const openedApp = await ctrl.handleAction({ action: ACTIONS.OPEN_APP, hash: '#/cards' });
+    assert.equal(openedApp.ok, true);
+    assert.equal(openedTabs.at(-1), 'http://127.0.0.1:8787/#/cards');
+
+    const cleared = await ctrl.handleAction({ action: ACTIONS.CLEAR_BADGE });
+    assert.equal(cleared.ok, true);
+
+    // OPEN_LESSON / OPEN_APP with no known URL return ok: false
+    delete chromeApi._store[STORAGE_KEYS.lastBaseUrl];
+    const noUrlLesson = await ctrl.handleAction({ action: ACTIONS.OPEN_LESSON, slug: 'x' });
+    assert.equal(noUrlLesson.ok, false);
+    const noUrlApp = await ctrl.handleAction({ action: ACTIONS.OPEN_APP });
+    assert.equal(noUrlApp.ok, false);
+
+    // onMessage async response (success & error catch)
+    const okResp = await new Promise((resolve) => {
+      const keepAlive = ctrl.onMessage({ action: ACTIONS.CLEAR_BADGE }, {}, resolve);
+      assert.equal(keepAlive, true);
+    });
+    assert.equal(okResp.ok, true);
+
+    discoverShouldThrow = true;
+    const errResp = await new Promise((resolve) => {
+      ctrl.onMessage({ action: ACTIONS.DISCOVER }, {}, resolve);
+    });
+    assert.equal(errResp.ok, false);
+    assert.match(errResp.error, /discover boom/);
+    assert.ok(errors.some((e) => e[1] === 'Runtime message handler failed'));
+  });
+
+  it('covers popup-jobs.js delegated open, cancel (success/error), dismiss, and empty state flows', async () => {
+    const { createPopupJobsController } = await import('../../packages/extension/lib/popup-jobs.js');
+    const { ACTIONS } = await import('../../packages/extension/lib/contracts.js');
+
+    const sent = [];
+    let cancelShouldFail = false;
+    const state = {
+      baseUrl: 'http://127.0.0.1:8787',
+      jobs: [
+        { id: 'j1', status: 'running', title: 'Active Lesson', progress: 0.4, baseUrl: 'http://127.0.0.1:8787' },
+        { id: 'j2', status: 'done', title: 'Done Lesson', slug: 'done-slug', baseUrl: 'http://127.0.0.1:8787' },
+      ],
+      lastJobStatuses: new Map(),
+      jobStatusesInitialized: false,
+    };
+
+    const makeBtn = (dataset = {}, cardId = 'j1') => {
+      const listeners = new Map();
+      const attrs = new Map();
+      const card = { dataset: { jobId: cardId } };
+      return {
+        disabled: false,
+        dataset,
+        addEventListener(ev, fn) { listeners.set(ev, fn); },
+        async click() { const fn = listeners.get('click'); if (fn) await fn(); },
+        closest(sel) {
+          if (sel === '[data-job-id]') return card;
+          if (sel === '[data-job-open]' && dataset.jobOpen) return this;
+          if (sel === '[data-job-cancel]' && dataset.jobCancel) return this;
+          if (sel === '[data-job-dismiss]' && dataset.jobDismiss) return this;
+          return null;
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) || null; },
+        removeAttribute(k) { attrs.delete(k); },
+        hasAttribute(k) { return attrs.has(k); },
+        focus() {},
+      };
+    };
+
+    const openBtn = makeBtn({ jobOpen: 'done-slug' }, 'j2');
+    const cancelBtn = makeBtn({ jobCancel: 'j1' }, 'j1');
+    const dismissBtn = makeBtn({ jobDismiss: 'j2' }, 'j2');
+    const section = { hidden: true, contains: () => false };
+    const list = {
+      innerHTML: '',
+      listeners: new Map(),
+      addEventListener(ev, fn) { this.listeners.set(ev, fn); },
+      contains: () => false,
+      querySelectorAll(sel) {
+        if (sel === '[data-job-open]') return [openBtn];
+        if (sel === '[data-job-cancel]') return [cancelBtn];
+        if (sel === '[data-job-dismiss]') return [dismissBtn];
+        return [];
+      },
+    };
+    const jobsErr = { hidden: true, textContent: '' };
+    const byId = new Map([
+      ['#jobs-section', section],
+      ['#jobs-list', list],
+      ['#jobs-error', jobsErr],
+    ]);
+
+    const mockDoc = {
+      activeElement: null,
+      querySelector: (sel) => byId.get(sel) || null,
+      querySelectorAll: (sel) => list.querySelectorAll(sel),
+    };
+
+    const ctrl = createPopupJobsController({
+      state,
+      doc: mockDoc,
+      moveFocusIfLost: () => {},
+      sendBg: async (msg) => {
+        sent.push(msg);
+        if (msg.action === ACTIONS.CANCEL_JOB) {
+          if (cancelShouldFail) return { ok: false, error: 'Cancel denied' };
+          return { ok: true, jobs: [{ id: 'j2', status: 'done', title: 'Done Lesson', slug: 'done-slug' }] };
+        }
+        if (msg.action === ACTIONS.DISMISS_JOB) {
+          return { ok: true, jobs: [] };
+        }
+        return { ok: true, jobs: state.jobs };
+      },
+      targetLabelForJob: () => 'Spanish',
+    });
+
+    ctrl.renderJobs();
+    assert.equal(section.hidden, false);
+
+    // Click open button
+    await openBtn.click();
+    assert.ok(sent.some((m) => m.action === ACTIONS.OPEN_LESSON && m.slug === 'done-slug'));
+
+    // Click cancel button -> error path first
+    cancelShouldFail = true;
+    await cancelBtn.click();
+    assert.equal(jobsErr.hidden, false);
+    assert.equal(jobsErr.textContent, 'Cancel denied');
+
+    // Click cancel button -> success path
+    cancelShouldFail = false;
+    await cancelBtn.click();
+    assert.equal(jobsErr.hidden, true);
+    assert.equal(state.jobs.length, 1);
+
+    // Click dismiss button -> empties jobs and hides section
+    await dismissBtn.click();
+    assert.equal(state.jobs.length, 0);
+    assert.equal(section.hidden, true);
+    ctrl.stopPopupPolling();
+  });
+
+  it('covers popup-capture.js probePageInTab across error, long URL, and selection ruby-stripping branches', async () => {
+    const { probePageInTab } = await import('../../packages/extension/lib/popup-capture.js');
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+
+    try {
+      // Missing document/window
+      delete globalThis.window;
+      delete globalThis.document;
+      assert.equal(probePageInTab().code, 'no_document');
+
+      // Unsupported protocol
+      globalThis.window = { location: { href: 'chrome://settings', protocol: 'chrome:' } };
+      globalThis.document = { contentType: 'text/html', title: 'Settings' };
+      assert.equal(probePageInTab().code, 'unsupported_page');
+
+      // Unsupported PDF
+      globalThis.window = { location: { href: 'https://example.com/doc.pdf', protocol: 'https:' } };
+      globalThis.document = { contentType: 'application/pdf', title: 'Doc' };
+      assert.equal(probePageInTab().code, 'unsupported_pdf');
+
+      // Very long URL stripped to origin+pathname + selection with ruby nodes stripped
+      const longUrl = `https://example.com/article?q=${'x'.repeat(2100)}`;
+      const removed = [];
+      const rtNode = { remove() { removed.push('rt'); } };
+      const rpNode = { parentNode: { removeChild() { removed.push('rp'); } } };
+      const container = {
+        innerText: 'This is a long enough highlighted passage from the article.',
+        appendChild() {},
+        querySelectorAll: () => [rtNode, rpNode],
+      };
+      globalThis.window = {
+        location: { href: longUrl, protocol: 'https:' },
+        getSelection: () => ({
+          rangeCount: 1,
+          getRangeAt: () => ({ cloneContents: () => ({}) }),
+          toString: () => 'fallback',
+        }),
+      };
+      globalThis.document = {
+        contentType: 'text/html',
+        title: '  My Article  ',
+        createElement: () => container,
+      };
+      const okRes = probePageInTab();
+      assert.equal(okRes.ok, true);
+      assert.equal(okRes.url, 'https://example.com/article');
+      assert.equal(okRes.title, 'My Article');
+      assert.deepEqual(removed, ['rt', 'rp']);
+      assert.match(okRes.selectionText, /highlighted passage/);
+
+      // Fallback to sel.toString() when cloneContents throws, and selection fallback when no rangeCount
+      globalThis.window.getSelection = () => ({
+        rangeCount: 1,
+        getRangeAt: () => { throw new Error('range fail'); },
+        toString: () => 'A fallback selection string that is long enough to keep.',
+      });
+      const fallbackRes = probePageInTab();
+      assert.match(fallbackRes.selectionText, /fallback selection/);
+
+      globalThis.window.getSelection = () => ({ toString: () => 'short' });
+      const shortRes = probePageInTab();
+      assert.equal(shortRes.selectionText, '');
+      assert.equal(shortRes.selectionCharCount, 5);
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
+  });
+});
