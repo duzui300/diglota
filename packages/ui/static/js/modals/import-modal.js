@@ -77,8 +77,8 @@ function fileFieldsHtml(visible) {
     <div class="field" id="import-chapter-field" hidden style="margin-top:12px">
       <label for="import-chapter">Chapter</label>
       <select id="import-chapter" aria-describedby="import-chapter-preview"></select>
-      <p class="small muted" id="import-chapter-preview" role="status" aria-live="polite" aria-atomic="true" style="margin:6px 0 0"></p>
     </div>
+    <p class="small muted" id="import-chapter-preview" role="status" aria-live="polite" aria-atomic="true" style="margin:6px 0 0" hidden></p>
   </div>`;
 }
 
@@ -174,7 +174,7 @@ function applyImportMode(mode) {
   if (focus && !focus.value) focus.focus();
 }
 
-function wirePairSelector(preflightState, resetSubmitButton) {
+function wirePairSelector(preflightState, resetSubmitButton, { fileCtrl = null, runPreflight = null } = {}) {
   const pairSelect = $('#import-pair-select');
   if (!pairSelect) return;
   pairSelect.addEventListener('change', async () => {
@@ -193,8 +193,16 @@ function wirePairSelector(preflightState, resetSubmitButton) {
       }
       applyImportMode(importMode);
       resetSubmitButton();
+      fileCtrl?.refreshPairState?.();
       if (preflightState.lastData) {
-        renderPreflightResult(preflightState.lastData.mode, preflightState.lastData.inspected, { silent: true });
+        const lastMode = preflightState.lastData.mode;
+        const shouldReinspect = lastMode === 'link'
+          || (lastMode === 'paste' && Boolean($('#import-source-url')?.value.trim()));
+        if (shouldReinspect && typeof runPreflight === 'function') {
+          await runPreflight(lastMode);
+        } else {
+          renderPreflightResult(lastMode, preflightState.lastData.inspected, { silent: true });
+        }
       }
       announce(`Active language pair switched to ${pairLabel(getLanguagePair())}`);
     } catch (err) {
@@ -233,10 +241,12 @@ function validateImportInput(fileCtrl) {
   }
   if (file && fileCtrl.isChapterTooShort()) {
     const chapterField = $('#import-chapter-field');
-    const chapterTarget = (chapterField && !chapterField.hidden && $('#import-chapter'))
-      ? $('#import-chapter')
-      : fileCtrl.dropzone;
-    setFieldError(chapterTarget, $('#import-file-error'), `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick a longer chapter.`);
+    const hasChapterPicker = Boolean(chapterField && !chapterField.hidden && $('#import-chapter'));
+    const chapterTarget = hasChapterPicker ? $('#import-chapter') : fileCtrl.dropzone;
+    const shortMsg = hasChapterPicker
+      ? `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick another chapter.`
+      : `Selected file has fewer than ${MIN_SOURCE_WORDS} words. Choose a longer file.`;
+    setFieldError(chapterTarget, $('#import-file-error'), shortMsg);
     return null;
   }
   if (!link && !file && !text) {
@@ -351,7 +361,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
 
   $('#import-preview-btn')?.addEventListener('click', () => runPreflight('link'));
   $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
-  wirePairSelector(preflightState, resetSubmitButton);
+  wirePairSelector(preflightState, resetSubmitButton, { fileCtrl, runPreflight });
 
   $$('[data-way]').forEach((button) => button.addEventListener('click', () => {
     applyImportMode(button.dataset.way);

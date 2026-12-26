@@ -1,7 +1,7 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
-import { onLibraryChanged, onPairChanged, onWordSaved } from '../lib/events.js';
+import { onLibraryChanged, onPairChanged, onVocabChanged } from '../lib/events.js';
 import { registerRouteCleanup, setActiveTab, store, switchLanguagePair } from '../lib/state.js';
 import { clearReadingModeClasses } from '../components/shell.js';
 import { baseName, targetName } from '../lib/language.js';
@@ -37,6 +37,10 @@ let librarySort = store.get('librarySort', 'recommended');
 let libraryQuery = '';
 let cachedData = null;
 let revalidationPromise = null;
+let libraryFetchGen = 0;
+let libraryAbortController = null;
+let revalidationGen = 0;
+let revalidationAbortController = null;
 let libraryConfirmCleanups = [];
 let searchTimer = null;
 
@@ -52,9 +56,24 @@ function clearLibraryConfirmCleanups() {
   libraryConfirmCleanups = [];
 }
 
+function abortLibraryRequests() {
+  libraryFetchGen += 1;
+  if (libraryAbortController) {
+    try { libraryAbortController.abort(); } catch {}
+    libraryAbortController = null;
+  }
+  revalidationGen += 1;
+  if (revalidationAbortController) {
+    try { revalidationAbortController.abort(); } catch {}
+    revalidationAbortController = null;
+  }
+  revalidationPromise = null;
+}
+
 function cleanupLibraryView() {
   clearSearchTimer();
   clearLibraryConfirmCleanups();
+  abortLibraryRequests();
 }
 
 function shelfRenderKey(rows, sortKey, filterKey, query) {
@@ -65,11 +84,12 @@ function shelfRenderKey(rows, sortKey, filterKey, query) {
 
 export function invalidateLibraryCache() {
   cachedData = null;
+  abortLibraryRequests();
 }
 
 onLibraryChanged(invalidateLibraryCache);
 onPairChanged(invalidateLibraryCache);
-onWordSaved(invalidateLibraryCache);
+onVocabChanged(invalidateLibraryCache);
 
 function isOnLibraryRoute() {
   return typeof location === 'undefined' || !location.hash || location.hash === '#/library';
@@ -280,12 +300,14 @@ function renderLibraryData(view, data, { backgroundRefresh = false, focusTarget 
 
 function revalidateLibrary(view) {
   if (revalidationPromise) return revalidationPromise;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  revalidationAbortController = controller;
+  const gen = ++revalidationGen;
   const previousSnapshot = cachedData ? JSON.stringify(cachedData) : null;
-  revalidationPromise = api('/api/library')
+  revalidationPromise = api('/api/library', controller ? { signal: controller.signal } : {})
     .then((fresh) => {
-      if (!isOnLibraryRoute()) {
-        cachedData = fresh;
-        return fresh;
+      if (gen !== revalidationGen || !isOnLibraryRoute()) {
+        return null;
       }
       const changed = previousSnapshot === null || JSON.stringify(fresh) !== previousSnapshot;
       cachedData = fresh;
@@ -295,8 +317,13 @@ function revalidateLibrary(view) {
       }
       return fresh;
     })
+    .catch((err) => {
+      if (err?.name === 'AbortError' || gen !== revalidationGen) return null;
+      throw err;
+    })
     .finally(() => {
-      revalidationPromise = null;
+      if (revalidationAbortController === controller) revalidationAbortController = null;
+      if (gen === revalidationGen) revalidationPromise = null;
     });
   return revalidationPromise;
 }
@@ -304,6 +331,12 @@ function revalidateLibrary(view) {
 export async function viewLibrary(options = {}) {
   const backgroundRefresh = Boolean(options && options.backgroundRefresh);
   const focusTarget = options && options.focusTarget ? options.focusTarget : null;
+  if (libraryAbortController) {
+    try { libraryAbortController.abort(); } catch {}
+    libraryAbortController = null;
+  }
+  const gen = ++libraryFetchGen;
+
   setActiveTab('library');
   $('#reader-bar').hidden = true;
   clearReadingModeClasses();
@@ -326,13 +359,19 @@ export async function viewLibrary(options = {}) {
     announce('Loading library…');
   }
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  libraryAbortController = controller;
   let data;
   try {
-    data = await api('/api/library');
+    data = await api('/api/library', controller ? { signal: controller.signal } : {});
+  } catch (err) {
+    if (err?.name === 'AbortError' || gen !== libraryFetchGen) return;
+    throw err;
   } finally {
-    view.setAttribute('aria-busy', 'false');
+    if (libraryAbortController === controller) libraryAbortController = null;
+    if (gen === libraryFetchGen) view.setAttribute('aria-busy', 'false');
   }
-  if (backgroundRefresh && !isOnLibraryRoute()) return;
+  if (gen !== libraryFetchGen || !isOnLibraryRoute()) return;
   cachedData = data;
   const savedFocus = (backgroundRefresh && !focusTarget) ? captureLibraryFocus(view) : null;
   renderLibraryData(view, data, { backgroundRefresh, focusTarget, savedFocus });

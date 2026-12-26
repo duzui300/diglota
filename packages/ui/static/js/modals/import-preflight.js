@@ -1,5 +1,6 @@
 import { $, announce, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { closeModal } from '../components/overlays.js';
 import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel, targetCode } from '../lib/language.js';
 import { findMatchingLanguagePair, primaryLangSubtag } from '../lib/text-utils.js';
 
@@ -33,6 +34,16 @@ function buildLangMismatchHtml(detectedLang) {
     </div>`;
 }
 
+function buildDuplicateNoticeHtml(duplicate) {
+  if (!duplicate || !duplicate.slug) return '';
+  const title = duplicate.title || duplicate.slug;
+  return `
+    <div class="panel duplicate import-duplicate-notice">
+      <h3>Already in your library</h3>
+      <p class="panel-sub">Matches <a href="#/read/${encodeURIComponent(duplicate.slug)}" data-import-open-duplicate>${escapeHtml(title)}</a>. You can still weave a new copy.</p>
+    </div>`;
+}
+
 export function renderPreflightResult(mode, inspected, { silent = false } = {}) {
   const host = preflightHostFor(mode);
   if (!host) return;
@@ -48,6 +59,7 @@ export function renderPreflightResult(mode, inspected, { silent = false } = {}) 
     ? `<div class="import-preflight-warnings">${warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('')}</div>`
     : '';
   const mismatchHtml = buildLangMismatchHtml(inspected.lang);
+  const duplicateHtml = buildDuplicateNoticeHtml(inspected.duplicate);
   host.hidden = false;
   host.innerHTML = `
     <div class="import-preflight-card" data-preflight-ok="1">
@@ -56,14 +68,18 @@ export function renderPreflightResult(mode, inspected, { silent = false } = {}) 
       ${inspected.excerpt ? `<p class="import-preflight-excerpt">${escapeHtml(inspected.excerpt)}</p>` : ''}
       ${warningsHtml}
     </div>
-    ${mismatchHtml}`;
+    ${mismatchHtml}
+    ${duplicateHtml}`;
 
   if (!silent) {
     const mismatchNote = mismatchHtml
       ? ` Detected ${inspected.lang}, which differs from your active base language ${baseName()}.`
       : '';
+    const duplicateNote = inspected.duplicate?.slug
+      ? ` Already in your library: matches ${inspected.duplicate.title || inspected.duplicate.slug}.`
+      : '';
     announce(
-      `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${mismatchNote}`,
+      `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${mismatchNote}${duplicateNote}`,
       { politeness: 'polite' },
     );
   }
@@ -78,6 +94,10 @@ export function renderPreflightResult(mode, inspected, { silent = false } = {}) 
         pairSelect.dispatchEvent(new Event('change'));
       }
     });
+  }
+  const dupLink = $('[data-import-open-duplicate]', host);
+  if (dupLink) {
+    dupLink.addEventListener('click', () => closeModal());
   }
 }
 

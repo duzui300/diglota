@@ -569,7 +569,12 @@ class VocabularyRepo:
             for k, v in updates.items():
                 if k in merged:
                     merged[k] = v
-            updates_with_search = {**updates, "search_text": build_word_search_text(merged)}
+            updates_with_search: dict[str, Any] = {
+                **updates,
+                "search_text": build_word_search_text(merged),
+            }
+            if "context" in updates and (updates["context"] or "") != (row["context"] or ""):
+                updates_with_search["context_runs"] = None
             clause = ", ".join(f"{k} = ?" for k in updates_with_search)
             cursor = conn.execute(
                 f"UPDATE words SET {clause} WHERE id = ?",

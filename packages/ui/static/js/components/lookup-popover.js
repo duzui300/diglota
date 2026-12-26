@@ -210,8 +210,15 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   const controller = startStreamController();
   const pop = openLookupLoading(word, anchor, deep, pair);
 
-  const isCrossPair = Boolean(pair && pair.id && pair.id !== getLanguagePair().id);
-  const local = (deep || fresh || isCrossPair) ? null : localEntry(word, slug);
+  const activePairId = getLanguagePair().id;
+  const isCrossPair = Boolean(pair && pair.id && pair.id !== activePairId);
+  const local = (deep || fresh)
+    ? null
+    : localEntry(word, slug, {
+      pair: pair?.id,
+      activePair: activePairId,
+      skipGlobalGlossary: isCrossPair,
+    });
   if (local) {
     paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: true, onSaved, pair, contextRuns });
     placePopover(pop, anchor);
