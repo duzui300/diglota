@@ -257,7 +257,7 @@ class App:
             preserve_existing_cache=preserve_existing_cache,
         )
 
-    def cached(self, key: str, produce):
+    def cached(self, key: str, produce: Callable[[], Any]) -> Any:
         """Return a cached AI result, or produce and cache it."""
         hit = self.store.cache_get(key)
         if hit is not None:

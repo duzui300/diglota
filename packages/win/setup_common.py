@@ -283,7 +283,7 @@ def create_shortcut(link: Path, target: Path, *, description: str = APP_NAME) ->
         link.parent.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _CREATE_SHORTCUT_SCRIPT],
-            capture_output=True, text=True, timeout=30, creationflags=_NO_WINDOW, env=env)
+            capture_output=True, text=True, timeout=30, creationflags=_NO_WINDOW, env=env, check=False)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and link.is_file()

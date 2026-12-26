@@ -460,6 +460,36 @@ def test_extract_epub_malformed_archives_and_xml_errors():
         _extract_epub("bad-opf.epub", buf_bad_opf.getvalue())
     assert bad_opf.value.code == "invalid_file"
 
+    # Malicious XML entities (XXE / DTD) in META-INF/container.xml must be rejected
+    xxe_container = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE container [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+        '<container><rootfiles><rootfile full-path="&xxe;"/></rootfiles></container>'
+    )
+    buf_xxe_container = io.BytesIO()
+    with zipfile.ZipFile(buf_xxe_container, "w") as zf:
+        zf.writestr("META-INF/container.xml", xxe_container)
+    with pytest.raises(FetchError) as xxe_c_err:
+        _extract_epub("xxe-container.epub", buf_xxe_container.getvalue())
+    assert xxe_c_err.value.code == "invalid_file"
+
+    # Malicious XML entities (billion laughs / DTD) in package OPF XML must be rejected
+    xxe_opf = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE package [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>'
+        '<package><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">&lol2;</dc:title></metadata></package>'
+    )
+    buf_xxe_opf = io.BytesIO()
+    with zipfile.ZipFile(buf_xxe_opf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+        )
+        zf.writestr("OEBPS/content.opf", xxe_opf)
+    with pytest.raises(FetchError) as xxe_o_err:
+        _extract_epub("xxe-opf.epub", buf_xxe_opf.getvalue())
+    assert xxe_o_err.value.code == "invalid_file"
+
 
 def test_extract_epub_chapters_cap_filtering_security_reraise_and_fallbacks(
     monkeypatch: pytest.MonkeyPatch,

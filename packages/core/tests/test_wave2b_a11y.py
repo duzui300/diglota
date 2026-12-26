@@ -86,6 +86,7 @@ def test_extension_assets_in_sync() -> None:
     proc = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "sync_extension_assets.py"), "--check"],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
     )
@@ -272,6 +273,7 @@ console.log('wave2b unit dom checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,

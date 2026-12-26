@@ -61,6 +61,7 @@ process.stdout.write(JSON.stringify(results));
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
         input=json.dumps(payload, ensure_ascii=False),
+        check=False,
         capture_output=True,
         text=True,
         encoding="utf-8",

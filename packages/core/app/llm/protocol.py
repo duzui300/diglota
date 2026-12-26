@@ -202,7 +202,8 @@ def _read_completion_response(
     """Read either a standard JSON response or an OpenAI-compatible SSE stream."""
     json_text, line_iter = _open_response_body(response, cancel_check=cancel_check)
     if json_text is not None:
-        return json.loads(json_text)
+        parsed: dict[str, Any] = json.loads(json_text)
+        return parsed
 
     content_parts: list[str] = []
     reasoning_parts: list[str] = []

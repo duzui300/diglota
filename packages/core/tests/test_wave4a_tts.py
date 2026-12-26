@@ -241,7 +241,7 @@ def test_tts_ssrf_blocks_307_redirect_to_loopback_across_endpoints(tmp_path: Pat
 
     sink_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SinkHandler)
     sink_port = sink_server.server_address[1]
-    sink_thread = threading.Thread(target=sink_server.serve_forever, daemon=True)
+    sink_thread = threading.Thread(target=sink_server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     sink_thread.start()
 
     class RedirectTTSHandler(http.server.BaseHTTPRequestHandler):
@@ -265,7 +265,7 @@ def test_tts_ssrf_blocks_307_redirect_to_loopback_across_endpoints(tmp_path: Pat
 
     mock_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectTTSHandler)
     mock_port = mock_server.server_address[1]
-    mock_thread = threading.Thread(target=mock_server.serve_forever, daemon=True)
+    mock_thread = threading.Thread(target=mock_server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     mock_thread.start()
 
     pinned_ip = "93.184.216.34"
@@ -1340,7 +1340,7 @@ assert.equal(spoken.length, spokenBeforeNeural + 1, 'real HTTP error must still 
 assert.ok(toasts.slice(toastsBeforeNeural).some((t) => t.text.includes('Neural TTS unavailable')));
 spoken[spoken.length - 1].onend();
 """
-    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, check=False, timeout=30)
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
@@ -1962,5 +1962,109 @@ def test_probe_remote_voices_static_invalid_json_secret_redaction_and_dict_norma
         {"id": "d1", "name": "d1", "lang": "de-DE"}
     ]
     assert _normalize_voice_list({"unrelated": "value"}) == []
+
+
+def test_tts_presets_remote_voice_matching_fallbacks_and_schemeless_urls():
+    from app.tts.presets import _endpoint_url, _match_remote_voice, default_voice_for_lang
+
+    remote = [
+        {"id": "custom_es_1", "lang": "es-MX"},
+        {"id": "jf_alpha", "lang": ""},
+        {"id": "  ", "lang": "fr"},
+    ]
+
+    # Exact language match
+    assert _match_remote_voice(remote, "openai", "es") == "custom_es_1"
+    # Kokoro prefix match when remote voice has no lang metadata
+    assert _match_remote_voice(remote, "kokoro", "ja") == "jf_alpha"
+    assert _match_remote_voice(remote, "browser_neural", "ja") == "jf_alpha"
+    # Non-kokoro provider does not use Kokoro prefix matching
+    assert _match_remote_voice(remote, "openai", "ja") is None
+    # Unmatched language returns None
+    assert _match_remote_voice(remote, "kokoro", "de") is None
+
+    # default_voice_for_lang: remote match, Kokoro defaults, preset default_voice, and "alloy" fallback
+    assert default_voice_for_lang("openai", "es", remote_voices=remote) == "custom_es_1"
+    assert default_voice_for_lang("kokoro", "ja", remote_voices=remote) == "jf_alpha"
+    assert default_voice_for_lang("kokoro", "xx") == "af_heart"
+    assert default_voice_for_lang("openai", "en") == "alloy"
+    assert default_voice_for_lang("elevenlabs", "en") == "alloy"
+    assert default_voice_for_lang("unknown_provider", "en") == "alloy"
+
+    # _endpoint_url schemeless URL handling
+    assert (
+        _endpoint_url("localhost:8880/v1/audio/speech", suffix="/audio/voices", replace_suffix="/audio/speech")
+        == "localhost:8880/v1/audio/voices"
+    )
+    assert _endpoint_url("localhost:8880/v1/audio/speech/", suffix="/audio/speech") == "localhost:8880/v1/audio/speech"
+    assert _endpoint_url("localhost:8880/v1", suffix="/audio/speech") == "localhost:8880/v1/audio/speech"
+
+
+def test_tts_disk_cache_retry_exhaustion_cleanup_generation_guard_and_clear_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.tts import disk_cache as dc
+
+    # 1. _replace_with_retry exhausts attempts and re-raises PermissionError without real sleeps
+    sleeps: list[float] = []
+    monkeypatch.setattr(dc.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(dc.os, "replace", mock.Mock(side_effect=PermissionError("locked")))
+
+    src = tmp_path / "src.tmp"
+    dst = tmp_path / "dst.mp3"
+    src.write_bytes(b"audio")
+    with pytest.raises(PermissionError, match="locked"):
+        dc._replace_with_retry(src, dst)
+    assert len(sleeps) == dc._REPLACE_MAX_ATTEMPTS - 1
+
+    # 2. put() cleans up its temporary file when replace fails (and tolerates unlink OSError)
+    cache_dir = tmp_path / "cache"
+    cache = dc.TTSDiskCache(cache_dir)
+    monkeypatch.setattr(dc, "_replace_with_retry", mock.Mock(side_effect=RuntimeError("replace boom")))
+    with pytest.raises(RuntimeError, match="replace boom"):
+        cache.put("k_fail", b"bytes")
+    assert not list(cache_dir.glob("*.tmp"))
+
+    # Also exercise OSError during temp-file cleanup unlink
+    orig_unlink = Path.unlink
+
+    def failing_tmp_unlink(self: Path, *args, **kwargs):
+        if self.suffix == ".tmp":
+            raise OSError("cannot remove tmp")
+        return orig_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_tmp_unlink)
+    with pytest.raises(RuntimeError, match="replace boom"):
+        cache.put("k_fail_2", b"bytes")
+    monkeypatch.setattr(Path, "unlink", orig_unlink)
+    monkeypatch.undo()
+
+    # 3. clear() skips keys overwritten at a newer generation and resets _initialized on OSError
+    cache2 = dc.TTSDiskCache(tmp_path / "cache2")
+    p1 = cache2.put("k1", b"audio-1")
+    p2 = cache2.put("k2", b"audio-2")
+
+    orig_unlink2 = Path.unlink
+
+    def guarded_unlink(self: Path, *args, **kwargs):
+        if self == p1:
+            # Simulate a concurrent put() for k2 at a newer generation before k2 is unlinked
+            with cache2._lock:
+                cache2._entries["k2"] = (p2.name, "mp3", len(b"audio-2-new"))
+                cache2._entry_gen["k2"] = cache2._generation
+                cache2._total_bytes += len(b"audio-2-new")
+            raise OSError("locked during clear")
+        return orig_unlink2(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", guarded_unlink)
+    res = cache2.clear()
+    assert res["cleared_files"] == 0
+    assert cache2._initialized is False
+    # p2 was protected by the generation guard and still exists on disk
+    assert p2.is_file()
+    monkeypatch.setattr(Path, "unlink", orig_unlink2)
+    # Subsequent stats() re-scans disk and finds both surviving files
+    assert cache2.stats()["files"] == 2
+
 
 

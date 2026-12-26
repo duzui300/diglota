@@ -160,7 +160,8 @@ def open_http_stream(
 
     opener = builder(policy, pinned_targets=pinned_targets, deadline=None)
     try:
-        return opener.open(request, timeout=timeout)
+        resp: AbstractContextManager[Any] = opener.open(request, timeout=timeout)
+        return resp
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, NetError):
             raise exc.reason from None

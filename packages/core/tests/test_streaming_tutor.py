@@ -416,3 +416,37 @@ process.exit(0);
     )
     assert res.returncode == 0, f"Node SSE test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 
+
+def test_think_stream_filter_boundary_cases_and_strip_thinking_unclosed() -> None:
+    from app.llm.thinking import _strip_thinking, _ThinkStreamFilter
+
+    # Empty feed returns empty string
+    flt = _ThinkStreamFilter()
+    assert flt.feed("") == ""
+
+    # Short non-<think tag (<b) emits '<' and continues
+    assert flt.feed("<b") + flt.flush() == "<b"
+
+    # Tag sharing '<think' prefix followed by non-space/non-'>' (<thinkx>) is NOT a think block
+    flt2 = _ThinkStreamFilter()
+    assert flt2.feed("<thinkx>hello</thinkx>") + flt2.flush() == "<thinkx>hello</thinkx>"
+
+    # <think attr="1"> split across chunks before closing '>'
+    flt3 = _ThinkStreamFilter()
+    out = []
+    for piece in ("Hi ", "<thi", "nk ", 'mode="deep"', ">secret", "</thi", "nk> there"):
+        out.append(flt3.feed(piece))
+    out.append(flt3.flush())
+    assert "".join(out) == "Hi  there"
+
+    # Unclosed <think> block flushed cleanly returns empty string
+    flt4 = _ThinkStreamFilter()
+    assert flt4.feed("Visible ") == "Visible "
+    assert flt4.feed("<think>still thinking...") == ""
+    assert flt4.flush() == ""
+
+    # _strip_thinking strips unclosed <think> fallback cleanly
+    assert _strip_thinking("Answer here <think>trailing unclosed reasoning") == "Answer here"
+    assert _strip_thinking("<think mode='fast'>only reasoning") == ""
+
+

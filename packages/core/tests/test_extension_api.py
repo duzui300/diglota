@@ -771,3 +771,20 @@ def test_web_server_publishes_server_info_only_after_bind(tmp_path: Path):
             await task
 
     asyncio.run(run_ephemeral())
+
+    # _bound_port() falls back to config.port when no sockets exist or getsockname() raises OSError
+    cfg_fallback = uvicorn.Config(noop_app, host="127.0.0.1", port=9123, log_config=None)
+    srv_fallback = web_run._DiglotaServer(cfg_fallback, server_file=info_path)
+    assert srv_fallback._bound_port() == 9123
+
+    class _BrokenSock:
+        def getsockname(self):
+            raise OSError("socket closed")
+
+    class _FakeSrv:
+        def __init__(self) -> None:
+            self.sockets = [_BrokenSock()]
+
+    srv_fallback.servers = [_FakeSrv()]
+    assert srv_fallback._bound_port() == 9123
+

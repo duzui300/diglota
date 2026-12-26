@@ -46,7 +46,8 @@ def get_app(request: Request | None = None) -> App:
     if request is not None:
         bound = getattr(request.app.state, "app", None)
         if bound is not None:
-            return bound
+            resolved: App = bound
+            return resolved
     current = _request_app.get()
     if current is not None:
         return current

@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path
 
 import setup_common as common
@@ -87,7 +88,7 @@ class UninstallerApp:
         label.place(x=self.kit.px(x), y=self.kit.px(y), anchor="nw")
         return label
 
-    def _actions(self, buttons: list[tuple[str, object, str]]) -> None:
+    def _actions(self, buttons: list[tuple[str, Callable[[], object] | None, str]]) -> None:
         for text, command, kind in buttons:
             button = ui.Button(self.actions, self.kit, text, command, kind=kind)
             button.pack(side="right", padx=(self.kit.px(8), 0))
@@ -283,7 +284,7 @@ def _relaunch_from_temp(target: Path, silent: bool, keep: bool) -> int | None:
     if silent:
         try:
             result = subprocess.run(child, creationflags=_NO_WINDOW,
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True, check=False)
         except OSError as exc:
             log_path = common.log_setup_error("uninstaller (temp relaunch)", exc, target)
             detail = f"{type(exc).__name__}: {exc}"

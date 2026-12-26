@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,7 @@ def test_extension_assets_in_sync() -> None:
     proc = subprocess.run(
         [sys.executable, str(SYNC_SCRIPT), "--check"],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
     )
@@ -69,6 +71,8 @@ def test_extension_manifest_mv3_contract() -> None:
 
 
 def test_all_frontend_and_extension_js_pass_node_syntax_check() -> None:
+    if os.environ.get("CI"):
+        pytest.skip("JavaScript syntax check is covered by the CI quality job")
     node = _require_node()
     js_files = sorted(
         list(UI_JS_DIR.rglob("*.js")) + list(EXT_DIR.rglob("*.js"))
@@ -78,6 +82,7 @@ def test_all_frontend_and_extension_js_pass_node_syntax_check() -> None:
         proc = subprocess.run(
             [node, "--check", str(js_file)],
             cwd=ROOT,
+            check=False,
             capture_output=True,
             text=True,
             timeout=30,
@@ -441,6 +446,7 @@ console.log('node extension unit checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -760,6 +766,7 @@ console.log('node race and concurrency checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -1049,6 +1056,7 @@ console.log('node popup checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -1070,6 +1078,7 @@ def test_build_extension_module_importable(tmp_path: Path) -> None:
             ),
         ],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
     )
@@ -1185,6 +1194,76 @@ def test_build_extension_rejects_missing_manifest_path_and_unsafe_csp(
         assert "popup.html" in names
 
 
+def test_build_extension_rejects_unexpected_files_and_missing_html_assets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import tools.build_extension as build_ext
+
+    # 0. Real extension passes --check cleanly
+    assert build_ext.main(["--check"]) == 0
+
+    fake_ext = tmp_path / "ext"
+    (fake_ext / "vendor").mkdir(parents=True)
+    (fake_ext / "service-worker.js").write_text("console.log('ok');\n", encoding="utf-8")
+    (fake_ext / "popup.js").write_text("console.log('popup');\n", encoding="utf-8")
+    (fake_ext / "popup.css").write_text("body {}\n", encoding="utf-8")
+    (fake_ext / "options.js").write_text("console.log('options');\n", encoding="utf-8")
+    (fake_ext / "vendor" / "tokens.css").write_text(":root {}\n", encoding="utf-8")
+    (fake_ext / "popup.html").write_text(
+        '<html><head><link rel="stylesheet" href="popup.css"></head>'
+        '<body><script type="module" src="popup.js"></script></body></html>\n',
+        encoding="utf-8",
+    )
+    (fake_ext / "options.html").write_text(
+        '<html><head><link rel="stylesheet" href="vendor/tokens.css"></head>'
+        '<body><script type="module" src="options.js"></script></body></html>\n',
+        encoding="utf-8",
+    )
+    manifest = {
+        "manifest_version": 3,
+        "name": "Test",
+        "version": "1.0.0",
+        "background": {"service_worker": "service-worker.js"},
+        "action": {"default_popup": "popup.html"},
+        "options_ui": {"page": "options.html"},
+    }
+    (fake_ext / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    monkeypatch.setattr(build_ext, "EXT_DIR", fake_ext)
+    monkeypatch.setattr(build_ext, "check_assets", lambda: [])
+
+    # Baseline valid build succeeds
+    assert build_ext.build_extension_zip(tmp_path / "out_valid", browser="chrome").is_file()
+
+    # 1. Unexpected unallowlisted file fails the build
+    stray = fake_ext / "stray-debug.js"
+    stray.write_text("console.log('stray');\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"(?s)Unexpected unallowlisted file.*stray-debug\.js"):
+        build_ext.build_extension_zip(tmp_path / "out_stray", browser="chrome")
+    stray.unlink()
+
+    # 2. Missing <script> target in popup.html fails the build
+    (fake_ext / "popup.html").write_text(
+        '<html><body><script type="module" src="missing-popup.js"></script></body></html>\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"popup\.html <script src>.*missing-popup\.js"):
+        build_ext.build_extension_zip(tmp_path / "out_bad_script", browser="chrome")
+    (fake_ext / "popup.html").write_text("<html></html>\n", encoding="utf-8")
+
+    # 3. Missing <link> or <img> target in options.html fails the build
+    (fake_ext / "options.html").write_text(
+        '<html><head><link rel="stylesheet" href="vendor/missing.css"></head>'
+        '<body><img src="vendor/brand/missing.svg"></body></html>\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"options\.html <link href>.*vendor/missing\.css"):
+        build_ext.build_extension_zip(tmp_path / "out_bad_link", browser="chrome")
+
+
 def test_wave5b_job_card_and_server_origin_refused_in_node() -> None:
     node = _require_node()
     script = """
@@ -1280,6 +1359,7 @@ console.log('wave5b job-card + server checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -1492,6 +1572,7 @@ console.log('wave5b popup checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -1655,6 +1736,7 @@ console.log('wave6c discovery fast-path checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -1916,6 +1998,7 @@ console.log('wave6c popup parallel boot + a11y checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -2099,6 +2182,7 @@ console.log('wave7c diag and glossary retry checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -2108,10 +2192,13 @@ console.log('wave7c diag and glossary retry checks passed');
 
 
 def test_native_node_test_suites() -> None:
+    if os.environ.get("CI"):
+        pytest.skip("Native Node tests are covered by the CI quality job")
     node = _require_node()
     proc = subprocess.run(
         [node, "--test"],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=60,
@@ -2212,6 +2299,7 @@ def test_components_css_sync_and_style_css_no_duplicate_top_level_selectors() ->
     proc = subprocess.run(
         [sys.executable, str(SYNC_SCRIPT), "--check"],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
     )
@@ -2409,6 +2497,7 @@ console.log('wave11b node parity checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -2608,6 +2697,7 @@ console.log('wave16b extension dual picker checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,

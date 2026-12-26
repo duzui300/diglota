@@ -25,6 +25,7 @@ import queue
 import subprocess
 import threading
 import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog
 
@@ -99,7 +100,7 @@ class InstallerApp:
         label.place(x=self.kit.px(x), y=self.kit.px(y), anchor="nw")
         return label
 
-    def _actions(self, buttons: list[tuple[str, object, str]]) -> None:
+    def _actions(self, buttons: list[tuple[str, Callable[[], object] | None, str]]) -> None:
         """Pack right to left: the primary action ends up furthest right."""
         for text, command, kind in buttons:
             button = ui.Button(self.actions, self.kit, text, command, kind=kind)

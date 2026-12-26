@@ -468,3 +468,39 @@ def test_complete_and_stream_chat_propagate_upstream_sse_and_payload_errors(monk
     assert calls == 2
 
 
+def test_downgrade_stream_options_on_http_400_and_422():
+    import urllib.error
+
+    from app.llm.capabilities import _CapabilityState, _RequestSpec, downgrade_on_http_error
+
+    for status, detail in (
+        (400, "Unknown parameter: stream_options"),
+        (422, "Unsupported field include_usage in streaming request"),
+    ):
+        caps = _CapabilityState()
+        spec = _RequestSpec(
+            payload={"model": "m", "stream": True, "stream_options": {"include_usage": True}},
+            headers={"Accept": "text/event-stream"},
+            budget=2048,
+            timeout=30.0,
+        )
+        exc = urllib.error.HTTPError("https://example.invalid/v1", status, "Bad Request", {}, None)
+        assert downgrade_on_http_error(exc, detail, spec, caps, "test-model") is True
+        assert "stream_options" not in spec.payload
+        assert caps.snapshot().supports_stream_options is False
+
+    # Unrelated 400 error does not downgrade stream_options
+    caps_unrelated = _CapabilityState()
+    spec_unrelated = _RequestSpec(
+        payload={"model": "m", "stream": True, "stream_options": {"include_usage": True}},
+        headers={"Accept": "text/event-stream"},
+        budget=2048,
+        timeout=30.0,
+    )
+    exc_unrelated = urllib.error.HTTPError("https://example.invalid/v1", 400, "Bad Request", {}, None)
+    assert downgrade_on_http_error(exc_unrelated, "invalid temperature value", spec_unrelated, caps_unrelated, "m") is False
+    assert "stream_options" in spec_unrelated.payload
+    assert caps_unrelated.snapshot().supports_stream_options is True
+
+
+

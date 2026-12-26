@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .glossary import Entry
-from .languages import LanguagePair, canonical_pair_id
+from .languages import LanguagePair, LanguageProfile, canonical_pair_id
 
 log = logging.getLogger("diglot.lexicon")
 
@@ -38,7 +38,7 @@ def _clean_term(term: str) -> str:
     return cleaned or stripped
 
 
-def _normalize_lookup_terms(terms: Iterable[str], target) -> dict[str, str]:
+def _normalize_lookup_terms(terms: Iterable[str], target: LanguageProfile) -> dict[str, str]:
     folded_to_raw: dict[str, str] = {}
     for raw in terms:
         cleaned = _clean_term(raw)
@@ -50,14 +50,14 @@ def _normalize_lookup_terms(terms: Iterable[str], target) -> dict[str, str]:
     return folded_to_raw
 
 
-def _matches_inflection(raw: str, candidate: sqlite3.Row, target) -> bool:
+def _matches_inflection(raw: str, candidate: sqlite3.Row, target: LanguageProfile) -> bool:
     if target.is_inflection(raw, str(candidate["term"])):
         return True
     lemma = candidate["lemma"]
     return bool(lemma and target.is_inflection(raw, str(lemma)))
 
 
-def _strip_proclitic(folded: str, target) -> str | None:
+def _strip_proclitic(folded: str, target: LanguageProfile) -> str | None:
     """Strip a profile-configured leading proclitic (e.g. French ``l'``, ``d'``)."""
     proclitics = (getattr(target, "stem_rules", None) or {}).get("strip_proclitics")
     if not proclitics:
@@ -193,7 +193,7 @@ class PairLexicon:
         self,
         remaining: dict[str, str],
         hits: dict[str, Entry],
-        target,
+        target: LanguageProfile,
     ) -> None:
         bare_to_originals: dict[str, list[str]] = {}
         for folded in remaining:
@@ -218,7 +218,7 @@ class PairLexicon:
         self,
         remaining: dict[str, str],
         hits: dict[str, Entry],
-        target,
+        target: LanguageProfile,
     ) -> None:
         stem_map: dict[str, list[tuple[str, str]]] = {}
         for folded, raw in remaining.items():
@@ -247,7 +247,7 @@ class PairLexicon:
         self,
         forms: list[tuple[str, str]],
         candidates: list[sqlite3.Row],
-        target,
+        target: LanguageProfile,
         hits: dict[str, Entry],
     ) -> None:
         for folded, raw in forms:

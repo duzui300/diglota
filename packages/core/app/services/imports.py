@@ -195,7 +195,8 @@ class ImportService:
     def _load_deck_terms(self, target_pair: str) -> list[dict[str, Any]]:
         list_terms = getattr(self._store, "list_deck_terms", None)
         if callable(list_terms):
-            return list_terms(limit=self._deck_page_limit, language_pair=target_pair)
+            terms: list[dict[str, Any]] = list_terms(limit=self._deck_page_limit, language_pair=target_pair)
+            return terms
         return self._store.list_words(
             limit=self._deck_page_limit,
             include_preview=False,
@@ -205,7 +206,8 @@ class ImportService:
     def _load_deck_stages(self, target_pair: str) -> list[dict[str, Any]]:
         list_stages = getattr(self._store, "list_deck_stages", None)
         if callable(list_stages):
-            return list_stages(limit=self._deck_page_limit, language_pair=target_pair)
+            stages: list[dict[str, Any]] = list_stages(limit=self._deck_page_limit, language_pair=target_pair)
+            return stages
         return self._store.list_words(
             limit=self._deck_page_limit,
             include_preview=False,

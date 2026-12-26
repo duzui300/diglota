@@ -51,24 +51,24 @@ def area(monkeypatch: pytest.MonkeyPatch) -> tuple[int, int, int, int]:
 
 # -- placement ------------------------------------------------------------ #
 
-def test_a_window_that_fits_is_left_where_the_reader_put_it(area) -> None:
+def test_a_window_that_fits_is_left_where_the_reader_put_it(area: tuple[int, int, int, int]) -> None:
     assert shell._place(100, 100, 1280, 860) == (100, 100)
 
 
-def test_a_window_half_off_screen_is_centred_instead(area) -> None:
+def test_a_window_half_off_screen_is_centred_instead(area: tuple[int, int, int, int]) -> None:
     assert shell._place(640, 334, 1280, 860) == (213, 79)
 
 
-def test_a_window_saved_on_a_larger_monitor_comes_back(area) -> None:
+def test_a_window_saved_on_a_larger_monitor_comes_back(area: tuple[int, int, int, int]) -> None:
     assert shell._place(3000, 2000, 1280, 860) == (213, 79)
 
 
-def test_a_saved_size_is_fitted_to_the_work_area(area) -> None:
+def test_a_saved_size_is_fitted_to_the_work_area(area: tuple[int, int, int, int]) -> None:
     assert shell._fit_to_screen(3000, 2000) == (1707, 1019)
     assert shell._fit_to_screen(1280, 860) == (1280, 860)
 
 
-def test_centring_uses_the_work_area_not_the_screen(area) -> None:
+def test_centring_uses_the_work_area_not_the_screen(area: tuple[int, int, int, int]) -> None:
     # 1019 is the work area's height; centring on the full 1067 leaves the window
     # under the taskbar.
     assert shell._centered(1280, 860) == (213, 79)
@@ -149,7 +149,7 @@ class _StubASGI:
     def __init__(self) -> None:
         self.state = SimpleNamespace(app=SimpleNamespace())
 
-    async def __call__(self, scope, receive, send) -> None:
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] == "lifespan":
             while True:
                 msg = await receive()
@@ -162,7 +162,7 @@ class _StubASGI:
 
 def test_the_port_is_the_one_the_operating_system_chose(tmp_path: Path) -> None:
     class Socket:
-        def getsockname(self):
+        def getsockname(self) -> tuple[str, int]:
             return ("127.0.0.1", 51234)
 
     settings = Settings(data_dir=tmp_path, corpus_dir=tmp_path / "corpus")
@@ -366,33 +366,33 @@ def test_win32_process_sets_explicit_64bit_ctypes_and_closes_handle() -> None:
     fake_handle = 0x0000_0001_0000_1234  # exceeds 32-bit signed c_int
 
     class FakeFunc:
-        def __init__(self, impl) -> None:
+        def __init__(self, impl: Any) -> None:
             self.argtypes = None
             self.restype = None
             self._impl = impl
 
-        def __call__(self, *args):
+        def __call__(self, *args: Any) -> Any:
             return self._impl(*args)
 
-    def get_tid(hwnd_ptr, pid_ref) -> int:
+    def get_tid(hwnd_ptr: Any, pid_ref: Any) -> int:
         assert isinstance(hwnd_ptr, ctypes.c_void_p)
         pid_ref._obj.value = 4242
         return 1
 
-    def open_process(access, inherit, pid) -> int:
+    def open_process(access: int, inherit: bool, pid: int) -> int:
         assert access == win32_process.PROCESS_QUERY_LIMITED_INFORMATION
         assert inherit is False
         assert pid == 4242
         return fake_handle
 
-    def query_image(handle, flags, buf, size_ref) -> int:
+    def query_image(handle: int, flags: int, buf: Any, size_ref: Any) -> int:
         assert handle == fake_handle
         assert flags == 0
         buf.value = r"C:\Apps\Diglota\Diglota.exe"
         size_ref._obj.value = len(buf.value)
         return 1
 
-    def close_handle(handle) -> int:
+    def close_handle(handle: int) -> int:
         closed_handles.append(handle)
         return 1
 

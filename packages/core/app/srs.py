@@ -119,7 +119,7 @@ def forgetting_curve(elapsed_days: float, stability: float) -> float:
     if stability <= 0.0:
         return 0.0
     t = max(0.0, elapsed_days)
-    return (1.0 + FACTOR * t / stability) ** DECAY
+    return float((1.0 + FACTOR * t / stability) ** DECAY)
 
 
 def next_interval(stability: float, retention: float = DEFAULT_RETENTION) -> float:
