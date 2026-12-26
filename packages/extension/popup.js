@@ -1,5 +1,5 @@
 import { $, $$, announce, clearFieldError, setFieldError } from './vendor/dom.js';
-import { installGlobalErrorHandlers, logWarn } from './vendor/diag.js';
+import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
 import {
@@ -472,27 +472,36 @@ export function createPopupController({
     await Promise.all([themePromise, bgStateReady, optionsReady, captureReady, pollReady]);
   }
 
+  function runAsync(action, fn) {
+    return (event) => Promise.resolve()
+      .then(() => fn(event))
+      .catch((err) => {
+        logError('extension-popup', `${action} failed`, err);
+      });
+  }
+
   function bind() {
-    query('#btn-theme')?.addEventListener('click', () => cycleTheme());
-    query('#btn-options')?.addEventListener('click', () => chromeApi.runtime.openOptionsPage());
-    query('#btn-offline-options')?.addEventListener('click', () => chromeApi.runtime.openOptionsPage());
-    query('#btn-retry')?.addEventListener('click', () => boot());
-    query('#btn-open-app-settings')?.addEventListener('click', () => {
-      sendBg({ action: ACTIONS.OPEN_APP, baseUrl: state.baseUrl, hash: '#/library' });
-    });
-    query('#btn-open-library')?.addEventListener('click', () => {
-      sendBg({ action: ACTIONS.OPEN_APP, baseUrl: state.baseUrl, hash: '#/library' });
-    });
-    query('#btn-switch-edit')?.addEventListener('click', () => captureCtrl.setMode('edit'));
-    query('#btn-submit')?.addEventListener('click', () => handleSubmit());
-    query('#clip-pair-base')?.addEventListener('change', () => pairCtrl.handleBaseChange());
-    query('#clip-pair-target')?.addEventListener('change', () => pairCtrl.handleTargetChange());
-    query('#clip-pair-swap')?.addEventListener('click', () => pairCtrl.handleSwapPair());
+    query('#btn-theme')?.addEventListener('click', runAsync('Cycle theme', () => cycleTheme()));
+    query('#btn-options')?.addEventListener('click', runAsync('Open options', () => chromeApi.runtime.openOptionsPage()));
+    query('#btn-offline-options')?.addEventListener('click', runAsync('Open options', () => chromeApi.runtime.openOptionsPage()));
+    query('#btn-retry')?.addEventListener('click', runAsync('Retry connection', () => boot()));
+    query('#btn-open-app-settings')?.addEventListener('click', runAsync('Open app settings', () => (
+      sendBg({ action: ACTIONS.OPEN_APP, baseUrl: state.baseUrl, hash: '#/library' })
+    )));
+    query('#btn-open-library')?.addEventListener('click', runAsync('Open library', () => (
+      sendBg({ action: ACTIONS.OPEN_APP, baseUrl: state.baseUrl, hash: '#/library' })
+    )));
+    query('#btn-switch-edit')?.addEventListener('click', runAsync('Switch edit mode', () => captureCtrl.setMode('edit')));
+    query('#btn-submit')?.addEventListener('click', runAsync('Submit import', () => handleSubmit()));
+    query('#clip-pair-base')?.addEventListener('change', runAsync('Change base language', () => pairCtrl.handleBaseChange()));
+    query('#clip-pair-target')?.addEventListener('change', runAsync('Change target language', () => pairCtrl.handleTargetChange()));
+    query('#clip-pair-swap')?.addEventListener('click', runAsync('Swap language pair', () => pairCtrl.handleSwapPair()));
 
     queryAll('[data-mode]', query('#mode-chips')).forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!btn.disabled) captureCtrl.setMode(btn.dataset.mode);
-      });
+      btn.addEventListener('click', runAsync('Switch capture mode', () => {
+        if (!btn.disabled) return captureCtrl.setMode(btn.dataset.mode);
+        return undefined;
+      }));
     });
 
     query('#clip-title')?.addEventListener('input', (event) => {
@@ -532,5 +541,7 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome?.
   installGlobalErrorHandlers('extension-popup');
   const controller = createPopupController();
   controller.bind();
-  controller.boot();
+  controller.boot().catch((err) => {
+    logError('extension-popup', 'Popup initialization failed', err);
+  });
 }

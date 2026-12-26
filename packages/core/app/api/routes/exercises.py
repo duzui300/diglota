@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -43,20 +44,23 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _log_stream_exception(request_id: str, message: str, *args: Any) -> None:
+@contextmanager
+def _bound_request_id(request_id: str) -> Iterator[None]:
     token = set_request_id(request_id)
     try:
-        log.exception(message, *args)
+        yield
     finally:
         reset_request_id(token)
+
+
+def _log_stream_exception(request_id: str, message: str, *args: Any) -> None:
+    with _bound_request_id(request_id):
+        log.exception(message, *args)
 
 
 def _log_stream_error(request_id: str, exc: BaseException, message: str, *args: Any) -> None:
-    token = set_request_id(request_id)
-    try:
+    with _bound_request_id(request_id):
         log.error(message, *args, exc_info=exc)
-    finally:
-        reset_request_id(token)
 
 
 def _redact_llm_error_detail(detail: str, application: App) -> str:
@@ -94,15 +98,24 @@ def _cached_sse_stream(
             yield _sse("done", {field_name: value, **done_extras, "cached": True})
             return
         parts: list[str] = []
+        stream_iter: Iterator[str] | None = None
         try:
-            for chunk in stream_fn():
+            with _bound_request_id(request_id):
+                stream_iter = iter(stream_fn())
+            while True:
+                with _bound_request_id(request_id):
+                    try:
+                        chunk = next(stream_iter)
+                    except StopIteration:
+                        break
                 if chunk:
                     parts.append(chunk)
                     yield _sse("delta", {"text": chunk})
-            final_text = finalize("".join(parts).strip())
-            payload = {field_name: final_text}
-            if final_text:
-                application.store.cache_put(key, payload)
+            with _bound_request_id(request_id):
+                final_text = finalize("".join(parts).strip())
+                payload = {field_name: final_text}
+                if final_text:
+                    application.store.cache_put(key, payload)
             yield _sse("done", {**payload, **done_extras, "cached": False})
         except LLMError as exc:
             raw_detail = str(exc)
@@ -117,6 +130,11 @@ def _cached_sse_stream(
         except Exception:
             _log_stream_exception(request_id, "%s unexpected error %s", log_label, log_context)
             yield _sse("error", {"detail": generic_error_detail, "request_id": request_id})
+        finally:
+            close_iter = getattr(stream_iter, "close", None)
+            if callable(close_iter):
+                with _bound_request_id(request_id):
+                    close_iter()
 
     return StreamingResponse(
         generate(),
