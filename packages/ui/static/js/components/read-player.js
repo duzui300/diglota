@@ -73,6 +73,65 @@ let voicesChangedBound = false;
 let activeRunNodes = [];
 let activeWordNode = null;
 let neuralState = getBrowserNeuralState();
+let compactMediaQuery = null;
+
+function isCompactPlayerViewport() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  if (!compactMediaQuery) {
+    compactMediaQuery = window.matchMedia('(max-width: 620px)');
+  }
+  return Boolean(compactMediaQuery?.matches);
+}
+
+export function syncCompactPlayerLayout() {
+  if (typeof document === 'undefined') return;
+  const compact = isCompactPlayerViewport();
+  const bar = $('#read-player');
+  const inner = bar?.querySelector?.('.read-player-inner') || null;
+  const pop = $('#player-voices-popover');
+  const actionsHost = $('#player-options-actions');
+  const voicesBtn = $('#player-voices-btn');
+  const rateBtn = $('#player-rate');
+  const targetBtn = $('#player-target-only');
+  const stopBtn = $('#player-stop');
+
+  bar?.classList?.toggle?.('is-compact', compact);
+
+  if (voicesBtn) {
+    voicesBtn.textContent = compact ? 'Options' : 'Voices';
+    voicesBtn.title = compact
+      ? 'Playback options: voices, speed, and target only'
+      : 'Choose target and base voices';
+  }
+  if (pop) {
+    pop.setAttribute?.('aria-label', compact ? 'Read aloud options' : 'Read aloud voices');
+  }
+  if (!actionsHost || !inner) return;
+
+  if (compact) {
+    actionsHost.hidden = false;
+    if (rateBtn && rateBtn.parentElement !== actionsHost && typeof actionsHost.appendChild === 'function') {
+      actionsHost.appendChild(rateBtn);
+    }
+    if (targetBtn && targetBtn.parentElement !== actionsHost && typeof actionsHost.appendChild === 'function') {
+      actionsHost.appendChild(targetBtn);
+    }
+  } else {
+    actionsHost.hidden = true;
+    const insertBeforeStop = (node) => {
+      if (!node || node.parentElement === inner) return;
+      if (stopBtn && stopBtn.parentElement === inner && typeof inner.insertBefore === 'function') {
+        inner.insertBefore(node, stopBtn);
+      } else if (typeof inner.appendChild === 'function') {
+        inner.appendChild(node);
+      }
+    };
+    insertBeforeStop(rateBtn);
+    insertBeforeStop(targetBtn);
+  }
+}
 
 function clearRunAndWordHighlightsDom() {
   for (const node of activeRunNodes) {
@@ -344,6 +403,8 @@ export function syncPlayerUi() {
     targetBtn.classList.toggle('active', reader.targetOnly);
     targetBtn.setAttribute('aria-pressed', String(reader.targetOnly));
   }
+
+  syncCompactPlayerLayout();
 }
 
 function handleOptimisticVoiceChange(role, selectEl) {
@@ -415,6 +476,16 @@ export function wirePlayerControls() {
     if (target && (pop.contains?.(target) || btn?.contains?.(target))) return;
     closeVoicesPopover();
   });
+
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    compactMediaQuery = compactMediaQuery || window.matchMedia('(max-width: 620px)');
+    const onCompactChange = () => syncCompactPlayerLayout();
+    if (typeof compactMediaQuery.addEventListener === 'function') {
+      compactMediaQuery.addEventListener('change', onCompactChange);
+    } else if (typeof compactMediaQuery.addListener === 'function') {
+      compactMediaQuery.addListener(onCompactChange);
+    }
+  }
 
   syncPlayerUi();
   syncPlayerVoiceOptions();

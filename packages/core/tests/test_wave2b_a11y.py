@@ -611,3 +611,191 @@ def test_wave2b_browser_e2e() -> None:
                 server_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 server_proc.kill()
+
+
+def test_selection_bar_mobile_touch_and_scroll_reposition() -> None:
+    """Mobile touch regression test for #selection-bar (WCAG 2.2 SC 2.5.6 & SC 2.5.2)."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome_path = shutil.which("google-chrome") or shutil.which("chromium") or "/usr/bin/google-chrome"
+    if not Path(chrome_path).exists():
+        pytest.skip("Headless Chrome binary not available")
+
+    port = _find_free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    with tempfile.TemporaryDirectory(prefix="diglota-touch-sel-") as tmpdir:
+        env = os.environ.copy()
+        env["DIGLOT_DATA"] = tmpdir
+        env["DIGLOT_CORPUS"] = str(ROOT / "corpus")
+        env["DIGLOT_PAIR"] = "en-es"
+        env["DIGLOT_NO_BROWSER"] = "1"
+        server_proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.server:app", "--host", "127.0.0.1", "--port", str(port)],
+            cwd=ROOT / "packages" / "core",
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            _wait_for_server(base_url)
+
+            with playwright.sync_playwright() as p:
+                browser = p.chromium.launch(
+                    executable_path=chrome_path,
+                    headless=True,
+                    args=["--no-sandbox", "--disable-dev-shm-usage"],
+                )
+                context = browser.new_context(
+                    viewport={"width": 390, "height": 844},
+                    has_touch=True,
+                    is_mobile=True,
+                )
+                page = context.new_page()
+                page_errors: list[str] = []
+                page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+
+                translate_calls: list[str] = []
+                explain_calls: list[str] = []
+
+                def handle_translate(route) -> None:
+                    translate_calls.append(route.request.post_data or "")
+                    route.fulfill(
+                        status=200,
+                        headers={"Content-Type": "text/event-stream"},
+                        body='data: {"delta":"test translation"}\n\ndata: {"done":true,"translation":"test translation"}\n\n',
+                    )
+
+                def handle_explain(route) -> None:
+                    explain_calls.append(route.request.post_data or "")
+                    route.fulfill(
+                        status=200,
+                        headers={"Content-Type": "text/event-stream"},
+                        body='data: {"delta":"test grammar"}\n\ndata: {"done":true,"explanation":"test grammar"}\n\n',
+                    )
+
+                page.route("**/api/translate/stream", handle_translate)
+                page.route("**/api/explain/stream", handle_explain)
+
+                page.goto(f"{base_url}/#/read/es-morning-market-conversation", wait_until="domcontentloaded")
+                page.wait_for_selector("#prose .sent", timeout=15000)
+
+                # Instrument speechSynthesis.speak to record spoken text
+                page.evaluate("""() => {
+                    window.__spokenTexts = [];
+                    if (window.speechSynthesis) {
+                        window.speechSynthesis.speak = (utt) => {
+                            window.__spokenTexts.push(utt?.text || '');
+                        };
+                    }
+                }""")
+
+                cdp = context.new_cdp_session(page)
+
+                def select_first_paragraph() -> None:
+                    page.evaluate("""() => {
+                        const p = document.querySelector('#prose p');
+                        const range = document.createRange();
+                        range.selectNodeContents(p);
+                        const sel = window.getSelection();
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+                        document.dispatchEvent(new Event('selectionchange'));
+                    }""")
+                    page.wait_for_selector("#selection-bar", state="visible", timeout=5000)
+
+                def touch_tap_100ms(selector: str) -> None:
+                    box = page.locator(selector).bounding_box()
+                    assert box is not None, f"Missing bounding box for {selector}"
+                    cx = box["x"] + box["width"] / 2
+                    cy = box["y"] + box["height"] / 2
+                    cdp.send(
+                        "Input.dispatchTouchEvent",
+                        {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy}]},
+                    )
+                    # Simulate mobile finger-down selection collapse during the 100ms hold
+                    page.evaluate("""() => {
+                        window.getSelection().removeAllRanges();
+                        document.dispatchEvent(new Event('selectionchange'));
+                    }""")
+                    page.wait_for_timeout(100)
+                    cdp.send(
+                        "Input.dispatchTouchEvent",
+                        {"type": "touchEnd", "touchPoints": []},
+                    )
+
+                # 1. 100ms touch tap on Hear triggers speech
+                select_first_paragraph()
+                touch_tap_100ms('#selection-bar button[data-sel="speak"]')
+                page.wait_for_function("() => window.__spokenTexts.length === 1", timeout=5000)
+                assert len(page.evaluate("() => window.__spokenTexts")) == 1
+
+                # 2. 100ms touch tap on Translate triggers /api/translate/stream & opens popover
+                select_first_paragraph()
+                touch_tap_100ms('#selection-bar button[data-sel="translate"]')
+                page.wait_for_selector("#popover", state="visible", timeout=5000)
+                assert len(translate_calls) == 1
+                page.keyboard.press("Escape")
+                page.wait_for_selector("#popover", state="hidden", timeout=5000)
+
+                # 3. 100ms touch tap on Explain triggers /api/explain/stream & opens popover
+                select_first_paragraph()
+                touch_tap_100ms('#selection-bar button[data-sel="explain"]')
+                page.wait_for_selector("#popover", state="visible", timeout=5000)
+                assert len(explain_calls) == 1
+                page.keyboard.press("Escape")
+                page.wait_for_selector("#popover", state="hidden", timeout=5000)
+
+                # 4. pointercancel aborts without firing API or speech calls and hides #selection-bar
+                select_first_paragraph()
+                btn_box = page.locator('#selection-bar button[data-sel="translate"]').bounding_box()
+                assert btn_box is not None
+                cx, cy = btn_box["x"] + btn_box["width"] / 2, btn_box["y"] + btn_box["height"] / 2
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy}]})
+                page.evaluate("""() => {
+                    window.getSelection().removeAllRanges();
+                    document.dispatchEvent(new Event('selectionchange'));
+                }""")
+                page.wait_for_timeout(80)
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchCancel", "touchPoints": []})
+                page.wait_for_selector("#selection-bar", state="hidden", timeout=5000)
+                assert len(translate_calls) == 1
+
+                # 5. Drag-off cancellation (touchStart on button -> touchMove away -> touchEnd) aborts cleanly
+                select_first_paragraph()
+                btn_box = page.locator('#selection-bar button[data-sel="explain"]').bounding_box()
+                assert btn_box is not None
+                cx, cy = btn_box["x"] + btn_box["width"] / 2, btn_box["y"] + btn_box["height"] / 2
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy}]})
+                page.evaluate("""() => {
+                    window.getSelection().removeAllRanges();
+                    document.dispatchEvent(new Event('selectionchange'));
+                }""")
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": cx, "y": cy + 160}]})
+                page.wait_for_timeout(80)
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+                page.wait_for_selector("#selection-bar", state="hidden", timeout=5000)
+                assert len(explain_calls) == 1
+
+                # 6. 5px scroll jitter keeps #selection-bar visible & repositioned; scrolling out of viewport hides it
+                page.evaluate("() => window.scrollTo(0, 0)")
+                select_first_paragraph()
+                before_top = float(page.evaluate("() => parseFloat(document.getElementById('selection-bar').style.top)"))
+                page.evaluate("() => window.scrollBy(0, 5)")
+                page.wait_for_timeout(120)
+                assert page.locator("#selection-bar").is_visible(), "5px scroll jitter must not hide #selection-bar"
+                after_top = float(page.evaluate("() => parseFloat(document.getElementById('selection-bar').style.top)"))
+                assert abs(after_top - before_top) <= 12
+
+                # Scroll selection far above the viewport -> #selection-bar hides
+                page.evaluate("() => window.scrollBy(0, 1400)")
+                page.wait_for_selector("#selection-bar", state="hidden", timeout=5000)
+
+                assert not page_errors, f"Uncaught page errors: {page_errors}"
+                context.close()
+                browser.close()
+        finally:
+            server_proc.terminate()
+            try:
+                server_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server_proc.kill()
+

@@ -12,6 +12,8 @@ import {
 let selectionBarBound = false;
 let interactingWithSelectionBar = false;
 let selectionBarTimer = null;
+let pointerReleaseTimer = null;
+let scrollRafId = null;
 let cachedSelectionText = '';
 let cachedSelectionSentence = '';
 let cachedSelectionRect = null;
@@ -120,6 +122,14 @@ export async function streamSelectionTranslate(text, target, anchor, pair = null
 }
 
 export function hideSelectionBar() {
+  clearTimeout(selectionBarTimer);
+  selectionBarTimer = null;
+  clearTimeout(pointerReleaseTimer);
+  pointerReleaseTimer = null;
+  if (scrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(scrollRafId);
+  }
+  scrollRafId = null;
   const bar = $('#selection-bar');
   if (bar) bar.hidden = true;
   cachedSelectionText = '';
@@ -151,6 +161,37 @@ function hideIfUnfocused(bar) {
   hideSelectionBar();
 }
 
+function effectiveHeaderBottom() {
+  const rawH = currentHeaderHeight();
+  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return rawH;
+  }
+  const headerEl = document.body?.classList?.contains('is-reading') ? $('#reader-bar') : $('.topbar');
+  if (!headerEl || headerEl.hidden) return 0;
+  if (window.getComputedStyle(headerEl).position === 'static') {
+    const rect = headerEl.getBoundingClientRect();
+    return Math.max(0, Math.min(rawH, rect.bottom));
+  }
+  return rawH;
+}
+
+function positionSelectionBar(bar, rect) {
+  if (!bar || !rect) return;
+  const width = bar.offsetWidth || 220;
+  const height = bar.offsetHeight || 36;
+  const topbarH = effectiveHeaderBottom();
+  const left = Math.max(window.scrollX + 12, Math.min(
+    rect.left + window.scrollX + rect.width / 2 - width / 2,
+    window.scrollX + window.innerWidth - width - 12,
+  ));
+  let top = rect.top + window.scrollY - height - 8;
+  if (rect.top - height - 8 < topbarH + 4) {
+    top = rect.bottom + window.scrollY + 8;
+  }
+  bar.style.left = `${Math.round(left)}px`;
+  bar.style.top = `${Math.round(top)}px`;
+}
+
 function showSelectionBar() {
   const bar = $('#selection-bar');
   if (!bar) return;
@@ -170,18 +211,60 @@ function showSelectionBar() {
   cachedSelectionSentence = captureSelectionSentence(selection);
   cachedSelectionRect = rect;
   bar.hidden = false;
-  const width = bar.offsetWidth || 220;
-  const topbarH = currentHeaderHeight();
-  const left = Math.max(window.scrollX + 12, Math.min(
-    rect.left + window.scrollX + rect.width / 2 - width / 2,
-    window.scrollX + window.innerWidth - width - 12,
-  ));
-  let top = rect.top + window.scrollY - bar.offsetHeight - 8;
-  if (rect.top - bar.offsetHeight - 8 < topbarH + 4) {
-    top = rect.bottom + window.scrollY + 8;
+  positionSelectionBar(bar, rect);
+}
+
+function beginBarInteraction() {
+  interactingWithSelectionBar = true;
+  clearTimeout(selectionBarTimer);
+  selectionBarTimer = null;
+  clearTimeout(pointerReleaseTimer);
+  pointerReleaseTimer = null;
+}
+
+function schedulePointerReleaseReset() {
+  clearTimeout(pointerReleaseTimer);
+  pointerReleaseTimer = setTimeout(() => {
+    pointerReleaseTimer = null;
+    const bar = $('#selection-bar');
+    if (bar && !bar.hidden && bar.contains(document.activeElement)) return;
+    interactingWithSelectionBar = false;
+    showSelectionBar();
+  }, 120);
+}
+
+function updateSelectionBarOnScroll() {
+  scrollRafId = null;
+  const bar = $('#selection-bar');
+  if (!bar || bar.hidden || interactingWithSelectionBar) return;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) {
+    hideIfUnfocused(bar);
+    return;
   }
-  bar.style.left = `${Math.round(left)}px`;
-  bar.style.top = `${Math.round(top)}px`;
+  const rect = captureSelectionRect();
+  if (!rect) {
+    hideIfUnfocused(bar);
+    return;
+  }
+  const headerBottom = effectiveHeaderBottom();
+  if (rect.bottom <= headerBottom || rect.top >= window.innerHeight) {
+    hideIfUnfocused(bar);
+    return;
+  }
+  cachedSelectionRect = rect;
+  positionSelectionBar(bar, rect);
+}
+
+function handleSelectionScroll() {
+  const bar = $('#selection-bar');
+  if (!bar || bar.hidden || interactingWithSelectionBar) return;
+  if (scrollRafId !== null) return;
+  if (typeof requestAnimationFrame === 'function') {
+    scrollRafId = requestAnimationFrame(updateSelectionBarOnScroll);
+  } else {
+    updateSelectionBarOnScroll();
+  }
 }
 
 function scheduleSelectionBar() {
@@ -192,8 +275,10 @@ function scheduleSelectionBar() {
 }
 
 function wireBarFocusAndKeys(bar) {
-  bar.addEventListener('mousedown', () => { interactingWithSelectionBar = true; });
-  bar.addEventListener('focusin', () => { interactingWithSelectionBar = true; });
+  bar.addEventListener('mousedown', beginBarInteraction);
+  bar.addEventListener('pointerdown', beginBarInteraction);
+  bar.addEventListener('touchstart', beginBarInteraction, { passive: true });
+  bar.addEventListener('focusin', beginBarInteraction);
   bar.addEventListener('focusout', (event) => {
     if (event.relatedTarget && bar.contains(event.relatedTarget)) return;
     interactingWithSelectionBar = false;
@@ -226,15 +311,16 @@ export function wireSelectionBar(slug = null, pair = null) {
 
   $$('#selection-bar button').forEach((button) => {
     button.addEventListener('mousedown', (event) => {
-      interactingWithSelectionBar = true;
+      beginBarInteraction();
       event.preventDefault();
     });
+    button.addEventListener('pointerdown', beginBarInteraction);
+    button.addEventListener('touchstart', beginBarInteraction, { passive: true });
     button.addEventListener('click', async () => {
       const activeSelection = window.getSelection();
       const text = extractSelectionPlainText(activeSelection) || cachedSelectionText;
       const sentence = captureSelectionSentence(activeSelection) || cachedSelectionSentence || text;
       const anchorRect = captureSelectionRect() || cachedSelectionRect;
-      interactingWithSelectionBar = false;
       hideSelectionBar();
       if (!text) return;
       if (button.dataset.sel === 'speak') {
@@ -251,8 +337,31 @@ export function wireSelectionBar(slug = null, pair = null) {
   });
 
   document.addEventListener('mouseup', () => {
-    interactingWithSelectionBar = false;
+    if (interactingWithSelectionBar) {
+      schedulePointerReleaseReset();
+      return;
+    }
     setTimeout(showSelectionBar, 0);
+  });
+  document.addEventListener('pointerup', () => {
+    if (interactingWithSelectionBar) {
+      schedulePointerReleaseReset();
+      return;
+    }
+    scheduleSelectionBar();
+  });
+  document.addEventListener('touchend', () => {
+    if (interactingWithSelectionBar) {
+      schedulePointerReleaseReset();
+      return;
+    }
+    scheduleSelectionBar();
+  }, { passive: true });
+  document.addEventListener('pointercancel', () => {
+    clearTimeout(pointerReleaseTimer);
+    pointerReleaseTimer = null;
+    interactingWithSelectionBar = false;
+    scheduleSelectionBar();
   });
   document.addEventListener('keyup', (event) => {
     if (event.shiftKey || event.key === 'Shift' || event.key.startsWith('Arrow')) scheduleSelectionBar();
@@ -260,5 +369,5 @@ export function wireSelectionBar(slug = null, pair = null) {
   document.addEventListener('selectionchange', () => {
     if (!interactingWithSelectionBar) scheduleSelectionBar();
   });
-  document.addEventListener('scroll', hideSelectionBar, { passive: true });
+  document.addEventListener('scroll', handleSelectionScroll, { passive: true });
 }
