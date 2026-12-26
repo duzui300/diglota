@@ -49,7 +49,6 @@ export async function probeServer(baseUrl, { timeoutMs = 800, fetchImpl, signal 
   try {
     const response = await fetchFn(`${normalized}/api/status`, {
       method: 'GET',
-      headers: { 'X-Diglota-Request': '1' },
       signal: controller ? controller.signal : undefined,
     });
     if (!response.ok) {

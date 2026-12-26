@@ -13,7 +13,7 @@
 
 Diglota is a local-first bilingual reading app built around the **diglot weave**. It generates bilingual-interleaved articles that set target-language phrases with short inline glosses into base-language prose, and presents them in a distraction-free reader.
 
-Diglota ships with seven built-in language pairs and 35 starter lessons: English to Spanish (`en-es`, 8 lessons), English to French (`en-fr`, 6 lessons), Japanese to Korean (`ja-ko`, alias `jp-kr`, 5 lessons), English to Japanese (`en-ja`, 5 lessons), English to Korean (`en-ko`, 5 lessons), English to German (`en-de`, 3 lessons), and English to Chinese (`en-zh`, 3 lessons), plus 7 single-language profiles that compose into 42 ordered language pairs. Switching pairs isolates decks, reading progress, and shelves per pair.
+Diglota ships with seven built-in language pairs and 40 starter lessons: English to Spanish (`en-es`, 8 lessons), English to French (`en-fr`, 6 lessons), Japanese to Korean (`ja-ko`, alias `jp-kr`, 6 lessons), English to Japanese (`en-ja`, 5 lessons), English to Korean (`en-ko`, 5 lessons), English to German (`en-de`, 5 lessons), and English to Chinese (`en-zh`, 5 lessons), plus 7 single-language profiles that compose into 42 ordered language pairs. Switching pairs isolates decks, reading progress, and shelves per pair.
 
 Reading, offline morphological glossary and prebuilt SQLite lexicon lookups (`lexicons/*.db`), vocabulary coverage metrics, pure-Python FSRS-4.5 spaced repetition, Anki CSV export, and `.md` lesson sharing all run offline without an account or API key. Connect any OpenAI-compatible chat model in **Settings** to weave web URLs, `.epub`, `.txt`, or `.md` files, and pasted text into new diglot lessons, or to stream grammar explanations and sentence translations. You can also connect a separate local model (such as Ollama or LM Studio) for fast word lookups, and configure a pluggable OpenAI-compatible TTS endpoint (such as Kokoro or OpenedAI Speech) alongside the built-in browser Web Speech API.
 
@@ -41,7 +41,7 @@ Diglota runs as a Windows desktop app (one-file installer or portable folder) or
 
 Requires Windows 10 or 11 with the Edge WebView2 runtime (preinstalled on Windows 11).
 
-1. Download or build `Diglota-Setup-2.2.0.exe` by running `python packages/win/build.py --installer`.
+1. Download or build `Diglota-Setup-2.3.0.exe` by running `python packages/win/build.py --installer`.
 2. Place the setup executable in the folder where Diglota should live (for example, `D:\Apps\Diglota`).
 3. Run it. Setup installs beside itself without administrator rights, adds a Start menu shortcut, adds an optional desktop shortcut, and creates a Windows **Settings > Apps** entry.
 
@@ -62,7 +62,7 @@ python -m diglota_win
 # Build portable folder at packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.2.0.exe
+# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.3.0.exe
 python packages/win/build.py --installer
 ```
 
@@ -86,7 +86,7 @@ pythonw run.py --log data/app.log
 
 Capture logged-in, JS-rendered, or crawler-blocked articles straight from Chrome, Edge, or Firefox into your running local Diglota instance:
 
-1. Download `diglota-extension-2.2.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
+1. Download `diglota-extension-2.3.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
 2. In Chrome or Edge, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and pick the extracted folder. In Firefox, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `manifest.json`.
 3. Start Diglota (web server or Windows desktop app), open any webpage, and click the Diglota toolbar icon (or right-click -> **Weave this page in Diglota** / **Weave selection in Diglota**).
 
@@ -97,7 +97,7 @@ The extension auto-discovers both the web server (`http://127.0.0.1:8787`) and t
 ## Configuration and local-first storage
 
 - **`data/`** (gitignored) holds the SQLite v6 database (`diglot.db`), Settings overrides (`settings.json`), app-imported lessons (`library/`), cached TTS audio clips (`tts_cache/`), automatic backups (`backups/`), and logs. Upgrading from SQLite v5 migrates in place (adding reading-aid columns on `words` and `meta` on `jobs`), and upgrading from v4 backs up the existing database into `data/backups/` before migrating in place.
-- **`corpus/`** holds curated Markdown lessons. Diglota ships 35 starter lessons (`8` for `en-es`, `6` for `en-fr`, `5` for `ja-ko`, `5` for `en-ja`, `5` for `en-ko`, `3` for `en-de`, and `3` for `en-zh`), and you can drop your own `.md` lessons into this folder.
+- **`corpus/`** holds curated Markdown lessons. Diglota ships 40 starter lessons (`8` for `en-es`, `6` for `en-fr`, `6` for `ja-ko`, `5` for `en-ja`, `5` for `en-ko`, `5` for `en-de`, and `5` for `en-zh`), and you can drop your own `.md` lessons into this folder.
 - **`lexicons/`** holds 42 prebuilt offline SQLite word lexicons (`*.db`, covering all ordered combinations of the 7 language profiles), rebuilt with `python tools/build_lexicons.py` and loaded via `packages/core/app/lexicon.py`.
 
 Configure AI endpoints, pluggable TTS, and your active language pair inside **Settings** (`data/settings.json`, which overrides `.env`). The Settings panel includes presets for **OpenAI**, **DeepSeek**, **OpenRouter**, **Ollama**, and **LM Studio**, a dedicated **Local word lookup** section, pluggable **TTS** presets (**Browser Web Speech**, **Browser Neural (Kokoro)**, **Kokoro**, **OpenedAI Speech**, **OpenAI**), and live **Test connection** checks. Browser Neural (Kokoro) downloads an ~86 MB quantized ONNX model once, runs local WASM inference in a Web Worker, and supports English, Spanish, French, Hindi, Italian, and Portuguese voices; other languages can use Browser Web Speech or an OpenAI-compatible TTS endpoint.
@@ -219,6 +219,7 @@ python -m ruff check packages/ tools/
 python -m mypy
 python tools/sync_extension_assets.py --check
 python tools/segment_qa.py --strict
+python tools/lexicon_qa.py --strict
 node --test tests/js/*.test.mjs
 node tools/ui_verify.mjs
 python tools/build_extension.py --browser all

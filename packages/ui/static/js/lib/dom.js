@@ -67,36 +67,6 @@ export function extractSelectionPlainText(selection) {
 export const fold = (text) => String(text ?? '').toLowerCase()
   .normalize('NFD').replace(/\p{M}/gu, '');
 
-/* The corpus and the tutor both write light markdown inside prose -- grammar
-   notes quote **será** and *volverse*, vocabulary examples quote the lesson.
-   Escape first, then re-introduce only the inline tags we intend, so article
-   text can never inject markup. */
-export function mdInline(text) {
-  return escapeHtml(text)
-    .replace(/\{([^{}|\n]+)\|([^{}|\n]+)\}/g, (_, base, aid) => {
-      const b = base.trim();
-      const a = aid.trim();
-      if (!b) return '';
-      if (!a) return b;
-      return `<ruby>${b}<rp>(</rp><rt class="reading-aid">${a}</rt><rp>)</rp></ruby>`;
-    })
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
-}
-
-/* Explanations come back as a handful of `- **Label:** text` lines. Rendered as
-   plain text the dashes read as punctuation soup in a narrow panel, so leading
-   bullets become actual list rows. */
-export function mdBlock(text) {
-  return String(text || '').split(/\n+/).map((line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return '';
-    const bullet = trimmed.match(/^[-*]\s+(.*)$/);
-    return bullet ? `<div class="li">${mdInline(bullet[1])}</div>` : `<div>${mdInline(trimmed)}</div>`;
-  }).join('');
-}
-
 export function shortenText(text, max) {
   const value = String(text || '');
   if (value.length <= max) return value;
@@ -164,19 +134,6 @@ export function scrollIntoViewRespectingMotion(el, options = {}) {
     opts.behavior = 'auto';
   }
   el.scrollIntoView(opts);
-}
-
-export function toast(message, kind = '') {
-  announce(message, { politeness: kind === 'err' ? 'assertive' : 'polite' });
-  const container = $('#toasts');
-  if (!container) return;
-  const el = document.createElement('div');
-  el.className = `toast ${kind}`;
-  el.textContent = message;
-  container.append(el);
-  setTimeout(() => {
-    el.remove();
-  }, kind === 'err' ? 5200 : 2600);
 }
 
 /**
@@ -303,115 +260,5 @@ export function setFieldError(field, errorEl, message, { focus = true, hideOnCle
       field.focus();
     }
   }
-}
-
-/**
- * Bind a two-step destructive confirmation to a button without an auto-disarm timer.
- * First activation arms the button, updates its label/aria-label, and announces the prompt.
- * Pressing Escape, clicking outside the button, or calling destroy() disarms it cleanly.
- */
-export function bindConfirmAction(button, {
-  confirmText,
-  confirmAriaLabel = '',
-  confirmTitle = '',
-  announceMessage = '',
-  onConfirm,
-  stopPropagation = false,
-} = {}) {
-  if (!button || typeof button.addEventListener !== 'function') {
-    return { disarm: () => {}, destroy: () => {} };
-  }
-  const defaults = {
-    text: button.textContent || '',
-    ariaLabel: typeof button.getAttribute === 'function' ? button.getAttribute('aria-label') : null,
-    title: button.title || '',
-  };
-  let docBound = false;
-
-  const unbindDoc = () => {
-    if (!docBound || typeof document === 'undefined' || typeof document.removeEventListener !== 'function') return;
-    docBound = false;
-    document.removeEventListener('keydown', onDocKeydown, true);
-    document.removeEventListener('click', onDocClick, true);
-  };
-
-  const disarm = () => {
-    unbindDoc();
-    if (button.dataset) button.dataset.armed = '0';
-    if (button.classList) button.classList.remove('danger');
-    button.textContent = defaults.text;
-    if (defaults.ariaLabel !== null && typeof button.setAttribute === 'function') {
-      button.setAttribute('aria-label', defaults.ariaLabel);
-    } else if (defaults.ariaLabel === null && typeof button.removeAttribute === 'function') {
-      button.removeAttribute('aria-label');
-    }
-    button.title = defaults.title;
-  };
-
-  const onDocKeydown = (event) => {
-    if (event.key !== 'Escape') return;
-    if (button.isConnected === false || button.dataset?.armed !== '1') {
-      unbindDoc();
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    disarm();
-  };
-
-  const onDocClick = (event) => {
-    if (button.isConnected === false || button.dataset?.armed !== '1') {
-      unbindDoc();
-      return;
-    }
-    const target = event.target;
-    if (target === button || (typeof button.contains === 'function' && button.contains(target))) return;
-    disarm();
-  };
-
-  const bindDoc = () => {
-    if (docBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
-    docBound = true;
-    document.addEventListener('keydown', onDocKeydown, true);
-    document.addEventListener('click', onDocClick, true);
-  };
-
-  const onClick = async (event) => {
-    if (stopPropagation && event && typeof event.stopPropagation === 'function') {
-      event.stopPropagation();
-    }
-    if (button.dataset?.armed !== '1') {
-      if (button.dataset) button.dataset.armed = '1';
-      if (button.classList) button.classList.add('danger');
-      if (confirmText) button.textContent = confirmText;
-      const nextAria = typeof confirmAriaLabel === 'function' ? confirmAriaLabel() : confirmAriaLabel;
-      if (nextAria && typeof button.setAttribute === 'function') {
-        button.setAttribute('aria-label', nextAria);
-      }
-      if (confirmTitle) button.title = confirmTitle;
-      const msg = typeof announceMessage === 'function'
-        ? announceMessage()
-        : (announceMessage || nextAria || confirmText);
-      if (msg) announce(msg);
-      bindDoc();
-      return;
-    }
-    unbindDoc();
-    if (typeof onConfirm === 'function') {
-      await onConfirm(event, { disarm });
-    }
-  };
-
-  button.addEventListener('click', onClick);
-
-  return {
-    disarm,
-    destroy: () => {
-      unbindDoc();
-      if (typeof button.removeEventListener === 'function') {
-        button.removeEventListener('click', onClick);
-      }
-    },
-  };
 }
 

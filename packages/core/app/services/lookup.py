@@ -9,7 +9,12 @@ from collections.abc import Callable
 from typing import Any
 
 from ..glossary import Glossary
-from ..languages import LanguagePair, get_pair_or_default, resolve_surface_ipa
+from ..languages import (
+    LanguagePair,
+    deterministic_pronunciation_note,
+    get_pair_or_default,
+    resolve_surface_ipa,
+)
 from ..lexicon import LexiconManager
 from ..library import Library
 from ..llm import LLMError
@@ -87,13 +92,14 @@ class LookupService:
         return tutor
 
     def _cached_lookup(self, key: str, *, allow_failed: bool = True) -> dict[str, Any] | None:
-        hit = self._store.cache_get(key)
+        hit: dict[str, Any] | None = self._store.cache_get(key)
         if hit is None:
             return None
         if hit.get("failed"):
             if not allow_failed:
                 return None
-            return self._store.cache_get(key, max_age_seconds=self._failure_ttl)
+            refreshed: dict[str, Any] | None = self._store.cache_get(key, max_age_seconds=self._failure_ttl)
+            return refreshed
         return hit
 
     @staticmethod
@@ -102,6 +108,7 @@ class LookupService:
         *,
         term: str,
         pair: LanguagePair,
+        exact_surface: bool = True,
     ) -> dict[str, Any]:
         raw_ipa = payload.get("ipa")
         resolved = resolve_surface_ipa(
@@ -114,6 +121,12 @@ class LookupService:
             payload["ipa"] = resolved
         else:
             payload.pop("ipa", None)
+        if exact_surface:
+            raw_note = payload.get("pronunciation_note")
+            if not (isinstance(raw_note, str) and raw_note.strip()):
+                note = deterministic_pronunciation_note(term, pair.target.code)
+                if note:
+                    payload["pronunciation_note"] = note
         return payload
 
     def _from_cache(
@@ -138,14 +151,17 @@ class LookupService:
 
         cleaned_hit = {k: v for k, v in hit.items() if k != "_surface"}
         out = {"term": term, **cleaned_hit, "instant": True, "model": False}
+        is_exact = exact_surface
         if not exact_surface:
             cached_surface = str(hit.get("_surface") or hit.get("display") or hit.get("term") or "").strip()
             term_lower, _ = self._normalize_term(term, pair=pair)
             cached_lower = self._normalize_term(cached_surface, pair=pair)[0] if cached_surface else ""
-            if not cached_lower or cached_lower != term_lower:
+            if cached_lower and cached_lower == term_lower:
+                is_exact = True
+            else:
                 out.pop("ipa", None)
                 out.pop("pronunciation_note", None)
-        return self._apply_surface_ipa(out, term=term, pair=pair)
+        return self._apply_surface_ipa(out, term=term, pair=pair, exact_surface=is_exact)
 
     def _normalize_term(self, term: str, *, pair: LanguagePair | None = None) -> tuple[str, str]:
         cleaned = term.strip(" \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-")
@@ -172,6 +188,100 @@ class LookupService:
             language_pair=pair_id,
         )
 
+    def _maybe_log_lookup(
+        self,
+        *,
+        log_lookup: bool,
+        term: str,
+        result: dict[str, Any],
+        sentence: str,
+        slug: str | None,
+        pair_id: str,
+    ) -> None:
+        if log_lookup:
+            self._log_lookup_result(
+                term=term,
+                result=result,
+                sentence=sentence,
+                slug=slug,
+                pair_id=pair_id,
+            )
+
+    def _lookup_cached_exact(
+        self,
+        term: str,
+        lower: str,
+        folded: str,
+        *,
+        resolved_pair: LanguagePair,
+        allow_failed: bool,
+    ) -> dict[str, Any] | None:
+        for key, exact_surface in (
+            (cache_key("gloss", term.lower(), pair=resolved_pair), True),
+            (cache_key("gloss", lower, pair=resolved_pair), True),
+            (cache_key("gloss", "fold", folded, pair=resolved_pair) if folded else "", False),
+            (cache_key("gloss", "lemma", folded, pair=resolved_pair) if folded else "", False),
+        ):
+            if not key:
+                continue
+            hit = self._cached_lookup(key, allow_failed=allow_failed)
+            if hit is not None:
+                return self._from_cache(term, hit, exact_surface=exact_surface, pair=resolved_pair)
+        return None
+
+    def _lookup_cached_stem(
+        self,
+        term: str,
+        *,
+        resolved_pair: LanguagePair,
+        allow_failed: bool,
+    ) -> dict[str, Any] | None:
+        for candidate in Glossary.keys_for(term, pair=resolved_pair):
+            if not candidate.startswith("s:"):
+                continue
+            stem_hit = self._cached_lookup(
+                cache_key("gloss", "stem", candidate[2:], pair=resolved_pair),
+                allow_failed=allow_failed,
+            )
+            if stem_hit is not None:
+                answer = self._from_cache(term, stem_hit, exact_surface=False, pair=resolved_pair)
+                answer["note_from"] = "a related form"
+                return answer
+        return None
+
+    def _lookup_local_sources(
+        self,
+        term: str,
+        lower: str,
+        folded: str,
+        slug: str | None,
+        *,
+        resolved_pair: LanguagePair,
+        allow_failed: bool,
+    ) -> dict[str, Any] | None:
+        cached = self._lookup_cached_exact(
+            term, lower, folded, resolved_pair=resolved_pair, allow_failed=allow_failed
+        )
+        if cached is not None:
+            return cached
+
+        entry = self._glossary_for(resolved_pair).lookup(term, article=slug, pair=resolved_pair)
+        if entry is not None:
+            out = {"term": term, **entry.to_dict(), "instant": True, "model": False}
+            entry_lower, _ = self._normalize_term(entry.term, pair=resolved_pair)
+            is_exact = entry_lower == lower
+            if not is_exact:
+                out.pop("ipa", None)
+                out.pop("pronunciation_note", None)
+            return self._apply_surface_ipa(out, term=term, pair=resolved_pair, exact_surface=is_exact)
+
+        lex_entry = self._lexicons.lookup(term, pair=resolved_pair)
+        if lex_entry is not None:
+            out = {"term": term, **lex_entry.to_dict(), "instant": True, "model": False}
+            return self._apply_surface_ipa(out, term=term, pair=resolved_pair)
+
+        return self._lookup_cached_stem(term, resolved_pair=resolved_pair, allow_failed=allow_failed)
+
     def resolve_word(
         self,
         term: str,
@@ -196,65 +306,24 @@ class LookupService:
             )
 
         lower, folded = self._normalize_term(term, pair=resolved_pair)
-        allow_failed = not fresh
-
-        for key, exact_surface in (
-            (cache_key("gloss", term.lower(), pair=resolved_pair), True),
-            (cache_key("gloss", lower, pair=resolved_pair), True),
-            (cache_key("gloss", "fold", folded, pair=resolved_pair) if folded else "", False),
-            (cache_key("gloss", "lemma", folded, pair=resolved_pair) if folded else "", False),
-        ):
-            if not key:
-                continue
-            hit = self._cached_lookup(key, allow_failed=allow_failed)
-            if hit is not None:
-                answer = self._from_cache(term, hit, exact_surface=exact_surface, pair=resolved_pair)
-                if log_lookup:
-                    self._log_lookup_result(
-                        term=term, result=answer, sentence=sentence, slug=slug, pair_id=resolved_pair.id
-                    )
-                return answer
-
-        glossary = self._glossary_for(resolved_pair)
-        entry = glossary.lookup(term, article=slug, pair=resolved_pair)
-        if entry is not None:
-            out = {"term": term, **entry.to_dict(), "instant": True, "model": False}
-            entry_lower, _ = self._normalize_term(entry.term, pair=resolved_pair)
-            if entry_lower != lower:
-                out.pop("ipa", None)
-                out.pop("pronunciation_note", None)
-            answer = self._apply_surface_ipa(out, term=term, pair=resolved_pair)
-            if log_lookup:
-                self._log_lookup_result(
-                    term=term, result=answer, sentence=sentence, slug=slug, pair_id=resolved_pair.id
-                )
-            return answer
-
-        lex_entry = self._lexicons.lookup(term, pair=resolved_pair)
-        if lex_entry is not None:
-            out = {"term": term, **lex_entry.to_dict(), "instant": True, "model": False}
-            answer = self._apply_surface_ipa(out, term=term, pair=resolved_pair)
-            if log_lookup:
-                self._log_lookup_result(
-                    term=term, result=answer, sentence=sentence, slug=slug, pair_id=resolved_pair.id
-                )
-            return answer
-
-        for candidate in Glossary.keys_for(term, pair=resolved_pair):
-            if not candidate.startswith("s:"):
-                continue
-            stem_hit = self._cached_lookup(
-                cache_key("gloss", "stem", candidate[2:], pair=resolved_pair),
-                allow_failed=allow_failed,
+        local_answer = self._lookup_local_sources(
+            term,
+            lower,
+            folded,
+            slug,
+            resolved_pair=resolved_pair,
+            allow_failed=not fresh,
+        )
+        if local_answer is not None:
+            self._maybe_log_lookup(
+                log_lookup=log_lookup,
+                term=term,
+                result=local_answer,
+                sentence=sentence,
+                slug=slug,
+                pair_id=resolved_pair.id,
             )
-            if stem_hit is not None:
-                answer = self._from_cache(term, stem_hit, exact_surface=False, pair=resolved_pair)
-                answer["note_from"] = "a related form"
-                if log_lookup:
-                    self._log_lookup_result(
-                        term=term, result=answer, sentence=sentence, slug=slug, pair_id=resolved_pair.id
-                    )
-                return answer
+            return local_answer
 
         return self._ask_tutor(term, sentence, slug, pair=resolved_pair, log_lookup=log_lookup)
 
@@ -276,10 +345,14 @@ class LookupService:
                 "gloss": None,
                 "error": "not in the glossary, and the lookup model is not configured",
             }
-            if log_lookup:
-                self._log_lookup_result(
-                    term=term, result=out, sentence=sentence, slug=slug, pair_id=resolved_pair.id
-                )
+            self._maybe_log_lookup(
+                log_lookup=log_lookup,
+                term=term,
+                result=out,
+                sentence=sentence,
+                slug=slug,
+                pair_id=resolved_pair.id,
+            )
             return out
         effective_pair = pair or getattr(tutor, "pair", None) or resolved_pair
         lower, folded = self._normalize_term(term, pair=effective_pair)
@@ -299,14 +372,14 @@ class LookupService:
             event.wait(timeout=65)
             if holder:
                 follower_result = {"term": term, **{k: v for k, v in holder[0].items() if k != "term"}}
-                if log_lookup:
-                    self._log_lookup_result(
-                        term=term,
-                        result=follower_result,
-                        sentence=sentence,
-                        slug=slug,
-                        pair_id=effective_pair.id,
-                    )
+                self._maybe_log_lookup(
+                    log_lookup=log_lookup,
+                    term=term,
+                    result=follower_result,
+                    sentence=sentence,
+                    slug=slug,
+                    pair_id=effective_pair.id,
+                )
                 return follower_result
 
         try:
@@ -330,6 +403,106 @@ class LookupService:
                     self._inflight_lookups.pop(flight_key, None)
                 event.set()
 
+    def _cache_tutor_error(
+        self,
+        *,
+        key: str,
+        term: str,
+        detail: str,
+        sentence: str,
+        slug: str | None,
+        pair_id: str,
+        preserve_existing_cache: bool,
+        log_lookup: bool,
+    ) -> dict[str, Any]:
+        error_result = {
+            "term": term,
+            "error": "the tutor could not be reached",
+            "detail": detail,
+            "retryable": True,
+        }
+        with self._store.write():
+            existing = self._store.cache_get(key) if preserve_existing_cache else None
+            if not (existing and not existing.get("failed")):
+                self._store.cache_put(key, {"gloss": None, "failed": True, "detail": detail})
+            self._maybe_log_lookup(
+                log_lookup=log_lookup,
+                term=term,
+                result=error_result,
+                sentence=sentence,
+                slug=slug,
+                pair_id=pair_id,
+            )
+        return error_result
+
+    def _build_tutor_cache_entries(
+        self,
+        *,
+        key: str,
+        term: str,
+        lower: str,
+        folded: str,
+        data: dict[str, Any],
+        pair: LanguagePair,
+    ) -> tuple[list[tuple[str, Any]], str | None, bool, dict[str, Any]]:
+        cached_data = {**data, "_surface": lower}
+        cache_entries: list[tuple[str, Any]] = [(key, data)]
+        if lower != term.lower():
+            cache_entries.append((cache_key("gloss", lower, pair=pair), data))
+        if folded:
+            cache_entries.append((cache_key("gloss", "fold", folded, pair=pair), cached_data))
+
+        lemma = str(data.get("lemma") or "").strip()
+        lemma_key: str | None = None
+        lemma_same_surface = False
+        if lemma:
+            lemma_lower, lemma_folded = self._normalize_term(lemma, pair=pair)
+            if lemma_folded:
+                lemma_key = cache_key("gloss", "lemma", lemma_folded, pair=pair)
+                lemma_same_surface = lemma_lower == lower
+
+        for candidate in Glossary.keys_for(term, pair=pair):
+            if candidate.startswith("s:"):
+                cache_entries.append(
+                    (cache_key("gloss", "stem", candidate[2:], pair=pair), cached_data)
+                )
+        return cache_entries, lemma_key, lemma_same_surface, cached_data
+
+    def _persist_tutor_result(
+        self,
+        *,
+        cache_entries: list[tuple[str, Any]],
+        lemma_key: str | None,
+        lemma_same_surface: bool,
+        cached_data: dict[str, Any],
+        term: str,
+        result: dict[str, Any],
+        sentence: str,
+        slug: str | None,
+        pair_id: str,
+        log_lookup: bool,
+    ) -> None:
+        with self._store.write():
+            if lemma_key is not None:
+                if lemma_same_surface:
+                    cache_entries.append((lemma_key, cached_data))
+                else:
+                    existing_lemma = self._store.cache_get(lemma_key)
+                    if not (existing_lemma and not existing_lemma.get("failed")):
+                        lemma_data = {
+                            k: v for k, v in cached_data.items() if k not in ("ipa", "pronunciation_note")
+                        }
+                        cache_entries.append((lemma_key, lemma_data))
+            self._store.cache_put_many(cache_entries)
+            self._maybe_log_lookup(
+                log_lookup=log_lookup,
+                term=term,
+                result=result,
+                sentence=sentence,
+                slug=slug,
+                pair_id=pair_id,
+            )
+
     def _run_tutor_lookup(
         self,
         tutor: Tutor,
@@ -344,83 +517,44 @@ class LookupService:
         log_lookup: bool = False,
     ) -> dict[str, Any]:
         resolved_pair = pair or getattr(tutor, "pair", None) or self._get_active_pair()
-        title = ""
-        if slug:
-            entry = self._library.get(slug)
-            title = entry.article.title if entry else ""
+        entry = self._library.get(slug) if slug else None
+        title = entry.article.title if entry else ""
         key = cache_key("gloss", term.lower(), pair=resolved_pair)
         try:
             data = tutor.gloss_word(word=term, sentence=sentence or term, article_title=title)
         except LLMError as exc:
             detail = str(exc)[:180]
             log.warning("gloss failed for %r: %s", term, detail)
-            error_result = {
-                "term": term,
-                "error": "the tutor could not be reached",
-                "detail": detail,
-                "retryable": True,
-            }
-            with self._store.write():
-                existing = self._store.cache_get(key) if preserve_existing_cache else None
-                if not (existing and not existing.get("failed")):
-                    self._store.cache_put(key, {"gloss": None, "failed": True, "detail": detail})
-                if log_lookup:
-                    self._log_lookup_result(
-                        term=term,
-                        result=error_result,
-                        sentence=sentence,
-                        slug=slug,
-                        pair_id=resolved_pair.id,
-                    )
-            return error_result
+            return self._cache_tutor_error(
+                key=key,
+                term=term,
+                detail=detail,
+                sentence=sentence,
+                slug=slug,
+                pair_id=resolved_pair.id,
+                preserve_existing_cache=preserve_existing_cache,
+                log_lookup=log_lookup,
+            )
 
         data = self._apply_surface_ipa(dict(data), term=term, pair=resolved_pair)
-        cached_data = {**data, "_surface": lower}
-
-        cache_entries: list[tuple[str, Any]] = [(key, data)]
-        if lower != term.lower():
-            cache_entries.append((cache_key("gloss", lower, pair=resolved_pair), data))
-        if folded:
-            cache_entries.append((cache_key("gloss", "fold", folded, pair=resolved_pair), cached_data))
-
-        lemma = str(data.get("lemma") or "").strip()
-        lemma_key: str | None = None
-        lemma_same_surface = False
-        if lemma:
-            lemma_lower, lemma_folded = self._normalize_term(lemma, pair=resolved_pair)
-            if lemma_folded:
-                lemma_key = cache_key("gloss", "lemma", lemma_folded, pair=resolved_pair)
-                lemma_same_surface = lemma_lower == lower
-
-        for candidate in Glossary.keys_for(term, pair=resolved_pair):
-            if candidate.startswith("s:"):
-                cache_entries.append(
-                    (cache_key("gloss", "stem", candidate[2:], pair=resolved_pair), cached_data)
-                )
-
+        cache_entries, lemma_key, lemma_same_surface, cached_data = self._build_tutor_cache_entries(
+            key=key, term=term, lower=lower, folded=folded, data=data, pair=resolved_pair
+        )
         model_name = getattr(getattr(tutor, "client", None), "model", "")
         out = {"term": term, **data, "instant": False, "model": True}
         if model_name:
             out["model_name"] = model_name
 
-        with self._store.write():
-            if lemma_key is not None:
-                if lemma_same_surface:
-                    cache_entries.append((lemma_key, cached_data))
-                else:
-                    existing_lemma = self._store.cache_get(lemma_key)
-                    if not (existing_lemma and not existing_lemma.get("failed")):
-                        lemma_data = {
-                            k: v for k, v in cached_data.items() if k not in ("ipa", "pronunciation_note")
-                        }
-                        cache_entries.append((lemma_key, lemma_data))
-            self._store.cache_put_many(cache_entries)
-            if log_lookup:
-                self._log_lookup_result(
-                    term=term,
-                    result=out,
-                    sentence=sentence,
-                    slug=slug,
-                    pair_id=resolved_pair.id,
-                )
+        self._persist_tutor_result(
+            cache_entries=cache_entries,
+            lemma_key=lemma_key,
+            lemma_same_surface=lemma_same_surface,
+            cached_data=cached_data,
+            term=term,
+            result=out,
+            sentence=sentence,
+            slug=slug,
+            pair_id=resolved_pair.id,
+            log_lookup=log_lookup,
+        )
         return out

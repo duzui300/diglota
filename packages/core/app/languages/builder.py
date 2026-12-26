@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from .types import (
     CrossScriptSegmenter,
     DiglotSegmenter,
+    HanOverlapSegmenter,
     LanguagePair,
     LanguageProfile,
     SameScriptHMMSegmenter,
@@ -32,6 +33,25 @@ EN_DE_AMBIGUOUS = frozenset(
     "normal real simple global digital solar warm winter bus start stop".split()
 )
 
+DE_ES_AMBIGUOUS = frozenset(
+    "a es da mal tu dar bar bus plan hotel film park sport material normal real "
+    "global digital solar local central social total final natural original "
+    "cultural capital animal ideal metal moral formal legal fatal vital "
+    "universal national international motor doctor autor humor radio piano "
+    "arena drama cafe sofa pasta pizza taxi club chef".split()
+)
+
+DE_FR_AMBIGUOUS = frozenset(
+    "a an des du es mal ton bon art bar bus plan hotel film park sport chef "
+    "club taxi cafe sofa radio piano base code mode note rose route suite zone "
+    "normal global digital local central social total final original capital "
+    "animal ideal metal moral legal fatal vital national international nation "
+    "station region religion version vision mission passion position solution "
+    "tradition information situation minute moment element document instrument "
+    "argument talent patient client agent accent concert salon orange olive "
+    "banane tomate chance service tour".split()
+)
+
 EN_SUFFIXES_FOR_FR: tuple[str, ...] = ("ing", "ough", "ness", "ship", "ight", "ould")
 
 SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
@@ -39,6 +59,8 @@ SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
     ("en", "fr"): EN_FR_AMBIGUOUS,
     ("es", "fr"): ES_FR_AMBIGUOUS,
     ("de", "en"): EN_DE_AMBIGUOUS,
+    ("de", "es"): DE_ES_AMBIGUOUS,
+    ("de", "fr"): DE_FR_AMBIGUOUS,
 }
 
 SAME_SCRIPT_SUFFIX_OVERRIDES: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
@@ -81,6 +103,7 @@ def build_pair(
     aliases: Sequence[str] = (),
     shelves: tuple[tuple[str, float, float, str], ...] | None = None,
     cefr_guidance: dict[str, dict[str, str]] | None = None,
+    cefr_guidance_overrides: dict[str, dict[str, str]] | None = None,
     weave_examples: dict[str, str] | None = None,
     ambiguous_words: frozenset[str] = frozenset(),
     base_suffixes: tuple[str, ...] | None = None,
@@ -103,7 +126,16 @@ def build_pair(
     )
 
     if segmenter is None:
-        if base.script != target.script:
+        if {base.script, target.script} == {"cjk", "kana"}:
+            cjk_profile = base if base.script == "cjk" else target
+            segmenter = HanOverlapSegmenter(
+                base_code=base.code,
+                target_code=target.code,
+                base_script=base.script,
+                target_script=target.script,
+                zh_words=cjk_profile.stopwords or cjk_profile.function_words,
+            )
+        elif base.script != target.script:
             segmenter = CrossScriptSegmenter(
                 base_code=base.code,
                 target_code=target.code,
@@ -140,11 +172,22 @@ def build_pair(
                 word_re=union_word_patterns(base.word_pattern, target.word_pattern),
             )
 
-    resolved_cefr = (
-        dict(cefr_guidance)
-        if cefr_guidance is not None
-        else ({k: dict(v) for k, v in target.cefr_guidance.items()} if target.cefr_guidance else {})
-    )
+    if cefr_guidance is not None and cefr_guidance_overrides is not None:
+        raise ValueError("Cannot pass both 'cefr_guidance' and 'cefr_guidance_overrides'")
+
+    if cefr_guidance is not None:
+        resolved_cefr = {level: dict(fields) for level, fields in cefr_guidance.items()}
+    else:
+        resolved_cefr = (
+            {level: dict(fields) for level, fields in target.cefr_guidance.items()}
+            if target.cefr_guidance
+            else {}
+        )
+        if cefr_guidance_overrides:
+            for level, fields in cefr_guidance_overrides.items():
+                merged = dict(resolved_cefr.get(level, {}))
+                merged.update(fields)
+                resolved_cefr[level] = merged
     resolved_examples = (
         dict(weave_examples)
         if weave_examples is not None

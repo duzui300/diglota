@@ -1,3 +1,5 @@
+import { formatErrorDetail } from './api.js';
+
 export function createFrameScheduler(renderFn) {
   let pendingId = null;
   let usingRaf = false;
@@ -54,8 +56,17 @@ async function parseErrorResponse(res) {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
-  const detail = (data && (data.detail || data.error)) || `HTTP ${res.status}`;
-  return new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+  const detail = (data && (data.detail ?? data.error)) || `HTTP ${res.status}`;
+  const error = new Error(formatErrorDetail(detail, res.status));
+  error.status = res.status;
+  error.data = data;
+  const bodyRequestId = data && typeof data.request_id === 'string' ? data.request_id.trim() : '';
+  const headerRequestId = typeof res.headers?.get === 'function'
+    ? String(res.headers.get('X-Request-ID') || '').trim()
+    : '';
+  const requestId = bodyRequestId || headerRequestId;
+  if (requestId) error.requestId = requestId;
+  return error;
 }
 
 async function readNonSseFallback(res, { onDelta, onDone }) {
@@ -84,8 +95,15 @@ function dispatchSseFrame(rawFrame, { onDelta, onDone, onError }, state) {
     return;
   }
   if (parsed.event === 'error') {
-    const msg = (parsed.payload && (parsed.payload.detail || parsed.payload.error)) || 'Stream failed';
-    const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    const payload = parsed.payload && typeof parsed.payload === 'object' ? parsed.payload : null;
+    const msg = (payload && (payload.detail ?? payload.error)) || 'Stream failed';
+    const err = new Error(formatErrorDetail(msg, 500));
+    if (payload) err.data = payload;
+    const payloadRequestId = payload && typeof payload.request_id === 'string'
+      ? payload.request_id.trim()
+      : '';
+    const requestId = payloadRequestId || state.requestId || '';
+    if (requestId) err.requestId = requestId;
     if (onError) onError(err);
     throw err;
   }
@@ -116,7 +134,10 @@ export async function streamSse(url, body, { signal, onDelta, onDone, onError } 
   const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
-  const state = { donePayload: null };
+  const responseRequestId = typeof res.headers?.get === 'function'
+    ? String(res.headers.get('X-Request-ID') || '').trim()
+    : '';
+  const state = { donePayload: null, requestId: responseRequestId };
   const handlers = { onDelta, onDone, onError };
 
   try {

@@ -1,36 +1,17 @@
 import { api, invalidateGlossary } from './api.js';
-import { $ } from './dom.js';
 import { logWarn } from './diag.js';
 import { emitPairChanged, emitReaderPairChanged, emitReadingModeChanged } from './events.js';
 import {
   activeReadingAids,
   getLanguagePair,
   hydrateLanguage,
-  syncLanguageLabels as defaultSyncLanguageLabels,
 } from './language-state.js';
 import { normalizeTheme } from './theme.js';
 
-function defaultSyncDuePill(status) {
-  if (typeof document === 'undefined' || !status) return;
-  const due = Number(status.due || 0);
-  const newReady = Number(status.new_ready || 0);
-  const reviewable = due + newReady;
-  const pill = $('#due-pill');
-  if (pill) {
-    pill.hidden = !reviewable;
-    pill.textContent = reviewable;
-  }
-  const subDue = $('#sub-tab-due-count');
-  if (subDue) {
-    subDue.hidden = !reviewable;
-    subDue.textContent = reviewable;
-  }
-}
-
 const shellHooks = {
   syncActiveTab: () => {},
-  syncDuePill: defaultSyncDuePill,
-  syncLanguageLabels: defaultSyncLanguageLabels,
+  syncDuePill: () => {},
+  syncLanguageLabels: () => {},
   syncShellPrefs: () => {},
 };
 
@@ -43,15 +24,22 @@ export function registerShellHooks(hooks = {}) {
 
 export const store = {
   get(key, fallback) {
+    if (typeof localStorage === 'undefined') return fallback;
     try {
       const raw = localStorage.getItem(`diglot.${key}`);
       return raw === null ? fallback : JSON.parse(raw);
-    } catch {
+    } catch (err) {
+      logWarn('state', 'Failed to read preference from localStorage', err, { key });
       return fallback;
     }
   },
   set(key, value) {
-    try { localStorage.setItem(`diglot.${key}`, JSON.stringify(value)); } catch {}
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(`diglot.${key}`, JSON.stringify(value));
+    } catch (err) {
+      logWarn('state', 'Failed to save preference to localStorage', err, { key });
+    }
   },
 };
 

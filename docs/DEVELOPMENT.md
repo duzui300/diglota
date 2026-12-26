@@ -119,7 +119,7 @@ node tools/ui_verify.mjs
 node tools/ui_verify.mjs --url http://127.0.0.1:8787
 ```
 
-It verifies `en-es`, `en-fr`, and `ja-ko` switching, the distraction-free reader, offline word lookup and saving, `+ Weave` modes, Settings Default and Local Word Lookup, unified Review and Saved Words (including FSRS-4.5 grading and Anki CSV export), Progress, and zero JS or console errors.
+It verifies `en-es`, `en-fr`, `en-ja`, `en-ko`, and `ja-ko` switching, the distraction-free reader, offline word lookup and saving, `+ Weave` modes, Settings Default and Local Word Lookup, unified Review and Saved Words (including FSRS-4.5 grading and Anki CSV export), Progress, and zero JS or console errors.
 
 For live end-to-end network import testing with Playwright against a running server and configured LLM:
 
@@ -137,6 +137,9 @@ python tools/bench_hotpaths.py
 python tools/segment_qa.py
 python tools/segment_qa.py --strict
 
+# Audit offline SQLite lexicons (POS parity, hit rates, build sync)
+python tools/lexicon_qa.py --strict
+
 # Rebuild offline SQLite lexicons under lexicons/
 python tools/build_lexicons.py
 
@@ -147,10 +150,10 @@ python tools/segment_preview.py corpus/ja-ko-morning-market.md
 
 ### Frontend syntax check and browser extension (`packages/extension/`)
 
-The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/), and [`packages/extension/`](../packages/extension/README.md) ships a zero-build Manifest V3 browser extension that reuses 14 canonical CSS/JS/brand assets (`SYNC_MAP`) synced into `packages/extension/vendor/` plus 4 PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js`.
+The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/), and [`packages/extension/`](../packages/extension/README.md) ships a zero-build Manifest V3 browser extension that reuses 15 canonical CSS/JS/brand assets (`SYNC_MAP`) synced into `packages/extension/vendor/` plus 4 PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js`.
 
 ```bash
-# Sync 14 shared vendor files, 4 PNG icons, and default-pair.js
+# Sync 15 shared vendor files, 4 PNG icons, and default-pair.js
 python tools/sync_extension_assets.py
 
 # Verify extension vendor assets, icons, and default-pair.js have not drifted (also enforced by pytest)
@@ -169,8 +172,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs three jobs on `pull_request` an
 
 | Job | Runner(s) | Checks |
 |---|---|---|
-| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs` and non-blocking `packages/win/tests` coverage report. |
-| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, JS `node --check` syntax pass, `node --test tests/js/*.test.mjs`, and `python tools/build_extension.py --browser all`. |
+| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs` (core & web >= 90%) and `packages/win/tests` (>= 65%). |
+| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/ run.py`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, `python tools/lexicon_qa.py --strict`, JS `node --check` syntax pass, `node --test tests/js/*.test.mjs` (with coverage gates), and `python tools/build_extension.py --browser all`. |
 | `ui-verify` | `ubuntu-latest`, `windows-latest` | Headless Chrome/Edge CDP smoke suite via `node tools/ui_verify.mjs`. |
 
 ---
@@ -196,7 +199,7 @@ The Windows desktop build embeds the FastAPI engine and static ES-module UI into
 # 1. Portable desktop folder -> packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# 2. Full release: portable folder + uninstaller + Diglota-Setup-2.2.0.exe
+# 2. Full release: portable folder + uninstaller + Diglota-Setup-2.3.0.exe
 python packages/win/build.py --installer
 
 # 3. Rebuild only the installer from an existing dist/Diglota/
@@ -207,7 +210,7 @@ python packages/win/build.py --installer-only
 
 ```powershell
 # Unattended install
-.\Diglota-Setup-2.2.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
+.\Diglota-Setup-2.3.0.exe --silent --dir "C:\Apps\Diglota" --no-desktop-shortcut
 
 # Unattended uninstall (keep or delete user library and data)
 .\Uninstall.exe --silent --keep-library
@@ -216,14 +219,12 @@ python packages/win/build.py --installer-only
 
 ### Version bump checklist
 
-When cutting a release, keep versions aligned in:
+When cutting a release, keep versions aligned in (enforced by `packages/core/tests/test_docs_parity.py`):
 
-1. [`packages/win/setup_common.py`](../packages/win/setup_common.py) (`VERSION`)
-2. [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py) (`FastAPI(..., version=...)`)
-3. [`packages/core/app/api/routes/system.py`](../packages/core/app/api/routes/system.py) (`describe["version"]`)
-4. [`packages/core/app/config.py`](../packages/core/app/config.py) (`write_server_info(..., version=...)`)
-5. [`packages/extension/manifest.json`](../packages/extension/manifest.json) (`"version"`)
-6. [`README.md`](../README.md) and [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) (installer and extension archive filenames)
+1. [`packages/core/app/config/server_info.py`](../packages/core/app/config/server_info.py) (`APP_VERSION`, re-exported by `app.config` for `FastAPI`, `/api/status`, and `write_server_info`)
+2. [`packages/win/setup_common.py`](../packages/win/setup_common.py) (`VERSION`, kept standalone because the Windows installer specs exclude `app`)
+3. [`packages/extension/manifest.json`](../packages/extension/manifest.json) (`"version"`)
+4. [`README.md`](../README.md) and [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) (installer and extension archive filenames)
 
 ### Maintainer export tool (`tools/publish.py`)
 

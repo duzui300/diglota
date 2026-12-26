@@ -27,11 +27,14 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, Protocol
 
 from .diglot import Article
+from .diglot.models import Span, _reading_from_span
 from .languages import DEFAULT_PAIR, LanguagePair, deterministic_ipa, fold_text, get_pair_or_default
+
+_DONOR_FIELDS = ("reading", "hanja", "ipa", "pronunciation_note")
 
 # Words too common to be worth an entry: auto-folded in ``app.languages``.
 _STOP = DEFAULT_PAIR.target.folded_function_words
@@ -73,6 +76,14 @@ class Entry:
         return data
 
 
+class _EntrySink(Protocol):
+    """Minimal protocol satisfied by Glossary and lightweight bucket collectors."""
+
+    pair: LanguagePair
+
+    def _add(self, entry: Entry, *, pair: LanguagePair | None = None) -> None: ...
+
+
 @dataclass
 class Glossary:
     """A lookup index over the corpus and the learner's deck."""
@@ -91,9 +102,7 @@ class Glossary:
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     _compact_keys_cache: frozenset[str] | None = field(default=None, init=False, repr=False, compare=False)
     _entry_count_cache: int | None = field(default=None, init=False, repr=False, compare=False)
-    _build_seen: dict[str, set[tuple[str, str, str | None]]] | None = field(
-        default=None, init=False, repr=False, compare=False
-    )
+    _entry_refcounts: dict[int, int] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     # -- indexing --------------------------------------------------------- #
 
@@ -136,167 +145,97 @@ class Glossary:
         if not entry.gloss or not entry.term:
             return
         resolved_pair = pair or self.pair
-        dedup_key = (entry.term, entry.gloss, entry.article)
-        build_seen = getattr(self, "_build_seen", None)
         mutated = False
-        for key in self.keys_for(entry.term, pair=resolved_pair):
-            bucket = self.entries.setdefault(key, [])
-            if build_seen is not None:
-                seen = build_seen.setdefault(key, set())
-                if dedup_key in seen:
-                    continue
-                seen.add(dedup_key)
-                bucket.append(entry)
-                mutated = True
-            else:
-                if any(same.term == entry.term and same.gloss == entry.gloss
-                       and same.article == entry.article for same in bucket):
+        with self._lock:
+            for key in self.keys_for(entry.term, pair=resolved_pair):
+                bucket = self.entries.setdefault(key, [])
+                if any(
+                    same.term == entry.term
+                    and same.gloss == entry.gloss
+                    and same.article == entry.article
+                    for same in bucket
+                ):
                     continue
                 bucket.append(entry)
                 bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
                 mutated = True
-        if mutated:
-            if not entry.ipa:
-                entry.ipa = deterministic_ipa(entry.term, resolved_pair.target.code)
-            self._compact_keys_cache = None
-            self._entry_count_cache = None
+            if mutated:
+                if not entry.ipa:
+                    entry.ipa = deterministic_ipa(entry.term, resolved_pair.target.code)
+                self._compact_keys_cache = None
+                self._entry_count_cache = None
+
+    def _rebuild_refcounts(self) -> None:
+        refcounts: dict[int, int] = {}
+        for bucket in self.entries.values():
+            for item in bucket:
+                oid = id(item)
+                refcounts[oid] = refcounts.get(oid, 0) + 1
+        self._entry_refcounts = refcounts
+
+    def _adjust_refcounts(self, bucket: list[Entry], delta: int) -> None:
+        for item in bucket:
+            oid = id(item)
+            updated = self._entry_refcounts.get(oid, 0) + delta
+            if updated <= 0:
+                self._entry_refcounts.pop(oid, None)
+            else:
+                self._entry_refcounts[oid] = updated
+
+    def apply_bucket_updates(self, updates: dict[str, list[Entry]]) -> None:
+        """Atomically apply key -> bucket replacements (empty list removes key)."""
+        if not updates:
+            return
+        with self._lock:
+            if self._entry_count_cache is None:
+                self._rebuild_refcounts()
+            compact_keys_changed = False
+            for key, bucket in updates.items():
+                old_bucket = self.entries.get(key)
+                if old_bucket:
+                    self._adjust_refcounts(old_bucket, -1)
+                if bucket:
+                    self.entries[key] = bucket
+                    self._adjust_refcounts(bucket, 1)
+                    if key.startswith("w:") and old_bucket is None:
+                        compact_keys_changed = True
+                elif self.entries.pop(key, None) is not None and key.startswith("w:"):
+                    compact_keys_changed = True
+            self._entry_count_cache = len(self._entry_refcounts)
+            if compact_keys_changed:
+                self._compact_keys_cache = None
+
+    def replace_from(self, other: Glossary) -> None:
+        """Atomically replace this glossary's index and caches with another glossary's state."""
+        with other._lock:
+            new_entries = dict(other.entries)
+            new_refcounts = dict(other._entry_refcounts)
+            new_count = other._entry_count_cache
+            new_compact = other._compact_keys_cache
+        with self._lock:
+            self.entries = new_entries
+            self._entry_refcounts = new_refcounts
+            self._entry_count_cache = new_count
+            self._compact_keys_cache = new_compact
 
     # -- building --------------------------------------------------------- #
 
-    def build(self, articles: Iterable[Article], deck: Iterable[dict]) -> Glossary:
-        fresh = Glossary(pair=self.pair)
-        fresh._build_seen = {}
-        for article in articles:
-            fresh._absorb_article(article)
-        for word in deck:
-            fresh._absorb_deck_word(word)
-        for key, bucket in fresh.entries.items():
-            if len(bucket) > 1:
-                bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
-                if not key.startswith("w:"):
-                    continue
-                by_surface: dict[str, list[Entry]] = {}
-                for item in bucket:
-                    by_surface.setdefault(item.term.strip().lower(), []).append(item)
-                for group in by_surface.values():
-                    if len(group) <= 1:
-                        continue
-                    for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
-                        donor = next((getattr(item, field_name) for item in group if getattr(item, field_name)), None)
-                        if donor:
-                            for item in group:
-                                if not getattr(item, field_name):
-                                    setattr(item, field_name, donor)
-        fresh._build_seen = None
-        compact_keys = frozenset(key for key in fresh.entries if key.startswith("w:"))
-        entry_count = len({id(entry) for bucket in fresh.entries.values() for entry in bucket})
-        with self._lock:
-            self.entries = fresh.entries
-            self._compact_keys_cache = compact_keys
-            self._entry_count_cache = entry_count
+    def build(self, articles: Iterable[Article], deck: Iterable[dict[str, Any]]) -> Glossary:
+        layered = LayeredGlossary(self.pair)
+        layered.sync_corpus(articles)
+        layered.rebuild_deck(deck)
+        self.replace_from(layered.glossary)
         return self
 
-    def _absorb_article(self, article: Article) -> None:
-        article_pair_id = getattr(article, "language_pair", None)
-        if article_pair_id and article_pair_id == self.pair.id:
-            pair = self.pair
-        else:
-            pair = get_pair_or_default(article_pair_id)
-        target = pair.target
-        target_code = getattr(article, "target_lang", target.code)
-        # 1. Bold focus phrases with their gloss.
-        for item in article.focus_pairs():
-            if item.en:
-                self._add(Entry(term=item.es, gloss=item.en, source="focus",
-                                article=article.slug, article_title=article.title,
-                                reading=item.reading, hanja=item.hanja), pair=pair)
+    def _absorb_article(self: _EntrySink, article: Article) -> None:
+        pair = _resolve_pair(getattr(article, "language_pair", None), self.pair)
+        for entry in _extract_article_entries(article, pair):
+            self._add(entry, pair=pair)
 
-        # 2. The post-reading vocabulary box.
-        min_word_len = target.min_word_length
-        for anchor in article.vocab:
-            if not anchor.gloss:
-                continue
-            for form in _VOCAB_SPLIT_RE.split(anchor.term):
-                form = form.strip().strip("*").strip()
-                if len(form) < min_word_len:
-                    continue
-                self._add(Entry(term=form, gloss=anchor.gloss, source="vocabulary box",
-                                article=article.slug, article_title=article.title), pair=pair)
-
-        # 3. Inline glosses.
-        joiner = " " if target.word_spaced else ""
-        for block in article.blocks:
-            for span in block.spans:
-                if span.lang != target_code or not span.gloss or span.target:
-                    continue
-                words = target.tokenize(span.text)
-                if not words:
-                    continue
-                gloss_units = pair.base.count_units(span.gloss)
-                if gloss_units <= 0:
-                    continue
-                if len(words) == 1:
-                    if gloss_units <= 2:
-                        word = words[0]
-                        if len(word) >= min_word_len and target.fold(word) not in target.folded_function_words:
-                            self._add(Entry(term=word, gloss=span.gloss, source="article",
-                                            article=article.slug, article_title=article.title), pair=pair)
-                    continue
-
-                if not pair.base.word_spaced:
-                    if len(words) <= 4 and gloss_units <= 4:
-                        phrase = joiner.join(words)
-                        self._add(Entry(term=phrase, gloss=span.gloss, source="article",
-                                        article=article.slug, article_title=article.title), pair=pair)
-                    continue
-
-                gloss_tokens = pair.base.tokenize(span.gloss)
-                bind_last = (
-                    gloss_units == 1
-                    or (gloss_units == 2 and bool(gloss_tokens) and pair.base.is_function_word(gloss_tokens[0]))
-                )
-                if bind_last:
-                    last = words[-1]
-                    if len(last) >= min_word_len and target.fold(last) not in target.folded_function_words:
-                        self._add(Entry(term=last, gloss=span.gloss, source="article",
-                                        article=article.slug, article_title=article.title), pair=pair)
-                elif 2 <= gloss_units <= 4 and len(words) >= gloss_units:
-                    phrase = joiner.join(words[-gloss_units:])
-                    self._add(Entry(term=phrase, gloss=span.gloss, source="article",
-                                    article=article.slug, article_title=article.title), pair=pair)
-
-    def _absorb_deck_word(self, word: dict) -> None:
-        gloss = (word.get("gloss") or "").strip()
-        if not gloss:
-            return
-        term = (word.get("term") or "").strip()
-        if not term:
-            return
-        word_pair_id = word.get("language_pair")
-        if word_pair_id and word_pair_id == self.pair.id:
-            pair = self.pair
-        else:
-            pair = get_pair_or_default(word_pair_id)
-        reading = (word.get("reading") or None)
-        hanja = (word.get("hanja") or None)
-        ipa = word.get("ipa") or None
-        pronunciation_note = (word.get("pronunciation_note") or None)
-        entry = Entry(
-            term=term, gloss=gloss, source="your deck",
-            lemma=(word.get("lemma") or None), pos=(word.get("pos") or None),
-            reading=reading, hanja=hanja, ipa=ipa,
-            pronunciation_note=pronunciation_note,
-        )
-        self._add(entry, pair=pair)
-        lemma = (word.get("lemma") or "").strip()
-        if lemma and lemma != term and pair.target.fold(lemma) != pair.target.fold(term):
-            self._add(
-                Entry(
-                    term=lemma, gloss=gloss, source="your deck", pos=entry.pos,
-                    reading=reading, hanja=hanja,
-                ),
-                pair=pair,
-            )
+    def _absorb_deck_word(self: _EntrySink, word: dict[str, Any]) -> None:
+        pair = _resolve_pair(word.get("language_pair"), self.pair)
+        for entry in _extract_deck_word_entries(word, pair):
+            self._add(entry, pair=pair)
 
     # -- lookup ----------------------------------------------------------- #
 
@@ -327,9 +266,8 @@ class Glossary:
     def __len__(self) -> int:
         with self._lock:
             if self._entry_count_cache is None:
-                self._entry_count_cache = len(
-                    {id(entry) for bucket in self.entries.values() for entry in bucket}
-                )
+                self._rebuild_refcounts()
+                self._entry_count_cache = len(self._entry_refcounts)
             return self._entry_count_cache
 
     def compact_keys(self) -> frozenset[str]:
@@ -361,6 +299,535 @@ class Glossary:
                 for key, bucket in self.entries.items()
                 if key.startswith("w:")
             }
+
+
+def _resolve_pair(pair_id: str | None, default_pair: LanguagePair) -> LanguagePair:
+    if pair_id and pair_id == default_pair.id:
+        return default_pair
+    return get_pair_or_default(pair_id)
+
+
+def _extract_focus_entries(article: Article) -> list[Entry]:
+    return [
+        Entry(
+            term=item.es,
+            gloss=item.en,
+            source="focus",
+            article=article.slug,
+            article_title=article.title,
+            reading=item.reading,
+            hanja=item.hanja,
+        )
+        for item in article.focus_pairs()
+        if item.en
+    ]
+
+
+def _extract_vocab_box_entries(article: Article, pair: LanguagePair) -> list[Entry]:
+    min_word_len = pair.target.min_word_length
+    entries: list[Entry] = []
+    for anchor in article.vocab:
+        if not anchor.gloss:
+            continue
+        for raw_form in _VOCAB_SPLIT_RE.split(anchor.term):
+            form = raw_form.strip().strip("*").strip()
+            if len(form) < min_word_len:
+                continue
+            entries.append(
+                Entry(
+                    term=form,
+                    gloss=anchor.gloss,
+                    source="vocabulary box",
+                    article=article.slug,
+                    article_title=article.title,
+                    reading=anchor.reading,
+                    hanja=anchor.hanja,
+                )
+            )
+    return entries
+
+
+def _extract_inline_span_entry(
+    article: Article,
+    pair: LanguagePair,
+    span: Any,
+    *,
+    joiner: str,
+    uses_hanja: bool,
+) -> Entry | None:
+    words = pair.target.tokenize(span.text)
+    gloss_units = pair.base.count_units(span.gloss)
+    if not words or gloss_units <= 0:
+        return None
+    term = _select_inline_span_term(words, span.gloss, gloss_units, pair=pair, joiner=joiner)
+    if term is None:
+        return None
+    aid_val = _reading_for_inline_term(span, term)
+    return Entry(
+        term=term,
+        gloss=span.gloss,
+        source="article",
+        article=article.slug,
+        article_title=article.title,
+        reading=None if uses_hanja else aid_val,
+        hanja=aid_val if uses_hanja else None,
+    )
+
+
+def _extract_inline_span_entries(article: Article, pair: LanguagePair) -> list[Entry]:
+    target = pair.target
+    target_code = getattr(article, "target_lang", target.code)
+    joiner = " " if target.word_spaced else ""
+    uses_hanja = any(aid.id == "hanja" for aid in target.reading_aids)
+    entries: list[Entry] = []
+    for block in article.blocks:
+        for span in block.spans:
+            if span.lang != target_code or not span.gloss or span.target:
+                continue
+            entry = _extract_inline_span_entry(
+                article, pair, span, joiner=joiner, uses_hanja=uses_hanja
+            )
+            if entry is not None:
+                entries.append(entry)
+    return entries
+
+
+def _extract_article_entries(article: Article, pair: LanguagePair) -> list[Entry]:
+    return [
+        *_extract_focus_entries(article),
+        *_extract_vocab_box_entries(article, pair),
+        *_extract_inline_span_entries(article, pair),
+    ]
+
+
+def _extract_deck_word_entries(word: dict[str, Any], pair: LanguagePair) -> list[Entry]:
+    gloss = (word.get("gloss") or "").strip()
+    term = (word.get("term") or "").strip()
+    if not gloss or not term:
+        return []
+    reading = word.get("reading") or None
+    hanja = word.get("hanja") or None
+    ipa = word.get("ipa") or None
+    pronunciation_note = word.get("pronunciation_note") or None
+    pos = word.get("pos") or None
+    entry = Entry(
+        term=term,
+        gloss=gloss,
+        source="your deck",
+        lemma=(word.get("lemma") or None),
+        pos=pos,
+        reading=reading,
+        hanja=hanja,
+        ipa=ipa,
+        pronunciation_note=pronunciation_note,
+    )
+    entries = [entry]
+    lemma = (word.get("lemma") or "").strip()
+    if lemma and lemma != term and pair.target.fold(lemma) != pair.target.fold(term):
+        entries.append(
+            Entry(
+                term=lemma,
+                gloss=gloss,
+                source="your deck",
+                pos=pos,
+                reading=reading,
+                hanja=hanja,
+            )
+        )
+    return entries
+
+
+class _EntryBucketCollector:
+    """Lightweight stateless-mining collector implementing ``_EntrySink`` without Glossary locks."""
+
+    __slots__ = ("_seen", "buckets", "pair")
+
+    def __init__(
+        self,
+        pair: LanguagePair,
+        *,
+        seen: dict[str, set[tuple[str, str, str | None]]] | None = None,
+    ) -> None:
+        self.pair = pair
+        self.buckets: dict[str, list[Entry]] = {}
+        self._seen: dict[str, set[tuple[str, str, str | None]]] = (
+            seen if seen is not None else {}
+        )
+
+    def _add(self, entry: Entry, *, pair: LanguagePair | None = None) -> None:
+        if not entry.gloss or not entry.term:
+            return
+        resolved_pair = pair or self.pair
+        dedup_key = (entry.term, entry.gloss, entry.article)
+        mutated = False
+        for key in Glossary.keys_for(entry.term, pair=resolved_pair):
+            seen = self._seen.setdefault(key, set())
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            self.buckets.setdefault(key, []).append(entry)
+            mutated = True
+        if mutated and not entry.ipa:
+            entry.ipa = deterministic_ipa(entry.term, resolved_pair.target.code)
+
+
+def _mine_article(article: Article, pair: LanguagePair) -> dict[str, list[Entry]]:
+    collector = _EntryBucketCollector(pair)
+    Glossary._absorb_article(collector, article)
+    return collector.buckets
+
+
+def _mine_deck_word(
+    word: dict[str, Any],
+    pair: LanguagePair,
+    *,
+    seen: dict[str, set[tuple[str, str, str | None]]] | None = None,
+) -> dict[str, list[Entry]]:
+    collector = _EntryBucketCollector(pair, seen=seen)
+    Glossary._absorb_deck_word(collector, word)
+    return collector.buckets
+
+
+def _group_donor_fields(group: list[Entry]) -> dict[str, Any]:
+    donors: dict[str, Any] = {}
+    for field_name in _DONOR_FIELDS:
+        donor = next((getattr(item, field_name) for item in group if getattr(item, field_name)), None)
+        if donor:
+            donors[field_name] = donor
+    return donors
+
+
+def _compute_donor_overrides(bucket: list[Entry]) -> dict[int, Entry]:
+    """Compute non-mutating donor-enriched clones for same-surface entries in a ``w:`` bucket."""
+    overrides: dict[int, Entry] = {}
+    by_surface: dict[str, list[Entry]] = {}
+    for item in bucket:
+        by_surface.setdefault(item.term.strip().lower(), []).append(item)
+    for group in by_surface.values():
+        if len(group) <= 1:
+            continue
+        donors = _group_donor_fields(group)
+        if not donors:
+            continue
+        for item in group:
+            missing = {
+                field_name: value
+                for field_name, value in donors.items()
+                if not getattr(item, field_name)
+            }
+            if missing:
+                overrides[id(item)] = replace(item, **missing)
+    return overrides
+
+
+class _LayerIndex[OwnerT]:
+    """Shared per-owner bucket storage, removal, compaction, and entry-key tracking."""
+
+    def __init__(self) -> None:
+        self._by_owner: dict[OwnerT, dict[str, list[Entry]]] = {}
+        self.entries: dict[str, list[Entry]] = {}
+        self._entry_keys: dict[int, list[str]] = {}
+        self._entry_order: dict[int, int] = {}
+
+    def add(
+        self,
+        owner: OwnerT,
+        per_owner: dict[str, list[Entry]],
+        *,
+        order: int | None = None,
+    ) -> set[str]:
+        if not per_owner:
+            return set()
+        self._by_owner[owner] = per_owner
+        affected: set[str] = set()
+        for key, new_entries in per_owner.items():
+            bucket = self.entries.setdefault(key, [])
+            bucket.extend(new_entries)
+            for entry in new_entries:
+                eid = id(entry)
+                self._entry_keys.setdefault(eid, []).append(key)
+                if order is not None:
+                    self._entry_order[eid] = order
+            if order is not None and len(bucket) > 1:
+                bucket.sort(key=lambda item: -self._entry_order[id(item)])
+            affected.add(key)
+        return affected
+
+    def remove(self, owner: OwnerT) -> set[str]:
+        old = self._by_owner.pop(owner, None)
+        if old is None:
+            return set()
+        affected: set[str] = set()
+        for key, old_entries in old.items():
+            old_ids = {id(entry) for entry in old_entries}
+            for oid in old_ids:
+                self._entry_keys.pop(oid, None)
+                self._entry_order.pop(oid, None)
+            bucket = self.entries.get(key)
+            if bucket is not None:
+                kept = [entry for entry in bucket if id(entry) not in old_ids]
+                if kept:
+                    self.entries[key] = kept
+                else:
+                    self.entries.pop(key, None)
+            affected.add(key)
+        return affected
+
+    def clear(self) -> set[str]:
+        affected = set(self.entries.keys())
+        self._by_owner.clear()
+        self.entries.clear()
+        self._entry_keys.clear()
+        self._entry_order.clear()
+        return affected
+
+    def keys_for_entry(self, entry_id: int) -> list[str] | None:
+        return self._entry_keys.get(entry_id)
+
+
+class _CorpusLayer:
+    """Per-article cached glossary entries, re-mining only added or changed articles."""
+
+    def __init__(self, pair: LanguagePair) -> None:
+        self.pair = pair
+        self._articles: dict[str, Article] = {}
+        self._index: _LayerIndex[str] = _LayerIndex()
+
+    @property
+    def entries(self) -> dict[str, list[Entry]]:
+        return self._index.entries
+
+    def keys_for_entry(self, entry_id: int) -> list[str] | None:
+        return self._index.keys_for_entry(entry_id)
+
+    def _remove_slug(self, slug: str) -> set[str]:
+        self._articles.pop(slug, None)
+        return self._index.remove(slug)
+
+    def sync(self, articles: Iterable[Article]) -> set[str]:
+        article_list = list(articles)
+        incoming = {article.slug: article for article in article_list}
+        affected: set[str] = set()
+
+        for slug in list(self._articles):
+            if slug not in incoming:
+                affected |= self._remove_slug(slug)
+
+        for article in article_list:
+            prev = self._articles.get(article.slug)
+            if prev is article:
+                continue
+            if prev is not None:
+                affected |= self._remove_slug(article.slug)
+            per_article = _mine_article(article, self.pair)
+            self._articles[article.slug] = article
+            affected |= self._index.add(article.slug, per_article)
+        return affected
+
+
+class _DeckLayer:
+    """Per-word-id cached deck entries supporting O(1) incremental upsert/delete."""
+
+    def __init__(self, pair: LanguagePair) -> None:
+        self.pair = pair
+        self._index: _LayerIndex[int] = _LayerIndex()
+
+    @property
+    def entries(self) -> dict[str, list[Entry]]:
+        return self._index.entries
+
+    def keys_for_entry(self, entry_id: int) -> list[str] | None:
+        return self._index.keys_for_entry(entry_id)
+
+    def rebuild(self, deck: Iterable[dict[str, Any]]) -> set[str]:
+        affected = self._index.clear()
+        seen: dict[str, set[tuple[str, str, str | None]]] = {}
+        for idx, word in enumerate(deck):
+            raw_id = word.get("id")
+            word_id = int(raw_id) if raw_id is not None else (-1 - idx)
+            per_word = _mine_deck_word(word, self.pair, seen=seen)
+            affected |= self._index.add(word_id, per_word, order=word_id)
+        return affected
+
+    def apply_deltas(self, deltas: Iterable[dict[str, Any]]) -> set[str]:
+        affected: set[str] = set()
+        for delta in deltas:
+            op = delta.get("op")
+            word_id = int(delta["word_id"])
+            affected |= self._index.remove(word_id)
+            if op == "upsert":
+                word = delta.get("word")
+                if not word:
+                    continue
+                per_word = _mine_deck_word(word, self.pair)
+                affected |= self._index.add(word_id, per_word, order=word_id)
+        return affected
+
+
+class LayeredGlossary:
+    """Maintains separate corpus and deck layers and incrementally updates a unified Glossary."""
+
+    def __init__(self, pair: LanguagePair) -> None:
+        self.pair = pair
+        self.corpus = _CorpusLayer(pair)
+        self.deck = _DeckLayer(pair)
+        self.glossary = Glossary(pair=pair)
+        self._donor_overrides: dict[int, Entry] = {}
+        self._w_key_raw_ids: dict[str, set[int]] = {}
+
+    def _raw_bucket(self, key: str) -> list[Entry]:
+        corpus_items = self.corpus.entries.get(key)
+        deck_items = self.deck.entries.get(key)
+        if not corpus_items and not deck_items:
+            return []
+        merged: list[Entry] = []
+        seen: set[tuple[str, str, str | None]] = set()
+        for source_items in (corpus_items, deck_items):
+            if not source_items:
+                continue
+            for item in source_items:
+                dedup = (item.term, item.gloss, item.article)
+                if dedup not in seen:
+                    seen.add(dedup)
+                    merged.append(item)
+        if len(merged) > 1:
+            merged.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
+        return merged
+
+    def _keys_for_raw_entry(self, raw_id: int) -> list[str]:
+        keys = self.corpus.keys_for_entry(raw_id)
+        if keys is not None:
+            return keys
+        return self.deck.keys_for_entry(raw_id) or []
+
+    def _update_w_key_overrides(self, w_key: str, raw_bucket: list[Entry]) -> set[str]:
+        extra_keys: set[str] = set()
+        new_raw_ids = {id(item) for item in raw_bucket}
+        old_raw_ids = self._w_key_raw_ids.get(w_key, set())
+        new_overrides = _compute_donor_overrides(raw_bucket) if len(raw_bucket) > 1 else {}
+
+        for raw_id in old_raw_ids | new_raw_ids:
+            prev_override = self._donor_overrides.get(raw_id)
+            next_override = new_overrides.get(raw_id)
+            if next_override is None:
+                if prev_override is not None:
+                    self._donor_overrides.pop(raw_id, None)
+                    extra_keys.update(self._keys_for_raw_entry(raw_id))
+            elif prev_override != next_override:
+                self._donor_overrides[raw_id] = next_override
+                extra_keys.update(self._keys_for_raw_entry(raw_id))
+
+        if new_raw_ids:
+            self._w_key_raw_ids[w_key] = new_raw_ids
+        else:
+            self._w_key_raw_ids.pop(w_key, None)
+        return extra_keys
+
+    def _reconcile_donor_overrides(
+        self, affected_keys: set[str]
+    ) -> tuple[dict[str, list[Entry]], set[str]]:
+        raw_buckets_cache: dict[str, list[Entry]] = {}
+        extra_keys: set[str] = set()
+        for w_key in affected_keys:
+            if not w_key.startswith("w:"):
+                continue
+            raw_bucket = self._raw_bucket(w_key)
+            raw_buckets_cache[w_key] = raw_bucket
+            extra_keys |= self._update_w_key_overrides(w_key, raw_bucket)
+        return raw_buckets_cache, extra_keys
+
+    def _assemble_buckets(
+        self,
+        keys_to_update: set[str],
+        raw_buckets_cache: dict[str, list[Entry]],
+    ) -> dict[str, list[Entry]]:
+        new_buckets: dict[str, list[Entry]] = {}
+        for key in keys_to_update:
+            cached_raw = raw_buckets_cache.get(key)
+            key_raw = cached_raw if cached_raw is not None else self._raw_bucket(key)
+            new_buckets[key] = [
+                self._donor_overrides.get(id(item), item) for item in key_raw
+            ]
+        return new_buckets
+
+    def _reconcile_keys(self, affected_keys: set[str]) -> None:
+        if not affected_keys:
+            return
+        raw_buckets_cache, extra_keys = self._reconcile_donor_overrides(affected_keys)
+        new_buckets = self._assemble_buckets(affected_keys | extra_keys, raw_buckets_cache)
+        self.glossary.apply_bucket_updates(new_buckets)
+
+    def sync_corpus(self, articles: Iterable[Article]) -> None:
+        affected = self.corpus.sync(articles)
+        self._reconcile_keys(affected)
+
+    def rebuild_deck(self, deck: Iterable[dict[str, Any]]) -> None:
+        affected = self.deck.rebuild(deck)
+        self._reconcile_keys(affected)
+
+    def apply_deck_deltas(self, deltas: Iterable[dict[str, Any]]) -> None:
+        affected = self.deck.apply_deltas(deltas)
+        self._reconcile_keys(affected)
+
+
+def _reading_for_inline_term(span: Any, term: str) -> str | None:
+    """Extract a reading aid for ``term`` from an annotated inline ``span``."""
+    anns = getattr(span, "annotations", None)
+    if not anns:
+        return None
+    text = getattr(span, "text", "") or ""
+    if term == text.strip():
+        return _reading_from_span(span)
+    idx = text.rfind(term)
+    if idx < 0:
+        return _reading_from_span(span)
+    end_idx = idx + len(term)
+    sliced: list[dict[str, Any]] = []
+    for ann in anns:
+        a_start = int(ann.get("start", 0))
+        a_end = int(ann.get("end", a_start))
+        if a_end <= idx or a_start >= end_idx:
+            continue
+        rel_start = max(0, a_start - idx)
+        rel_end = min(len(term), a_end - idx)
+        if rel_end > rel_start:
+            sliced.append({**ann, "start": rel_start, "end": rel_end})
+    if not sliced:
+        return None
+    return _reading_from_span(Span(lang=getattr(span, "lang", ""), text=term, annotations=sliced))
+
+
+def _is_usable_single_word(word: str, target: Any) -> bool:
+    return len(word) >= target.min_word_length and target.fold(word) not in target.folded_function_words
+
+
+def _select_inline_span_term(
+    words: list[str],
+    gloss: str,
+    gloss_units: int,
+    *,
+    pair: LanguagePair,
+    joiner: str,
+) -> str | None:
+    """Choose the target-language word or phrase an inline gloss binds to."""
+    target = pair.target
+    if len(words) == 1:
+        if gloss_units <= 2 and _is_usable_single_word(words[0], target):
+            return words[0]
+        return None
+
+    if not pair.base.word_spaced:
+        return joiner.join(words) if len(words) <= 4 and gloss_units <= 4 else None
+
+    gloss_tokens = pair.base.tokenize(gloss)
+    bind_last = gloss_units == 1 or (
+        gloss_units == 2 and bool(gloss_tokens) and pair.base.is_function_word(gloss_tokens[0])
+    )
+    if bind_last:
+        return words[-1] if _is_usable_single_word(words[-1], target) else None
+    if 2 <= gloss_units <= 4 and len(words) >= gloss_units:
+        return joiner.join(words[-gloss_units:])
+    return None
 
 
 def normalise(text: str) -> str:

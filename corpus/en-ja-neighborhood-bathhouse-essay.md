@@ -7,7 +7,7 @@
 - **Language Pair:** en-ja
 - **Register:** essay
 - **Level:** B1
-- **Japanese:** about 66% (Intermediate Dense)
+- **Japanese:** about 56% (Intermediate Steady)
 - **Weave:** Mixed, as it reads best
 
 # The Quiet Rhythm of the Neighborhood Bathhouse

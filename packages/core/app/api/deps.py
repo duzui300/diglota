@@ -7,6 +7,7 @@ from contextvars import ContextVar
 
 from fastapi import HTTPException, Request
 
+from ..languages import get_registry, list_profiles
 from ..library import LibraryEntry
 from ..runtime import App
 
@@ -46,7 +47,8 @@ def get_app(request: Request | None = None) -> App:
     if request is not None:
         bound = getattr(request.app.state, "app", None)
         if bound is not None:
-            return bound
+            resolved: App = bound
+            return resolved
     current = _request_app.get()
     if current is not None:
         return current
@@ -91,3 +93,24 @@ def require_article(application: App, slug: str) -> LibraryEntry:
     if entry is None:
         raise HTTPException(404, f"no article {slug!r}")
     return entry
+
+
+def validate_language_pair(raw_pair: str, *, allow_empty: bool = False) -> str:
+    """Normalize and validate a language pair ID, raising HTTP 400/422 on invalid or unknown pairs."""
+    pair_id = raw_pair.strip().lower()
+    if not pair_id and allow_empty:
+        return ""
+    parts = pair_id.split("-")
+    if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
+        raise HTTPException(
+            400,
+            f"invalid language pair {pair_id!r}: base and target language must differ",
+        )
+    registry = get_registry()
+    if not registry.has(pair_id):
+        profiles = ", ".join(p.code for p in list_profiles())
+        raise HTTPException(
+            422,
+            f"unknown language pair {pair_id!r} (available languages: {profiles})",
+        )
+    return registry.get(pair_id).id

@@ -8,16 +8,16 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
-from ...config import is_local_base_url, parse_tts_voices, url_origin, validate_base_url
+from ...config.panel import parse_tts_voices
 from ...tts import (
     TTS_PRESETS,
-    default_voice_for_lang,
     probe_remote_voices,
+    resolve_voice,
     sample_sentence_for,
     synthesize_speech,
 )
 from ..deps import get_app
-from ..probes import resolve_probe_credentials
+from ..probes import resolve_probe_credentials, resolve_probe_credentials_status
 from ..schemas.tts import (
     TTSCacheClearResponse,
     TTSSpeakBody,
@@ -26,54 +26,7 @@ from ..schemas.tts import (
     TTSVoicesResponse,
 )
 
-router = APIRouter()
-
-
-def _resolve_voice(
-    application: Any,
-    role: str,
-    requested_voice: str | None,
-    *,
-    pair: str | None = None,
-    lang: str | None = None,
-    provider: str | None = None,
-    remote_voices: list[dict[str, str]] | None = None,
-) -> str:
-    if requested_voice and requested_voice.strip():
-        return requested_voice.strip()
-    voices_map = parse_tts_voices(application.settings.tts_voices)
-    role_key = "base" if role == "base" else "target"
-    active_pair = application.active_pair
-    pair_id: str | None = None
-    if pair and pair.strip():
-        pair_id = pair.strip().lower()
-    elif lang and lang.strip():
-        lang_code = lang.strip().lower().split("-")[0]
-        active_lang = (
-            active_pair.base.code if role_key == "base" else active_pair.target.code
-        ).lower()
-        if lang_code == active_lang:
-            pair_id = active_pair.id.lower()
-        elif role_key == "target":
-            candidate = f"{active_pair.base.code.lower()}-{lang_code}"
-            if candidate in voices_map:
-                pair_id = candidate
-    else:
-        pair_id = active_pair.id.lower()
-
-    if pair_id:
-        pair_entry = voices_map.get(pair_id) or {}
-        if pair_entry.get(role_key):
-            return pair_entry[role_key]
-
-    endpoint = application.settings.resolve_tts()
-    eff_provider = (provider or endpoint.provider or "openai_compat").strip().lower()
-    eff_lang = (
-        lang.strip()
-        if lang and lang.strip()
-        else (active_pair.base.code if role_key == "base" else active_pair.target.code)
-    )
-    return default_voice_for_lang(eff_provider, eff_lang, remote_voices=remote_voices)
+router = APIRouter(tags=["tts"])
 
 
 def _build_tts_voices_response(
@@ -160,30 +113,30 @@ def tts_voices_probe(body: TTSVoicesProbeBody) -> dict[str, Any]:
     eff_api_key = saved.api_key
     eff_ready = saved.ready
 
-    if body.provider is not None or body.base_url is not None:
-        raw_url = (body.base_url or "").strip()
+    raw_key = (body.api_key or "").strip()
+    if body.provider is not None or body.base_url is not None or raw_key:
         if eff_provider in ("browser", "browser_neural"):
             eff_base_url = ""
             eff_api_key = ""
             eff_ready = True
         else:
-            if raw_url:
-                try:
-                    eff_base_url = validate_base_url(raw_url).rstrip("/")
-                except ValueError as exc:
-                    raise HTTPException(400, str(exc)) from None
-            else:
-                preset_match = next((p for p in TTS_PRESETS if p["id"] == eff_provider), None)
-                eff_base_url = (
-                    str(preset_match["base_url"]).rstrip("/")
-                    if preset_match and preset_match.get("base_url")
-                    else saved.base_url
-                )
-            if url_origin(eff_base_url) and url_origin(eff_base_url) == url_origin(saved.base_url):
-                eff_api_key = saved.api_key
-            else:
-                eff_api_key = ""
-            eff_ready = bool(eff_base_url and (eff_api_key or is_local_base_url(eff_base_url)))
+            preset_match = next((p for p in TTS_PRESETS if p["id"] == eff_provider), None)
+            fallback_url = (
+                str(preset_match["base_url"])
+                if preset_match and preset_match.get("base_url")
+                else saved.base_url
+            )
+            resolved = resolve_probe_credentials_status(
+                raw_url=body.base_url,
+                raw_key=body.api_key,
+                saved_base_url=saved.base_url,
+                saved_api_key=saved.api_key,
+                fallback_base_url=fallback_url,
+                strip_trailing_slash=True,
+            )
+            eff_base_url = resolved.base_url
+            eff_api_key = resolved.api_key
+            eff_ready = resolved.ready
 
     return _build_tts_voices_response(
         application,
@@ -196,7 +149,16 @@ def tts_voices_probe(body: TTSVoicesProbeBody) -> dict[str, Any]:
     )
 
 
-@router.post("/api/tts/speak")
+@router.post(
+    "/api/tts/speak",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Synthesized speech audio.",
+            "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
 def tts_speak(body: TTSSpeakBody) -> Response:
     """Synthesize speech through the configured OpenAI-compatible endpoint with LRU disk caching."""
     application = get_app()
@@ -208,13 +170,15 @@ def tts_speak(body: TTSSpeakBody) -> Response:
     if not endpoint.ready:
         raise HTTPException(400, "TTS endpoint is not configured.")
 
-    voice = _resolve_voice(
-        application,
-        body.role,
-        body.voice,
+    voice = resolve_voice(
+        role=body.role,
+        requested_voice=body.voice,
+        tts_voices=application.settings.tts_voices,
+        active_pair=application.active_pair,
         pair=body.pair,
         lang=body.lang,
         provider=endpoint.provider,
+        default_provider=endpoint.provider,
     )
     cache = application.tts_cache
     result = synthesize_speech(
@@ -241,7 +205,16 @@ def tts_speak(body: TTSSpeakBody) -> Response:
     )
 
 
-@router.post("/api/tts/test")
+@router.post(
+    "/api/tts/test",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Sample synthesized speech audio.",
+            "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
 def tts_test(body: TTSTestBody) -> Response:
     """Synthesize a short sample sentence to verify a TTS endpoint before or after saving."""
     application = get_app()
@@ -267,12 +240,14 @@ def tts_test(body: TTSTestBody) -> Response:
         application.active_pair.base.code if role_key == "base" else application.active_pair.target.code
     ) or "en"
     lang = (body.lang or default_lang).strip()
-    voice = _resolve_voice(
-        application,
-        role_key,
-        body.voice,
+    voice = resolve_voice(
+        role=role_key,
+        requested_voice=body.voice,
+        tts_voices=application.settings.tts_voices,
+        active_pair=application.active_pair,
         lang=lang,
         provider=provider,
+        default_provider=saved.provider,
     )
     text = (body.text or "").strip() or sample_sentence_for(lang)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -58,13 +59,17 @@ def run_cancellable_pool[TKey, TItem, TResult](
     aborted = False
     try:
         first_key, first_item = items[0]
-        first_future = pool.submit(worker, first_key, first_item)
+        first_future = pool.submit(
+            contextvars.copy_context().run, worker, first_key, first_item
+        )
         futures[first_future] = first_key
         if len(items) > 1:
             if first_item_headstart_s > 0:
                 wait({first_future}, timeout=first_item_headstart_s)
             for key, item in items[1:]:
-                futures[pool.submit(worker, key, item)] = key
+                futures[
+                    pool.submit(contextvars.copy_context().run, worker, key, item)
+                ] = key
 
         pending_set: set[Future[TResult]] = set(futures.keys())
         while pending_set:

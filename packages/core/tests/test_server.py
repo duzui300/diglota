@@ -548,7 +548,7 @@ def test_a_reset_copies_the_database_first(server, monkeypatch, tmp_path):
         saved.close()
 
 
-def test_ensure_glossary_builds_outside_lock_and_drops_stale_swap(server, monkeypatch):
+def test_ensure_glossary_builds_outside_lock_and_drops_stale_swap(server):
     """Rebuilding the glossary must not block readers or publish an empty index mid-build,
     and must drop a stale build if invalidate_pair_caches() ran concurrently."""
     import threading
@@ -564,24 +564,20 @@ def test_ensure_glossary_builds_outside_lock_and_drops_stale_swap(server, monkey
 
     build_started = threading.Event()
     allow_finish = threading.Event()
-    orig_build = Glossary.build
 
-    def slow_build(self, articles, deck):
+    def slow_build(_pair) -> None:
         build_started.set()
         assert allow_finish.wait(timeout=5), "timed out waiting to release slow_build"
-        return orig_build(self, articles, deck)
 
-    monkeypatch.setattr(Glossary, "build", slow_build)
+    server.glossary_cache.set_build_hook(slow_build)
 
     result_holder: list[Glossary] = []
     t = threading.Thread(target=lambda: result_holder.append(server.ensure_glossary()))
     t.start()
     assert build_started.wait(timeout=5), "slow_build never started"
 
-    # While build is running, _glossary_lock is NOT held and self.glossary is still populated.
-    acquired = server._glossary_lock.acquire(timeout=0.5)
-    assert acquired, "_glossary_lock was held during Glossary.build()"
-    server._glossary_lock.release()
+    # While build is running, the glossary cache lock is NOT held and self.glossary is still populated.
+    assert server.glossary_cache.is_lock_free(timeout=0.5), "glossary lock was held during glossary build"
     assert len(server.glossary) > 0
     assert server.glossary.lookup("anales") is not None
 
@@ -592,12 +588,11 @@ def test_ensure_glossary_builds_outside_lock_and_drops_stale_swap(server, monkey
     assert not t.is_alive()
 
     # The stale build must not have overwritten the invalidated state.
-    assert server._glossary_pair == ""
-    assert server._glossary_revision == -1
-    assert server._glossary_deck == -1
+    assert not server.glossary_cache.is_cached(server.active_pair.id)
+    assert server.glossary_cache.cached_revisions(server.active_pair.id) is None
 
-    # Restoring normal build allows the next ensure_glossary() to build fresh with the new word.
-    monkeypatch.setattr(Glossary, "build", orig_build)
+    # Clearing the build hook allows the next ensure_glossary() to build fresh with the new word.
+    server.glossary_cache.set_build_hook(None)
     fresh = server.ensure_glossary()
     assert fresh.lookup("genoma") is not None
     assert fresh.lookup("genoma").gloss == "the genome"

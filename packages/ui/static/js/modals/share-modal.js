@@ -1,4 +1,5 @@
-import { $, clearFieldError, escapeHtml, safeHttpUrl, setFieldError, toast } from '../lib/dom.js';
+import { $, announce, clearFieldError, escapeHtml, safeHttpUrl, setFieldError } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
@@ -10,7 +11,7 @@ import {
   targetTextAttrs,
 } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
-import { findPairById } from './import-modal.js';
+import { findPairById } from './import-preflight.js';
 
 function extractDispositionFilename(header, fallback) {
   const raw = String(header || '');
@@ -107,10 +108,13 @@ async function lookAtShared() {
     return;
   }
   clearFieldError(pasteInput, $('#share-paste-error'));
-  host.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+  host.innerHTML = '<div class="empty"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Inspecting shared lesson…</span></div>';
+  announce('Inspecting shared lesson…', { politeness: 'polite' });
   try {
     const report = await api('/api/transfer/inspect', { method: 'POST', body: { text } });
     host.innerHTML = shareReport(report);
+    const title = report?.title ? String(report.title).trim() : '';
+    announce(title ? `Shared lesson preview ready: ${title}.` : 'Shared lesson preview ready.', { politeness: 'polite' });
     const acceptSwitch = $('#share-accept-switch');
     if (acceptSwitch) {
       acceptSwitch.addEventListener('click', () => acceptShared(text, {
@@ -123,9 +127,11 @@ async function lookAtShared() {
       accept.addEventListener('click', () => acceptShared(text, { button: accept }));
     }
   } catch (err) {
+    const message = err.message || 'This file could not be read as a lesson.';
     host.innerHTML = `<div class="panel"><h3>Not a ready-made lesson</h3>
-      <p class="panel-sub">${escapeHtml(err.message || 'This file could not be read as a lesson.')}</p>
+      <p class="panel-sub">${escapeHtml(message)}</p>
       <p class="small muted">Use <strong>+ Weave</strong> to turn a plain article, text file, or EPUB into a new bilingual lesson.</p></div>`;
+    announce(`Not a ready-made lesson: ${message}`, { politeness: 'assertive' });
   }
 }
 
@@ -137,7 +143,7 @@ function buildShareProvenance(share) {
   return parts.length ? `${parts.join(' ')}.` : 'Ready to add to your library.';
 }
 
-function buildShareWarnings(report, { isCrossPair, lessonPairName, activePair }) {
+export function buildShareWarnings(report, { isCrossPair, lessonPairName, activePair }) {
   const warnings = [];
   if (isCrossPair) {
     warnings.push(`<div class="import-lang-mismatch"><span>This lesson is for <strong>${escapeHtml(lessonPairName)}</strong>, while your active pair is <strong>${escapeHtml(pairLabel(activePair))}</strong>. Import &amp; switch so it appears in your library immediately.</span></div>`);

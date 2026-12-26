@@ -7,9 +7,10 @@ import { logWarn } from '../vendor/diag.js';
 import { cleanJobTitle } from '../vendor/job-card.js';
 import { isActiveJobStatus } from '../vendor/job-status.js';
 import { countSelectionWords } from '../vendor/text-utils.js';
-import { capSourceUrl, capText, capTitleHint } from './payload.js';
+import { capSourceUrl, capTextWithMeta, capTitleHint } from './payload.js';
 import { isWeaveReady, MIN_SELECTION_WORDS, targetLabelFromStatus } from './contracts.js';
 import { submitImportAndTrack } from './import-pipeline.js';
+import { CAPTURE_MODES, runCaptureBridge } from './capture-bridge.js';
 
 export const MENU_PAGE = 'diglota-weave-page';
 export const MENU_SELECTION = 'diglota-weave-selection';
@@ -31,25 +32,21 @@ export function registerContextMenus(chromeApi) {
 
 async function buildSelectionBody({ chromeApi, info, tab, choice, notify, logWarnImpl }) {
   let selectionText = '';
+  let usedLiveSelection = false;
   try {
     const target = { tabId: tab.id };
     if (typeof info.frameId === 'number') {
       target.frameIds = [info.frameId];
     }
-    const injected = await chromeApi.scripting.executeScript({
-      target,
-      func: () => (window.getSelection ? String(window.getSelection().toString() || '') : ''),
-    });
-    const liveText = injected && injected[0] && typeof injected[0].result === 'string'
-      ? injected[0].result
-      : '';
-    if (liveText.trim()) {
+    const liveText = await runCaptureBridge(chromeApi, target, CAPTURE_MODES.READ_SELECTION);
+    if (typeof liveText === 'string') {
       selectionText = liveText;
+      usedLiveSelection = true;
     }
   } catch (err) {
     logWarnImpl('sw', 'Selection script injection failed; falling back to context menu text', err);
   }
-  if (!selectionText.trim() && info.selectionText) {
+  if (!usedLiveSelection && info.selectionText) {
     selectionText = String(info.selectionText);
   }
   const wordCount = countSelectionWords(selectionText);
@@ -61,13 +58,17 @@ async function buildSelectionBody({ chromeApi, info, tab, choice, notify, logWar
     );
     return null;
   }
+  const capped = capTextWithMeta(selectionText);
   return {
-    text: capText(selectionText),
-    source_url: capSourceUrl(tab.url),
-    title_hint: capTitleHint(tab.title),
-    level: choice.level,
-    ratio: choice.ratio,
-    weave: choice.weave,
+    body: {
+      text: capped.text,
+      source_url: capSourceUrl(tab.url),
+      title_hint: capTitleHint(tab.title),
+      level: choice.level,
+      ratio: choice.ratio,
+      weave: choice.weave,
+    },
+    truncated: capped.truncated,
   };
 }
 
@@ -98,14 +99,18 @@ async function buildPageBody({ chromeApi, tab, choice, notify }) {
   }
 
   const useHtml = Boolean(captured.html);
+  const cappedFallback = useHtml ? { text: null, truncated: false } : capTextWithMeta(captured.fallbackText);
   return {
-    html: useHtml ? captured.html : null,
-    text: useHtml ? null : capText(captured.fallbackText),
-    source_url: capSourceUrl(captured.url),
-    title_hint: capTitleHint(captured.title || tab.title),
-    level: choice.level,
-    ratio: choice.ratio,
-    weave: choice.weave,
+    body: {
+      html: useHtml ? captured.html : null,
+      text: cappedFallback.text,
+      source_url: capSourceUrl(captured.url),
+      title_hint: capTitleHint(captured.title || tab.title),
+      level: choice.level,
+      ratio: choice.ratio,
+      weave: choice.weave,
+    },
+    truncated: Boolean(captured.truncated || cappedFallback.truncated),
   };
 }
 
@@ -151,10 +156,11 @@ export function createContextMenuWeaveHandler({
     const activePair = found.status?.active_pair || found.status?.language_pair || null;
     const client = createApiClientImpl({ baseUrl: found.baseUrl });
 
-    const body = info.menuItemId === MENU_SELECTION
+    const built = info.menuItemId === MENU_SELECTION
       ? await buildSelectionBody({ chromeApi, info, tab, choice, notify: jobsManager.notify, logWarnImpl })
       : await buildPageBody({ chromeApi, tab, choice, notify: jobsManager.notify });
-    if (!body) return;
+    if (!built) return;
+    const { body, truncated } = built;
 
     let result;
     try {
@@ -179,10 +185,14 @@ export function createContextMenuWeaveHandler({
 
     const { job } = result;
     if (isActiveJobStatus(job.status)) {
+      const title = cleanJobTitle(job.title || body.title_hint || 'Current page').slice(0, 120);
+      const message = truncated
+        ? `${title} (truncated due to length)`
+        : title;
       await jobsManager.notify(
         `diglota-started:${job.id}`,
         'Weaving in Diglota',
-        cleanJobTitle(job.title || body.title_hint || 'Current page').slice(0, 120),
+        message,
       );
     }
   };

@@ -1,5 +1,6 @@
-import { $, $$, announce, clearFieldError, hostOf, setFieldError } from './vendor/dom.js';
-import { installGlobalErrorHandlers, logWarn } from './vendor/diag.js';
+import { $, $$, announce, clearFieldError, setFieldError } from './vendor/dom.js';
+import { isAriaDisabled, runFocusPreservingAction, setAriaDisabled } from './vendor/busy-action.js';
+import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
 import {
@@ -13,6 +14,8 @@ import { capSourceUrl, capText, capTitleHint } from './lib/payload.js';
 import {
   ACTIONS,
   DEFAULT_CHOICE,
+  DEFAULT_SUBMIT_LABEL,
+  isFocusWithin,
   isWeaveReady,
   pairCodeFromStatus,
   targetLabelFromStatus,
@@ -20,8 +23,7 @@ import {
 import { submitImportAndTrack } from './lib/import-pipeline.js';
 import { createPopupJobsController } from './lib/popup-jobs.js';
 import { createPopupCaptureController } from './lib/popup-capture.js';
-
-const DEFAULT_SUBMIT_LABEL = 'Weave & save to Diglota';
+import { createPopupPairController } from './lib/popup-pair.js';
 
 export function createPopupController({
   doc = typeof document !== 'undefined' ? document : null,
@@ -72,13 +74,7 @@ export function createPopupController({
 
   function moveFocusIfLost(sourceEl, fallbackTargets = [], { force = false } = {}) {
     if (!doc) return false;
-    const active = doc.activeElement;
-    const activeInSource = Boolean(
-      sourceEl
-      && active
-      && (active === sourceEl || (typeof sourceEl.contains === 'function' && sourceEl.contains(active))),
-    );
-    if (!force && !activeInSource) return false;
+    if (!force && !isFocusWithin(doc, sourceEl)) return false;
     for (const candidate of fallbackTargets) {
       const target = typeof candidate === 'function' ? candidate() : candidate;
       if (isFocusableTarget(target)) {
@@ -127,13 +123,9 @@ export function createPopupController({
     }
     if (label) label.textContent = text;
     if (sr) {
-      if (online === true) {
-        sr.textContent = title ? `${title}. ` : 'Connected. ';
-      } else if (online === false) {
-        sr.textContent = title ? `Disconnected. ${title}. ` : 'Disconnected. ';
-      } else {
-        sr.textContent = '';
-      }
+      if (online === true) sr.textContent = title ? `${title}. ` : 'Connected. ';
+      else if (online === false) sr.textContent = title ? `Disconnected. ${title}. ` : 'Disconnected. ';
+      else sr.textContent = '';
     }
   }
 
@@ -156,25 +148,24 @@ export function createPopupController({
     const btn = query('#btn-submit');
     if (!btn) return;
     if (state.submitting) {
-      btn.disabled = true;
+      setAriaDisabled(btn, true, { busy: true });
       return;
     }
+    setAriaDisabled(btn, false, { busy: false });
     const ready = Boolean(state.baseUrl && isWeaveReady(state.status));
     let hasContent = false;
     if (state.mode === 'page') {
-      hasContent = Boolean(state.inspect && state.inspect.ok && (state.capture?.html || state.capture?.fallbackText));
+      hasContent = Boolean(state.inspect?.ok && (state.capture?.html || state.capture?.fallbackText));
     } else if (state.mode === 'selection') {
-      hasContent = Boolean(state.inspect && state.inspect.ok && state.capture?.selectionText);
+      hasContent = Boolean(state.inspect?.ok && state.capture?.selectionText);
     } else {
       hasContent = Boolean((query('#clip-text')?.value || '').trim().length > 0);
     }
     btn.disabled = !(ready && hasContent);
-    if (!btn.disabled) {
-      btn.textContent = DEFAULT_SUBMIT_LABEL;
-    }
+    if (!btn.disabled) btn.textContent = DEFAULT_SUBMIT_LABEL;
   }
 
-  function renderWeaveSection() {
+  function renderWeaveSection({ initialPreview = null } = {}) {
     const host = query('#weave-controls-host');
     if (!host || !state.options) return;
     const targetLabel = targetLabelFromStatus(state.status);
@@ -182,6 +173,7 @@ export function createPopupController({
     host.innerHTML = renderWeaveControlsHtml(state.options, state.choice, { targetLabel, targetLang });
     bindWeaveControls(host, state.options, state.choice, {
       targetLang,
+      initialPreview,
       fetchPreview: (body) => state.api('/api/import/preview', { method: 'POST', body }),
       onChange: (choice) => {
         updateSubmitEnabled();
@@ -202,68 +194,87 @@ export function createPopupController({
       </div>
     </div>`;
     const retryBtn = query('#btn-retry-options', host);
-    if (retryBtn) {
-      retryBtn.addEventListener('click', async () => {
-        if (!state.api) return;
-        retryBtn.disabled = true;
+    if (!retryBtn) return;
+    retryBtn.addEventListener('click', () => {
+      if (!state.api) return;
+      const retryHadFocus = Boolean(doc && doc.activeElement === retryBtn);
+      runFocusPreservingAction(retryBtn, async () => {
         try {
           const options = await state.api('/api/import/options');
           if (seq !== state.bootSeq) return;
           state.options = options;
           if (options) {
             renderWeaveSection();
+            if (retryHadFocus) {
+              const firstInteractive = query(
+                'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                host,
+              );
+              firstInteractive?.focus?.();
+            }
           } else {
             renderWeaveOptionsError(seq);
+            if (retryHadFocus) query('#btn-retry-options', host)?.focus?.();
           }
         } catch (err) {
           logWarn('popup', 'Retry loading import options failed', err);
           if (seq !== state.bootSeq) return;
           renderWeaveOptionsError(seq);
+          if (retryHadFocus) query('#btn-retry-options', host)?.focus?.();
         }
       });
-    }
+    });
   }
 
-  const jobsCtrl = createPopupJobsController({
+  const jobsCtrl = createPopupJobsController({ state, doc, sendBg, moveFocusIfLost });
+
+  function onStatusRefreshed({ initialPreview = null } = {}) {
+    const modeTag = state.status?.mode || 'web';
+    setStatusPill({
+      online: true,
+      text: `${pairCodeFromStatus(state.status)} · ${modeTag}`,
+      title: `Connected to ${state.baseUrl}`,
+    });
+    setLlmWarningVisible(!isWeaveReady(state.status));
+    if (state.options) renderWeaveSection({ initialPreview });
+    jobsCtrl.renderJobs();
+    updateSubmitEnabled();
+  }
+
+  const pairCtrl = createPopupPairController({
     state,
     doc,
-    sendBg,
+    announceOnce,
     moveFocusIfLost,
+    onStatusRefreshed,
+    onInspectNeeded: () => captureCtrl.inspectCurrentMode(),
   });
 
   const captureCtrl = createPopupCaptureController({
     state,
     doc,
     chromeApi,
-    defaultSubmitLabel: DEFAULT_SUBMIT_LABEL,
     announceOnce,
     moveFocusIfLost,
-    setStatusPill,
-    setLlmWarningVisible,
-    updateSubmitEnabled,
-    renderWeaveSection,
-    renderJobs: jobsCtrl.renderJobs,
+    onStateChange: ({ inspect, updateMismatch = false } = {}) => {
+      if (updateMismatch) pairCtrl.renderLangMismatch(inspect);
+      updateSubmitEnabled();
+    },
   });
 
   function buildSubmitBody(errEl) {
-    const sourceUrl = capSourceUrl(state.capture?.url);
-    const titleHint = capTitleHint(query('#clip-title')?.value);
     const baseFields = {
-      source_url: sourceUrl,
-      title_hint: titleHint,
+      source_url: capSourceUrl(state.capture?.url),
+      title_hint: capTitleHint(query('#clip-title')?.value),
       level: state.choice.level,
       ratio: state.choice.ratio,
       weave: state.choice.weave,
     };
-    if (state.mode === 'page' && state.capture?.html) {
-      return { html: state.capture.html, ...baseFields };
-    }
+    if (state.mode === 'page' && state.capture?.html) return { html: state.capture.html, ...baseFields };
     if (state.mode === 'page' && state.capture?.fallbackText) {
       return { text: capText(state.capture.fallbackText), ...baseFields };
     }
-    if (state.mode === 'selection') {
-      return { text: capText(state.capture?.selectionText) || '', ...baseFields };
-    }
+    if (state.mode === 'selection') return { text: capText(state.capture?.selectionText) || '', ...baseFields };
     const clipText = query('#clip-text');
     const edited = capText(clipText?.value);
     if (!edited) {
@@ -277,18 +288,17 @@ export function createPopupController({
   async function handleSubmit() {
     if (!state.api) return;
     const btn = query('#btn-submit');
+    if (state.submitting || isAriaDisabled(btn)) return;
     const errEl = query('#submit-error');
     errEl.hidden = true;
-
     const body = buildSubmitBody(errEl);
     if (!body) return;
 
     const submitHadFocus = Boolean(doc && doc.activeElement === btn);
     state.submitting = true;
-    btn.disabled = true;
+    setAriaDisabled(btn, true, { busy: true });
     btn.innerHTML = '<span class="spinner" aria-hidden="true"></span> Starting weave…';
 
-    const targetLabel = targetLabelFromStatus(state.status);
     let result;
     try {
       result = await submitImportAndTrackImpl({
@@ -297,7 +307,7 @@ export function createPopupController({
         titleFallback: state.inspect?.title || 'Current page',
         activePair: state.status?.active_pair || state.status?.language_pair || null,
         baseUrl: state.baseUrl,
-        targetLabel,
+        targetLabel: targetLabelFromStatus(state.status),
         logScope: 'popup',
         trackJob: async (job, opts) => {
           const trackRes = await sendBg({
@@ -315,124 +325,85 @@ export function createPopupController({
       });
     } catch (err) {
       state.submitting = false;
+      setAriaDisabled(btn, false, { busy: false });
       errEl.textContent = err?.message || 'Failed to start weave.';
       errEl.hidden = false;
       btn.textContent = DEFAULT_SUBMIT_LABEL;
       updateSubmitEnabled();
+      if (submitHadFocus && !btn.disabled && typeof btn.focus === 'function') {
+        btn.focus();
+      }
       return;
     }
 
-    const { queued } = result;
     state.submitting = false;
     btn.textContent = 'Queued in Diglota';
-    btn.disabled = true;
+    setAriaDisabled(btn, true, { busy: false });
     moveFocusIfLost(
       btn,
       [
-        () => query(`[data-job-id="${queued.job_id}"] [data-job-cancel]`),
+        () => query(`[data-job-id="${result.queued.job_id}"] [data-job-cancel]`),
         () => query('[data-job-cancel]'),
         () => query('#btn-open-library'),
       ],
       { force: submitHadFocus },
     );
-    const prefersReducedMotion = Boolean(
-      win
-      && typeof win.matchMedia === 'function'
-      && win.matchMedia('(prefers-reduced-motion: reduce)').matches,
-    );
-    query('#jobs-section')?.scrollIntoView({
-      behavior: prefersReducedMotion ? 'auto' : 'smooth',
-      block: 'nearest',
-    });
+    const reduced = Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    query('#jobs-section')?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
   }
 
-  async function boot() {
-    const seq = ++state.bootSeq;
-    const themePromise = initTheme().catch((err) => {
-      logWarn('popup', 'Failed to initialize theme', err);
-    });
-    sendBg({ action: ACTIONS.CLEAR_BADGE }).catch((err) => {
-      logWarn('popup', 'Failed to clear extension badge', err);
-    });
-
-    setStatusPill({ online: null, text: 'Connecting…' });
-
-    let jobsPolled = false;
-    const bgStateReady = sendBg({ action: ACTIONS.GET_STATE })
+  function hydrateBackgroundState(seq, isPolled) {
+    return sendBg({ action: ACTIONS.GET_STATE })
       .catch((err) => {
         logWarn('popup', 'Failed to read background extension state', err);
         return null;
       })
       .then((bgState) => {
-        if (seq !== state.bootSeq) return;
-        if (bgState && bgState.ok) {
-          state.choice = { ...state.choice, ...(bgState.choice || {}) };
-          if (!jobsPolled) {
-            state.jobs = Array.isArray(bgState.jobs) ? bgState.jobs : [];
-            jobsCtrl.renderJobs();
-          }
+        if (seq !== state.bootSeq || !bgState?.ok) return;
+        state.choice = { ...state.choice, ...(bgState.choice || {}) };
+        if (!isPolled()) {
+          state.jobs = Array.isArray(bgState.jobs) ? bgState.jobs : [];
+          jobsCtrl.renderJobs();
         }
       });
+  }
 
-    const discoverPromise = sendBg({ action: ACTIONS.DISCOVER }).catch((err) => {
-      logWarn('popup', 'Failed to discover Diglota server', err);
-      return null;
+  function renderOfflineState(discovered) {
+    state.baseUrl = null;
+    state.status = null;
+    state.api = null;
+    const isRefused = discovered?.code === 'origin_refused';
+    setStatusPill({
+      online: false,
+      text: isRefused ? 'Origin refused' : 'Offline',
+      title: discovered?.error || 'Diglota server not found',
     });
-    const capturePromise = captureCtrl.captureActiveTab().catch((err) => ({
-      ok: false,
-      code: 'capture_error',
-      reason: String(err?.message || 'Cannot capture this page.'),
-    }));
+    const titleText = isRefused ? 'Extension origin refused' : 'Diglota is not running';
+    const descText = isRefused
+      ? 'Diglota rejected requests from this extension. Open Server settings to copy your extension ID and add it to DIGLOT_ALLOWED_EXTENSION_IDS.'
+      : 'Start the Diglota web server or Windows desktop app on this machine, then retry.';
+    const offlineTitle = query('#offline-title');
+    const offlineDesc = query('#offline-desc');
+    if (offlineTitle) offlineTitle.textContent = titleText;
+    if (offlineDesc) offlineDesc.textContent = descText;
+    query('#offline-panel').hidden = false;
+    setLlmWarningVisible(false);
+    query('#capture-section').hidden = true;
+    query('#weave-section').hidden = true;
+    announceOnce('offline-panel', `${titleText}. ${descText}`, { politeness: 'assertive' });
+  }
 
-    const discovered = await discoverPromise;
-    if (seq !== state.bootSeq) return;
-
-    if (!discovered || !discovered.ok) {
-      state.baseUrl = null;
-      state.status = null;
-      state.api = null;
-      const isRefused = discovered?.code === 'origin_refused';
-      setStatusPill({
-        online: false,
-        text: isRefused ? 'Origin refused' : 'Offline',
-        title: discovered?.error || 'Diglota server not found',
-      });
-      const offlineTitleText = isRefused ? 'Extension origin refused' : 'Diglota is not running';
-      const offlineDescText = isRefused
-        ? 'Diglota rejected requests from this extension. Open Server settings to copy your extension ID and add it to DIGLOT_ALLOWED_EXTENSION_IDS.'
-        : 'Start the Diglota web server or Windows desktop app on this machine, then retry.';
-      const offlineTitle = query('#offline-title');
-      const offlineDesc = query('#offline-desc');
-      if (offlineTitle) offlineTitle.textContent = offlineTitleText;
-      if (offlineDesc) offlineDesc.textContent = offlineDescText;
-      query('#offline-panel').hidden = false;
-      setLlmWarningVisible(false);
-      query('#capture-section').hidden = true;
-      query('#weave-section').hidden = true;
-      announceOnce('offline-panel', `${offlineTitleText}. ${offlineDescText}`, { politeness: 'assertive' });
-      await Promise.all([themePromise, bgStateReady]);
-      return;
-    }
-
+  function activateOnlineState(discovered) {
     state.baseUrl = discovered.baseUrl;
     state.status = discovered.status;
     state.api = createApiClientImpl({ baseUrl: state.baseUrl });
-
-    const modeTag = state.status?.mode || 'web';
     setStatusPill({
       online: true,
-      text: `${pairCodeFromStatus(state.status)} · ${modeTag}`,
+      text: `${pairCodeFromStatus(state.status)} · ${state.status?.mode || 'web'}`,
       title: `Connected to ${state.baseUrl}`,
     });
-
     const offlinePanel = query('#offline-panel');
-    const activeBeforeBoot = doc ? doc.activeElement : null;
-    const offlineHadFocus = Boolean(
-      offlinePanel
-      && !offlinePanel.hidden
-      && activeBeforeBoot
-      && (activeBeforeBoot === offlinePanel || (typeof offlinePanel.contains === 'function' && offlinePanel.contains(activeBeforeBoot))),
-    );
+    const offlineHadFocus = Boolean(offlinePanel && !offlinePanel.hidden && isFocusWithin(doc, offlinePanel));
     offlinePanel.hidden = true;
     state.lastAnnouncements.delete('offline-panel');
     setLlmWarningVisible(!isWeaveReady(state.status));
@@ -449,73 +420,109 @@ export function createPopupController({
         { force: true },
       );
     }
-    captureCtrl.renderPairSelector();
+    pairCtrl.renderPairSelector();
+  }
 
+  function loadInitialOptions(seq, bgStateReady) {
     const optionsPromise = state.api('/api/import/options').catch((err) => {
       logWarn('popup', 'Failed to load import options', err);
       return null;
     });
-    const optionsReady = Promise.all([optionsPromise, bgStateReady]).then(([options]) => {
+    return Promise.all([optionsPromise, bgStateReady]).then(([options]) => {
       if (seq !== state.bootSeq) return;
       state.options = options;
-      if (options) {
-        renderWeaveSection();
-      } else {
-        renderWeaveOptionsError(seq);
-      }
+      if (options) renderWeaveSection();
+      else renderWeaveOptionsError(seq);
     });
+  }
 
-    const captureReady = capturePromise.then((captured) => {
+  function runInitialCapture(seq, capturePromise) {
+    return capturePromise.then((captured) => {
       if (seq !== state.bootSeq) return;
       state.capture = captured;
-      const hasSelection = captureCtrl.updateSelectionHint(captured);
-      if (hasSelection) {
-        captureCtrl.setMode('selection');
-      } else if (captured && captured.ok) {
-        captureCtrl.setMode('page');
-      } else {
-        captureCtrl.showCaptureError(captured?.reason || 'Cannot capture this page.');
-      }
+      if (captureCtrl.updateSelectionHint(captured)) captureCtrl.setMode('selection');
+      else if (captured?.ok) captureCtrl.setMode('page');
+      else captureCtrl.showCaptureError(captured?.reason || 'Cannot capture this page.');
     });
+  }
 
-    const pollReady = sendBg({ action: ACTIONS.POLL_NOW })
+  function runInitialJobPoll(seq, markPolled) {
+    return sendBg({ action: ACTIONS.POLL_NOW })
       .catch((err) => {
         logWarn('popup', 'Initial background job poll failed', err);
         return null;
       })
       .then((polled) => {
-        if (seq !== state.bootSeq) return;
-        if (polled && Array.isArray(polled.jobs)) {
-          jobsPolled = true;
-          state.jobs = polled.jobs;
-          jobsCtrl.renderJobs();
-        }
+        if (seq !== state.bootSeq || !Array.isArray(polled?.jobs)) return;
+        markPolled();
+        state.jobs = polled.jobs;
+        jobsCtrl.renderJobs();
       });
+  }
 
+  async function boot() {
+    const seq = ++state.bootSeq;
+    const themePromise = initTheme().catch((err) => logWarn('popup', 'Failed to initialize theme', err));
+    sendBg({ action: ACTIONS.CLEAR_BADGE }).catch((err) => logWarn('popup', 'Failed to clear extension badge', err));
+    setStatusPill({ online: null, text: 'Connecting…' });
+
+    let jobsPolled = false;
+    const bgStateReady = hydrateBackgroundState(seq, () => jobsPolled);
+    const discoverPromise = sendBg({ action: ACTIONS.DISCOVER }).catch((err) => {
+      logWarn('popup', 'Failed to discover Diglota server', err);
+      return null;
+    });
+    const capturePromise = captureCtrl.captureActiveTab().catch((err) => ({
+      ok: false,
+      code: 'capture_error',
+      reason: String(err?.message || 'Cannot capture this page.'),
+    }));
+
+    const discovered = await discoverPromise;
+    if (seq !== state.bootSeq) return;
+    if (!discovered?.ok) {
+      renderOfflineState(discovered);
+      await Promise.all([themePromise, bgStateReady]);
+      return;
+    }
+
+    activateOnlineState(discovered);
+    const optionsReady = loadInitialOptions(seq, bgStateReady);
+    const captureReady = runInitialCapture(seq, capturePromise);
+    const pollReady = runInitialJobPoll(seq, () => { jobsPolled = true; });
     await Promise.all([themePromise, bgStateReady, optionsReady, captureReady, pollReady]);
   }
 
+  function runAsync(action, fn) {
+    return (event) => Promise.resolve()
+      .then(() => fn(event))
+      .catch((err) => {
+        logError('extension-popup', `${action} failed`, err);
+      });
+  }
+
   function bind() {
-    query('#btn-theme')?.addEventListener('click', () => cycleTheme());
-    query('#btn-options')?.addEventListener('click', () => chromeApi.runtime.openOptionsPage());
-    query('#btn-offline-options')?.addEventListener('click', () => chromeApi.runtime.openOptionsPage());
-    query('#btn-retry')?.addEventListener('click', () => boot());
-    query('#btn-open-app-settings')?.addEventListener('click', () => {
-      sendBg({ action: ACTIONS.OPEN_APP, baseUrl: state.baseUrl, hash: '#/library' });
-    });
-    query('#btn-open-library')?.addEventListener('click', () => {
-      sendBg({ action: ACTIONS.OPEN_APP, baseUrl: state.baseUrl, hash: '#/library' });
-    });
-    query('#btn-switch-edit')?.addEventListener('click', () => captureCtrl.setMode('edit'));
-    query('#btn-submit')?.addEventListener('click', () => handleSubmit());
-    query('#clip-pair-base')?.addEventListener('change', () => captureCtrl.handleBaseChange());
-    query('#clip-pair-target')?.addEventListener('change', () => captureCtrl.handleTargetChange());
-    query('#clip-pair-swap')?.addEventListener('click', () => captureCtrl.handleSwapPair());
+    query('#btn-theme')?.addEventListener('click', runAsync('Cycle theme', () => cycleTheme()));
+    query('#btn-options')?.addEventListener('click', runAsync('Open options', () => chromeApi.runtime.openOptionsPage()));
+    query('#btn-offline-options')?.addEventListener('click', runAsync('Open options', () => chromeApi.runtime.openOptionsPage()));
+    query('#btn-retry')?.addEventListener('click', runAsync('Retry connection', () => boot()));
+    query('#btn-open-app-settings')?.addEventListener('click', runAsync('Open app settings', () => (
+      sendBg({ action: ACTIONS.OPEN_APP, baseUrl: state.baseUrl, hash: '#/library' })
+    )));
+    query('#btn-open-library')?.addEventListener('click', runAsync('Open library', () => (
+      sendBg({ action: ACTIONS.OPEN_APP, baseUrl: state.baseUrl, hash: '#/library' })
+    )));
+    query('#btn-switch-edit')?.addEventListener('click', runAsync('Switch edit mode', () => captureCtrl.setMode('edit')));
+    query('#btn-submit')?.addEventListener('click', runAsync('Submit import', () => handleSubmit()));
+    query('#clip-pair-base')?.addEventListener('change', runAsync('Change base language', () => pairCtrl.handleBaseChange()));
+    query('#clip-pair-target')?.addEventListener('change', runAsync('Change target language', () => pairCtrl.handleTargetChange()));
+    query('#clip-pair-swap')?.addEventListener('click', runAsync('Swap language pair', () => pairCtrl.handleSwapPair()));
 
     queryAll('[data-mode]', query('#mode-chips')).forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!btn.disabled) captureCtrl.setMode(btn.dataset.mode);
-      });
+      btn.addEventListener('click', runAsync('Switch capture mode', () => {
+        if (!btn.disabled) return captureCtrl.setMode(btn.dataset.mode);
+        return undefined;
+      }));
     });
 
     query('#clip-title')?.addEventListener('input', (event) => {
@@ -526,9 +533,7 @@ export function createPopupController({
     query('#clip-text')?.addEventListener('input', (event) => {
       event.target.dataset.edited = '1';
       if (state.mode === 'edit') {
-        const words = (query('#clip-text').value || '').trim().split(/\s+/).filter(Boolean).length;
-        const host = state.capture?.url ? ` · ${hostOf(state.capture.url)}` : '';
-        query('#clip-meta').textContent = `${words.toLocaleString()} words (edited)${host}`;
+        captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
         updateSubmitEnabled();
       }
     });
@@ -543,11 +548,11 @@ export function createPopupController({
     handleSubmit,
     cycleTheme,
     setMode: captureCtrl.setMode,
-    renderPairSelector: captureCtrl.renderPairSelector,
-    handleBaseChange: captureCtrl.handleBaseChange,
-    handleTargetChange: captureCtrl.handleTargetChange,
-    handleSwapPair: captureCtrl.handleSwapPair,
-    handlePairChange: captureCtrl.handlePairChange,
+    renderPairSelector: pairCtrl.renderPairSelector,
+    handleBaseChange: pairCtrl.handleBaseChange,
+    handleTargetChange: pairCtrl.handleTargetChange,
+    handleSwapPair: pairCtrl.handleSwapPair,
+    handlePairChange: pairCtrl.handlePairChange,
     renderJobs: jobsCtrl.renderJobs,
     stopPopupPolling: jobsCtrl.stopPopupPolling,
   };
@@ -557,5 +562,7 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome?.
   installGlobalErrorHandlers('extension-popup');
   const controller = createPopupController();
   controller.bind();
-  controller.boot();
+  controller.boot().catch((err) => {
+    logError('extension-popup', 'Popup initialization failed', err);
+  });
 }

@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import net
-from ..config import is_local_base_url, url_origin
+from ..net.urls import is_local_base_url, url_origin
 from .client import (
     _extract_error_detail,
     _format_tts_error,
@@ -27,6 +27,7 @@ from .presets import (
     REMOTE_VOICES_NEGATIVE_TTL_SECONDS,
     REMOTE_VOICES_TTL_SECONDS,
     RemoteVoicesProbe,
+    default_voice_for_lang,
     voices_endpoint_url,
 )
 
@@ -416,3 +417,105 @@ def _normalize_voice_list(data: Any) -> list[dict[str, str]]:
         seen.add(normalized["id"])
         out.append(normalized)
     return out
+
+
+def _extract_pair_roles(entry: Any) -> dict[str, str]:
+    if not isinstance(entry, dict):
+        return {}
+    roles: dict[str, str] = {}
+    for role in ("target", "base"):
+        val = entry.get(role)
+        if isinstance(val, str) and val.strip():
+            roles[role] = val.strip()[:160]
+    return roles
+
+
+def _merge_pair_roles(target_map: dict[str, dict[str, str]], mapping: dict[Any, Any]) -> None:
+    for key, entry in mapping.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        roles = _extract_pair_roles(entry)
+        if roles:
+            target_map[key.strip().lower()] = roles
+
+
+def _resolve_provider_voices_map(raw_voices: Any, provider: str) -> dict[str, dict[str, str]]:
+    """Return pair -> {target, base} map supporting both flat and provider-scoped shapes."""
+    data: Any = raw_voices
+    if isinstance(raw_voices, str) and raw_voices.strip():
+        try:
+            data = json.loads(raw_voices)
+        except (ValueError, json.JSONDecodeError):
+            data = None
+    if not isinstance(data, dict):
+        return {}
+
+    merged: dict[str, dict[str, str]] = {}
+    _merge_pair_roles(merged, data)
+    bucket = data.get(provider)
+    if isinstance(bucket, dict):
+        _merge_pair_roles(merged, bucket)
+    return merged
+
+
+def _resolve_voice_pair_id(
+    *,
+    pair: str | None,
+    lang: str | None,
+    role_key: str,
+    active_pair: Any,
+    voices_map: dict[str, dict[str, str]],
+) -> str | None:
+    if pair and pair.strip():
+        return pair.strip().lower()
+    if not (lang and lang.strip()):
+        return str(active_pair.id).lower()
+    lang_code = lang.strip().lower().split("-")[0]
+    active_lang = (
+        active_pair.base.code if role_key == "base" else active_pair.target.code
+    ).lower()
+    if lang_code == active_lang:
+        return str(active_pair.id).lower()
+    if role_key == "target":
+        candidate = f"{active_pair.base.code.lower()}-{lang_code}"
+        if candidate in voices_map:
+            return candidate
+    return None
+
+
+def resolve_voice(
+    *,
+    role: str,
+    requested_voice: str | None,
+    tts_voices: Any,
+    active_pair: Any,
+    provider: str | None = None,
+    default_provider: str | None = None,
+    pair: str | None = None,
+    lang: str | None = None,
+    remote_voices: list[dict[str, str]] | None = None,
+) -> str:
+    """Resolve the effective TTS voice for a request using overrides, saved mappings, and defaults."""
+    if requested_voice and requested_voice.strip():
+        return requested_voice.strip()
+    eff_provider = (provider or default_provider or "openai_compat").strip().lower()
+    voices_map = _resolve_provider_voices_map(tts_voices, eff_provider)
+    role_key = "base" if role == "base" else "target"
+    pair_id = _resolve_voice_pair_id(
+        pair=pair,
+        lang=lang,
+        role_key=role_key,
+        active_pair=active_pair,
+        voices_map=voices_map,
+    )
+    if pair_id:
+        pair_entry = voices_map.get(pair_id) or {}
+        if pair_entry.get(role_key):
+            return pair_entry[role_key]
+
+    eff_lang = (
+        lang.strip()
+        if lang and lang.strip()
+        else (active_pair.base.code if role_key == "base" else active_pair.target.code)
+    )
+    return default_voice_for_lang(eff_provider, eff_lang, remote_voices=remote_voices)

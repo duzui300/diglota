@@ -30,8 +30,12 @@ export function articleMatchesFilter(article, filter) {
   return true;
 }
 
-export function articleMatchesQuery(article, query) {
-  if (!query) return true;
+const articleHaystackCache = new WeakMap();
+
+export function articleSearchHaystack(article) {
+  if (!article || typeof article !== 'object') return '';
+  const cached = articleHaystackCache.get(article);
+  if (cached !== undefined) return cached;
   const haystack = fold([
     article.title,
     article.author,
@@ -40,7 +44,30 @@ export function articleMatchesQuery(article, query) {
     article.shelf,
     article.url ? hostOf(article.url) : '',
   ].filter(Boolean).join(' '));
-  return haystack.includes(fold(query));
+  articleHaystackCache.set(article, haystack);
+  return haystack;
+}
+
+export function foldSearchQuery(query) {
+  const trimmed = String(query || '').trim();
+  return trimmed ? fold(trimmed) : '';
+}
+
+export function articleMatchesFoldedQuery(article, foldedQuery) {
+  if (!foldedQuery) return true;
+  return articleSearchHaystack(article).includes(foldedQuery);
+}
+
+export function articleMatchesQuery(article, query) {
+  if (!query) return true;
+  return articleMatchesFoldedQuery(article, foldSearchQuery(query));
+}
+
+export function filterArticles(articles, filter, query) {
+  const foldedQuery = foldSearchQuery(query);
+  return (articles || []).filter(
+    (article) => articleMatchesFilter(article, filter) && articleMatchesFoldedQuery(article, foldedQuery),
+  );
 }
 
 function knownRatioOf(article) {

@@ -250,7 +250,15 @@ def test_article_due_sets_refresh_when_clock_passes_next_due_at(tmp_path, monkey
         stages1 = r1.json()["known_stages"]
         assert "anales" not in stages1["due_lemmas"]
 
-        # Second call still before due_at: served from cache with zero list_words calls.
+        # Second call still before due_at: served from cache with zero list_deck_stages/list_words calls.
+        stage_calls = 0
+        orig_stages = application.store.list_deck_stages
+
+        def counting_stages(*args, **kwargs):
+            nonlocal stage_calls
+            stage_calls += 1
+            return orig_stages(*args, **kwargs)
+
         list_calls = 0
         orig_list = application.store.list_words
 
@@ -259,21 +267,24 @@ def test_article_due_sets_refresh_when_clock_passes_next_due_at(tmp_path, monkey
             list_calls += 1
             return orig_list(*args, **kwargs)
 
+        monkeypatch.setattr(application.store, "list_deck_stages", counting_stages)
         monkeypatch.setattr(application.store, "list_words", counting_list)
         current_time[0] = due_at - timedelta(minutes=5)
         r2 = client.get("/api/article/cached-reading-article")
         assert r2.status_code == 200
         assert "anales" not in r2.json()["known_stages"]["due_lemmas"]
+        assert stage_calls == 0
         assert list_calls == 0
 
-        # Advance clock past due_at WITHOUT any deck write: due sets must refresh.
+        # Advance clock past due_at WITHOUT any deck write: due sets must refresh via slim stage query.
         current_time[0] = due_at + timedelta(seconds=1)
         r3 = client.get("/api/article/cached-reading-article")
         assert r3.status_code == 200
         stages3 = r3.json()["known_stages"]
         assert "anales" in stages3["due_lemmas"]
         assert len(stages3["due_stems"]) > 0
-        assert list_calls == 1
+        assert stage_calls == 1
+        assert list_calls == 0
     finally:
         application.jobs.stop()
         application.store.close()
@@ -292,8 +303,6 @@ def test_library_raw_deck_fallback_compatibility(tmp_path):
 
     cov = lib.coverage(entry.article, raw_deck)
     assert cov["text"]["known_types"] >= 1
-    ratios = lib.coverage_ratios([entry], raw_deck)
-    assert ratios[entry.article.slug] == cov["text"]["token_ratio"]
     cat = lib.catalogue(raw_deck, {})
     assert len(cat) == 1
     assert cat[0]["coverage"] == cov
@@ -591,8 +600,6 @@ def test_store_vocab_revision_splits_word_and_review_mutations(tmp_path: Path):
 
 
 def test_review_and_undo_keep_glossary_and_coverage_caches_warm(tmp_path: Path, monkeypatch):
-    from app.glossary import Glossary
-
     application, client = _make_client(tmp_path, monkeypatch)
     try:
         application.store.add_word(term="anales", lemma="anales", gloss="annals")
@@ -607,12 +614,10 @@ def test_review_and_undo_keep_glossary_and_coverage_caches_warm(tmp_path: Path, 
         assert art_before.json()["known_stages"]["lemmas"]["anales"] == "new"
 
         build_calls = 0
-        orig_build = Glossary.build
 
-        def counting_build(self, articles, deck):
+        def counting_build(_pair) -> None:
             nonlocal build_calls
             build_calls += 1
-            return orig_build(self, articles, deck)
 
         coverage_measure_calls = 0
         orig_measure = Library._measure_coverage
@@ -630,7 +635,7 @@ def test_review_and_undo_keep_glossary_and_coverage_caches_warm(tmp_path: Path, 
             list_words_calls += 1
             return orig_list_words(*args, **kwargs)
 
-        monkeypatch.setattr(Glossary, "build", counting_build)
+        application.glossary_cache.set_build_hook(counting_build)
         monkeypatch.setattr(Library, "_measure_coverage", counting_measure)
         monkeypatch.setattr(application.store, "list_words", counting_list_words)
 
@@ -678,16 +683,14 @@ def test_ensure_glossary_single_flight_coalesces_concurrent_rebuilds_and_handles
         build_calls = 0
         build_entered = threading.Event()
         allow_finish = threading.Event()
-        orig_build = Glossary.build
 
-        def gated_build(self, articles, deck):
+        def gated_build(_pair) -> None:
             nonlocal build_calls
             build_calls += 1
             build_entered.set()
             assert allow_finish.wait(timeout=5)
-            return orig_build(self, articles, deck)
 
-        monkeypatch.setattr(Glossary, "build", gated_build)
+        application.glossary_cache.set_build_hook(gated_build)
 
         results: list[Glossary] = []
         errors: list[BaseException] = []
@@ -707,8 +710,7 @@ def test_ensure_glossary_single_flight_coalesces_concurrent_rebuilds_and_handles
         threading.Event().wait(0.05)
 
         # Lock must remain free while builder runs and waiters block.
-        assert application._glossary_lock.acquire(timeout=0.5)
-        application._glossary_lock.release()
+        assert application.glossary_cache.is_lock_free(timeout=0.5)
 
         allow_finish.set()
         for t in threads:
@@ -725,12 +727,12 @@ def test_ensure_glossary_single_flight_coalesces_concurrent_rebuilds_and_handles
         fail_entered = threading.Event()
         allow_fail = threading.Event()
 
-        def failing_build(self, articles, deck):
+        def failing_build(_pair) -> None:
             fail_entered.set()
             assert allow_fail.wait(timeout=5)
             raise RuntimeError("boom during build")
 
-        monkeypatch.setattr(Glossary, "build", failing_build)
+        application.glossary_cache.set_build_hook(failing_build)
         fail_errors: list[BaseException] = []
 
         def fail_worker():
@@ -755,12 +757,11 @@ def test_ensure_glossary_single_flight_coalesces_concurrent_rebuilds_and_handles
         inv_entered = threading.Event()
         allow_inv = threading.Event()
 
-        def slow_inv_build(self, articles, deck):
+        def slow_inv_build(_pair) -> None:
             inv_entered.set()
             assert allow_inv.wait(timeout=5)
-            return orig_build(self, articles, deck)
 
-        monkeypatch.setattr(Glossary, "build", slow_inv_build)
+        application.glossary_cache.set_build_hook(slow_inv_build)
         inv_results: list[Glossary] = []
         w1 = threading.Thread(target=lambda: inv_results.append(application.ensure_glossary()))
         w2 = threading.Thread(target=lambda: inv_results.append(application.ensure_glossary()))
@@ -776,7 +777,7 @@ def test_ensure_glossary_single_flight_coalesces_concurrent_rebuilds_and_handles
         w1.join(timeout=5)
         assert not w1.is_alive()
 
-        monkeypatch.setattr(Glossary, "build", orig_build)
+        application.glossary_cache.set_build_hook(None)
         recovered = application.ensure_glossary()
         assert recovered.lookup("estrella") is not None
     finally:

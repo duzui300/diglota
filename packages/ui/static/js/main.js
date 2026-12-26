@@ -1,7 +1,8 @@
-import { $, $$, escapeHtml, toast } from './lib/dom.js';
-import { api } from './lib/api.js';
+import { $, $$, escapeHtml } from './lib/dom.js';
+import { toast } from './lib/toast.js';
+import { api, invalidateGlossary } from './lib/api.js';
 import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
-import { onLibraryChanged, onPairChanged, onReaderPairChanged, onWordSaved } from './lib/events.js';
+import { onLibraryChanged, onPairChanged, onReaderPairChanged, onVocabChanged } from './lib/events.js';
 import { hasOpenOverlay } from './lib/focus.js';
 import {
   activeReadingAids,
@@ -24,7 +25,7 @@ import {
 } from './lib/state.js';
 import { syncLanguageLabels } from './components/shell.js';
 import { invalidateImportOptions } from './components/import-controls.js';
-import { initSpeech } from './components/read-player.js';
+import { closeVoicesPopover, initSpeech } from './components/read-player.js';
 import {
   reader,
   refreshVoices,
@@ -83,7 +84,10 @@ function syncRouteTitleAndFocus(path, isReading) {
   }
 }
 
+let routeGen = 0;
+
 async function route() {
+  const gen = ++routeGen;
   runRouteCleanups();
   if (isPaletteOpen()) closePalette({ restore: false });
   closePopover({ restore: false });
@@ -107,8 +111,11 @@ async function route() {
     } else {
       await viewLibrary();
     }
+    if (gen !== routeGen) return;
     syncRouteTitleAndFocus(path, isReading);
+    syncBarHeights();
   } catch (err) {
+    if (gen !== routeGen || err?.name === 'AbortError') return;
     $('#view').innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${escapeHtml(err.message)}</p></div>`;
     document.title = 'Error — Diglota';
     const view = $('#view');
@@ -160,7 +167,13 @@ document.addEventListener('keydown', (event) => {
     if (!$('#popover').hidden) { closePopover(); return; }
     if (!$('#selection-bar').hidden) { hideSelectionBar(); return; }
     if (!$('#activity').hidden) { closeActivity(); return; }
-    if (reader.active || reader.paused) { stopReading(); return; }
+    const voicesPopover = $('#player-voices-popover');
+    if (voicesPopover && !voicesPopover.hidden) {
+      event.preventDefault();
+      closeVoicesPopover({ restoreFocus: true });
+      return;
+    }
+    if (reader.open) { stopReading(); return; }
   }
 
   if ((event.shiftKey && event.key === 'F10')
@@ -254,6 +267,13 @@ if (readerAidsHost) {
 function syncElementHeight(selector, cssVar) {
   const el = $(selector);
   if (!el) return;
+  const position = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+    ? window.getComputedStyle(el).position
+    : '';
+  if (position === 'static') {
+    document.documentElement.style.setProperty(cssVar, '0px');
+    return;
+  }
   const h = Math.round(el.getBoundingClientRect().height);
   if (h > 0) document.documentElement.style.setProperty(cssVar, `${h}px`);
 }
@@ -366,11 +386,15 @@ onPairChanged(() => {
 });
 
 onReaderPairChanged(() => {
+  syncLanguageLabels();
   renderReaderAids();
   applyPrefs();
 });
 
-onWordSaved(() => invalidatePaletteCache('words'));
+onVocabChanged(() => {
+  invalidateGlossary();
+  invalidatePaletteCache('words');
+});
 onLibraryChanged(() => invalidatePaletteCache('lessons'));
 
 $('#reader-back').addEventListener('click', async () => {

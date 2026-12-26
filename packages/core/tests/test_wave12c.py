@@ -104,10 +104,9 @@ def test_words_server_side_sort_across_pages(wave12c_client):
     assert r_stuck.status_code == 200
     assert r_stuck.json()["words"][0]["id"] == ids[5]
 
-    # Invalid sort safely falls back to recent
+    # Invalid sort is rejected with HTTP 422 by Literal query validation
     r_bad = client.get("/api/words", params={"sort": "DROP TABLE words;", "limit": 100, "offset": 0})
-    assert r_bad.status_code == 200
-    assert r_bad.json()["words"][0]["term"] == "zz_last"
+    assert r_bad.status_code == 422
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +185,7 @@ def test_import_accepts_explicit_language_pair_and_rejects_unknown(wave12c_clien
         "/api/import",
         json={
             "text": "A sample article body with enough words to pass validation.",
-            "title": "Cross-pair retry",
+            "title_hint": "Cross-pair retry",
             "language_pair": "en-fr",
         },
     )
@@ -226,7 +225,7 @@ def test_import_bounded_html_retry_params(wave12c_client, monkeypatch):
     small_html = "<article><p>Short captured page</p></article>"
     r_small = client.post(
         "/api/import",
-        json={"html": small_html, "title": "Small capture"},
+        json={"html": small_html, "title_hint": "Small capture"},
     )
     assert r_small.status_code == 200
     assert submitted[-1]["retry_params"]["html"] == small_html
@@ -234,7 +233,7 @@ def test_import_bounded_html_retry_params(wave12c_client, monkeypatch):
     large_html = "<article>" + ("x" * (600 * 1024)) + "</article>"
     r_large = client.post(
         "/api/import",
-        json={"html": large_html, "title": "Huge capture"},
+        json={"html": large_html, "title_hint": "Huge capture"},
     )
     assert r_large.status_code == 200
     rp = submitted[-1]["retry_params"]

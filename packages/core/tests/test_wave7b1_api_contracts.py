@@ -659,3 +659,21 @@ console.log('OK: requestId preserved');
 """
     proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=False, timeout=30)
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+
+
+def test_save_word_context_runs_forbids_extra_fields(api_env):
+    _, client = api_env
+    res = client.post(
+        "/api/word/save",
+        json={
+            "term": "caminar",
+            "gloss": "to walk",
+            "context_runs": [{"role": "target", "text": "caminar", "unexpected": 1}],
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert res.status_code == 422
+    body = res.json()
+    assert isinstance(body.get("detail"), list)
+    assert any(err.get("type") == "extra_forbidden" for err in body["detail"])
+

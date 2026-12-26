@@ -5,34 +5,27 @@
  */
 
 import { notifyVoicesSynced, pickVoice } from './speech-engine.js';
-import { handlePageUnload } from './speech-reader.js';
+import {
+  PLAYER_TOGGLE_ARIA_LABELS,
+  createDomReaderPresenter,
+  formatPlaybackSpeedAriaLabel,
+  sentenceRuns,
+} from './speech-presenter.js';
+import { handlePageUnload, registerReaderPresenter } from './speech-reader.js';
 
-export const PLAYER_TOGGLE_ARIA_LABELS = Object.freeze({
-  play: 'Play read aloud (R)',
-  pause: 'Pause read aloud (R)',
-});
-
-export function formatPlaybackSpeedAriaLabel(label) {
-  return `Playback speed ${label}`;
-}
-
-let speechInitHook = null;
-let fallbackVoicesBound = false;
-let fallbackUnloadBound = false;
-
-export function registerSpeechInitHook(fn) {
-  speechInitHook = typeof fn === 'function' ? fn : null;
-}
+let voicesBound = false;
+let unloadBound = false;
+let presenterBound = false;
 
 export function initSpeech() {
-  if (speechInitHook) {
-    speechInitHook();
-    return;
+  if (!presenterBound) {
+    presenterBound = true;
+    registerReaderPresenter(createDomReaderPresenter());
   }
   pickVoice();
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
-  if (synth && !fallbackVoicesBound) {
-    fallbackVoicesBound = true;
+  if (synth && !voicesBound) {
+    voicesBound = true;
     const onVoicesChanged = () => {
       pickVoice();
       notifyVoicesSynced();
@@ -43,8 +36,8 @@ export function initSpeech() {
       synth.onvoiceschanged = onVoicesChanged;
     }
   }
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !fallbackUnloadBound) {
-    fallbackUnloadBound = true;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !unloadBound) {
+    unloadBound = true;
     window.addEventListener('beforeunload', handlePageUnload);
     window.addEventListener('pagehide', handlePageUnload);
   }
@@ -52,11 +45,18 @@ export function initSpeech() {
 }
 
 export {
+  PLAYER_TOGGLE_ARIA_LABELS,
+  formatPlaybackSpeedAriaLabel,
+  sentenceRuns,
+};
+
+export {
   LOCAL_STARTUP_TIMEOUT_MS,
   ONLINE_STARTUP_TIMEOUT_MS,
   RATE_STEPS,
   chunkTextForSpeech,
   clearPrefetchCache,
+  effectiveProviderForRole,
   ensureVoicesLoaded,
   formatSpeechErrorMessage,
   getActiveUtterance,
@@ -70,16 +70,21 @@ export {
 } from './speech-engine.js';
 
 export {
+  speak,
+  speakBilingualText,
+} from './speech-bilingual.js';
+
+export {
   cancelSpeech,
   cycleReadRate,
+  isReaderEngaged,
+  isReaderOpen,
   pauseReading,
   readAloud,
   reader,
   refreshVoices,
+  registerReaderPresenter,
   resumeReading,
-  sentenceRuns,
-  speak,
-  speakBilingualText,
   stepReadRate,
   stepReading,
   stopReading,

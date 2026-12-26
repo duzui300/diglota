@@ -64,11 +64,14 @@ const {
   dictionaryForm,
   setLanguagePair,
   setTargetLang,
-  syncLanguageLabels,
   targetCode,
   targetLangAttr,
   targetTextAttrs,
 } = await importLocal('packages/ui/static/js/lib/language.js');
+
+const {
+  syncLanguageLabels,
+} = await importLocal('packages/ui/static/js/components/shell.js');
 
 const {
   renderWeaveControlsHtml,
@@ -214,6 +217,7 @@ console.log('html lang a11y unit checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -227,6 +231,9 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     index_html = (ROOT / "packages" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     reader_js = (ROOT / "packages" / "ui" / "static" / "js" / "views" / "reader.js").read_text(encoding="utf-8")
     speech_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "speech.js").read_text(encoding="utf-8")
+    speech_presenter_js = (
+        ROOT / "packages" / "ui" / "static" / "js" / "lib" / "speech-presenter.js"
+    ).read_text(encoding="utf-8")
     read_player_js = (ROOT / "packages" / "ui" / "static" / "js" / "components" / "read-player.js").read_text(
         encoding="utf-8"
     )
@@ -240,10 +247,13 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     assert 'id="player-stop" title="Stop reading aloud (Esc)" aria-label="Close read aloud">Close' in index_html
     assert 'id="player-rate" title="Playback speed (- / +)" aria-label="Playback speed 1.0×">1.0×' in index_html
 
-    # Dynamic player aria-label sync in read-player.js and re-exported from speech.js.
-    assert "'Play read aloud (R)'" in read_player_js
-    assert "'Pause read aloud (R)'" in read_player_js
-    assert "`Playback speed ${label}`" in read_player_js
+    # Dynamic player aria-label sync defined canonically in speech-presenter.js and re-exported by read-player.js and speech.js.
+    assert "'Play read aloud (R)'" in speech_presenter_js
+    assert "'Pause read aloud (R)'" in speech_presenter_js
+    assert "'Cancel loading read aloud'" in speech_presenter_js
+    assert "`Playback speed ${label}`" in speech_presenter_js
+    assert "PLAYER_TOGGLE_ARIA_LABELS" in read_player_js
+    assert "formatPlaybackSpeedAriaLabel" in read_player_js
     assert "PLAYER_TOGGLE_ARIA_LABELS" in speech_js
     assert "formatPlaybackSpeedAriaLabel" in speech_js
 
@@ -305,10 +315,118 @@ console.log('proseDirection unit checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
     )
     assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "proseDirection unit checks passed" in proc.stdout
+
+
+def test_clip_excerpt_lang_and_dir_auto_in_extension_popup() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const { createPopupCaptureController } = await importLocal('packages/extension/lib/popup-capture.js');
+
+function makeNode(id) {
+  const attrs = new Map();
+  return {
+    id,
+    hidden: false,
+    value: '',
+    textContent: '',
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    removeAttribute(k) { attrs.delete(k); },
+  };
+}
+
+const excerptBox = makeNode('excerpt-box');
+const editBox = makeNode('edit-box');
+const excerptEl = makeNode('clip-excerpt');
+const clipTitle = makeNode('clip-title');
+const clipText = makeNode('clip-text');
+const clipMeta = makeNode('clip-meta');
+const els = {
+  '#excerpt-box': excerptBox,
+  '#edit-box': editBox,
+  '#clip-excerpt': excerptEl,
+  '#clip-title': clipTitle,
+  '#clip-text': clipText,
+  '#clip-meta': clipMeta,
+};
+
+const doc = {
+  querySelector: (sel) => els[sel] || null,
+  querySelectorAll: () => [],
+};
+
+const state = {
+  api: async () => ({}),
+  mode: 'page',
+  status: null,
+  capture: { title: 'Demo', url: 'https://example.com' },
+  inspect: null,
+};
+
+const ctrl = createPopupCaptureController({
+  state,
+  doc,
+  chromeApi: null,
+  announceOnce: () => {},
+  moveFocusIfLost: () => {},
+  onStateChange: () => {},
+});
+
+// 1. Detected language sets primaryLangSubtag and dir="auto"
+ctrl.renderInspectMeta({
+  ok: true,
+  title: 'Un article',
+  words: 120,
+  paragraphs: 3,
+  excerpt: 'Bonjour le monde',
+  lang: 'fr-FR',
+});
+assert.equal(excerptEl.getAttribute('lang'), 'fr');
+assert.equal(excerptEl.getAttribute('dir'), 'auto');
+
+// 2. Clearing/unknown lang removes lang attribute and preserves dir="auto"
+ctrl.renderInspectMeta({
+  ok: true,
+  title: 'Unknown',
+  words: 50,
+  paragraphs: 1,
+  excerpt: 'Hello world',
+  lang: '',
+});
+assert.equal(excerptEl.getAttribute('lang'), null);
+assert.equal(excerptEl.getAttribute('dir'), 'auto');
+
+// 3. Switching to edit mode removes lang and dir attributes from #clip-excerpt
+excerptEl.setAttribute('lang', 'ar');
+ctrl.setMode('edit');
+assert.equal(excerptEl.getAttribute('lang'), null);
+assert.equal(excerptEl.getAttribute('dir'), null);
+
+console.log('clip-excerpt lang/dir checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "clip-excerpt lang/dir checks passed" in proc.stdout
+
 

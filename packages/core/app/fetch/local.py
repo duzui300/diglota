@@ -13,8 +13,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as SafeET
+
 from ..languages import LanguagePair
-from .dom import _clean_text, _count_source_units, _TreeBuilder, _walk_blocks
+from .blocks import normalize_blocks
+from .dom import _clean_text, _count_source_units, _Node, _TreeBuilder, _walk_blocks
 from .http import FetchError
 
 MAX_LOCAL_FILE_BYTES = 10 * 1024 * 1024
@@ -93,46 +97,58 @@ def _read_zip_member_bounded(
     return b"".join(chunks)
 
 
-def _extract_epub_xhtml(
-    xhtml_text: str, *, pair: LanguagePair | None = None
-) -> tuple[str | None, str, int]:
+def _parse_epub_xhtml(xhtml_text: str) -> _TreeBuilder:
     builder = _TreeBuilder()
     try:
         builder.feed(xhtml_text)
         builder.close()
     except Exception as exc:
         raise FetchError(f"could not parse EPUB chapter markup: {exc}", code="parse_error") from None
+    return builder
 
-    root = builder.root
-    body = next(iter(root.find_all({"body"})), root)
 
-    heading_title: str | None = None
+def _find_epub_heading_title(body: _Node, title_text: str | None) -> str | None:
     for htag in ("h1", "h2", "h3"):
         found = next(iter(body.find_all({htag})), None)
         if found is not None:
             candidate = _clean_text(found.all_text())
             if candidate and len(candidate) <= 180:
-                heading_title = candidate
-                break
-    if not heading_title and builder.title_text:
-        candidate = _clean_text(builder.title_text)
+                return candidate
+    if title_text:
+        candidate = _clean_text(title_text)
         if candidate and len(candidate) <= 180:
-            heading_title = candidate
+            return candidate
+    return None
 
-    parts: list[str] = []
-    seen: set[str] = set()
-    for node in _walk_blocks(body, inside_main=True):
-        text = _clean_text(node.all_text())
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        if node.tag in {"h1", "h2", "h3", "h4"} and len(text) <= 140:
-            if heading_title and text == heading_title and not parts:
-                continue
-            parts.append(f"## {text}")
-        else:
-            parts.append(text)
 
+def _extract_epub_xhtml(
+    xhtml_text: str, *, pair: LanguagePair | None = None
+) -> tuple[str | None, str, int]:
+    builder = _parse_epub_xhtml(xhtml_text)
+    root = builder.root
+    body = next(iter(root.find_all({"body"})), root)
+    heading_title = _find_epub_heading_title(body, builder.title_text)
+
+    raw_blocks = [
+        {
+            "kind": "h" if node.tag in {"h1", "h2", "h3", "h4"} else "p",
+            "text": node.all_text(),
+        }
+        for node in _walk_blocks(body, inside_main=True)
+    ]
+    normalized = normalize_blocks(
+        raw_blocks,
+        title=heading_title,
+        byline=None,
+        min_words=0,
+        pair=pair,
+        drop_citations=False,
+        dedupe=True,
+    )
+    parts = [
+        f"## {block['text']}" if block["kind"] == "h" else block["text"]
+        for block in normalized["blocks"]
+    ]
     if not parts:
         fallback = _clean_text(body.all_text())
         if fallback:
@@ -160,8 +176,8 @@ def _validate_epub_archive(zf: zipfile.ZipFile) -> dict[str, str]:
 def _locate_opf_path(read_entry: Callable[[str], bytes]) -> str:
     container_xml = read_entry("META-INF/container.xml")
     try:
-        container_root = ET.fromstring(container_xml)
-    except ET.ParseError:
+        container_root = SafeET.fromstring(container_xml)
+    except (ET.ParseError, DefusedXmlException):
         raise FetchError("EPUB META-INF/container.xml is malformed", code="invalid_file") from None
 
     for elem in container_root.iter():
@@ -172,6 +188,24 @@ def _locate_opf_path(read_entry: Callable[[str], bytes]) -> str:
     raise FetchError("EPUB container.xml does not specify a package OPF file", code="invalid_file")
 
 
+def _parse_opf_xml(opf_xml: bytes) -> ET.Element:
+    try:
+        root: ET.Element = SafeET.fromstring(opf_xml)
+        return root
+    except (ET.ParseError, DefusedXmlException):
+        raise FetchError("EPUB package OPF XML is malformed", code="invalid_file") from None
+
+
+def _parse_opf_manifest_item(elem: ET.Element, opf_dir: str) -> tuple[str, tuple[str, str]] | None:
+    item_id = (elem.attrib.get("id") or "").strip()
+    href = urllib.parse.unquote((elem.attrib.get("href") or "").strip())
+    if not item_id or not href:
+        return None
+    media_type = (elem.attrib.get("media-type") or "").strip().lower()
+    joined = posixpath.join(opf_dir, href) if opf_dir else href
+    return item_id, (_safe_zip_path(joined), media_type)
+
+
 def _parse_epub_opf(
     read_entry: Callable[[str], bytes],
     filename: str,
@@ -179,12 +213,7 @@ def _parse_epub_opf(
     """Read META-INF/container.xml and the package OPF to extract title, manifest, and spine."""
     opf_path = _locate_opf_path(read_entry)
     opf_dir = posixpath.dirname(opf_path)
-
-    opf_xml = read_entry(opf_path)
-    try:
-        opf_root = ET.fromstring(opf_xml)
-    except ET.ParseError:
-        raise FetchError("EPUB package OPF XML is malformed", code="invalid_file") from None
+    opf_root = _parse_opf_xml(read_entry(opf_path))
 
     book_title = ""
     manifest: dict[str, tuple[str, str]] = {}
@@ -195,18 +224,44 @@ def _parse_epub_opf(
         if tag == "title" and not book_title and (elem.text or "").strip():
             book_title = _clean_text(elem.text or "")
         elif tag == "item":
-            item_id = (elem.attrib.get("id") or "").strip()
-            href = urllib.parse.unquote((elem.attrib.get("href") or "").strip())
-            media_type = (elem.attrib.get("media-type") or "").strip().lower()
-            if item_id and href:
-                joined = posixpath.join(opf_dir, href) if opf_dir else href
-                manifest[item_id] = (_safe_zip_path(joined), media_type)
+            parsed_item = _parse_opf_manifest_item(elem, opf_dir)
+            if parsed_item is not None:
+                manifest[parsed_item[0]] = parsed_item[1]
         elif tag == "itemref":
             idref = (elem.attrib.get("idref") or "").strip()
             if idref:
                 spine_ids.append(idref)
 
     return book_title or _title_from_filename(filename), manifest, spine_ids
+
+
+def _is_html_manifest_entry(href: str, media_type: str) -> bool:
+    return "html" in media_type or href.lower().endswith((".xhtml", ".html", ".htm"))
+
+
+def _read_epub_chapter_bytes(read_entry: Callable[[str], bytes], href: str) -> bytes | None:
+    try:
+        return read_entry(href)
+    except FetchError as exc:
+        msg = str(exc).lower()
+        if "size limit" in msg or "traversal" in msg or "unsafe" in msg:
+            raise
+        return None
+
+
+def _build_epub_chapter_record(
+    index: int, ch_heading: str | None, ch_text: str, words: int
+) -> dict[str, Any]:
+    preview = textwrap.shorten(
+        " ".join(ch_text.replace("## ", "").split()), width=180, placeholder=" ..."
+    )
+    return {
+        "index": index,
+        "title": ch_heading or f"Chapter {index + 1}",
+        "words": words,
+        "preview": preview,
+        "text": ch_text,
+    }
 
 
 def _extract_epub_chapters(
@@ -224,33 +279,15 @@ def _extract_epub_chapters(
         if len(chapters) >= MAX_EPUB_CHAPTERS:
             break
         entry = manifest.get(idref)
-        if not entry:
+        if not entry or not _is_html_manifest_entry(entry[0], entry[1]):
             continue
-        href, media_type = entry
-        is_html = "html" in media_type or href.lower().endswith((".xhtml", ".html", ".htm"))
-        if not is_html:
+        chapter_bytes = _read_epub_chapter_bytes(read_entry, entry[0])
+        if chapter_bytes is None:
             continue
-        try:
-            chapter_bytes = read_entry(href)
-        except FetchError as exc:
-            if "size limit" in str(exc).lower() or "traversal" in str(exc).lower() or "unsafe" in str(exc).lower():
-                raise
-            continue
-        xhtml = _decode_text_bytes(chapter_bytes)
-        ch_heading, ch_text, words = _extract_epub_xhtml(xhtml, pair=pair)
+        ch_heading, ch_text, words = _extract_epub_xhtml(_decode_text_bytes(chapter_bytes), pair=pair)
         if words == 0:
             continue
-        ch_title = ch_heading or f"Chapter {len(chapters) + 1}"
-        preview = textwrap.shorten(
-            " ".join(ch_text.replace("## ", "").split()), width=180, placeholder=" ..."
-        )
-        record = {
-            "index": len(chapters),
-            "title": ch_title,
-            "words": words,
-            "preview": preview,
-            "text": ch_text,
-        }
+        record = _build_epub_chapter_record(len(chapters), ch_heading, ch_text, words)
         if words >= 20:
             chapters.append(record)
         else:
@@ -299,6 +336,46 @@ def _extract_epub(
     }
 
 
+def _find_markdown_title(text: str) -> str | None:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        heading = re.match(r"^#\s+(.*?)\s*#*$", stripped)
+        if heading:
+            return _clean_text(heading.group(1))
+        art_title = re.match(r"^[-*]\s*\*\*Article Title:?\*\*:?\s*(.+)$", stripped, re.I)
+        if art_title:
+            return _clean_text(art_title.group(1))
+    return None
+
+
+def _extract_plain_text_document(
+    filename: str, raw: bytes, ext: str, *, pair: LanguagePair | None
+) -> dict[str, Any]:
+    text = _decode_text_bytes(raw).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise FetchError("the file contains no readable text", code="too_short")
+    title = _find_markdown_title(text) or _title_from_filename(filename)
+    words = _count_source_units(text, pair=pair)
+    preview = textwrap.shorten(" ".join(text.split()), width=180, placeholder=" ...")
+    is_diglot = ext in (".md", ".markdown") and bool(_DIGLOT_MARKER_RE.search(text))
+    return {
+        "title": title,
+        "kind": "md" if ext in (".md", ".markdown") else "txt",
+        "is_diglot": is_diglot,
+        "chapters": [
+            {
+                "index": 0,
+                "title": title,
+                "words": words,
+                "preview": preview,
+                "text": text,
+            }
+        ],
+    }
+
+
 def extract_local_document(
     filename: str, raw: bytes, *, pair: LanguagePair | None = None
 ) -> dict[str, Any]:
@@ -314,41 +391,7 @@ def extract_local_document(
     ext = Path(filename or "").suffix.lower()
     if ext == ".epub":
         return _extract_epub(filename, raw, pair=pair)
-
     if ext in (".txt", ".md", ".markdown"):
-        text = _decode_text_bytes(raw).replace("\r\n", "\n").replace("\r", "\n").strip()
-        if not text:
-            raise FetchError("the file contains no readable text", code="too_short")
-        title: str | None = None
-        for line in text.splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-            heading = re.match(r"^#\s+(.*?)\s*#*$", stripped)
-            if heading:
-                title = _clean_text(heading.group(1))
-                break
-            art_title = re.match(r"^[-*]\s*\*\*Article Title:?\*\*:?\s*(.+)$", stripped, re.I)
-            if art_title:
-                title = _clean_text(art_title.group(1))
-                break
-        title = title or _title_from_filename(filename)
-        words = _count_source_units(text, pair=pair)
-        preview = textwrap.shorten(" ".join(text.split()), width=180, placeholder=" ...")
-        is_diglot = ext in (".md", ".markdown") and bool(_DIGLOT_MARKER_RE.search(text))
-        return {
-            "title": title,
-            "kind": "md" if ext in (".md", ".markdown") else "txt",
-            "is_diglot": is_diglot,
-            "chapters": [
-                {
-                    "index": 0,
-                    "title": title,
-                    "words": words,
-                    "preview": preview,
-                    "text": text,
-                }
-            ],
-        }
+        return _extract_plain_text_document(filename, raw, ext, pair=pair)
 
     raise FetchError("unsupported file type; choose a .epub, .txt, or .md file", code="unsupported_type")

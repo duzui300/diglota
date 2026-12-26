@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..types import LanguageProfile, ReadingAid, default_content_word, fold_text
+from ..types import LanguageProfile, ReadingAid
 
 EN_WORD_PATTERN = r"[A-Za-z]+(?:['’][A-Za-z]+)*"
 
@@ -97,31 +97,8 @@ _EN_MIN_WORD_LEN_FOR_SUFFIX = 4
 
 
 def english_stem(word: str) -> str:
-    """Pure-Python English inflectional stemmer matching declarative ``_EN_STEM_RULES``."""
-    text = fold_text(default_content_word(word))
-    if not text:
-        return ""
-    if text in _EN_IRREGULARS:
-        return _EN_IRREGULARS[text]
-
-    trimmed = text
-    stripped = False
-    if len(text) >= _EN_MIN_WORD_LEN_FOR_SUFFIX:
-        for suffix in _EN_SUFFIXES:
-            if text.endswith(suffix):
-                candidate = text[: -len(suffix)]
-                if len(candidate) >= _EN_MIN_STEM:
-                    trimmed = candidate
-                    stripped = True
-                    break
-
-    if stripped:
-        for old_end, new_end in _EN_POST_SUFFIX_REPLACEMENTS:
-            if trimmed.endswith(old_end):
-                replaced = trimmed[: -len(old_end)] + new_end
-                if len(replaced) >= _EN_MIN_STEM:
-                    return replaced
-    return trimmed
+    """English inflectional stemmer backed by declarative ``_EN_STEM_RULES``."""
+    return EN_PROFILE.stem(word)
 
 
 _EN_STEM_RULES = {
@@ -296,7 +273,7 @@ EN_PROFILE = LanguageProfile(
             prompt_hint="broad General American or Received Pronunciation IPA in slashes; note silent letters or stress shifts",
         ),
     ),
-    stemmer=english_stem,
+    stemmer=None,
     stem_rules=_EN_STEM_RULES,
     explain_headings=("Means", "Grammar", "Watch out"),
     byline_prefix="By ",

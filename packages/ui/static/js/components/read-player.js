@@ -3,10 +3,16 @@
  */
 
 import { $ } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onReadingModeChanged } from '../lib/events.js';
-import { KOKORO_BROWSER_VOICES } from '../lib/browser-neural-tts.js';
+import { bindOverlayFocus, restoreFocus } from '../lib/focus.js';
+import {
+  KOKORO_BROWSER_VOICES,
+  getBrowserNeuralState,
+  subscribeBrowserNeuralState,
+} from '../lib/browser-neural-tts.js';
 import {
   DEFAULT_REMOTE_VOICES,
   engineLabelFor,
@@ -24,6 +30,7 @@ import {
 import {
   cancelActiveSpeech,
   clearPrefetchCache,
+  effectiveProviderForRole,
   formatRateLabel,
   getBaseVoice,
   getSpeechPair,
@@ -35,11 +42,17 @@ import {
   registerVoicesSyncedHook,
 } from '../lib/speech-engine.js';
 import {
+  PLAYER_TOGGLE_ARIA_LABELS,
+  createDomReaderPresenter,
+  formatPlaybackSpeedAriaLabel,
+} from '../lib/speech-presenter.js';
+import {
   cycleReadRate,
   handlePageUnload,
   readAloud,
   reader,
   registerPlayerHooks,
+  registerReaderPresenter,
   setReadTargetOnly,
   stepReading,
   stopReading,
@@ -47,19 +60,72 @@ import {
   toggleReading,
 } from '../lib/speech-reader.js';
 
-export const PLAYER_TOGGLE_ARIA_LABELS = Object.freeze({
-  play: 'Play read aloud (R)',
-  pause: 'Pause read aloud (R)',
-});
-
-export function formatPlaybackSpeedAriaLabel(label) {
-  return `Playback speed ${label}`;
-}
+export { PLAYER_TOGGLE_ARIA_LABELS, formatPlaybackSpeedAriaLabel };
 
 let playerWired = false;
 let unloadBound = false;
 let eventsBound = false;
 let voicesChangedBound = false;
+let neuralState = getBrowserNeuralState();
+let compactMediaQuery = null;
+
+function isCompactPlayerViewport() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  if (!compactMediaQuery) {
+    compactMediaQuery = window.matchMedia('(max-width: 620px)');
+  }
+  return Boolean(compactMediaQuery?.matches);
+}
+
+function moveCompactControls(compact, { actionsHost, inner, rateBtn, targetBtn, stopBtn }) {
+  if (compact) {
+    actionsHost.hidden = false;
+    for (const btn of [rateBtn, targetBtn]) {
+      if (btn && btn.parentElement !== actionsHost && typeof actionsHost.appendChild === 'function') {
+        actionsHost.appendChild(btn);
+      }
+    }
+    return;
+  }
+  actionsHost.hidden = true;
+  for (const node of [rateBtn, targetBtn]) {
+    if (!node || node.parentElement === inner) continue;
+    if (stopBtn && stopBtn.parentElement === inner && typeof inner.insertBefore === 'function') {
+      inner.insertBefore(node, stopBtn);
+    } else if (typeof inner.appendChild === 'function') {
+      inner.appendChild(node);
+    }
+  }
+}
+
+export function syncCompactPlayerLayout() {
+  if (typeof document === 'undefined') return;
+  const compact = isCompactPlayerViewport();
+  const bar = $('#read-player');
+  const inner = bar?.querySelector?.('.read-player-inner') || null;
+  const pop = $('#player-voices-popover');
+  const actionsHost = $('#player-options-actions');
+  const voicesBtn = $('#player-voices-btn');
+  const rateBtn = $('#player-rate');
+  const targetBtn = $('#player-target-only');
+  const stopBtn = $('#player-stop');
+
+  bar?.classList?.toggle?.('is-compact', compact);
+
+  if (voicesBtn) {
+    voicesBtn.textContent = compact ? 'Options' : 'Voices';
+    voicesBtn.title = compact
+      ? 'Playback options: voices, speed, and target only'
+      : 'Choose target and base voices';
+  }
+  if (pop) {
+    pop.setAttribute?.('aria-label', compact ? 'Read aloud options' : 'Read aloud voices');
+  }
+  if (!actionsHost || !inner) return;
+  moveCompactControls(compact, { actionsHost, inner, rateBtn, targetBtn, stopBtn });
+}
 
 function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices }) {
   if (!select) return;
@@ -69,13 +135,14 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
   if (labelEl) labelEl.textContent = `${langLabel} voice`;
   select.setAttribute('aria-label', `${langLabel} voice`);
 
-  const savedVoice = getVoiceOverride(role, pair.id);
+  const provider = effectiveProviderForRole(role, pair);
+  const savedVoice = getVoiceOverride(role, pair.id, provider);
 
-  if (ttsConfig.provider !== 'browser' && ttsConfig.ready) {
-    const engineLabel = engineLabelFor(ttsConfig.provider);
+  if (provider !== 'browser') {
+    const engineLabel = engineLabelFor(provider);
     const list = ttsConfig.remoteVoices.length
       ? ttsConfig.remoteVoices
-      : (ttsConfig.provider === 'browser_neural' ? KOKORO_BROWSER_VOICES : DEFAULT_REMOTE_VOICES);
+      : (provider === 'browser_neural' ? KOKORO_BROWSER_VOICES : DEFAULT_REMOTE_VOICES);
     const flatOptions = list
       .map((v) => {
         const id = String(v.id || v.name || '').trim();
@@ -87,7 +154,7 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
       {
         autoLabel: `${engineLabel}: Auto`,
         flatOptions,
-        formatUnknownLabel: (val) => `${engineLabel}: ${val}`,
+        allowUnknown: false,
       },
       savedVoice,
     );
@@ -104,12 +171,13 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
     {
       autoLabel,
       groups: buildBrowserVoiceGroups(partitioned, langLabel),
+      allowUnknown: false,
     },
     savedVoice,
   );
 }
 
-export function closeVoicesPopover({ restoreFocus = false } = {}) {
+export function closeVoicesPopover({ restoreFocus: shouldRestoreFocus = false } = {}) {
   const pop = $('#player-voices-popover');
   const btn = $('#player-voices-btn');
   if (pop) pop.hidden = true;
@@ -117,9 +185,9 @@ export function closeVoicesPopover({ restoreFocus = false } = {}) {
   if (btn) {
     btn.setAttribute('aria-expanded', 'false');
     btn.classList.remove('active');
-    if (restoreFocus && typeof btn.focus === 'function') {
-      btn.focus();
-    }
+  }
+  if (shouldRestoreFocus) {
+    restoreFocus(btn);
   }
 }
 
@@ -156,46 +224,75 @@ export function syncPlayerVoiceOptions() {
   populateRoleSelect(baseSel, 'base', { ttsConfig, pair, allBrowserVoices });
 }
 
-export function syncPlayerUi() {
-  if (typeof document === 'undefined') return;
-  const open = reader.state !== 'idle';
-  const playing = reader.state === 'playing';
+function getDownloadingPercent() {
+  const st = neuralState || getBrowserNeuralState();
+  const pct = Number.isFinite(Number(st?.progress)) ? Math.round(Number(st.progress)) : 0;
+  return (st?.status === 'downloading' && pct > 0 && pct < 100) ? pct : null;
+}
 
+function formatLoadingStatusText() {
+  const pct = getDownloadingPercent();
+  return pct !== null ? `Downloading voice ${pct}%` : 'Loading voice…';
+}
+
+function syncHeaderReadButton({ open, loading, playing }) {
   const headerBtn = $('#btn-read-aloud');
-  if (headerBtn) {
+  if (!headerBtn) return;
+  if (loading) {
+    const pct = getDownloadingPercent();
+    headerBtn.textContent = pct !== null ? `Loading ${pct}%` : 'Loading…';
+  } else {
     headerBtn.textContent = playing ? 'Pause' : (reader.state === 'paused' ? 'Resume' : 'Read aloud');
-    headerBtn.classList.toggle('active', open);
-    headerBtn.setAttribute('aria-pressed', String(playing));
   }
+  headerBtn.classList.toggle('active', open);
+  headerBtn.setAttribute('aria-pressed', String(playing || loading));
+}
 
+function syncPlayerBarVisibility({ open, loading }) {
   const bar = $('#read-player');
-  if (bar) bar.hidden = !open;
+  if (bar) {
+    bar.hidden = !open;
+    bar.classList?.toggle('is-loading', loading);
+  }
   document.body.classList.toggle('read-player-open', open);
-  if (!open) {
-    closeVoicesPopover();
-  }
+  if (!open) closeVoicesPopover();
+}
 
+function syncPlayerToggleButton({ loading, playing }) {
   const toggleBtn = $('#player-toggle');
-  if (toggleBtn) {
-    toggleBtn.textContent = playing ? 'Pause' : 'Play';
-    toggleBtn.setAttribute(
-      'aria-label',
-      playing ? PLAYER_TOGGLE_ARIA_LABELS.pause : PLAYER_TOGGLE_ARIA_LABELS.play,
-    );
+  if (!toggleBtn) return;
+  if (loading) {
+    toggleBtn.textContent = 'Loading…';
+    toggleBtn.setAttribute('aria-label', PLAYER_TOGGLE_ARIA_LABELS.cancelLoading);
+    return;
   }
+  toggleBtn.textContent = playing ? 'Pause' : 'Play';
+  toggleBtn.setAttribute(
+    'aria-label',
+    playing ? PLAYER_TOGGLE_ARIA_LABELS.pause : PLAYER_TOGGLE_ARIA_LABELS.play,
+  );
+}
 
+function syncPlayerPositionStatus(loading) {
   const posEl = $('#player-pos');
-  if (posEl) {
-    posEl.textContent = reader.total > 0 && reader.index >= 0
-      ? `${reader.index + 1} / ${reader.total}`
-      : '';
+  if (!posEl) return;
+  if (loading) {
+    posEl.textContent = formatLoadingStatusText();
+    return;
   }
+  posEl.textContent = reader.total > 0 && reader.index >= 0
+    ? `${reader.index + 1} / ${reader.total}`
+    : '';
+}
 
+function syncPlayerNavButtons(loading) {
   const prevBtn = $('#player-prev');
-  if (prevBtn) prevBtn.disabled = reader.index <= 0;
+  if (prevBtn) setAriaDisabled(prevBtn, loading || reader.index <= 0, { busy: loading });
   const nextBtn = $('#player-next');
-  if (nextBtn) nextBtn.disabled = reader.total <= 0 || reader.index >= reader.total - 1;
+  if (nextBtn) setAriaDisabled(nextBtn, loading || reader.total <= 0 || reader.index >= reader.total - 1, { busy: loading });
+}
 
+function syncPlayerRateAndModeControls() {
   const rateBtn = $('#player-rate');
   if (rateBtn) {
     const label = formatRateLabel(reader.rate);
@@ -213,9 +310,28 @@ export function syncPlayerUi() {
   }
 }
 
+export function syncPlayerUi() {
+  if (typeof document === 'undefined') return;
+  const stateFlags = {
+    open: reader.open,
+    loading: reader.loading,
+    playing: reader.active,
+  };
+
+  syncHeaderReadButton(stateFlags);
+  syncPlayerBarVisibility(stateFlags);
+  syncPlayerToggleButton(stateFlags);
+  syncPlayerPositionStatus(stateFlags.loading);
+  syncPlayerNavButtons(stateFlags.loading);
+  syncPlayerRateAndModeControls();
+  syncCompactPlayerLayout();
+}
+
 function handleOptimisticVoiceChange(role, selectEl) {
   const nextVoice = selectEl.value || '';
-  const updated = setVoiceOverride(role, nextVoice, getSpeechPair().id);
+  const pair = getSpeechPair();
+  const provider = effectiveProviderForRole(role, pair);
+  const updated = setVoiceOverride(role, nextVoice, pair.id, provider);
   pickVoice();
   syncPlayerVoiceOptions();
   clearPrefetchCache();
@@ -223,7 +339,7 @@ function handleOptimisticVoiceChange(role, selectEl) {
     reader.token += 1;
     cancelActiveSpeech();
   }
-  if (reader.state === 'playing' && reader.node) {
+  if (reader.engaged && reader.node) {
     readAloud(reader.node, { startRun: reader.runIndex });
   }
   api('/api/settings', { method: 'POST', body: { tts_voices: updated } }).catch((err) => {
@@ -234,9 +350,15 @@ function handleOptimisticVoiceChange(role, selectEl) {
 export function wirePlayerControls() {
   if (playerWired || typeof document === 'undefined') return;
   playerWired = true;
-  $('#player-prev')?.addEventListener('click', () => stepReading(-1));
+  $('#player-prev')?.addEventListener('click', () => {
+    if (isAriaDisabled($('#player-prev'))) return;
+    stepReading(-1);
+  });
   $('#player-toggle')?.addEventListener('click', toggleReading);
-  $('#player-next')?.addEventListener('click', () => stepReading(1));
+  $('#player-next')?.addEventListener('click', () => {
+    if (isAriaDisabled($('#player-next'))) return;
+    stepReading(1);
+  });
   $('#player-rate')?.addEventListener('click', cycleReadRate);
   $('#player-target-only')?.addEventListener('click', toggleReadTargetOnly);
   $('#player-stop')?.addEventListener('click', () => {
@@ -261,6 +383,17 @@ export function wirePlayerControls() {
     baseVoiceSel.addEventListener('change', () => handleOptimisticVoiceChange('base', baseVoiceSel));
   }
 
+  const voicesPopover = $('#player-voices-popover');
+  if (voicesPopover) {
+    bindOverlayFocus(voicesPopover, {
+      onEscape: (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        closeVoicesPopover({ restoreFocus: true });
+      },
+    });
+  }
+
   document.addEventListener?.('click', (event) => {
     const pop = $('#player-voices-popover');
     if (!pop || pop.hidden) return;
@@ -270,14 +403,15 @@ export function wirePlayerControls() {
     closeVoicesPopover();
   });
 
-  document.addEventListener?.('keydown', (event) => {
-    if (event?.key !== 'Escape') return;
-    const pop = $('#player-voices-popover');
-    if (!pop || pop.hidden) return;
-    event.preventDefault?.();
-    event.stopPropagation?.();
-    closeVoicesPopover({ restoreFocus: true });
-  });
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    compactMediaQuery = compactMediaQuery || window.matchMedia('(max-width: 620px)');
+    const onCompactChange = () => syncCompactPlayerLayout();
+    if (typeof compactMediaQuery.addEventListener === 'function') {
+      compactMediaQuery.addEventListener('change', onCompactChange);
+    } else if (typeof compactMediaQuery.addListener === 'function') {
+      compactMediaQuery.addListener(onCompactChange);
+    }
+  }
 
   syncPlayerUi();
   syncPlayerVoiceOptions();
@@ -301,11 +435,18 @@ function bindGlobalSpeechEvents() {
   }
 }
 
+registerReaderPresenter(createDomReaderPresenter());
 registerPlayerHooks({
   onUiSync: syncPlayerUi,
   onVoicesSync: syncPlayerVoiceOptions,
 });
 registerVoicesSyncedHook(syncPlayerVoiceOptions);
+subscribeBrowserNeuralState((snapshot) => {
+  neuralState = snapshot;
+  if (reader.state === 'loading') {
+    syncPlayerUi();
+  }
+});
 
 export function initSpeech() {
   if (typeof window !== 'undefined' && window.speechSynthesis) {

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
 const UI_JS_ROOT = path.join(ROOT, 'packages/ui/static/js');
+const EXT_JS_ROOT = path.join(ROOT, 'packages/extension');
 
 const STATIC_SPECIFIER_RE = /(?:^|[\n;])\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
@@ -105,24 +106,42 @@ export function findUpwardEdges(graph) {
   return violations;
 }
 
-function buildUiModuleGraph() {
-  const files = collectJsFiles(UI_JS_ROOT);
+function buildModuleGraph(rootDir) {
+  const files = collectJsFiles(rootDir);
   const graph = new Map();
+  const missing = [];
+  const normalizedRoot = path.resolve(rootDir);
   for (const file of files) {
-    const rel = path.relative(UI_JS_ROOT, file).replace(/\\/g, '/');
+    const rel = path.relative(normalizedRoot, file).replace(/\\/g, '/');
     const source = fs.readFileSync(file, 'utf8');
     const deps = [];
     for (const spec of extractRelativeImports(source)) {
       const resolved = path.resolve(path.dirname(file), spec);
-      const targetRel = path.relative(UI_JS_ROOT, resolved).replace(/\\/g, '/');
+      const targetRel = path.relative(normalizedRoot, resolved).replace(/\\/g, '/');
+      if (targetRel.startsWith('..') || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+        missing.push({ from: rel, spec, resolved: targetRel });
+      }
       deps.push(targetRel);
     }
     graph.set(rel, deps);
   }
-  return graph;
+  return { graph, missing };
+}
+
+function buildUiModuleGraph() {
+  return buildModuleGraph(UI_JS_ROOT).graph;
 }
 
 describe('packages/ui/static/js static ES module graph', () => {
+  it('has zero missing relative ES module imports', () => {
+    const { missing } = buildModuleGraph(UI_JS_ROOT);
+    assert.deepEqual(
+      missing,
+      [],
+      `Broken relative ES module imports in UI: ${missing.map((m) => `${m.from} -> ${m.spec}`).join('; ')}`,
+    );
+  });
+
   it('has zero circular ES module imports', () => {
     const graph = buildUiModuleGraph();
     const cycles = findCycles(graph);
@@ -167,5 +186,27 @@ describe('packages/ui/static/js static ES module graph', () => {
     ]);
     const violations = findUpwardEdges(upward);
     assert.equal(violations.length, 2);
+  });
+});
+
+describe('packages/extension static ES module graph', () => {
+  it('has zero broken relative ES module imports', () => {
+    const { graph, missing } = buildModuleGraph(EXT_JS_ROOT);
+    assert.ok(graph.size > 0, 'expected JS files in packages/extension');
+    assert.deepEqual(
+      missing,
+      [],
+      `Broken relative ES module imports in extension: ${missing.map((m) => `${m.from} -> ${m.spec}`).join('; ')}`,
+    );
+  });
+
+  it('has zero circular ES module imports', () => {
+    const { graph } = buildModuleGraph(EXT_JS_ROOT);
+    const cycles = findCycles(graph);
+    assert.deepEqual(
+      cycles,
+      [],
+      `Circular ES module imports in extension: ${cycles.map((c) => c.join(' -> ')).join('; ')}`,
+    );
   });
 });

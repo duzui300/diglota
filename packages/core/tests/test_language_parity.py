@@ -61,6 +61,7 @@ process.stdout.write(JSON.stringify(results));
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
         input=json.dumps(payload, ensure_ascii=False),
+        check=False,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -307,12 +308,29 @@ def test_python_and_node_language_parity_across_multilingual_fixtures() -> None:
                 "gehen",
                 "gingen",
                 "gegangen",
+                "Haus",
+                "Hauses",
                 "Häuser",
+                "Buch",
                 "Bücher",
+                "Stadt",
                 "Städte",
+                "Mann",
+                "Männer",
+                "Licht",
+                "klein",
+                "kleine",
+                "gut",
+                "besser",
+                "groß",
+                "gross",
+                "große",
+                "heiß",
+                "heiss",
                 "spricht",
                 "geschrieben",
                 "Straße",
+                "Strasse",
                 "wächst",
             ],
             "sentences": [
@@ -402,4 +420,191 @@ def test_sync_extension_assets_check_handles_crlf_default_pair(
     problems = sync_extension_assets.check_assets()
     assert len(problems) == 1
     assert problems[0].startswith("DRIFTED GENERATED:")
+
+
+def test_python_and_node_edge_case_stemming_parity() -> None:
+    """All previously diverging edge cases across es, zh, ja, and ko match 100% across Python and Node."""
+    edge_cases: dict[str, list[str]] = {
+        "en-es": [
+            # Iterative suffix fallback (longest suffix yields < min_stem, shorter suffix succeeds)
+            "iras",
+            "eres",
+            "aria",
+            "caba",
+            "cada",
+            "vida",
+            "lado",
+            # Stripped-gated post_suffix_replacements (qu->c / gu->g only when a suffix was stripped)
+            "busqu",
+            "llegu",
+            "busqué",
+            "llegué",
+            "saqué",
+            "pagué",
+            # Punctuation-adjacent Spanish tokens
+            "casas,",
+            "¿hablas?",
+        ],
+        "en-zh": [
+            # Punctuation-adjacent Chinese words (must trim punctuation, not run JA_TOKEN_RE)
+            "时间。",
+            "「茶馆」",
+            "（高铁）",
+            "看了。",
+            "人们！",
+            # Aspect / plural particles & 1-char guard
+            "走了",
+            "看着",
+            "去过",
+            "朋友们",
+            "了",
+            # Fullwidth & ASCII loanwords (NFKC + lowercase)
+            "ＡＩ",
+            "App",
+        ],
+        "en-ja": [
+            # Fullwidth & ASCII loanwords and punctuation-adjacent loanwords (NFKC + lowercase)
+            "AI",
+            "ＦＵＬＬ",
+            "「OK」",
+            "Wi-Fi",
+            # Punctuation-adjacent Japanese tokens
+            "「食べる」",
+            "本を読む。",
+        ],
+        "en-ko": [
+            # Fullwidth & ASCII loanwords and punctuation-adjacent tokens (NFKC + lowercase)
+            "Cafe",
+            "ＫＯＲＥＡ",
+            "「바다」",
+            # Preserved word
+            "바다",
+            # Contracted honorific endings (셨다 / 셨어요 / 셨습니다)
+            "가셨다",
+            "가셨어요",
+            "가셨습니다",
+            "보셨어요",
+            # Dictionary -다 & compound particles
+            "먹다",
+            "걷다",
+            "바라보다",
+            "학교에서",
+            "친구에게",
+        ],
+    }
+
+    payload = {
+        "pairs": [
+            {
+                "pairId": pair_id,
+                "pairDict": get_pair(pair_id).to_dict(),
+                "words": words,
+                "sentences": [],
+            }
+            for pair_id, words in edge_cases.items()
+        ],
+    }
+    node_out = _run_node_parity_batch(payload)
+
+    for pair_id, words in edge_cases.items():
+        pair = get_pair(pair_id)
+        for word, js_stem in zip(words, node_out["pairs"][pair_id]["stems"], strict=True):
+            py_stem = pair.target.stem(word)
+            assert js_stem == py_stem, (
+                f"[{pair_id}] edge-case stem mismatch for {word!r}: JS={js_stem!r} != PY={py_stem!r}"
+            )
+
+    # Spot-check expected canonical outcomes for key edge cases.
+    assert get_profile("es").stem("vida") == "vid"
+    assert get_profile("es").stem("busqu") == "busqu"
+    assert get_profile("es").stem("busqué") == "busc"
+    assert get_profile("zh").stem("时间。") == "时间"
+    assert get_profile("zh").stem("看了。") == "看"
+    assert get_profile("zh").stem("ＡＩ") == "ai"
+    assert get_profile("ja").stem("ＦＵＬＬ") == "full"
+    assert get_profile("ja").stem("「OK」") == "ok"
+    assert get_profile("ko").stem("Cafe") == "cafe"
+    assert get_profile("ko").stem("바다") == "바다"
+    assert get_profile("ko").stem("가셨습니다") == "가시"
+
+
+def test_declarative_only_profile_python_and_node_parity() -> None:
+    """A synthetic declarative-only LanguageProfile (stemmer=None) matches Node 100%."""
+    from app.languages.types import LanguageProfile
+
+    synth = LanguageProfile(
+        code="xx",
+        name="Synthetic",
+        native_name="Synthetic",
+        script="latin",
+        min_stem_length=3,
+        stemmer=None,
+        stem_rules={
+            "normalize": "fold",
+            "pre_replacements": [["ß", "ss"]],
+            "preserve_words": ["stasis"],
+            "strip_proclitics": ["d'"],
+            "pre_suffixes": ["ment"],
+            "pre_suffix_min_len": 7,
+            "irregulars": {"went": "go"},
+            "suffixes": ["ations", "ing", "ed", "s"],
+            "post_suffix_replacements": [["qu", "c"]],
+            "replacements": [["ae", "e"]],
+            "min_stem": 3,
+            "max_len": 0,
+        },
+    )
+
+    words = [
+        "stasis",        # preserve_words
+        "d'went",        # proclitic + irregular
+        "rapidement",    # pre_suffixes
+        "attaquing",     # suffix + post_suffix_replacements
+        "caesarations",  # suffix + replacements
+        "großs",         # pre_replacements + suffix
+    ]
+    pair_dict = {
+        "id": "en-xx",
+        "base": get_profile("en").to_dict(),
+        "target": synth.to_dict(),
+    }
+    node_out = _run_node_parity_batch(
+        {"pairs": [{"pairId": "en-xx", "pairDict": pair_dict, "words": words, "sentences": []}]}
+    )
+    py_stems = [synth.stem(w) for w in words]
+    js_stems = node_out["pairs"]["en-xx"]["stems"]
+    assert js_stems == py_stems == ["stasis", "go", "rapide", "attac", "cesar", "gross"]
+
+
+def test_builtin_profiles_use_declarative_stemmer_and_explicit_ko_schema() -> None:
+    """All 7 built-in profiles set stemmer=None and Korean uses explicit structured stem_rules."""
+    from app.api.schemas.common import StemRulesInfo
+    from app.languages.profiles import BUILTIN_PROFILES
+
+    assert len(BUILTIN_PROFILES) == 7
+    for profile in BUILTIN_PROFILES:
+        assert profile.stemmer is None, f"Expected {profile.code} profile to set stemmer=None"
+        assert profile.stem_rules, f"Expected {profile.code} profile to define stem_rules"
+
+    ko_rules = get_profile("ko").stem_rules
+    assert "suffixes" not in ko_rules or "다" not in ko_rules["suffixes"]
+    assert isinstance(ko_rules.get("verb_endings"), list) and "었어요" in ko_rules["verb_endings"]
+    assert ko_rules.get("dictionary_ending") == "다"
+    assert isinstance(ko_rules.get("compound_particles"), list) and "에서" in ko_rules["compound_particles"]
+    assert ko_rules.get("contracted_endings") == {"셨다": "시", "셨어요": "시", "셨습니다": "시"}
+    assert "바다" in ko_rules.get("preserve_words", [])
+
+    # Verify API response schema preserves the explicit Korean fields.
+    validated = StemRulesInfo.model_validate(ko_rules).model_dump(exclude_none=True)
+    assert validated["dictionary_ending"] == "다"
+    assert validated["contracted_endings"] == {"셨다": "시", "셨어요": "시", "셨습니다": "시"}
+    assert "에서" in validated["compound_particles"]
+    assert "었어요" in validated["verb_endings"]
+
+    # Verify language-stemmer.js has no hardcoded KO_CONTRACTED_ENDINGS constant.
+    stemmer_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "language-stemmer.js").read_text(
+        encoding="utf-8"
+    )
+    assert "KO_CONTRACTED_ENDINGS" not in stemmer_js
+
 

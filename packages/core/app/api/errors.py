@@ -27,9 +27,9 @@ def map_upstream_status(status_code: int | None) -> int:
     return 502
 
 
-def request_id_for(request: Request) -> str:
+def request_id_for(request: Request | None) -> str:
     """Return the active request ID for ``request``, generating one if absent."""
-    rid = getattr(request.state, "request_id", None)
+    rid = getattr(request.state, "request_id", None) if request is not None else None
     if rid:
         return str(rid)
     active = get_request_id()
@@ -37,7 +37,7 @@ def request_id_for(request: Request) -> str:
 
 
 def error_json_response(
-    request: Request,
+    request: Request | None,
     *,
     status_code: int,
     detail: Any,
@@ -46,6 +46,7 @@ def error_json_response(
     log_args: tuple[Any, ...] = (),
     exc_info: BaseException | None = None,
     extra_headers: dict[str, str] | None = None,
+    extra_body: dict[str, Any] | None = None,
 ) -> JSONResponse:
     """Log an error under the request's ID ContextVar and return the unified JSON error envelope."""
     request_id = request_id_for(request)
@@ -60,11 +61,27 @@ def error_json_response(
         reset_request_id(token)
     headers = dict(extra_headers or {})
     headers["X-Request-ID"] = request_id
+    content: dict[str, Any] = {"detail": detail, "request_id": request_id}
+    if extra_body:
+        for key, value in extra_body.items():
+            if key not in ("detail", "request_id"):
+                content[key] = value
     return JSONResponse(
-        {"detail": detail, "request_id": request_id},
+        content,
         status_code=status_code,
         headers=headers,
     )
+
+
+def _sanitize_validation_errors(raw_errors: Any) -> Any:
+    """Strip raw ``input`` values from encoded Pydantic errors so secrets are never echoed."""
+    encoded = jsonable_encoder(raw_errors)
+    if not isinstance(encoded, list):
+        return encoded
+    return [
+        {k: v for k, v in entry.items() if k != "input"} if isinstance(entry, dict) else entry
+        for entry in encoded
+    ]
 
 
 def register_exception_handlers(fastapi_app: FastAPI) -> None:
@@ -109,7 +126,7 @@ def register_exception_handlers(fastapi_app: FastAPI) -> None:
 
     @fastapi_app.exception_handler(RequestValidationError)
     def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-        errors = jsonable_encoder(exc.errors())
+        errors = _sanitize_validation_errors(exc.errors())
         return error_json_response(
             request,
             status_code=422,

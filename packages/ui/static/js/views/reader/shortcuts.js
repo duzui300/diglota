@@ -1,10 +1,14 @@
-import { extractSelectionPlainText, toast } from '../../lib/dom.js';
+import { extractSelectionBilingual } from '../../lib/bilingual-runs.js';
+import { extractSelectionPlainText } from '../../lib/dom.js';
+import { toast } from '../../lib/toast.js';
 import { hasOpenOverlay } from '../../lib/focus.js';
 import { baseName, targetName } from '../../lib/language.js';
 import { prefs, savePref } from '../../lib/state.js';
 import {
+  isReaderOpen,
   reader as speechReader,
   speak,
+  speakBilingualText,
   stepReadRate,
   stepReading,
   toggleReading,
@@ -46,12 +50,20 @@ export const READER_SHORTCUTS = Object.freeze({
   },
   s: (_event, ctx) => {
     const selection = typeof window !== 'undefined' ? window.getSelection?.() : null;
-    const plain = ctx.extractSelectionPlainText(selection);
-    if (plain) ctx.speak(plain, ctx.pair ? { role: 'auto', pair: ctx.pair } : 'auto');
+    const extracted = typeof ctx.extractSelectionBilingual === 'function'
+      ? ctx.extractSelectionBilingual(selection)
+      : { text: ctx.extractSelectionPlainText(selection), runs: [] };
+    const plain = extracted.text || ctx.extractSelectionPlainText(selection);
+    if (!plain) return;
+    if (extracted.runs?.length && typeof ctx.speakBilingualText === 'function') {
+      ctx.speakBilingualText(plain, { runs: extracted.runs, pair: ctx.pair || undefined });
+    } else {
+      ctx.speak(plain, ctx.pair ? { role: 'auto', pair: ctx.pair } : 'auto');
+    }
   },
 });
 
-const PLAYBACK_SHORTCUTS = Object.freeze({
+const SENTENCE_STEP_SHORTCUTS = Object.freeze({
   '[': (event, ctx) => {
     event.preventDefault();
     ctx.stepReading(-1);
@@ -60,6 +72,9 @@ const PLAYBACK_SHORTCUTS = Object.freeze({
     event.preventDefault();
     ctx.stepReading(1);
   },
+});
+
+const SPEED_SHORTCUTS = Object.freeze({
   '-': (event, ctx) => {
     event.preventDefault();
     ctx.toast(`Speed: ${ctx.stepReadRate(-1)}×`);
@@ -90,6 +105,8 @@ export function createReaderKeydownHandler(deps = {}) {
     stepReading: deps.stepReading || stepReading,
     stepReadRate: deps.stepReadRate || stepReadRate,
     speak: deps.speak || speak,
+    speakBilingualText: deps.speakBilingualText || speakBilingualText,
+    extractSelectionBilingual: deps.extractSelectionBilingual || extractSelectionBilingual,
     extractSelectionPlainText: deps.extractSelectionPlainText || extractSelectionPlainText,
     baseName: deps.baseName || baseName,
     targetName: deps.targetName || targetName,
@@ -107,8 +124,16 @@ export function createReaderKeydownHandler(deps = {}) {
     }
 
     if (ctx.speechReader.active || ctx.speechReader.paused) {
-      const playbackHandler = PLAYBACK_SHORTCUTS[event.key];
-      if (playbackHandler) playbackHandler(event, ctx);
+      const stepHandler = SENTENCE_STEP_SHORTCUTS[event.key];
+      if (stepHandler) {
+        stepHandler(event, ctx);
+        return;
+      }
+    }
+
+    if (isReaderOpen(ctx.speechReader)) {
+      const speedHandler = SPEED_SHORTCUTS[event.key];
+      if (speedHandler) speedHandler(event, ctx);
     }
   };
 }

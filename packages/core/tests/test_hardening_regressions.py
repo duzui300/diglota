@@ -546,7 +546,7 @@ assert.equal(picked.targetVoice.lang, 'fr-FR');
 speak('bonjour');
 assert.equal(spoken[1].voice.lang, 'fr-FR');
 """
-    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=root, capture_output=True, text=True, timeout=30)
+    proc = subprocess.run([node, "--input-type=module", "-e", script], cwd=root, capture_output=True, text=True, check=False, timeout=30)
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
@@ -810,7 +810,7 @@ def test_wave7b2_mobile_tablet_layout_bar_offsets_and_rtl_isolation(tmp_path: Pa
               Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
             """)
 
-            # 1. Mobile (390x844) library: check pair-swap >= 32x32, synced --topbar-h, aligned .activity, zero horizontal overflow
+            # 1. Mobile (390x844) library: check pair-swap >= 32x32, static topbar (--topbar-h = 0), full-height .activity, zero horizontal overflow
             page.goto(f"http://127.0.0.1:{port}/#/library", wait_until="networkidle")
             page.wait_for_selector("#pair-swap")
             page.wait_for_timeout(150)
@@ -832,6 +832,7 @@ def test_wave7b2_mobile_tablet_layout_bar_offsets_and_rtl_isolation(tmp_path: Pa
               return {
                 docScrollW: document.documentElement.scrollWidth,
                 viewportW: window.innerWidth,
+                topbarPos: getComputedStyle(topbar).position,
                 topbarH: Math.round(topbarRect.height),
                 cssTopbarH,
                 activityTop: Math.round(activityTop),
@@ -841,9 +842,10 @@ def test_wave7b2_mobile_tablet_layout_bar_offsets_and_rtl_isolation(tmp_path: Pa
               };
             }""")
             assert mobile_lib["docScrollW"] <= mobile_lib["viewportW"]
-            assert abs(mobile_lib["cssTopbarH"] - mobile_lib["topbarH"]) <= 1
-            assert abs(mobile_lib["activityTop"] - mobile_lib["topbarH"]) <= 1
-            assert abs(mobile_lib["scrimTop"] - mobile_lib["topbarH"]) <= 1
+            assert mobile_lib["topbarPos"] == "static"
+            assert mobile_lib["cssTopbarH"] == 0
+            assert mobile_lib["activityTop"] == 0
+            assert mobile_lib["scrimTop"] == 0
             assert mobile_lib["swapW"] >= 32
             assert mobile_lib["swapH"] >= 32
 
@@ -901,7 +903,8 @@ def test_wave7b2_mobile_tablet_layout_bar_offsets_and_rtl_isolation(tmp_path: Pa
                   return { id: el.id || el.textContent.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom };
                 });
               };
-              const readerBarRect = document.getElementById('reader-bar').getBoundingClientRect();
+              const readerBarEl = document.getElementById('reader-bar');
+              const readerBarRect = readerBarEl.getBoundingClientRect();
               const playerRect = document.getElementById('read-player').getBoundingClientRect();
               const rootStyle = getComputedStyle(document.documentElement);
               return {
@@ -909,6 +912,7 @@ def test_wave7b2_mobile_tablet_layout_bar_offsets_and_rtl_isolation(tmp_path: Pa
                 viewportW: vw,
                 readerControls: checkVisibleControls('#reader-bar'),
                 playerControls: checkVisibleControls('#read-player'),
+                readerBarPos: getComputedStyle(readerBarEl).position,
                 readerBarH: Math.round(readerBarRect.height),
                 cssReaderBarH: parseFloat(rootStyle.getPropertyValue('--reader-bar-h')),
                 playerH: Math.round(playerRect.height),
@@ -922,10 +926,11 @@ def test_wave7b2_mobile_tablet_layout_bar_offsets_and_rtl_isolation(tmp_path: Pa
             assert len(mobile_reader["readerControls"]) >= 9
             for ctrl in mobile_reader["readerControls"]:
                 assert ctrl["left"] >= 0 and ctrl["right"] <= 390, f"Clipped reader control: {ctrl}"
-            assert len(mobile_reader["playerControls"]) >= 7
+            assert len(mobile_reader["playerControls"]) >= 5
             for ctrl in mobile_reader["playerControls"]:
                 assert ctrl["left"] >= 0 and ctrl["right"] <= 390, f"Clipped player control: {ctrl}"
-            assert abs(mobile_reader["cssReaderBarH"] - mobile_reader["readerBarH"]) <= 1
+            assert mobile_reader["readerBarPos"] == "static"
+            assert mobile_reader["cssReaderBarH"] == 0
             assert abs(mobile_reader["cssPlayerH"] - mobile_reader["playerH"]) <= 1
             assert mobile_reader["scrollPadBottom"] >= mobile_reader["playerH"]
             assert mobile_reader["bdiCount"] > 0

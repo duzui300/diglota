@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import sys
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -16,19 +18,116 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
-from sync_extension_assets import EXT_DIR, ROOT, check_assets  # noqa: E402
+from sync_extension_assets import EXT_DIR, ICON_SIZES, ROOT, SYNC_MAP, check_assets  # noqa: E402
 
 DIST_DIR = ROOT / "dist"
-EXCLUDED_NAMES = frozenset({".DS_Store", "Thumbs.db", "__pycache__", "README.md"})
-EXCLUDED_SUFFIXES = frozenset({".pyc", ".pyo", ".md"})
+IGNORED_NON_PACKAGED_NAMES = frozenset({".DS_Store", "Thumbs.db", "__pycache__"})
+IGNORED_NON_PACKAGED_SUFFIXES = frozenset({".pyc", ".pyo", ".md"})
 VALID_BROWSERS = ("chrome", "firefox")
 UNSAFE_CSP_DIRECTIVES = ("unsafe-eval", "unsafe-inline")
+VALIDATED_HTML_PAGES = ("popup.html", "options.html")
+
+ALLOWED_ROOT_FILES = frozenset(
+    {
+        "manifest.json",
+        "service-worker.js",
+        "capture.js",
+        "popup.html",
+        "popup.js",
+        "popup.css",
+        "options.html",
+        "options.js",
+    }
+)
+ALLOWED_LIB_FILES = frozenset(
+    {
+        "lib/capture-bridge.js",
+        "lib/contracts.js",
+        "lib/import-pipeline.js",
+        "lib/payload.js",
+        "lib/popup-capture.js",
+        "lib/popup-jobs.js",
+        "lib/popup-pair.js",
+        "lib/server.js",
+        "lib/sw-context-menu.js",
+        "lib/sw-jobs.js",
+        "lib/sw-router.js",
+    }
+)
+ALLOWED_ICON_FILES = frozenset(f"icons/icon-{size}.png" for size in ICON_SIZES)
+ALLOWED_VENDOR_FILES = frozenset(dst.relative_to(EXT_DIR).as_posix() for _src, dst in SYNC_MAP)
+ALLOWED_FILES = ALLOWED_ROOT_FILES | ALLOWED_LIB_FILES | ALLOWED_ICON_FILES | ALLOWED_VENDOR_FILES
 
 
-def _should_skip(path: Path) -> bool:
-    if any(part in EXCLUDED_NAMES for part in path.parts):
+def _is_ignored_non_packaged(path: Path) -> bool:
+    if any(part in IGNORED_NON_PACKAGED_NAMES for part in path.parts):
         return True
-    return path.suffix.lower() in EXCLUDED_SUFFIXES
+    return path.suffix.lower() in IGNORED_NON_PACKAGED_SUFFIXES
+
+
+def _collect_extension_files(ext_dir: Path) -> list[Path]:
+    """Collect allowlisted extension files and fail on any unexpected file."""
+    allowed: list[Path] = []
+    unexpected: list[str] = []
+    for path in sorted(ext_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(ext_dir)
+        if _is_ignored_non_packaged(rel):
+            continue
+        rel_posix = rel.as_posix()
+        if rel_posix not in ALLOWED_FILES:
+            unexpected.append(rel_posix)
+            continue
+        allowed.append(path)
+    if unexpected:
+        raise ValueError(
+            "Unexpected unallowlisted file(s) in extension directory:\n  - "
+            + "\n  - ".join(unexpected)
+        )
+    return allowed
+
+
+class _HtmlAssetRefParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.refs: list[tuple[str, str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "").strip() for k, v in attrs}
+        t = tag.lower()
+        if t == "script" and attr_map.get("src"):
+            self.refs.append(("script", "src", attr_map["src"]))
+        elif t == "link" and attr_map.get("href"):
+            self.refs.append(("link", "href", attr_map["href"]))
+        elif t == "img" and attr_map.get("src"):
+            self.refs.append(("img", "src", attr_map["src"]))
+
+
+def _is_external_ref(raw: str) -> bool:
+    low = raw.lower()
+    return low.startswith(
+        ("http://", "https://", "data:", "blob:", "chrome-extension://", "moz-extension://", "//", "#")
+    )
+
+
+def _collect_html_asset_refs(html_path: Path, rel_html_posix: str) -> list[tuple[str, str]]:
+    parser = _HtmlAssetRefParser()
+    parser.feed(html_path.read_text(encoding="utf-8"))
+    base_dir = posixpath.dirname(rel_html_posix)
+    out: list[tuple[str, str]] = []
+    for tag, attr, raw in parser.refs:
+        if not raw or _is_external_ref(raw):
+            continue
+        cleaned = raw.split("#", 1)[0].split("?", 1)[0].strip()
+        if not cleaned:
+            continue
+        joined = cleaned.lstrip("/") if cleaned.startswith("/") else (
+            posixpath.join(base_dir, cleaned) if base_dir else cleaned
+        )
+        normalized = posixpath.normpath(joined).lstrip("./")
+        out.append((f"{rel_html_posix} <{tag} {attr}>", normalized))
+    return out
 
 
 def _manifest_for_browser(manifest: dict[str, Any], browser: str | None) -> dict[str, Any]:
@@ -129,13 +228,28 @@ def _collect_manifest_paths(manifest: dict[str, Any]) -> list[tuple[str, str]]:
     return refs
 
 
-def _validate_manifest(manifest: dict[str, Any], staged_paths: set[str]) -> None:
-    """Validate manifest asset paths and CSP before writing the extension zip."""
+def _validate_manifest(
+    manifest: dict[str, Any],
+    staged_paths: set[str],
+    ext_dir: Path | None = None,
+) -> None:
+    """Validate manifest asset paths, HTML asset references, and CSP before writing the extension zip."""
     errors: list[str] = []
 
     for field_name, rel_path in _collect_manifest_paths(manifest):
         if rel_path not in staged_paths:
             errors.append(f"manifest field {field_name!r} references missing asset {rel_path!r}")
+
+    root_dir = ext_dir if ext_dir is not None else EXT_DIR
+    for html_page in VALIDATED_HTML_PAGES:
+        if html_page not in staged_paths:
+            continue
+        html_path = root_dir / html_page
+        if not html_path.is_file():
+            continue
+        for ref_source, rel_target in _collect_html_asset_refs(html_path, html_page):
+            if rel_target not in staged_paths:
+                errors.append(f"{ref_source} references missing asset {rel_target!r}")
 
     csp = manifest.get("content_security_policy")
     csp_entries: list[tuple[str, str]] = []
@@ -156,7 +270,7 @@ def _validate_manifest(manifest: dict[str, Any], staged_paths: set[str]) -> None
         raise ValueError("Invalid extension manifest:\n  - " + "\n  - ".join(errors))
 
 
-def build_extension_zip(output_dir: Path = DIST_DIR, browser: str | None = None) -> Path:
+def _stage_and_validate(browser: str | None = None) -> tuple[dict[str, Any], str, list[Path]]:
     if browser is not None and browser not in VALID_BROWSERS:
         raise ValueError(f"Unsupported browser target: {browser!r} (expected one of {VALID_BROWSERS})")
 
@@ -171,12 +285,14 @@ def build_extension_zip(output_dir: Path = DIST_DIR, browser: str | None = None)
     effective_manifest = _manifest_for_browser(manifest, browser)
     version = str(effective_manifest.get("version") or "0.0.0").strip()
 
-    files = sorted(
-        path for path in EXT_DIR.rglob("*")
-        if path.is_file() and not _should_skip(path.relative_to(EXT_DIR))
-    )
+    files = _collect_extension_files(EXT_DIR)
     staged_paths = {path.relative_to(EXT_DIR).as_posix() for path in files}
-    _validate_manifest(effective_manifest, staged_paths)
+    _validate_manifest(effective_manifest, staged_paths, ext_dir=EXT_DIR)
+    return effective_manifest, version, files
+
+
+def build_extension_zip(output_dir: Path = DIST_DIR, browser: str | None = None) -> Path:
+    effective_manifest, version, files = _stage_and_validate(browser=browser)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     suffix = f"-{browser}" if browser else ""
@@ -206,8 +322,20 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional browser-specific manifest target (default: universal archive).",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate asset sync, allowlist, manifest, and HTML asset references without writing a zip.",
+    )
     args = parser.parse_args(argv)
     targets: list[str | None] = list(VALID_BROWSERS) if args.browser == "all" else [args.browser]
+    if args.check:
+        check_targets: list[str | None] = list(VALID_BROWSERS) if args.browser in (None, "all") else [args.browser]
+        for target in check_targets:
+            _manifest, version, files = _stage_and_validate(browser=target)
+            label = target or "universal"
+            print(f"ok ({label}): version={version}, {len(files)} allowlisted files")
+        return 0
     for target in targets:
         archive = build_extension_zip(browser=target)
         print(f"built {archive.relative_to(ROOT)} ({archive.stat().st_size} bytes)")

@@ -44,3 +44,347 @@ describe('palette.js scoreMatch', () => {
     assert.equal(scoreMatch('open zzzz', 'open settings', 'open settings config'), 0);
   });
 });
+
+describe('palette.js interactive DOM and state flows', () => {
+  function makeMockNode(tag = 'div', id = '') {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      id,
+      hidden: false,
+      disabled: false,
+      checked: true,
+      value: '',
+      textContent: '',
+      _innerHTML: '',
+      dataset: {},
+      children: [],
+      style: {},
+      focused: false,
+      scrolled: false,
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        const fns = listeners.get(type) || [];
+        for (const fn of fns) fn(event);
+      },
+      focus() { this.focused = true; },
+      scrollIntoView() { this.scrolled = true; },
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      closest(sel) {
+        if (sel === '[data-palette-idx]' && this.dataset.paletteIdx !== undefined) return this;
+        return null;
+      },
+      querySelector(sel) {
+        if (sel.startsWith('#')) {
+          const targetId = sel.slice(1);
+          if (this.id === targetId) return this;
+          for (const ch of this.children) {
+            const found = ch.querySelector?.(sel);
+            if (found) return found;
+          }
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '.palette-item') return this._paletteRows || [];
+        return [];
+      },
+      get innerHTML() { return this._innerHTML; },
+      set innerHTML(val) {
+        this._innerHTML = String(val);
+        if (this.id === 'palette-results') {
+          const rows = [];
+          const regex = /id="(palette-opt-(\d+))"[^>]*data-palette-idx="(\d+)"/g;
+          let m;
+          while ((m = regex.exec(this._innerHTML)) !== null) {
+            const row = makeMockNode('button', m[1]);
+            row.dataset.paletteIdx = m[3];
+            rows.push(row);
+          }
+          this._paletteRows = rows;
+        }
+      },
+    };
+    return node;
+  }
+
+  it('opens, fetches lessons/words, filters, navigates with keyboard/mouse, runs actions, and toggles shortcuts modal', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevLoc = globalThis.location;
+    const prevFetch = globalThis.fetch;
+    const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+    const {
+      closePalette,
+      invalidatePaletteCache,
+      isPaletteOpen,
+      openPalette,
+      openShortcutsModal,
+      registerPaletteActions,
+    } = await import('../../packages/ui/static/js/components/palette.js');
+    const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
+
+    const byId = new Map();
+    const paletteInput = makeMockNode('input', 'palette-input');
+    const paletteResults = makeMockNode('div', 'palette-results');
+    const modal = makeMockNode('div', 'modal');
+    modal.hidden = true;
+    const modalTitle = makeMockNode('h2', 'modal-title');
+    const modalBody = makeMockNode('div', 'modal-body');
+    const modalClose = makeMockNode('button', 'modal-close');
+    const shortcutsToggle = makeMockNode('input', 'shortcuts-enabled-toggle');
+    shortcutsToggle.checked = true;
+    const shortcutsGrid = makeMockNode('div', 'shortcuts-grid');
+    const toastHost = makeMockNode('div', 'toast-host');
+    const srLive = makeMockNode('div', 'sr-live');
+
+    for (const el of [
+      paletteInput, paletteResults, modal, modalTitle, modalBody, modalClose,
+      shortcutsToggle, shortcutsGrid, toastHost, srLive,
+    ]) {
+      byId.set(`#${el.id}`, el);
+    }
+
+    const body = makeMockNode('body', 'body');
+    body.appendChild = (child) => {
+      body.children.push(child);
+      if (child.id) byId.set(`#${child.id}`, child);
+      if (child.id === 'palette') {
+        child.children.push(paletteInput, paletteResults);
+      }
+      return child;
+    };
+
+    const doc = {
+      body,
+      activeElement: null,
+      documentElement: { dataset: {}, lang: 'en' },
+      createElement(tag) {
+        return makeMockNode(tag);
+      },
+      querySelector(sel) {
+        if (sel === '.modal-card') return modal;
+        return byId.get(sel) || null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '.palette-item') return paletteResults._paletteRows || [];
+        return [];
+      },
+      getElementById(id) {
+        return byId.get(`#${id}`) || null;
+      },
+    };
+
+    let fetchFail = false;
+    globalThis.document = doc;
+    globalThis.window = {
+      matchMedia: () => ({ matches: false }),
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+    };
+    globalThis.location = { hash: '#/read/demo-article', origin: 'http://127.0.0.1:8787' };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { platform: 'MacIntel', userAgent: 'Mac' },
+    });
+    const jsonResp = (obj, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify(obj),
+      json: async () => obj,
+    });
+    globalThis.fetch = async (url) => {
+      if (fetchFail) throw new Error('network down');
+      if (String(url).includes('/api/library')) {
+        return jsonResp({
+          articles: [
+            {
+              slug: 'cafe-story',
+              title: 'Cafe Story',
+              author: 'Ana',
+              level: 'B1',
+              coverage: { text: { types: 10, token_ratio: 0.72 } },
+              stats: { target_ratio: 0.35 },
+            },
+            {
+              slug: 'train-ride',
+              title: 'Train Ride',
+              level: 'A2',
+              stats: { target_ratio: 0.25 },
+            },
+          ],
+        });
+      }
+      if (String(url).includes('/api/words')) {
+        return jsonResp({
+          words: [
+            { id: 1, term: 'ventana', gloss: 'window', stage: 'learning', lemma: 'ventana' },
+          ],
+        });
+      }
+      return jsonResp({ ok: true, active: 'en-ja' });
+    };
+
+    try {
+      hydrateLanguage({
+        active: 'en-es',
+        pairs: [
+          { id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+          { id: 'en-ja', base: { code: 'en', name: 'English' }, target: { code: 'ja', name: 'Japanese' } },
+        ],
+      });
+
+      const triggered = [];
+      registerPaletteActions({
+        openImport: () => triggered.push('import'),
+        openSettings: () => triggered.push('settings'),
+        openCardsWithQuery: (q) => triggered.push(`cards:${q}`),
+      });
+
+      invalidatePaletteCache('all');
+      assert.equal(isPaletteOpen(), false);
+      openPalette();
+      assert.equal(isPaletteOpen(), true);
+      assert.equal(paletteInput.focused, true);
+
+      // Wait for library & words promises to settle and re-render
+      await new Promise((r) => setTimeout(r, 20));
+      assert.match(paletteResults.innerHTML, /Cafe Story/);
+      assert.match(paletteResults.innerHTML, /72% known/);
+      assert.match(paletteResults.innerHTML, /25% Spanish/);
+      assert.match(paletteResults.innerHTML, /ventana/);
+      assert.match(paletteResults.innerHTML, /Read article aloud/);
+
+      const paletteEl = byId.get('#palette');
+      // Keyboard navigation: ArrowDown, ArrowUp, mousemove, focusin
+      paletteEl.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+      paletteEl.dispatch('keydown', { key: 'ArrowUp', preventDefault() {} });
+      const rows = paletteResults._paletteRows;
+      assert.ok(rows.length > 2);
+      paletteEl.dispatch('mousemove', { target: rows[1] });
+      paletteEl.dispatch('focusin', { target: rows[2] });
+
+      // Filter to empty match
+      paletteInput.value = 'zzzz-no-match';
+      paletteInput.dispatch('input');
+      assert.match(paletteResults.innerHTML, /Nothing matches/);
+      assert.equal(paletteInput.getAttribute('aria-expanded'), 'false');
+
+      // Filter to a word and press Enter
+      paletteInput.value = 'ventana';
+      paletteInput.dispatch('input');
+      assert.equal(paletteInput.getAttribute('aria-expanded'), 'true');
+      paletteEl.dispatch('keydown', { key: 'Enter', target: paletteInput, preventDefault() {} });
+      assert.equal(isPaletteOpen(), false);
+      assert.deepEqual(triggered, ['cards:ventana']);
+
+      // Reopen, click backdrop to close, reopen and press Escape
+      openPalette();
+      paletteEl.dispatch('click', { target: paletteEl });
+      assert.equal(isPaletteOpen(), false);
+
+      openPalette();
+      let escStopped = false;
+      paletteEl.dispatch('keydown', {
+        key: 'Escape',
+        preventDefault() {},
+        stopPropagation() { escStopped = true; },
+      });
+      assert.equal(escStopped, true);
+      assert.equal(isPaletteOpen(), false);
+
+      // Reopen, filter to import action and click row
+      openPalette();
+      paletteInput.value = 'weave a lesson';
+      paletteInput.dispatch('input');
+      paletteEl.dispatch('click', { target: paletteResults._paletteRows[0] });
+      assert.ok(triggered.includes('import'));
+
+      // openShortcutsModal renders macOS modifier and toggles shortcutsEnabled pref
+      openShortcutsModal();
+      assert.match(modalBody.innerHTML, /⌘/);
+      shortcutsToggle.checked = false;
+      shortcutsToggle.dispatch('change');
+      assert.equal(shortcutsGrid.classList.contains('is-muted'), true);
+
+      // Invalidate cache & test API failure path gracefully falls back to empty lists
+      invalidatePaletteCache('lessons');
+      invalidatePaletteCache('words');
+      fetchFail = true;
+      openPalette();
+      await new Promise((r) => setTimeout(r, 20));
+      closePalette();
+      assert.equal(isPaletteOpen(), false);
+
+      // Verify act-read-aloud labels and keywords across all 4 reader states
+      const { reader } = await import('../../packages/ui/static/js/lib/speech.js');
+      const prevState = reader.state;
+      try {
+        reader.state = 'loading';
+        openPalette();
+        assert.match(paletteResults.innerHTML, /Cancel loading read aloud/);
+        paletteInput.value = 'cancel';
+        paletteInput.dispatch('input');
+        assert.match(paletteResults.innerHTML, /Cancel loading read aloud/);
+        paletteInput.value = 'stop';
+        paletteInput.dispatch('input');
+        assert.match(paletteResults.innerHTML, /Cancel loading read aloud/);
+        closePalette();
+
+        reader.state = 'playing';
+        openPalette();
+        assert.match(paletteResults.innerHTML, /Pause read aloud/);
+        closePalette();
+
+        reader.state = 'paused';
+        openPalette();
+        assert.match(paletteResults.innerHTML, /Resume read aloud/);
+        paletteInput.value = 'resume';
+        paletteInput.dispatch('input');
+        assert.match(paletteResults.innerHTML, /Resume read aloud/);
+        closePalette();
+
+        reader.state = 'idle';
+        openPalette();
+        assert.match(paletteResults.innerHTML, /Read article aloud/);
+        closePalette();
+      } finally {
+        reader.state = prevState;
+      }
+    } finally {
+      invalidatePaletteCache('all');
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.fetch = prevFetch;
+      if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+      else delete globalThis.navigator;
+    }
+  });
+});

@@ -1,9 +1,11 @@
-import { $, announce, clearFieldError, escapeHtml, toast } from '../lib/dom.js';
+import { $, announce, clearFieldError, escapeHtml } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
 import { getLanguagePair, pairLabel } from '../lib/language.js';
 import { closeModal } from '../components/overlays.js';
+import { buildShareWarnings } from './share-modal.js';
 
 export const MIN_SOURCE_WORDS = 120;
 
@@ -49,23 +51,23 @@ export async function doOfflineDiglotImport(
   }
 }
 
-async function renderDiglotCallout(diglotCallout, rawText, findPairById, { signal = null, isCurrent = () => true } = {}) {
-  let inspectedShare = null;
-  try {
-    inspectedShare = await api('/api/transfer/inspect', {
-      method: 'POST',
-      ...(signal ? { signal } : {}),
-      body: { text: rawText },
-    });
-  } catch (err) {
-    if (err?.name === 'AbortError' || !isCurrent()) return;
-    inspectedShare = null;
+function paintDiglotCallout(diglotCallout, inspectedShare, rawText, findPairById, { silent = false } = {}) {
+  if (!diglotCallout) return;
+  if (!inspectedShare?.ok) {
+    diglotCallout.hidden = true;
+    diglotCallout.innerHTML = '';
+    return;
   }
-  if (!isCurrent()) return;
-  const lessonPairId = inspectedShare?.ok ? inspectedShare.language_pair : null;
+  const lessonPairId = inspectedShare.language_pair || null;
   const lessonPair = lessonPairId ? findPairById(lessonPairId) : null;
-  const isCrossPair = Boolean(lessonPairId && lessonPairId !== getLanguagePair().id);
+  const activePair = getLanguagePair();
+  const isCrossPair = Boolean(lessonPairId && lessonPairId !== activePair.id);
   const lessonPairName = lessonPair ? pairLabel(lessonPair) : (lessonPairId || '');
+  const warningsHtml = buildShareWarnings(inspectedShare, {
+    isCrossPair,
+    lessonPairName,
+    activePair,
+  });
 
   diglotCallout.hidden = false;
   diglotCallout.innerHTML = `
@@ -82,12 +84,23 @@ async function renderDiglotCallout(diglotCallout, rawText, findPairById, { signa
              <button type="button" class="btn sm" id="import-diglot-direct">Import only</button>`
           : '<button type="button" class="btn primary sm" id="import-diglot-direct">Import offline</button>'}
       </div>
-    </div>`;
+    </div>
+    ${warningsHtml}`;
 
-  const calloutSummary = isCrossPair
-    ? `Ready-made lesson detected${lessonPairName ? ` (${lessonPairName})` : ''}. This lesson uses ${lessonPairName}. Import and switch pairs so it appears in your library right away.`
-    : `Ready-made lesson detected${lessonPairName ? ` (${lessonPairName})` : ''}. Import directly into your library with no AI model needed.`;
-  announce(calloutSummary, { politeness: 'polite' });
+  if (!silent) {
+    const summaryParts = [
+      isCrossPair
+        ? `Ready-made lesson detected${lessonPairName ? ` (${lessonPairName})` : ''}. This lesson uses ${lessonPairName}. Import and switch pairs so it appears in your library right away.`
+        : `Ready-made lesson detected${lessonPairName ? ` (${lessonPairName})` : ''}. Import directly into your library with no AI model needed.`,
+    ];
+    if (inspectedShare.intact === false) {
+      summaryParts.push('This lesson was edited after export.');
+    }
+    if (inspectedShare.duplicate?.title) {
+      summaryParts.push(`Already in your library: matches ${inspectedShare.duplicate.title}.`);
+    }
+    announce(summaryParts.join(' '), { politeness: 'polite' });
+  }
 
   const switchBtn = $('#import-diglot-switch', diglotCallout);
   if (switchBtn) {
@@ -99,6 +112,41 @@ async function renderDiglotCallout(diglotCallout, rawText, findPairById, { signa
     directBtn.addEventListener('click', () =>
       doOfflineDiglotImport(directBtn, rawText, { switchPair: false, lessonPairId }));
   }
+  const dupLink = $('.panel.duplicate a', diglotCallout);
+  if (dupLink) {
+    dupLink.addEventListener('click', () => closeModal());
+  }
+}
+
+async function renderDiglotCallout(
+  diglotCallout,
+  rawText,
+  state,
+  findPairById,
+  { signal = null, isCurrent = () => true } = {},
+) {
+  let inspectedShare = null;
+  try {
+    inspectedShare = await api('/api/transfer/inspect', {
+      method: 'POST',
+      ...(signal ? { signal } : {}),
+      body: { text: rawText },
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError' || !isCurrent()) return;
+    inspectedShare = null;
+  }
+  if (!isCurrent()) return;
+  if (!inspectedShare?.ok) {
+    state.inspectedShare = null;
+    state.inspectedShareText = '';
+    diglotCallout.hidden = true;
+    diglotCallout.innerHTML = '';
+    return;
+  }
+  state.inspectedShare = inspectedShare;
+  state.inspectedShareText = rawText;
+  paintDiglotCallout(diglotCallout, inspectedShare, rawText, findPairById);
 }
 
 function populateChapterOptions(chapterSelect, chapterField, chapters) {
@@ -146,32 +194,44 @@ function ensureChapterDescribedBy(chapterSelect, chapterPreview) {
   }
 }
 
-function selectChapterFromState(state, idx, { chapterSelect, chapterPreview, resetSubmitButton }) {
+function selectChapterFromState(state, idx, { dropzone = null, chapterSelect, chapterPreview, resetSubmitButton }) {
   const chapters = state.extractedDoc?.chapters;
   if (!chapters || !chapters.length) return;
   const chapter = chapters[idx] || chapters[0];
+  const isMultiChapter = chapters.length > 1;
   state.selectedChapterText = chapter.text || '';
   const words = Number(chapter.words || 0);
   state.chapterTooShort = words < MIN_SOURCE_WORDS;
   const titleInput = $('#import-title');
   if (titleInput) {
-    titleInput.value = chapters.length > 1
+    titleInput.value = isMultiChapter
       ? `${state.extractedDoc.title}: ${chapter.title}`
       : (chapter.title || state.extractedDoc.title || '');
   }
   if (state.chapterTooShort) {
-    const warningText = `Too short to weave (${words.toLocaleString()} words — minimum ${MIN_SOURCE_WORDS} words required). Pick another chapter.`;
+    const actionHint = isMultiChapter ? 'Pick another chapter.' : 'Choose a longer file.';
+    const warningText = `Too short to weave (${words.toLocaleString()} words — minimum ${MIN_SOURCE_WORDS} words required). ${actionHint}`;
     if (chapterPreview) {
       chapterPreview.hidden = false;
       chapterPreview.innerHTML = `<span class="import-chapter-warn">${escapeHtml(warningText)}</span>`;
     }
-    if (chapterSelect && typeof chapterSelect.setAttribute === 'function') {
-      chapterSelect.setAttribute('aria-invalid', 'true');
+    const invalidTarget = isMultiChapter ? chapterSelect : dropzone;
+    const otherTarget = isMultiChapter ? dropzone : chapterSelect;
+    if (invalidTarget && typeof invalidTarget.setAttribute === 'function') {
+      invalidTarget.setAttribute('aria-invalid', 'true');
+    }
+    if (otherTarget && typeof otherTarget.removeAttribute === 'function') {
+      otherTarget.removeAttribute('aria-invalid');
     }
     ensureChapterDescribedBy(chapterSelect, chapterPreview);
+    if (!isMultiChapter) ensureChapterDescribedBy(dropzone, chapterPreview);
+    announce(warningText, { politeness: 'assertive' });
   } else {
     if (chapterSelect && typeof chapterSelect.removeAttribute === 'function') {
       chapterSelect.removeAttribute('aria-invalid');
+    }
+    if (dropzone && typeof dropzone.removeAttribute === 'function') {
+      dropzone.removeAttribute('aria-invalid');
     }
     ensureChapterDescribedBy(chapterSelect, chapterPreview);
     if (chapterPreview) {
@@ -199,10 +259,15 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
   clearFieldError(els.dropzone, $('#import-file-error'));
   clearFieldError(els.chapterSelect, $('#import-file-error'));
   ensureChapterDescribedBy(els.chapterSelect, els.chapterPreview);
-  if (els.chapterPreview) els.chapterPreview.textContent = '';
+  if (els.chapterPreview) {
+    els.chapterPreview.hidden = true;
+    els.chapterPreview.textContent = '';
+  }
   state.extractedDoc = null;
   state.selectedChapterText = '';
   state.chapterTooShort = false;
+  state.inspectedShare = null;
+  state.inspectedShareText = '';
   resetSubmitButton();
   if (els.chapterField) els.chapterField.hidden = true;
   if (els.diglotCallout) { els.diglotCallout.hidden = true; els.diglotCallout.innerHTML = ''; }
@@ -229,6 +294,7 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
     }
     populateChapterOptions(els.chapterSelect, els.chapterField, chapters);
     selectChapterFromState(state, 0, {
+      dropzone: els.dropzone,
       chapterSelect: els.chapterSelect,
       chapterPreview: els.chapterPreview,
       resetSubmitButton,
@@ -238,7 +304,7 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
     const looksDiglot = Boolean(data.is_diglot)
       || (data.kind === 'md' && (rawText.includes('diglot/1') || /^##\s+Read\b/m.test(rawText)));
     if (looksDiglot && els.diglotCallout) {
-      await renderDiglotCallout(els.diglotCallout, rawText, findPairById, {
+      await renderDiglotCallout(els.diglotCallout, rawText, state, findPairById, {
         signal: controller?.signal || null,
         isCurrent,
       });
@@ -267,6 +333,8 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     extractedDoc: null,
     selectedChapterText: '',
     chapterTooShort: false,
+    inspectedShare: null,
+    inspectedShareText: '',
     fileSeq: 0,
     abortController: null,
   };
@@ -276,6 +344,7 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     els.chapterSelect.addEventListener('change', () => {
       clearFieldError(els.chapterSelect, $('#import-file-error'));
       selectChapterFromState(state, Number(els.chapterSelect.value) || 0, {
+        dropzone: els.dropzone,
         chapterSelect: els.chapterSelect,
         chapterPreview: els.chapterPreview,
         resetSubmitButton,
@@ -301,5 +370,10 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     dropzone: els.dropzone,
     getSelectedText: () => state.selectedChapterText,
     isChapterTooShort: () => state.chapterTooShort,
+    refreshPairState: () => {
+      if (state.inspectedShare && state.inspectedShareText && els.diglotCallout) {
+        paintDiglotCallout(els.diglotCallout, state.inspectedShare, state.inspectedShareText, findPairById, { silent: true });
+      }
+    },
   };
 }

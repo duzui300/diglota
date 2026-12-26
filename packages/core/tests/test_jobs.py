@@ -338,3 +338,121 @@ def test_unsubscribing_stops_delivery(manager):
     manager.submit(kind="test", title="ignored", work=lambda p: {})
     time.sleep(0.3)
     assert channel.empty()
+
+
+def test_async_put_handles_queue_full_with_and_without_callback(caplog):
+    import asyncio
+
+    from app.jobs import _async_put
+
+    async def scenario():
+        q: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
+        _async_put(q, "first")
+        assert q.get_nowait() == "first"
+
+        q.put_nowait("full")
+        called: list[str] = []
+        _async_put(q, "dropped-1", on_full=lambda: called.append("dropped"))
+        assert called == ["dropped"]
+
+        with caplog.at_level("WARNING", logger="diglot.jobs"):
+            _async_put(q, "dropped-2")
+        assert any("dropped event for slow async subscriber" in r.getMessage() for r in caplog.records)
+
+    asyncio.run(scenario())
+
+
+def test_async_event_stream_update_heartbeat_stop_and_backpressure():
+    import asyncio
+    import json
+
+    from app.jobs import Job
+
+    async def scenario():
+        mgr = JobManager(workers=1)
+        try:
+            # 1. Snapshot, heartbeat on timeout, live publish fan-out, and stop wakeup
+            stream = mgr.async_event_stream(heartbeat=0.02)
+            first = await anext(stream)
+            assert first.startswith("data: ")
+            assert json.loads(first.removeprefix("data: "))["type"] == "snapshot"
+
+            heartbeat = await anext(stream)
+            assert heartbeat == ": keep-alive\n\n"
+
+            job = Job(id="job-async-1", kind="test", title="async live")
+            mgr.publish(job)
+            update = await anext(stream)
+            assert update.startswith("data: ")
+            payload = json.loads(update.removeprefix("data: "))
+            assert payload["type"] == "job"
+            assert payload["job"]["id"] == "job-async-1"
+
+            # Fill an async subscriber queue to trigger QueueFull backpressure recording
+            loop = asyncio.get_running_loop()
+            slow_q = mgr.subscribe_async(loop)
+            for i in range(slow_q.maxsize):
+                slow_q.put_nowait(f"fill-{i}")
+            mgr.publish(job)
+            await asyncio.sleep(0)
+            assert mgr.dropped_events >= 1
+            mgr.unsubscribe_async(loop, slow_q)
+
+            # stop() wakes the async stream cleanly
+            mgr.stop()
+            with pytest.raises(StopAsyncIteration):
+                await anext(stream)
+        finally:
+            mgr.stop()
+
+    asyncio.run(scenario())
+
+
+def test_async_event_stream_disconnect_branches_and_runtime_error_tolerance():
+    import asyncio
+
+    from app.jobs import Job
+
+    class _DisconnectRequest:
+        def __init__(self, sequence: list[bool]) -> None:
+            self._seq = list(sequence)
+
+        async def is_disconnected(self) -> bool:
+            return self._seq.pop(0) if self._seq else True
+
+    class _BrokenLoop:
+        def is_closed(self) -> bool:
+            return False
+
+        def call_soon_threadsafe(self, *_args, **_kwargs) -> None:
+            raise RuntimeError("Event loop is closed")
+
+    async def scenario():
+        mgr = JobManager(workers=1)
+        try:
+            # 1. Disconnect immediately before waiting
+            req_immediate = _DisconnectRequest([True])
+            chunks_immediate = [
+                chunk async for chunk in mgr.async_event_stream(heartbeat=0.05, request=req_immediate)
+            ]
+            assert len(chunks_immediate) == 1
+            assert '"snapshot"' in chunks_immediate[0]
+
+            # 2. Disconnect detected after heartbeat timeout
+            req_after_timeout = _DisconnectRequest([False, True])
+            chunks_timeout = [
+                chunk async for chunk in mgr.async_event_stream(heartbeat=0.02, request=req_after_timeout)
+            ]
+            assert len(chunks_timeout) == 1
+            assert '"snapshot"' in chunks_timeout[0]
+
+            # 3. RuntimeError from a broken loop during publish() and stop() is ignored
+            broken_q: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
+            mgr._async_subscribers.add((_BrokenLoop(), broken_q))  # type: ignore[arg-type]
+            mgr.publish(Job(id="job-err", kind="test", title="broken loop"))
+            mgr.stop()
+        finally:
+            mgr.stop()
+
+    asyncio.run(scenario())
+

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   STORAGE_SERVER_KEY,
   STORAGE_THEME_KEY,
+  bootOptionsPage,
   createOptionsController,
 } from '../../packages/extension/options.js';
 
@@ -325,15 +326,17 @@ describe('packages/extension/options.js controller', () => {
     assert.equal(prevented, true);
     assert.equal(h.storage[STORAGE_SERVER_KEY], 'http://127.0.0.1:9000');
 
-    // handleTest sets disabled + aria-busy="true" while probing and calls setFieldError on failure
+    // handleTest sets aria-disabled="true" + aria-busy="true" while probing (preserving focus) and calls setFieldError on failure
     const testPromise = testBtn.click();
     await probeStarted;
-    assert.equal(testBtn.disabled, true);
+    assert.equal(testBtn.disabled, false);
+    assert.equal(testBtn.getAttribute('aria-disabled'), 'true');
     assert.equal(testBtn.getAttribute('aria-busy'), 'true');
 
     releaseProbe();
     await testPromise;
     assert.equal(testBtn.disabled, false);
+    assert.equal(testBtn.getAttribute('aria-disabled'), null);
     assert.equal(testBtn.getAttribute('aria-busy'), null);
     assert.equal(input.getAttribute('aria-invalid'), 'true');
     assert.equal(input.getAttribute('aria-describedby'), 'server-url-help status-msg');
@@ -377,8 +380,7 @@ describe('packages/extension/options.js controller', () => {
     };
 
     try {
-      await import(`../../packages/extension/options.js?bootdiag=${Date.now()}`);
-      await new Promise((r) => setTimeout(r, 20));
+      await bootOptionsPage();
 
       assert.equal(typeof listeners.get('error')?.[0], 'function', 'options boot should install error listener');
       assert.equal(typeof listeners.get('unhandledrejection')?.[0], 'function', 'options boot should install unhandledrejection listener');
@@ -395,5 +397,139 @@ describe('packages/extension/options.js controller', () => {
       globalThis.removeEventListener = prevRemoveEventListener;
       clearRecentErrors();
     }
+  });
+
+  it('renders, copies, and clears diagnostics and handles clipboard/storage error paths', async () => {
+    const { clearRecentErrors, logError, logWarn } = await import('../../packages/extension/vendor/diag.js');
+    clearRecentErrors();
+
+    const diagList = createMockElement('diag-list');
+    diagList.innerHTML = '';
+    const diagCount = createMockElement('diag-count');
+    const diagStatus = createMockElement('diag-status-msg', { hidden: true });
+    const copyDiagBtn = createMockElement('btn-copy-diag');
+    const clearDiagBtn = createMockElement('btn-clear-diag');
+
+    const storage = {};
+    let failSet = false;
+    const elements = new Map([
+      ['#server-url', createMockElement('server-url')],
+      ['#status-msg', createMockElement('status-msg', { hidden: true })],
+      ['#ext-id', createMockElement('ext-id')],
+      ['#btn-save', createMockElement('btn-save')],
+      ['#btn-reset', createMockElement('btn-reset')],
+      ['#btn-copy-id', createMockElement('btn-copy-id')],
+      ['#diag-count', diagCount],
+      ['#diag-list', diagList],
+      ['#diag-status-msg', diagStatus],
+      ['#btn-copy-diag', copyDiagBtn],
+      ['#btn-clear-diag', clearDiagBtn],
+      ['#server-form', createMockElement('server-form')],
+    ]);
+
+    const copied = [];
+    let clipboardMode = 'ok';
+    const doc = {
+      documentElement: { dataset: {} },
+      querySelector: (sel) => elements.get(sel) || null,
+    };
+    const chromeApi = {
+      runtime: { id: '' },
+      storage: {
+        local: {
+          async get() { return { ...storage }; },
+          async set(values) {
+            if (failSet) throw new Error('storage write failed');
+            Object.assign(storage, values);
+          },
+        },
+      },
+    };
+    const nav = {
+      get clipboard() {
+        if (clipboardMode === 'missing') return undefined;
+        return {
+          async writeText(text) {
+            if (clipboardMode === 'throw') throw new Error('denied');
+            copied.push(text);
+          },
+        };
+      },
+    };
+
+    const controller = createOptionsController({
+      doc,
+      win: { matchMedia: () => ({ matches: false }) },
+      chromeApi,
+      nav,
+      discoverServerImpl: async () => ({ ok: true, baseUrl: 'http://127.0.0.1:8787', status: {} }),
+    });
+    controller.bind();
+
+    // Empty diagnostics state
+    controller.renderDiagnostics();
+    assert.equal(diagCount.textContent, '(0 events)');
+    assert.match(diagList.innerHTML, /No recent errors recorded/);
+
+    // Single error + warn entry with requestId and different error message
+    const reqErr = new Error('gateway timeout');
+    reqErr.requestId = 'req-42';
+    logError('extension-options', 'Probe failed', reqErr);
+    controller.renderDiagnostics();
+    assert.equal(diagCount.textContent, '(1 event)');
+    assert.match(diagList.innerHTML, /req:req-42/);
+    assert.match(diagList.innerHTML, /gateway timeout/);
+    assert.match(diagList.innerHTML, /diag-badge err/);
+
+    logWarn('sw', 'Minor warning');
+    controller.renderDiagnostics();
+    assert.equal(diagCount.textContent, '(2 events)');
+    assert.match(diagList.innerHTML, /Minor warning/);
+
+    // Copy diagnostics success
+    await copyDiagBtn.click();
+    assert.equal(copied.length, 1);
+    const parsed = JSON.parse(copied[0]);
+    assert.equal(parsed.source, 'extension-options');
+    assert.equal(parsed.count, 2);
+    assert.equal(diagStatus.className, 'status ok');
+
+    // Copy diagnostics when clipboard API is missing
+    clipboardMode = 'missing';
+    await copyDiagBtn.click();
+    assert.equal(diagStatus.className, 'status err');
+    assert.match(diagStatus.textContent, /Could not copy diagnostics/);
+
+    // Copy diagnostics when clipboard writeText throws
+    clipboardMode = 'throw';
+    await copyDiagBtn.click();
+    assert.equal(diagStatus.className, 'status err');
+
+    // Clear diagnostics
+    await clearDiagBtn.click();
+    assert.equal(diagCount.textContent, '(0 events)');
+    assert.equal(diagStatus.textContent, 'Diagnostics cleared.');
+
+    // handleCopyId returns early when extension ID is empty
+    await controller.handleCopyId();
+    assert.equal(copied.length, 1);
+
+    // handleTest without #btn-test falls back to direct runProbe()
+    await controller.handleTest();
+    assert.match(elements.get('#status-msg').textContent, /Auto-discovered http:\/\/127\.0\.0\.1:8787 \(web\)\./);
+
+    // Form submit catch path and runAsync catch path when storage.set fails
+    failSet = true;
+    await elements.get('#server-form').dispatch('submit', { preventDefault() {} });
+    assert.equal(elements.get('#status-msg').className, 'status err');
+    assert.match(elements.get('#status-msg').textContent, /storage write failed/);
+
+    await elements.get('#btn-reset').click();
+    assert.equal(elements.get('#status-msg').className, 'status err');
+    assert.match(elements.get('#status-msg').textContent, /storage write failed/);
+
+    // setStatus with missing element is a safe no-op
+    controller.setStatus('ignored', 'ok', '#nonexistent-only');
+    clearRecentErrors();
   });
 });

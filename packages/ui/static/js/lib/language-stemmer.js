@@ -5,7 +5,6 @@ import { TRIM_PUNCT_RE, foldForCompare, getTargetStopwordSet } from './language-
 const CONTENT_WORD_SPLIT_RE = /[\s/,(]+/;
 const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/;
 const JA_TOKEN_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]+(?:(?![はをにへのもやでとが])[\u3040-\u309f]){0,5}|[\u30a0-\u30ff\u30fc]+|[\u3040-\u309f\u30fc]{1,3}/g;
-const KO_CONTRACTED_ENDINGS = new Set(['셨다', '셨어요', '셨습니다']);
 
 function longestToken(tokens) {
   return tokens.reduce((best, tok) => (tok.length > best.length ? tok : best), tokens[0]);
@@ -14,7 +13,7 @@ function longestToken(tokens) {
 function extractContentWord(word, profile) {
   const raw = String(word || '').trim();
   if (!raw) return '';
-  if (profile && profile.word_spaced === false) {
+  if (profile && profile.script === 'kana') {
     const normalized = raw.normalize('NFKC');
     const tokens = normalized.match(JA_TOKEN_RE);
     if (!tokens || !tokens.length) return normalized.replace(TRIM_PUNCT_RE, '');
@@ -78,25 +77,37 @@ function hasHangulJongseong(ch) {
 
 function stripHangulSuffixes(text, rules) {
   if (text.length <= 1) return { trimmed: text, stripped: false };
-  const suffixes = Array.isArray(rules.suffixes) ? rules.suffixes : [];
-  const daIndex = suffixes.indexOf('다');
-  const verbEndings = daIndex >= 0 ? suffixes.slice(0, daIndex) : suffixes;
-  const compoundParticles = daIndex >= 0 ? suffixes.slice(daIndex + 1) : [];
+  const verbEndings = Array.isArray(rules.verb_endings)
+    ? rules.verb_endings
+    : (Array.isArray(rules.suffixes) ? rules.suffixes : []);
+  const dictEnding = typeof rules.dictionary_ending === 'string' && rules.dictionary_ending
+    ? rules.dictionary_ending
+    : '';
+  const compoundParticles = Array.isArray(rules.compound_particles) ? rules.compound_particles : [];
+  const contractedEndings = rules.contracted_endings
+    && typeof rules.contracted_endings === 'object'
+    && !Array.isArray(rules.contracted_endings)
+    ? rules.contracted_endings
+    : null;
 
   for (const ending of verbEndings) {
     if (ending && text.endsWith(ending)) {
       const candidate = text.slice(0, -ending.length);
       if (candidate.length >= 1 && (ending.length >= 2 || candidate.length >= 2)) {
-        if (KO_CONTRACTED_ENDINGS.has(ending) && !hasHangulJongseong(candidate[candidate.length - 1])) {
-          return { trimmed: `${candidate}시`, stripped: true };
+        if (
+          contractedEndings
+          && Object.prototype.hasOwnProperty.call(contractedEndings, ending)
+          && !hasHangulJongseong(candidate[candidate.length - 1])
+        ) {
+          return { trimmed: `${candidate}${contractedEndings[ending]}`, stripped: true };
         }
         return { trimmed: candidate, stripped: true };
       }
     }
   }
 
-  if (daIndex >= 0 && text.endsWith('다')) {
-    const candidate = text.slice(0, -1);
+  if (dictEnding && text.endsWith(dictEnding)) {
+    const candidate = text.slice(0, -dictEnding.length);
     if (candidate.length >= 2 || (candidate.length === 1 && hasHangulJongseong(candidate[0]))) {
       return { trimmed: candidate, stripped: true };
     }
@@ -199,13 +210,26 @@ function applyStemReplacements(text, rules, maxLen) {
   return maxLen > 0 ? out.slice(0, maxLen) : out;
 }
 
+function applyPreReplacements(text, rules) {
+  let out = text;
+  const replacements = Array.isArray(rules.pre_replacements) ? rules.pre_replacements : [];
+  for (const pair of replacements) {
+    if (Array.isArray(pair) && pair.length === 2 && pair[0]) {
+      out = out.split(pair[0]).join(pair[1]);
+    }
+  }
+  return out;
+}
+
 function applyStemRules(rawWord, rules, profile) {
   const r = rules && typeof rules === 'object' ? rules : {};
   const cleaned = extractContentWord(rawWord, profile);
   if (!cleaned) return '';
 
-  const { text: normalized, useNfkc } = normalizeForStem(cleaned, r, profile);
-  if (!normalized) return '';
+  const { text: rawNormalized, useNfkc } = normalizeForStem(cleaned, r, profile);
+  if (!rawNormalized) return '';
+
+  const normalized = applyPreReplacements(rawNormalized, r);
 
   const preserveWords = Array.isArray(r.preserve_words) ? r.preserve_words : [];
   if (preserveWords.includes(normalized)) return normalized;

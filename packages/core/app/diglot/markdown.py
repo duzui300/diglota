@@ -355,7 +355,7 @@ def _finalize_anchors(state: _ArticleParseState) -> tuple[list[VocabAnchor], lis
     grammar_lines, vocab_lines = state.grammar_lines, state.vocab_lines
     if state.section == "grammar" and not grammar_lines and vocab_lines and not state.saw_vocab:
         grammar_lines, vocab_lines = vocab_lines, []
-    return _parse_vocab_box(vocab_lines), _parse_grammar(grammar_lines)
+    return _parse_vocab_box(vocab_lines, pair=state.resolved_pair), _parse_grammar(grammar_lines)
 
 
 def parse_article(

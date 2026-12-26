@@ -540,8 +540,7 @@ SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("lire", "lire", "verb", "to read"),
         ("lisaient", "lire", "verb", "they were reading"),
         ("lecteur", "lecteur", "noun", "reader"),
-        ("aujourd", "aujourd'hui", "adv", "today"),
-        ("hui", "aujourd'hui", "adv", "today (in aujourd'hui)"),
+        ("aujourd'hui", "aujourd'hui", "adv", "today"),
         ("fragmenté", "fragmenter", "adj", "fragmented"),
         ("européen", "européen", "adj", "European"),
         ("espace", "espace", "noun", "space"),
@@ -1738,9 +1737,32 @@ SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
     ],
 }
 
-from lexicon_seed_expansion import EXPANSION_SEED_LEXICONS, EXPANSION_TERM_READING_AIDS  # noqa: E402
+from lexicon_seed_expansion import (  # noqa: E402
+    EXPANSION_SEED_LEXICONS,
+    EXPANSION_TERM_READING_AIDS,
+    build_backbone_seed_additions,
+)
+from lexicon_seed_expansion import (  # noqa: E402
+    KOREAN_NATIVE_TERMS as KOREAN_NATIVE_TERMS,
+)
 
-SEED_LEXICONS.update(EXPANSION_SEED_LEXICONS)
+
+def _merge_seed_rows(
+    target: dict[str, list[tuple[str, str, str, str]]],
+    extra: dict[str, list[tuple[str, str, str, str]]],
+) -> None:
+    for pair_id, rows in extra.items():
+        bucket = target.setdefault(pair_id, [])
+        seen = {(term.lower(), pos) for term, _lemma, pos, _gloss in bucket}
+        for row in rows:
+            key = (row[0].lower(), row[2])
+            if key not in seen:
+                seen.add(key)
+                bucket.append(row)
+
+
+_merge_seed_rows(SEED_LEXICONS, EXPANSION_SEED_LEXICONS)
+_merge_seed_rows(SEED_LEXICONS, build_backbone_seed_additions())
 
 TERM_READING_AIDS: dict[str, dict[str, str]] = {
     lang: dict(entries) for lang, entries in EXPANSION_TERM_READING_AIDS.items()

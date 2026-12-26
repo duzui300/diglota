@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pytest:
@@ -43,11 +43,18 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Run unit tests with core coverage gate
-        run: python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs
+      - name: Verify Windows desktop dependency resolution
+        if: runner.os == 'Windows'
+        run: python -m pip install --dry-run -r requirements.txt -r packages/win/requirements.txt
 
-      - name: Report Windows shell coverage (non-blocking)
-        run: python -m pytest packages/win/tests --cov=packages/win --cov-report=term-missing -q -rs
+      - name: Run core and web unit tests with coverage gate
+        run: |
+          python -m pytest packages/core/tests --cov=packages/core/app --cov=packages/web --cov=tools --cov-report= -q -rs
+          python -m coverage report --include="packages/core/app/*,packages/web/*" --show-missing --fail-under=90
+          python -m coverage report --include="tools/*" --show-missing
+
+      - name: Run Windows package tests with coverage gate
+        run: python -m pytest packages/win/tests --cov=packages/win --cov-report=term-missing --cov-fail-under=65 -q -rs
 
   quality:
     name: Quality & extension packaging
@@ -74,7 +81,7 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Lint Python with Ruff
-        run: python -m ruff check packages/ tools/
+        run: python -m ruff check packages/ tools/ run.py
 
       - name: Type-check Python with mypy
         run: python -m mypy
@@ -84,6 +91,9 @@ jobs:
 
       - name: Run strict corpus segmentation QA
         run: python tools/segment_qa.py --strict
+
+      - name: Run strict lexicon QA
+        run: python tools/lexicon_qa.py --strict
 
       - name: Check JavaScript syntax
         shell: bash
@@ -98,7 +108,7 @@ jobs:
           test "$count" -gt 0
 
       - name: Run JavaScript unit tests
-        run: node --test tests/js/*.test.mjs
+        run: node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-lines=81 --test-coverage-branches=64 tests/js/*.test.mjs
 
       - name: Build Chrome and Firefox extension archives
         run: python tools/build_extension.py --browser all
@@ -174,4 +184,16 @@ jobs:
           exit 1
 
       - name: Run headless CDP UI verification suite
-        run: node tools/ui_verify.mjs
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p ui-verify-artifacts
+          node tools/ui_verify.mjs 2>&1 | tee ui-verify-artifacts/ui-verify.log
+
+      - name: Upload UI verification artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ui-verify-failure-${{ matrix.os }}
+          path: ui-verify-artifacts/
+          if-no-files-found: ignore

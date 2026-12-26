@@ -19,6 +19,7 @@ from .policy import (
     _get_default_ssl_context,
     _remaining_timeout,
 )
+from .urls import is_local_hostname, unwrap_ipv4_mapped, url_origin
 
 _TUN_FAKE_IP_NETWORKS = (
     ipaddress.ip_network("198.18.0.0/15"),
@@ -36,8 +37,7 @@ def is_disallowed_ip(
     *,
     allow_tun_fake_ip: bool = False,
 ) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    ip = unwrap_ipv4_mapped(ip)
     if allow_tun_fake_ip and _is_tun_fake_ip(ip):
         return False
     return (
@@ -59,16 +59,10 @@ def _is_nonstandard_ipv4_literal(host: str) -> bool:
 
 
 def _url_origin(url: str) -> tuple[str, str, int]:
-    parsed = urllib.parse.urlparse(url)
-    scheme = (parsed.scheme or "").lower()
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        raise NetError(f"not a usable URL: {url!r}", code="invalid_url") from exc
-    if port is None:
-        port = 443 if scheme == "https" else 80
-    return (scheme, host, port)
+    origin = url_origin(url)
+    if origin is None:
+        raise NetError(f"not a usable URL: {url!r}", code="invalid_url")
+    return origin
 
 
 def _parse_url_host_port(url: str) -> tuple[urllib.parse.ParseResult, str, str, int]:
@@ -146,11 +140,7 @@ def validate_public_url(url: str, *, resolve_dns: bool = True) -> ValidatedUrl:
     """Validate that a URL targets a public HTTP(S) host and optionally resolve pinned IPs."""
     parsed, _, raw_host, port = _parse_url_host_port(url)
 
-    if (
-        raw_host in ("localhost", "localhost.localdomain")
-        or raw_host.endswith(".localhost")
-        or raw_host.endswith(".local")
-    ):
+    if is_local_hostname(raw_host, include_localhost_subdomains=True):
         raise NetError("refusing to fetch a local or private network address", code="ssrf_blocked")
 
     # Reject scoped IPv6 literals (e.g. fe80::1%eth0 / %25eth0) even if the base address looks global.

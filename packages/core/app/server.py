@@ -108,7 +108,8 @@ app = create_app()
 
 
 def ctx() -> App:
-    return app.state.app
+    bound: App = app.state.app
+    return bound
 
 
 _shutdown: Callable[[], None] | None = None

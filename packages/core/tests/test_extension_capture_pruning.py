@@ -25,9 +25,16 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 const captureSrc = fs.readFileSync(path.resolve('packages/extension/capture.js'), 'utf8');
+let textEncoderCalls = 0;
+class CountingTextEncoder {
+  encode(str) {
+    textEncoderCalls += 1;
+    return new TextEncoder().encode(str);
+  }
+}
 const sandbox = {
   URL,
-  TextEncoder,
+  TextEncoder: CountingTextEncoder,
   console,
   globalThis: null,
 };
@@ -182,8 +189,9 @@ function makeEl(tag, attrs = {}, children = [], extras = {}) {
 
   // Standard page without external shadow-DOM custom elements must not read doc.body.innerText.
   assert.equal(innerTextReads, 0, 'doc.body.innerText must not be read on standard pages');
-  // Only html, head, title, body, 5 hidden stubs, article, p = 11 elements created.
-  assert.equal(createdCount, 11);
+  // Streaming HTML serializer allocates zero detached DOM elements.
+  assert.equal(createdCount, 0, 'streaming serializer must allocate zero detached DOM elements');
+  assert.equal(textEncoderCalls, 0, 'streaming serializer must not call TextEncoder.encode');
 }
 
 // 2. Lazy innerText read is cached when multiple custom shadow elements exist outside main.
@@ -269,10 +277,65 @@ function makeEl(tag, attrs = {}, children = [], extras = {}) {
   assert.equal(res.ok, true);
   assert.equal(res.truncated, false, 'Pruning hidden subtree must keep large page in a single pass');
   assert.ok(!res.html.includes('Hidden menu item'));
-  // 3000*2 visible + html/head/title/body/article/hiddenDrawer = 6006 created elements (zero of the 6000 hidden descendants).
-  assert.equal(createdCount, 6006);
+  // Streaming serializer allocates zero detached DOM elements even on 15k-node pages.
+  assert.equal(createdCount, 0);
   // getComputedStyle called only on visible elements inside body (article + 3000*2 = 6001), never on hiddenDrawer or its descendants.
   assert.equal(computedCount, 6001);
+  assert.equal(textEncoderCalls, 0);
+}
+
+// 4. Over-3.8MiB fallback uses textContent (zero innerText reflows) and prefers checkVisibility over getComputedStyle.
+{
+  let innerTextReads = 0;
+  let computedStyleCalls = 0;
+  let checkVisibilityCalls = 0;
+  const makeVisEl = (tag, attrs = {}, children = [], visible = true) => {
+    const el = makeEl(tag, attrs, children, {
+      onInnerTextRead: () => { innerTextReads += 1; },
+    });
+    el.checkVisibility = (opts) => {
+      assert.equal(opts?.checkVisibilityCSS, true);
+      checkVisibilityCalls += 1;
+      return visible;
+    };
+    return el;
+  };
+  const smallArticle = makeVisEl('article', {}, [makeVisEl('p', {}, ['Small teaser'])]);
+  const bigArticle = makeVisEl('article', {}, [makeVisEl('p', {}, ['Primary article body '.repeat(60)])]);
+  const hiddenBox = makeVisEl('div', { id: 'css-hidden' }, ['SECRET_VIS'], false);
+  const filler = makeVisEl('div', {}, ['X'.repeat(4 * 1024 * 1024)]);
+  const body = makeEl('body', {}, [smallArticle, bigArticle, hiddenBox, filler]);
+  const head = makeEl('head', {}, [makeEl('title', {}, ['Oversized'])]);
+  const rootEl = makeEl('html', {}, [head, body]);
+  const doc = {
+    title: 'Oversized',
+    contentType: 'text/html',
+    documentElement: rootEl,
+    head,
+    body,
+    createElement: () => { throw new Error('createElement must not be called'); },
+    createTextNode: () => { throw new Error('createTextNode must not be called'); },
+    querySelectorAll: () => [smallArticle, bigArticle],
+  };
+  const win = {
+    location: { href: 'https://example.com/big', protocol: 'https:' },
+    getComputedStyle: () => {
+      computedStyleCalls += 1;
+      return {};
+    },
+    getSelection: () => ({ toString: () => '' }),
+  };
+
+  const res = sandbox.__diglotaCapture(doc, win);
+  assert.equal(res.ok, true);
+  assert.equal(res.truncated, true);
+  assert.ok(res.html.includes('Primary article body'));
+  assert.ok(!res.html.includes('Small teaser'));
+  assert.ok(!res.html.includes('SECRET_VIS'));
+  assert.equal(innerTextReads, 0, 'selectLargestPrimaryContainer must not read innerText');
+  assert.equal(computedStyleCalls, 0, 'checkVisibility must avoid getComputedStyle when available');
+  assert.ok(checkVisibilityCalls > 0);
+  assert.equal(textEncoderCalls, 0);
 }
 
 console.log('capture pruning tests passed');
@@ -280,6 +343,7 @@ console.log('capture pruning tests passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
     )

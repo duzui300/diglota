@@ -1,5 +1,10 @@
-import { $, $$, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { bindConfirmAction } from '../lib/confirm-action.js';
+import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
+import { isAriaDisabled, runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js';
+import { emitVocabChanged } from '../lib/events.js';
+import { createRouteFetchGuard } from '../lib/route-fetch.js';
 import {
   STAGE_ORDER,
   refreshDuePill,
@@ -16,8 +21,7 @@ let cardsState = {
   query: '', stage: 'all', sort: 'recent', rows: [], stages: null,
   total: 0, matched: 0, limit: DECK_PAGE_SIZE, offset: 0, editingId: null,
 };
-let cardsFetchGen = 0;
-let cardsAbortController = null;
+const cardsFetch = createRouteFetchGuard();
 const cardConfirmCleanups = new Set();
 
 function clearCardConfirmCleanups() {
@@ -208,16 +212,37 @@ function renderStageChips() {
   }));
 }
 
+function restorePaginationFocus(host, preferredDirection) {
+  if (!preferredDirection) return;
+  const primaryId = preferredDirection === 'prev' ? '#cards-prev' : '#cards-next';
+  const fallbackId = preferredDirection === 'prev' ? '#cards-next' : '#cards-prev';
+  const primary = $(primaryId, host);
+  if (primary && !primary.disabled && !isAriaDisabled(primary)) {
+    primary.focus?.();
+    return;
+  }
+  const fallback = $(fallbackId, host);
+  if (fallback && !fallback.disabled && !isAriaDisabled(fallback)) {
+    fallback.focus?.();
+    return;
+  }
+  $('#cards-search')?.focus?.();
+}
+
 function wirePagination(host) {
-  $('#cards-prev', host)?.addEventListener('click', () => {
+  const prevBtn = $('#cards-prev', host);
+  const nextBtn = $('#cards-next', host);
+  prevBtn?.addEventListener('click', () => {
+    const restoreFocus = typeof document !== 'undefined' && document.activeElement === prevBtn ? 'prev' : null;
     cardsState.offset = Math.max(0, cardsState.offset - cardsState.limit);
     cardsState.editingId = null;
-    fetchCardsPage();
+    fetchCardsPage({ restoreFocus });
   });
-  $('#cards-next', host)?.addEventListener('click', () => {
+  nextBtn?.addEventListener('click', () => {
+    const restoreFocus = typeof document !== 'undefined' && document.activeElement === nextBtn ? 'next' : null;
     cardsState.offset += cardsState.limit;
     cardsState.editingId = null;
-    fetchCardsPage();
+    fetchCardsPage({ restoreFocus });
   });
 }
 
@@ -284,7 +309,8 @@ function wireCardEditForms(host) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const saveBtn = $('[data-edit-save]', form);
-      if (saveBtn) saveBtn.disabled = true;
+      if (isAriaDisabled(saveBtn)) return;
+      if (saveBtn) setAriaDisabled(saveBtn, true, { busy: true });
       const fd = new FormData(form);
       const payload = {
         gloss: String(fd.get('gloss') || ''),
@@ -304,10 +330,11 @@ function wireCardEditForms(host) {
         }
         cardsState.editingId = null;
         renderCardList();
+        emitVocabChanged({ action: 'edit', wordId: id, word: updated });
         toast('Saved changes');
         $(`[data-edit-card="${CSS.escape(String(id))}"]`, host)?.focus();
       } catch (err) {
-        if (saveBtn) saveBtn.disabled = false;
+        if (saveBtn) setAriaDisabled(saveBtn, false, { busy: false });
         toast(err.message, 'err');
       }
     });
@@ -337,27 +364,28 @@ function wireCardDropButtons(host) {
       confirmTitle: 'Click again to remove this word',
       announceMessage: `${confirmLabel}. Activate again to remove.`,
       onConfirm: async (_event, { disarm }) => {
-        const currentVisible = visibleCards();
-        const deletedIndex = currentVisible.findIndex((item) => String(item.id) === String(id));
-        const wasLastOnPage = currentVisible.length <= 1 && cardsState.offset > 0;
-        button.disabled = true;
-        try {
-          await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
-          if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
-          if (wasLastOnPage) {
-            cardsState.offset = Math.max(0, cardsState.offset - (cardsState.limit || DECK_PAGE_SIZE));
+        await runFocusPreservingAction(button, async () => {
+          const currentVisible = visibleCards();
+          const deletedIndex = currentVisible.findIndex((item) => String(item.id) === String(id));
+          const wasLastOnPage = currentVisible.length <= 1 && cardsState.offset > 0;
+          try {
+            await api(`/api/word/${encodeURIComponent(id)}`, { method: 'DELETE' });
+            if (String(cardsState.editingId) === String(id)) cardsState.editingId = null;
+            if (wasLastOnPage) {
+              cardsState.offset = Math.max(0, cardsState.offset - (cardsState.limit || DECK_PAGE_SIZE));
+            }
+            emitVocabChanged({ action: 'delete', wordId: id, term: row?.term || null });
+            toast('Removed from your saved words');
+            const applied = await fetchCardsPage();
+            if (applied) {
+              focusAfterDelete($('#cards-list') || host, deletedIndex);
+            }
+            refreshDuePill();
+          } catch (err) {
+            disarm();
+            toast(err.message, 'err');
           }
-          toast('Removed from your saved words');
-          const applied = await fetchCardsPage();
-          if (applied) {
-            focusAfterDelete($('#cards-list') || host, deletedIndex);
-          }
-          refreshDuePill();
-        } catch (err) {
-          button.disabled = false;
-          disarm();
-          toast(err.message, 'err');
-        }
+        });
       },
     });
     cardConfirmCleanups.add(handle.destroy);
@@ -400,15 +428,9 @@ function applyFetchedCards(data) {
   renderCardList();
 }
 
-async function fetchCardsPage({ resetOffset = false } = {}) {
+async function fetchCardsPage({ resetOffset = false, restoreFocus = null } = {}) {
   if (resetOffset) cardsState.offset = 0;
-  if (cardsAbortController) cardsAbortController.abort();
-  const controller = new AbortController();
-  cardsAbortController = controller;
-  const gen = ++cardsFetchGen;
-
   const listHost = $('#cards-list');
-  if (listHost) listHost.setAttribute('aria-busy', 'true');
 
   const params = new URLSearchParams({
     search: cardsState.query,
@@ -419,21 +441,21 @@ async function fetchCardsPage({ resetOffset = false } = {}) {
   });
   if (cardsState.stage && cardsState.stage !== 'all') params.set('stage', cardsState.stage);
 
-  try {
-    const data = await api(`/api/words?${params.toString()}`, { signal: controller.signal });
-    if (gen !== cardsFetchGen) return false;
-    if (cardsAbortController === controller) cardsAbortController = null;
-    if (listHost) listHost.setAttribute('aria-busy', 'false');
-    applyFetchedCards(data);
-    return true;
-  } catch (err) {
-    if (err?.name === 'AbortError' || gen !== cardsFetchGen) return false;
-    if (listHost) {
-      listHost.setAttribute('aria-busy', 'false');
-      listHost.innerHTML = `<div class="empty"><p>${escapeHtml(err.message || 'Could not load saved words.')}</p></div>`;
-    }
-    return false;
-  }
+  const result = await cardsFetch.run(
+    ({ signal }) => api(`/api/words?${params.toString()}`, signal ? { signal } : {}),
+    {
+      busyEl: listHost,
+      onError: (err) => {
+        if (listHost) {
+          listHost.innerHTML = `<div class="empty"><p>${escapeHtml(err.message || 'Could not load saved words.')}</p></div>`;
+        }
+      },
+    },
+  );
+  if (result.aborted || result.error) return false;
+  applyFetchedCards(result.value);
+  if (restoreFocus) restorePaginationFocus($('#cards-list') || listHost, restoreFocus);
+  return true;
 }
 
 export function openCardsWithQuery(query) {
@@ -480,8 +502,7 @@ export async function viewCards() {
 
   registerRouteCleanup(() => {
     clearTimeout(timer);
-    if (cardsAbortController) { cardsAbortController.abort(); cardsAbortController = null; }
-    cardsFetchGen += 1;
+    cardsFetch.cancel();
     clearCardConfirmCleanups();
   });
 

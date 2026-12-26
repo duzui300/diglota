@@ -101,6 +101,37 @@ export function defaultKokoroVoiceForLang(lang) {
   return (code && KOKORO_LANG_DEFAULTS[code]) || '';
 }
 
+export function isKokoroLangSupported(lang) {
+  return Boolean(defaultKokoroVoiceForLang(lang));
+}
+
+const KOKORO_CACHE_MARKER_KEY = 'diglot.kokoroCachedModel';
+const MIN_ONNX_WEIGHT_BYTES = 1024 * 1024; // 1 MiB minimum for real ONNX model weights
+
+function writeCacheCompletionMarker(model) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(KOKORO_CACHE_MARKER_KEY, String(model || DEFAULT_BROWSER_NEURAL_MODEL));
+    }
+  } catch { /* private mode */ }
+}
+
+function readCacheCompletionMarker() {
+  try {
+    return typeof localStorage !== 'undefined' ? (localStorage.getItem(KOKORO_CACHE_MARKER_KEY) || '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function clearCacheCompletionMarker() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(KOKORO_CACHE_MARKER_KEY);
+    }
+  } catch { /* private mode */ }
+}
+
 export function isBrowserNeuralSupported() {
   if (workerFactory) return true;
   return Boolean(
@@ -185,6 +216,64 @@ function terminateWorker() {
   }
 }
 
+function buildWorkerError(msg) {
+  const errMsg = String(msg?.error || 'Browser neural TTS failed.');
+  const err = new Error(errMsg);
+  if (typeof msg?.name === 'string' && msg.name.trim()) {
+    err.name = msg.name.trim();
+  }
+  if (typeof msg?.stack === 'string' && msg.stack.trim()) {
+    err.workerStack = msg.stack.trim();
+  }
+  return err;
+}
+
+function settleWorkerRequest(entry, msg) {
+  if (!entry) return;
+  if (entry.abandoned) {
+    if (msg.type === 'error') {
+      const err = buildWorkerError(msg);
+      logWarn('browser-neural-tts', 'Abandoned browser neural TTS request failed', err, {
+        id: msg.id || entry.id || 0,
+        ...(err.workerStack ? { stack: err.workerStack } : {}),
+      });
+    }
+    return;
+  }
+  if (msg.type === 'loaded') {
+    writeCacheCompletionMarker(msg.model || state.model);
+    setState({
+      status: 'ready',
+      progress: 100,
+      cached: true,
+      model: String(msg.model || state.model),
+      device: String(msg.device || state.device || 'wasm'),
+      error: '',
+    });
+    entry.resolve({ model: state.model, device: state.device });
+  } else if (msg.type === 'audio') {
+    const wavBuffer = msg.wavBuffer;
+    const blob = new Blob([wavBuffer], { type: 'audio/wav' });
+    entry.resolve({
+      blob,
+      sampleRate: Number(msg.sampleRate) || 24000,
+      duration: Number(msg.duration) || 0,
+    });
+  } else if (msg.type === 'canceled') {
+    entry.reject(createAbortError('Model download canceled.'));
+  } else if (msg.type === 'error') {
+    const err = buildWorkerError(msg);
+    if (state.status !== 'ready') {
+      setState({ status: 'error', error: err.message });
+    }
+    logWarn('browser-neural-tts', 'Browser neural TTS worker returned an error', err, {
+      id: msg.id || entry.id || 0,
+      ...(err.workerStack ? { stack: err.workerStack } : {}),
+    });
+    entry.reject(err);
+  }
+}
+
 function ensureWorker() {
   if (worker) return worker;
   if (!isBrowserNeuralSupported()) {
@@ -214,6 +303,7 @@ function ensureWorker() {
       return;
     }
     if (msg.type === 'ready') {
+      writeCacheCompletionMarker(msg.model || state.model);
       setState({
         status: 'ready',
         progress: 100,
@@ -228,58 +318,23 @@ function ensureWorker() {
       const current = activeSynthesis;
       activeSynthesis = null;
       current.cleanup?.();
-      if (!current.abandoned) {
-        if (msg.type === 'audio') {
-          const wavBuffer = msg.wavBuffer;
-          const blob = new Blob([wavBuffer], { type: 'audio/wav' });
-          current.resolve({
-            blob,
-            sampleRate: Number(msg.sampleRate) || 24000,
-            duration: Number(msg.duration) || 0,
-          });
-        } else if (msg.type === 'canceled') {
-          current.reject(createAbortError('Model download canceled.'));
-        } else if (msg.type === 'error') {
-          const errMsg = String(msg.error || 'Browser neural TTS failed.');
-          if (state.status !== 'ready') {
-            setState({ status: 'error', error: errMsg });
-          }
-          current.reject(new Error(errMsg));
-        }
-      }
+      settleWorkerRequest(current, msg);
       drainSynthesisQueue();
       return;
     }
     const entry = msg.id ? pendingRequests.get(msg.id) : null;
-    if (!entry) return;
-    pendingRequests.delete(msg.id);
-    if (msg.type === 'loaded') {
-      setState({
-        status: 'ready',
-        progress: 100,
-        cached: true,
-        model: String(msg.model || state.model),
-        device: String(msg.device || state.device || 'wasm'),
-        error: '',
-      });
-      entry.resolve({ model: state.model, device: state.device });
-    } else if (msg.type === 'audio') {
-      const wavBuffer = msg.wavBuffer;
-      const blob = new Blob([wavBuffer], { type: 'audio/wav' });
-      entry.resolve({
-        blob,
-        sampleRate: Number(msg.sampleRate) || 24000,
-        duration: Number(msg.duration) || 0,
-      });
-    } else if (msg.type === 'canceled') {
-      entry.reject(createAbortError('Model download canceled.'));
-    } else if (msg.type === 'error') {
-      const errMsg = String(msg.error || 'Browser neural TTS failed.');
-      if (state.status !== 'ready') {
-        setState({ status: 'error', error: errMsg });
+    if (!entry) {
+      if (msg.type === 'error') {
+        const err = buildWorkerError(msg);
+        logWarn('browser-neural-tts', 'Stale browser neural TTS worker error', err, {
+          id: msg.id || 0,
+          ...(err.workerStack ? { stack: err.workerStack } : {}),
+        });
       }
-      entry.reject(new Error(errMsg));
+      return;
     }
+    pendingRequests.delete(msg.id);
+    settleWorkerRequest(entry, msg);
   };
 
   const handleError = (event) => {
@@ -290,12 +345,22 @@ function ensureWorker() {
     terminateWorker();
   };
 
+  const handleMessageError = (event) => {
+    const errMsg = 'Browser neural TTS worker message could not be deserialized.';
+    logError('browser-neural-tts', errMsg, event?.data || errMsg);
+    setState({ status: 'error', error: errMsg });
+    rejectAllPending(new Error(errMsg));
+    terminateWorker();
+  };
+
   if (typeof instance.addEventListener === 'function') {
     instance.addEventListener('message', handleMessage);
     instance.addEventListener('error', handleError);
+    instance.addEventListener('messageerror', handleMessageError);
   } else {
     instance.onmessage = handleMessage;
     instance.onerror = handleError;
+    instance.onmessageerror = handleMessageError;
   }
 
   worker = instance;
@@ -338,6 +403,27 @@ function sendWorkerRequest(payload, { signal } = {}) {
   });
 }
 
+async function isVerifiedOnnxEntry(cache, req) {
+  const url = String(req?.url || '');
+  if (!/\.onnx(?:[?#]|$)/i.test(url)) return false;
+  if (typeof cache?.match !== 'function') {
+    return Boolean(readCacheCompletionMarker());
+  }
+  const resp = await cache.match(req);
+  if (!resp) return false;
+  const contentLength = Number(resp.headers?.get?.('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > 0) {
+    return contentLength >= MIN_ONNX_WEIGHT_BYTES;
+  }
+  if (typeof resp.blob === 'function') {
+    const blob = await resp.blob();
+    if (blob && Number.isFinite(blob.size)) {
+      return blob.size >= MIN_ONNX_WEIGHT_BYTES;
+    }
+  }
+  return Boolean(readCacheCompletionMarker());
+}
+
 export async function getBrowserNeuralCacheStatus() {
   if (state.status === 'ready') {
     return { cached: true, entries: 1, supported: isBrowserNeuralSupported() };
@@ -349,14 +435,23 @@ export async function getBrowserNeuralCacheStatus() {
   try {
     const names = await caches.keys();
     let entries = 0;
+    let hasVerifiedWeights = false;
     for (const name of names) {
       if (!/transformers|kokoro|onnx/i.test(name)) continue;
       const cache = await caches.open(name);
       const keys = await cache.keys();
       const kokoroKeys = keys.filter((req) => /kokoro|onnx/i.test(req?.url || ''));
       entries += kokoroKeys.length;
+      if (!hasVerifiedWeights) {
+        for (const req of kokoroKeys) {
+          if (await isVerifiedOnnxEntry(cache, req)) {
+            hasVerifiedWeights = true;
+            break;
+          }
+        }
+      }
     }
-    const cached = entries > 0;
+    const cached = hasVerifiedWeights;
     if (cached !== state.cached) {
       setState({ cached, status: cached && state.status === 'idle' ? 'ready' : state.status });
     }
@@ -367,7 +462,11 @@ export async function getBrowserNeuralCacheStatus() {
   }
 }
 
-export async function preloadBrowserNeuralModel({ model = DEFAULT_BROWSER_NEURAL_MODEL, onProgress } = {}) {
+export async function preloadBrowserNeuralModel({
+  model = DEFAULT_BROWSER_NEURAL_MODEL,
+  preloadEspeak = false,
+  onProgress,
+} = {}) {
   if (!isBrowserNeuralSupported()) {
     const msg = 'This browser does not support Web Workers or WebAssembly for local neural TTS.';
     setState({ status: 'unsupported', error: msg });
@@ -378,7 +477,7 @@ export async function preloadBrowserNeuralModel({ model = DEFAULT_BROWSER_NEURAL
     setState({ status: 'downloading', progress: 0, error: '', model });
   }
   try {
-    return await sendWorkerRequest({ type: 'load', model });
+    return await sendWorkerRequest({ type: 'load', model, preloadEspeak: Boolean(preloadEspeak) });
   } finally {
     unsub?.();
   }
@@ -421,6 +520,7 @@ export async function clearBrowserNeuralCache() {
       logWarn('browser-neural-tts', 'Failed to clear browser neural TTS cache', err);
     }
   }
+  clearCacheCompletionMarker();
   setState({
     status: 'idle',
     progress: 0,
@@ -484,7 +584,20 @@ export async function synthesizeBrowserNeural(
     throw new Error('Text to synthesize must not be empty.');
   }
   const requestedVoice = String(voice || '').trim();
-  const effVoice = requestedVoice || defaultKokoroVoiceForLang(lang);
+  let effVoice = requestedVoice;
+  if (!effVoice || !isKokoroBrowserVoiceSupported(effVoice)) {
+    const langFallback = defaultKokoroVoiceForLang(lang);
+    if (langFallback) {
+      if (requestedVoice) {
+        logWarn('browser-neural-tts', 'Ignoring unsupported Kokoro voice override; falling back to language default', null, {
+          requestedVoice,
+          fallbackVoice: langFallback,
+          lang,
+        });
+      }
+      effVoice = langFallback;
+    }
+  }
   if (!effVoice || !isKokoroBrowserVoiceSupported(effVoice)) {
     const shown = requestedVoice || String(lang || '').trim() || 'this language';
     throw new Error(
@@ -508,6 +621,7 @@ export async function synthesizeBrowserNeural(
 export function resetBrowserNeuralForTests() {
   rejectAllPending(createAbortError('Reset'));
   terminateWorker();
+  clearCacheCompletionMarker();
   workerFactory = null;
   state = {
     status: 'idle',

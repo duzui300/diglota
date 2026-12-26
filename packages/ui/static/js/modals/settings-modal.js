@@ -1,13 +1,16 @@
-import { $, $$, announce, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { bindConfirmAction } from '../lib/confirm-action.js';
+import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
+import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
-import { logWarn } from '../lib/diag.js';
+import { clearRecentErrors, getRecentErrors, logWarn } from '../lib/diag.js';
 import { onPairChanged } from '../lib/events.js';
 import { prefs, refreshDuePill, savePref } from '../lib/state.js';
-import { getLanguagePair, getVoiceOverrides, setVoiceOverride } from '../lib/language.js';
+import { getLanguagePair } from '../lib/language.js';
 import { syncLanguageLabels } from '../components/shell.js';
 import { refreshVoices, syncTtsConfig } from '../lib/speech.js';
 import { closeModal, openModal } from '../components/overlays.js';
-import { ttsSectionHtml, wireTtsSection } from './settings-tts.js';
+import { isRemoteProvider, ttsSectionHtml, wireTtsSection } from './settings-tts.js';
 
 const PROVIDER_PRESETS = [
   { id: 'openai', label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', local: false },
@@ -131,6 +134,120 @@ function shortcutsSectionHtml() {
     </section>`;
 }
 
+function formatDiagTime(ts) {
+  try {
+    return new Date(ts).toISOString().slice(11, 19);
+  } catch {
+    return '';
+  }
+}
+
+function renderDiagnosticsEntriesHtml(entries) {
+  if (!entries.length) {
+    return '<p class="small muted" style="margin:0">No recent errors recorded.</p>';
+  }
+  const items = [...entries].reverse().map((entry) => {
+    const time = formatDiagTime(entry.ts);
+    const level = entry.level === 'error' ? 'error' : 'warn';
+    const scope = entry.scope || 'app';
+    const message = entry.message || '';
+    const errMsg = entry.error?.message && entry.error.message !== message ? entry.error.message : '';
+    const reqId = entry.error?.requestId || '';
+    return `
+      <li style="padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--page)">
+        <div class="row" style="gap:6px;margin-bottom:2px">
+          <span class="chip ${level === 'error' ? 'warn' : ''}">${escapeHtml(level)}</span>
+          <strong class="small">${escapeHtml(scope)}</strong>
+          ${time ? `<span class="small muted">${escapeHtml(time)}</span>` : ''}
+          ${reqId ? `<code class="small">req:${escapeHtml(reqId)}</code>` : ''}
+        </div>
+        <div class="small">${escapeHtml(message)}${errMsg ? ` — <span class="muted">${escapeHtml(errMsg)}</span>` : ''}</div>
+      </li>`;
+  }).join('');
+  return `<ul style="list-style:none;margin:0;padding:0;max-height:220px;overflow:auto;display:grid;gap:6px">${items}</ul>`;
+}
+
+function diagnosticsSectionHtml() {
+  const entries = getRecentErrors();
+  const countLabel = `${entries.length} ${entries.length === 1 ? 'event' : 'events'}`;
+  return `
+    <section class="settings-section settings-diagnostics-card" aria-labelledby="settings-diag-heading">
+      <div class="settings-section-head">
+        <h3 id="settings-diag-heading">Diagnostics</h3>
+        <div class="settings-state" id="settings-diag-count">
+          <span class="chip ${entries.length ? 'warn' : ''}">${escapeHtml(countLabel)}</span>
+        </div>
+      </div>
+      <p class="small muted" style="margin:4px 0 10px">Recent local warnings and errors kept in memory on this device. Nothing is sent anywhere.</p>
+      <div id="settings-diag-list" class="settings-diag-list" aria-live="polite">
+        ${renderDiagnosticsEntriesHtml(entries)}
+      </div>
+      <div id="settings-diag-status" class="settings-test-result" aria-live="polite" hidden></div>
+      <div class="row" style="margin-top:10px">
+        <button type="button" class="btn sm" id="settings-diag-copy">Copy diagnostics</button>
+        <button type="button" class="btn ghost sm" id="settings-diag-clear">Clear</button>
+      </div>
+    </section>`;
+}
+
+function wireDiagnosticsSection() {
+  const listEl = $('#settings-diag-list');
+  const countEl = $('#settings-diag-count');
+  const statusEl = $('#settings-diag-status');
+  const copyBtn = $('#settings-diag-copy');
+  const clearBtn = $('#settings-diag-clear');
+  if (!listEl) return;
+
+  const setDiagStatus = (text, kind = '') => {
+    if (!statusEl) return;
+    statusEl.hidden = false;
+    statusEl.className = `settings-test-result ${kind}`.trim();
+    statusEl.textContent = text;
+  };
+
+  const renderDiagnostics = () => {
+    const entries = getRecentErrors();
+    const countLabel = `${entries.length} ${entries.length === 1 ? 'event' : 'events'}`;
+    if (countEl) {
+      countEl.innerHTML = `<span class="chip ${entries.length ? 'warn' : ''}">${escapeHtml(countLabel)}</span>`;
+    }
+    listEl.innerHTML = renderDiagnosticsEntriesHtml(entries);
+  };
+
+  copyBtn?.addEventListener('click', async () => {
+    const entries = getRecentErrors();
+    const payload = JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      source: 'web-ui',
+      count: entries.length,
+      entries,
+    }, null, 2);
+    try {
+      if (!navigator?.clipboard?.writeText) {
+        throw new Error('Clipboard API is unavailable.');
+      }
+      await navigator.clipboard.writeText(payload);
+      setDiagStatus('✓ Copied diagnostics to clipboard.', 'ok');
+      toast('Diagnostics copied.', 'ok');
+      announce('Diagnostics copied to clipboard.', { politeness: 'polite' });
+    } catch (err) {
+      logWarn('settings', 'Failed to copy diagnostics', err);
+      renderDiagnostics();
+      setDiagStatus('✗ Could not copy diagnostics to clipboard.', 'err');
+      toast('Could not copy diagnostics.', 'err');
+      announce('Could not copy diagnostics.', { politeness: 'assertive' });
+    }
+  });
+
+  clearBtn?.addEventListener('click', () => {
+    clearRecentErrors();
+    renderDiagnostics();
+    setDiagStatus('✓ Diagnostics cleared.', 'ok');
+    toast('Diagnostics cleared.');
+    announce('Diagnostics cleared.', { politeness: 'polite' });
+  });
+}
+
 function summarizeSaved(fresh) {
   const parts = [];
   if (fresh.llm?.ready) parts.push(`default: ${fresh.llm.model}`);
@@ -145,29 +262,30 @@ function wireProbe({ btnId, resultId, role, urlId, modelId, keyId, label }) {
   const resultEl = $(resultId);
   if (!btn || !resultEl) return;
   btn.addEventListener('click', async () => {
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span> testing…';
-    resultEl.hidden = false;
-    resultEl.className = 'settings-test-result';
-    resultEl.textContent = 'Testing endpoint…';
-    const payload = {
-      role,
-      base_url: $(urlId).value.trim() || null,
-      model: $(modelId).value.trim() || null,
-    };
-    const typedKey = $(keyId).value.trim();
-    if (typedKey) payload.api_key = typedKey;
-    try {
-      const res = await api('/api/settings/test', { method: 'POST', body: payload });
-      resultEl.className = 'settings-test-result ok';
-      resultEl.textContent = `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`;
-    } catch (err) {
-      resultEl.className = 'settings-test-result err';
-      resultEl.textContent = `✗ ${err.message || 'Connection failed'}`;
-    } finally {
-      btn.disabled = false;
-      btn.textContent = label;
-    }
+    await runFocusPreservingAction(
+      btn,
+      async () => {
+        resultEl.hidden = false;
+        resultEl.className = 'settings-test-result';
+        resultEl.textContent = 'Testing endpoint…';
+        const payload = {
+          role,
+          base_url: $(urlId).value.trim() || null,
+          model: $(modelId).value.trim() || null,
+        };
+        const typedKey = $(keyId).value.trim();
+        if (typedKey) payload.api_key = typedKey;
+        try {
+          const res = await api('/api/settings/test', { method: 'POST', body: payload });
+          resultEl.className = 'settings-test-result ok';
+          resultEl.textContent = `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`;
+        } catch (err) {
+          resultEl.className = 'settings-test-result err';
+          resultEl.textContent = `✗ ${err.message || 'Connection failed'}`;
+        }
+      },
+      { busyHtml: '<span class="spinner" aria-hidden="true"></span> testing…', restoreLabel: label },
+    );
   });
 }
 
@@ -204,43 +322,34 @@ function wireQuitButton() {
     confirmTitle: 'Click again to stop Diglota',
     announceMessage: () => 'Confirm quit the app. Activate again to stop Diglota.',
     onConfirm: async (_event, { disarm }) => {
-      button.disabled = true;
-      try {
-        await api('/api/quit', { method: 'POST' });
-        closeModal();
-        toast('Stopped. Everything is saved. You can close this tab.');
-      } catch (err) {
-        button.disabled = false;
-        disarm();
-        announce(err.message || 'Could not stop the app.', { politeness: 'assertive' });
-        toast(err.message, 'err');
-      }
+      await runFocusPreservingAction(button, async () => {
+        try {
+          await api('/api/quit', { method: 'POST' });
+          closeModal();
+          toast('Stopped. Everything is saved. You can close this tab.');
+        } catch (err) {
+          disarm();
+          announce(err.message || 'Could not stop the app.', { politeness: 'assertive' });
+          toast(err.message, 'err');
+        }
+      });
     },
   });
 }
 
-function buildSettingsPayload(selectedTtsProvider, activePair) {
-  const isNonRemoteTts = selectedTtsProvider === 'browser' || selectedTtsProvider === 'browser_neural';
+function buildSettingsPayload(ttsSection, activePair) {
   const body = {
     llm_base_url: $('#set-base-url').value.trim(),
     llm_model: $('#set-model').value.trim(),
     lookup_llm_base_url: $('#set-lookup-base-url').value.trim(),
     lookup_llm_model: $('#set-lookup-model').value.trim(),
-    tts_provider: selectedTtsProvider,
-    tts_base_url: isNonRemoteTts ? '' : ($('#set-tts-base-url')?.value.trim() || ''),
-    tts_model: isNonRemoteTts ? '' : ($('#set-tts-model')?.value.trim() || ''),
+    ...ttsSection.readValues(activePair),
   };
   const defaultKey = $('#set-key').value.trim();
   if (defaultKey) body.llm_api_key = defaultKey;
   const lookupKey = $('#set-lookup-key').value.trim();
   if (lookupKey) body.lookup_llm_api_key = lookupKey;
   else if (!body.lookup_llm_base_url && !body.lookup_llm_model) body.lookup_llm_api_key = '';
-  const ttsKey = $('#set-tts-key')?.value.trim();
-  if (ttsKey) body.tts_api_key = ttsKey;
-  else if ((selectedTtsProvider === 'browser' || selectedTtsProvider === 'browser_neural') && !body.tts_base_url) body.tts_api_key = '';
-  setVoiceOverride('target', $('#set-tts-target-voice')?.value || '', activePair.id);
-  setVoiceOverride('base', $('#set-tts-base-voice')?.value || '', activePair.id);
-  body.tts_voices = getVoiceOverrides();
   return body;
 }
 
@@ -272,6 +381,7 @@ export async function openSettings() {
     ${localLookupSectionHtml(lookup)}
     ${ttsSectionHtml(tts, ttsVoicesPayload)}
     ${shortcutsSectionHtml()}
+    ${diagnosticsSectionHtml()}
     <div class="row settings-footer">
       <button type="button" class="btn primary" id="settings-save">Save settings</button>
       <span class="spacer"></span>
@@ -286,32 +396,34 @@ export async function openSettings() {
   });
 
   const send = async (body, button, { reopen = false } = {}) => {
-    const label = button.textContent;
-    button.disabled = true;
-    button.innerHTML = '<span class="spinner"></span> saving';
-    try {
-      const fresh = await api('/api/settings', { method: 'POST', body });
-      if (fresh.tts) {
-        syncTtsConfig(fresh.tts);
-        if (fresh.tts.provider && fresh.tts.provider !== 'browser' && fresh.tts.provider !== 'browser_neural' && fresh.tts.ready) {
-          api('/api/tts/voices')
-            .then((v) => { if (v) syncTtsConfig(v); })
-            .catch((err) => {
-              logWarn('settings', 'Failed to refresh TTS voices after save', err);
-            });
+    const label = button?.textContent;
+    await runFocusPreservingAction(
+      button,
+      async () => {
+        try {
+          const fresh = await api('/api/settings', { method: 'POST', body });
+          if (fresh.tts) {
+            syncTtsConfig(fresh.tts);
+            if (fresh.tts.provider && isRemoteProvider(fresh.tts.provider) && fresh.tts.ready) {
+              api('/api/tts/voices')
+                .then((v) => { if (v) syncTtsConfig(v); })
+                .catch((err) => {
+                  logWarn('settings', 'Failed to refresh TTS voices after save', err);
+                });
+            }
+          }
+          refreshVoices();
+          await refreshDuePill();
+          syncLanguageLabels();
+          toast(summarizeSaved(fresh), 'ok');
+          if (reopen) openSettings();
+          else closeModal();
+        } catch (err) {
+          toast(err.message, 'err');
         }
-      }
-      refreshVoices();
-      await refreshDuePill();
-      syncLanguageLabels();
-      toast(summarizeSaved(fresh), 'ok');
-      if (reopen) openSettings();
-      else closeModal();
-    } catch (err) {
-      button.disabled = false;
-      button.textContent = label;
-      toast(err.message, 'err');
-    }
+      },
+      { busyHtml: '<span class="spinner" aria-hidden="true"></span> saving', restoreLabel: label },
+    );
   };
 
   const shortcutsToggle = $('#set-shortcuts-enabled');
@@ -330,7 +442,7 @@ export async function openSettings() {
   });
 
   $('#settings-save').addEventListener('click', () => {
-    send(buildSettingsPayload(ttsSection.getSelectedProvider(), activePair), $('#settings-save'));
+    send(buildSettingsPayload(ttsSection, activePair), $('#settings-save'));
   });
 
   wirePresetGroup({
@@ -374,5 +486,6 @@ export async function openSettings() {
     send({ llm_api_key: '', llm_base_url: '', llm_model: '' }, $('#settings-clear'), { reopen: true }));
   $('#set-lookup-clear').addEventListener('click', () =>
     send({ lookup_llm_api_key: '', lookup_llm_base_url: '', lookup_llm_model: '' }, $('#set-lookup-clear'), { reopen: true }));
+  wireDiagnosticsSection();
   wireQuitButton();
 }

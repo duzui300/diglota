@@ -53,6 +53,7 @@ from .voices import (
     clear_remote_voices_cache,
     fetch_remote_voices,
     probe_remote_voices,
+    resolve_voice,
 )
 
 __all__ = [
@@ -90,6 +91,7 @@ __all__ = [
     "net",
     "os",
     "probe_remote_voices",
+    "resolve_voice",
     "sample_sentence_for",
     "speech_endpoint_url",
     "synthesize_speech",

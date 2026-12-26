@@ -181,7 +181,7 @@ Ich lese ein **Buch** (*book*) und viele **Bücher** (*books*).
     buch = glossary.lookup("Buch", article=article.slug, pair=EN_DE_PAIR)
     buecher = glossary.lookup("Bücher", article=article.slug, pair=EN_DE_PAIR)
     assert buch is not None and buch.ipa == "/buːx/"
-    assert buecher is not None and buecher.ipa is None
+    assert buecher is not None and buecher.ipa == "/ˈbyːçɐ/" and buecher.ipa != buch.ipa
 
 
 # --------------------------------------------------------------------------- #

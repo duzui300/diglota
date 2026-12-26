@@ -286,10 +286,10 @@ def test_delete_word_removes_word_from_deck_queries(route_env):
     assert after_data["total"] == 1
     assert [row["term"] for row in after_data["words"]] == ["memoria"]
 
-    # Deleting a non-existent word ID is a clean no-op
-    idempotent = client.delete("/api/word/999999", headers=CSRF_HEADERS)
-    assert idempotent.status_code == 200
-    assert idempotent.json() == {"ok": True}
+    # Deleting a non-existent word ID returns 404
+    missing = client.delete("/api/word/999999", headers=CSRF_HEADERS)
+    assert missing.status_code == 404
+    assert "999999" in missing.json()["detail"]
 
 
 def test_lookups_reports_frequent_non_stopword_lookups(route_env):
@@ -383,14 +383,14 @@ def test_translate_validation_unconfigured_cache_and_truncation(route_env):
 
     application.tutor = _StubTutor()
 
-    # Blank / whitespace-only text -> 400 with zero tutor calls
+    # Blank / whitespace-only text -> 422 with zero tutor calls
     blank = client.post(
         "/api/translate",
         json={"text": "   \t\n  ", "target": "English"},
         headers=CSRF_HEADERS,
     )
-    assert blank.status_code == 400
-    assert "text is required" in blank.json()["detail"]
+    assert blank.status_code == 422
+    assert isinstance(blank.json()["detail"], list)
     assert calls == []
 
     # Valid translation request -> 200

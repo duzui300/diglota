@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ... import srs
 from .common import FrequentLookupItem, OkResponse
@@ -39,6 +39,8 @@ __all__ = [
 
 
 class LookupWordBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     term: str = Field(min_length=1, max_length=200)
     sentence: str = Field(default="", max_length=4000)
     slug: str | None = Field(default=None, max_length=200)
@@ -46,13 +48,24 @@ class LookupWordBody(BaseModel):
     deep: bool = False
     fresh: bool = False
 
+    @field_validator("term")
+    @classmethod
+    def _validate_term_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("term must not be blank")
+        return value
+
 
 class ContextRunItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     role: Literal["base", "target"]
     text: str = Field(min_length=1, max_length=2000)
 
 
 class UpdateWordBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     gloss: str | None = Field(default=None, max_length=1000)
     pos: str | None = Field(default=None, max_length=100)
     context: str | None = Field(default=None, max_length=4000)
@@ -64,6 +77,8 @@ class UpdateWordBody(BaseModel):
 
 
 class SaveWordBody(UpdateWordBody):
+    model_config = ConfigDict(extra="forbid")
+
     term: str = Field(min_length=1, max_length=200)
     lemma: str | None = Field(default=None, max_length=200)
     article_slug: str | None = Field(default=None, max_length=200)
@@ -78,6 +93,8 @@ class SaveWordBody(UpdateWordBody):
 
 
 class ReviewBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     rating: str | int
     elapsed_ms: int = Field(default=0, ge=0, le=3_600_000)
 
@@ -89,10 +106,14 @@ class ReviewBody(BaseModel):
 
 
 class UndoReviewBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     review_id: int = Field(ge=1)
 
 
 class ClozeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     word: str = Field(min_length=1, max_length=200)
     sentence: str = Field(min_length=1, max_length=4000)
 
@@ -160,6 +181,7 @@ class ArticleGlossaryResponse(BaseModel):
     slug: str
     entries: dict[str, list[GlossaryEntryItem]]
     count: int
+    ipa: dict[str, str] = Field(default_factory=dict)
 
 
 class LookupsResponse(BaseModel):

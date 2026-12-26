@@ -51,24 +51,24 @@ def area(monkeypatch: pytest.MonkeyPatch) -> tuple[int, int, int, int]:
 
 # -- placement ------------------------------------------------------------ #
 
-def test_a_window_that_fits_is_left_where_the_reader_put_it(area) -> None:
+def test_a_window_that_fits_is_left_where_the_reader_put_it(area: tuple[int, int, int, int]) -> None:
     assert shell._place(100, 100, 1280, 860) == (100, 100)
 
 
-def test_a_window_half_off_screen_is_centred_instead(area) -> None:
+def test_a_window_half_off_screen_is_centred_instead(area: tuple[int, int, int, int]) -> None:
     assert shell._place(640, 334, 1280, 860) == (213, 79)
 
 
-def test_a_window_saved_on_a_larger_monitor_comes_back(area) -> None:
+def test_a_window_saved_on_a_larger_monitor_comes_back(area: tuple[int, int, int, int]) -> None:
     assert shell._place(3000, 2000, 1280, 860) == (213, 79)
 
 
-def test_a_saved_size_is_fitted_to_the_work_area(area) -> None:
+def test_a_saved_size_is_fitted_to_the_work_area(area: tuple[int, int, int, int]) -> None:
     assert shell._fit_to_screen(3000, 2000) == (1707, 1019)
     assert shell._fit_to_screen(1280, 860) == (1280, 860)
 
 
-def test_centring_uses_the_work_area_not_the_screen(area) -> None:
+def test_centring_uses_the_work_area_not_the_screen(area: tuple[int, int, int, int]) -> None:
     # 1019 is the work area's height; centring on the full 1067 leaves the window
     # under the taskbar.
     assert shell._centered(1280, 860) == (213, 79)
@@ -149,7 +149,7 @@ class _StubASGI:
     def __init__(self) -> None:
         self.state = SimpleNamespace(app=SimpleNamespace())
 
-    async def __call__(self, scope, receive, send) -> None:
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] == "lifespan":
             while True:
                 msg = await receive()
@@ -162,7 +162,7 @@ class _StubASGI:
 
 def test_the_port_is_the_one_the_operating_system_chose(tmp_path: Path) -> None:
     class Socket:
-        def getsockname(self):
+        def getsockname(self) -> tuple[str, int]:
             return ("127.0.0.1", 51234)
 
     settings = Settings(data_dir=tmp_path, corpus_dir=tmp_path / "corpus")
@@ -366,33 +366,33 @@ def test_win32_process_sets_explicit_64bit_ctypes_and_closes_handle() -> None:
     fake_handle = 0x0000_0001_0000_1234  # exceeds 32-bit signed c_int
 
     class FakeFunc:
-        def __init__(self, impl) -> None:
+        def __init__(self, impl: Any) -> None:
             self.argtypes = None
             self.restype = None
             self._impl = impl
 
-        def __call__(self, *args):
+        def __call__(self, *args: Any) -> Any:
             return self._impl(*args)
 
-    def get_tid(hwnd_ptr, pid_ref) -> int:
+    def get_tid(hwnd_ptr: Any, pid_ref: Any) -> int:
         assert isinstance(hwnd_ptr, ctypes.c_void_p)
         pid_ref._obj.value = 4242
         return 1
 
-    def open_process(access, inherit, pid) -> int:
+    def open_process(access: int, inherit: bool, pid: int) -> int:
         assert access == win32_process.PROCESS_QUERY_LIMITED_INFORMATION
         assert inherit is False
         assert pid == 4242
         return fake_handle
 
-    def query_image(handle, flags, buf, size_ref) -> int:
+    def query_image(handle: int, flags: int, buf: Any, size_ref: Any) -> int:
         assert handle == fake_handle
         assert flags == 0
         buf.value = r"C:\Apps\Diglota\Diglota.exe"
         size_ref._obj.value = len(buf.value)
         return 1
 
-    def close_handle(handle) -> int:
+    def close_handle(handle: int) -> int:
         closed_handles.append(handle)
         return 1
 
@@ -875,4 +875,104 @@ def test_desktop_state_capture_geometry_request_quit_and_destroy(
             raise RuntimeError("already closed")
 
     shell._destroy(_FailDestroy())
+
+
+def test_boot_catches_create_app_and_engine_exceptions_and_notifies_splash(
+    state: shell.DesktopState,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    import app.api as api_mod
+
+    win = _FakeWindow()
+    state.window = win
+    state.splash_loaded.set()
+
+    def boom_create_app() -> Any:
+        raise RuntimeError("corrupt config")
+
+    monkeypatch.setattr(api_mod, "create_app", boom_create_app)
+
+    with caplog.at_level(logging.ERROR, logger="diglot.desktop"):
+        shell._boot(state)
+
+    assert len(win.js_calls) == 1
+    assert "window.diglota.fail(" in win.js_calls[0]
+    assert "RuntimeError: corrupt config" in win.js_calls[0]
+    assert state.log_path.name in win.js_calls[0]
+    assert any("desktop boot failed" in rec.message for rec in caplog.records)
+    assert any(rec.exc_info and isinstance(rec.exc_info[1], RuntimeError) for rec in caplog.records)
+
+    # Engine.__init__ raising is also caught and forwarded to splash
+    win.js_calls.clear()
+    caplog.clear()
+    monkeypatch.setattr(api_mod, "create_app", lambda: _StubASGI())
+    monkeypatch.setattr(api_mod, "set_shutdown_hook", lambda _app, _cb: None)
+
+    class _CrashEngine:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("engine init boom")
+
+    monkeypatch.setattr(shell, "Engine", _CrashEngine)
+    with caplog.at_level(logging.ERROR, logger="diglot.desktop"):
+        shell._boot(state)
+
+    assert len(win.js_calls) == 1
+    assert "window.diglota.fail(" in win.js_calls[0]
+    assert "RuntimeError: engine init boom" in win.js_calls[0]
+
+    # _js with None window is a safe no-op
+    shell._js(None, "window.diglota.fail('x', 'y')")
+
+
+def test_run_writes_fallback_desktop_log_when_settings_load_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.config as config_mod
+
+    monkeypatch.setattr(shell, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(shell, "webview", SimpleNamespace())
+    monkeypatch.setattr(shell, "_single_instance", lambda: True)
+
+    def fail_load(_cls: Any) -> Any:
+        raise OSError("cannot read settings")
+
+    monkeypatch.setattr(config_mod.Settings, "load", classmethod(fail_load))
+
+    messages: list[str] = []
+    monkeypatch.setattr(shell, "_message_box", lambda msg: messages.append(msg))
+
+    assert shell.run() == 1
+    assert len(messages) == 1
+    expected_log = tmp_path / "data" / "desktop.log"
+    assert str(expected_log) in messages[0]
+    assert expected_log.is_file()
+    log_text = expected_log.read_text(encoding="utf-8")
+    assert "OSError: cannot read settings" in log_text
+    assert "Traceback (most recent call last):" in log_text
+
+    # When workspace data dir is unwritable, falls back to temp dir
+    blocker = tmp_path / "blocked"
+    blocker.write_text("file, not dir", encoding="utf-8")
+    temp_dir = tmp_path / "fallback_tmp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(shell, "WORKSPACE", blocker)
+    monkeypatch.setattr(shell.tempfile, "gettempdir", lambda: str(temp_dir))
+    messages.clear()
+
+    assert shell.run() == 1
+    fallback_log = temp_dir / "diglota-desktop.log"
+    assert str(fallback_log) in messages[0]
+    assert fallback_log.is_file()
+    assert "OSError: cannot read settings" in fallback_log.read_text(encoding="utf-8")
+
+    # When all disk writes fail, _write_fallback_log returns None and notice is omitted
+    monkeypatch.setattr(shell.tempfile, "gettempdir", lambda: str(blocker))
+    messages.clear()
+    assert shell.run() == 1
+    assert "The details are in:" not in messages[0]
+    assert "OSError: cannot read settings" in messages[0]
+
 

@@ -107,13 +107,13 @@ def test_settings_api_and_diglot_pair_startup_support_composed_pairs(tmp_path: P
         assert resp.json()["active_pair"] == pair_id
         assert client.get("/api/status").json()["active_pair"] == pair_id
 
-    # Identical and unknown pairs return HTTP 400.
+    # Identical pairs return HTTP 400; unknown pairs return HTTP 422.
     bad_same = client.post("/api/settings", json={"active_pair": "en-en"})
     assert bad_same.status_code == 400
     assert "differ" in bad_same.json()["detail"].lower()
 
     bad_unknown = client.post("/api/settings", json={"active_pair": "en-zz"})
-    assert bad_unknown.status_code == 400
+    assert bad_unknown.status_code == 422
     assert "unknown language pair" in bad_unknown.json()["detail"].lower()
 
 
@@ -201,6 +201,32 @@ def test_japanese_korean_french_spanish_morphological_probes() -> None:
     assert spanish_stem("hizo") == spanish_stem("hacer")
     assert spanish_stem("dijo") == spanish_stem("decir")
     assert spanish_stem("busqué") == spanish_stem("buscar")
+
+    # German: bare lemmas preserved, irregular plurals match singular fixed points, early ß->ss.
+    from app.languages import german_stem
+
+    assert german_stem("Haus") == "haus"
+    assert german_stem("Hauses") == german_stem("Haus")
+    assert german_stem("Häuser") == german_stem("Haus")
+    assert german_stem("Licht") == "licht"
+    assert german_stem("Lichter") == german_stem("Licht")
+    assert german_stem("klein") == "klein"
+    assert german_stem("kleine") == german_stem("klein")
+    assert german_stem("Stadt") == "stadt"
+    assert german_stem("Städte") == german_stem("Stadt")
+    assert german_stem("Mann") == "mann"
+    assert german_stem("Männer") == german_stem("Mann")
+    assert german_stem("Buch") == "buch"
+    assert german_stem("Bücher") == german_stem("Buch")
+    assert german_stem("gut") == "gut"
+    assert german_stem("besser") == german_stem("gut")
+    assert german_stem("groß") == "gross"
+    assert german_stem("gross") == german_stem("groß")
+    assert german_stem("große") == german_stem("groß")
+    assert german_stem("großen") == german_stem("groß")
+    assert german_stem("heiß") == "heiss"
+    assert german_stem("heiss") == german_stem("heiß")
+    assert german_stem("Straße") == german_stem("Strasse")
 
     # Non-regression on is_inflection.
     assert ES_PROFILE.is_inflection("hablando", "hablar") is True
@@ -394,6 +420,7 @@ globalThis.document = {
 };
 
 const lang = await importLocal('packages/ui/static/js/lib/language.js');
+const { syncLanguageLabels } = await importLocal('packages/ui/static/js/components/shell.js');
 const byCode = Object.fromEntries(profiles.map((p) => [p.code, p]));
 
 // 1. hydrateLanguage stores payload.profiles and syncLanguageLabels populates inline selectors.
@@ -402,7 +429,7 @@ lang.hydrateLanguage({
   profiles,
   language: { id: 'en-ja', base: byCode.en, target: byCode.ja },
 });
-lang.syncLanguageLabels();
+syncLanguageLabels();
 assert.equal(lang.getAvailableProfiles().length, 7);
 assert.equal(elements.get('pair-base').value, 'en');
 assert.equal(elements.get('pair-target').value, 'ja');

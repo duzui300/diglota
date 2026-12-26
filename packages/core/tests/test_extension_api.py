@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import fetch, ingest
 from app.api import create_app
-from app.config import Settings, remove_server_info, write_server_info
+from app.config import APP_VERSION, Settings, remove_server_info, write_server_info
 from app.jobs import DONE
 from app.runtime import App
 
@@ -308,10 +308,66 @@ def test_allowed_extension_ids_allowlist(tmp_path: Path, monkeypatch: pytest.Mon
         refused = client.get("/api/status", headers={"Origin": OTHER_CHROME_ORIGIN})
         assert refused.status_code == 403
         assert refused.json()["detail"] == "extension origin refused"
+        assert refused.headers["access-control-allow-origin"] == OTHER_CHROME_ORIGIN
+        assert "Origin" in refused.headers["vary"]
+
+        # Refused mutating and non-status routes must NEVER attach Access-Control-Allow-Origin.
+        refused_post = client.post(
+            "/api/import/pair",
+            json={"active_pair": "en-fr"},
+            headers={"Origin": OTHER_CHROME_ORIGIN, "X-Diglota-Request": "1"},
+        )
+        assert refused_post.status_code == 403
+        assert "access-control-allow-origin" not in refused_post.headers
+
+        refused_options = client.get(
+            "/api/import/options",
+            headers={"Origin": OTHER_CHROME_ORIGIN},
+        )
+        assert refused_options.status_code == 403
+        assert "access-control-allow-origin" not in refused_options.headers
     finally:
         client.close()
         application.jobs.stop()
         application.store.close()
+
+
+def test_import_pair_returns_consolidated_options_weave_ready_and_optional_preview(ext_env):
+    _, client = ext_env
+
+    # Backward-compatible minimal payload omits preview.
+    minimal = client.post(
+        "/api/import/pair",
+        json={"active_pair": "en-fr"},
+        headers={"Origin": CHROME_ORIGIN, "X-Diglota-Request": "1"},
+    )
+    assert minimal.status_code == 200
+    data = minimal.json()
+    assert data["ok"] is True
+    assert data["active_pair"] == "en-fr"
+    assert data["language"]["base"]["code"] == "en"
+    assert data["language"]["target"]["code"] == "fr"
+    assert isinstance(data["weave_ready"], bool)
+    assert data["weave_ready"] is False
+    assert isinstance(data["options"]["levels"], list)
+    assert data["preview"] is None
+
+    # Extended payload with choice fields returns in-memory preview alongside options.
+    extended = client.post(
+        "/api/import/pair",
+        json={"active_pair": "en-es", "level": "B1", "ratio": 0.35, "weave": "chunk"},
+        headers={"Origin": CHROME_ORIGIN, "X-Diglota-Request": "1"},
+    )
+    assert extended.status_code == 200
+    ext_data = extended.json()
+    assert ext_data["ok"] is True
+    assert ext_data["active_pair"] == "en-es"
+    assert ext_data["weave_ready"] is False
+    assert ext_data["options"]["default_level"]
+    assert ext_data["preview"] is not None
+    assert ext_data["preview"]["level"] == "B1"
+    assert ext_data["preview"]["weave"] == "chunk"
+    assert isinstance(ext_data["preview"]["description"], str) and ext_data["preview"]["description"]
 
 
 def test_firefox_origin_refused_includes_uuid_hint_for_non_uuid_allowlist(tmp_path: Path):
@@ -510,7 +566,7 @@ def test_status_reports_app_version_and_runtime_mode(tmp_path: Path):
     try:
         data = client_web.get("/api/status").json()
         assert data["app"] == "diglota"
-        assert data["version"] == "2.2.0"
+        assert data["version"] == APP_VERSION
         assert data["mode"] == "web"
     finally:
         client_web.close()
@@ -521,7 +577,7 @@ def test_status_reports_app_version_and_runtime_mode(tmp_path: Path):
     try:
         data = client_desktop.get("/api/status").json()
         assert data["app"] == "diglota"
-        assert data["version"] == "2.2.0"
+        assert data["version"] == APP_VERSION
         assert data["mode"] == "desktop"
     finally:
         client_desktop.close()
@@ -535,7 +591,7 @@ def test_server_info_write_and_pid_guarded_remove(tmp_path: Path):
     data = json.loads(info_path.read_text(encoding="utf-8"))
     assert data == {
         "app": "diglota",
-        "version": "2.2.0",
+        "version": APP_VERSION,
         "mode": "web",
         "url": "http://127.0.0.1:8787",
         "host": "127.0.0.1",
@@ -715,3 +771,20 @@ def test_web_server_publishes_server_info_only_after_bind(tmp_path: Path):
             await task
 
     asyncio.run(run_ephemeral())
+
+    # _bound_port() falls back to config.port when no sockets exist or getsockname() raises OSError
+    cfg_fallback = uvicorn.Config(noop_app, host="127.0.0.1", port=9123, log_config=None)
+    srv_fallback = web_run._DiglotaServer(cfg_fallback, server_file=info_path)
+    assert srv_fallback._bound_port() == 9123
+
+    class _BrokenSock:
+        def getsockname(self):
+            raise OSError("socket closed")
+
+    class _FakeSrv:
+        def __init__(self) -> None:
+            self.sockets = [_BrokenSock()]
+
+    srv_fallback.servers = [_FakeSrv()]
+    assert srv_fallback._bound_port() == 9123
+

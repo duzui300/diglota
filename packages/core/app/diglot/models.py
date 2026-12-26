@@ -111,9 +111,16 @@ class VocabAnchor:
     term: str
     gloss: str | None = None
     examples: list[str] = field(default_factory=list)
+    reading: str | None = None
+    hanja: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"term": self.term, "gloss": self.gloss, "examples": self.examples}
+        out: dict[str, Any] = {"term": self.term, "gloss": self.gloss, "examples": self.examples}
+        if self.reading:
+            out["reading"] = self.reading
+        if self.hanja:
+            out["hanja"] = self.hanja
+        return out
 
 
 @dataclass
@@ -171,6 +178,12 @@ class Article:
         default=None, init=False, compare=False, repr=False
     )
     _vocab_profile_cache: dict[str, Any] | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    _content_fingerprint_cache: str | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    _context_sentences_cache: tuple[tuple[str, str], ...] | None = field(
         default=None, init=False, compare=False, repr=False
     )
 
@@ -267,10 +280,17 @@ class Article:
         """The sentence a term appears in -- shown on the back of its card."""
         pair = get_pair_or_default(self.language_pair)
         needle = pair.target.fold(term)
-        for block in self.blocks:
-            if block.kind != "p":
-                continue
-            for sentence in pair.split_sentences(block.plain):
-                if needle in pair.target.fold(sentence):
-                    return sentence.strip()
+        sentences = self._context_sentences_cache
+        if sentences is None:
+            built: list[tuple[str, str]] = []
+            for block in self.blocks:
+                if block.kind != "p":
+                    continue
+                for sentence in pair.split_sentences(block.plain):
+                    built.append((pair.target.fold(sentence), sentence.strip()))
+            sentences = tuple(built)
+            self._context_sentences_cache = sentences
+        for folded, stripped in sentences:
+            if needle in folded:
+                return stripped
         return None

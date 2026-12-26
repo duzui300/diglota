@@ -1,17 +1,35 @@
-import { $, $$, announce, toast } from '../lib/dom.js';
-import { api, invalidateGlossary } from '../lib/api.js';
-import { logError, logWarn } from '../lib/diag.js';
+import { $, $$, announce } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
+import { runFocusPreservingAction } from '../lib/busy-action.js';
+import { api } from '../lib/api.js';
+import { logError } from '../lib/diag.js';
 import { emitSwitchToPaste } from '../lib/events.js';
-import { getAvailablePairs, getLanguagePair, targetName } from '../lib/language.js';
-import { cleanJobTitle, renderJobCardHtml } from '../lib/job-card.js';
-import { reconcileJobCards as reconcileJobCardNodes } from '../lib/job-list-reconciler.js';
+import { canRetryJob, cleanJobTitle, patchActiveJobCard, renderJobCardHtml } from '../lib/job-card.js';
 import {
+  captureFocusedJobControl,
+  reconcileJobCards as reconcileJobCardNodes,
+} from '../lib/job-list-reconciler.js';
+import {
+  SNAPSHOT_TIMEOUT_MS,
+  activeJobCount,
   classifyJobTransition,
+  clearJobStreamDegraded,
+  collectFinishedJobIds,
+  connectJobStream,
+  formatJobSettlementMessage,
+  getJobStreamDegradedMessage,
   isActiveJobStatus,
   isSettledJobStatus,
-  targetLabelForJob as resolveTargetLabelForJob,
-} from '../lib/job-status.js';
-import { createPoller } from '../lib/poller.js';
+  jobState,
+  loadJobs,
+  onJobUpdate,
+  pollJobs,
+  registerJobUiHooks,
+  setJobStreamDegraded,
+  stopPolling,
+  targetLabelForJob,
+  updateJob,
+} from '../lib/job-store.js';
 import {
   focusFirst,
   restoreFocus,
@@ -21,77 +39,33 @@ import {
 } from '../lib/focus.js';
 import { closeModal } from './overlays.js';
 
-export const jobState = new Map();
-const notifiedJobs = new Set();
-const jobListeners = new Set();
+export {
+  SNAPSHOT_TIMEOUT_MS,
+  classifyJobTransition,
+  clearJobStreamDegraded,
+  collectFinishedJobIds,
+  connectJobStream,
+  formatJobSettlementMessage,
+  isActiveJobStatus,
+  isSettledJobStatus,
+  jobState,
+  loadJobs,
+  onJobUpdate,
+  pollJobs,
+  setJobStreamDegraded,
+  stopPolling,
+  targetLabelForJob,
+  updateJob,
+};
+
 const boundJobContainers = new WeakSet();
 const containerIsDetailHost = new WeakMap();
 
 const EMPTY_ACTIVITY_HTML = `<p class="muted small" data-activity-empty="1" style="padding:20px 4px">
       No active weaves. Lessons you weave in the background will appear here.</p>`;
 
-const SNAPSHOT_TIMEOUT_MS = 3000;
-
-let eventSource = null;
-let reconnectTimer = null;
-let snapshotTimer = null;
 let jobsInitialized = false;
 let activityPreviousFocus = null;
-let degradedMessage = '';
-
-export { classifyJobTransition, isActiveJobStatus, isSettledJobStatus };
-
-export function onJobUpdate(fn) {
-  if (typeof fn !== 'function') return () => {};
-  jobListeners.add(fn);
-  return () => jobListeners.delete(fn);
-}
-
-export function targetLabelForJob(job) {
-  return resolveTargetLabelForJob(job, {
-    pairs: getAvailablePairs(),
-    activePair: getLanguagePair(),
-    fallback: targetName(),
-  });
-}
-
-export function formatJobSettlementMessage(job, targetLabel = targetLabelForJob(job)) {
-  const status = job?.status || '';
-  if (status === 'done') {
-    const ratio = Math.round((job.result?.target_ratio ?? job.result?.spanish_ratio ?? 0) * 100);
-    const detail = job.kind === 'import' && job.result
-      ? `${job.result.words} words, ${ratio}% ${targetLabel}`
-      : 'ready';
-    return {
-      message: `Done. ${cleanJobTitle(job.title).slice(0, 60)}. ${detail}`,
-      kind: 'ok',
-    };
-  }
-  if (status === 'failed') {
-    return {
-      message: `Failed. ${cleanJobTitle(job.title).slice(0, 50)}. ${(job.error || 'failed').slice(0, 140)}`,
-      kind: 'err',
-    };
-  }
-  return {
-    message: `Cancelled: ${cleanJobTitle(job.title).slice(0, 50)}`,
-    kind: '',
-  };
-}
-
-export function collectFinishedJobIds(jobsMap) {
-  const ids = [];
-  for (const [id, job] of jobsMap) {
-    if (!isActiveJobStatus(job?.status)) {
-      ids.push(id);
-    }
-  }
-  return ids;
-}
-
-function activeJobCount() {
-  return [...jobState.values()].filter((j) => isActiveJobStatus(j.status)).length;
-}
 
 function getActivityInertRoot() {
   return $('#activity-layer') || $('#activity');
@@ -100,6 +74,7 @@ function getActivityInertRoot() {
 function syncDegradedBanner() {
   const banner = $('#activity-status');
   if (!banner) return;
+  const degradedMessage = getJobStreamDegradedMessage();
   if (degradedMessage) {
     banner.textContent = degradedMessage;
     banner.hidden = false;
@@ -107,17 +82,6 @@ function syncDegradedBanner() {
     banner.textContent = '';
     banner.hidden = true;
   }
-}
-
-export function setJobStreamDegraded(message) {
-  degradedMessage = String(message || '').trim();
-  syncDegradedBanner();
-}
-
-export function clearJobStreamDegraded() {
-  if (!degradedMessage) return;
-  degradedMessage = '';
-  syncDegradedBanner();
 }
 
 export function refreshJobPill() {
@@ -131,56 +95,17 @@ export function refreshJobPill() {
   }
 }
 
-function applyJobUpdate(job, { render = true } = {}) {
-  const prev = jobState.get(job.id);
-  jobState.set(job.id, job);
-  const transition = classifyJobTransition(prev, job, {
-    alreadyNotified: notifiedJobs.has(job.id),
-  });
-  const { justSettled, justStarted } = transition;
-
-  if (justSettled) {
-    notifiedJobs.add(job.id);
-    if (job.status === 'done' && job.kind === 'import') {
-      invalidateGlossary();
-    }
-    const { message, kind } = formatJobSettlementMessage(job, targetLabelForJob(job));
-    if (kind) toast(message, kind);
-    else toast(message);
-  } else if (justStarted) {
-    const title = cleanJobTitle(job.title).slice(0, 60) || 'Diglota lesson';
-    announce(`Weaving started: ${title}`, { politeness: 'polite' });
-  }
-
-  if (render) {
-    renderActivity();
-    renderJobDetail(job.id);
-    refreshJobPill();
-  }
-  for (const listener of [...jobListeners]) {
-    try {
-      listener(job, { justSettled });
-    } catch (err) {
-      logError('jobs', 'Job update listener threw an error', err, { jobId: job.id });
-    }
-  }
-}
-
-export function updateJob(job) {
-  applyJobUpdate(job, { render: true });
-}
-
 export function jobCard(job) {
   return renderJobCardHtml(job, { targetLabel: targetLabelForJob(job), showRecovery: true });
 }
 
 async function retryJobById(jobId, host = null) {
   const job = jobState.get(jobId);
-  const rp = job && job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
-  if (!job?.retryable || !rp || (!rp.url && !rp.text && !rp.html)) {
+  if (!canRetryJob(job)) {
     toast('This job cannot be retried automatically. Switch to Paste instead.', 'err');
     return;
   }
+  const rp = job.retry_params;
   const response = await api('/api/import', {
     method: 'POST',
     body: {
@@ -233,13 +158,13 @@ async function handleJobContainerClick(container, event) {
 
   const cancelBtn = target.closest('[data-job-cancel]');
   if (cancelBtn && container.contains(cancelBtn)) {
-    cancelBtn.disabled = true;
-    try {
-      await api(`/api/jobs/${encodeURIComponent(cancelBtn.dataset.jobCancel)}/cancel`, { method: 'POST' });
-    } catch (err) {
-      cancelBtn.disabled = false;
-      toast(err.message, 'err');
-    }
+    await runFocusPreservingAction(cancelBtn, async () => {
+      try {
+        await api(`/api/jobs/${encodeURIComponent(cancelBtn.dataset.jobCancel)}/cancel`, { method: 'POST' });
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
     return;
   }
 
@@ -248,20 +173,21 @@ async function handleJobContainerClick(container, event) {
     const id = dismissBtn.dataset.jobDismiss;
     const job = jobState.get(id);
     const title = cleanJobTitle(job?.title || '').slice(0, 60) || 'job';
-    dismissBtn.disabled = true;
-    try {
-      await api(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      jobState.delete(id);
-      if (isDetailHost) {
-        reconcileJobCards(container, [], { isDetailHost: true, fallbackFocus: detailFallbackFocus });
+    const focusInfo = captureFocusedJobControl(container);
+    await runFocusPreservingAction(dismissBtn, async () => {
+      try {
+        await api(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        jobState.delete(id);
+        if (isDetailHost) {
+          reconcileJobCards(container, [], { isDetailHost: true, fallbackFocus: detailFallbackFocus, focusInfo });
+        }
+        renderActivity({ focusInfo: isDetailHost ? null : focusInfo });
+        refreshJobPill();
+        announce(`Dismissed: ${title}`, { politeness: 'polite' });
+      } catch (err) {
+        toast(err.message, 'err');
       }
-      renderActivity();
-      refreshJobPill();
-      announce(`Dismissed: ${title}`, { politeness: 'polite' });
-    } catch (err) {
-      dismissBtn.disabled = false;
-      toast(err.message, 'err');
-    }
+    });
     return;
   }
 
@@ -277,13 +203,13 @@ async function handleJobContainerClick(container, event) {
   const retryBtn = target.closest('[data-job-retry]');
   if (retryBtn && container.contains(retryBtn)) {
     const id = retryBtn.dataset.jobRetry;
-    retryBtn.disabled = true;
-    try {
-      await retryJobById(id, isDetailHost ? container : null);
-    } catch (err) {
-      retryBtn.disabled = false;
-      toast(err.message, 'err');
-    }
+    await runFocusPreservingAction(retryBtn, async () => {
+      try {
+        await retryJobById(id, isDetailHost ? container : null);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
     return;
   }
 
@@ -304,10 +230,14 @@ function ensureJobContainerBound(container, isDetailHost) {
   });
 }
 
+function patchActiveWebJobCard(cardNode, job) {
+  return Boolean(job && isActiveJobStatus(job.status) && patchActiveJobCard(cardNode, job));
+}
+
 function reconcileJobCards(
   container,
   entries,
-  { isDetailHost = false, emptyHtml = '', fallbackFocus = null } = {},
+  { isDetailHost = false, emptyHtml = '', fallbackFocus = null, focusInfo = null } = {},
 ) {
   if (!container) return;
   ensureJobContainerBound(container, isDetailHost);
@@ -315,21 +245,24 @@ function reconcileJobCards(
     emptyHtml,
     emptySelector: '[data-activity-empty="1"]',
     fallbackFocus,
+    focusInfo,
+    patchActiveCard: patchActiveWebJobCard,
   });
 }
 
-export function renderActivity() {
+export function renderActivity({ focusInfo = null } = {}) {
   const panel = $('#activity');
   if (panel && panel.hidden) return;
   const list = $('#activity-list');
   if (!list) return;
   syncDegradedBanner();
   const jobs = [...jobState.values()].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-  const entries = jobs.map((job) => ({ id: String(job.id), html: jobCard(job) }));
+  const entries = jobs.map((job) => ({ id: String(job.id), job, html: jobCard(job) }));
   reconcileJobCards(list, entries, {
     isDetailHost: false,
     emptyHtml: EMPTY_ACTIVITY_HTML,
     fallbackFocus: activityFallbackFocus,
+    focusInfo,
   });
 }
 
@@ -338,9 +271,15 @@ export function renderJobDetail(jobId) {
   if (!host) return;
   const job = jobState.get(jobId);
   if (!job) return;
-  reconcileJobCards(host, [{ id: String(job.id), html: jobCard(job) }], {
+  reconcileJobCards(host, [{ id: String(job.id), job, html: jobCard(job) }], {
     isDetailHost: true,
     fallbackFocus: detailFallbackFocus,
+  });
+}
+
+function renderAllJobDetails() {
+  $$('[data-job-detail]').forEach((el) => {
+    if (el.dataset.jobDetail) renderJobDetail(el.dataset.jobDetail);
   });
 }
 
@@ -435,119 +374,10 @@ export function initJobs() {
   if (list) ensureJobContainerBound(list, false);
 }
 
-async function pollJobsTick() {
-  const data = await api('/api/jobs');
-  clearJobStreamDegraded();
-  const jobs = data.jobs || [];
-  jobs.forEach((job) => {
-    const known = jobState.get(job.id);
-    if (!isActiveJobStatus(job.status) && !known) notifiedJobs.add(job.id);
-    applyJobUpdate(job, { render: false });
-  });
-  renderActivity();
-  refreshJobPill();
-  $$('[data-job-detail]').forEach((el) => {
-    if (el.dataset.jobDetail) renderJobDetail(el.dataset.jobDetail);
-  });
-}
-
-const jobsPoller = createPoller(pollJobsTick, {
-  intervalMs: 4000,
-  immediate: true,
-  onError: (err) => {
-    logWarn('jobs', 'Fallback job poll failed', err);
-    setJobStreamDegraded('Live job updates unavailable — retrying…');
-  },
+registerJobUiHooks({
+  syncDegradedBanner,
+  renderActivity,
+  renderJobDetail,
+  renderAllJobDetails,
+  refreshJobPill,
 });
-
-function clearSnapshotTimer() {
-  if (snapshotTimer !== null) {
-    clearTimeout(snapshotTimer);
-    snapshotTimer = null;
-  }
-}
-
-export function stopPolling() {
-  jobsPoller.stop();
-  clearTimeout(reconnectTimer);
-  reconnectTimer = null;
-  clearSnapshotTimer();
-}
-
-export function connectJobStream({ snapshotTimeoutMs = SNAPSHOT_TIMEOUT_MS } = {}) {
-  stopPolling();
-  if (eventSource) {
-    eventSource.close();
-    eventSource = null;
-  }
-  if (typeof window === 'undefined' || !window.EventSource) {
-    pollJobs();
-    return;
-  }
-  const source = new EventSource('/api/jobs/stream');
-  eventSource = source;
-  if (snapshotTimeoutMs > 0) {
-    snapshotTimer = setTimeout(() => {
-      snapshotTimer = null;
-      if (eventSource === source) {
-        loadJobs();
-      }
-    }, snapshotTimeoutMs);
-  }
-  source.onmessage = (event) => {
-    let message;
-    try {
-      message = JSON.parse(event.data);
-    } catch (err) {
-      logWarn('jobs', 'Malformed job stream payload', err);
-      return;
-    }
-    clearSnapshotTimer();
-    clearJobStreamDegraded();
-    if (message.type === 'snapshot') {
-      (message.jobs || []).forEach((job) => {
-        if (!isActiveJobStatus(job.status)) notifiedJobs.add(job.id);
-        jobState.set(job.id, job);
-      });
-      renderActivity();
-      refreshJobPill();
-    } else if (message.type === 'job') {
-      updateJob(message.job);
-    }
-  };
-  source.onerror = (err) => {
-    clearSnapshotTimer();
-    logWarn('jobs', 'Job stream disconnected; falling back to polling', err?.message ? err : null);
-    if (eventSource) {
-      eventSource.close();
-      eventSource = null;
-    }
-    setJobStreamDegraded('Live job updates disconnected — retrying in the background.');
-    pollJobs();
-    clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      connectJobStream();
-    }, 30000);
-  };
-}
-
-export function pollJobs() {
-  jobsPoller.start();
-}
-
-export async function loadJobs() {
-  try {
-    const data = await api('/api/jobs');
-    clearJobStreamDegraded();
-    (data.jobs || []).forEach((job) => {
-      if (!isActiveJobStatus(job.status)) notifiedJobs.add(job.id);
-      jobState.set(job.id, job);
-    });
-  } catch (err) {
-    logWarn('jobs', 'Failed to load initial jobs', err);
-    setJobStreamDegraded('Could not load background jobs — retrying…');
-  }
-  renderActivity();
-  refreshJobPill();
-}

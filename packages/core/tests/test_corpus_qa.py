@@ -62,14 +62,14 @@ def test_library_catalogue_non_empty_for_all_builtin_pairs(tmp_path):
     lib = Library(corpus_dir(), tmp_path)
     for pair_id in ("en-es", "en-fr", "ja-ko", "en-ja", "en-ko", "en-de", "en-zh"):
         cat = lib.catalogue([], {}, pair_id=pair_id)
-        assert len(cat) >= 3, f"{pair_id} catalogue unexpectedly thin: {len(cat)}"
+        assert len(cat) >= 5, f"{pair_id} catalogue unexpectedly thin: {len(cat)}"
 
 
 def test_corpus_passes_strict_segment_qa():
     qa = _load_segment_qa()
     report = qa.run_qa(corpus_dir(), strict=True)
     assert report.errors == [], "Strict corpus QA failed:\n" + "\n".join(report.errors)
-    assert report.lesson_count >= 35
+    assert report.lesson_count >= 40
     assert report.suspect_rate <= qa.TOLERANCE
 
 
@@ -94,6 +94,7 @@ Hello **hola** (*hello*) world.
     assert any("missing required front-matter key 'Register'" in e for e in report.errors)
     assert any("missing CEFR levels" in e for e in report.errors)
     assert any("missing shelves" in e for e in report.errors)
+    assert any("missing registers" in e for e in report.errors)
 
 
 def test_strict_segment_qa_catches_gloss_dumps_and_punctuation_hosts(tmp_path):
@@ -265,5 +266,29 @@ We walked past **{공원|公園}** (*park*) and **{시간|}** (*time*).
     missing_ruby.unlink()
     report2 = qa.run_qa(tmp_path, strict=True, check_coverage=False)
     assert any("malformed ruby delimiter" in e for e in report2.errors), report2.errors
+
+
+def test_strict_segment_qa_catches_declared_target_ratio_shelf_mismatch(tmp_path):
+    qa = _load_segment_qa()
+    mismatched = tmp_path / "en-de-ratio-mismatch.md"
+    mismatched.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Ratio Mismatch
+- **Language Pair:** en-de
+- **Register:** news
+- **Level:** B1
+- **Weave:** Mixed
+- **Target German:** about 55% (Steady Weave)
+
+# Ratio Mismatch
+
+This article is written almost entirely in English so that its parsed target ratio falls far below the declared shelf, with only one **Haus** (*house*) in the entire paragraph.
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("declared target ratio" in e for e in report.errors), report.errors
+
 
 

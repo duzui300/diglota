@@ -124,7 +124,7 @@ def test_hot_switching_active_pair_updates_all_api_surfaces_and_validates(tmp_pa
         assert "w:pintura" in client.get("/api/glossary").json()["entries"]
 
         bad = client.post("/api/settings", json={"active_pair": "en-klingon"})
-        assert bad.status_code == 400
+        assert bad.status_code == 422
 
         switched = client.post("/api/settings", json={"active_pair": "en-fr"})
         assert switched.status_code == 200

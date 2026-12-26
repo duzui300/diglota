@@ -1,8 +1,11 @@
-import { $, $$, announce, escapeHtml, hostOf, safeHttpUrl, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, hostOf, safeHttpUrl } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api, ensureGlossary } from '../lib/api.js';
+import { runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js';
 import { logWarn } from '../lib/diag.js';
 import { emitLibraryChanged, emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import { hasOpenOverlay } from '../lib/focus.js';
+import { createRouteFetchGuard } from '../lib/route-fetch.js';
 import {
   applyPrefs,
   prefs,
@@ -11,7 +14,13 @@ import {
   setActiveTab,
   setReaderPair,
 } from '../lib/state.js';
-import { clearReadingModeClasses, syncAdaptiveRubyTriggers, syncLanguageLabels } from '../components/shell.js';
+import {
+  clearReadingModeClasses,
+  currentAdaptiveRubyKey,
+  syncAdaptiveGlossTriggers,
+  syncAdaptiveRubyTriggers,
+  syncLanguageLabels,
+} from '../components/shell.js';
 import {
   pauseReading,
   readAloud,
@@ -37,6 +46,9 @@ import {
 } from '../components/overlays.js';
 import { downloadShare } from '../modals/modals.js';
 import {
+  createRubyElement,
+  defaultFocusItemHtml,
+  isAdaptiveRubyActive,
   renderBlock,
   renderRail,
   renderSentence,
@@ -47,8 +59,8 @@ import {
   applySavedWordToProseState,
   buildProseWordIndex,
   findWordInProse,
-  focusSaveButtonState,
   hydrateInlineIpaCuesForState,
+  hydrateInlineRubyAidsForState,
   normalizeKnownStages,
   quickSaveWordAction,
 } from './reader/vocab-actions.js';
@@ -72,18 +84,19 @@ export { buildProseWordIndex, renderSentence };
 
 let readerState = null;
 let activeScrollCleanup = null;
-let readerAbortController = null;
-let readerFetchGen = 0;
+const readerFetch = createRouteFetchGuard();
 
 export function currentReaderProgress(slug) {
   if (!readerState || !readerState.article || readerState.article.slug !== slug) return null;
   const livePos = readerState.scrollRestored ? computeScrollPosition() : null;
   const position = livePos !== null ? livePos : (readerState.lastPosition ?? 0);
-  const seconds = Math.max(0, Math.round((Date.now() - readerState.startedAt) / 1000));
+  const now = Date.now();
+  const seconds = Math.max(0, Math.round((now - readerState.startedAt) / 1000));
+  const dwellSeconds = Math.max(0, Math.round((now - (readerState.openedAt ?? readerState.startedAt)) / 1000));
   return {
     position,
     seconds,
-    completed: Boolean(readerState.article.progress?.completed_at) || position >= 0.98,
+    completed: Boolean(readerState.article.progress?.completed_at) || (position >= 0.98 && dwellSeconds >= 3),
   };
 }
 
@@ -110,7 +123,7 @@ export async function saveProgress(slug, completed) {
       };
       const btn = $('#btn-done');
       if (btn) {
-        btn.disabled = true;
+        setAriaDisabled(btn, true, { busy: false });
         btn.textContent = 'Finished';
         btn.classList.remove('primary');
       }
@@ -127,12 +140,22 @@ export function hydrateInlineIpaCues(slug, options = {}) {
   });
 }
 
+export function hydrateInlineRubyAids(slug, options = {}) {
+  return hydrateInlineRubyAidsForState(slug, readerState, {
+    ...options,
+    createRubyElement,
+    onSyncAdaptiveRuby: (proseEl) => syncAdaptiveRubyTriggers(proseEl),
+    onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
+  });
+}
+
 export function applySavedWordToProse(payload = {}, options = {}) {
   applySavedWordToProseState(payload, {
     ...options,
     state: options.state || readerState,
     onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
     onHydrateIpa: hydrateInlineIpaCues,
+    onHydrateRuby: hydrateInlineRubyAids,
   });
 }
 
@@ -146,17 +169,6 @@ export async function quickSaveWord(wordEl, slug, options = {}) {
 }
 
 const ADAPTIVE_RUBY_KINDS = ['furigana', 'pinyin', 'hanja'];
-
-function renderFocusVocabItem(f, langDir, alreadySaved) {
-  const btn = focusSaveButtonState(f.es, alreadySaved);
-  return `
-      <div class="vocab-item">
-        <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
-        </div>
-        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' disabled' : ''}>${escapeHtml(btn.text)}</button>
-      </div>`;
-}
 
 function setAidPeek(el, expanded) {
   if (!el) return false;
@@ -198,23 +210,18 @@ function rubyKindForElement(rubyEl) {
   return '';
 }
 
-function isAdaptiveRubyKindActive(kind) {
-  if (!kind || typeof document === 'undefined') return false;
-  return Boolean(document.body?.classList?.contains?.(`aid-${kind}-adaptive`));
-}
-
 function hasHiddenAdaptiveRuby(wordEl) {
   if (!wordEl || !wordEl.classList?.contains?.('stage-mature')) return false;
   if (wordEl.classList?.contains?.('aid-peek')) return false;
   const ruby = wordEl.querySelector?.('ruby');
   const kind = rubyKindForElement(ruby);
-  return isAdaptiveRubyKindActive(kind);
+  return isAdaptiveRubyActive(kind);
 }
 
 function openWordLookup(wordEl, slug, pair) {
   const word = wordEl.dataset.word;
   if (!word) return;
-  if (speechReader.active) pauseReading();
+  if (speechReader.engaged) pauseReading();
   const { text: sentence, runs: contextRuns } = sentenceContextAround(wordEl);
   lookupWord(word, sentence, slug, wordEl, readerState.saved, {
     onSaved: applySavedWordToProse,
@@ -248,13 +255,13 @@ function wireProseInteractions(prose, slug, pair) {
       return;
     }
     const glossEl = event.target.closest('.gloss.gloss-known');
-    if (glossEl) {
+    if (glossEl && document.body?.classList?.contains?.('gloss-adaptive')) {
       event.preventDefault();
       toggleAidPeek(glossEl);
       return;
     }
     const baseRuby = event.target.closest('.en ruby');
-    if (baseRuby && isAdaptiveRubyKindActive(rubyKindForElement(baseRuby))) {
+    if (baseRuby && isAdaptiveRubyActive(rubyKindForElement(baseRuby))) {
       event.preventDefault();
       toggleAidPeek(baseRuby);
       return;
@@ -288,13 +295,13 @@ function wireProseInteractions(prose, slug, pair) {
   prose.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const glossEl = event.target.closest('.gloss.gloss-known');
-    if (glossEl) {
+    if (glossEl && document.body?.classList?.contains?.('gloss-adaptive')) {
       event.preventDefault();
       toggleAidPeek(glossEl);
       return;
     }
     const baseRuby = event.target.closest('.en ruby');
-    if (baseRuby && isAdaptiveRubyKindActive(rubyKindForElement(baseRuby))) {
+    if (baseRuby && isAdaptiveRubyActive(rubyKindForElement(baseRuby))) {
       event.preventDefault();
       toggleAidPeek(baseRuby);
       return;
@@ -311,28 +318,32 @@ function wireProseInteractions(prose, slug, pair) {
 }
 
 function wireRailAndActions(slug, pair) {
-  $$('.rail [data-save-term]').forEach((button) => button.addEventListener('click', async (event) => {
+  $$('.rail [data-save-term]').forEach((button) => button.addEventListener('click', (event) => {
     event.stopPropagation();
-    try {
-      const term = button.dataset.saveTerm;
-      const result = await api('/api/word/save', {
-        method: 'POST',
-        body: {
-          term,
-          gloss: button.dataset.saveGloss || null,
-          reading: button.dataset.saveReading || null,
-          hanja: button.dataset.saveHanja || null,
-          article_slug: slug,
-        },
-      });
-      if (term) {
-        applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
-        emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
-      }
-      applyFocusSaveButtonState(button, term, true);
-      toast(`Saved “${term}”. Your deck now holds ${result.total} words.`);
-      refreshDuePill();
-    } catch (err) { toast(err.message, 'err'); }
+    let saved = false;
+    runFocusPreservingAction(button, async () => {
+      try {
+        const term = button.dataset.saveTerm;
+        const result = await api('/api/word/save', {
+          method: 'POST',
+          body: {
+            term,
+            gloss: button.dataset.saveGloss || null,
+            reading: button.dataset.saveReading || null,
+            hanja: button.dataset.saveHanja || null,
+            article_slug: slug,
+          },
+        });
+        saved = true;
+        if (term) {
+          applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
+          emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
+        }
+        applyFocusSaveButtonState(button, term, true);
+        toast(`Saved “${term}”. Your deck now holds ${result.total} words.`);
+        refreshDuePill();
+      } catch (err) { toast(err.message, 'err'); }
+    }, { keepDisabled: () => saved });
   }));
 
   $$('[data-look]', $('#view')).forEach((chip) => chip.addEventListener('click', () => {
@@ -345,30 +356,32 @@ function wireRailAndActions(slug, pair) {
     });
   }));
 
-  $('#btn-done').addEventListener('click', async () => {
+  $('#btn-done').addEventListener('click', () => {
     const btn = $('#btn-done');
-    btn.disabled = true;
-    try {
-      await api(`/api/article/${encodeURIComponent(slug)}/progress`, {
-        method: 'POST',
-        body: { completed: true, position: 1 },
-      });
-      if (readerState) {
-        readerState.lastPosition = 1;
-        readerState.article.progress = {
-          ...(readerState.article.progress || {}),
-          completed_at: new Date().toISOString(),
-          position: 1,
-        };
+    let finished = false;
+    runFocusPreservingAction(btn, async () => {
+      try {
+        await api(`/api/article/${encodeURIComponent(slug)}/progress`, {
+          method: 'POST',
+          body: { completed: true, position: 1 },
+        });
+        finished = true;
+        if (readerState) {
+          readerState.lastPosition = 1;
+          readerState.article.progress = {
+            ...(readerState.article.progress || {}),
+            completed_at: new Date().toISOString(),
+            position: 1,
+          };
+        }
+        emitLibraryChanged();
+        btn.textContent = 'Finished';
+        btn.classList.remove('primary');
+        toast('Marked as finished', 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
       }
-      emitLibraryChanged();
-      btn.textContent = 'Finished';
-      btn.classList.remove('primary');
-      toast('Marked as finished', 'ok');
-    } catch (err) {
-      btn.disabled = false;
-      toast(err.message, 'err');
-    }
+    }, { keepDisabled: () => finished });
   });
 
   $('#btn-share').addEventListener('click', () => downloadShare(slug));
@@ -378,7 +391,10 @@ function wireReader(article, pair = null) {
   const slug = article.slug;
   const prose = $('#prose');
   if (readerState) readerState.wordIndex = buildProseWordIndex(prose, pair);
-  syncAdaptiveRubyTriggers(prose);
+  if (prose && prose.dataset?.adaptiveRubyKey !== currentAdaptiveRubyKey()) {
+    syncAdaptiveRubyTriggers(prose);
+  }
+  if (prose) syncAdaptiveGlossTriggers(prose);
 
   wireProseInteractions(prose, slug, pair);
   wireRailAndActions(slug, pair);
@@ -465,24 +481,9 @@ function syncReaderModeLabels(articlePair) {
 }
 
 export async function viewReader(slug) {
-  if (readerAbortController) {
-    try { readerAbortController.abort(); } catch {}
-    readerAbortController = null;
-  }
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  readerAbortController = controller;
-  const gen = ++readerFetchGen;
-
-  registerRouteCleanup(() => {
-    if (readerAbortController === controller) readerAbortController = null;
-    try { controller?.abort(); } catch {}
-    readerFetchGen += 1;
-  });
-
   setActiveTab('library');
   const view = $('#view');
   view.className = 'view';
-  view.setAttribute('aria-busy', 'true');
   view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading article…</span></div>';
   announce('Loading article…');
 
@@ -490,25 +491,23 @@ export async function viewReader(slug) {
     logWarn('reader', 'Failed to preload glossary for reader', err, { slug });
   });
 
-  let article;
-  let articlePair;
-  try {
-    article = await api(
+  const result = await readerFetch.run(async ({ signal, isCurrent }) => {
+    const loadedArticle = await api(
       `/api/article/${encodeURIComponent(slug)}`,
-      controller ? { signal: controller.signal } : {},
+      signal ? { signal } : {},
     );
-    if (gen !== readerFetchGen) return;
-    articlePair = await ensureLanguagePairDetails(article.language_pair, api);
-  } catch (err) {
-    if (err?.name === 'AbortError' || gen !== readerFetchGen) return;
-    view.setAttribute('aria-busy', 'false');
-    view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
-    return;
-  } finally {
-    if (readerAbortController === controller) readerAbortController = null;
-    if (gen === readerFetchGen) view.setAttribute('aria-busy', 'false');
-  }
-  if (gen !== readerFetchGen) return;
+    if (!isCurrent()) return null;
+    const loadedPair = await ensureLanguagePairDetails(loadedArticle.language_pair, api);
+    return { article: loadedArticle, articlePair: loadedPair };
+  }, {
+    busyEl: view,
+    registerCleanup: true,
+    onError: (err) => {
+      view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
+    },
+  });
+  if (result.aborted || result.error || !result.value) return;
+  const { article, articlePair } = result.value;
 
   const progress = article.progress || {};
   const globalPair = getLanguagePair();
@@ -518,10 +517,12 @@ export async function viewReader(slug) {
   );
   const knownStages = normalizeKnownStages(article.known_stages);
   const savedSet = new Set((article.known || []).map((w) => String(w).toLowerCase()));
+  const mountTime = Date.now();
   readerState = {
     article,
     pair: articlePair,
-    startedAt: Date.now(),
+    openedAt: mountTime,
+    startedAt: mountTime,
     saved: savedSet,
     knownStages,
     lastPosition: Number(progress.position || 0),
@@ -534,7 +535,7 @@ export async function viewReader(slug) {
   applyPrefs();
 
   const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet, articlePair)).join('');
-  const rail = renderRail(article, articlePair, knownStages, savedSet, { renderFocusItem: renderFocusVocabItem });
+  const rail = renderRail(article, articlePair, knownStages, savedSet, { renderFocusItem: defaultFocusItemHtml });
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const knownPct = Math.round((text.token_ratio || 0) * 100);
@@ -568,7 +569,7 @@ export async function viewReader(slug) {
             </div>` : ''}
           </div>` : ''}
         </div>
-        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}">${blocks}</div>
+        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}" data-adaptive-ruby-key="${escapeHtml(currentAdaptiveRubyKey())}">${blocks}</div>
 
         <div class="article-foot">
           <div class="row article-foot-actions">
@@ -590,11 +591,12 @@ export async function viewReader(slug) {
   wireReader(article, articlePair);
   glossaryReady
     .then(() => {
-      if (gen !== readerFetchGen) return;
+      if (!result.isCurrent()) return;
       hydrateInlineIpaCues(slug);
+      hydrateInlineRubyAids(slug);
     })
     .catch((err) => {
-      logWarn('reader', 'Failed to hydrate reader IPA cues', err, { slug });
+      logWarn('reader', 'Failed to hydrate reader cues', err, { slug });
     });
   restoreScroll(readerState, progress.position);
   updateProgressBar(readerState);

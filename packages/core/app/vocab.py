@@ -240,7 +240,9 @@ def _article_vocab_profile(
     article: Article, resolved: LanguagePair
 ) -> tuple[Counter[str], tuple[tuple[str, str, int], ...], int]:
     """Cached content-word counts and precomputed target stems per (article, pair)."""
-    cache = getattr(article, "_vocab_profile_cache", None)
+    cache: dict[str, tuple[Counter[str], tuple[tuple[str, str, int], ...], int]] | None = getattr(
+        article, "_vocab_profile_cache", None
+    )
     if cache is None:
         cache = {}
         article._vocab_profile_cache = cache

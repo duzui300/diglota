@@ -7,21 +7,21 @@ import binascii
 import logging
 import textwrap
 import urllib.parse
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import JSONResponse, Response
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
 
 from ... import levels, transfer
 from ...diglot import Article
 from ...fetch import FetchError, blocks_from_text, extract_article, extract_local_document, fetch_url
 from ...ingest import HtmlSource, ImportSource, TextSource, UrlSource
-from ...languages import get_registry, list_profiles
+from ...ingest.pipeline import extract_import_source
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
-from ...logging_setup import generate_request_id, get_request_id
 from ...runtime import App
-from ..deps import get_app, require_article, require_weave_tutor
+from ..deps import get_app, require_article, require_weave_tutor, validate_language_pair
+from ..errors import error_json_response
 from ..schemas.imports import (
     ExtractFileBody,
     ImportBody,
@@ -40,7 +40,7 @@ from ..schemas.imports import (
 )
 
 log = logging.getLogger("diglot")
-router = APIRouter()
+router = APIRouter(tags=["imports"])
 
 
 def _validate_source_url(raw: str | None) -> str | None:
@@ -104,6 +104,47 @@ def _make_excerpt(paragraphs: list[str], limit: int = 280) -> str:
     return shortened
 
 
+def _normalize_match_url(raw: str | None) -> str:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError:
+        return cleaned
+    if not parsed.scheme or not parsed.netloc:
+        return cleaned
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/") or "/"
+    return urllib.parse.urlunsplit((scheme, netloc, path, parsed.query, ""))
+
+
+def _find_url_duplicate(
+    application: App,
+    *,
+    pair_id: str,
+    source_urls: tuple[str | None, ...],
+    canonical_url: str | None = None,
+) -> dict[str, str] | None:
+    source_candidates = {
+        norm for raw in source_urls if (norm := _normalize_match_url(raw))
+    }
+    canonical_norm = _normalize_match_url(canonical_url)
+    if not source_candidates and not canonical_norm:
+        return None
+    for entry in application.library.all(pair_id=pair_id):
+        other = entry.article
+        other_norm = _normalize_match_url(other.url)
+        if not other_norm:
+            continue
+        if other_norm in source_candidates:
+            return {"slug": other.slug, "title": other.title, "match": "same source"}
+        if canonical_norm and other_norm == canonical_norm:
+            return {"slug": other.slug, "title": other.title, "match": "same canonical url"}
+    return None
+
+
 @router.post("/api/import", response_model=ImportJobResponse)
 def import_url(body: ImportBody) -> dict[str, Any]:
     """Queue a link, captured HTML, or pasted text to be woven into a lesson."""
@@ -131,7 +172,7 @@ def import_url(body: ImportBody) -> dict[str, Any]:
 
 
 @router.post("/api/import/inspect", response_model=ImportInspectResponse)
-def import_inspect(body: InspectBody) -> Any:
+def import_inspect(body: InspectBody, request: Request = None) -> Any:  # type: ignore[assignment]
     """Dry-run article extraction without requiring a configured weave LLM."""
     application = get_app()
     source = _resolve_import_body(
@@ -143,46 +184,32 @@ def import_inspect(body: InspectBody) -> Any:
     )
     pair = application.active_pair
     try:
-        if isinstance(source, HtmlSource):
-            extracted = extract_article(source.html, pair=pair)
-            final_url = source.source_url or extracted.get("canonical_url") or None
-        elif isinstance(source, TextSource):
-            extracted = blocks_from_text(
-                source.text,
-                pair=pair,
-                strip_headline=not bool(source.title_hint),
-                title_hint=source.title_hint,
-            )
-            final_url = source.source_url or None
-        else:
-            html_text, fetched_url = fetch_url(
-                source.url,
-                proxy=application.settings.proxy,
-                accept_language=pair.accept_language,
-            )
-            extracted = extract_article(html_text, pair=pair)
-            final_url = fetched_url or extracted.get("canonical_url") or None
-    except FetchError as exc:
-        active_rid = get_request_id()
-        request_id = active_rid if active_rid != "-" else generate_request_id()
-        log.warning(
-            "Import inspect fetch failed (code=%s status=%s): %s",
-            exc.code,
-            exc.status_code,
-            exc,
+        payload = extract_import_source(
+            source,
+            pair=pair,
+            proxy=application.settings.proxy,
+            title_hint=source.title_hint,
+            fetch_fn=fetch_url,
+            extract_fn=extract_article,
+            blocks_fn=blocks_from_text,
         )
-        return JSONResponse(
+    except FetchError as exc:
+        return error_json_response(
+            request,
             status_code=422,
-            content={
-                "detail": str(exc),
+            detail=str(exc),
+            log_level="warning",
+            log_message="Import inspect fetch failed (code=%s status=%s): %s",
+            log_args=(exc.code, exc.status_code, exc),
+            extra_body={
                 "code": exc.code,
                 "status_code": exc.status_code,
                 "suggest_extension": exc.suggest_extension,
-                "request_id": request_id,
             },
-            headers={"X-Request-ID": request_id},
         )
 
+    extracted = payload.extracted
+    final_url = payload.final_url or None
     blocks = extracted["blocks"]
     paragraphs = [b["text"] for b in blocks if b["kind"] == "p"]
     headings = [b["text"] for b in blocks if b["kind"] == "h"]
@@ -195,12 +222,20 @@ def import_inspect(body: InspectBody) -> Any:
     excerpt = _make_excerpt(paragraphs, limit=280)
     title = (source.title_hint or extracted.get("title") or final_url or "Untitled").strip()
 
+    canonical_url = extracted.get("canonical_url")
+    duplicate = _find_url_duplicate(
+        application,
+        pair_id=pair.id,
+        source_urls=(body.url, final_url, body.source_url),
+        canonical_url=canonical_url,
+    )
+
     return {
         "ok": True,
         "title": title,
         "byline": extracted.get("byline"),
         "lang": extracted.get("lang"),
-        "canonical_url": extracted.get("canonical_url"),
+        "canonical_url": canonical_url,
         "source_url": final_url,
         "words": extracted["words"],
         "paragraphs": len(paragraphs),
@@ -209,6 +244,7 @@ def import_inspect(body: InspectBody) -> Any:
         "plain_text": plain_text,
         "warnings": extracted.get("warnings", []),
         "dropped_citations": extracted.get("dropped_citations", 0),
+        "duplicate": duplicate,
     }
 
 
@@ -234,50 +270,73 @@ def import_options() -> dict[str, Any]:
     return levels.options(pair=get_app().active_pair)
 
 
-@router.post("/api/import/pair", response_model=ImportPairResponse)
-def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
-    """Switch the active language pair (narrow route also allowed for Clipper)."""
-    application = get_app()
-    pair_id = body.active_pair.strip().lower()
-    registry = get_registry()
-    parts = pair_id.split("-")
-    if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
-        raise HTTPException(
-            400,
-            f"invalid language pair {pair_id!r}: base and target language must differ",
-        )
-    if not registry.has(pair_id):
-        profiles = ", ".join(p.code for p in list_profiles())
-        raise HTTPException(
-            400,
-            f"unknown language pair {pair_id!r} (available languages: {profiles})",
-        )
-    resolved = registry.get(pair_id)
-    application.settings.update_saved({"active_pair": resolved.id})
-    application.reload_models()
-    return {
-        "ok": True,
-        "active_pair": application.active_pair.id,
-        "language": application.active_pair.to_dict(),
-    }
-
-
-@router.post("/api/import/preview", response_model=ImportPreviewResponse)
-def import_preview(body: PreviewBody) -> dict[str, Any]:
-    application = get_app()
-    chosen = resolve_level(body.level)
-    grain = resolve_weave(body.weave)
-    amount = clamp_ratio(body.ratio, chosen)
+def _build_import_preview(
+    application: App,
+    *,
+    level: str | None,
+    ratio: float | None,
+    weave: str | None,
+    subject: str | None,
+) -> dict[str, Any]:
+    chosen = resolve_level(level)
+    grain = resolve_weave(weave)
+    amount = clamp_ratio(ratio, chosen)
     return {
         "level": chosen.code,
         "ratio": amount,
         "weave": grain.code,
         "weave_name": grain.name,
         "description": levels.describe(
-            chosen, amount, grain, what=(body.subject or "article").strip(),
+            chosen,
+            amount,
+            grain,
+            what=(subject or "article").strip(),
             pair=application.active_pair,
         ),
     }
+
+
+@router.post("/api/import/pair", response_model=ImportPairResponse)
+def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
+    """Switch the active language pair (narrow route also allowed for Clipper)."""
+    application = get_app()
+    resolved_pair_id = validate_language_pair(body.active_pair)
+    application.settings.update_saved({"active_pair": resolved_pair_id})
+    application.reload_models()
+    wants_preview = any(
+        value is not None for value in (body.level, body.ratio, body.weave, body.subject)
+    )
+    preview = (
+        _build_import_preview(
+            application,
+            level=body.level,
+            ratio=body.ratio,
+            weave=body.weave,
+            subject=body.subject,
+        )
+        if wants_preview
+        else None
+    )
+    return {
+        "ok": True,
+        "active_pair": application.active_pair.id,
+        "language": application.active_pair.to_dict(),
+        "weave_ready": bool(application.settings.resolve_llm("weave").ready),
+        "options": levels.options(pair=application.active_pair),
+        "preview": preview,
+    }
+
+
+@router.post("/api/import/preview", response_model=ImportPreviewResponse)
+def import_preview(body: PreviewBody) -> dict[str, Any]:
+    application = get_app()
+    return _build_import_preview(
+        application,
+        level=body.level,
+        ratio=body.ratio,
+        weave=body.weave,
+        subject=body.subject,
+    )
 
 
 def _origin(application: App, entry: LibraryEntry) -> str:
@@ -292,8 +351,17 @@ def _free_slug(article: Article, application: App, *, requested: str | None) -> 
     return application.library_files.allocate_slug(article, requested=requested)
 
 
-@router.get("/api/transfer/export/{slug}")
-def export_passage(slug: str, creator: str = "") -> Response:
+@router.get(
+    "/api/transfer/export/{slug}",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Exported diglot lesson Markdown.",
+            "content": {"text/markdown": {"schema": {"type": "string"}}},
+        }
+    },
+)
+def export_passage(slug: str, creator: Annotated[str, Query(max_length=200)] = "") -> Response:
     application = get_app()
     entry = require_article(application, slug)
     text = transfer.export_text(entry, creator=creator.strip(), origin=_origin(application, entry))
@@ -305,29 +373,48 @@ def export_passage(slug: str, creator: str = "") -> Response:
     )
 
 
-def _share_pair_id(text: str, default_pair_id: str) -> str:
+def _verify_share(
+    text: str, default_pair_id: str
+) -> tuple[tuple[Article | None, transfer.Share, bool | None] | None, str]:
     if len(text.encode("utf-8")) > transfer.MAX_BYTES:
-        return default_pair_id
-    article, _share, _intact = transfer.verify(text)
+        return None, default_pair_id
+    verified = transfer.verify(text)
+    article = verified[0]
     if article is not None:
-        return getattr(article, "language_pair", None) or default_pair_id
-    return default_pair_id
+        return verified, getattr(article, "language_pair", None) or default_pair_id
+    return verified, default_pair_id
+
+
+_INVALID_SHARE_DETAIL = "this does not look like a diglot lesson"
+
+
+def _inspect_shared_text(
+    application: App,
+    text: str,
+) -> tuple[dict[str, Any], tuple[Article | None, transfer.Share, bool | None] | None]:
+    verified, art_pair_id = _verify_share(text, application.active_pair.id)
+    vocab_rev = application.store.vocab_revision(art_pair_id)
+
+    def load_deck() -> list[dict[str, Any]]:
+        return application.store.list_deck_terms(limit=5000, language_pair=art_pair_id)
+
+    report = transfer.inspect(
+        text,
+        library=application.library,
+        verified=verified,
+        deck_rev=vocab_rev,
+        deck_provider=load_deck,
+    )
+    if not report["ok"]:
+        raise HTTPException(400, report.get("error") or _INVALID_SHARE_DETAIL)
+    return report, verified
 
 
 @router.post("/api/transfer/inspect", response_model=TransferInspectResponse)
 @router.post("/api/share/inspect", response_model=TransferInspectResponse)
 def inspect_share(body: ShareBody) -> dict[str, Any]:
     application = get_app()
-    art_pair_id = _share_pair_id(body.text, application.active_pair.id)
-    report = transfer.inspect(
-        body.text,
-        library=application.library,
-        deck=application.store.list_words(
-            limit=5000, include_preview=False, language_pair=art_pair_id
-        ),
-    )
-    if not report["ok"]:
-        raise HTTPException(400, report.get("error") or "this does not look like a diglot lesson")
+    report, _verified = _inspect_shared_text(application, body.text)
     return report
 
 
@@ -335,18 +422,10 @@ def inspect_share(body: ShareBody) -> dict[str, Any]:
 @router.post("/api/share/import", response_model=TransferImportResponse)
 def import_share(body: ShareBody) -> dict[str, Any]:
     application = get_app()
-    art_pair_id = _share_pair_id(body.text, application.active_pair.id)
-    report = transfer.inspect(
-        body.text,
-        library=application.library,
-        deck=application.store.list_words(
-            limit=5000, include_preview=False, language_pair=art_pair_id
-        ),
-    )
-    if not report["ok"]:
-        raise HTTPException(400, report["error"])
+    report, verified = _inspect_shared_text(application, body.text)
 
-    article, _share, _intact = transfer.verify(body.text)
+    assert verified is not None
+    article = verified[0]
     assert article is not None
     slug, _path = application.library_files.write_shared_passage(
         body.text, article, requested_slug=body.slug

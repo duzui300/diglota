@@ -24,9 +24,12 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import traceback
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from win32_process import executable_basename, window_process_image
@@ -35,7 +38,7 @@ APP_NAME = "Diglota"
 APP_EXE = "Diglota.exe"
 UNINSTALL_EXE = "Uninstall.exe"
 WINDOW_TITLE = "Diglota"            # the running reader's title, to find it again
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 PUBLISHER = "Diglota"
 HELP_URL = "https://github.com/duzui300/diglota"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Diglota"
@@ -45,6 +48,19 @@ UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Diglota"
 PROGRAM_ENTRIES = (APP_EXE, UNINSTALL_EXE, "_internal", "README.md", "LICENSE", ".env.example")
 
 _NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+SETUP_LOG_NAME = "diglota-setup.log"
+
+_POWERSHELL_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
+
+_CREATE_SHORTCUT_SCRIPT = (
+    "$ErrorActionPreference = 'Stop'; "
+    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:DIGLOTA_LINK); "
+    "$s.TargetPath = $env:DIGLOTA_TARGET; "
+    "$s.WorkingDirectory = $env:DIGLOTA_WORKDIR; "
+    "$s.IconLocation = $env:DIGLOTA_ICON; "
+    "$s.Description = $env:DIGLOTA_DESC; "
+    "$s.Save()"
+)
 
 
 class SetupError(RuntimeError):
@@ -78,6 +94,46 @@ def say(text: str, *, error: bool = False) -> None:
         print(text, file=stream)
     except (OSError, ValueError):
         pass
+
+
+def log_setup_error(
+    context: str,
+    exc: BaseException,
+    target: Path | None = None,
+) -> Path | None:
+    """Append a timestamped error record and traceback to a setup log file.
+
+    Writes to ``target / SETUP_LOG_NAME`` when ``target`` is an existing
+    directory, falling back to ``tempfile.gettempdir() / SETUP_LOG_NAME`` when
+    the target folder is unavailable or deleted. Never raises.
+    """
+    candidates: list[Path] = []
+    if target is not None:
+        target_path = Path(target)
+        try:
+            if target_path.is_dir():
+                candidates.append(target_path / SETUP_LOG_NAME)
+        except OSError:
+            pass
+    try:
+        temp_candidate = Path(tempfile.gettempdir()) / SETUP_LOG_NAME
+        if temp_candidate not in candidates:
+            candidates.append(temp_candidate)
+    except OSError:
+        pass
+
+    timestamp = datetime.now(UTC).isoformat(timespec="seconds")
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    entry = f"[{timestamp}] {context}: {type(exc).__name__}: {exc}\n{tb}\n"
+
+    for candidate in candidates:
+        try:
+            with open(candidate, "a", encoding="utf-8") as handle:
+                handle.write(entry)
+            return candidate
+        except OSError:
+            continue
+    return None
 
 
 # -- where things live ---------------------------------------------------- #
@@ -186,8 +242,21 @@ def desktop_shortcut() -> Path:
     return desktop_dir() / f"{APP_NAME}.lnk"
 
 
-def _powershell_quote(value: str) -> str:
-    return "'" + str(value).replace("'", "''") + "'"
+def _powershell_quote(value: str | Path) -> str:
+    text = str(value)
+    for quote in _POWERSHELL_SINGLE_QUOTES:
+        text = text.replace(quote, quote + quote)
+    return "'" + text + "'"
+
+
+def _powershell_env(extra: dict[str, str]) -> dict[str, str] | None:
+    """Build a child environment dict for PowerShell, rejecting NUL characters."""
+    for value in extra.values():
+        if "\x00" in value:
+            return None
+    env = os.environ.copy()
+    env.update(extra)
+    return env
 
 
 def create_shortcut(link: Path, target: Path, *, description: str = APP_NAME) -> bool:
@@ -199,21 +268,23 @@ def create_shortcut(link: Path, target: Path, *, description: str = APP_NAME) ->
     """
     if sys.platform != "win32":
         return False
-    link.parent.mkdir(parents=True, exist_ok=True)
-    command = (
-        "$ErrorActionPreference = 'Stop'; "
-        f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({_powershell_quote(link)}); "
-        f"$s.TargetPath = {_powershell_quote(target)}; "
-        f"$s.WorkingDirectory = {_powershell_quote(Path(target).parent)}; "
-        f"$s.IconLocation = {_powershell_quote(str(target) + ',0')}; "
-        f"$s.Description = {_powershell_quote(description)}; "
-        "$s.Save()"
-    )
+    link = Path(link)
+    target = Path(target)
+    env = _powershell_env({
+        "DIGLOTA_LINK": str(link),
+        "DIGLOTA_TARGET": str(target),
+        "DIGLOTA_WORKDIR": str(target.parent),
+        "DIGLOTA_ICON": f"{target},0",
+        "DIGLOTA_DESC": str(description),
+    })
+    if env is None:
+        return False
     try:
+        link.parent.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-            capture_output=True, text=True, timeout=30, creationflags=_NO_WINDOW)
-    except (OSError, subprocess.TimeoutExpired):
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _CREATE_SHORTCUT_SCRIPT],
+            capture_output=True, text=True, timeout=30, creationflags=_NO_WINDOW, env=env, check=False)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and link.is_file()
 
@@ -510,20 +581,30 @@ def delete_self_later(path: Path, delay_seconds: int = 2,
     if sys.platform != "win32":
         return
     seconds = max(1, int(delay_seconds))
+    target = Path(path)
+    extra = {"DIGLOTA_DELETE_PATH": str(target)}
     # PowerShell, not cmd: a path with spaces and an ampersand is a quoting
     # problem in a cmd one-liner, and the setup program already uses PowerShell
-    # for shortcuts, so this adds no new dependency.
-    script = (f"Start-Sleep -Seconds {seconds}; "
-              f"Remove-Item -LiteralPath {_powershell_quote(path)} -Force "
-              "-ErrorAction SilentlyContinue")
+    # for shortcuts, so this adds no new dependency. Paths are passed via env
+    # variables so special characters can never alter PowerShell syntax.
+    script = (
+        f"Start-Sleep -Seconds {seconds}; "
+        "Remove-Item -LiteralPath $env:DIGLOTA_DELETE_PATH -Force "
+        "-ErrorAction SilentlyContinue"
+    )
     if remove_parent_if_empty:
-        parent = _powershell_quote(Path(path).parent)
-        script += (f"; if ((Test-Path -LiteralPath {parent}) -and "
-                   f"(-not (Get-ChildItem -LiteralPath {parent} -Force | Select-Object -First 1))) "
-                   f"{{ Remove-Item -LiteralPath {parent} -Force -ErrorAction SilentlyContinue }}")
+        extra["DIGLOTA_DELETE_PARENT"] = str(target.parent)
+        script += (
+            "; if ((Test-Path -LiteralPath $env:DIGLOTA_DELETE_PARENT) -and "
+            "(-not (Get-ChildItem -LiteralPath $env:DIGLOTA_DELETE_PARENT -Force | Select-Object -First 1))) "
+            "{ Remove-Item -LiteralPath $env:DIGLOTA_DELETE_PARENT -Force -ErrorAction SilentlyContinue }"
+        )
+    env = _powershell_env(extra)
+    if env is None:
+        return
     try:
         subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            creationflags=_NO_WINDOW, close_fds=True)
-    except OSError:
+            creationflags=_NO_WINDOW, close_fds=True, env=env)
+    except (OSError, ValueError):
         pass

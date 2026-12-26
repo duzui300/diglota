@@ -13,7 +13,12 @@ from .pairs import (
 )
 from .phonetics import (
     deterministic_ipa,
+    deterministic_pronunciation_note,
+    english_to_ipa,
+    french_pronunciation_note,
     french_to_ipa,
+    german_to_ipa,
+    has_deterministic_ipa,
     normalize_ipa,
     resolve_surface_ipa,
     spanish_to_ipa,
@@ -53,11 +58,12 @@ from .registry import (
     register_profile,
     resolve_language_name,
 )
-from .scripts import script_predicate
+from .scripts import is_pure_kana, script_predicate
 from .text import is_quote_heavy, join_sentences, shorten_preview, strip_ruby_markup
 from .types import (
     CrossScriptSegmenter,
     DiglotSegmenter,
+    HanOverlapSegmenter,
     LanguagePair,
     LanguageProfile,
     ReadingAid,
@@ -89,6 +95,7 @@ __all__ = [
     "ZH_PROFILE",
     "CrossScriptSegmenter",
     "DiglotSegmenter",
+    "HanOverlapSegmenter",
     "LanguagePair",
     "LanguageProfile",
     "LanguageRegistry",
@@ -103,15 +110,21 @@ __all__ = [
     "default_head_word",
     "default_shelves",
     "deterministic_ipa",
+    "deterministic_pronunciation_note",
     "english_stem",
+    "english_to_ipa",
     "fold_text",
+    "french_pronunciation_note",
     "french_stem",
     "french_to_ipa",
     "german_stem",
+    "german_to_ipa",
     "get_pair",
     "get_pair_or_default",
     "get_profile",
     "get_registry",
+    "has_deterministic_ipa",
+    "is_pure_kana",
     "is_quote_heavy",
     "japanese_stem",
     "japanese_tokenize",

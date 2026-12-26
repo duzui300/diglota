@@ -13,34 +13,30 @@ from ..languages import (
     LanguagePair,
     fold_text,
     get_pair_or_default,
+    is_pure_kana,
     script_predicate,
 )
 from ..languages.pairs import EN_ES_AMBIGUOUS
 from .inline import (
-    _BOLD_RE as _BOLD_RE,
-)
-from .inline import (
+    _BOLD_PLACEHOLDER_RE,
     _GLOSS_PLACEHOLDER_RE,
+    _HAN_PUNCT_SPLIT_RE,
     _HAS_WORD_CHAR_RE,
     _PLACEHOLDER_RE,
+    _RUBY_PLACEHOLDER_RE,
     _UNIT_SPLIT,
     _extract_annotations,
     _extract_inline_placeholders,
     _ExtractedInline,
+    _is_han_overlap_pair,
+    _score_reading_aid,
     _shift_annotations,
 )
-from .inline import (
-    _ITALIC_GLOSS_RE as _ITALIC_GLOSS_RE,
-)
-from .inline import (
-    _ITALIC_RE as _ITALIC_RE,
-)
-from .inline import (
-    _clean as _clean,
-)
-from .inline import (
-    _clean_gloss as _clean_gloss,
-)
+from .inline import _BOLD_RE as _BOLD_RE
+from .inline import _ITALIC_GLOSS_RE as _ITALIC_GLOSS_RE
+from .inline import _ITALIC_RE as _ITALIC_RE
+from .inline import _clean as _clean
+from .inline import _clean_gloss as _clean_gloss
 from .models import Span
 
 _GLOSS_HOST_PRIOR = 2.0
@@ -56,7 +52,7 @@ _WORD_RE = ES_PROFILE.word_re
 
 _SWITCH_PENALTY = 1.8
 _PUNCTUATED_SWITCH = 0.40
-_BREAK_CHARS = ".!?;:,…\"”’)]—–。！？；：、"
+_BREAK_CHARS = ".!?;:,…\"”’)]—–。！？；：、，」』"
 _MAX_SPAN_EVIDENCE = 3.5
 _SWITCH_PUNCT_RE = re.compile(rf"[{re.escape(_BREAK_CHARS)}]\s*$")
 
@@ -87,19 +83,39 @@ def _has_target_language(text: str, *, pair: LanguagePair = EN_ES_PAIR) -> bool:
     return pair.segmenter.has_target_language(text)
 
 
-def _soft_breaks(units: Sequence[str]) -> list[bool]:
+def _soft_breaks(units: Sequence[str], *, han_overlap: bool = False) -> list[bool]:
     """Mark token positions where a language switch is expected to be cheap."""
     flags: list[bool] = []
     previous = ""
     for unit in units:
-        is_soft = bool(previous) and (
-            bool(_SWITCH_PUNCT_RE.search(previous))
-            or bool(_GLOSS_PLACEHOLDER_RE.fullmatch(previous))
+        is_bound = bool(_BOLD_PLACEHOLDER_RE.fullmatch(unit)) or (
+            han_overlap and bool(_RUBY_PLACEHOLDER_RE.fullmatch(unit))
+        )
+        is_soft = is_bound or (
+            bool(previous)
+            and (
+                bool(_SWITCH_PUNCT_RE.search(previous))
+                or bool(_GLOSS_PLACEHOLDER_RE.fullmatch(previous))
+                or bool(_BOLD_PLACEHOLDER_RE.fullmatch(previous))
+                or (han_overlap and bool(_RUBY_PLACEHOLDER_RE.fullmatch(previous)))
+            )
         )
         flags.append(is_soft)
         if not unit.isspace():
             previous = unit
     return flags
+
+
+def _split_han_overlap_runs(unit: str) -> list[str]:
+    """Split unspaced Han-overlap prose at CJK punctuation and exclusive-kana transitions."""
+    is_cjk = script_predicate("cjk")
+    raw_parts = _HAN_PUNCT_SPLIT_RE.split(unit)
+    runs: list[str] = []
+    for i in range(0, len(raw_parts), 2):
+        chunk = raw_parts[i] + (raw_parts[i + 1] if i + 1 < len(raw_parts) else "")
+        if chunk:
+            runs.extend(_split_script_runs(chunk, is_pure_kana, is_cjk))
+    return runs
 
 
 def _char_script_kind(ch: str, is_target: Callable[[str], bool], is_base: Callable[[str], bool]) -> str:
@@ -137,12 +153,15 @@ def _split_units(text: str, pair: LanguagePair) -> list[str]:
     if pair.base.script == pair.target.script:
         return raw_units
 
+    han_overlap = _is_han_overlap_pair(pair)
     is_target = script_predicate(pair.target.script)
     is_base = script_predicate(pair.base.script)
     out: list[str] = []
     for unit in raw_units:
         if unit.isspace() or _PLACEHOLDER_RE.fullmatch(unit):
             out.append(unit)
+        elif han_overlap:
+            out.extend(_split_han_overlap_runs(unit))
         else:
             out.extend(_split_script_runs(unit, is_target, is_base))
     return out
@@ -162,19 +181,31 @@ def _score_placeholder(
     kind: str,
     placeholder_idx: int,
     extracted: _ExtractedInline,
-    seg: DiglotSegmenter,
+    pair: LanguagePair,
     token_re: re.Pattern[str] | None,
 ) -> tuple[float, float]:
+    seg = pair.segmenter
+    han_overlap = _is_han_overlap_pair(pair)
     if kind == "B":
-        inner_text, _ = _extract_annotations(extracted.bold_spans[placeholder_idx])
+        inner_text, anns = _extract_annotations(extracted.bold_spans[placeholder_idx])
+        if han_overlap and anns:
+            aid_total = sum(_score_reading_aid(str(a.get("aid", "")), pair) for a in anns)
+            if aid_total > 0:
+                return 3.0, 1.0
+            if aid_total < 0:
+                return max(aid_total, -_MAX_SPAN_EVIDENCE), 1.0
         own = (
             sum(seg.word_score(w) for w in token_re.findall(inner_text))
             if token_re is not None
             else seg.word_score(inner_text)
         )
-        return (3.0 if own >= 0 else max(own, -_MAX_SPAN_EVIDENCE)), 1.0
+        min_bold = -0.5 if han_overlap else 0.0
+        return (3.0 if own >= min_bold else max(own, -_MAX_SPAN_EVIDENCE)), 1.0
     if kind == "A":
-        base_text, _aid = extracted.ruby_spans[placeholder_idx]
+        base_text, aid = extracted.ruby_spans[placeholder_idx]
+        aid_score = _score_reading_aid(aid, pair)
+        if aid_score != 0.0:
+            return aid_score, 1.0
         return _score_text_unit(base_text, seg, token_re)
     return 0.0, 0.0
 
@@ -204,17 +235,19 @@ def _score_units(
             if kind == "G" and prev_non_ws is not None:
                 gloss_text = extracted.gloss_spans[idx]
                 prev_kind = meta[prev_non_ws][0]
+                min_host = -0.5 if _is_han_overlap_pair(pair) else 0.0
                 if (
                     ")" not in gloss_text
                     and "**" not in gloss_text
+                    and scores[prev_non_ws] >= min_host
                     and (
                         (prev_kind == "txt" and _HAS_WORD_CHAR_RE.search(units[prev_non_ws]))
                         or prev_kind == "A"
                     )
                 ):
-                    scores[prev_non_ws] += _GLOSS_HOST_PRIOR
+                    scores[prev_non_ws] = max(scores[prev_non_ws], 0.0) + _GLOSS_HOST_PRIOR
                     weights[prev_non_ws] = 1.0
-            score, weight = _score_placeholder(kind, idx, extracted, seg, token_re)
+            score, weight = _score_placeholder(kind, idx, extracted, pair, token_re)
             scores.append(score)
             weights.append(weight)
             meta.append((kind, idx))
@@ -329,7 +362,9 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
     extracted = _extract_inline_placeholders(raw, pair=resolved)
     units = _split_units(extracted.text, resolved)
     scores, weights, meta = _score_units(units, extracted, resolved)
-    labels = resolved.segmenter.decode(scores, weights, _soft_breaks(units))
+    labels = resolved.segmenter.decode(
+        scores, weights, _soft_breaks(units, han_overlap=_is_han_overlap_pair(resolved))
+    )
     spans = _assemble_spans(units, labels, meta, extracted, resolved)
     spans = _absorb_plain_glosses(spans, pair=resolved)
     return _tidy(spans)

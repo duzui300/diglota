@@ -653,7 +653,7 @@ async function runSuite(cdp, baseUrl) {
       && popoverSemantics.modal !== 'true',
     JSON.stringify(popoverSemantics));
   await cdp.evalJson(`document.getElementById('pop-save').click()`);
-  await cdp.waitFor(`document.getElementById('pop-save')?.disabled === true && document.getElementById('pop-save')?.textContent?.trim() === 'Saved'`, 10000, 'word saved state');
+  await cdp.waitFor(`document.getElementById('pop-save')?.getAttribute('aria-disabled') === 'true' && !document.getElementById('pop-save')?.disabled && document.getElementById('pop-save')?.textContent?.trim() === 'Saved'`, 10000, 'word saved state');
   check('word click popover resolves offline glossary and saves to deck', true);
   const savedCardRuns = await cdp.evalJson(`(async () => {
     const res = await fetch('/api/review', { headers: { 'X-Diglota-Request': '1' } });
@@ -688,7 +688,7 @@ async function runSuite(cdp, baseUrl) {
   }
 
   await cdp.evalJson(`document.getElementById('btn-done').click()`);
-  await cdp.waitFor(`document.getElementById('btn-done')?.disabled === true`, 10000, 'article marked finished');
+  await cdp.waitFor(`document.getElementById('btn-done')?.getAttribute('aria-disabled') === 'true' && !document.getElementById('btn-done')?.disabled && document.getElementById('btn-done')?.textContent?.trim() === 'Finished'`, 10000, 'article marked finished');
   check('Mark as finished records completion', true);
 
   await cdp.evalJson(`document.getElementById('btn-import').click()`);

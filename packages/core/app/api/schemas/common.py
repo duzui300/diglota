@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, Field
 
 
@@ -21,6 +19,28 @@ class ReadingAidInfo(BaseModel):
     prompt_hint: str = ""
     lang: str | None = None
     role: str | None = None
+
+
+class StemRulesInfo(BaseModel):
+    normalize: str = "fold"
+    irregulars: dict[str, str] | None = None
+    suffixes: list[str] = Field(default_factory=list)
+    verb_endings: list[str] | None = None
+    dictionary_ending: str | None = None
+    compound_particles: list[str] | None = None
+    contracted_endings: dict[str, str] | None = None
+    pre_suffixes: list[str] | None = None
+    pre_suffix_min_len: int | None = None
+    single_char_suffixes: list[str] | None = None
+    preserve_words: list[str] | None = None
+    pre_replacements: list[tuple[str, str]] | None = None
+    replacements: list[tuple[str, str]] | None = None
+    post_suffix_replacements: list[tuple[str, str]] | None = None
+    strip_proclitics: list[str] | None = None
+    min_stem: int = 1
+    min_word_len_for_suffix: int | None = None
+    min_single_char_stem: int | None = None
+    max_len: int = 0
 
 
 class LanguageProfileInfo(BaseModel):
@@ -43,7 +63,7 @@ class LanguageProfileInfo(BaseModel):
     accent_chars: str
     abbreviations: list[str] = Field(default_factory=list)
     derived_suffixes: list[str] = Field(default_factory=list)
-    stem_rules: dict[str, Any] = Field(default_factory=dict)
+    stem_rules: StemRulesInfo = Field(default_factory=StemRulesInfo)
     stopwords: list[str] = Field(default_factory=list)
 
 

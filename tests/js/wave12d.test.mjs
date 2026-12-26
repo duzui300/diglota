@@ -104,14 +104,16 @@ test('focus.js getFocusable handles <summary>, closed <details>, and hasOpenOver
   const palette = makeElement('div', { id: 'palette' });
   const popover = makeElement('div', { id: 'popover' });
   const activity = makeElement('div', { id: 'activity' });
+  const voicesPopover = makeElement('div', { id: 'player-voices-popover' });
   const readPlayer = makeElement('div', { id: 'read-player' });
-  [modal, palette, popover, activity, readPlayer].forEach((el) => { el.hidden = true; });
+  [modal, palette, popover, activity, voicesPopover, readPlayer].forEach((el) => { el.hidden = true; });
 
   const bySelector = {
     '#modal': modal,
     '#palette': palette,
     '#popover': popover,
     '#activity': activity,
+    '#player-voices-popover': voicesPopover,
     '#read-player': readPlayer,
   };
 
@@ -123,7 +125,9 @@ test('focus.js getFocusable handles <summary>, closed <details>, and hasOpenOver
     querySelector: (sel) => bySelector[sel] || null,
   };
 
-  const { getFocusable, hasOpenOverlay, bindOverlayFocus } = await importLocal('packages/ui/static/js/lib/focus.js');
+  const { OVERLAY_SELECTORS, getFocusable, hasOpenOverlay, bindOverlayFocus } = await importLocal('packages/ui/static/js/lib/focus.js');
+
+  assert.ok(OVERLAY_SELECTORS.includes('#player-voices-popover'));
 
   const focusable = getFocusable(root);
   assert.deepEqual(focusable, [firstSummary, openSummary, openBtn]);
@@ -135,6 +139,9 @@ test('focus.js getFocusable handles <summary>, closed <details>, and hasOpenOver
   popover.hidden = false;
   assert.equal(hasOpenOverlay(), true);
   popover.hidden = true;
+  voicesPopover.hidden = false;
+  assert.equal(hasOpenOverlay(), true);
+  voicesPopover.hidden = true;
   assert.equal(hasOpenOverlay(), false);
 
   // bindOverlayFocus traps Tab inside an open overlay.
@@ -183,7 +190,8 @@ test('dom.js bindConfirmAction is timeout-free and setFieldError guards aria-inv
     },
   };
 
-  const { bindConfirmAction, setFieldError } = await importLocal('packages/ui/static/js/lib/dom.js');
+  const { bindConfirmAction } = await importLocal('packages/ui/static/js/lib/confirm-action.js');
+  const { setFieldError } = await importLocal('packages/ui/static/js/lib/dom.js');
 
   // setFieldError sets aria-invalid on native inputs, not role="button" divs.
   setFieldError(inputEl, errorEl, 'Bad input');
@@ -322,8 +330,8 @@ test('Static HTML and view templates meet Wave 12D ARIA contracts', () => {
   assert.match(cardsJs, /<nav class="deck-pagination"/);
   assert.doesNotMatch(studyTabsJs, /id="card-face"[^>]*targetDirAttr/);
   assert.match(studyTabsJs, /id="card-answer"[^>]*tabindex="-1"/);
-  assert.match(importModalJs, /id="import-link-preflight"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
-  assert.match(importModalJs, /id="import-paste-preflight"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+  assert.doesNotMatch(importModalJs, /id="import-link-preflight"[^>]*role="status"/);
+  assert.doesNotMatch(importModalJs, /id="import-paste-preflight"[^>]*role="status"/);
   assert.match(importModalJs, /id="import-file-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
   assert.match(importModalJs, /id="import-chapter-preview"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
   assert.doesNotMatch(importPreflightJs, /role="status"|role="alert"/);
@@ -497,7 +505,7 @@ test('library.js worth-save invalidates cache without breaking in-view filter, s
     throw new Error(`Unexpected fetch: ${method} ${url}`);
   };
 
-  const { invalidateLibraryCache, viewLibrary } = await importLocal('packages/ui/static/js/views/library.js');
+  const { SEARCH_DEBOUNCE_MS, invalidateLibraryCache, viewLibrary } = await importLocal('packages/ui/static/js/views/library.js');
   invalidateLibraryCache();
 
   await viewLibrary();
@@ -507,7 +515,8 @@ test('library.js worth-save invalidates cache without breaking in-view filter, s
   worthBtns[0].dispatchEvent({ type: 'click' });
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.ok(fetchCalls.includes('POST /api/word/save'));
-  assert.equal(worthBtns[0].disabled, true);
+  assert.equal(worthBtns[0].disabled, false);
+  assert.equal(worthBtns[0].getAttribute('aria-disabled'), 'true');
 
   // 1. Clicking a shelf filter chip still renders matching lessons.
   const readingBtn = filterBtns.find((b) => b.dataset.filter === 'reading');
@@ -516,14 +525,37 @@ test('library.js worth-save invalidates cache without breaking in-view filter, s
   assert.doesNotMatch(shelvesEl.innerHTML, /data-slug="alpha-story"/);
   assert.equal(matchEl.textContent, '1 of 2 lesson');
 
-  // 2. Switching back to All and searching in #library-search still finds lessons.
+  // 2. Switching back to All and searching in #library-search coalesces rapid keystrokes and skips unchanged shelf rebuilds.
   const allBtn = filterBtns.find((b) => b.dataset.filter === 'all');
   allBtn.dispatchEvent({ type: 'click' });
+  let shelfWrites = 0;
+  let shelfHtmlBacking = shelvesEl.innerHTML;
+  Object.defineProperty(shelvesEl, 'innerHTML', {
+    configurable: true,
+    get() { return shelfHtmlBacking; },
+    set(val) {
+      shelfWrites += 1;
+      shelfHtmlBacking = val;
+    },
+  });
+  searchEl.value = 'A';
+  searchEl.dispatchEvent({ type: 'input' });
+  searchEl.value = 'Al';
+  searchEl.dispatchEvent({ type: 'input' });
   searchEl.value = 'Alpha';
   searchEl.dispatchEvent({ type: 'input' });
+  assert.equal(shelfWrites, 0, 'rapid keystrokes must be debounced before rebuilding #library-shelves');
+  await new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 30));
+  assert.equal(shelfWrites, 1, 'debounced search must rebuild #library-shelves once');
   assert.match(shelvesEl.innerHTML, /data-slug="alpha-story"/);
   assert.doesNotMatch(shelvesEl.innerHTML, /data-slug="beta-essay"/);
   assert.equal(matchEl.textContent, '1 of 2 lesson');
+
+  // Typing a more specific query that matches the exact same slug skips #library-shelves innerHTML rebuild.
+  searchEl.value = 'Alpha S';
+  searchEl.dispatchEvent({ type: 'input' });
+  await new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 30));
+  assert.equal(shelfWrites, 1, 'unchanged matched slugs must skip #library-shelves rebuild');
 
   // 3. Clearing search and changing #library-sort still renders sorted lessons.
   searchEl.value = '';

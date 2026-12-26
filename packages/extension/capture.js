@@ -13,6 +13,13 @@
   const SPARSE_BODY_TEXT_CHARS = 400;
   const SENSITIVE_META_RE = /(?:csrf|xsrf|authenticity|token|nonce|secret|session)/i;
 
+  const LIMITS = Object.freeze({
+    MAX_TITLE_CHARS,
+    MAX_URL_CHARS,
+    MAX_SELECTION_CHARS,
+    MIN_SELECTION_CHARS,
+  });
+
   const UNSUPPORTED_PROTOCOLS = new Set([
     'chrome:',
     'edge:',
@@ -40,15 +47,59 @@
 
   const FORM_VALUE_TAGS = new Set(['input', 'textarea', 'select', 'option']);
   const URL_ATTRS = new Set(['src', 'srcset', 'href', 'poster']);
-
-  const UTF8_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+  const VOID_TAGS = new Set([
+    'br',
+    'img',
+    'hr',
+    'meta',
+    'link',
+    'input',
+    'source',
+    'area',
+    'base',
+    'col',
+    'embed',
+    'track',
+    'wbr',
+  ]);
+  const SAFE_ATTR_NAME_RE = /^[^\s"'=<>`/\u0000-\u001f\u007f]+$/;
 
   function utf8ByteLength(text) {
     const value = String(text || '');
-    if (UTF8_ENCODER) {
-      return UTF8_ENCODER.encode(value).length;
+    let bytes = 0;
+    for (let i = 0; i < value.length; i += 1) {
+      const code = value.charCodeAt(i);
+      if (code < 0x80) {
+        bytes += 1;
+      } else if (code < 0x800) {
+        bytes += 2;
+      } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i += 1;
+        } else {
+          bytes += 3;
+        }
+      } else {
+        bytes += 3;
+      }
     }
-    return value.length;
+    return bytes;
+  }
+
+  function escapeHtmlText(text) {
+    return String(text || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function escapeHtmlAttr(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;');
   }
 
   function isJsonLdScript(el) {
@@ -169,7 +220,7 @@
     for (let i = 0; i < candidates.length; i += 1) {
       const el = candidates[i];
       if (!el) continue;
-      const textLen = String(el.innerText || el.textContent || '').trim().length;
+      const textLen = String(el.textContent || '').trim().length;
       if (textLen > bestLen) {
         best = el;
         bestLen = textLen;
@@ -187,6 +238,13 @@
     if (inlineStyle && (inlineStyle.display === 'none' || inlineStyle.visibility === 'hidden')) {
       return true;
     }
+    if (typeof el.checkVisibility === 'function') {
+      try {
+        return !el.checkVisibility({ checkVisibilityCSS: true });
+      } catch {
+        // Fall through to getComputedStyle if checkVisibility throws on synthetic elements.
+      }
+    }
     if (win && typeof win.getComputedStyle === 'function') {
       try {
         const style = win.getComputedStyle(el);
@@ -200,61 +258,34 @@
     return false;
   }
 
-  function copySafeAttributes(liveEl, cloneEl, tag) {
+  function isSafeAttribute(name, value, tag) {
+    if (name.startsWith('on')) return false;
+    if (FORM_VALUE_TAGS.has(tag) && (name === 'value' || name === 'checked' || name === 'selected')) {
+      return false;
+    }
+    if (URL_ATTRS.has(name)) {
+      const trimmed = value.trim().toLowerCase();
+      if (trimmed.startsWith('data:') || trimmed.startsWith('javascript:')) return false;
+      if (name === 'srcset' && /(^|,\s*)data:/i.test(value)) return false;
+    }
+    return true;
+  }
+
+  function serializeSafeAttributes(liveEl, tag) {
     const attrs = liveEl.attributes;
-    if (!attrs) return;
+    if (!attrs || !attrs.length) return '';
+    let out = '';
     for (let i = 0; i < attrs.length; i += 1) {
       const attr = attrs[i];
       if (!attr || !attr.name) continue;
-      const name = String(attr.name).toLowerCase();
+      const rawName = String(attr.name);
+      if (!SAFE_ATTR_NAME_RE.test(rawName)) continue;
+      const name = rawName.toLowerCase();
       const value = String(attr.value ?? '');
-      if (name.startsWith('on')) continue;
-      if (FORM_VALUE_TAGS.has(tag) && (name === 'value' || name === 'checked' || name === 'selected')) {
-        continue;
-      }
-      if (URL_ATTRS.has(name)) {
-        const trimmed = value.trim().toLowerCase();
-        if (trimmed.startsWith('data:') || trimmed.startsWith('javascript:')) continue;
-        if (name === 'srcset' && /(^|,\s*)data:/i.test(value)) continue;
-      }
-      try {
-        cloneEl.setAttribute(attr.name, value);
-      } catch {
-        // Ignore malformed attribute names from exotic pages.
-      }
+      if (!isSafeAttribute(name, value, tag)) continue;
+      out += ` ${rawName}="${escapeHtmlAttr(value)}"`;
     }
-  }
-
-  function cloneJsonLdScript(liveNode, doc) {
-    if (!isJsonLdScript(liveNode)) return null;
-    const clone = doc.createElement('script');
-    clone.setAttribute('type', 'application/ld+json');
-    clone.textContent = liveNode.textContent || '';
-    return clone;
-  }
-
-  function cloneHeadNode(liveNode, tag, doc) {
-    if (tag === 'title') {
-      const clone = doc.createElement(tag);
-      copySafeAttributes(liveNode, clone, tag);
-      clone.textContent = liveNode.textContent || '';
-      return clone;
-    }
-    if (tag === 'meta') {
-      if (isSensitiveMeta(liveNode)) return null;
-      const clone = doc.createElement(tag);
-      copySafeAttributes(liveNode, clone, tag);
-      return clone;
-    }
-    if (tag === 'link' && isCanonicalLink(liveNode)) {
-      const clone = doc.createElement(tag);
-      copySafeAttributes(liveNode, clone, tag);
-      return clone;
-    }
-    if (tag === 'script') {
-      return cloneJsonLdScript(liveNode, doc);
-    }
-    return null;
+    return out;
   }
 
   function resolveShadowChildren(liveNode, tag, state) {
@@ -289,8 +320,44 @@
     return { sourceChildren, childState };
   }
 
-  function appendSanitizedChildren(targetClone, nodes, doc, win, state) {
+  function createStreamWriter(limit) {
+    return { chunks: [], bytes: 0, limit, exceeded: false };
+  }
+
+  function pushChunk(out, str) {
+    if (out.exceeded || !str) return;
+    const len = utf8ByteLength(str);
+    if (out.bytes + len > out.limit) {
+      out.exceeded = true;
+      return;
+    }
+    out.bytes += len;
+    out.chunks.push(str);
+  }
+
+  function serializeHeadNode(liveNode, tag, out) {
+    if (tag === 'title') {
+      const attrs = serializeSafeAttributes(liveNode, tag);
+      pushChunk(out, `<title${attrs}>${escapeHtmlText(liveNode.textContent || '')}</title>`);
+      return;
+    }
+    if (tag === 'meta') {
+      if (isSensitiveMeta(liveNode)) return;
+      pushChunk(out, `<meta${serializeSafeAttributes(liveNode, tag)}>`);
+      return;
+    }
+    if (tag === 'link' && isCanonicalLink(liveNode)) {
+      pushChunk(out, `<link${serializeSafeAttributes(liveNode, tag)}>`);
+      return;
+    }
+    if (tag === 'script' && isJsonLdScript(liveNode)) {
+      pushChunk(out, `<script type="application/ld+json">${liveNode.textContent || ''}</script>`);
+    }
+  }
+
+  function serializeChildren(nodes, out, win, state) {
     for (let i = 0; i < nodes.length; i += 1) {
+      if (out.exceeded) return;
       const node = nodes[i];
       if (
         node
@@ -306,61 +373,60 @@
           assigned = [];
         }
         if (assigned.length > 0) {
-          appendSanitizedChildren(targetClone, assigned, doc, win, {
-            ...state,
-            inShadow: false,
-          });
+          serializeChildren(assigned, out, win, { ...state, inShadow: false });
           continue;
         }
       }
-      const childClone = cloneSanitizedNode(node, doc, win, state);
-      if (childClone) {
-        targetClone.appendChild(childClone);
-      }
+      serializeSanitizedNode(node, out, win, state);
     }
   }
 
-  function cloneBodyElement(liveNode, tag, doc, win, state) {
-    if (tag === 'meta' && isSensitiveMeta(liveNode)) return null;
-    if (tag === 'script') return cloneJsonLdScript(liveNode, doc);
-    if (STRIP_TAGS.has(tag)) return null;
+  function serializeBodyElement(liveNode, tag, out, win, state) {
+    if (tag === 'meta' && isSensitiveMeta(liveNode)) return;
+    if (tag === 'script') {
+      if (isJsonLdScript(liveNode)) {
+        pushChunk(out, `<script type="application/ld+json">${liveNode.textContent || ''}</script>`);
+      }
+      return;
+    }
+    if (STRIP_TAGS.has(tag)) return;
 
     if (tag !== 'html' && tag !== 'body' && tag !== 'head' && isElementHidden(liveNode, win)) {
-      const stub = doc.createElement(tag);
-      stub.setAttribute('data-diglota-hidden', '1');
-      return stub;
+      pushChunk(out, VOID_TAGS.has(tag) ? `<${tag} data-diglota-hidden="1">` : `<${tag} data-diglota-hidden="1"></${tag}>`);
+      return;
     }
 
-    const clone = doc.createElement(tag);
-    copySafeAttributes(liveNode, clone, tag);
+    pushChunk(out, `<${tag}${serializeSafeAttributes(liveNode, tag)}>`);
+    if (out.exceeded || VOID_TAGS.has(tag)) return;
 
     // Never leak user-entered form values or CSRF tokens from logged-in pages.
-    if (tag === 'input') {
-      if ('value' in clone) clone.value = '';
-      return clone;
-    }
     if (tag === 'textarea' || tag === 'select') {
-      return clone;
+      pushChunk(out, `</${tag}>`);
+      return;
     }
 
     const { sourceChildren, childState } = resolveShadowChildren(liveNode, tag, state);
-    appendSanitizedChildren(clone, sourceChildren, doc, win, childState);
-    return clone;
+    serializeChildren(sourceChildren, out, win, childState);
+    if (!out.exceeded) {
+      pushChunk(out, `</${tag}>`);
+    }
   }
 
-  function cloneSanitizedNode(liveNode, doc, win, state) {
-    if (!liveNode) return null;
+  function serializeSanitizedNode(liveNode, out, win, state) {
+    if (!liveNode || out.exceeded) return;
     if (liveNode.nodeType === 3) {
-      return doc.createTextNode(liveNode.nodeValue || '');
+      pushChunk(out, escapeHtmlText(liveNode.nodeValue || ''));
+      return;
     }
-    if (liveNode.nodeType !== 1) return null;
+    if (liveNode.nodeType !== 1) return;
 
     const tag = String(liveNode.tagName || '').toLowerCase();
-    if (!tag) return null;
+    if (!tag) return;
     if (state.inHead) {
-      return cloneHeadNode(liveNode, tag, doc);
+      serializeHeadNode(liveNode, tag, out);
+      return;
     }
-    return cloneBodyElement(liveNode, tag, doc, win, state);
+    serializeBodyElement(liveNode, tag, out, win, state);
   }
 
   function serializeDocumentForDiglota(doc, win) {
@@ -381,51 +447,50 @@
     };
 
     const rootEl = doc.documentElement;
-    let html = '';
-    let truncated = false;
-    let fallbackText = '';
-
     if (rootEl) {
-      const clonedRoot = cloneSanitizedNode(rootEl, doc, win, baseState);
-      if (clonedRoot) {
-        html = `<!DOCTYPE html>${clonedRoot.outerHTML}`;
+      const fullOut = createStreamWriter(MAX_HTML_BYTES);
+      pushChunk(fullOut, '<!DOCTYPE html>');
+      serializeSanitizedNode(rootEl, fullOut, win, baseState);
+      if (!fullOut.exceeded) {
+        return { html: fullOut.chunks.join(''), fallbackText: '', truncated: false };
       }
-    }
 
-    if (utf8ByteLength(html) > MAX_HTML_BYTES) {
       const primary = selectLargestPrimaryContainer(doc);
       if (primary) {
-        const clonedHead = doc.head
-          ? cloneSanitizedNode(doc.head, doc, win, {
+        const primaryOut = createStreamWriter(MAX_HTML_BYTES);
+        pushChunk(primaryOut, '<!DOCTYPE html><html>');
+        if (doc.head) {
+          serializeSanitizedNode(doc.head, primaryOut, win, {
             inHead: false,
             inMain: false,
             flattenCustomShadows: false,
             inShadow: false,
-          })
-          : null;
-        const clonedMain = cloneSanitizedNode(primary, doc, win, {
+          });
+        }
+        pushChunk(primaryOut, '<body>');
+        serializeSanitizedNode(primary, primaryOut, win, {
           inHead: false,
           inMain: true,
           flattenCustomShadows: true,
           inShadow: false,
         });
-        const headMarkup = clonedHead ? clonedHead.outerHTML : '';
-        const mainMarkup = clonedMain ? clonedMain.outerHTML : '';
-        html = `<!DOCTYPE html><html>${headMarkup}<body>${mainMarkup}</body></html>`;
-        truncated = true;
+        pushChunk(primaryOut, '</body></html>');
+        if (!primaryOut.exceeded) {
+          return { html: primaryOut.chunks.join(''), fallbackText: '', truncated: true };
+        }
       }
+
+      return {
+        html: '',
+        fallbackText: getBodyText().slice(0, MAX_FALLBACK_CHARS),
+        truncated: true,
+      };
     }
 
-    if (utf8ByteLength(html) > MAX_HTML_BYTES) {
-      html = '';
-      truncated = true;
-      fallbackText = getBodyText().slice(0, MAX_FALLBACK_CHARS);
-    }
-
-    return { html, fallbackText, truncated };
+    return { html: '', fallbackText: '', truncated: false };
   }
 
-  function captureCurrentPage(doc, win) {
+  function validateCaptureTarget(doc, win) {
     const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
     const targetWin = win || (typeof window !== 'undefined' ? window : null);
     if (!targetDoc || !targetWin) {
@@ -451,28 +516,60 @@
       };
     }
 
-    let selectionText = '';
-    let selectionCharCount = 0;
-    try {
-      const sel = typeof targetWin.getSelection === 'function' ? targetWin.getSelection() : null;
-      const text = extractSelectionText(sel, targetDoc);
-      selectionCharCount = text.length;
-      if (text.length >= MIN_SELECTION_CHARS) {
-        selectionText = text.slice(0, MAX_SELECTION_CHARS);
-      }
-    } catch {
-      selectionText = '';
-      selectionCharCount = 0;
-    }
+    return { ok: true, doc: targetDoc, win: targetWin, href };
+  }
 
-    const serialized = serializeDocumentForDiglota(targetDoc, targetWin);
+  function readSelectionText(doc, win) {
+    const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+    const targetWin = win || (typeof window !== 'undefined' ? window : null);
+    if (!targetWin || typeof targetWin.getSelection !== 'function') return '';
+    try {
+      const sel = targetWin.getSelection();
+      return extractSelectionText(sel, targetDoc);
+    } catch {
+      return '';
+    }
+  }
+
+  function readSelectionMeta(doc, win) {
+    const text = readSelectionText(doc, win);
+    return {
+      selectionCharCount: text.length,
+      selectionText: text.length >= MIN_SELECTION_CHARS ? text.slice(0, MAX_SELECTION_CHARS) : '',
+    };
+  }
+
+  function probeCurrentPage(doc, win) {
+    const target = validateCaptureTarget(doc, win);
+    if (!target.ok) return target;
+
+    const selection = readSelectionMeta(target.doc, target.win);
     return {
       ok: true,
-      url: normalizeCapturedUrl(href),
-      title: String(targetDoc.title || '').trim().slice(0, MAX_TITLE_CHARS),
+      url: normalizeCapturedUrl(target.href),
+      title: String(target.doc.title || '').trim().slice(0, MAX_TITLE_CHARS),
+      html: '',
+      selectionText: selection.selectionText,
+      selectionCharCount: selection.selectionCharCount,
+      fallbackText: '',
+      truncated: false,
+      fullCaptured: false,
+    };
+  }
+
+  function captureCurrentPage(doc, win) {
+    const target = validateCaptureTarget(doc, win);
+    if (!target.ok) return target;
+
+    const selection = readSelectionMeta(target.doc, target.win);
+    const serialized = serializeDocumentForDiglota(target.doc, target.win);
+    return {
+      ok: true,
+      url: normalizeCapturedUrl(target.href),
+      title: String(target.doc.title || '').trim().slice(0, MAX_TITLE_CHARS),
       html: serialized.html,
-      selectionText,
-      selectionCharCount,
+      selectionText: selection.selectionText,
+      selectionCharCount: selection.selectionCharCount,
       fallbackText: serialized.fallbackText,
       truncated: serialized.truncated,
     };
@@ -481,13 +578,17 @@
   const exportedHelpers = {
     serializeDocumentForDiglota,
     captureCurrentPage,
+    probeCurrentPage,
+    readSelectionText,
+    LIMITS,
     UNSUPPORTED_PROTOCOLS,
-    cloneHeadNode,
-    cloneJsonLdScript,
-    cloneBodyElement,
     resolveShadowChildren,
     stripRubyAnnotations,
   };
+
+  captureCurrentPage.captureCurrentPage = captureCurrentPage;
+  captureCurrentPage.probeCurrentPage = probeCurrentPage;
+  captureCurrentPage.readSelectionText = readSelectionText;
 
   globalScope.__diglotaSerializeDocument = serializeDocumentForDiglota;
   globalScope.__diglotaCapture = captureCurrentPage;
@@ -497,6 +598,18 @@
   }
 
   if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+    const requestedMode = globalScope.__diglotaCaptureMode;
+    try {
+      delete globalScope.__diglotaCaptureMode;
+    } catch {
+      globalScope.__diglotaCaptureMode = undefined;
+    }
+    if (requestedMode === 'probe') {
+      return probeCurrentPage(document, window);
+    }
+    if (requestedMode === 'readSelection') {
+      return readSelectionText(document, window);
+    }
     return captureCurrentPage(document, window);
   }
   return exportedHelpers;

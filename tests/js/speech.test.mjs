@@ -1768,12 +1768,12 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
     }
   });
 
-  it('keeps Settings TTS test result as a polite status live region without duplicate #live-polite announcements', async () => {
+  it('routes Settings TTS test result through single-channel announce() without redundant inline role="status"', async () => {
     const { ttsSectionHtml, wireTtsSection } = await import('../../packages/ui/static/js/modals/settings-tts.js');
     const html = ttsSectionHtml({ provider: 'browser', cache: { files: 0, bytes: 0 } }, { voices: [] });
     assert.ok(
-      html.includes('id="settings-tts-test-result" class="settings-test-result" role="status" aria-live="polite" hidden'),
-      '#settings-tts-test-result must have role="status" and aria-live="polite"',
+      html.includes('id="settings-tts-test-result" class="settings-test-result" hidden'),
+      '#settings-tts-test-result must not carry inline role="status" or aria-live="polite"',
     );
 
     const prevDoc = globalThis.document;
@@ -1830,11 +1830,11 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
       assert.match(testResult.textContent, /Playing/);
       assert.equal(livePolite.textContent, '', 'onStart must remain silent in #live-polite');
 
-      // onEnd updates #settings-tts-test-result (role="status") without duplicate #live-polite announce
+      // onEnd updates #settings-tts-test-result and announces politely via #live-polite
       utt.onend?.();
       await new Promise((r) => setTimeout(r, 40));
       assert.match(testResult.textContent, /Played/);
-      assert.equal(livePolite.textContent, '', 'onEnd must not duplicate polite announcement into #live-polite');
+      assert.match(livePolite.textContent, /Played/, 'onEnd must announce politely via #live-polite');
 
       // Trigger another preview and fire onError (plus retry utterance onError) -> assertive announcement
       await listeners.get('settings-tts-test:click')?.();
@@ -1918,7 +1918,7 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(testResult.className, 'settings-test-result ok');
       assert.match(testResult.textContent, /Connected in 42 ms \(1 voices\)/);
-      assert.equal(livePolite.textContent, '', 'Check connection success uses #settings-tts-test-result status region without duplicating #live-polite');
+      assert.match(livePolite.textContent, /Connected in 42 ms \(1 voices\)/, 'Check connection success announces politely via #live-polite');
       assert.equal(liveAssertive.textContent, '');
 
       mockPayload = {
@@ -1961,7 +1961,7 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(testResult.className, 'settings-test-result ok');
       assert.match(testResult.textContent, /Found 1 browser voice\./);
-      assert.equal(livePolite.textContent, '', 'Refresh voices success uses #settings-tts-test-result status region without duplicating #live-polite');
+      assert.match(livePolite.textContent, /Found 1 browser voice\./, 'Refresh voices success announces politely via #live-polite');
       assert.equal(liveAssertive.textContent, '');
 
       browserVoices = [];
@@ -2417,8 +2417,8 @@ describe('Wave 16A: neural TTS ARIA, focus handoff, serialized preview audio, to
       'Kokoro progressbar must have aria-label="Kokoro model download progress"',
     );
     assert.ok(
-      html.includes('id="settings-tts-test-result" class="settings-test-result" role="status" aria-live="polite" hidden'),
-      '#settings-tts-test-result must have role="status" aria-live="polite"',
+      html.includes('id="settings-tts-test-result" class="settings-test-result" hidden'),
+      '#settings-tts-test-result must rely on single-channel announce() without inline role="status"',
     );
   });
 
@@ -2871,6 +2871,552 @@ describe('Wave 16A: neural TTS ARIA, focus handoff, serialized preview audio, to
       globalThis.caches = origCaches;
       diag.clearRecentErrors();
     }
+  });
+});
+
+describe('Wave 19E: voices popover bindOverlayFocus, Tab trap, and Escape stack', () => {
+  function makeInteractiveEl(tag, { id = '', parent = null } = {}) {
+    const el = new FakeEl(tag);
+    el.id = id;
+    el.isConnected = true;
+    el.parentElement = parent;
+    el.focus = () => {
+      if (globalThis.document) globalThis.document.activeElement = el;
+    };
+    el.contains = (node) => {
+      let cur = node;
+      while (cur) {
+        if (cur === el) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+    el.closest = (selector) => {
+      let cur = el;
+      while (cur) {
+        if (selector === '[hidden]' && cur.hidden) return cur;
+        if (selector === '[inert]' && cur.inert) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    el.getBoundingClientRect = () => ({ height: 40 });
+    el.querySelector = () => null;
+    el.querySelectorAll = () => [];
+    if (parent) parent.children.push(el);
+    return el;
+  }
+
+  it('traps Tab/Shift+Tab inside #player-voices-popover, dismisses on Escape without stopping playback, and guards restoreFocus', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+
+    const view = makeInteractiveEl('main', { id: 'view' });
+    const bar = makeInteractiveEl('div', { id: 'read-player' });
+    const voicesBtn = makeInteractiveEl('button', { id: 'player-voices-btn', parent: bar });
+    const pop = makeInteractiveEl('div', { id: 'player-voices-popover', parent: bar });
+    pop.hidden = true;
+    const targetSel = makeInteractiveEl('select', { id: 'player-voice', parent: pop });
+    const baseSel = makeInteractiveEl('select', { id: 'player-base-voice', parent: pop });
+    pop.querySelectorAll = () => [targetSel, baseSel];
+    const outsideEl = makeInteractiveEl('button', { id: 'outside-target' });
+
+    const docListeners = new Map();
+    const bySelector = {
+      '#view': view,
+      '#read-player': bar,
+      '#player-voices-btn': voicesBtn,
+      '#player-voices-popover': pop,
+      '#player-voice': targetSel,
+      '#player-base-voice': baseSel,
+    };
+
+    globalThis.document = {
+      activeElement: null,
+      body: makeInteractiveEl('body'),
+      querySelector: (sel) => bySelector[sel] || null,
+      querySelectorAll: () => [],
+      addEventListener: (type, fn) => {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        const list = docListeners.get(type);
+        if (list) docListeners.set(type, list.filter((f) => f !== fn));
+      },
+      dispatchEvent: (event) => {
+        for (const fn of [...(docListeners.get(event.type) || [])]) fn(event);
+      },
+    };
+    globalThis.window = {
+      speechSynthesis: createMockSynth([]).synth,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      const freshReadPlayer = await import(`../../packages/ui/static/js/components/read-player.js?wave19e=${Date.now()}`);
+      reader.state = 'playing';
+      bar.hidden = false;
+      freshReadPlayer.wirePlayerControls();
+
+      // No late-bound document keydown listener should be registered by read-player.js.
+      assert.equal((docListeners.get('keydown') || []).length, 0);
+
+      // Open voices popover via button click -> focuses #player-voice.
+      voicesBtn.dispatchEvent({ type: 'click', stopPropagation: () => {} });
+      assert.equal(pop.hidden, false);
+      assert.equal(globalThis.document.activeElement, targetSel);
+
+      // Tab from #player-base-voice wraps to #player-voice.
+      baseSel.focus();
+      const tabEvt = {
+        type: 'keydown',
+        key: 'Tab',
+        shiftKey: false,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      pop.dispatchEvent(tabEvt);
+      assert.equal(tabEvt.defaultPrevented, true);
+      assert.equal(globalThis.document.activeElement, targetSel);
+
+      // Shift+Tab from #player-voice wraps to #player-base-voice.
+      const shiftTabEvt = {
+        type: 'keydown',
+        key: 'Tab',
+        shiftKey: true,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      pop.dispatchEvent(shiftTabEvt);
+      assert.equal(shiftTabEvt.defaultPrevented, true);
+      assert.equal(globalThis.document.activeElement, baseSel);
+
+      // Escape inside #player-voices-popover closes only the popover, stops propagation,
+      // keeps #read-player open, and restores focus to #player-voices-btn.
+      const escEvt = {
+        type: 'keydown',
+        key: 'Escape',
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+      };
+      pop.dispatchEvent(escEvt);
+      assert.equal(escEvt.defaultPrevented, true);
+      assert.equal(escEvt.stopped, true);
+      assert.equal(pop.hidden, true);
+      assert.equal(voicesBtn.getAttribute('aria-expanded'), 'false');
+      assert.equal(reader.state, 'playing');
+      assert.equal(bar.hidden, false);
+      assert.equal(globalThis.document.activeElement, voicesBtn);
+
+      // Clicking outside closes the popover without stealing focus from the clicked target.
+      voicesBtn.dispatchEvent({ type: 'click', stopPropagation: () => {} });
+      assert.equal(pop.hidden, false);
+      outsideEl.focus();
+      globalThis.document.dispatchEvent({ type: 'click', target: outsideEl });
+      assert.equal(pop.hidden, true);
+      assert.equal(globalThis.document.activeElement, outsideEl);
+
+      // Guarded restoreFocus falls back to #view if #player-voices-btn is hidden or disconnected.
+      pop.hidden = false;
+      voicesBtn.hidden = true;
+      freshReadPlayer.closeVoicesPopover({ restoreFocus: true });
+      assert.equal(pop.hidden, true);
+      assert.equal(globalThis.document.activeElement, view);
+    } finally {
+      reader.state = 'idle';
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('main.js Escape stack closes #player-voices-popover before stopReading() and stops reading on second Escape', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevLoc = globalThis.location;
+    const prevFetch = globalThis.fetch;
+    const prevSetInterval = globalThis.setInterval;
+    const prevEventSource = globalThis.EventSource;
+    const prevResizeObserver = globalThis.ResizeObserver;
+
+    const docListeners = new Map();
+    const view = makeInteractiveEl('main', { id: 'view' });
+    const modal = makeInteractiveEl('div', { id: 'modal' });
+    modal.hidden = true;
+    const palette = makeInteractiveEl('div', { id: 'palette' });
+    palette.hidden = true;
+    const popover = makeInteractiveEl('div', { id: 'popover' });
+    popover.hidden = true;
+    const selectionBar = makeInteractiveEl('div', { id: 'selection-bar' });
+    selectionBar.hidden = true;
+    const activity = makeInteractiveEl('div', { id: 'activity' });
+    activity.hidden = true;
+    const readPlayerBar = makeInteractiveEl('div', { id: 'read-player' });
+    readPlayerBar.hidden = true;
+    const voicesBtn = makeInteractiveEl('button', { id: 'player-voices-btn', parent: readPlayerBar });
+    const voicesPopover = makeInteractiveEl('div', { id: 'player-voices-popover', parent: readPlayerBar });
+    voicesPopover.hidden = true;
+    const targetSel = makeInteractiveEl('select', { id: 'player-voice', parent: voicesPopover });
+    const baseSel = makeInteractiveEl('select', { id: 'player-base-voice', parent: voicesPopover });
+    voicesPopover.querySelectorAll = () => [targetSel, baseSel];
+
+    const bySelector = {
+      '#view': view,
+      '#modal': modal,
+      '#palette': palette,
+      '#popover': popover,
+      '#selection-bar': selectionBar,
+      '#activity': activity,
+      '#read-player': readPlayerBar,
+      '#player-voices-btn': voicesBtn,
+      '#player-voices-popover': voicesPopover,
+      '#player-voice': targetSel,
+      '#player-base-voice': baseSel,
+      '#font-up': makeInteractiveEl('button', { id: 'font-up' }),
+      '#font-down': makeInteractiveEl('button', { id: 'font-down' }),
+      '#btn-import': makeInteractiveEl('button', { id: 'btn-import' }),
+      '#btn-settings': makeInteractiveEl('button', { id: 'btn-settings' }),
+      '#reader-back': makeInteractiveEl('button', { id: 'reader-back' }),
+      '#btn-read-aloud': makeInteractiveEl('button', { id: 'btn-read-aloud' }),
+      '#due-pill': makeInteractiveEl('span', { id: 'due-pill' }),
+      '#reader-bar': makeInteractiveEl('div', { id: 'reader-bar' }),
+      '#reader-aids': makeInteractiveEl('div', { id: 'reader-aids' }),
+      '.topbar': makeInteractiveEl('header'),
+    };
+
+    const body = makeInteractiveEl('body');
+    globalThis.document = {
+      title: '',
+      activeElement: null,
+      body,
+      documentElement: { lang: 'en', dataset: {}, style: { setProperty: () => {} } },
+      querySelector: (sel) => bySelector[sel] || null,
+      querySelectorAll: () => [],
+      getElementById: (id) => bySelector[`#${id}`] || null,
+      createElement: (tag) => makeInteractiveEl(tag),
+      addEventListener: (type, fn) => {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        const list = docListeners.get(type);
+        if (list) docListeners.set(type, list.filter((f) => f !== fn));
+      },
+      dispatchEvent: (event) => {
+        for (const fn of [...(docListeners.get(event.type) || [])]) fn(event);
+      },
+    };
+    globalThis.window = {
+      speechSynthesis: createMockSynth([]).synth,
+      scrollTo: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+    };
+    globalThis.location = { hash: '#/library' };
+    globalThis.setInterval = () => 1;
+    globalThis.ResizeObserver = undefined;
+    globalThis.EventSource = class {
+      addEventListener() {}
+      close() {}
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ due_today: 0, articles: [], language: { active: 'en-es', pairs: [EN_ES_PAIR] } }),
+    });
+
+    const { stopPolling } = await import('../../packages/ui/static/js/components/jobs.js');
+    try {
+      await import(`../../packages/ui/static/js/main.js?wave19e=${Date.now()}`);
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Simulate active read-aloud with the voices popover open.
+      reader.state = 'playing';
+      readPlayerBar.hidden = false;
+      voicesPopover.hidden = false;
+      targetSel.focus();
+
+      // Global single-key '?' shortcut must be suppressed while #player-voices-popover is open.
+      const shortcutEvt = {
+        type: 'keydown',
+        key: '?',
+        target: body,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      globalThis.document.dispatchEvent(shortcutEvt);
+      assert.equal(shortcutEvt.defaultPrevented, false);
+      assert.equal(modal.hidden, true);
+
+      // First Escape closes only #player-voices-popover, keeps #read-player open, and restores focus.
+      const firstEsc = {
+        type: 'keydown',
+        key: 'Escape',
+        target: body,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      globalThis.document.dispatchEvent(firstEsc);
+      assert.equal(firstEsc.defaultPrevented, true);
+      assert.equal(voicesPopover.hidden, true);
+      assert.equal(reader.state, 'playing');
+      assert.equal(readPlayerBar.hidden, false);
+      assert.equal(globalThis.document.activeElement, voicesBtn);
+
+      // Second Escape calls stopReading() and hides #read-player.
+      const secondEsc = {
+        type: 'keydown',
+        key: 'Escape',
+        target: voicesBtn,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      globalThis.document.dispatchEvent(secondEsc);
+      assert.equal(reader.state, 'idle');
+      assert.equal(readPlayerBar.hidden, true);
+    } finally {
+      stopPolling();
+      stopReading();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.fetch = prevFetch;
+      globalThis.setInterval = prevSetInterval;
+      globalThis.EventSource = prevEventSource;
+      globalThis.ResizeObserver = prevResizeObserver;
+    }
+  });
+});
+
+describe('Wave 24D: Kokoro worker resilience and eSpeak asset parity', () => {
+  it('validates phonemizer exports, resets phonemizerPromise for retry, rejects empty phonemes and missing input_ids, and splits long chunks', async () => {
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const workerMessages = [];
+    const listeners = new Map();
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      postMessage(msg) {
+        workerMessages.push(msg);
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+
+    let tokenizerMode = 'normal';
+    let phonemizerAttempts = 0;
+    let phonemizerMode = 'invalid';
+    const setVoiceCalls = [];
+    const genIdsCalls = [];
+    const genCalls = [];
+
+    const mockRuntime = {
+      env: { wasmPaths: '' },
+      KokoroTTS: {
+        async from_pretrained(_modelId, opts) {
+          opts.progress_callback?.({ status: 'downloading', file: 'model.onnx', loaded: 5, total: 10 });
+          return {
+            async generate(text, opts2) {
+              genCalls.push({ text, voice: opts2.voice });
+              return { audio: new Float32Array([0.2, -0.2]), sampling_rate: 24000 };
+            },
+            tokenizer(text) {
+              if (tokenizerMode === 'missing_ids') {
+                return {};
+              }
+              if (tokenizerMode === 'long') {
+                return { input_ids: { dims: [1, text.length * 10] } };
+              }
+              return { input_ids: { dims: [1, Math.max(1, text.length)] } };
+            },
+            async generate_from_ids(ids, opts2) {
+              genIdsCalls.push({ ids, voice: opts2.voice });
+              return { audio: new Float32Array([0.1, -0.1, 0.3]), sampling_rate: 24000 };
+            },
+          };
+        },
+      },
+    };
+
+    let workerMod;
+    try {
+      workerMod = await import('../../packages/ui/static/js/lib/kokoro-worker.js');
+      workerMod.setKokoroRuntimeLoaderForTests(async () => mockRuntime);
+      workerMod.setKokoroPhonemizerLoaderForTests(async () => {
+        phonemizerAttempts += 1;
+        if (phonemizerMode === 'invalid') {
+          return { initialize: async () => {}, setVoice: async () => {} }; // missing getPhonemes
+        }
+        if (phonemizerMode === 'init_fail') {
+          return {
+            async initialize() { throw new Error('espeak wasm fetch failed'); },
+            async setVoice() {},
+            getPhonemes() { return []; },
+          };
+        }
+        if (phonemizerMode === 'empty') {
+          return {
+            async initialize() {},
+            async setVoice(lang) { setVoiceCalls.push(lang); },
+            getPhonemes() {
+              return [{ phonemes: '###', terminator: '', isSentenceEnd: false }];
+            },
+          };
+        }
+        return {
+          async initialize() {},
+          async setVoice(lang) { setVoiceCalls.push(lang); },
+          getPhonemes(text) {
+            if (text === 'LONG_PHONEMES') {
+              return [
+                { phonemes: 'uno dos tres cuatro cinco seis siete ocho nueve diez', terminator: '.', isSentenceEnd: true },
+                { phonemes: 'once doce trece catorce quince dieciseis diecisiete', terminator: '.', isSentenceEnd: true },
+              ];
+            }
+            return [{ phonemes: 'ˈola mˈundo', terminator: '', isSentenceEnd: true }];
+          },
+        };
+      });
+
+      const onMessage = listeners.get('message')?.[0];
+      assert.equal(typeof onMessage, 'function');
+
+      // 1. Invalid phonemizer exports -> error and phonemizerPromise resets
+      await onMessage({ data: { type: 'synthesize', id: 101, text: 'Hola', voice: 'ef_dora' } });
+      const err101 = workerMessages.find((m) => m.type === 'error' && m.id === 101);
+      assert.ok(err101);
+      assert.match(err101.error, /Failed to initialize multilingual Kokoro phonemizer/);
+      const attemptsAfter101 = phonemizerAttempts;
+      assert.ok(attemptsAfter101 >= 1, 'invalid phonemizer must be attempted at least once');
+
+      // 2. initialize() rejection -> error and phonemizerPromise resets for subsequent retry
+      phonemizerMode = 'init_fail';
+      await onMessage({ data: { type: 'synthesize', id: 102, text: 'Hola', voice: 'ef_dora' } });
+      const err102 = workerMessages.find((m) => m.type === 'error' && m.id === 102);
+      assert.ok(err102);
+      assert.match(err102.error, /espeak wasm fetch failed/);
+      const attemptsAfter102 = phonemizerAttempts;
+      assert.ok(attemptsAfter102 > attemptsAfter101, 'phonemizerPromise must reset and retry after invalid export');
+
+      // 3. Retry succeeds after reset, but empty sanitized phonemes reject cleanly
+      phonemizerMode = 'empty';
+      await onMessage({ data: { type: 'synthesize', id: 103, text: 'Hola', voice: 'ef_dora' } });
+      const err103 = workerMessages.find((m) => m.type === 'error' && m.id === 103);
+      assert.ok(err103);
+      assert.match(err103.error, /could not phonemize this text/);
+      assert.ok(phonemizerAttempts > attemptsAfter102, 'phonemizerPromise must reset and retry after init failure');
+      assert.deepEqual(setVoiceCalls, ['es']);
+
+      // 4. Reset loader to valid phonemizer, test missing input_ids rejection
+      workerMod.setKokoroPhonemizerLoaderForTests(async () => ({
+        async initialize() {},
+        async setVoice(lang) { setVoiceCalls.push(lang); },
+        getPhonemes(text) {
+          if (text === 'LONG_PHONEMES') {
+            return [
+              { phonemes: 'uno dos tres cuatro cinco seis siete ocho nueve diez', terminator: '.', isSentenceEnd: true },
+              { phonemes: 'once doce trece catorce quince dieciseis diecisiete', terminator: '.', isSentenceEnd: true },
+            ];
+          }
+          return [{ phonemes: 'ˈola mˈundo', terminator: '', isSentenceEnd: true }];
+        },
+      }));
+      tokenizerMode = 'missing_ids';
+      await onMessage({ data: { type: 'synthesize', id: 104, text: 'Bonjour', voice: 'ff_siwis' } });
+      const err104 = workerMessages.find((m) => m.type === 'error' && m.id === 104);
+      assert.ok(err104);
+      assert.match(err104.error, /Failed to tokenize Kokoro phonemes/);
+
+      // 5. Normal multilingual synthesis + multi-chunk phoneme splitting + audio stitching
+      tokenizerMode = 'long';
+      await onMessage({ data: { type: 'synthesize', id: 105, text: 'LONG_PHONEMES', voice: 'ef_dora' } });
+      const audio105 = workerMessages.find((m) => m.type === 'audio' && m.id === 105);
+      assert.ok(audio105, 'long phoneme input should split and stitch audio');
+      assert.ok(genIdsCalls.length >= 2);
+      assert.ok(audio105.wavBuffer instanceof ArrayBuffer);
+
+      // 6. Long English text splitting (>250 chars) & load with preloadEspeak & cancel
+      tokenizerMode = 'normal';
+      const longEnglish = Array.from({ length: 45 }, (_, i) => `Sentence number ${i} has words.`).join(' ');
+      await onMessage({ data: { type: 'synthesize', id: 106, text: longEnglish, voice: 'af_heart' } });
+      assert.ok(workerMessages.some((m) => m.type === 'audio' && m.id === 106));
+      assert.ok(genCalls.length >= 2);
+
+      await onMessage({ data: { type: 'load', id: 107, preloadEspeak: true } });
+      assert.ok(workerMessages.some((m) => m.type === 'loaded' && m.id === 107));
+
+      await onMessage({ data: { type: 'cancel', id: 108 } });
+      assert.ok(workerMessages.some((m) => m.type === 'canceled' && m.id === 108));
+    } finally {
+      workerMod?.setKokoroRuntimeLoaderForTests(null);
+      workerMod?.setKokoroPhonemizerLoaderForTests(null);
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+
+  it('verifies eSpeak lang/manifest.json voice parity and vendored WASM/data asset integrity', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const workerSrc = fs.readFileSync(
+      path.join(repoRoot, 'packages/ui/static/js/lib/kokoro-worker.js'),
+      'utf8',
+    );
+
+    // Extract mapped voices from ESPEAK_VOICE_BY_LANG_PREFIX in kokoro-worker.js
+    const mapBlockMatch = workerSrc.match(/ESPEAK_VOICE_BY_LANG_PREFIX\s*=\s*Object\.freeze\(\{([\s\S]*?)\}\)/);
+    assert.ok(mapBlockMatch, 'ESPEAK_VOICE_BY_LANG_PREFIX must exist in kokoro-worker.js');
+    const mappedVoices = [...mapBlockMatch[1].matchAll(/:\s*'([^']+)'/g)].map((m) => m[1]);
+    assert.deepEqual(mappedVoices.sort(), ['es', 'fr', 'hi', 'it', 'pt-br']);
+
+    const espeakRoot = path.join(repoRoot, 'packages/ui/static/vendor/espeak-phonemizer');
+    const manifestPath = path.join(espeakRoot, 'lang/manifest.json');
+    const wasmPath = path.join(espeakRoot, 'engine/espeak-ng.wasm');
+    const dataPath = path.join(espeakRoot, 'lang/data.data');
+
+    assert.equal(fs.existsSync(manifestPath), true, 'lang/manifest.json must exist');
+    assert.equal(fs.existsSync(wasmPath), true, 'engine/espeak-ng.wasm must exist');
+    assert.equal(fs.existsSync(dataPath), true, 'lang/data.data must exist');
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.ok(Array.isArray(manifest.voices), 'manifest.voices must be an array');
+    for (const voice of mappedVoices) {
+      assert.ok(
+        manifest.voices.includes(voice),
+        `manifest.json must include mapped Kokoro eSpeak voice "${voice}"`,
+      );
+    }
+
+    const wasmBytes = fs.readFileSync(wasmPath);
+    assert.ok(wasmBytes.length > 0, 'espeak-ng.wasm must be non-empty');
+    assert.deepEqual([...wasmBytes.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], 'espeak-ng.wasm must have valid WASM magic header');
+
+    const dataStat = fs.statSync(dataPath);
+    assert.equal(
+      dataStat.size,
+      manifest.data.totalBytes,
+      `lang/data.data size (${dataStat.size}) must match manifest.data.totalBytes (${manifest.data.totalBytes})`,
+    );
+    const computedBytes = Object.values(manifest.data.files).reduce(
+      (maxEnd, entry) => Math.max(maxEnd, entry.offset + entry.length),
+      0,
+    );
+    assert.equal(computedBytes, manifest.data.totalBytes, 'manifest.data.files byte spans must match totalBytes');
   });
 });
 

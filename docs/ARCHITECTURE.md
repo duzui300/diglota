@@ -18,7 +18,7 @@ flowchart LR
 
     subgraph Frontend["packages/ui/static/ (Zero-Build ES Modules)"]
         MainJS["js/main.js (Hash Router & Shell)"]
-        SharedJS["14 SYNC_MAP Assets (tokens/components.css, 10 js/lib/*.js, 2 brand SVGs)"]
+        SharedJS["15 SYNC_MAP Assets (tokens/components.css, 11 js/lib/*.js, 2 brand SVGs)"]
         LangJS["js/lib/language.js (Active Pair & Script Helpers)"]
         Views["js/views/*, js/modals/*, js/components/*"]
     end
@@ -67,8 +67,9 @@ flowchart LR
 │   │   │   │   ├── segmenters.py     # DiglotSegmenter, viterbi_decode, SameScriptHMMSegmenter, CrossScriptSegmenter
 │   │   │   │   ├── text.py           # fold_text, slugify_text, strip_ruby_markup, preview & sentence helpers
 │   │   │   │   ├── scripts.py        # script_predicate Unicode writing-system character predicates
+│   │   │   │   ├── stemmer.py        # Shared declarative rule-based stemmer engine (synced with JS)
 │   │   │   │   ├── prompts.py        # tutor_system_prompt, translation_system_prompt
-│   │   │   │   ├── phonetics/        # es.py, fr.py, ipa.py (deterministic IPA & normalization)
+│   │   │   │   ├── phonetics/        # de.py, en.py, en_data.py, es.py, fr.py, fr_notes.py, ipa.py (deterministic IPA & normalization)
 │   │   │   │   ├── builder.py        # build_pair() automatic segmenter & shelf assembly
 │   │   │   │   ├── registry.py       # Thread-safe LanguageRegistry with pair aliases
 │   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py, de.py, zh.py (7 profiles)
@@ -76,9 +77,12 @@ flowchart LR
 │   │   │   ├── storage/              # Modular SQLite persistence
 │   │   │   │   ├── db.py             # Thread-tracked pool, BEGIN IMMEDIATE transactions, backup/reset
 │   │   │   │   ├── schema.py         # PRAGMA user_version = 6 entrypoints
-│   │   │   │   ├── schema_ddl.py     # 8-table DDL definitions
+│   │   │   │   ├── schema_ddl.py     # 9-table DDL definitions
 │   │   │   │   ├── migrations.py     # In-place v4/v5 -> v6 schema migrations
-│   │   │   │   ├── vocabulary.py     # Words, FSRS-4.5 cards, Anki export
+│   │   │   │   ├── vocabulary.py     # Vocabulary repository facade composing queries, writes, and Anki export
+│   │   │   │   ├── vocabulary_queries.py # Vocabulary reads, stage filters, search, and Anki CSV queries
+│   │   │   │   ├── vocabulary_writes.py  # Vocabulary saves, updates, deletes, and FSRS card creation
+│   │   │   │   ├── stage_sql.py      # Shared SQL stage-classification predicates
 │   │   │   │   ├── reviews.py        # Card grading, review log, atomic undo
 │   │   │   │   ├── reading.py        # Progress, lookups, 30-day activity, streak, stats
 │   │   │   │   ├── ops.py            # Prompt-versioned AI cache and background job persistence
@@ -94,7 +98,8 @@ flowchart LR
 │   │   │   ├── services/             # Application service orchestration
 │   │   │   │   ├── imports.py        # URL/file/text/clip import coordination
 │   │   │   │   ├── library_files.py  # Writable library file lifecycle helpers
-│   │   │   │   └── lookup.py         # Offline + LLM word lookup and deep dictionary resolution
+│   │   │   │   ├── lookup.py         # Offline + LLM word lookup and deep dictionary resolution
+│   │   │   │   └── vocabulary.py     # Deck save/update/delete, review, and cloze orchestration
 │   │   │   ├── diglot/               # Diglot Markdown parser, anchors, inline glosses, span segmenter & corpus helpers
 │   │   │   ├── net/                  # Shared stdlib HTTP transport (pinned-DNS SSRF, redirect/auth guards, decompression caps, pool, policy)
 │   │   │   ├── fetch/                # Charset/HTML/JSON-LD readability extractor, anti-bot diagnostics, and local .epub/.txt/.md reader
@@ -104,29 +109,33 @@ flowchart LR
 │   │   │   ├── runtime.py            # Thread-safe App container (hot model reload, glossary cache, singleflight lookup)
 │   │   │   ├── server.py             # Compatibility facade exporting app, App, ctx, schemas, and route callables
 │   │   │   ├── store.py              # Store facade composing storage repositories
-│   │   │   ├── config.py             # Settings precedence (.env / DIGLOT_ENV_FILE vs data/settings.json)
+│   │   │   ├── config/               # Settings facade package (paths, server_info, persistence, panel, endpoints, settings)
 │   │   │   ├── cache_keys.py         # Deterministic prompt-versioned cache key builders
 │   │   │   ├── errors.py             # Shared domain exception hierarchy
 │   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
-│   │   │   ├── glossary.py           # Offline morphological glossary mined from corpus + deck
+│   │   │   ├── glossary.py           # Offline layered morphological glossary mined from corpus + deck
+│   │   │   ├── glossary_cache.py     # Thread-safe per-pair glossary cache manager
+│   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
 │   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
+│   │   │   ├── library_coverage.py   # Per-article vocabulary coverage & next-lesson helpers
+│   │   │   ├── model_registry.py     # Thread-safe hot-reloadable LLM/TTS client registry
 │   │   │   ├── levels.py             # CEFR levels, target-share presets (15% to 75%), and weave grains
 │   │   │   ├── transfer.py           # diglot/1 portable Markdown export, digest verification, and import
 │   │   │   ├── tutor.py              # Chat LLM prompts, streaming helpers, and PROMPT_VERSION cache keys
 │   │   │   ├── srs.py                # Pure-Python FSRS-4.5 spaced repetition scheduler
 │   │   │   └── jobs.py               # Bounded thread-pool job manager with SQLite history & SSE stream
 │   │   └── tests/                    # Core pytest suite
-│   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, components.css, style.css, js/, brand/, fonts/)
+│   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, components.css, style.css, js/, brand/, fonts/, vendor/espeak-phonemizer/)
 │   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/, icons/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests/
-├── corpus/                           # 35 starter lessons (8 en-es, 6 en-fr, 5 ja-ko, 5 en-ja, 5 en-ko, 3 en-de, 3 en-zh)
+├── corpus/                           # 40 starter lessons (8 en-es, 6 en-fr, 6 ja-ko, 5 en-ja, 5 en-ko, 5 en-de, 5 en-zh)
 ├── lexicons/                         # 42 prebuilt offline SQLite lexicons (*.db for all ordered pairs of the 7 profiles)
 ├── tests/js/                         # Node.js built-in test runner unit tests (*.test.mjs) for UI, extension, and ui_verify.mjs
 ├── assets/                           # Brand SVG sources & README screenshots
-├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_seed_data.py, lexicon_seed_expansion.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
+├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_qa.py, lexicon_seed_data.py, lexicon_seed_expansion.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
 ├── docs/                             # ARCHITECTURE.md, LANGUAGE_PAIRS.md, API.md, DEVELOPMENT.md
 ├── pyproject.toml                    # Ruff, Mypy, and pytest coverage configuration
 ├── pytest.ini                        # Pytest testpaths and pythonpath configuration
@@ -139,7 +148,7 @@ flowchart LR
 ## 3. Core architectural invariants
 
 1. **Two roots (`PROJECT_ROOT` and `BUNDLE_ROOT`).**
-   - Configured in [`packages/core/app/config.py`](../packages/core/app/config.py).
+   - Configured in [`packages/core/app/config/`](../packages/core/app/config/).
    - `PROJECT_ROOT` holds writable user state (`data/`, `corpus/`, `.env`). In a frozen PyInstaller build (`sys.frozen`), it resolves to the directory containing `Diglota.exe`.
    - `BUNDLE_ROOT` holds read-only shipped assets (`packages/ui/static/`). When frozen, it resolves to `sys._MEIPASS`.
 2. **One engine across all surfaces.**
@@ -158,8 +167,8 @@ flowchart LR
    - Transient failures during `deep=True` word lookups do not overwrite an existing valid cached gloss.
 6. **Zero-build native ES modules on the frontend.**
    - `packages/ui/static/index.html` loads `<script type="module" src="/static/js/main.js"></script>`.
-   - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome.
-   - `tools/sync_extension_assets.py` syncs **14** canonical frontend files (`SYNC_MAP`) from `packages/ui/static/` into `packages/extension/vendor/` — `tokens.css`, `components.css`, `dom.js`, `diag.js`, `api.js`, `weave-controls.js`, `job-card.js`, `job-list-reconciler.js`, `text-utils.js`, `theme.js`, `job-status.js`, `poller.js`, `brand/diglota-mark.svg`, and `brand/diglota-mark-night.svg` — alongside **4** PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js` fallback snapshot (enforced by `python tools/sync_extension_assets.py --check` and `test_extension_sync.py`).
+   - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and `mimetypes.add_type("text/javascript", ".mjs")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` and `.mjs` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome (including vendored phonemizer assets under `packages/ui/static/vendor/espeak-phonemizer/`).
+   - `tools/sync_extension_assets.py` syncs **15** canonical frontend files (`SYNC_MAP`) from `packages/ui/static/` into `packages/extension/vendor/` — `tokens.css`, `components.css`, `dom.js`, `busy-action.js`, `diag.js`, `api.js`, `weave-controls.js`, `job-card.js`, `job-list-reconciler.js`, `text-utils.js`, `theme.js`, `job-status.js`, `poller.js`, `brand/diglota-mark.svg`, and `brand/diglota-mark-night.svg` — alongside **4** PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js` fallback snapshot (enforced by `python tools/sync_extension_assets.py --check` and `test_extension_sync.py`).
    - `packages/ui/static/js/lib/language.js` centralizes active pair metadata, script-aware tokenization, TTS voice selection, and Unicode-safe cloze logic.
 7. **Storage compatibility identifiers.**
    - Environment variables (`DIGLOT_*`), database filename (`data/diglot.db`), CSV export filename (`diglot-vocabulary.csv`), `localStorage` prefix (`diglot.*`), and lesson sharing format (`diglot/1`) keep the `diglot` prefix for upgrade compatibility.
@@ -170,7 +179,7 @@ flowchart LR
 
 Managed by [`packages/core/app/storage/`](../packages/core/app/storage/) with SQLite WAL mode, `PRAGMA foreign_keys = ON`, `PRAGMA user_version = 6`, thread-tracked connections closed on `Store.close()`, and explicit `BEGIN IMMEDIATE` write transactions.
 
-Upgrading a v5 database migrates in place by adding the nullable v6 reading-aid columns (`reading`, `hanja`, `ipa`, `pronunciation_note`) to `words` and `meta` to `jobs` while preserving all existing rows. Upgrading a v4 database takes an online SQLite backup into `data/backups/` and migrates in place by dropping removed peripheral tables while preserving all 8 core tables and applying v6 columns. Incompatible pre-v4 databases are backed up and recreated cleanly.
+Upgrading a v5 database migrates in place by adding the nullable v6 reading-aid columns (`reading`, `hanja`, `ipa`, `pronunciation_note`) to `words` and `meta` to `jobs` while preserving all existing rows. Upgrading a v4 database takes an online SQLite backup into `data/backups/` and migrates in place by dropping removed peripheral tables while preserving existing core tables, creating `lookup_stats` (9 tables total), and applying v6 columns. Incompatible pre-v4 databases are backed up and recreated cleanly.
 
 | Table | Primary key / unique | Purpose |
 |---|---|---|
@@ -181,6 +190,7 @@ Upgrading a v5 database migrates in place by adding the nullable v6 reading-aid 
 | `events` | `id PK` | Daily activity ledger (`read`, `review`) scoped by `language_pair`. |
 | `cache` | `key PK` | Prompt-versioned JSON cache for glosses, explanations, translations, cloze, and weave chunks. |
 | `lookups` | `id PK` | Dictionary lookup history (drives `2+` lookup suggestions in Library and Progress). |
+| `lookup_stats` | `PK(language_pair, lemma)` | Materialized per-pair lookup frequency aggregates maintained by trigger on `lookups` (accelerates `2+` lookup suggestions). |
 | `jobs` | `id PK` | Persistent background import job history (`queued`, `running`, `done`, `failed`, `cancelled`, plus JSON `meta`). |
 
 ---

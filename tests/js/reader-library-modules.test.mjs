@@ -17,7 +17,12 @@ import {
   promoteStage,
   wordMastery,
 } from '../../packages/ui/static/js/views/reader/vocab-actions.js';
-import { findCurrentSectionIndex } from '../../packages/ui/static/js/views/reader/scroll-toc.js';
+import {
+  computeScrollPosition,
+  findCurrentSectionIndex,
+  readProgressMetrics,
+  restoreScroll,
+} from '../../packages/ui/static/js/views/reader/scroll-toc.js';
 import { createReaderKeydownHandler } from '../../packages/ui/static/js/views/reader/shortcuts.js';
 import {
   articleMatchesFilter,
@@ -99,6 +104,165 @@ describe('views/reader sub-modules', () => {
     assert.equal(findCurrentSectionIndex(entries, 1200), 9);
   });
 
+  it('aligns computeScrollPosition, readProgressMetrics, and restoreScroll across viewports and article heights', () => {
+    // Guard height <= 0
+    assert.equal(computeScrollPosition({ rect: { top: 0 }, height: 0, viewportHeight: 900 }), 0);
+
+    // Normal articles (400px to 5000px) across 768px, 900px, 1080px viewports with ~205px footer below #prose
+    for (const viewportHeight of [768, 900, 1080]) {
+      for (const height of [400, 1200, 2400, 5000]) {
+        const bottomTop = viewportHeight - 205 - height;
+        const metrics = readProgressMetrics({ rect: { top: bottomTop }, height, viewportHeight });
+        assert.equal(metrics.pct, 100, `pct should reach 100 for height=${height} vh=${viewportHeight}`);
+        assert.ok(metrics.pos >= 0.98, `pos=${metrics.pos} should reach >= 0.98 for height=${height} vh=${viewportHeight}`);
+      }
+    }
+
+    // Short article pushed below fold by tall header stays < 1 until bottom of #prose is visible
+    const belowFold = computeScrollPosition({ rect: { top: 750 }, height: 300, viewportHeight: 900 });
+    assert.equal(belowFold, 0.5);
+    const fullyVisible = computeScrollPosition({ rect: { top: 550 }, height: 300, viewportHeight: 900 });
+    assert.equal(fullyVisible, 1);
+
+    // restoreScroll is the inverse of computeScrollPosition
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+    const origRaf = globalThis.requestAnimationFrame;
+    const scrolledTo = [];
+    const fakeProse = {
+      offsetTop: 200,
+      offsetHeight: 2000,
+      getBoundingClientRect: () => ({ top: 200 - (scrolledTo.at(-1)?.top || 0) }),
+    };
+    globalThis.document = {
+      querySelector: (sel) => (sel === '#prose' ? fakeProse : null),
+      getElementById: () => null,
+    };
+    globalThis.window = {
+      innerHeight: 900,
+      scrollTo: (opts) => scrolledTo.push(opts),
+    };
+    globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+    try {
+      const state = { scrollRestored: false, lastPosition: 0 };
+      restoreScroll(state, 0.5);
+      const expectedTarget = 200 + 0.5 * (2000 - 450) - 360;
+      assert.equal(scrolledTo.at(-1).top, expectedTarget);
+      const recomputed = computeScrollPosition({
+        rect: { top: 200 - expectedTarget },
+        height: 2000,
+        viewportHeight: 900,
+      });
+      assert.ok(Math.abs(recomputed - 0.5) < 1e-9);
+    } finally {
+      globalThis.document = origDoc;
+      globalThis.window = origWin;
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  });
+
+  it('guards currentReaderProgress unload auto-completion with a 3-second minimum dwell since openedAt', async () => {
+    const { currentReaderProgress, viewReader } = await import('../../packages/ui/static/js/views/reader.js');
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+    const origFetch = globalThis.fetch;
+    const origRaf = globalThis.requestAnimationFrame;
+    const origDateNow = Date.now;
+
+    let fakeNow = 1_000_000;
+    Date.now = () => fakeNow;
+
+    const fakeEl = () => ({
+      hidden: false,
+      className: '',
+      innerHTML: '',
+      textContent: '',
+      dataset: {},
+      style: {},
+      offsetTop: 100,
+      offsetHeight: 2000,
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute() { return null; },
+      addEventListener() {},
+      removeEventListener() {},
+      appendChild() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getBoundingClientRect: () => ({ top: -1500 }),
+    });
+
+    const elements = new Map([
+      ['#view', fakeEl()],
+      ['#reader-bar', fakeEl()],
+      ['#prose', fakeEl()],
+      ['#btn-done', fakeEl()],
+      ['#btn-share', fakeEl()],
+      ['#selection-bar', fakeEl()],
+    ]);
+
+    globalThis.document = {
+      documentElement: { style: { setProperty() {} } },
+      body: fakeEl(),
+      getElementById: (id) => elements.get(`#${id}`) || null,
+      querySelector: (sel) => elements.get(sel) || null,
+      querySelectorAll: () => [],
+      createElement: () => fakeEl(),
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    globalThis.window = {
+      innerHeight: 900,
+      scrollY: 0,
+      scrollTo() {},
+      addEventListener() {},
+      removeEventListener() {},
+      getSelection: () => null,
+    };
+    globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/api/article/dwell-demo')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => '' },
+          text: async () => JSON.stringify({
+            slug: 'dwell-demo',
+            title: 'Dwell Demo',
+            language_pair: 'en-es',
+            blocks: [{ kind: 'p', spans: [{ lang: 'es', text: 'Hola mundo.' }] }],
+            stats: { words: 2, target_ratio: 1 },
+            progress: { position: 0 },
+          }),
+        };
+      }
+      return { ok: true, status: 200, headers: { get: () => '' }, text: async () => JSON.stringify({ entries: {} }) };
+    };
+
+    try {
+      await viewReader('dwell-demo');
+      // At 1 second after open, position is 1.0 but completed must be false
+      fakeNow += 1000;
+      const early = currentReaderProgress('dwell-demo');
+      assert.equal(early.position, 1);
+      assert.equal(early.completed, false);
+
+      // At 3 seconds after open, completed becomes true
+      fakeNow += 2000;
+      const settled = currentReaderProgress('dwell-demo');
+      assert.equal(settled.position, 1);
+      assert.equal(settled.completed, true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } finally {
+      Date.now = origDateNow;
+      globalThis.document = origDoc;
+      globalThis.window = origWin;
+      globalThis.fetch = origFetch;
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  });
+
   it('dispatches reader shortcuts with typing, overlay, and playback guards', () => {
     const calls = [];
     const prefs = { shortcutsEnabled: true, readingMode: 'bilingual', glossMode: 'adaptive' };
@@ -139,6 +303,61 @@ describe('views/reader sub-modules', () => {
     assert.deepEqual(prefs.readingMode, 'fade');
     assert.ok(calls.some(([c, v]) => c === 'stepReading' && v === -1));
     assert.ok(calls.some(([c, v]) => c === 'stepReadRate' && v === 1));
+  });
+
+  it('allows speed shortcuts during loading while keeping sentence-step keys gated to active/paused', () => {
+    const calls = [];
+    const readerStub = { state: 'loading', active: false, loading: true, paused: false };
+    const handler = createReaderKeydownHandler({
+      prefs: { shortcutsEnabled: true, readingMode: 'bilingual', glossMode: 'adaptive' },
+      toast: (msg) => calls.push(['toast', msg]),
+      hasOpenOverlay: () => false,
+      speechReader: readerStub,
+      stepReading: (d) => calls.push(['stepReading', d]),
+      stepReadRate: (d) => { calls.push(['stepReadRate', d]); return d > 0 ? 1.2 : 0.9; },
+    });
+
+    const mkEvent = (key) => ({
+      key,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: { tagName: 'DIV', isContentEditable: false },
+      preventDefault: () => calls.push(['preventDefault', key]),
+    });
+
+    // During loading: speed keys work, sentence-step keys are ignored
+    handler(mkEvent('['));
+    handler(mkEvent(']'));
+    handler(mkEvent('='));
+    handler(mkEvent('-'));
+    assert.equal(calls.some(([c]) => c === 'stepReading'), false);
+    assert.deepEqual(
+      calls.filter(([c]) => c === 'stepReadRate'),
+      [['stepReadRate', 1], ['stepReadRate', -1]],
+    );
+
+    // During idle: neither sentence-step nor speed keys fire
+    calls.length = 0;
+    Object.assign(readerStub, { state: 'idle', active: false, loading: false, paused: false });
+    handler(mkEvent('['));
+    handler(mkEvent('='));
+    assert.equal(calls.length, 0);
+
+    // Plain stub without state getter still works via loading flag fallback
+    const plainCalls = [];
+    const plainHandler = createReaderKeydownHandler({
+      prefs: { shortcutsEnabled: true },
+      toast: (msg) => plainCalls.push(['toast', msg]),
+      hasOpenOverlay: () => false,
+      speechReader: { active: false, loading: true, paused: false },
+      stepReading: (d) => plainCalls.push(['stepReading', d]),
+      stepReadRate: (d) => { plainCalls.push(['stepReadRate', d]); return 1.2; },
+    });
+    plainHandler(mkEvent('+'));
+    plainHandler(mkEvent(']'));
+    assert.equal(plainCalls.some(([c]) => c === 'stepReading'), false);
+    assert.equal(plainCalls.some(([c, v]) => c === 'stepReadRate' && v === 1), true);
   });
 });
 
@@ -201,5 +420,71 @@ describe('views/library sub-modules', () => {
     const sorted = libraryShelvesHtml(sampleArticles, '', 'shortest', 'all');
     assert.ok(sorted.includes('Sorted by Shortest'));
     assert.ok(sorted.includes('data-slug="b"'));
+  });
+
+  it('caches folded article haystacks including URL host and folds query once in filterArticles', async () => {
+    const {
+      articleSearchHaystack,
+      filterArticles,
+    } = await import('../../packages/ui/static/js/views/library/query.js');
+    const article = {
+      slug: 'cafe',
+      title: 'Café en París',
+      author: 'Inés',
+      preview: 'Un texto breve',
+      level: 'A2',
+      shelf: 'Starter',
+      url: 'https://www.example.org/story',
+      progress: { position: 0, completed: false },
+    };
+    const first = articleSearchHaystack(article);
+    const second = articleSearchHaystack(article);
+    assert.equal(first, second);
+    assert.ok(first.includes('cafe en paris'));
+    assert.ok(first.includes('example.org'));
+
+    const matched = filterArticles([article], 'all', 'EXAMPLE.ORG');
+    assert.deepEqual(matched.map((a) => a.slug), ['cafe']);
+    assert.deepEqual(filterArticles([article], 'all', 'nomatch'), []);
+  });
+
+  it('removes circular #/library link when candidate is null and renders pair-aware presets for zero-starter pairs', async () => {
+    const {
+      emptyLibraryHtml,
+      isZeroStarterPair,
+      onboardingStripHtml,
+      recommendedStarterPairId,
+      starterPresetsForPair,
+    } = await import('../../packages/ui/static/js/views/library/templates.js');
+    const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
+
+    hydrateLanguage({
+      active: 'es-en',
+      pairs: [
+        { id: 'es-en', base: { code: 'es', name: 'Spanish' }, target: { code: 'en', name: 'English' } },
+        { id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+      ],
+    });
+
+    assert.equal(isZeroStarterPair(), true);
+    assert.equal(recommendedStarterPairId(), 'en-es');
+    const presets = starterPresetsForPair();
+    assert.equal(presets.length, 3);
+    assert.deepEqual(presets.map((p) => p.level), ['A1', 'A2', 'B1']);
+
+    const stripNull = onboardingStripHtml(null);
+    assert.ok(!stripNull.includes('href="#/library"'), 'onboardingStripHtml(null) must not emit circular #/library link');
+    assert.ok(stripNull.includes('Weave your first English lesson'));
+
+    const stripWithCandidate = onboardingStripHtml({ slug: 'alpha' });
+    assert.ok(stripWithCandidate.includes('href="#/read/alpha"'));
+
+    const emptyHtml = emptyLibraryHtml({ words: 0, articles: [] });
+    assert.ok(emptyHtml.includes('data-zero-starter="1"'));
+    assert.ok(emptyHtml.includes('data-starter-preset="es-a1-cafe"'));
+    assert.ok(emptyHtml.includes('data-starter-level="B1"'));
+    assert.ok(emptyHtml.includes('id="empty-connect-ai"'));
+    assert.ok(emptyHtml.includes('data-switch-starter-pair="en-es"'));
+    assert.ok(!emptyHtml.includes('href="#/library"'));
   });
 });

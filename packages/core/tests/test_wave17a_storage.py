@@ -370,8 +370,10 @@ def test_review_repo_store_delegation_revisions_and_backcompat_shims(tmp_path: P
         assert store.deck_revision("en-es") == 4
         assert store.vocab_revision("en-es") == 1
 
-        # Thin VocabularyRepo.undo_review compatibility shim still restores and bumps deck_revision
-        restored_r1 = store.vocab.undo_review(r1["review_id"], with_status=True)
+        # Direct ReviewRepo.undo_review restores and bumps deck_revision; dead shims are removed from VocabularyRepo
+        assert not hasattr(store.vocab, "undo_review")
+        assert not hasattr(store.vocab, "review_count")
+        restored_r1 = store.reviews.undo_review(r1["review_id"], with_status=True)
         assert restored_r1.status is UndoReviewStatus.RESTORED
         assert restored_r1.card is not None
         assert restored_r1.card["reps"] == 0

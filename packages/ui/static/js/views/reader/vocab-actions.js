@@ -1,5 +1,7 @@
-import { $, $$, extractPlainText, fold, toast } from '../../lib/dom.js';
-import { api, cacheLocalEntry, localEntry } from '../../lib/api.js';
+import { $, $$, extractPlainText, fold } from '../../lib/dom.js';
+import { toast } from '../../lib/toast.js';
+import { isAriaDisabled, setAriaDisabled } from '../../lib/busy-action.js';
+import { api, cacheLocalEntry, localEntry, localIpa } from '../../lib/api.js';
 import { logWarn } from '../../lib/diag.js';
 import { emitWordSaved } from '../../lib/events.js';
 import { refreshDuePill } from '../../lib/state.js';
@@ -13,6 +15,8 @@ import {
   splitTargetTokens,
   stemWord,
 } from '../../lib/language.js';
+
+const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf々]/;
 
 export const STAGE_RANK = { new: 0, learning: 1, young: 2, mature: 3 };
 
@@ -133,7 +137,7 @@ export function focusSaveButtonState(term, saved) {
 export function applyFocusSaveButtonState(button, term, saved) {
   if (!button) return;
   const state = focusSaveButtonState(term, saved);
-  button.disabled = state.disabled;
+  setAriaDisabled(button, state.disabled);
   button.textContent = state.text;
   button.title = state.title;
   button.setAttribute?.('aria-label', state.ariaLabel);
@@ -144,7 +148,7 @@ export function syncSavedFocusButtons(activeState, pair, root = null) {
   if (!scope || typeof scope.querySelectorAll !== 'function') return;
   $$('.rail [data-save-term]', scope).forEach((button) => {
     const term = button.dataset?.saveTerm || '';
-    if (button.disabled) {
+    if (isAriaDisabled(button)) {
       applyFocusSaveButtonState(button, term, true);
       return;
     }
@@ -158,6 +162,7 @@ export function refreshAdaptiveGlosses(activeState, proseEl = null, onInvalidate
   const prose = proseEl || $('#prose');
   if (!prose || !activeState) return;
   const pair = activeState.pair || null;
+  const adaptive = typeof document !== 'undefined' && Boolean(document.body?.classList?.contains?.('gloss-adaptive'));
   $$('.gloss', prose).forEach((glossEl) => {
     const prev = glossEl.previousElementSibling;
     if (!prev || !prev.classList.contains('es')) return;
@@ -166,13 +171,24 @@ export function refreshAdaptiveGlosses(activeState, proseEl = null, onInvalidate
     glossEl.classList.toggle('gloss-known', known);
     if (known) {
       const wordLabel = plainPrev.trim();
-      const expanded = glossEl.classList.contains('gloss-peek') || glossEl.classList.contains('aid-peek');
-      glossEl.setAttribute('tabindex', '0');
-      glossEl.setAttribute('role', 'button');
-      glossEl.setAttribute('aria-expanded', String(expanded));
-      glossEl.setAttribute('aria-label', `Toggle gloss for ${wordLabel}`);
-      glossEl.title = 'Known word — hover or tap to peek';
+      if (glossEl.dataset) glossEl.dataset.glossWord = wordLabel;
+      if (adaptive) {
+        const expanded = glossEl.classList.contains('gloss-peek') || glossEl.classList.contains('aid-peek');
+        glossEl.setAttribute('tabindex', '0');
+        glossEl.setAttribute('role', 'button');
+        glossEl.setAttribute('aria-expanded', String(expanded));
+        glossEl.setAttribute('aria-label', `Toggle gloss for ${wordLabel}`);
+        glossEl.title = 'Known word — hover or tap to peek';
+      } else {
+        glossEl.removeAttribute('tabindex');
+        glossEl.removeAttribute('role');
+        glossEl.removeAttribute('aria-expanded');
+        glossEl.removeAttribute('aria-label');
+        glossEl.removeAttribute('title');
+        glossEl.classList.remove('gloss-peek', 'aid-peek');
+      }
     } else {
+      if (glossEl.dataset) delete glossEl.dataset.glossWord;
       glossEl.removeAttribute('tabindex');
       glossEl.removeAttribute('role');
       glossEl.removeAttribute('aria-expanded');
@@ -355,6 +371,12 @@ export function applySavedWordToProseState(payload = {}, options = {}) {
       : (useIndex ? { nodes: targetNodes } : {});
     options.onHydrateIpa?.(slug, ipaOpts);
   }
+  if (slug && (!useIndex || entryMeta?.reading || entryMeta?.hanja)) {
+    const rubyOpts = options.prose
+      ? { pair, prose, ...(useIndex ? { nodes: targetNodes } : {}) }
+      : (useIndex ? { nodes: targetNodes } : {});
+    options.onHydrateRuby?.(slug, rubyOpts);
+  }
 }
 
 async function resolveQuickSaveEntry(word, sentence, slug, pair, activePairId) {
@@ -452,13 +474,96 @@ export function hydrateInlineIpaCuesForState(slug, readerState, options = {}) {
       activePair: activePairId,
       skipGlobalGlossary: isCrossPair,
     });
-    if (!entry || !entry.ipa) return;
+    const ipa = (entry && entry.ipa) || localIpa(word, slug);
+    if (!ipa) return;
     const cue = document.createElement('span');
     cue.className = 'ipa-cue';
     cue.setAttribute?.('aria-hidden', 'true');
-    cue.textContent = String(entry.ipa);
+    cue.textContent = String(ipa);
     el.insertAdjacentElement('afterend', cue);
     inserted += 1;
   });
   if (inserted > 0) options.onInvalidateOffsets?.();
+}
+
+function hasExistingRubyChild(el) {
+  if (!el) return false;
+  if (typeof el.querySelector === 'function' && el.querySelector('ruby')) return true;
+  const children = el.children || el.childNodes;
+  if (children && typeof children[Symbol.iterator] === 'function') {
+    for (const child of children) {
+      if (String(child?.tagName || '').toUpperCase() === 'RUBY') return true;
+    }
+  }
+  return false;
+}
+
+function defaultCreateRubyElement(baseText, aidText, aidKind, doc = typeof document !== 'undefined' ? document : null) {
+  if (!doc || typeof doc.createElement !== 'function') return null;
+  const ruby = doc.createElement('ruby');
+  ruby.className = `aid-${aidKind || 'ruby'}`;
+  const baseNode = typeof doc.createTextNode === 'function'
+    ? doc.createTextNode(String(baseText ?? ''))
+    : null;
+  const rpOpen = doc.createElement('rp');
+  rpOpen.textContent = '(';
+  const rt = doc.createElement('rt');
+  rt.className = 'reading-aid';
+  rt.textContent = String(aidText ?? '');
+  const rpClose = doc.createElement('rp');
+  rpClose.textContent = ')';
+  if (typeof ruby.appendChild === 'function') {
+    if (baseNode) ruby.appendChild(baseNode);
+    else ruby.textContent = String(baseText ?? '');
+    ruby.appendChild(rpOpen);
+    ruby.appendChild(rt);
+    ruby.appendChild(rpClose);
+  }
+  return ruby;
+}
+
+export function hydrateInlineRubyAidsForState(slug, readerState, options = {}) {
+  const pair = options.pair || readerState?.pair || null;
+  if (!pair) return 0;
+  const targetLang = pair?.target?.code || '';
+  const rubyAid = activeReadingAids(pair).find(
+    (aid) => aid.kind === 'ruby' && (!targetLang || aid.lang === targetLang),
+  );
+  if (!rubyAid) return 0;
+  const prose = options.prose || $('#prose');
+  if (!prose || (!options.prose && (!readerState || readerState.article?.slug !== slug))) return 0;
+  const activePairId = getLanguagePair().id;
+  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
+  const wordNodes = Array.isArray(options.nodes) ? options.nodes : $$('.w', prose);
+  const doc = prose.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  const buildRuby = typeof options.createRubyElement === 'function'
+    ? options.createRubyElement
+    : defaultCreateRubyElement;
+  let hydrated = 0;
+
+  wordNodes.forEach((el) => {
+    if (hasExistingRubyChild(el)) return;
+    const word = el.dataset?.word;
+    if (!word) return;
+    if (rubyAid.id === 'furigana' && !KANJI_CHAR_RE.test(word)) return;
+    const entry = localEntry(word, slug, {
+      pair: pair?.id,
+      activePair: activePairId,
+      skipGlobalGlossary: isCrossPair,
+    });
+    const aidText = String((rubyAid.id === 'hanja' ? entry?.hanja : entry?.reading) || '').trim();
+    if (!aidText || aidText === String(word).trim()) return;
+    const baseText = String(el.textContent || word);
+    const rubyEl = buildRuby(baseText, aidText, rubyAid.id, el.ownerDocument || doc);
+    if (!rubyEl) return;
+    el.textContent = '';
+    el.appendChild?.(rubyEl);
+    hydrated += 1;
+  });
+
+  if (hydrated > 0) {
+    options.onSyncAdaptiveRuby?.(prose);
+    options.onInvalidateOffsets?.();
+  }
+  return hydrated;
 }

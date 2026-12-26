@@ -1,0 +1,227 @@
+"""Vocabulary deck query orchestration, article IPA/lexicon helpers, and cloze resolution."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from .. import vocab
+from ..cache_keys import cache_key
+from ..languages import deterministic_ipa, get_pair_or_default, has_deterministic_ipa
+from ..lexicon import LexiconManager
+from ..library import Library
+from ..llm import LLMError
+from ..store import Store
+
+_VALID_SORT_MODES = frozenset({"recent", "alpha", "due", "stuck"})
+_CLOZE_MISS_TTL_SECONDS = 86_400
+
+
+def _collect_uncovered_article_tokens(
+    article: Any,
+    *,
+    target: Any,
+    target_code: str,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    apply_min_length: bool = True,
+) -> tuple[list[str], dict[str, str]]:
+    tokens: list[str] = []
+    folded_to_token: dict[str, str] = {}
+    min_len = target.min_word_length if apply_min_length else 1
+    for block in article.blocks:
+        for span in block.spans:
+            if span.lang != target_code:
+                continue
+            for token in target.tokenize(span.text):
+                folded = target.fold(token)
+                if not folded or len(folded) < min_len or folded in folded_to_token:
+                    continue
+                if exclude_keys and f"w:{folded}" in exclude_keys:
+                    continue
+                folded_to_token[folded] = token
+                tokens.append(token)
+    return tokens, folded_to_token
+
+
+def article_lexicon_entries(
+    library: Library,
+    lexicons: LexiconManager,
+    active_pair_id: str,
+    slug: str,
+    *,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Resolve uncovered target-language words in ``slug`` via the offline SQLite lexicon."""
+    lib_entry = library.get(slug)
+    if lib_entry is None:
+        return {}
+    article = lib_entry.article
+    pair = get_pair_or_default(getattr(article, "language_pair", active_pair_id))
+    target = pair.target
+    target_code = getattr(article, "target_lang", target.code)
+
+    tokens, folded_to_token = _collect_uncovered_article_tokens(
+        article,
+        target=target,
+        target_code=target_code,
+        exclude_keys=exclude_keys,
+    )
+    if not tokens:
+        return {}
+
+    hits = lexicons.lookup_many(tokens, pair=pair)
+    out: dict[str, list[dict[str, Any]]] = {}
+    for key, entry in hits.items():
+        payload = entry.to_dict()
+        if not payload.get("ipa"):
+            surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
+            det = deterministic_ipa(surface or entry.term, target.code)
+            if det:
+                payload["ipa"] = det
+        out[key] = [payload]
+    return out
+
+
+def article_ipa_map(
+    library: Library,
+    slug: str,
+    pair: Any,
+    glossary_entries: dict[str, list[Any]],
+    lex_entries: dict[str, list[dict[str, Any]]],
+) -> dict[str, str]:
+    """Build deterministic IPA fallback map for all target tokens lacking IPA in glossary/lexicon."""
+    lib_entry = library.get(slug)
+    if lib_entry is None:
+        return {}
+    article = lib_entry.article
+    target = pair.target
+    target_code = getattr(article, "target_lang", target.code)
+    if not has_deterministic_ipa(target.code):
+        return {}
+
+    _tokens, folded_to_token = _collect_uncovered_article_tokens(
+        article,
+        target=target,
+        target_code=target_code,
+        exclude_keys=None,
+        apply_min_length=False,
+    )
+    ipa_map: dict[str, str] = {}
+    for folded, token in folded_to_token.items():
+        key = f"w:{folded}"
+        if any(
+            (entry.get("ipa") if isinstance(entry, dict) else getattr(entry, "ipa", None))
+            for entry in glossary_entries.get(key, ())
+        ):
+            continue
+        if any(entry.get("ipa") for entry in lex_entries.get(key, ())):
+            continue
+        det = deterministic_ipa(token, target.code)
+        if det:
+            ipa_map[key] = det
+    return ipa_map
+
+
+def resolve_review_cloze(
+    store: Store,
+    *,
+    word: str,
+    sentence: str,
+    pair_id: str,
+    lookup_tutor: Any = None,
+    tutor: Any = None,
+) -> dict[str, Any]:
+    """Generate or fetch a cached cloze-blanked review sentence for ``word`` in ``sentence``."""
+    clean_word = word.strip()
+    clean_sentence = sentence.strip()
+
+    digest = hashlib.sha1(clean_sentence.encode("utf-8")).hexdigest()[:16]
+    key = cache_key("cloze", vocab.fold(clean_word), digest, pair=pair_id)
+    cached = store.cache_get(key)
+    if isinstance(cached, dict) and "sentence" in cached:
+        if cached["sentence"] is not None:
+            return {"sentence": cached["sentence"], "cached": True}
+        fresh_miss = store.cache_get(key, max_age_seconds=_CLOZE_MISS_TTL_SECONDS)
+        if isinstance(fresh_miss, dict) and "sentence" in fresh_miss:
+            return {"sentence": None, "cached": True}
+
+    active_tutor = lookup_tutor or tutor
+    if active_tutor is None:
+        return {"sentence": None, "cached": False}
+
+    if hasattr(active_tutor, "cloze_candidates_result"):
+        outcome = active_tutor.cloze_candidates_result(word=clean_word, sentence=clean_sentence)
+        if outcome.error:
+            return {"sentence": None, "cached": False}
+        blanked = outcome.sentence
+    else:
+        try:
+            blanked = active_tutor.cloze_candidates(word=clean_word, sentence=clean_sentence)
+        except LLMError:
+            return {"sentence": None, "cached": False}
+
+    store.cache_put(key, {"sentence": blanked})
+    return {"sentence": blanked, "cached": False}
+
+
+def list_deck_words(
+    store: Store,
+    library: Library,
+    *,
+    pair_id: str,
+    search: str | None = None,
+    stage: str | None = None,
+    sort: str | None = None,
+    limit: int,
+    offset: int = 0,
+    include_preview: bool = True,
+    max_limit: int,
+) -> dict[str, Any]:
+    """Query paginated deck words with article title enrichment and stage counts."""
+    page_limit = max(1, min(int(limit), max_limit))
+    page_offset = max(0, int(offset))
+    stage_filter = (stage or "").strip().lower() or None
+    if stage_filter == "all":
+        stage_filter = None
+    sort_mode = (sort or "").strip().lower()
+    if sort_mode not in _VALID_SORT_MODES:
+        sort_mode = "recent"
+
+    titles = {
+        entry.article.slug: entry.article.title
+        for entry in library.all(pair_id=pair_id)
+    }
+    query = vocab.fold((search or "").strip())
+    matching_slugs = (
+        [slug for slug, title in titles.items() if query in vocab.fold(title)]
+        if query
+        else None
+    )
+    rows = store.list_words(
+        limit=page_limit,
+        offset=page_offset,
+        search=query or None,
+        article_slugs=matching_slugs,
+        stage=stage_filter,
+        sort=sort_mode,
+        language_pair=pair_id,
+        include_preview=False,
+    )
+    for row in rows:
+        row["article_title"] = titles.get(row.get("article_slug") or "", "")
+    if include_preview:
+        store.attach_previews(rows)
+
+    total = store.word_count(language_pair=pair_id)
+    stages = store.stage_counts(
+        search=query or None, article_slugs=matching_slugs, language_pair=pair_id
+    )
+    matched = stages.get(stage_filter, 0) if stage_filter else sum(stages.values())
+    return {
+        "words": rows,
+        "total": total,
+        "limit": page_limit,
+        "offset": page_offset,
+        "matched": matched,
+        "stages": stages,
+    }

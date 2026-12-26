@@ -2,15 +2,15 @@
 
 Diglota uses a modular profile-first language architecture in [`packages/core/app/languages/`](../packages/core/app/languages/) paired with a lightweight client helper in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
 
-Built-in pairs out of the box (35 starter lessons total):
+Built-in pairs out of the box (40 starter lessons total):
 
 - **`en-es`** (English to Spanish). Default same-script pair with 8 starter lessons.
 - **`en-fr`** (English to French). Same-script pair with 6 starter lessons.
-- **`ja-ko`** (Japanese to Korean, alias `jp-kr`). Cross-script pair with 5 starter lessons.
+- **`ja-ko`** (Japanese to Korean, alias `jp-kr`). Cross-script pair with 6 starter lessons.
 - **`en-ja`** (English to Japanese). Cross-script pair with 5 starter lessons.
 - **`en-ko`** (English to Korean). Cross-script pair with 5 starter lessons.
-- **`en-de`** (English to German). Same-script pair with 3 starter lessons.
-- **`en-zh`** (English to Chinese). Cross-script pair with 3 starter lessons and inline `pinyin` ruby reading aid.
+- **`en-de`** (English to German). Same-script pair with 5 starter lessons.
+- **`en-zh`** (English to Chinese). Cross-script pair with 5 starter lessons and inline `pinyin` ruby reading aid.
 
 ---
 
@@ -24,8 +24,9 @@ Language rules are separated into single-language profiles and thin pair builder
 | [`languages/segmenters.py`](../packages/core/app/languages/segmenters.py) | `DiglotSegmenter` protocol, shared two-state `viterbi_decode()`, `SameScriptHMMSegmenter`, and `CrossScriptSegmenter`. |
 | [`languages/text.py`](../packages/core/app/languages/text.py) | Unicode-safe `slugify_text()`, `fold_text()`, `strip_ruby_markup()`, head/content-word extraction, and preview/sentence helpers (`join_sentences()`, `shorten_preview()`). |
 | [`languages/scripts.py`](../packages/core/app/languages/scripts.py) | `script_predicate()` Unicode writing-system character predicates (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`). |
+| [`languages/stemmer.py`](../packages/core/app/languages/stemmer.py) | Declarative rule-based stemmer engine serialized to the frontend (`language-stemmer.js`) for Python–JS parity. |
 | [`languages/prompts.py`](../packages/core/app/languages/prompts.py) | `tutor_system_prompt()` and `translation_system_prompt()` parameterized by language pair. |
-| [`languages/phonetics/`](../packages/core/app/languages/phonetics/) | Deterministic broad IPA transcription (`es.py`, `fr.py`, `ipa.py`), `deterministic_ipa()`, `normalize_ipa()`, and `resolve_surface_ipa()`. |
+| [`languages/phonetics/`](../packages/core/app/languages/phonetics/) | Deterministic broad IPA transcription (`de.py`, `en.py`, `en_data.py`, `es.py`, `fr.py`, `fr_notes.py`, `ipa.py`), `deterministic_ipa()`, `normalize_ipa()`, and `resolve_surface_ipa()`. |
 | [`languages/profiles/`](../packages/core/app/languages/profiles/) | One file per language (`en.py`, `es.py`, `fr.py`, `ja.py`, `ko.py`, `de.py`, `zh.py`). Defined once and reusable as either base or target language (42 composable pairs). |
 | [`languages/builder.py`](../packages/core/app/languages/builder.py) | `build_pair(base, target, ...)` automatically picks `CrossScriptSegmenter` when `base.script != target.script` or `SameScriptHMMSegmenter` when same-script, inherits profile CEFR/weave guidance, and generates default shelves if omitted. |
 | [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`, `en_de.py`, `en_zh.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
@@ -50,12 +51,12 @@ create_pair("ko", "ja")
 
 ---
 
-## 3. Adding a new language profile (e.g., `zh` or `de`)
+## 3. Adding a new language profile (e.g., `it` or `pt`)
 
 1. **Create `packages/core/app/languages/profiles/<code >.py`** with one `LanguageProfile`:
    - Set `code`, `name`, `native_name`, `script` (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`), `word_spaced`, `cased`, `word_pattern`, `sentence_end_pattern`, `stopwords`, and `tts_locales`.
-   - For same-script languages (such as German `de`), also supply `hmm_words`, `hmm_suffixes`, `accent_chars`, `nouns_capitalized=True`, and an optional lightweight `stemmer`.
-   - For unspaced scripts (such as Chinese `zh` or Japanese `ja`), supply a `tokenizer` (or rely on the built-in 2-character chunk fallback in `count_units()`).
+   - For same-script languages (such as Italian `it` or Portuguese `pt`), also supply `hmm_words`, `hmm_suffixes`, `accent_chars`, optional `nouns_capitalized`, and an optional lightweight `stemmer`.
+   - For unspaced scripts (such as Thai `th`, or built-in Chinese `zh` / Japanese `ja`), supply a `tokenizer` (or rely on the built-in 2-character chunk fallback in `count_units()`).
 2. **Export the profile** in `packages/core/app/languages/profiles/__init__.py` and add it to `BUILTIN_PROFILES`.
 3. **Create a pair file** in `packages/core/app/languages/pairs/<base>_<target>.py` calling `build_pair(BASE_PROFILE, TARGET_PROFILE, ...)`, then add it to `BUILTIN_PAIRS` in `packages/core/app/languages/pairs/__init__.py`.
 
@@ -63,26 +64,23 @@ create_pair("ko", "ja")
 from app.languages import LanguageProfile, build_pair, register_pair, register_profile
 from app.languages.profiles import EN_PROFILE
 
-ZH_PROFILE = LanguageProfile(
-    code="zh",
-    name="Chinese",
-    native_name="中文",
-    script="cjk",
-    word_spaced=False,
-    cased=False,
-    word_pattern=r"[\u4e00-\u9fff]+",
-    stopwords=frozenset({"的", "了", "在", "是", "和", "有", "也", "就", "都"}),
-    sentence_end_pattern=r"[。！？.!?…]+[”’」』)\]]*",
-    sentence_punct=".!?…。！？\"'“‘「『-–—(",
-    min_word_length=1,
-    min_stem_length=1,
-    min_source_length=1,
-    tts_locales=("zh-CN", "zh-TW", "zh"),
+IT_PROFILE = LanguageProfile(
+    code="it",
+    name="Italian",
+    native_name="Italiano",
+    script="latin",
+    word_spaced=True,
+    cased=True,
+    word_pattern=r"[A-Za-zÀ-ÖØ-öø-ÿ]+",
+    stopwords=frozenset({"il", "lo", "la", "i", "gli", "le", "di", "a", "da", "in", "con", "per", "che", "e", "un", "una"}),
+    sentence_end_pattern=r"[.!?…]+[\"'”’)\]]*",
+    sentence_punct=".!?…\"'“‘-–—(",
+    tts_locales=("it-IT", "it"),
     tts_rate=0.95,
 )
 
-register_profile(ZH_PROFILE)
-register_pair(build_pair(EN_PROFILE, ZH_PROFILE))
+register_profile(IT_PROFILE)
+register_pair(build_pair(EN_PROFILE, IT_PROFILE))
 ```
 
 ---
@@ -105,7 +103,7 @@ Lessons default to `en-es` when no language pair is declared. Declare any pair (
 
 ### SQLite schema (`user_version = 6`)
 
-All 8 core tables (`words`, `cards`, `reviews`, `article_progress`, `events`, `cache`, `lookups`, `jobs`) are isolated by `language_pair` (`UNIQUE(language_pair, lemma)` on `words`, `PRIMARY KEY(language_pair, slug)` on `article_progress`) in [`packages/core/app/storage/schema.py`](../packages/core/app/storage/schema.py).
+The 9 SQLite tables (`words`, `cards`, `reviews`, `article_progress`, `events`, `cache`, `lookups`, `lookup_stats`, `jobs`) are defined in [`packages/core/app/storage/schema_ddl.py`](../packages/core/app/storage/schema_ddl.py): eight pair-scoped tables are isolated by `language_pair` (`UNIQUE(language_pair, lemma)` on `words`, `PRIMARY KEY(language_pair, slug)` on `article_progress`, `PRIMARY KEY(language_pair, lemma)` on `lookup_stats`), while `cache` isolates entries via prompt-versioned keys (`key PRIMARY KEY`) rather than a `language_pair` column.
 
 ### Activating a pair via environment
 

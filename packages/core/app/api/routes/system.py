@@ -9,9 +9,10 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ...languages import get_registry, list_pairs, list_profiles
+from ...config import APP_VERSION
+from ...languages import list_pairs, list_profiles
 from ...llm import LLMClient, LLMError
-from ..deps import get_app, get_shutdown_hook
+from ..deps import get_app, get_shutdown_hook, validate_language_pair
 from ..errors import map_upstream_status
 from ..probes import format_origin, redact_probe_error, resolve_probe_credentials
 from ..schemas.system import (
@@ -26,7 +27,7 @@ from ..schemas.system import (
 )
 
 log = logging.getLogger("diglot")
-router = APIRouter()
+router = APIRouter(tags=["system"])
 
 
 @router.post("/api/quit", response_model=QuitResponse)
@@ -41,14 +42,14 @@ def quit_app() -> dict[str, Any]:
     return {"stopping": True}
 
 
-@router.get("/api/status", response_model=StatusResponse)
+@router.get("/api/status", response_model=StatusResponse, response_model_exclude_unset=True)
 def status() -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
     pair_id = pair.id
     describe = application.settings.describe()
     describe["app"] = "diglota"
-    describe["version"] = "2.2.0"
+    describe["version"] = APP_VERSION
     describe["mode"] = getattr(application, "runtime_mode", "web")
     describe["articles"] = len(application.library.all(pair_id=pair_id))
     describe["words"] = application.store.word_count(language_pair=pair_id)
@@ -61,7 +62,7 @@ def status() -> dict[str, Any]:
     return describe
 
 
-@router.get("/api/languages", response_model=LanguagesResponse)
+@router.get("/api/languages", response_model=LanguagesResponse, response_model_exclude_unset=True)
 def language_pairs() -> dict[str, Any]:
     """Registered language pairs, profiles, and the currently active pair."""
     application = get_app()
@@ -89,23 +90,7 @@ def get_settings() -> dict[str, Any]:
 
 
 def _normalize_active_pair_change(raw_pair: str) -> str:
-    pair_id = raw_pair.strip().lower()
-    if not pair_id:
-        return ""
-    parts = pair_id.split("-")
-    if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
-        raise HTTPException(
-            400,
-            f"invalid language pair {pair_id!r}: base and target language must differ",
-        )
-    registry = get_registry()
-    if not registry.has(pair_id):
-        profiles = ", ".join(p.code for p in list_profiles())
-        raise HTTPException(
-            400,
-            f"unknown language pair {pair_id!r} (available languages: {profiles})",
-        )
-    return registry.get(pair_id).id
+    return validate_language_pair(raw_pair, allow_empty=True)
 
 
 @router.post("/api/settings", response_model=SettingsResponse)

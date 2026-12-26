@@ -1,5 +1,7 @@
 import { $, announce, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
+import { closeModal } from '../components/overlays.js';
 import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel, targetCode } from '../lib/language.js';
 import { findMatchingLanguagePair, primaryLangSubtag } from '../lib/text-utils.js';
 
@@ -33,6 +35,16 @@ function buildLangMismatchHtml(detectedLang) {
     </div>`;
 }
 
+function buildDuplicateNoticeHtml(duplicate) {
+  if (!duplicate || !duplicate.slug) return '';
+  const title = duplicate.title || duplicate.slug;
+  return `
+    <div class="panel duplicate import-duplicate-notice">
+      <h3>Already in your library</h3>
+      <p class="panel-sub">Matches <a href="#/read/${encodeURIComponent(duplicate.slug)}" data-import-open-duplicate>${escapeHtml(title)}</a>. You can still weave a new copy.</p>
+    </div>`;
+}
+
 export function renderPreflightResult(mode, inspected, { silent = false } = {}) {
   const host = preflightHostFor(mode);
   if (!host) return;
@@ -48,6 +60,7 @@ export function renderPreflightResult(mode, inspected, { silent = false } = {}) 
     ? `<div class="import-preflight-warnings">${warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('')}</div>`
     : '';
   const mismatchHtml = buildLangMismatchHtml(inspected.lang);
+  const duplicateHtml = buildDuplicateNoticeHtml(inspected.duplicate);
   host.hidden = false;
   host.innerHTML = `
     <div class="import-preflight-card" data-preflight-ok="1">
@@ -56,14 +69,18 @@ export function renderPreflightResult(mode, inspected, { silent = false } = {}) 
       ${inspected.excerpt ? `<p class="import-preflight-excerpt">${escapeHtml(inspected.excerpt)}</p>` : ''}
       ${warningsHtml}
     </div>
-    ${mismatchHtml}`;
+    ${mismatchHtml}
+    ${duplicateHtml}`;
 
   if (!silent) {
     const mismatchNote = mismatchHtml
       ? ` Detected ${inspected.lang}, which differs from your active base language ${baseName()}.`
       : '';
+    const duplicateNote = inspected.duplicate?.slug
+      ? ` Already in your library: matches ${inspected.duplicate.title || inspected.duplicate.slug}.`
+      : '';
     announce(
-      `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${mismatchNote}`,
+      `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${mismatchNote}${duplicateNote}`,
       { politeness: 'polite' },
     );
   }
@@ -78,6 +95,10 @@ export function renderPreflightResult(mode, inspected, { silent = false } = {}) 
         pairSelect.dispatchEvent(new Event('change'));
       }
     });
+  }
+  const dupLink = $('[data-import-open-duplicate]', host);
+  if (dupLink) {
+    dupLink.addEventListener('click', () => closeModal());
   }
 }
 
@@ -124,8 +145,11 @@ function readPreflightInputs(mode) {
 }
 
 function setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit) {
-  if (previewBtn) { previewBtn.disabled = true; previewBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…'; }
-  if (submitBtn && !fromSubmit) submitBtn.disabled = true;
+  if (previewBtn) {
+    setAriaDisabled(previewBtn, true, { busy: true });
+    previewBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…';
+  }
+  if (submitBtn && !fromSubmit) setAriaDisabled(submitBtn, true, { busy: true });
   const host = preflightHostFor(mode);
   if (host) {
     host.hidden = false;
@@ -148,7 +172,7 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
     }
     preflightState.inFlight = false;
     if (activePreviewBtn) {
-      activePreviewBtn.disabled = false;
+      setAriaDisabled(activePreviewBtn, false, { busy: false });
       activePreviewBtn.textContent = activePrevLabel;
       activePreviewBtn = null;
       activePrevLabel = '';
@@ -170,7 +194,7 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
     activePreviewBtn = previewBtn;
     activePrevLabel = prevLabel;
     const submitBtn = $('#import-go');
-    const submitWasDisabled = submitBtn ? submitBtn.disabled : false;
+    const submitWasDisabled = submitBtn ? isAriaDisabled(submitBtn) : false;
     preflightState.inFlight = true;
     setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit);
     try {
@@ -199,11 +223,14 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
       if (seq === preflightSeq) {
         if (activeController === controller) activeController = null;
         preflightState.inFlight = false;
-        if (previewBtn) { previewBtn.disabled = false; previewBtn.textContent = prevLabel; }
+        if (previewBtn) {
+          setAriaDisabled(previewBtn, false, { busy: false });
+          previewBtn.textContent = prevLabel;
+        }
         activePreviewBtn = null;
         activePrevLabel = '';
         if (submitBtn && !fromSubmit && !submitWasDisabled) {
-          submitBtn.disabled = Boolean(preflightState.submitting) || isFileBlocked();
+          setAriaDisabled(submitBtn, Boolean(preflightState.submitting) || isFileBlocked(), { busy: false });
         }
       }
     }

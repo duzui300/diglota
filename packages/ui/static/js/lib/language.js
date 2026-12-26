@@ -29,7 +29,6 @@ export {
   setLanguagePair,
   setTargetLang,
   setTargetTextAttrs,
-  syncLanguageLabels,
   targetCode,
   targetDirAttr,
   targetDirection,
@@ -47,6 +46,7 @@ export {
 export {
   buildBrowserVoiceGroups,
   formatBrowserVoiceLabel,
+  getActiveVoiceProvider,
   getPreferOnlineBrowserVoices,
   getVoiceOverride,
   getVoiceOverrides,
@@ -56,6 +56,7 @@ export {
   partitionVoicesFor,
   pickVoiceFor,
   scoreVoice,
+  setActiveVoiceProvider,
   setPreferOnlineBrowserVoices,
   setVoiceOverride,
   setVoiceOverrides,

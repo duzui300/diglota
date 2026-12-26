@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from ..deps import get_app
 from ..schemas.jobs import JobCancelResponse, JobResponse, JobsListResponse, OkResponse
 
-router = APIRouter()
+router = APIRouter(tags=["jobs"])
 
 
 @router.get("/api/jobs", response_model=JobsListResponse)
@@ -19,7 +19,16 @@ def jobs() -> dict[str, Any]:
     return {"jobs": application.jobs.snapshot(), "active": application.jobs.active}
 
 
-@router.get("/api/jobs/stream")
+@router.get(
+    "/api/jobs/stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "Server-Sent Events stream of background job updates.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        }
+    },
+)
 async def jobs_stream(request: Request) -> StreamingResponse:
     application = get_app(request)
     return StreamingResponse(

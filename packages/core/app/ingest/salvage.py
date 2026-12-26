@@ -25,7 +25,7 @@ from .models import (
     resolve_weave_context,
 )
 from .prompts import _weave_prompt
-from .scoring import _measure
+from .scoring import _paragraph_counts, _ratio_from_counts
 
 _SALVAGE_MAX_WORKERS = 4
 
@@ -213,4 +213,5 @@ def _salvage_chunk_pieces(
     for note_idx in sorted(piece_notes):
         result.notes.append(piece_notes[note_idx])
     result.paragraphs = salvaged if len(wanted) > 1 else [_join_sentences(salvaged, pair=resolved)]
-    result.ratio = _measure("\n\n".join(result.paragraphs), pair=resolved)
+    result.paragraph_counts = [_paragraph_counts(p, pair=resolved) for p in result.paragraphs]
+    result.ratio = _ratio_from_counts(result.paragraph_counts)

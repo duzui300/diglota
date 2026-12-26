@@ -8,7 +8,7 @@ import sys
 from typing import Any
 
 from .. import net
-from ..config import is_local_base_url
+from ..net.urls import is_local_base_url
 from .disk_cache import TTSDiskCache
 from .presets import (
     _FORMAT_MIME,
@@ -242,7 +242,8 @@ def synthesize_speech(
     except net.NetError as exc:
         raise TTSError(_format_tts_error(exc, api_key), status_code=exc.status_code or 502) from None
     except Exception as exc:
-        raise TTSError(f"TTS request failed: {type(exc).__name__}: {exc}", status_code=502) from None
+        safe_detail = _sanitize_secret(f"TTS request failed: {type(exc).__name__}: {exc}", api_key)
+        raise TTSError(safe_detail, status_code=502) from None
 
     audio, content_type = _parse_speech_response(response, eff_format=eff_format, api_key=api_key)
     if cache is not None:

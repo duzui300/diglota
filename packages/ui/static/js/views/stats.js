@@ -1,6 +1,9 @@
-import { $, $$, announce, escapeHtml, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
+import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { emitWordSaved } from '../lib/events.js';
+import { createRouteFetchGuard } from '../lib/route-fetch.js';
 import {
   STAGE_ORDER,
   refreshDuePill,
@@ -8,6 +11,8 @@ import {
 } from '../lib/state.js';
 import { targetName, targetTextAttrs } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
+
+const statsFetch = createRouteFetchGuard();
 
 function activityChartHtml(series) {
   const days = Array.isArray(series) ? series : [];
@@ -141,21 +146,21 @@ function openReset(stats) {
       <button type="button" class="btn ghost" id="reset-cancel">Cancel</button>
     </div>`);
   $('#reset-cancel').addEventListener('click', closeModal);
-  $('#reset-go').addEventListener('click', async () => {
+  $('#reset-go').addEventListener('click', () => {
     const button = $('#reset-go');
-    button.disabled = true;
-    button.innerHTML = '<span class="spinner"></span> resetting';
-    try {
-      const result = await api('/api/reset', { method: 'POST' });
-      closeModal();
-      toast(`Cleared ${result.cleared.words} words and ${result.cleared.reviews} reviews. Your lessons are untouched.`, 'ok');
-      refreshDuePill();
-      viewStats();
-    } catch (err) {
-      button.disabled = false;
-      button.textContent = 'Reset study data';
-      toast(err.message, 'err');
-    }
+    runFocusPreservingAction(button, async () => {
+      button.innerHTML = '<span class="spinner" aria-hidden="true"></span> resetting';
+      try {
+        const result = await api('/api/reset', { method: 'POST' });
+        closeModal();
+        toast(`Cleared ${result.cleared.words} words and ${result.cleared.reviews} reviews. Your lessons are untouched.`, 'ok');
+        refreshDuePill();
+        viewStats();
+      } catch (err) {
+        button.textContent = 'Reset study data';
+        toast(err.message, 'err');
+      }
+    });
   });
 }
 
@@ -164,16 +169,15 @@ export async function viewStats() {
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.setAttribute('aria-busy', 'true');
   view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading progress…</span></div>';
   announce('Loading progress…');
 
-  let stats;
-  try {
-    stats = await api('/api/stats');
-  } finally {
-    view.setAttribute('aria-busy', 'false');
-  }
+  const result = await statsFetch.run(
+    ({ signal }) => api('/api/stats', signal ? { signal } : {}),
+    { busyEl: view, registerCleanup: true },
+  );
+  if (result.aborted) return;
+  const stats = result.value;
   const langLabel = targetName();
   const stages = stats.stages || { new: 0, learning: 0, young: 0, mature: 0 };
   const stageSum = STAGE_ORDER.reduce((sum, [key]) => sum + Number(stages[key] || 0), 0);
@@ -275,29 +279,31 @@ export async function viewStats() {
       </div>
     </section>`;
 
-  $$('[data-save-lookup]', view).forEach((button) => button.addEventListener('click', async () => {
-    button.disabled = true;
-    try {
-      const term = button.dataset.term || button.dataset.saveLookup;
-      const result = await api('/api/word/save', {
-        method: 'POST',
-        body: {
-          term,
-          lemma: button.dataset.saveLookup,
-          gloss: button.dataset.gloss || null,
-          article_slug: button.dataset.slug || null,
-          context: button.dataset.context || null,
-        },
-      });
-      button.textContent = 'Saved';
-      button.classList.add('ghost');
-      emitWordSaved({ term, lemma: button.dataset.saveLookup, stage: 'new' });
-      toast(`Saved “${term}”. Deck now holds ${result.total} words.`, 'ok');
-      refreshDuePill();
-    } catch (err) {
-      button.disabled = false;
-      toast(err.message, 'err');
-    }
+  $$('[data-save-lookup]', view).forEach((button) => button.addEventListener('click', () => {
+    let saved = false;
+    runFocusPreservingAction(button, async () => {
+      try {
+        const term = button.dataset.term || button.dataset.saveLookup;
+        const result = await api('/api/word/save', {
+          method: 'POST',
+          body: {
+            term,
+            lemma: button.dataset.saveLookup,
+            gloss: button.dataset.gloss || null,
+            article_slug: button.dataset.slug || null,
+            context: button.dataset.context || null,
+          },
+        });
+        saved = true;
+        button.textContent = 'Saved';
+        button.classList.add('ghost');
+        emitWordSaved({ term, lemma: button.dataset.saveLookup, stage: 'new' });
+        toast(`Saved “${term}”. Deck now holds ${result.total} words.`, 'ok');
+        refreshDuePill();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }, { keepDisabled: () => saved });
   }));
 
   $('#btn-reset').addEventListener('click', () => openReset(stats));

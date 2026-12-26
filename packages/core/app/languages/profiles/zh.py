@@ -2,67 +2,148 @@
 
 from __future__ import annotations
 
+import functools
+import os
 import re
-import unicodedata
+import sqlite3
+from pathlib import Path
 
 from ..types import LanguageProfile, ReadingAid
 
 ZH_WORD_PATTERN = r"[\u4e00-\u9fff\u3400-\u4dbf]+"
 _ZH_RUN_RE = re.compile(ZH_WORD_PATTERN)
-
-# Single-character particles and grammatical markers used as split boundaries
-# during dependency-free Chinese tokenization of unspaced prose.
-_ZH_SPLIT_CHARS = frozenset(
-    "的了在是和与也都就而被把给让向从到对于着过呢吗吧啊很更最不没会能要想有这那我你他她它们"
-)
+_ZH_FULL_RUN_RE = re.compile(r"^[\u4e00-\u9fff\u3400-\u4dbf]+$")
 
 _ZH_SINGLE_PARTICLES = ("了", "着", "过", "们")
 
+# Compact built-in core Chinese compounds so tokenization works cleanly even
+# when bundled SQLite lexicons are absent in isolated test environments.
+_ZH_CORE_WORDS: frozenset[str] = frozenset(
+    """人们 为了 能源 智能 现在 而是 但是 重要 社会 因为 所以 虽然 如果 然后 已经
+    非常 一起 大家 我们 你们 他们 她们 它们 自己 什么 怎么 为什么 哪个 这个 那个
+    这些 那些 这里 那里 时候 什么时候 你好 星期 今天 明天 昨天 时间 问题 工作 学习
+    生活 朋友 老师 学生 中国 北京 上海 城市 世界 国家 地方 家庭 房子 茶馆 早茶
+    灯笼 高铁 缓解 公共汽车 解决方案 想法 过程 方向 到达 收到 暖和 难过 必要 不同
+    总是 有时 很快 过去 思想 和平 对话 可以 没有 不是 还是 或者 而且 不过 其实
+    当然 应该 需要 开始 结束 知道 觉得 希望 喜欢 帮助 使用 发展 环境 天气 文化
+    历史 科学 技术 经济 教育 健康 安全 自然 传统 现代 建筑 设计 交通 铁路 运河
+    气候 绿色 太阳 阳光 空气 声音 颜色 味道 心情 故事 新闻 文章 语言 汉字 词语
+    句子 阅读 理解 记忆 研究 调查 报告 数据 系统 网络 信息 服务 市场 价格 公司
+    企业 政府 社区 居民 邻居 游客 乘客 司机 医生 记者 很多 一些 许多 可能 正在
+    一直 仍然 不仅 只有 只要 无论 尽管 除了 以前 以后 之间 周围 里面 外面 上面
+    下面 前面 后面 旁边 中间""".split()
+)
+
+
+def _resolve_zh_lexicons_dir() -> str:
+    env_dir = os.environ.get("DIGLOT_LEXICONS", "").strip()
+    if env_dir:
+        return env_dir
+    try:
+        from ... import config
+
+        return str(config.LEXICONS_DIR)
+    except Exception:
+        return str(Path(__file__).resolve().parents[4] / "lexicons")
+
+
+@functools.lru_cache(maxsize=8)
+def _load_zh_vocab(lexicons_dir: str) -> tuple[frozenset[str], int]:
+    words: set[str] = set(_ZH_CORE_WORDS)
+    base = Path(lexicons_dir)
+    if base.is_dir():
+        for db_path in sorted(base.glob("*-zh.db")):
+            try:
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            except sqlite3.Error:
+                continue
+            try:
+                for term, lemma in conn.execute("SELECT term, lemma FROM entries"):
+                    for candidate in (term, lemma):
+                        if candidate and len(candidate) >= 2 and _ZH_FULL_RUN_RE.match(candidate):
+                            words.add(candidate)
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()
+    vocab = frozenset(words)
+    max_len = max((len(w) for w in vocab), default=1)
+    return vocab, max_len
+
+
+def _fmm_segment(run: str, vocab: frozenset[str], max_len: int) -> list[str]:
+    out: list[str] = []
+    n = len(run)
+    i = 0
+    while i < n:
+        end = min(n, i + max_len)
+        matched = False
+        for j in range(end, i + 1, -1):
+            piece = run[i:j]
+            if piece in vocab:
+                out.append(piece)
+                i = j
+                matched = True
+                break
+        if not matched:
+            out.append(run[i])
+            i += 1
+    return out
+
+
+def _bmm_segment(run: str, vocab: frozenset[str], max_len: int) -> list[str]:
+    out: list[str] = []
+    j = len(run)
+    while j > 0:
+        start = max(0, j - max_len)
+        matched = False
+        for i in range(start, j - 1):
+            piece = run[i:j]
+            if piece in vocab:
+                out.append(piece)
+                j = i
+                matched = True
+                break
+        if not matched:
+            out.append(run[j - 1])
+            j -= 1
+    out.reverse()
+    return out
+
+
+def _segment_zh_run(run: str, vocab: frozenset[str], max_len: int) -> list[str]:
+    if len(run) <= 1 or run in vocab:
+        return [run]
+    fwd = _fmm_segment(run, vocab, max_len)
+    bwd = _bmm_segment(run, vocab, max_len)
+    if fwd == bwd:
+        return fwd
+    if len(fwd) != len(bwd):
+        return fwd if len(fwd) < len(bwd) else bwd
+    fwd_singles = sum(1 for tok in fwd if len(tok) == 1)
+    bwd_singles = sum(1 for tok in bwd if len(tok) == 1)
+    if fwd_singles != bwd_singles:
+        return fwd if fwd_singles < bwd_singles else bwd
+    return bwd
+
 
 def chinese_tokenize(text: str) -> list[str]:
-    """Dependency-free Chinese tokenizer splitting on core particles and 2-char spans."""
+    """Dictionary-guided bidirectional maximum-matching Chinese tokenizer."""
+    if not text:
+        return []
+    runs = _ZH_RUN_RE.findall(text)
+    if not runs:
+        return []
+    vocab, max_len = _load_zh_vocab(_resolve_zh_lexicons_dir())
     tokens: list[str] = []
-    for run in _ZH_RUN_RE.findall(text or ""):
-        buf: list[str] = []
-        for ch in run:
-            if ch in _ZH_SPLIT_CHARS:
-                if buf:
-                    _flush_zh_chunk("".join(buf), tokens)
-                    buf.clear()
-                tokens.append(ch)
-            else:
-                buf.append(ch)
-        if buf:
-            _flush_zh_chunk("".join(buf), tokens)
+    for run in runs:
+        tokens.extend(_segment_zh_run(run, vocab, max_len))
     return tokens
 
 
-def _flush_zh_chunk(chunk: str, out: list[str]) -> None:
-    if len(chunk) <= 3:
-        out.append(chunk)
-        return
-    idx = 0
-    length = len(chunk)
-    while idx < length:
-        remaining = length - idx
-        if remaining == 3:
-            out.append(chunk[idx:])
-            break
-        out.append(chunk[idx : idx + 2])
-        idx += 2
-
-
 def chinese_stem(word: str) -> str:
-    """Pure-Python Chinese stemmer stripping trailing aspect/plural particles."""
-    raw = unicodedata.normalize("NFKC", (word or "").strip()).lower()
-    if not raw or len(raw) <= 1:
-        return raw
-    for suffix in _ZH_SINGLE_PARTICLES:
-        if raw.endswith(suffix):
-            candidate = raw[: -len(suffix)]
-            if len(candidate) >= 1:
-                return candidate
-    return raw
+    """Chinese stemmer backed by declarative ``_ZH_STEM_RULES``."""
+    return ZH_PROFILE.stem(word)
 
 
 _ZH_STEM_RULES = {
@@ -187,7 +268,7 @@ ZH_PROFILE = LanguageProfile(
         ),
     ),
     tokenizer=chinese_tokenize,
-    stemmer=chinese_stem,
+    stemmer=None,
     stem_rules=_ZH_STEM_RULES,
     explain_headings=("意思", "语法", "注意"),
     byline_prefix="作者：",

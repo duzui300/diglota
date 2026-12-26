@@ -10,6 +10,19 @@ from __future__ import annotations
 import ipaddress as ipaddress
 import socket as socket
 
+from .blocks import (
+    _CITATION_RE,
+    _DOI_RE,
+    _FULLNAME_CITE_RE,
+    _JOURNAL_RE,
+    _QUOTED_TITLE_RE,
+    _YEAR_PAREN_RE,
+    _looks_like_citation,
+    _looks_like_headline,
+    blocks_from_text,
+    normalize_blocks,
+    split_paragraphs,
+)
 from .dom import (
     _BLOCK_OR_CONTAINER_TAGS,
     _BLOCK_TAGS,
@@ -59,6 +72,15 @@ from .http import (
     decode_html_bytes,
     fetch_url,
 )
+from .jsonld import (
+    _ARTICLE_JSONLD_TYPES,
+    _iter_jsonld_objects,
+    _jsonld_accessible_flag,
+    _jsonld_author,
+    _jsonld_types,
+    _jsonld_url,
+    _parse_json_ld,
+)
 from .local import (
     _DIGLOT_MARKER_RE,
     _WIN_DRIVE_RE,
@@ -77,41 +99,25 @@ from .local import (
     _validate_epub_archive,
     extract_local_document,
 )
-from .readability import (
-    _ARTICLE_JSONLD_TYPES,
+from .metadata import (
     _BYLINE_RE,
-    _CANDIDATE_TAGS,
-    _CITATION_RE,
     _DATE_WORDS,
-    _DOI_RE,
-    _FULLNAME_CITE_RE,
-    _JOURNAL_RE,
-    _NEGATIVE_HINT,
-    _POSITIVE,
-    _POSITIVE_HINT,
-    _QUOTED_TITLE_RE,
-    _YEAR_PAREN_RE,
     _diagnose_short_html,
-    _extract_br_segments,
-    _extract_div_br_prose,
     _find_byline,
     _find_canonical,
     _find_lang,
-    _iter_jsonld_objects,
-    _jsonld_accessible_flag,
-    _jsonld_author,
-    _jsonld_types,
-    _jsonld_url,
-    _looks_like_citation,
-    _looks_like_headline,
     _page_title,
-    _parse_json_ld,
+)
+from .readability import (
+    _CANDIDATE_TAGS,
+    _NEGATIVE_HINT,
+    _POSITIVE,
+    _POSITIVE_HINT,
+    _extract_br_segments,
+    _extract_div_br_prose,
     _score_candidate_node,
     _select_best_candidate,
-    blocks_from_text,
     extract_article,
-    normalize_blocks,
-    split_paragraphs,
 )
 
 __all__ = [

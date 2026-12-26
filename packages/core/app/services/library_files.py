@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .. import ingest, transfer
 from ..config import Settings
-from ..diglot import Article, content_fingerprint
+from ..diglot import Article, article_chunks, content_fingerprint
 from ..languages import slugify_text
 from ..library import Library
 from ..store import Store
@@ -109,11 +109,16 @@ class LibraryFilesService:
         *,
         requested_slug: str | None = None,
     ) -> tuple[str, Path]:
-        """Persist a verified shared passage into library_dir and refresh the library."""
+        """Persist a verified shared passage into library_dir and register it in the library."""
         slug = self.allocate_slug(article, requested=requested_slug)
         path = transfer.write(text, library_dir=self._settings.library_dir, slug=slug)
-        self._library.refresh()
-        entry = self._library.get(slug)
-        if entry is not None:
-            entry.path = path
+        chunks = article_chunks(text)
+        if len(chunks) == 1 and chunks[0][0] is None:
+            article.slug = slug
+            self._library.add_article(slug, article, imported=True, path=path)
+        else:
+            self._library.refresh()
+            entry = self._library.get(slug)
+            if entry is not None:
+                entry.path = path
         return slug, path

@@ -275,40 +275,52 @@ export function setLanguagePair(pair) {
   return activePair;
 }
 
+function normalizeReadingAid(aid, role, langCode) {
+  return {
+    id: String(aid.id),
+    kind: String(aid.kind || 'ruby'),
+    label: String(aid.label || aid.id),
+    default_mode: String(aid.default_mode || 'off'),
+    applies_to: String(aid.applies_to || 'target'),
+    modes: Array.isArray(aid.modes) && aid.modes.length ? [...aid.modes] : ['off'],
+    lang: String(aid.lang || langCode || ''),
+    role: String(aid.role || role || 'target'),
+  };
+}
+
+function appendUniqueAid(out, seen, aid, role, langCode) {
+  if (!aid || !aid.id) return;
+  const key = `${aid.id}:${langCode || ''}:${role || ''}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  out.push(normalizeReadingAid(aid, role, langCode));
+}
+
+function collectRoleReadingAids(out, seen, profile, role) {
+  const aids = profile?.reading_aids || [];
+  for (const aid of aids) {
+    if (aid.applies_to === role || aid.applies_to === 'both') {
+      appendUniqueAid(out, seen, aid, role, profile?.code);
+    }
+  }
+}
+
 export function activeReadingAids(pair = activePair) {
   if (!pair || typeof pair !== 'object') return [];
   const out = [];
   const seen = new Set();
-  const pushAid = (aid, role, langCode) => {
-    if (!aid || !aid.id) return;
-    const key = `${aid.id}:${langCode || ''}:${role || ''}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({
-      id: String(aid.id),
-      kind: String(aid.kind || 'ruby'),
-      label: String(aid.label || aid.id),
-      default_mode: String(aid.default_mode || 'off'),
-      applies_to: String(aid.applies_to || 'target'),
-      modes: Array.isArray(aid.modes) && aid.modes.length ? [...aid.modes] : ['off'],
-      lang: String(aid.lang || langCode || ''),
-      role: String(aid.role || role || 'target'),
-    });
-  };
 
   if (Array.isArray(pair.reading_aids)) {
     for (const aid of pair.reading_aids) {
-      pushAid(aid, aid.role || 'target', aid.lang || (aid.role === 'base' ? pair.base?.code : pair.target?.code));
+      const role = aid?.role || 'target';
+      const fallbackLang = role === 'base' ? pair.base?.code : pair.target?.code;
+      appendUniqueAid(out, seen, aid, role, aid?.lang || fallbackLang);
     }
     return out;
   }
 
-  for (const aid of (pair.target?.reading_aids || [])) {
-    if (aid.applies_to === 'target' || aid.applies_to === 'both') pushAid(aid, 'target', pair.target?.code);
-  }
-  for (const aid of (pair.base?.reading_aids || [])) {
-    if (aid.applies_to === 'base' || aid.applies_to === 'both') pushAid(aid, 'base', pair.base?.code);
-  }
+  collectRoleReadingAids(out, seen, pair.target, 'target');
+  collectRoleReadingAids(out, seen, pair.base, 'base');
   return out;
 }
 
@@ -320,45 +332,67 @@ export function pairLabel(pair = activePair) {
   return pair.label || pair.id || '';
 }
 
-export function hydrateLanguage(payload) {
-  if (!payload || typeof payload !== 'object') return activePair;
-  for (const rawPair of [payload.active, payload.language, payload.pair, payload.language_pair, payload]) {
+function recordEmbeddedPairProfiles(payload) {
+  const sources = [payload.active, payload.language, payload.pair, payload.language_pair, payload];
+  for (const rawPair of sources) {
     if (rawPair && typeof rawPair === 'object' && (rawPair.base || rawPair.target)) {
       recordFullProfile(rawPair.base);
       recordFullProfile(rawPair.target);
     }
   }
-  if (Array.isArray(payload.profiles) && payload.profiles.length) {
-    const valid = payload.profiles.filter((p) => p && typeof p === 'object' && p.code && p.name);
-    if (valid.some((p) => isFullProfilePayload(p))) {
-      fullProfilesLoaded = true;
-    }
-    availableProfiles = valid.map(hydrateProfileEntry);
+}
+
+function hydratePayloadProfiles(profiles) {
+  if (!Array.isArray(profiles) || !profiles.length) return;
+  const valid = profiles.filter((p) => p && typeof p === 'object' && p.code && p.name);
+  if (valid.some((p) => isFullProfilePayload(p))) {
+    fullProfilesLoaded = true;
   }
+  availableProfiles = valid.map(hydrateProfileEntry);
+}
+
+function hydratePayloadPairs(payload) {
   const list = Array.isArray(payload.pairs)
     ? payload.pairs
     : (Array.isArray(payload.languages) ? payload.languages : null);
-  if (list && list.length) {
-    for (const p of list) {
-      if (p?.base) recordFullProfile(p.base);
-      if (p?.target) recordFullProfile(p.target);
-    }
-    availablePairs = list
-      .filter((p) => p && typeof p === 'object' && p.id && p.target && p.base)
-      .map(hydratePairFromProfiles);
+  if (!list || !list.length) return;
+  for (const p of list) {
+    if (p?.base) recordFullProfile(p.base);
+    if (p?.target) recordFullProfile(p.target);
   }
+  availablePairs = list
+    .filter((p) => p && typeof p === 'object' && p.id && p.target && p.base)
+    .map(hydratePairFromProfiles);
+}
 
-  let candidate = null;
-  if (typeof payload.active === 'string') candidate = availablePairs.find((p) => p.id === payload.active) || null;
-  else if (payload.active && typeof payload.active === 'object') candidate = payload.active;
-  if (!candidate && payload.language && typeof payload.language === 'object') candidate = payload.language;
-  if (!candidate && typeof payload.active_pair === 'string') {
-    candidate = availablePairs.find((p) => p.id === payload.active_pair) || null;
-  }
-  if (!candidate && payload.pair && typeof payload.pair === 'object') candidate = payload.pair;
-  if (!candidate && payload.language_pair && typeof payload.language_pair === 'object') candidate = payload.language_pair;
-  if (!candidate && payload.base && payload.target) candidate = payload;
+function isObjectRecord(value) {
+  return Boolean(value && typeof value === 'object');
+}
 
+function findAvailablePairById(id) {
+  return typeof id === 'string' ? (availablePairs.find((p) => p.id === id) || null) : null;
+}
+
+function resolveHydratedPairCandidate(payload) {
+  const activeCandidate = typeof payload.active === 'string'
+    ? findAvailablePairById(payload.active)
+    : (isObjectRecord(payload.active) ? payload.active : null);
+  if (activeCandidate) return activeCandidate;
+  if (isObjectRecord(payload.language)) return payload.language;
+  const activePairCandidate = findAvailablePairById(payload.active_pair);
+  if (activePairCandidate) return activePairCandidate;
+  if (isObjectRecord(payload.pair)) return payload.pair;
+  if (isObjectRecord(payload.language_pair)) return payload.language_pair;
+  if (payload.base && payload.target) return payload;
+  return null;
+}
+
+export function hydrateLanguage(payload) {
+  if (!payload || typeof payload !== 'object') return activePair;
+  recordEmbeddedPairProfiles(payload);
+  hydratePayloadProfiles(payload.profiles);
+  hydratePayloadPairs(payload);
+  const candidate = resolveHydratedPairCandidate(payload);
   return (candidate && (candidate.base || candidate.target)) ? setLanguagePair(candidate) : activePair;
 }
 
@@ -438,60 +472,4 @@ export function accentChars() {
     out.push(ch);
   }
   return out;
-}
-
-export function syncLanguageLabels() {
-  if (typeof document === 'undefined') return;
-  if (document.documentElement) document.documentElement.lang = 'en';
-  const tName = targetName();
-  const bName = baseName();
-  if (!document.title || document.title === 'Diglota' || document.title.startsWith('Diglota:')) {
-    document.title = `Diglota: ${pairLabel(activePair)}`;
-  }
-  const setLabel = (id, text, title) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.textContent = text;
-    el.title = title;
-  };
-  setLabel('btn-mode-fade', `Fade ${bName}`, `Fade ${bName} so ${tName} stands out (F)`);
-  setLabel('btn-mode-target', `${tName} only`, `Hide ${bName} and read only ${tName} (E)`);
-  setLabel('player-target-only', `${tName} only`, `Read only ${tName} phrases aloud`);
-
-  const baseSelect = document.getElementById('pair-base');
-  const targetSelect = document.getElementById('pair-target');
-  if (baseSelect && targetSelect) {
-    const profileMap = new Map();
-    const addProfile = (prof) => { if (prof?.code && !profileMap.has(prof.code)) profileMap.set(prof.code, prof); };
-    for (const prof of availableProfiles) addProfile(prof);
-    for (const pair of availablePairs) { addProfile(pair?.base); addProfile(pair?.target); }
-    addProfile(activePair?.base);
-    addProfile(activePair?.target);
-    const profiles = [...profileMap.values()];
-    const desired = profiles.map((p) => `${p.code}:${p.name}`).join('|');
-    if (baseSelect.dataset.profiles !== desired) {
-      const optionsHtml = profiles.map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.name)}</option>`).join('');
-      baseSelect.innerHTML = optionsHtml;
-      targetSelect.innerHTML = optionsHtml;
-      baseSelect.dataset.profiles = desired;
-      targetSelect.dataset.profiles = desired;
-    }
-    baseSelect.value = baseCode();
-    targetSelect.value = targetCode();
-    baseSelect.dataset.current = baseCode();
-    targetSelect.dataset.current = targetCode();
-  }
-  const switcher = document.getElementById('pair-switcher');
-  if (switcher) {
-    const pairs = availablePairs.length ? [...availablePairs] : [activePair];
-    if (activePair?.id && !pairs.some((p) => p && p.id === activePair.id)) {
-      pairs.push(activePair);
-    }
-    const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
-    if (switcher.dataset.pairs !== desired) {
-      switcher.innerHTML = pairs.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`).join('');
-      switcher.dataset.pairs = desired;
-    }
-    switcher.value = activePair.id;
-  }
 }

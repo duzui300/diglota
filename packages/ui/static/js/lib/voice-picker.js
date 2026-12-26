@@ -6,6 +6,7 @@
 
 import { escapeHtml } from './dom.js';
 import { getPreferOnlineBrowserVoices } from './language.js';
+export { effectiveProviderForRole } from './speech-neural.js';
 
 export const DEFAULT_REMOTE_VOICES = [
   { id: 'alloy', name: 'Alloy' },
@@ -46,7 +47,14 @@ function buildSelectSignature(autoLabel, flatOptions, groups, extraValue, extraL
 
 export function fillGroupedSelect(
   sel,
-  { autoLabel, groups = [], flatOptions = [], sig = null, formatUnknownLabel = (val) => val },
+  {
+    autoLabel,
+    groups = [],
+    flatOptions = [],
+    sig = null,
+    formatUnknownLabel = null,
+    allowUnknown = typeof formatUnknownLabel === 'function',
+  },
   currentVal = '',
 ) {
   if (!sel) return;
@@ -63,8 +71,11 @@ export function fillGroupedSelect(
   for (const group of validGroups) {
     for (const opt of group.options) knownValues.add(opt.value);
   }
-  const extraValue = currentVal && !knownValues.has(currentVal) ? currentVal : '';
-  const extraLabel = extraValue ? formatUnknownLabel(extraValue) : '';
+  const normalizedVal = currentVal ? String(currentVal) : '';
+  const isUnknown = Boolean(normalizedVal && !knownValues.has(normalizedVal));
+  const extraValue = isUnknown && allowUnknown ? normalizedVal : '';
+  const unknownFormatter = typeof formatUnknownLabel === 'function' ? formatUnknownLabel : (val) => val;
+  const extraLabel = extraValue ? unknownFormatter(extraValue) : '';
   const nextSig = sig != null
     ? `${sig}||${extraValue}=${extraLabel}`
     : buildSelectSignature(autoLabel, validFlat, validGroups, extraValue, extraLabel);
@@ -86,5 +97,5 @@ export function fillGroupedSelect(
     sel.innerHTML = parts.join('');
     if (sel.dataset) sel.dataset.sig = nextSig;
   }
-  sel.value = currentVal || '';
+  sel.value = isUnknown && !allowUnknown ? '' : normalizedVal;
 }

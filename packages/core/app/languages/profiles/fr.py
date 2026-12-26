@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..types import LanguageProfile, ReadingAid, default_content_word, fold_text
+from ..types import LanguageProfile, ReadingAid
 
 _FR_PROCLITICS = (
     "jusqu'", "lorsqu'", "puisqu'", "quoiqu'", "qu'",
@@ -54,22 +54,8 @@ _FR_MIN_STEM = 3
 
 
 def french_stem(word: str) -> str:
-    """French stemmer handling proclitic elisions, irregulars, and tense/participle endings."""
-    text = fold_text(default_content_word(word)).replace("’", "'")
-    for proclitic in _FR_PROCLITICS:
-        if text.startswith(proclitic) and len(text) > len(proclitic):
-            text = text[len(proclitic):]
-            break
-    if text in _FR_IRREGULARS:
-        return _FR_IRREGULARS[text]
-    trimmed = text
-    for suffix in _FR_SUFFIXES:
-        if text.endswith(suffix):
-            candidate = text[: -len(suffix)]
-            if len(candidate) >= _FR_MIN_STEM:
-                trimmed = candidate
-                break
-    return trimmed[:6]
+    """French stemmer backed by declarative ``_FR_STEM_RULES``."""
+    return FR_PROFILE.stem(word)
 
 
 _FR_STEM_RULES = {
@@ -248,7 +234,7 @@ FR_PROFILE = LanguageProfile(
             prompt_hint="French broad IPA in slashes; note silent final letters, nasal vowels, or liaison",
         ),
     ),
-    stemmer=french_stem,
+    stemmer=None,
     stem_rules=_FR_STEM_RULES,
     explain_headings=("Sens", "Grammaire", "Attention"),
     byline_prefix="Par ",

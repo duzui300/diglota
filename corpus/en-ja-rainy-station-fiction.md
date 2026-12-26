@@ -7,7 +7,7 @@
 - **Language Pair:** en-ja
 - **Register:** fiction
 - **Level:** A2
-- **Japanese:** about 50% (Elementary Weave)
+- **Japanese:** about 35% (Elementary Weave)
 - **Weave:** Mixed, as it reads best
 
 # Waiting at the Rainy Station

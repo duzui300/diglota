@@ -3,7 +3,7 @@
  * construction, and a unified retry/fallback/watchdog runner.
  */
 
-import { toast } from './dom.js';
+import { toast } from './toast.js';
 import { logWarn } from './diag.js';
 import {
   baseName,
@@ -428,6 +428,134 @@ export function scheduleMissingVoiceWarning(pair = null, synth = null) {
  * Unified Web Speech utterance runner with startup timeout, optional playback
  * watchdog, local/default voice fallback retry, and cancel-guard scheduling.
  */
+function computeWatchdogMs(text, utteranceRate, attemptStartupMs) {
+  const effectiveRate = Math.max(0.5, utteranceRate || 1.0);
+  return Math.max(
+    attemptStartupMs + 4500,
+    Math.min(35000, Math.round((text.length * 170) / effectiveRate) + attemptStartupMs),
+  );
+}
+
+function tryVoiceFallback({
+  allowFallback,
+  settled,
+  isValid,
+  roleKey,
+  utterance,
+  effectivePair,
+  logContext,
+  reasonError,
+  retryWith,
+}) {
+  if (!allowFallback || settled() || !isValid()) return false;
+  const fb = pickFallbackVoice(roleKey, utterance.voice, effectivePair);
+  if (!fb.canFallback) return false;
+  logWarn('speech', `${logContext} failed; retrying with local/default voice`, null, {
+    role: roleKey,
+    error: reasonError,
+    fromVoice: utterance.voice?.name || '',
+    toVoice: fb.voice?.name || 'default',
+  });
+  detachUtteranceHandlers(utterance);
+  clearActiveTimers();
+  retryWith(fb.voice);
+  return true;
+}
+
+function attachUtteranceHandlers(utterance, ctx) {
+  const {
+    isCurrent,
+    isValid,
+    markStarted,
+    onEnd,
+    onBoundary,
+    finish,
+    failWith,
+    silentOnAutoplayBlock,
+    tryFallback,
+  } = ctx;
+
+  utterance.onstart = markStarted;
+  utterance.onmark = markStarted;
+  utterance.onresume = markStarted;
+  utterance.onend = () => {
+    if (!isCurrent()) return;
+    onEnd?.(utterance);
+    finish({ status: 'ok' });
+  };
+  utterance.onerror = (event) => {
+    if (!isCurrent()) return;
+    const errCode = String(event?.error || '').toLowerCase();
+    if (!isValid() || CANCELED_ERRORS.has(errCode)) {
+      finish({ status: 'canceled', error: errCode });
+      return;
+    }
+    if (silentOnAutoplayBlock && errCode === 'not-allowed') {
+      failWith('error', errCode, { suppressToast: true });
+      return;
+    }
+    const detail = errCode || 'synthesis-failed';
+    if (!NO_FALLBACK_ERRORS.has(errCode) && tryFallback(detail)) return;
+    failWith('error', detail);
+  };
+  utterance.onboundary = (event) => {
+    if (!isCurrent() || !isValid()) return;
+    markStarted();
+    if (typeof onBoundary !== 'function') return;
+    if (!event || (event.name && event.name !== 'word')) return;
+    if (typeof event.charIndex === 'number') onBoundary(event.charIndex);
+  };
+}
+
+function scheduleAttemptTimers(synth, ctx) {
+  const {
+    isCurrent,
+    isValid,
+    hasStarted,
+    attemptStartupMs,
+    unrefStartupTimer,
+    enableWatchdog,
+    watchdogMs,
+    logContext,
+    tryFallback,
+    finish,
+    failWith,
+  } = ctx;
+
+  clearStartupTimer();
+  activeStartupTimer = setTimeout(() => {
+    activeStartupTimer = null;
+    if (!isCurrent() || hasStarted()) return;
+    if (!isValid()) {
+      finish({ status: 'canceled' });
+      return;
+    }
+    if (tryFallback('startup-timeout')) return;
+    if (synth.speaking || synth.pending) {
+      try { synth.cancel(); } catch (err) {
+        logWarn('speech', `${logContext} startup-timeout cancel failed`, err);
+      }
+    }
+    failWith('timeout', 'startup-timeout');
+  }, attemptStartupMs);
+  if (unrefStartupTimer && typeof activeStartupTimer?.unref === 'function') {
+    activeStartupTimer.unref();
+  }
+
+  if (enableWatchdog) {
+    activeWatchdogTimer = setTimeout(() => {
+      activeWatchdogTimer = null;
+      if (!isCurrent()) return;
+      if (synth.speaking || synth.pending) {
+        try { synth.cancel(); } catch (err) {
+          logWarn('speech', 'Speech watchdog cancel failed', err);
+        }
+      }
+      failWith('timeout', 'playback-timeout');
+    }, watchdogMs);
+  }
+}
+
 export function runWebSpeechUtterance({
   text,
   role = 'target',
@@ -488,109 +616,60 @@ export function runWebSpeechUtterance({
       activeUtterance = utterance;
 
       let started = false;
-      const effectiveRate = Math.max(0.5, utterance.rate || 1.0);
       const attemptStartupMs = startupTimeoutForVoice(utterance.voice, startupTimeoutMs);
-      const watchdogMs = Math.max(
-        attemptStartupMs + 4500,
-        Math.min(35000, Math.round((text.length * 170) / effectiveRate) + attemptStartupMs),
-      );
+      const watchdogMs = computeWatchdogMs(text, utterance.rate, attemptStartupMs);
+      const isCurrent = () => utterance === currentUtterance && !settled;
 
-      const tryFallback = (reasonError) => {
-        if (!allowFallback || settled || !isValid()) return false;
-        const fb = pickFallbackVoice(roleKey, utterance.voice, effectivePair);
-        if (!fb.canFallback) return false;
-        logWarn('speech', `${logContext} failed; retrying with local/default voice`, null, {
-          role: roleKey,
-          error: reasonError,
-          fromVoice: utterance.voice?.name || '',
-          toVoice: fb.voice?.name || 'default',
-        });
-        detachUtteranceHandlers(utterance);
-        clearActiveTimers();
-        attemptSpeak(fb.voice, false, true);
-        return true;
-      };
+      const tryFallback = (reasonError) => tryVoiceFallback({
+        allowFallback,
+        settled: () => settled,
+        isValid,
+        roleKey,
+        utterance,
+        effectivePair,
+        logContext,
+        reasonError,
+        retryWith: (fallbackVoice) => attemptSpeak(fallbackVoice, false, true),
+      });
 
       const markStarted = () => {
-        if (utterance !== currentUtterance || settled) return;
-        if (!started) {
-          started = true;
-          clearStartupTimer();
-          onStart?.(utterance);
-        }
+        if (!isCurrent() || started) return;
+        started = true;
+        clearStartupTimer();
+        onStart?.(utterance);
       };
 
-      utterance.onstart = markStarted;
-      utterance.onmark = markStarted;
-      utterance.onresume = markStarted;
-      utterance.onend = () => {
-        if (utterance !== currentUtterance || settled) return;
-        onEnd?.(utterance);
-        finish({ status: 'ok' });
-      };
-      utterance.onerror = (event) => {
-        if (utterance !== currentUtterance || settled) return;
-        const errCode = String(event?.error || '').toLowerCase();
-        if (!isValid() || CANCELED_ERRORS.has(errCode)) {
-          finish({ status: 'canceled', error: errCode });
-          return;
-        }
-        if (silentOnAutoplayBlock && errCode === 'not-allowed') {
-          failWith('error', errCode, { suppressToast: true });
-          return;
-        }
-        const detail = errCode || 'synthesis-failed';
-        if (!NO_FALLBACK_ERRORS.has(errCode) && tryFallback(detail)) return;
-        failWith('error', detail);
-      };
-      utterance.onboundary = (event) => {
-        if (utterance !== currentUtterance || settled || !isValid()) return;
-        if (!started) markStarted();
-        if (typeof onBoundary !== 'function') return;
-        if (!event || (event.name && event.name !== 'word')) return;
-        if (typeof event.charIndex === 'number') onBoundary(event.charIndex);
-      };
+      attachUtteranceHandlers(utterance, {
+        isCurrent,
+        isValid,
+        markStarted,
+        onEnd,
+        onBoundary,
+        finish,
+        failWith,
+        silentOnAutoplayBlock,
+        tryFallback,
+      });
 
       const startChunk = () => {
-        if (utterance !== currentUtterance || settled || !isValid()) {
+        if (!isCurrent() || !isValid()) {
           if (!settled) finish({ status: 'canceled' });
           return;
         }
         ensureSynthResumed(synth);
-
-        clearStartupTimer();
-        activeStartupTimer = setTimeout(() => {
-          activeStartupTimer = null;
-          if (utterance !== currentUtterance || settled || started) return;
-          if (!isValid()) {
-            finish({ status: 'canceled' });
-            return;
-          }
-          if (tryFallback('startup-timeout')) return;
-          if (synth.speaking || synth.pending) {
-            try { synth.cancel(); } catch (err) {
-              logWarn('speech', `${logContext} startup-timeout cancel failed`, err);
-            }
-          }
-          failWith('timeout', 'startup-timeout');
-        }, attemptStartupMs);
-        if (unrefStartupTimer && typeof activeStartupTimer?.unref === 'function') {
-          activeStartupTimer.unref();
-        }
-
-        if (enableWatchdog) {
-          activeWatchdogTimer = setTimeout(() => {
-            activeWatchdogTimer = null;
-            if (utterance !== currentUtterance || settled) return;
-            if (synth.speaking || synth.pending) {
-              try { synth.cancel(); } catch (err) {
-                logWarn('speech', 'Speech watchdog cancel failed', err);
-              }
-            }
-            failWith('timeout', 'playback-timeout');
-          }, watchdogMs);
-        }
-
+        scheduleAttemptTimers(synth, {
+          isCurrent,
+          isValid,
+          hasStarted: () => started,
+          attemptStartupMs,
+          unrefStartupTimer,
+          enableWatchdog,
+          watchdogMs,
+          logContext,
+          tryFallback,
+          finish,
+          failWith,
+        });
         try {
           synth.speak(utterance);
         } catch (err) {
@@ -603,7 +682,7 @@ export function runWebSpeechUtterance({
       if (shouldCancel) {
         scheduleSpeakWithCancelGuard(
           synth,
-          () => utterance === currentUtterance && !settled && isValid(),
+          () => isCurrent() && isValid(),
           startChunk,
         );
       } else {

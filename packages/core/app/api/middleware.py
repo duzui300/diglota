@@ -70,6 +70,10 @@ def _is_loopback_host(host_header: str) -> bool:
     return host.lower() in _ALLOWED_HOST_NAMES
 
 
+def _is_valid_extension_origin_format(origin: str) -> bool:
+    return bool(_CHROME_EXT_ORIGIN_RE.match(origin) or _MOZ_EXT_ORIGIN_RE.match(origin))
+
+
 def _is_extension_origin(origin: str, allowed_ids: Sequence[str] = ()) -> bool:
     match = _CHROME_EXT_ORIGIN_RE.match(origin) or _MOZ_EXT_ORIGIN_RE.match(origin)
     if not match:
@@ -152,14 +156,19 @@ def _check_extension_request(
     has_marker: bool,
 ) -> tuple[Response | None, str | None]:
     if not _is_extension_origin(origin, allowed_ids):
-        return (
-            _csrf_refused(
-                request,
-                _extension_origin_refused_detail(origin, allowed_ids),
-                reason="extension origin not allowed",
-            ),
-            None,
+        refused = _csrf_refused(
+            request,
+            _extension_origin_refused_detail(origin, allowed_ids),
+            reason="extension origin not allowed",
         )
+        if (
+            request.method == "GET"
+            and request.url.path == "/api/status"
+            and _is_valid_extension_origin_format(origin)
+        ):
+            refused.headers["Access-Control-Allow-Origin"] = origin
+            _add_vary_origin(refused)
+        return refused, None
     if not _is_extension_route(request.method, request.url.path):
         return (
             _csrf_refused(
@@ -252,7 +261,9 @@ def register_middleware(fastapi_app: FastAPI) -> None:
     """Register security guard (inner) and request-ID middleware (outer) on ``fastapi_app``."""
 
     @fastapi_app.middleware("http")
-    async def same_origin_csrf_guard(request: Request, call_next):
+    async def same_origin_csrf_guard(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         """Enforce loopback Host, extension CORS/allowlist, CSRF guard, and request app binding."""
         raw_host = request.headers.get("host")
         if raw_host is not None and not _is_loopback_host(raw_host):
@@ -292,7 +303,9 @@ def register_middleware(fastapi_app: FastAPI) -> None:
     # Registered second so Starlette wraps it OUTSIDE same_origin_csrf_guard,
     # guaranteeing early 403 responses still carry X-Request-ID.
     @fastapi_app.middleware("http")
-    async def request_id_middleware(request: Request, call_next):
+    async def request_id_middleware(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         """Generate a per-request ID, bind it to logging context, and return X-Request-ID."""
         request_id = generate_request_id()
         request.state.request_id = request_id

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..types import LanguageProfile, ReadingAid, default_content_word, fold_text
+from ..types import LanguageProfile, ReadingAid
 
 DE_ACCENTS = frozenset("äöüßÄÖÜ")
 DE_WORD_PATTERN = r"[A-Za-zÄÖÜäöüß]+"
@@ -44,7 +44,7 @@ _DE_IRREGULARS: dict[str, str] = {
 
 _DE_SUFFIXES = (
     "enden", "ende", "test", "ten", "tet", "est", "ern", "ers",
-    "en", "er", "es", "em", "et", "te", "st", "e", "n", "s", "t",
+    "en", "er", "es", "em", "et", "te", "st", "e",
 )
 
 _DE_MIN_STEM = 3
@@ -52,29 +52,15 @@ _DE_MIN_WORD_LEN_FOR_SUFFIX = 4
 
 
 def german_stem(word: str) -> str:
-    """Pure-Python German inflectional stemmer matching declarative ``_DE_STEM_RULES``."""
-    text = fold_text(default_content_word(word))
-    if not text:
-        return ""
-    if text in _DE_IRREGULARS:
-        return _DE_IRREGULARS[text]
-
-    trimmed = text
-    if len(text) >= _DE_MIN_WORD_LEN_FOR_SUFFIX:
-        for suffix in _DE_SUFFIXES:
-            if text.endswith(suffix):
-                candidate = text[: -len(suffix)]
-                if len(candidate) >= _DE_MIN_STEM:
-                    trimmed = candidate
-                    break
-    return trimmed.replace("ß", "ss")
+    """German inflectional stemmer backed by declarative ``_DE_STEM_RULES``."""
+    return DE_PROFILE.stem(word)
 
 
 _DE_STEM_RULES = {
     "normalize": "fold",
+    "pre_replacements": [["ß", "ss"]],
     "irregulars": dict(_DE_IRREGULARS),
     "suffixes": list(_DE_SUFFIXES),
-    "replacements": [["ß", "ss"]],
     "min_stem": _DE_MIN_STEM,
     "min_word_len_for_suffix": _DE_MIN_WORD_LEN_FOR_SUFFIX,
     "max_len": 0,
@@ -235,7 +221,7 @@ DE_PROFILE = LanguageProfile(
             prompt_hint="German broad IPA in slashes; note umlauts, ch/sch, final obstruent devoicing, and primary stress",
         ),
     ),
-    stemmer=german_stem,
+    stemmer=None,
     stem_rules=_DE_STEM_RULES,
     explain_headings=("Bedeutung", "Grammatik", "Achtung"),
     byline_prefix="Von ",

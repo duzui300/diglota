@@ -15,7 +15,7 @@ export const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
-export const OVERLAY_SELECTORS = ['#palette', '#modal', '#activity', '#popover'];
+export const OVERLAY_SELECTORS = ['#palette', '#modal', '#activity', '#popover', '#player-voices-popover'];
 
 export function hasOpenOverlay(selectors = OVERLAY_SELECTORS) {
   if (typeof document === 'undefined') return false;

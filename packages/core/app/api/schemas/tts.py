@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TTSSpeakBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(min_length=1, max_length=4000)
     role: str = Field(default="target", pattern="^(target|base)$")
     voice: str | None = Field(default=None, max_length=160)
@@ -16,6 +18,8 @@ class TTSSpeakBody(BaseModel):
 
 
 class TTSTestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     provider: str | None = Field(default=None, max_length=64)
     base_url: str | None = Field(default=None, max_length=2048)
     api_key: str | None = Field(default=None, max_length=512)
@@ -27,8 +31,11 @@ class TTSTestBody(BaseModel):
 
 
 class TTSVoicesProbeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     provider: str | None = Field(default=None, max_length=64)
     base_url: str | None = Field(default=None, max_length=2048)
+    api_key: str | None = Field(default=None, max_length=512)
     refresh: bool = False
 
 
@@ -58,7 +65,7 @@ class TTSVoicesResponse(BaseModel):
     ready: bool
     model: str
     voices: list[TTSVoiceItem]
-    saved_voices: dict[str, dict[str, str]]
+    saved_voices: dict[str, dict[str, str] | dict[str, dict[str, str]]]
     presets: list[TTSPresetItem]
     cache: TTSCacheStats
     reachable: bool = True

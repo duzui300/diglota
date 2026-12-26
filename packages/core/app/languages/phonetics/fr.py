@@ -27,76 +27,72 @@ _FR_PROCLITICS: dict[str, str] = {
 }
 
 _FR_EXCEPTIONS: dict[str, str] = {
-    "a": "a", "à": "a", "ai": "e", "au": "o",
-    "aux": "o", "aujourd'hui": "oʒuʁdɥi", "beaucoup": "boku", "bien": "bjɛ̃",
-    "ce": "sə", "ces": "se", "cette": "sɛt", "clé": "kle",
-    "clef": "kle", "clefs": "kle", "client": "klijɑ̃", "cœur": "kœʁ", "coeur": "kœʁ",
-    "comme": "kɔm", "dans": "dɑ̃", "de": "də", "des": "de",
-    "deux": "dø", "dix": "dis", "donc": "dɔ̃k", "du": "dy",
-    "eau": "o", "eaux": "o", "elle": "ɛl", "elles": "ɛl",
-    "en": "ɑ̃", "es": "ɛ", "est": "ɛ", "et": "e",
-    "été": "ete", "être": "ɛtʁ", "femme": "fam", "femmes": "fam",
-    "fils": "fis", "gens": "ʒɑ̃", "heure": "œʁ", "heures": "œʁ",
-    "hier": "jɛʁ", "homme": "ɔm", "hommes": "ɔm", "huit": "ɥit",
-    "il": "il", "ils": "il", "impatient": "ɛ̃pasjɑ̃", "je": "ʒə", "la": "la",
-    "là": "la", "le": "lə", "les": "le", "leur": "lœʁ",
-    "leurs": "lœʁ", "lui": "lɥi", "ma": "ma", "mais": "mɛ",
-    "me": "mə", "mer": "mɛʁ", "mes": "me", "mille": "mil",
-    "moi": "mwa", "mon": "mɔ̃", "monsieur": "məsjø", "ne": "nə",
-    "neuf": "nœf", "non": "nɔ̃", "nos": "no", "nous": "nu",
-    "nuit": "nɥi", "œil": "œj", "oeil": "œj", "on": "ɔ̃",
-    "ont": "ɔ̃", "ou": "u", "où": "u", "oui": "wi",
-    "par": "paʁ", "pas": "pa", "patient": "pasjɑ̃", "pays": "pei", "peu": "pø",
-    "plus": "ply", "pour": "puʁ", "puis": "pɥi", "quand": "kɑ̃",
-    "que": "kə", "quel": "kɛl", "quelle": "kɛl", "qui": "ki", "quotient": "kɔsjɑ̃",
-    "rien": "ʁjɛ̃", "sa": "sa", "sans": "sɑ̃", "se": "sə",
-    "seconde": "səɡɔ̃d", "sept": "sɛt", "ses": "se", "si": "si",
-    "six": "sis", "sœur": "sœʁ", "soeur": "sœʁ", "soi": "swa",
-    "son": "sɔ̃", "sont": "sɔ̃", "sous": "su", "suis": "sɥi",
-    "sur": "syʁ", "ta": "ta", "te": "tə", "temps": "tɑ̃",
-    "tes": "te", "toi": "twa", "ton": "tɔ̃", "toujours": "tuʒuʁ",
-    "tous": "tu", "tout": "tu", "toute": "tut", "toutes": "tut",
-    "tranquille": "tʁɑ̃kil", "très": "tʁɛ", "trois": "tʁwa", "trop": "tʁo",
-    "tu": "ty", "un": "œ̃", "une": "yn", "vers": "vɛʁ",
-    "ville": "vil", "villes": "vil", "vingt": "vɛ̃", "voir": "vwaʁ",
-    "vos": "vo", "vous": "vu", "y": "i", "yeux": "jø",
+    "a": "a", "à": "a", "ai": "e", "au": "o", "aux": "o", "aujourd'hui": "oʒuʁdɥi",
+    "beaucoup": "boku", "bien": "bjɛ̃", "ce": "sə", "ces": "se", "cette": "sɛt",
+    "clé": "kle", "clef": "kle", "clefs": "kle", "client": "klijɑ̃", "cœur": "kœʁ", "coeur": "kœʁ",
+    "comme": "kɔm", "dans": "dɑ̃", "de": "də", "des": "de", "deux": "dø", "dix": "dis",
+    "donc": "dɔ̃k", "du": "dy", "eau": "o", "eaux": "o", "elle": "ɛl", "elles": "ɛl",
+    "en": "ɑ̃", "es": "ɛ", "est": "ɛ", "et": "e", "été": "ete", "être": "ɛtʁ",
+    "femme": "fam", "femmes": "fam", "fils": "fis", "gens": "ʒɑ̃", "heure": "œʁ", "heures": "œʁ",
+    "hier": "jɛʁ", "homme": "ɔm", "hommes": "ɔm", "huit": "ɥit", "il": "il", "ils": "il",
+    "impatient": "ɛ̃pasjɑ̃", "je": "ʒə", "la": "la", "là": "la", "le": "lə", "les": "le",
+    "leur": "lœʁ", "leurs": "lœʁ", "lui": "lɥi", "ma": "ma", "mais": "mɛ", "me": "mə",
+    "mer": "mɛʁ", "mes": "me", "mille": "mil", "moi": "mwa", "mon": "mɔ̃", "monsieur": "məsjø",
+    "ne": "nə", "neuf": "nœf", "non": "nɔ̃", "nos": "no", "nous": "nu", "nuit": "nɥi",
+    "œil": "œj", "oeil": "œj", "on": "ɔ̃", "ont": "ɔ̃", "ou": "u", "où": "u", "oui": "wi",
+    "par": "paʁ", "pas": "pa", "patient": "pasjɑ̃", "pays": "pei", "peu": "pø", "plus": "ply",
+    "pour": "puʁ", "puis": "pɥi", "quand": "kɑ̃", "que": "kə", "quel": "kɛl", "quelle": "kɛl",
+    "qui": "ki", "quotient": "kɔsjɑ̃", "rien": "ʁjɛ̃", "sa": "sa", "sans": "sɑ̃", "se": "sə",
+    "seconde": "səɡɔ̃d", "sept": "sɛt", "ses": "se", "si": "si", "six": "sis", "sœur": "sœʁ",
+    "soeur": "sœʁ", "soi": "swa", "son": "sɔ̃", "sont": "sɔ̃", "sous": "su", "suis": "sɥi",
+    "sur": "syʁ", "ta": "ta", "te": "tə", "temps": "tɑ̃", "tes": "te", "toi": "twa", "ton": "tɔ̃",
+    "toujours": "tuʒuʁ", "tous": "tu", "tout": "tu", "toute": "tut", "toutes": "tut",
+    "tranquille": "tʁɑ̃kil", "très": "tʁɛ", "trois": "tʁwa", "trop": "tʁo", "tu": "ty",
+    "un": "œ̃", "une": "yn", "vers": "vɛʁ", "ville": "vil", "villes": "vil", "vingt": "vɛ̃",
+    "voir": "vwaʁ", "vos": "vo", "vous": "vu", "y": "i", "yeux": "jø",
 }
 
-_FR_LATERAL_ILL_WORDS = frozenset({
-    "ville", "villes", "village", "villages", "mille", "million", "millions",
-    "milliard", "milliards", "tranquille", "tranquilles", "tranquillement",
-    "lille", "osciller", "distiller",
-})
+_FR_LATERAL_ILL_WORDS = frozenset(
+    "ville villes village villages mille million millions milliard milliards "
+    "tranquille tranquilles tranquillement lille osciller distiller".split()
+)
 
-# Polysyllabic non-verb words ending in -ent (not -ment) where final -ent is
-# pronounced /ɑ̃/ rather than being the silent 3rd-person plural verb ending.
-_FR_PRONOUNCED_ENT_WORDS = frozenset({
-    "absent", "accent", "accident", "adjacent", "adolescent", "agent", "ardent",
-    "argent", "client", "clément", "cohérent", "compétent", "conscient",
-    "conséquent", "content", "continent", "contingent", "couvent", "décent",
-    "détergent", "différent", "diligent", "divergent", "efficient", "éloquent",
-    "éminent", "évident", "excellent", "exigent", "fréquent", "imminent",
-    "impatient", "imprudent", "incident", "incompétent", "inconscient",
-    "inconvénient", "indifférent", "indulgent", "ingrédient", "inhérent",
-    "innocent", "insolent", "intelligent", "latent", "laurent", "mécontent",
-    "négligent", "omnipotent", "opulent", "orient", "parent", "patient",
-    "permanent", "pertinent", "polyvalent", "précédent", "présent",
-    "président", "proéminent", "prudent", "quotient", "récent", "récurrent",
-    "résident", "résilient", "sergent", "serpent", "souvent", "strident",
-    "subséquent", "talent", "torrent", "transparent", "turbulent", "urgent",
-    "véhément", "vincent", "violent",
-})
+# Polysyllabic non-verb words ending in -ent (not -ment) where final -ent is /ɑ̃/.
+_FR_PRONOUNCED_ENT_WORDS = frozenset(
+    "absent accent accident adjacent adolescent agent ardent argent client clément cohérent "
+    "compétent conscient conséquent content continent contingent couvent décent détergent "
+    "différent diligent divergent efficient éloquent éminent évident excellent exigent fréquent "
+    "imminent impatient imprudent incident incompétent inconscient inconvénient indifférent "
+    "indulgent ingrédient inhérent innocent insolent intelligent latent laurent mécontent "
+    "négligent omnipotent opulent orient parent patient permanent pertinent polyvalent précédent "
+    "présent président proéminent prudent quotient récent récurrent résident résilient sergent "
+    "serpent souvent strident subséquent talent torrent transparent turbulent urgent véhément "
+    "vincent violent".split()
+)
 
 # Common 3rd-person plural verbs ending in -ment where -ent is silent.
-_FR_SILENT_MENT_VERBS = frozenset({
-    "aiment", "allument", "assument", "calment", "confirment", "consomment",
-    "dorment", "estiment", "expriment", "ferment", "forment", "fument",
-    "impriment", "informent", "nomment", "résument", "suppriment", "transforment",
+_FR_SILENT_MENT_VERBS = frozenset(
+    "aiment allument assument calment confirment consomment dorment estiment expriment "
+    "ferment forment fument impriment informent nomment résument suppriment transforment".split()
+)
+
+# Words ending in -er/-ers where final r is pronounced /ɛʁ/.
+_FR_PRONOUNCED_ER_WORDS = frozenset({
+    "amer", "amers", "cancer", "cher", "chers", "cuiller", "cuillers", "divers",
+    "envers", "fer", "fers", "fier", "fiers", "hier", "hiver", "hivers", "laser",
+    "leader", "mer", "mers", "revers", "super", "tiers", "travers", "univers", "vers",
 })
+
+_FR_GREEK_CH_PREFIXES = (
+    "archéo", "archeo", "chaos", "chaot", "chœur", "choeur", "cholér",
+    "choral", "choré", "echo", "écho", "orchestr", "psych",
+)
+_FR_SILENT_PT_STEMS = ("compt", "prompt", "bapt", "sculpt")
 
 # (suffix, min_index, min_word_len, ipa)
 _FR_FIXED_ENDINGS: tuple[tuple[str, int, int, str], ...] = (
-    ("aient", 0, 0, "ɛ"), ("er", 2, 4, "e"), ("ez", 1, 0, "e"), ("et", 2, 0, "ɛ"),
+    ("aient", 0, 0, "ɛ"), ("ers", 2, 5, "e"), ("er", 2, 4, "e"),
+    ("ez", 1, 0, "e"), ("ets", 2, 0, "ɛ"), ("et", 2, 0, "ɛ"),
 )
 
 _FR_STATIC_MULTI: tuple[tuple[str, str], ...] = (
@@ -169,6 +165,10 @@ def _match_fr_ending(word: str, i: int, rem: str, out_len: int) -> tuple[str | N
     """Match word-final French endings; returns ``(ipa_or_None, matched)``."""
     if rem in ("e", "es") and i > 0 and out_len >= 1:
         return None, True
+    if rem == "ps" and i > 0 and word[i - 1] in ("m", "r", "n"):
+        return None, True
+    if rem in ("er", "ers") and word in _FR_PRONOUNCED_ER_WORDS:
+        return "ɛʁ", True
     if rem in ("ment", "ient", "ent") and i > 0:
         return _match_fr_ent_ending(word, i, rem)
     word_len = len(word)
@@ -212,7 +212,7 @@ def _match_fr_liquid(word: str, i: int, rem: str, prev: str) -> tuple[str, int] 
 
 
 def _match_fr_ti_suffix(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
-    """Match palatalized ``tion``, ``tiel``/``tiell``, and ``tieux`` sequences."""
+    """Match palatalized ``tion``, ``tiel``/``tiell``, ``tial``/``tiaux``, and ``tieux``."""
     if i == 0 or prev == "s":
         return None
     if rem.startswith("tion"):
@@ -220,8 +220,36 @@ def _match_fr_ti_suffix(word: str, i: int, rem: str, prev: str) -> tuple[str, in
     if rem.startswith("tiel"):
         step = 5 if i + 4 < len(word) and word[i + 4] == "l" else 4
         return "sjɛl", step
+    if rem.startswith("tial"):
+        return "sjal", 4
+    if rem.startswith("tiaux"):
+        return "sjo", 5
     if rem.startswith("tieux"):
         return "sjø", 5
+    return None
+
+
+def _match_fr_special_sequence(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
+    """Match silent p/g clusters, -ience/-éen(s), Greek ch, and oy/ay before vowels."""
+    n = len(word)
+    if rem.startswith("pt") and any(s in word for s in _FR_SILENT_PT_STEMS):
+        return "", 1
+    if rem.startswith("gt") and prev in ("n", "i"):
+        return "", 1
+    if rem.startswith("ienc"):
+        return "jɑ̃", 3
+    if rem.startswith("éen") and _is_fr_nasal_boundary(word, i + 3):
+        return "eɛ̃", 3
+    if rem.startswith("ch") and (
+        (i + 2 < n and word[i + 2] in "lnrt") or word.startswith(_FR_GREEK_CH_PREFIXES)
+    ):
+        return "k", 2
+    if rem.startswith("oy") and i + 2 < n and word[i + 2] in _FR_VOWELS:
+        if rem.startswith("oyen") and _is_fr_nasal_boundary(word, i + 4):
+            return "wajɛ̃", 4
+        return "waj", 2
+    if rem.startswith("ay") and i + 2 < n and word[i + 2] in _FR_VOWELS:
+        return "ɛj", 2
     return None
 
 
@@ -265,7 +293,8 @@ def _match_fr_sequence(
 ) -> tuple[str, int] | None:
     """Run ordered multi-character matchers at ``word[i]``."""
     return (
-        _match_fr_prefix_table(rem, _FR_STATIC_MULTI)
+        _match_fr_special_sequence(word, i, rem, prev)
+        or _match_fr_prefix_table(rem, _FR_STATIC_MULTI)
         or _match_fr_nasal_table(word, i, rem, _FR_NASAL_TRIGRAPHS)
         or _match_fr_liquid(word, i, rem, prev)
         or _match_fr_ti_suffix(word, i, rem, prev)
@@ -294,7 +323,10 @@ def _transcribe_fr_context_vowel(word: str, i: int, prev: str, nxt: str) -> str 
         is_closed = i == n - 1 or (i + 1 < n and word[i + 1] in _FR_SILENT_FINAL and i + 2 == n)
         return "o" if is_closed else "ɔ"
     if ch in ("i", "î", "ï"):
-        return "j" if (nxt in _FR_VOWELS and nxt != "e") else "i"
+        if nxt == "e":
+            is_silent_final = i + 1 == n - 1 or (i + 2 == n - 1 and word[i + 2] == "s")
+            return "i" if is_silent_final else "j"
+        return "j" if nxt in _FR_VOWELS else "i"
     if ch in ("y", "ÿ"):
         return "j" if (prev in _FR_VOWELS or nxt in _FR_VOWELS) else "i"
     if ch == "e":

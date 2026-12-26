@@ -1,38 +1,45 @@
-import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
-import { prefs, refreshDuePill, registerRouteCleanup, setActiveTab, statusInfo, store } from '../lib/state.js';
+import { createRouteFetchGuard } from '../lib/route-fetch.js';
+import { prefs, refreshDuePill, setActiveTab, statusInfo, store } from '../lib/state.js';
 import { cancelSpeech, speak, speakBilingualText } from '../lib/speech.js';
 import {
-  blankOut, dictionaryForm, foldForCompare, setTargetLang, targetName, targetTextAttrs,
+  blankOut, dictionaryForm, setTargetLang, targetName, targetTextAttrs,
 } from '../lib/language.js';
 import { hasOpenOverlay } from '../lib/focus.js';
 import {
   buildCardStageHtml, cardAidsAnswerHtml, formatDuration, normalizeReviewAidMode,
   reviewEmptyHtml, reviewGradesHtml, reviewShellHtml, reviewSummaryHtml,
 } from './study-tabs.js';
+import { evaluateProduceAnswer, normalizeProduceAnswer } from './review/produce-grading.js';
+import {
+  applyGradeTransition,
+  applyUndoTransition,
+  buildSummaryMetrics,
+  createPracticeMissedSession,
+  createSession,
+  finalizePendingRequeue as finalizeSessionRequeue,
+  getCurrentCard,
+  getRemainingCount,
+  isSessionComplete,
+  remainingDueCount,
+} from './review/session-state.js';
 
 // Saved Words (#/cards) delegated to ./cards.js:
 // preserves armed "Confirm remove" feedback, visibleCards() focus recovery,
 // and #cards-prev / #cards-search fallback focus targets.
 export { openCardsWithQuery, viewCards } from './cards.js';
+export { evaluateProduceAnswer, normalizeProduceAnswer };
 
 let reviewMode = store.get('reviewMode', 'recognise');
 let reviewAutoAudio = Boolean(store.get('reviewAutoAudio', false));
 let reviewAidMode = normalizeReviewAidMode(store.get('reviewAidMode', 'hint'));
 let renderGeneration = 0;
-let reviewAbortController = null;
-let reviewFetchGen = 0;
+const reviewFetch = createRouteFetchGuard();
 let session = createSession([]);
 let requeueTimer = null;
-
-function createSession(cards, { practice = false } = {}) {
-  return {
-    queue: cards.map((card) => ({ ...card })), index: 0, revealed: false, shownAt: 0,
-    startedAt: Date.now(), reviewedCount: 0, againCount: 0, missedMap: new Map(),
-    lastAction: null, busy: false, practice: Boolean(practice),
-  };
-}
 
 function clearRequeueTimer() {
   if (requeueTimer !== null) {
@@ -41,8 +48,15 @@ function clearRequeueTimer() {
   }
 }
 
+function finalizePendingRequeue() {
+  if (session.phase !== 'requeue_pause') return false;
+  clearRequeueTimer();
+  return finalizeSessionRequeue(session);
+}
+
 export const isReviewRevealed = () => session.revealed;
-export const currentReviewCard = () => session.queue[session.index] || null;
+export const currentReviewCard = () => getCurrentCard(session);
+export const currentReviewPhase = () => session.phase;
 
 const INTERACTIVE_SPACE_SELECTOR = [
   'button',
@@ -107,55 +121,39 @@ function updateHeaderControls() {
   const undoBtn = $('#review-undo');
   if (undoBtn) {
     undoBtn.hidden = !session.lastAction;
-    undoBtn.disabled = session.busy;
+    undoBtn.disabled = session.phase === 'submitting';
   }
   const practiceBadge = $('#review-practice-badge');
   if (practiceBadge) practiceBadge.hidden = !session.practice;
   const countEl = $('#review-count');
   if (countEl) {
-    countEl.textContent = `${Math.max(0, session.queue.length - session.index)} left`;
+    countEl.textContent = `${getRemainingCount(session)} left`;
   }
 }
 
 export async function viewReview() {
-  if (reviewAbortController) {
-    try { reviewAbortController.abort(); } catch {}
-    reviewAbortController = null;
-  }
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  reviewAbortController = controller;
-  const gen = ++reviewFetchGen;
-
-  registerRouteCleanup(() => {
-    if (reviewAbortController === controller) reviewAbortController = null;
-    try { controller?.abort(); } catch {}
-    reviewFetchGen += 1;
-    document.removeEventListener?.('keydown', onReviewKeydown);
-    renderGeneration += 1;
-    clearRequeueTimer();
-    cancelSpeech();
-  });
-
   setActiveTab('review');
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.setAttribute('aria-busy', 'true');
   view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading review…</span></div>';
   announce('Loading review…');
 
-  let data;
-  try {
-    data = await api('/api/review', controller ? { signal: controller.signal } : {});
-  } catch (err) {
-    if (err?.name === 'AbortError' || gen !== reviewFetchGen) return;
-    view.setAttribute('aria-busy', 'false');
-    throw err;
-  } finally {
-    if (reviewAbortController === controller) reviewAbortController = null;
-    if (gen === reviewFetchGen) view.setAttribute('aria-busy', 'false');
-  }
-  if (gen !== reviewFetchGen) return;
+  const result = await reviewFetch.run(
+    ({ signal }) => api('/api/review', signal ? { signal } : {}),
+    {
+      busyEl: view,
+      registerCleanup: true,
+      onCleanup: () => {
+        document.removeEventListener?.('keydown', onReviewKeydown);
+        renderGeneration += 1;
+        clearRequeueTimer();
+        cancelSpeech();
+      },
+    },
+  );
+  if (result.aborted) return;
+  const data = result.value;
 
   session = createSession(data.cards || []);
   const langLabel = targetName();
@@ -172,16 +170,18 @@ export async function viewReview() {
   });
 
   $$('[data-mode]', view).forEach((button) => button.addEventListener('click', () => {
+    if (session.phase === 'submitting') return;
     reviewMode = button.dataset.mode;
     store.set('reviewMode', reviewMode);
     syncToggleGroup($$('[data-mode]', view), (b) => b.dataset.mode === reviewMode);
+    finalizePendingRequeue();
     renderCard({ focusPrimary: true });
   }));
   $$('[data-aid-mode]', view).forEach((button) => button.addEventListener('click', () => {
     reviewAidMode = normalizeReviewAidMode(button.dataset.aidMode);
     store.set('reviewAidMode', reviewAidMode);
     syncToggleGroup($$('[data-aid-mode]', view), (b) => b.dataset.aidMode === reviewAidMode);
-    if (!session.revealed) renderCard();
+    if (!session.revealed && reviewMode !== 'produce' && session.phase === 'idle') renderCard();
   }));
   $('#review-auto-audio').addEventListener('change', (event) => {
     reviewAutoAudio = event.target.checked;
@@ -196,7 +196,7 @@ export async function viewReview() {
 function wireSummaryActions(stage, missed) {
   $$('[data-hear]', stage).forEach((btn) => btn.addEventListener('click', () => speak(btn.dataset.hear)));
   $('#review-practice-missed', stage)?.addEventListener('click', () => {
-    session = createSession(missed.map((card) => ({ ...card, _relearning: true })), { practice: true });
+    session = createPracticeMissedSession(missed);
     renderCard({ focusPrimary: true });
   });
   $('#review-continue', stage)?.addEventListener('click', () => {
@@ -205,40 +205,34 @@ function wireSummaryActions(stage, missed) {
 }
 
 function renderSummary(stage, { generation = renderGeneration, focusPrimary = false } = {}) {
-  const reviewed = session.reviewedCount;
-  const accuracy = reviewed > 0 ? Math.round(((reviewed - session.againCount) / reviewed) * 100) : 100;
-  const elapsed = formatDuration(Date.now() - session.startedAt);
-  const missed = [...session.missedMap.values()];
-  const initialRemaining = !session.practice
-    ? Math.max(0, Number(statusInfo?.due || 0) + Number(statusInfo?.new_ready || 0))
-    : 0;
+  const metrics = buildSummaryMetrics(session, { status: statusInfo });
+  const elapsed = formatDuration(metrics.elapsedMs);
+  const paintSummary = (remaining) => {
+    stage.innerHTML = reviewSummaryHtml({
+      reviewed: metrics.reviewed,
+      accuracy: metrics.accuracy,
+      elapsed,
+      missed: metrics.missed,
+      practice: metrics.practice,
+      remaining,
+    });
+    wireSummaryActions(stage, metrics.missed);
+    if (focusPrimary) {
+      const nextAction = $('#review-continue', stage)
+        || $('#review-practice-missed', stage)
+        || $('.review-summary a, .review-summary button', stage);
+      if (nextAction && typeof nextAction.focus === 'function') nextAction.focus();
+    }
+  };
 
-  stage.innerHTML = reviewSummaryHtml({
-    reviewed, accuracy, elapsed, missed, practice: session.practice, remaining: initialRemaining,
-  });
-  wireSummaryActions(stage, missed);
+  paintSummary(metrics.remaining);
   updateHeaderControls();
-  if (focusPrimary) {
-    const nextAction = $('#review-continue', stage)
-      || $('#review-practice-missed', stage)
-      || $('.review-summary a, .review-summary button', stage);
-    if (nextAction && typeof nextAction.focus === 'function') nextAction.focus();
-  }
   if (!session.practice) {
     refreshDuePill().then((status) => {
       if (generation !== renderGeneration || !status) return;
-      const liveRemaining = Math.max(0, Number(status.due || 0) + Number(status.new_ready || 0));
-      if (liveRemaining === initialRemaining) return;
-      stage.innerHTML = reviewSummaryHtml({
-        reviewed, accuracy, elapsed, missed, practice: session.practice, remaining: liveRemaining,
-      });
-      wireSummaryActions(stage, missed);
-      if (focusPrimary) {
-        const nextAction = $('#review-continue', stage)
-          || $('#review-practice-missed', stage)
-          || $('.review-summary a, .review-summary button', stage);
-        if (nextAction && typeof nextAction.focus === 'function') nextAction.focus();
-      }
+      const liveRemaining = remainingDueCount(status);
+      if (liveRemaining === metrics.remaining) return;
+      paintSummary(liveRemaining);
     });
   }
 }
@@ -336,19 +330,20 @@ function wireCardInteractions(stage, card, { isProduce, blank, generation, focus
 }
 
 function renderCard({ focusPrimary = false, passiveAutoAudio = false } = {}) {
+  finalizePendingRequeue();
   cancelSpeech();
   const stage = $('#review-stage');
   if (!stage) return;
   renderGeneration += 1;
   const generation = renderGeneration;
 
-  if (session.index >= session.queue.length) {
+  if (isSessionComplete(session)) {
     session.revealed = false;
     renderSummary(stage, { generation, focusPrimary });
     return;
   }
 
-  const card = session.queue[session.index];
+  const card = getCurrentCard(session);
   session.revealed = false;
   session.shownAt = Date.now();
   updateHeaderControls();
@@ -388,39 +383,6 @@ function revealProduceDirectly(card) {
   if (session.revealed) return;
   lockProduceControls();
   renderProduceAnswer(card);
-}
-
-const EDGE_PUNCT_RE = /^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu;
-
-export function normalizeProduceAnswer(value) {
-  return String(value ?? '')
-    .normalize('NFKC')
-    .replace(EDGE_PUNCT_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-
-export function evaluateProduceAnswer(answer, card) {
-  const normAnswer = normalizeProduceAnswer(answer);
-  if (!normAnswer) return { kind: 'empty' };
-  const normTerm = normalizeProduceAnswer(card?.term);
-  const normLemma = normalizeProduceAnswer(card?.lemma);
-  const normReading = normalizeProduceAnswer(card?.reading);
-
-  if (normAnswer === normTerm || (Boolean(normLemma) && normAnswer === normLemma)) {
-    return { kind: 'exact' };
-  }
-  const foldedAnswer = foldForCompare(normAnswer);
-  if (Boolean(normReading) && (normAnswer === normReading || foldedAnswer === foldForCompare(normReading))) {
-    return { kind: 'reading' };
-  }
-  const foldedMatch = foldedAnswer === foldForCompare(normTerm)
-    || (Boolean(normLemma) && foldedAnswer === foldForCompare(normLemma));
-  if (foldedMatch) {
-    return { kind: 'close' };
-  }
-  return { kind: 'diff' };
 }
 
 function checkCloze(card) {
@@ -478,54 +440,30 @@ export function revealCard() {
   renderGrades(card);
 }
 
-function requeueMissedCard(card, response, queueIndex, remainingBeforeRequeue, prevMissedHadCard) {
-  session.againCount += 1;
-  if (!prevMissedHadCard) session.missedMap.set(card.card_id, { ...card });
-  const offset = remainingBeforeRequeue < 3 ? remainingBeforeRequeue : Math.min(remainingBeforeRequeue, 4);
-  const requeuedAt = queueIndex + 1 + offset;
-  const requeuedCard = session.practice
-    ? { ...card, _relearning: true }
-    : {
-      ...card, _relearning: true, stage: response?.stage || 'learning',
-      lapses: response?.lapses != null ? response.lapses : ((card.lapses || 0) + 1),
-      leech: response?.leech != null ? response.leech : Boolean(card.leech),
-      preview: response?.preview || card.preview,
-    };
-  session.queue.splice(requeuedAt, 0, requeuedCard);
-  return requeuedAt;
-}
-
-function recordLastAction(card, response, meta) {
-  const base = { card: { ...card }, ...meta };
-  session.lastAction = session.practice
-    ? { practice: true, ...base }
-    : (response?.review_id ? { practice: false, reviewId: response.review_id, ...base } : null);
-}
-
 function scheduleSingleCardRequeue() {
+  updateHeaderControls();
   const gradesHost = $('#card-grades');
   if (gradesHost) {
-    gradesHost.innerHTML = '<div class="review-requeue-notice" role="status">Missed — bringing this card back in a moment…</div>';
+    gradesHost.innerHTML = '<div class="review-requeue-notice">Missed — bringing this card back in a moment…</div>';
   }
   announce('Missed — bringing this card back in a moment.');
   const pauseGen = renderGeneration;
   clearRequeueTimer();
   requeueTimer = setTimeout(() => {
     requeueTimer = null;
-    if (pauseGen !== renderGeneration) return;
-    session.busy = false;
-    session.index += 1;
+    if (pauseGen !== renderGeneration || session.phase !== 'requeue_pause') return;
+    finalizeSessionRequeue(session);
     renderCard({ focusPrimary: true });
   }, 750);
 }
 
 export async function gradeCard(rating) {
-  if (session.busy) return;
+  if (session.phase !== 'idle') return;
   if (!session.revealed) { revealCard(); return; }
-  const card = session.queue[session.index];
+  const card = getCurrentCard(session);
   if (!card) return;
 
-  session.busy = true;
+  session.phase = 'submitting';
   $$('#card-grades button').forEach((btn) => { btn.disabled = true; });
   updateHeaderControls();
 
@@ -537,7 +475,7 @@ export async function gradeCard(rating) {
         body: { rating, elapsed_ms: Date.now() - session.shownAt },
       });
     } catch (err) {
-      session.busy = false;
+      session.phase = 'idle';
       $$('#card-grades button').forEach((btn) => { btn.disabled = false; });
       updateHeaderControls();
       toast(err.message, 'err');
@@ -546,33 +484,20 @@ export async function gradeCard(rating) {
     refreshDuePill();
   }
 
-  const queueIndex = session.index;
-  const prevMissedHadCard = session.missedMap.has(card.card_id);
-  const remainingBeforeRequeue = session.queue.length - (queueIndex + 1);
-  let wasRequeued = false;
-  let requeuedAt = -1;
-
-  session.reviewedCount += 1;
-  if (rating === 'again') {
-    requeuedAt = requeueMissedCard(card, response, queueIndex, remainingBeforeRequeue, prevMissedHadCard);
-    wasRequeued = true;
-  }
-  recordLastAction(card, response, { queueIndex, wasRequeued, requeuedAt, rating, prevMissedHadCard });
-
-  if (rating === 'again' && remainingBeforeRequeue === 0) {
+  const transition = applyGradeTransition(session, rating, response);
+  if (transition.needsRequeuePause) {
     scheduleSingleCardRequeue();
     return;
   }
-  session.busy = false;
-  session.index += 1;
   renderCard({ focusPrimary: true });
 }
 
 export async function undoLastReview() {
-  if (!session.lastAction || session.busy) return;
+  if (!session.lastAction || session.phase === 'submitting') return;
   const action = session.lastAction;
+  const wasRequeuePause = session.phase === 'requeue_pause';
   clearRequeueTimer();
-  session.busy = true;
+  session.phase = 'submitting';
   updateHeaderControls();
 
   let restored = null;
@@ -581,30 +506,19 @@ export async function undoLastReview() {
       const res = await api('/api/review/undo', { method: 'POST', body: { review_id: action.reviewId } });
       restored = res?.card || null;
     } catch (err) {
-      session.busy = false;
-      updateHeaderControls();
+      session.phase = 'idle';
+      if (wasRequeuePause) {
+        session.index += 1;
+        renderCard({ focusPrimary: true });
+      } else {
+        updateHeaderControls();
+      }
       toast(err.message, 'err');
       return;
     }
   }
 
-  if (action.wasRequeued && action.requeuedAt >= 0 && action.requeuedAt < session.queue.length) {
-    const candidate = session.queue[action.requeuedAt];
-    if (candidate?.card_id === action.card.card_id && candidate._relearning) {
-      session.queue.splice(action.requeuedAt, 1);
-    }
-  }
-  session.queue[action.queueIndex] = restored
-    ? { ...restored, _relearning: Boolean(action.card._relearning) }
-    : { ...action.card };
-  session.index = action.queueIndex;
-  session.reviewedCount = Math.max(0, session.reviewedCount - 1);
-  if (action.rating === 'again') {
-    session.againCount = Math.max(0, session.againCount - 1);
-    if (!action.prevMissedHadCard) session.missedMap.delete(action.card.card_id);
-  }
-  session.lastAction = null;
-  session.busy = false;
+  applyUndoTransition(session, action, restored);
   renderCard({ focusPrimary: true });
   if (!action.practice) refreshDuePill();
   toast(action.practice ? 'Undid last practice rating' : 'Undid last rating');
