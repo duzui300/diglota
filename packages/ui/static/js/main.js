@@ -108,6 +108,7 @@ async function route() {
       await viewLibrary();
     }
     syncRouteTitleAndFocus(path, isReading);
+    syncBarHeights();
   } catch (err) {
     $('#view').innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${escapeHtml(err.message)}</p></div>`;
     document.title = 'Error — Diglota';
@@ -260,6 +261,13 @@ if (readerAidsHost) {
 function syncElementHeight(selector, cssVar) {
   const el = $(selector);
   if (!el) return;
+  const position = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+    ? window.getComputedStyle(el).position
+    : '';
+  if (position === 'static') {
+    document.documentElement.style.setProperty(cssVar, '0px');
+    return;
+  }
   const h = Math.round(el.getBoundingClientRect().height);
   if (h > 0) document.documentElement.style.setProperty(cssVar, `${h}px`);
 }
