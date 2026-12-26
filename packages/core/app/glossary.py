@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .diglot import Article
+from .diglot.models import Span, _reading_from_span
 from .languages import DEFAULT_PAIR, LanguagePair, deterministic_ipa, fold_text, get_pair_or_default
 
 # Words too common to be worth an entry: auto-folded in ``app.languages``.
@@ -228,6 +229,8 @@ class Glossary:
                         source="vocabulary box",
                         article=article.slug,
                         article_title=article.title,
+                        reading=anchor.reading,
+                        hanja=anchor.hanja,
                     ),
                     pair=pair,
                 )
@@ -257,6 +260,8 @@ class Glossary:
             return
         term = _select_inline_span_term(words, span.gloss, gloss_units, pair=pair, joiner=joiner)
         if term is not None:
+            aid_val = _reading_for_inline_term(span, term)
+            uses_hanja = any(aid.id == "hanja" for aid in pair.target.reading_aids)
             self._add(
                 Entry(
                     term=term,
@@ -264,6 +269,8 @@ class Glossary:
                     source="article",
                     article=article.slug,
                     article_title=article.title,
+                    reading=None if uses_hanja else aid_val,
+                    hanja=aid_val if uses_hanja else None,
                 ),
                 pair=pair,
             )
@@ -680,6 +687,33 @@ class LayeredGlossary:
     def apply_deck_deltas(self, deltas: Iterable[dict[str, Any]]) -> None:
         affected = self.deck.apply_deltas(deltas)
         self._reconcile_keys(affected)
+
+
+def _reading_for_inline_term(span: Any, term: str) -> str | None:
+    """Extract a reading aid for ``term`` from an annotated inline ``span``."""
+    anns = getattr(span, "annotations", None)
+    if not anns:
+        return None
+    text = getattr(span, "text", "") or ""
+    if term == text.strip():
+        return _reading_from_span(span)
+    idx = text.rfind(term)
+    if idx < 0:
+        return _reading_from_span(span)
+    end_idx = idx + len(term)
+    sliced: list[dict[str, Any]] = []
+    for ann in anns:
+        a_start = int(ann.get("start", 0))
+        a_end = int(ann.get("end", a_start))
+        if a_end <= idx or a_start >= end_idx:
+            continue
+        rel_start = max(0, a_start - idx)
+        rel_end = min(len(term), a_end - idx)
+        if rel_end > rel_start:
+            sliced.append({**ann, "start": rel_start, "end": rel_end})
+    if not sliced:
+        return None
+    return _reading_from_span(Span(lang=getattr(span, "lang", ""), text=term, annotations=sliced))
 
 
 def _is_usable_single_word(word: str, target: Any) -> bool:

@@ -23,13 +23,14 @@ Usage examples::
 from __future__ import annotations
 
 import argparse
+import functools
 import gzip
 import json
 import re
 import sqlite3
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -40,7 +41,7 @@ if str(CORE) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lexicon_seed_data import SEED_LEXICONS, TERM_READING_AIDS  # noqa: E402
+from lexicon_seed_data import KOREAN_NATIVE_TERMS, SEED_LEXICONS, TERM_READING_AIDS  # noqa: E402
 
 from app.languages import (  # noqa: E402
     BUILTIN_PROFILES,
@@ -442,6 +443,51 @@ def _seed_source_label(pair_id: str) -> str:
     return "diglota-pivot-seed:en"
 
 
+_KANJI_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf々]")
+_PURE_KANJI_2PLUS_RE = re.compile(r"^[\u4e00-\u9fff\u3400-\u4dbf々]{2,}$")
+
+
+def _is_native_korean(term: str, lemma: str) -> bool:
+    return term in KOREAN_NATIVE_TERMS or lemma in KOREAN_NATIVE_TERMS
+
+
+def _derive_ja_ko_hanja_from_gloss(term: str, lemma: str, gloss: str) -> str:
+    """Derive Korean hanja from a pure 2+ kanji Japanese gloss for Sino-Korean terms."""
+    clean_gloss = (gloss or "").strip()
+    if not clean_gloss or not _PURE_KANJI_2PLUS_RE.match(clean_gloss):
+        return ""
+    if _is_native_korean(term, lemma):
+        return ""
+    # Sino-Korean words map 1:1 from Hangul syllables to Hanja characters.
+    if len(clean_gloss) not in (len(term), len(lemma)):
+        return ""
+    return clean_gloss
+
+
+@functools.lru_cache(maxsize=1)
+def _propagated_ko_hanja_map() -> dict[str, str]:
+    """Build a Korean hanja lookup propagated from ja-ko seed entries."""
+    propagated: dict[str, str] = {}
+    ko_map = TERM_READING_AIDS.get("ko") or {}
+    for raw_entry in iter_seed_entries("ja-ko"):
+        term, lemma, _pos, gloss, _rank, _reading, hanja, _ipa, _pron = _unpack_raw_entry(raw_entry)
+        clean_term = (term or "").strip()
+        clean_lemma = (lemma or clean_term).strip()
+        if not clean_term or _is_native_korean(clean_term, clean_lemma):
+            continue
+        resolved = (
+            hanja
+            or ko_map.get(clean_term)
+            or ko_map.get(clean_lemma)
+            or _derive_ja_ko_hanja_from_gloss(clean_term, clean_lemma, gloss)
+        )
+        if resolved:
+            propagated.setdefault(clean_term, resolved)
+            if clean_lemma:
+                propagated.setdefault(clean_lemma, resolved)
+    return propagated
+
+
 def _resolve_reading_aids(
     target_code: str,
     term: str,
@@ -450,18 +496,31 @@ def _resolve_reading_aids(
     hanja: str,
     ipa: str,
     pronunciation_note: str,
+    *,
+    gloss: str = "",
+    base_code: str = "",
 ) -> tuple[str, str, str, str]:
-    """Fill missing reading-aid fields from curated term maps and deterministic IPA."""
+    """Fill missing reading-aid fields from curated term maps, gloss derivation, and IPA."""
     code = (target_code or "").strip().lower()
+    base = (base_code or "").strip().lower()
     lang_map = TERM_READING_AIDS.get(code)
     if lang_map:
-        aid_val = lang_map.get(term) or lang_map.get(lemma) or ""
+        if code == "ja" and not _KANJI_RE.search(term):
+            aid_val = ""
+        else:
+            aid_val = lang_map.get(term) or lang_map.get(lemma) or ""
         if aid_val:
             if code == "ko":
                 if not hanja:
                     hanja = aid_val
             elif not reading:
                 reading = aid_val
+    if code == "ko" and not hanja and not _is_native_korean(term, lemma):
+        if base in ("ja", "") and gloss:
+            hanja = _derive_ja_ko_hanja_from_gloss(term, lemma, gloss)
+        if not hanja:
+            prop_map = _propagated_ko_hanja_map()
+            hanja = prop_map.get(term) or prop_map.get(lemma) or ""
     if not ipa:
         ipa = deterministic_ipa(term, code) or ""
     if not pronunciation_note:
@@ -504,6 +563,8 @@ def compile_lexicon_db(
             hanja or "",
             ipa or "",
             pron_note or "",
+            gloss=clean_gloss,
+            base_code=pair.base.code,
         )
         key = (folded, lemma_folded)
         existing = deduped.get(key)
@@ -640,6 +701,52 @@ def build_pair_lexicon(
     return output_path, count
 
 
+def verify_cjk_reading_aids(
+    lexicons_dir: Path,
+    pairs: Sequence[str] | None = None,
+) -> list[str]:
+    """Verify CJK/Korean compiled DBs have no missing kanji/hanzi readings or derivable ja-ko hanja."""
+    target_pairs = list(pairs) if pairs is not None else [
+        p for p in DEFAULT_PAIRS if p.endswith(("-ja", "-zh", "-ko"))
+    ]
+    errors: list[str] = []
+    for pair_id in target_pairs:
+        db_path = Path(lexicons_dir) / f"{pair_id}.db"
+        if not db_path.is_file():
+            errors.append(f"{pair_id}: missing database {db_path}")
+            continue
+        with sqlite3.connect(str(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT term, lemma, gloss, reading, hanja FROM entries"
+            ).fetchall()
+        if pair_id.endswith("-ja"):
+            missing = [t for t, _l, _g, r, _h in rows if _KANJI_RE.search(t) and not r]
+            if missing:
+                errors.append(
+                    f"{pair_id}: {len(missing)} kanji entries missing reading "
+                    f"(sample: {', '.join(missing[:5])})"
+                )
+        elif pair_id.endswith("-zh"):
+            missing = [t for t, _l, _g, r, _h in rows if _KANJI_RE.search(t) and not r]
+            if missing:
+                errors.append(
+                    f"{pair_id}: {len(missing)} hanzi entries missing reading "
+                    f"(sample: {', '.join(missing[:5])})"
+                )
+        elif pair_id == "ja-ko":
+            missing_derivable = [
+                f"{term}({gloss})"
+                for term, lemma, gloss, _r, hanja in rows
+                if not hanja and _derive_ja_ko_hanja_from_gloss(term, lemma, gloss)
+            ]
+            if missing_derivable:
+                errors.append(
+                    f"{pair_id}: {len(missing_derivable)} derivable pure-kanji gloss entries "
+                    f"missing hanja (sample: {', '.join(missing_derivable[:5])})"
+                )
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Compile compact read-only SQLite offline lexicons per language pair."
@@ -678,6 +785,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Do not include built-in core seed entries when compiling --input.",
     )
+    parser.add_argument(
+        "--verify-aids",
+        action="store_true",
+        help="Verify built CJK/Korean lexicons have complete kanji/hanzi readings and ja-ko hanja.",
+    )
     args = parser.parse_args(argv)
 
     pair_ids = [p.strip() for p in args.pairs.split(",") if p.strip()]
@@ -695,6 +807,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         size_kb = db_path.stat().st_size / 1024
         print(f"built {db_path} ({count} entries, {size_kb:.1f} KB)")
+
+    if args.verify_aids:
+        cjk_pairs = [p for p in pair_ids if p.endswith(("-ja", "-zh", "-ko"))]
+        aid_errors = verify_cjk_reading_aids(args.output_dir, cjk_pairs)
+        if aid_errors:
+            for err in aid_errors:
+                print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        print(f"verified CJK/Korean reading aids across {len(cjk_pairs)} database(s)")
     return 0
 
 

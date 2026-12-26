@@ -107,7 +107,39 @@ function normalizeAnnotations(annotations, textLength) {
   return nonOverlapping;
 }
 
-function projectUnitRubyHtml(unitText, unitStart, unitAnns, escapedAidKind) {
+export function buildRubyHtml(baseText, aidText, aidKind, attrs = '') {
+  const escapedAidKind = escapeHtml(aidKind || 'ruby');
+  return `<ruby class="aid-${escapedAidKind}"${attrs}>${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(aidText)}</rt><rp>)</rp></ruby>`;
+}
+
+export function createRubyElement(baseText, aidText, aidKind, doc = typeof document !== 'undefined' ? document : null) {
+  if (!doc || typeof doc.createElement !== 'function') return null;
+  const ruby = doc.createElement('ruby');
+  ruby.className = `aid-${aidKind || 'ruby'}`;
+  const baseNode = typeof doc.createTextNode === 'function'
+    ? doc.createTextNode(String(baseText ?? ''))
+    : null;
+  const rpOpen = doc.createElement('rp');
+  rpOpen.textContent = '(';
+  const rt = doc.createElement('rt');
+  rt.className = 'reading-aid';
+  rt.textContent = String(aidText ?? '');
+  const rpClose = doc.createElement('rp');
+  rpClose.textContent = ')';
+  if (typeof ruby.appendChild === 'function') {
+    if (baseNode) {
+      ruby.appendChild(baseNode);
+    } else {
+      ruby.textContent = String(baseText ?? '');
+    }
+    ruby.appendChild(rpOpen);
+    ruby.appendChild(rt);
+    ruby.appendChild(rpClose);
+  }
+  return ruby;
+}
+
+function projectUnitRubyHtml(unitText, unitStart, unitAnns, aidKind) {
   if (!unitAnns.length) return escapeHtml(unitText);
   const parts = [];
   let cursor = 0;
@@ -117,7 +149,7 @@ function projectUnitRubyHtml(unitText, unitStart, unitAnns, escapedAidKind) {
     if (relEnd <= relStart) continue;
     if (relStart > cursor) parts.push(escapeHtml(unitText.slice(cursor, relStart)));
     const baseText = unitText.slice(relStart, relEnd);
-    parts.push(`<ruby class="aid-${escapedAidKind}">${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
+    parts.push(buildRubyHtml(baseText, ann.aid, aidKind));
     cursor = relEnd;
   }
   if (cursor < unitText.length) parts.push(escapeHtml(unitText.slice(cursor)));
@@ -137,7 +169,6 @@ function renderAnnotatedTargetText(text, validAnns, {
     return { ...seg, start, end };
   });
 
-  const escapedAidKind = escapeHtml(aidKind);
   const parts = [];
   let annIdx = 0;
 
@@ -176,7 +207,7 @@ function renderAnnotatedTargetText(text, validAnns, {
     annIdx = a;
 
     const unitText = text.slice(uStart, uEnd);
-    const innerHtml = projectUnitRubyHtml(unitText, uStart, unitAnns, escapedAidKind);
+    const innerHtml = projectUnitRubyHtml(unitText, uStart, unitAnns, aidKind);
     const hasAnns = unitAnns.length > 0;
     const cleanWord = hasAnns
       ? (unitText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || unitText.trim())
@@ -213,9 +244,9 @@ export function renderAnnotatedText(text, annotations, {
     const baseText = text.slice(ann.start, ann.end);
     const escapedBase = escapeHtml(baseText);
     const triggerAttrs = adaptiveBaseRuby
-      ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle ${escapedAidKind} reading for ${escapedBase}"`
-      : '';
-    parts.push(`<ruby class="aid-${escapedAidKind}" data-aid-base="${escapedBase}"${triggerAttrs}>${escapedBase}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
+      ? ` data-aid-base="${escapedBase}" tabindex="0" role="button" aria-expanded="false" aria-label="Toggle ${escapedAidKind} reading for ${escapedBase}"`
+      : ` data-aid-base="${escapedBase}"`;
+    parts.push(buildRubyHtml(baseText, ann.aid, aidKind, triggerAttrs));
     cursor = ann.end;
   }
   if (cursor < text.length) parts.push(escapeHtml(text.slice(cursor)));
@@ -329,7 +360,7 @@ export function renderRail(article, pair = null, knownStages = null, savedSet = 
     ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span> <span class="g">${escapeHtml(v.gloss || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span>${v.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(v.reading)})</span>` : ''}${v.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(v.hanja)})</span>` : ''} <span class="g">${escapeHtml(v.gloss || '')}</span></div>
           ${(v.examples || []).length ? `<div class="g vocab-example" ${langDir}>${mdInline(v.examples[0])}</div>` : ''}
         </div>
       </div>`).join('')}</section>` : ''}

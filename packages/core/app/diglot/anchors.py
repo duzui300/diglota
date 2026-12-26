@@ -5,11 +5,20 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from ..languages import LanguagePair
 from .inline import _BOLD_RE, _MALFORMED_RUBY_RE, _clean, _clean_gloss, _extract_annotations
-from .models import GrammarNote, VocabAnchor
+from .models import GrammarNote, Span, VocabAnchor, _reading_from_span
 
 _BULLET_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
 _NUMBERED_RE = re.compile(r"^\s*(\d+)[.)]\s+(.*)$")
+_HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
+_CJK_IDEOGRAPH_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+
+
+def _uses_hanja_aid(base_text: str, aid_text: str, pair: LanguagePair | None) -> bool:
+    if pair is not None:
+        return any(aid.id == "hanja" for aid in pair.target.reading_aids)
+    return bool(_HANGUL_RE.search(base_text) and _CJK_IDEOGRAPH_RE.search(aid_text))
 
 
 def _strip_ruby(text: str) -> str:
@@ -38,16 +47,28 @@ def _looks_like_example(text: str) -> bool:
     return text.lstrip().startswith(("“", '"', "'", "*“", "...", "…"))
 
 
-def _parse_vocab_item(content: str) -> VocabAnchor | None:
+def _parse_vocab_item(content: str, *, pair: LanguagePair | None = None) -> VocabAnchor | None:
     cleaned = _clean(content).strip()
     term_part, sep, gloss_part = cleaned.partition("(")
-    term_plain = _strip_ruby(_BOLD_RE.sub(r"\1", term_part.strip())).strip()
-    term = re.sub(r"\s+", " ", term_plain).strip(" ,;:/*")
+    term_plain, anns = _extract_annotations(_BOLD_RE.sub(r"\1", term_part.strip()))
+    term = re.sub(r"\s+", " ", term_plain.strip()).strip(" ,;:/*")
     gloss = _clean_gloss(_clean_malformed_ruby(gloss_part.split(")", 1)[0])) if sep else None
-    return VocabAnchor(term=term, gloss=gloss or None) if term else None
+    if not term:
+        return None
+    reading: str | None = None
+    hanja: str | None = None
+    if anns:
+        raw_aid = _reading_from_span(Span(lang="", text=term_plain, annotations=anns))
+        aid_val = re.sub(r"\s+", " ", raw_aid).strip(" ,;:/*") if raw_aid else None
+        if aid_val and aid_val != term:
+            if _uses_hanja_aid(term, aid_val, pair):
+                hanja = aid_val
+            else:
+                reading = aid_val
+    return VocabAnchor(term=term, gloss=gloss or None, reading=reading, hanja=hanja)
 
 
-def _parse_vocab_box(lines: Sequence[str]) -> list[VocabAnchor]:
+def _parse_vocab_box(lines: Sequence[str], *, pair: LanguagePair | None = None) -> list[VocabAnchor]:
     anchors: list[VocabAnchor] = []
     current: VocabAnchor | None = None
     for line in lines:
@@ -61,7 +82,7 @@ def _parse_vocab_box(lines: Sequence[str]) -> list[VocabAnchor]:
                 if example:
                     current.examples.append(example)
                 continue
-            anchor = _parse_vocab_item(content)
+            anchor = _parse_vocab_item(content, pair=pair)
             if anchor is not None:
                 current = anchor
                 anchors.append(current)
