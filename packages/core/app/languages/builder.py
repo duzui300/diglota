@@ -103,6 +103,7 @@ def build_pair(
     aliases: Sequence[str] = (),
     shelves: tuple[tuple[str, float, float, str], ...] | None = None,
     cefr_guidance: dict[str, dict[str, str]] | None = None,
+    cefr_guidance_overrides: dict[str, dict[str, str]] | None = None,
     weave_examples: dict[str, str] | None = None,
     ambiguous_words: frozenset[str] = frozenset(),
     base_suffixes: tuple[str, ...] | None = None,
@@ -171,11 +172,22 @@ def build_pair(
                 word_re=union_word_patterns(base.word_pattern, target.word_pattern),
             )
 
-    resolved_cefr = (
-        dict(cefr_guidance)
-        if cefr_guidance is not None
-        else ({k: dict(v) for k, v in target.cefr_guidance.items()} if target.cefr_guidance else {})
-    )
+    if cefr_guidance is not None and cefr_guidance_overrides is not None:
+        raise ValueError("Cannot pass both 'cefr_guidance' and 'cefr_guidance_overrides'")
+
+    if cefr_guidance is not None:
+        resolved_cefr = {level: dict(fields) for level, fields in cefr_guidance.items()}
+    else:
+        resolved_cefr = (
+            {level: dict(fields) for level, fields in target.cefr_guidance.items()}
+            if target.cefr_guidance
+            else {}
+        )
+        if cefr_guidance_overrides:
+            for level, fields in cefr_guidance_overrides.items():
+                merged = dict(resolved_cefr.get(level, {}))
+                merged.update(fields)
+                resolved_cefr[level] = merged
     resolved_examples = (
         dict(weave_examples)
         if weave_examples is not None

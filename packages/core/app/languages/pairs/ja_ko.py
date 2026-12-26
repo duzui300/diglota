@@ -12,64 +12,6 @@ JA_KO_SHELVES = (
     ("immersion", 0.78, 1.01, "Korean-dominant"),
 )
 
-JA_KO_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
-    "A1": {
-        "grammar": (
-            "polite present tense (-아요/어요) and basic particles (은/는, 이/가, 을/를, 에서); "
-            "short everyday clauses with 그리고 and 하지만."
-        ),
-        "vocabulary": (
-            "high-frequency everyday nouns, time expressions, and concrete verbs "
-            "for food, travel, family, and daily routines."
-        ),
-        "gloss_rate": "almost every Korean phrase",
-    },
-    "A2": {
-        "grammar": (
-            "past tense (-았/었어요), future intent (-(으)ㄹ 거예요), and everyday connectives "
-            "(-고, -지만, -아서/어서, -(으)니까)."
-        ),
-        "vocabulary": (
-            "common daily verbs, descriptive adjectives, and frequent Sino-Korean "
-            "compounds that echo Japanese vocabulary."
-        ),
-        "gloss_rate": "most Korean phrases",
-    },
-    "B1": {
-        "grammar": (
-            "noun-modifying clauses (-(으)ㄴ, -는, -(으)ㄹ), indirect speech (-다고 하다), "
-            "expressing ability/obligation (-(으)ㄹ 수 있다, -아야/어야 하다), and natural plain style (-다)."
-        ),
-        "vocabulary": (
-            "discourse connectors, idiomatic verb phrases, and abstract nouns "
-            "for essays, news, and narratives."
-        ),
-        "gloss_rate": "about a third of them",
-    },
-    "B2": {
-        "grammar": (
-            "formal written register, passive and causative verbs, nuanced clause endings "
-            "(-는데, -(으)면서, -기 때문에, -(으)ㄹ 뿐만 아니라), and layered subordination."
-        ),
-        "vocabulary": (
-            "editorial, cultural, and academic vocabulary, nuanced adverbs, and "
-            "collocations where literal Japanese equivalents diverge."
-        ),
-        "gloss_rate": "only where the meaning is not obvious",
-    },
-    "C1": {
-        "grammar": (
-            "full literary and journalistic range, subtle honorific shifts, rhetorical "
-            "endings, and idiomatic clause compression."
-        ),
-        "vocabulary": (
-            "four-character idioms, figurative expressions, and register-specific "
-            "native Korean verbs and mimetics."
-        ),
-        "gloss_rate": "rarely, and only for true idioms",
-    },
-}
-
 JA_KO_WEAVE_EXAMPLES: dict[str, str] = {
     "chunk": (
         '  in:  "土曜日の朝、まだ街が静かなうちに、ユナは布のバッグを持って角の市場へ向かった。"\n'
@@ -92,6 +34,13 @@ JA_KO_PAIR = build_pair(
     aliases=("jp-kr",),
     shelves=JA_KO_SHELVES,
     accept_language="ja-JP,ja;q=0.9,ko;q=0.8",
-    cefr_guidance=JA_KO_CEFR_GUIDANCE,
+    cefr_guidance_overrides={
+        "A2": {
+            "vocabulary": (
+                "common daily verbs, descriptive adjectives, and frequent Sino-Korean "
+                "compounds that echo Japanese vocabulary."
+            ),
+        },
+    },
     weave_examples=JA_KO_WEAVE_EXAMPLES,
 )
