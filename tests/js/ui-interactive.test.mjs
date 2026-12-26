@@ -993,22 +993,22 @@ describe('views/reader.js prose interactions and rail actions', () => {
   });
 });
 
-describe('lib/speech.js fallback presenter and init hooks', () => {
-  it('formats speed aria label, wires fallback presenter, voiceschanged, unload, and custom init hook', async () => {
+describe('lib/speech.js canonical presenter and init wiring', () => {
+  it('formats speed aria label, re-exports canonical toggle labels, and wires presenter, voiceschanged, and unload', async () => {
     const prevDoc = globalThis.document;
     const prevWin = globalThis.window;
 
     const {
+      PLAYER_TOGGLE_ARIA_LABELS,
       formatPlaybackSpeedAriaLabel,
       initSpeech,
-      registerSpeechInitHook,
     } = await import('../../packages/ui/static/js/lib/speech.js');
 
     assert.equal(formatPlaybackSpeedAriaLabel('1.25x'), 'Playback speed 1.25x');
+    assert.equal(PLAYER_TOGGLE_ARIA_LABELS.cancelLoading, 'Cancel loading read aloud');
 
     const sent1 = makeEl('sent1');
     sent1.scrollIntoView = () => { sent1._scrolled = true; };
-    const word1 = makeEl('word1');
     const winEvents = new Map();
     const synthEvents = new Map();
 
@@ -1029,12 +1029,6 @@ describe('lib/speech.js fallback presenter and init hooks', () => {
       assert.equal(typeof winEvents.get('beforeunload'), 'function');
       assert.equal(typeof winEvents.get('pagehide'), 'function');
       synthEvents.get('voiceschanged')();
-
-      let customCalled = 0;
-      registerSpeechInitHook(() => { customCalled += 1; });
-      initSpeech();
-      assert.equal(customCalled, 1);
-      registerSpeechInitHook(null);
     } finally {
       globalThis.document = prevDoc;
       globalThis.window = prevWin;

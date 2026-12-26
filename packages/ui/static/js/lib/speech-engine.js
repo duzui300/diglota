@@ -112,6 +112,7 @@ export {
   abortAllTtsControllers,
   abortTtsController,
   clearPrefetchCache,
+  effectiveProviderForRole,
   fetchTtsAudioUrl,
   getFallbackWarned,
   getTtsConfig,

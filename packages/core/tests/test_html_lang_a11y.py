@@ -231,6 +231,9 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     index_html = (ROOT / "packages" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     reader_js = (ROOT / "packages" / "ui" / "static" / "js" / "views" / "reader.js").read_text(encoding="utf-8")
     speech_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "speech.js").read_text(encoding="utf-8")
+    speech_presenter_js = (
+        ROOT / "packages" / "ui" / "static" / "js" / "lib" / "speech-presenter.js"
+    ).read_text(encoding="utf-8")
     read_player_js = (ROOT / "packages" / "ui" / "static" / "js" / "components" / "read-player.js").read_text(
         encoding="utf-8"
     )
@@ -244,10 +247,13 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     assert 'id="player-stop" title="Stop reading aloud (Esc)" aria-label="Close read aloud">Close' in index_html
     assert 'id="player-rate" title="Playback speed (- / +)" aria-label="Playback speed 1.0×">1.0×' in index_html
 
-    # Dynamic player aria-label sync in read-player.js and re-exported from speech.js.
-    assert "'Play read aloud (R)'" in read_player_js
-    assert "'Pause read aloud (R)'" in read_player_js
-    assert "`Playback speed ${label}`" in read_player_js
+    # Dynamic player aria-label sync defined canonically in speech-presenter.js and re-exported by read-player.js and speech.js.
+    assert "'Play read aloud (R)'" in speech_presenter_js
+    assert "'Pause read aloud (R)'" in speech_presenter_js
+    assert "'Cancel loading read aloud'" in speech_presenter_js
+    assert "`Playback speed ${label}`" in speech_presenter_js
+    assert "PLAYER_TOGGLE_ARIA_LABELS" in read_player_js
+    assert "formatPlaybackSpeedAriaLabel" in read_player_js
     assert "PLAYER_TOGGLE_ARIA_LABELS" in speech_js
     assert "formatPlaybackSpeedAriaLabel" in speech_js
 

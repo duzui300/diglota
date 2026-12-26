@@ -223,6 +223,13 @@ export function isNeuralRoleSupported(role = 'target', pair = null) {
   return isKokoroLangSupported(lang);
 }
 
+export function effectiveProviderForRole(role = 'target', pair = null) {
+  if (!useNeuralTts() || !isNeuralRoleSupported(role, pair)) {
+    return 'browser';
+  }
+  return ttsConfig.provider;
+}
+
 function applyAudioPlaybackRate(audio, role, rateMultiplier, pair) {
   if (!audio) return;
   const effectivePair = currentPair(pair);
