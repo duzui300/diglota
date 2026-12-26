@@ -199,13 +199,26 @@ function applyStemReplacements(text, rules, maxLen) {
   return maxLen > 0 ? out.slice(0, maxLen) : out;
 }
 
+function applyPreReplacements(text, rules) {
+  let out = text;
+  const replacements = Array.isArray(rules.pre_replacements) ? rules.pre_replacements : [];
+  for (const pair of replacements) {
+    if (Array.isArray(pair) && pair.length === 2 && pair[0]) {
+      out = out.split(pair[0]).join(pair[1]);
+    }
+  }
+  return out;
+}
+
 function applyStemRules(rawWord, rules, profile) {
   const r = rules && typeof rules === 'object' ? rules : {};
   const cleaned = extractContentWord(rawWord, profile);
   if (!cleaned) return '';
 
-  const { text: normalized, useNfkc } = normalizeForStem(cleaned, r, profile);
-  if (!normalized) return '';
+  const { text: rawNormalized, useNfkc } = normalizeForStem(cleaned, r, profile);
+  if (!rawNormalized) return '';
+
+  const normalized = applyPreReplacements(rawNormalized, r);
 
   const preserveWords = Array.isArray(r.preserve_words) ? r.preserve_words : [];
   if (preserveWords.includes(normalized)) return normalized;

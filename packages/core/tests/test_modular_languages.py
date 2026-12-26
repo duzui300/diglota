@@ -170,6 +170,55 @@ def test_korean_particle_stemming_and_ja_word_matches():
     matches = JA_PROFILE.word_matches(text)
     assert [m.group(0) for m in matches] == tokens
     assert all(text[m.start():m.end()] == m.group(0) for m in matches)
+    assert all(m.span() == (m.start(), m.end()) for m in matches)
+    with pytest.raises(IndexError):
+        matches[0].group(1)
+    with pytest.raises(IndexError):
+        matches[0].start(1)
+
+
+def test_cjk_word_matches_does_not_evict_re_cache_and_zh_tokenizer_preserves_headwords(monkeypatch, tmp_path):
+    import re
+    import sqlite3
+
+    from app.languages import ZH_PROFILE, chinese_tokenize
+
+    # Sentinel compiled regex must survive 600 unique CJK tokens in JA & ZH word_matches.
+    re.compile(r"__wave22c_cache_sentinel__")
+    assert any(k[1] == r"__wave22c_cache_sentinel__" for k in re._cache)
+    ja_unique = " ".join(f"漢字{chr(0x4e00 + i)}語" for i in range(600))
+    zh_unique = " ".join(f"中{chr(0x4e00 + i)}文" for i in range(600))
+    ja_matches = JA_PROFILE.word_matches(ja_unique)
+    zh_matches = ZH_PROFILE.word_matches(zh_unique)
+    assert len(ja_matches) == 600
+    assert len(zh_matches) >= 600
+    assert any(k[1] == r"__wave22c_cache_sentinel__" for k in re._cache)
+
+    # All distinct headwords in lexicons/en-zh.db must stay intact without splitting.
+    zh_db = CORPUS_DIR.parent / "lexicons" / "en-zh.db"
+    conn = sqlite3.connect(f"file:{zh_db}?mode=ro", uri=True)
+    try:
+        headwords = [r[0] for r in conn.execute("SELECT DISTINCT term FROM entries").fetchall()]
+    finally:
+        conn.close()
+    assert headwords
+    assert [h for h in headwords if chinese_tokenize(h) != [h]] == []
+
+    # Mixed Chinese + Latin spans produce exact non-overlapping offsets.
+    mixed = "人们为了绿色能源和AI智能现在努力工作。"
+    m_tokens = ZH_PROFILE.tokenize(mixed)
+    m_matches = ZH_PROFILE.word_matches(mixed)
+    assert [m.group(0) for m in m_matches] == m_tokens
+    assert all(mixed[m.start():m.end()] == m.group(0) for m in m_matches)
+    for tok in ("人们", "为了", "能源", "智能", "现在"):
+        assert tok in m_tokens
+
+    # Empty DIGLOT_LEXICONS falls back cleanly to built-in core vocabulary without error.
+    monkeypatch.setenv("DIGLOT_LEXICONS", str(tmp_path))
+    fallback_tokens = chinese_tokenize("人们现在为了能源和智能努力")
+    assert "人们" in fallback_tokens
+    assert "现在" in fallback_tokens
+    assert "能源" in fallback_tokens
 
 
 def test_sentence_splitting_cjk_and_latin_abbreviations():

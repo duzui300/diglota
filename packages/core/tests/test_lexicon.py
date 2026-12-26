@@ -383,6 +383,12 @@ def test_bundled_lexicons_resolve_audit_words_and_achieve_high_corpus_coverage()
         assert mgr.lookup("madera", pair=EN_ES_PAIR) is not None
         assert mgr.lookup("lecture", pair=EN_FR_PAIR) is not None
         assert mgr.lookup("mémoire", pair=EN_FR_PAIR) is not None
+        from app.languages import EN_DE_PAIR
+
+        assert mgr.lookup("Hauses", pair=EN_DE_PAIR) is not None
+        assert mgr.lookup("gross", pair=EN_DE_PAIR) is not None
+        assert mgr.lookup("heiss", pair=EN_DE_PAIR) is not None
+        assert mgr.lookup("kleine", pair=EN_DE_PAIR) is not None
 
         # Verify >=85% standalone offline LexiconManager hit rate across built-in starter lessons
         articles_by_pair: dict[str, list] = {p.id: [] for p in BUILTIN_PAIRS}

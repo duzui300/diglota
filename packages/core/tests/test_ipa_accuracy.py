@@ -17,7 +17,11 @@ from app.languages import (
     EN_ES_PAIR,
     EN_FR_PAIR,
     deterministic_ipa,
+    deterministic_pronunciation_note,
+    english_to_ipa,
+    french_pronunciation_note,
     french_to_ipa,
+    german_to_ipa,
     normalize_ipa,
     spanish_to_ipa,
 )
@@ -770,11 +774,15 @@ def test_phonetics_registry_dispatcher_and_decomposed_matchers(monkeypatch: pyte
     from app.languages.phonetics import fr as fr_mod
 
     # Registry contains built-in transcribers and dispatches case/whitespace-insensitively.
-    assert set(phonetics._TRANSCRIBERS.keys()) == {"es", "fr"}
+    assert set(phonetics._TRANSCRIBERS.keys()) == {"es", "fr", "de", "en"}
     assert phonetics._TRANSCRIBERS["es"] is spanish_to_ipa
     assert phonetics._TRANSCRIBERS["fr"] is french_to_ipa
+    assert phonetics._TRANSCRIBERS["de"] is german_to_ipa
+    assert phonetics._TRANSCRIBERS["en"] is english_to_ipa
     assert deterministic_ipa("hablar", " ES ") == "/aˈblaɾ/"
     assert deterministic_ipa("nation", " FR ") == "/nasjɔ̃/"
+    assert deterministic_ipa("Buch", " DE ") == "/buːx/"
+    assert deterministic_ipa("water", " EN ") == english_to_ipa("water")
     assert deterministic_ipa("hablar", None) is None
 
     # Inputs exceeding _MAX_CACHEABLE_INPUT_LEN bypass the LRU cache without error.
@@ -782,11 +790,11 @@ def test_phonetics_registry_dispatcher_and_decomposed_matchers(monkeypatch: pyte
     assert len(long_text) > phonetics._MAX_CACHEABLE_INPUT_LEN
     assert deterministic_ipa(long_text, "es") is None  # exceeds _MAX_IPA_LEN cleanly
 
-    # Registering a custom transcriber in _TRANSCRIBERS works without modifying ES/FR logic.
-    monkeypatch.setitem(phonetics._TRANSCRIBERS, "de", lambda text: "/buːx/" if text == "Buch" else None)
+    # Registering a custom transcriber in _TRANSCRIBERS works without modifying built-in logic.
+    monkeypatch.setitem(phonetics._TRANSCRIBERS, "it", lambda text: "/ˈlibro/" if text == "libro" else None)
     phonetics._deterministic_ipa_cached.cache_clear()
-    assert deterministic_ipa("Buch", "de") == "/buːx/"
-    assert deterministic_ipa("other", "de") is None
+    assert deterministic_ipa("libro", "it") == "/ˈlibro/"
+    assert deterministic_ipa("other", "it") is None
 
     # Decomposed ES & FR helpers behave predictably in isolation.
     assert es_mod._match_es_digraph("chico", 0, 5) == ((("tʃ", False, False),), 2)
@@ -844,3 +852,182 @@ We ordered **bonjour** (*hello*) and **mémoire** (*memory*). Nous aimons la lec
         application.lexicons.close()
         application.jobs.stop()
         application.store.close()
+
+
+# --------------------------------------------------------------------------- #
+# 7. German G2P, English offline IPA, French audited fixes & pronunciation notes
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_substrings"),
+    [
+        ("Buch", ("buːx",)),
+        ("Bücher", ("ˈbyːçɐ",)),
+        ("Haus", ("haʊs",)),
+        ("Häuser", ("ˈhɔʏzɐ",)),
+        ("Straße", ("ˈʃtʁaːsə",)),
+        ("Sprache", ("ˈʃpʁaːxə",)),
+        ("Tag", ("taːk",)),
+        ("Freund", ("fʁɔʏnt",)),
+        ("Schule", ("ʃuːlə",)),
+        ("nicht", ("nɪçt",)),
+        ("ich", ("ɪç",)),
+        ("verstehen", ("fɛɐˈ",)),
+        ("studieren", ("ˈiːʁən",)),
+        ("Bäckerei", ("bɛkəˈʁaɪ",)),
+    ],
+)
+def test_german_to_ipa_rules_and_normalization(word: str, expected_substrings: tuple[str, ...]) -> None:
+    ipa = german_to_ipa(word)
+    assert ipa is not None
+    assert normalize_ipa(ipa) == ipa
+    for sub in expected_substrings:
+        assert sub in ipa, f"Expected {sub!r} in german_to_ipa({word!r}) -> {ipa!r}"
+    assert deterministic_ipa(word, "de") == ipa
+
+
+def test_german_to_ipa_rejects_empty_and_non_latin() -> None:
+    assert german_to_ipa("") is None
+    assert german_to_ipa(None) is None
+    assert german_to_ipa("12345") is None
+    assert german_to_ipa("中文") is None
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_substrings"),
+    [
+        ("water", ("wɔtɚ",)),
+        ("thought", ("θɔt",)),
+        ("colonel", ("kɝnəl",)),
+        ("island", ("aɪlənd",)),
+        ("information", ("ɪnfɚˈmeɪʃən",)),
+        ("high-speed", ("haɪ", "spid")),
+        ("watched", ("t",)),
+        ("dogs", ("z",)),
+        ("watches", ("ɪz",)),
+        ("running", ("ɪŋ",)),
+    ],
+)
+def test_english_to_ipa_table_and_inflections(word: str, expected_substrings: tuple[str, ...]) -> None:
+    ipa = english_to_ipa(word)
+    assert ipa is not None
+    assert normalize_ipa(ipa) == ipa
+    for sub in expected_substrings:
+        assert sub in ipa, f"Expected {sub!r} in english_to_ipa({word!r}) -> {ipa!r}"
+    assert deterministic_ipa(word, "en") == ipa
+
+
+def test_english_to_ipa_returns_none_for_oov_and_non_latin() -> None:
+    assert english_to_ipa("Xyzzyplugh") is None
+    assert english_to_ipa("Qwertzuiop") is None
+    assert english_to_ipa("") is None
+    assert english_to_ipa(None) is None
+    assert english_to_ipa("日本語") is None
+
+
+def test_compiled_de_and_en_lexicons_meet_ipa_coverage_targets() -> None:
+    import sqlite3
+
+    lex_dir = Path(__file__).resolve().parents[3] / "lexicons"
+    de_total = de_ipa = 0
+    for db_path in sorted(lex_dir.glob("*-de.db")):
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            for (ipa,) in conn.execute("SELECT ipa FROM entries"):
+                de_total += 1
+                if ipa and normalize_ipa(ipa) == ipa:
+                    de_ipa += 1
+        finally:
+            conn.close()
+    assert de_total > 0 and de_ipa == de_total
+
+    en_total = en_ipa = 0
+    for db_path in sorted(lex_dir.glob("*-en.db")):
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            for (ipa,) in conn.execute("SELECT ipa FROM entries"):
+                en_total += 1
+                if ipa and normalize_ipa(ipa) == ipa:
+                    en_ipa += 1
+        finally:
+            conn.close()
+    assert en_total > 0 and (en_ipa / en_total) >= 0.95
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        ("chalutiers", "/ʃalytje/"),
+        ("entiers", "/ɑ̃tje/"),
+        ("feuillets", "/fœjɛ/"),
+        ("rochers", "/ʁɔʃe/"),
+        ("travers", "/tʁavɛʁ/"),
+        ("volontiers", "/vɔlɔ̃tje/"),
+        ("hiver", "/ivɛʁ/"),
+        ("l'hiver", "/livɛʁ/"),
+        ("dernier", "/dɛʁnje/"),
+        ("papier", "/papje/"),
+        ("quartier", "/kaʁtje/"),
+        ("pierre", "/pjɛʁ/"),
+        ("ancienne", "/ɑ̃sjɛn/"),
+        ("maintiennent", "/mɛ̃tjɛn/"),
+        ("corps", "/kɔʁ/"),
+        ("longtemps", "/lɔ̃tɑ̃/"),
+        ("printemps", "/pʁɛ̃tɑ̃/"),
+        ("compte", "/kɔ̃t/"),
+        ("expérience", "/ɛkspeʁjɑ̃s/"),
+        ("science", "/sjɑ̃s/"),
+        ("européen", "/œʁɔpeɛ̃/"),
+        ("chronique", "/kʁɔnik/"),
+        ("psychologie", "/psikɔlɔʒi/"),
+        ("technologie", "/tɛknɔlɔʒi/"),
+        ("initial", "/inisjal/"),
+        ("voyage", "/vwajaʒ/"),
+        ("citoyen", "/sitwajɛ̃/"),
+        ("payer", "/pɛje/"),
+        ("aujourd'hui", "/oʒuʁdɥi/"),
+    ],
+)
+def test_french_to_ipa_audited_rule_fixes(word: str, expected_ipa: str) -> None:
+    ipa = french_to_ipa(word)
+    assert ipa == expected_ipa, f"french_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+def test_french_pronunciation_notes_and_lexicon_hygiene() -> None:
+    import sqlite3
+
+    for word in ("aujourd'hui", "longtemps", "chalutiers", "compte", "l'hiver", "science"):
+        note = french_pronunciation_note(word)
+        assert note is not None
+        assert 1 <= len(note.split()) <= 12
+        assert deterministic_pronunciation_note(word, "fr") == note
+
+    assert deterministic_pronunciation_note("hablar", "es") is None
+    assert deterministic_pronunciation_note("Buch", "de") is None
+    assert french_pronunciation_note("") is None
+    assert french_pronunciation_note("中文") is None
+
+    lex_dir = Path(__file__).resolve().parents[3] / "lexicons"
+    for db_path in sorted(lex_dir.glob("*-fr.db")):
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            split_rows = conn.execute(
+                "SELECT term FROM entries WHERE term IN ('aujourd', 'hui')"
+            ).fetchall()
+            assert not split_rows, f"Found split aujourd/hui rows in {db_path.name}: {split_rows}"
+            if db_path.name == "en-fr.db":
+                row = conn.execute(
+                    "SELECT ipa, pronunciation_note FROM entries WHERE term = \"aujourd'hui\""
+                ).fetchone()
+                assert row is not None
+                assert row[0] == "/oʒuʁdɥi/"
+                assert row[1] and len(row[1].split()) <= 12
+                total, with_notes = conn.execute(
+                    "SELECT COUNT(*), SUM(CASE WHEN pronunciation_note != '' THEN 1 ELSE 0 END) FROM entries"
+                ).fetchone()
+                assert total > 0 and with_notes == total
+        finally:
+            conn.close()
+
