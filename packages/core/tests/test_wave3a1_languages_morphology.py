@@ -202,6 +202,32 @@ def test_japanese_korean_french_spanish_morphological_probes() -> None:
     assert spanish_stem("dijo") == spanish_stem("decir")
     assert spanish_stem("busqué") == spanish_stem("buscar")
 
+    # German: bare lemmas preserved, irregular plurals match singular fixed points, early ß->ss.
+    from app.languages import german_stem
+
+    assert german_stem("Haus") == "haus"
+    assert german_stem("Hauses") == german_stem("Haus")
+    assert german_stem("Häuser") == german_stem("Haus")
+    assert german_stem("Licht") == "licht"
+    assert german_stem("Lichter") == german_stem("Licht")
+    assert german_stem("klein") == "klein"
+    assert german_stem("kleine") == german_stem("klein")
+    assert german_stem("Stadt") == "stadt"
+    assert german_stem("Städte") == german_stem("Stadt")
+    assert german_stem("Mann") == "mann"
+    assert german_stem("Männer") == german_stem("Mann")
+    assert german_stem("Buch") == "buch"
+    assert german_stem("Bücher") == german_stem("Buch")
+    assert german_stem("gut") == "gut"
+    assert german_stem("besser") == german_stem("gut")
+    assert german_stem("groß") == "gross"
+    assert german_stem("gross") == german_stem("groß")
+    assert german_stem("große") == german_stem("groß")
+    assert german_stem("großen") == german_stem("groß")
+    assert german_stem("heiß") == "heiss"
+    assert german_stem("heiss") == german_stem("heiß")
+    assert german_stem("Straße") == german_stem("Strasse")
+
     # Non-regression on is_inflection.
     assert ES_PROFILE.is_inflection("hablando", "hablar") is True
     assert ES_PROFILE.is_inflection("rápidamente", "rápido") is False

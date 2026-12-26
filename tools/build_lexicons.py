@@ -48,6 +48,7 @@ from app.languages import (  # noqa: E402
     canonical_pair_id,
     create_pair,
     deterministic_ipa,
+    deterministic_pronunciation_note,
     get_pair,
 )
 
@@ -463,6 +464,8 @@ def _resolve_reading_aids(
                 reading = aid_val
     if not ipa:
         ipa = deterministic_ipa(term, code) or ""
+    if not pronunciation_note:
+        pronunciation_note = deterministic_pronunciation_note(term, code) or ""
     return reading.strip(), hanja.strip(), ipa.strip(), pronunciation_note.strip()
 
 

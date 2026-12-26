@@ -18,8 +18,11 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable
 
+from .de import _german_to_raw_ipa, german_to_ipa
+from .en import _english_to_raw_ipa, english_to_ipa
 from .es import _spanish_to_raw_ipa, spanish_to_ipa
 from .fr import _french_to_raw_ipa, french_to_ipa
+from .fr_notes import french_pronunciation_note
 from .ipa import _VALID_IPA_RE, _is_valid_ipa_char, normalize_ipa
 
 Transcriber = Callable[[str | None], str | None]
@@ -27,11 +30,19 @@ Transcriber = Callable[[str | None], str | None]
 _TRANSCRIBERS: dict[str, Transcriber] = {
     "es": spanish_to_ipa,
     "fr": french_to_ipa,
+    "de": german_to_ipa,
+    "en": english_to_ipa,
 }
 
 _RAW_FOR_BUILTIN: dict[Transcriber, Transcriber] = {
     spanish_to_ipa: _spanish_to_raw_ipa,
     french_to_ipa: _french_to_raw_ipa,
+    german_to_ipa: _german_to_raw_ipa,
+    english_to_ipa: _english_to_raw_ipa,
+}
+
+_PRONUNCIATION_NOTERS: dict[str, Transcriber] = {
+    "fr": french_pronunciation_note,
 }
 
 _MAX_CACHEABLE_INPUT_LEN = 256
@@ -65,6 +76,24 @@ def deterministic_ipa(text: str | None, lang_code: str | None) -> str | None:
     return _deterministic_ipa_cached(text, code)
 
 
+@functools.lru_cache(maxsize=8192)
+def _deterministic_note_cached(text: str, lang_code: str) -> str | None:
+    noter = _PRONUNCIATION_NOTERS.get(lang_code)
+    return noter(text) if noter is not None else None
+
+
+def deterministic_pronunciation_note(text: str | None, lang_code: str | None) -> str | None:
+    """Return a concise deterministic pronunciation note for supported languages."""
+    if not text or not isinstance(text, str) or not lang_code or not isinstance(lang_code, str):
+        return None
+    code = lang_code.strip().lower()
+    if code not in _PRONUNCIATION_NOTERS:
+        return None
+    if len(text) > _MAX_CACHEABLE_INPUT_LEN:
+        return _PRONUNCIATION_NOTERS[code](text)
+    return _deterministic_note_cached(text, code)
+
+
 def resolve_surface_ipa(
     raw_ipa: str | None,
     *,
@@ -85,7 +114,11 @@ __all__ = [
     "_VALID_IPA_RE",
     "_is_valid_ipa_char",
     "deterministic_ipa",
+    "deterministic_pronunciation_note",
+    "english_to_ipa",
+    "french_pronunciation_note",
     "french_to_ipa",
+    "german_to_ipa",
     "normalize_ipa",
     "resolve_surface_ipa",
     "spanish_to_ipa",

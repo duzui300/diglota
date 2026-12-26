@@ -9,7 +9,12 @@ from collections.abc import Callable
 from typing import Any
 
 from ..glossary import Glossary
-from ..languages import LanguagePair, get_pair_or_default, resolve_surface_ipa
+from ..languages import (
+    LanguagePair,
+    deterministic_pronunciation_note,
+    get_pair_or_default,
+    resolve_surface_ipa,
+)
 from ..lexicon import LexiconManager
 from ..library import Library
 from ..llm import LLMError
@@ -102,6 +107,7 @@ class LookupService:
         *,
         term: str,
         pair: LanguagePair,
+        exact_surface: bool = True,
     ) -> dict[str, Any]:
         raw_ipa = payload.get("ipa")
         resolved = resolve_surface_ipa(
@@ -114,6 +120,12 @@ class LookupService:
             payload["ipa"] = resolved
         else:
             payload.pop("ipa", None)
+        if exact_surface:
+            raw_note = payload.get("pronunciation_note")
+            if not (isinstance(raw_note, str) and raw_note.strip()):
+                note = deterministic_pronunciation_note(term, pair.target.code)
+                if note:
+                    payload["pronunciation_note"] = note
         return payload
 
     def _from_cache(
@@ -138,14 +150,17 @@ class LookupService:
 
         cleaned_hit = {k: v for k, v in hit.items() if k != "_surface"}
         out = {"term": term, **cleaned_hit, "instant": True, "model": False}
+        is_exact = exact_surface
         if not exact_surface:
             cached_surface = str(hit.get("_surface") or hit.get("display") or hit.get("term") or "").strip()
             term_lower, _ = self._normalize_term(term, pair=pair)
             cached_lower = self._normalize_term(cached_surface, pair=pair)[0] if cached_surface else ""
-            if not cached_lower or cached_lower != term_lower:
+            if cached_lower and cached_lower == term_lower:
+                is_exact = True
+            else:
                 out.pop("ipa", None)
                 out.pop("pronunciation_note", None)
-        return self._apply_surface_ipa(out, term=term, pair=pair)
+        return self._apply_surface_ipa(out, term=term, pair=pair, exact_surface=is_exact)
 
     def _normalize_term(self, term: str, *, pair: LanguagePair | None = None) -> tuple[str, str]:
         cleaned = term.strip(" \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-")
@@ -253,10 +268,11 @@ class LookupService:
         if entry is not None:
             out = {"term": term, **entry.to_dict(), "instant": True, "model": False}
             entry_lower, _ = self._normalize_term(entry.term, pair=resolved_pair)
-            if entry_lower != lower:
+            is_exact = entry_lower == lower
+            if not is_exact:
                 out.pop("ipa", None)
                 out.pop("pronunciation_note", None)
-            return self._apply_surface_ipa(out, term=term, pair=resolved_pair)
+            return self._apply_surface_ipa(out, term=term, pair=resolved_pair, exact_surface=is_exact)
 
         lex_entry = self._lexicons.lookup(term, pair=resolved_pair)
         if lex_entry is not None:

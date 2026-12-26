@@ -17,14 +17,10 @@ import re
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, Protocol
 
-from .prompts import (
-    translation_system_prompt as _translation_system_prompt,
-)
-from .prompts import (
-    tutor_system_prompt as _tutor_system_prompt,
-)
+from .prompts import translation_system_prompt as _translation_system_prompt
+from .prompts import tutor_system_prompt as _tutor_system_prompt
 from .scripts import script_predicate
 from .segmenters import (
     CrossScriptSegmenter,
@@ -48,9 +44,42 @@ from .text import (
 _script_predicate = script_predicate
 
 
-# --------------------------------------------------------------------------- #
-# Language profile
-# --------------------------------------------------------------------------- #
+class WordMatch(Protocol):
+    """Minimal match interface returned by :meth:`LanguageProfile.word_matches`."""
+
+    def start(self, group: int = 0, /) -> int: ...
+    def end(self, group: int = 0, /) -> int: ...
+    def span(self, group: int = 0, /) -> tuple[int, int]: ...
+    def group(self, group: Literal[0] = 0, /) -> str: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TokenMatch:
+    """Lightweight match object avoiding per-token regex compilation for CJK tokenizers."""
+
+    _text: str
+    _start: int
+    _end: int
+
+    def _check_group(self, group: int) -> None:
+        if group != 0:
+            raise IndexError("no such group")
+
+    def start(self, group: int = 0, /) -> int:
+        self._check_group(group)
+        return self._start
+
+    def end(self, group: int = 0, /) -> int:
+        self._check_group(group)
+        return self._end
+
+    def span(self, group: int = 0, /) -> tuple[int, int]:
+        self._check_group(group)
+        return (self._start, self._end)
+
+    def group(self, group: int = 0, /) -> str:
+        self._check_group(group)
+        return self._text
 
 
 @dataclass(frozen=True)
@@ -65,28 +94,18 @@ class ReadingAid:
     modes: tuple[str, ...] = ("adaptive", "all", "off")
     prompt_hint: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "id": self.id,
-            "label": self.label,
-            "kind": self.kind,
-            "default_mode": self.default_mode,
-            "applies_to": self.applies_to,
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "label": self.label, "kind": self.kind,
+            "default_mode": self.default_mode, "applies_to": self.applies_to,
             "modes": list(self.modes),
         }
+
+    def to_dict(self) -> dict[str, Any]:
+        out = self.to_summary_dict()
         if self.prompt_hint:
             out["prompt_hint"] = self.prompt_hint
         return out
-
-    def to_summary_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "label": self.label,
-            "kind": self.kind,
-            "default_mode": self.default_mode,
-            "applies_to": self.applies_to,
-            "modes": list(self.modes),
-        }
 
 
 @dataclass(frozen=True)
@@ -191,11 +210,11 @@ class LanguageProfile:
             return self.tokenizer(text or "")
         return self._word_re.findall(text or "")
 
-    def word_matches(self, text: str) -> Sequence[re.Match[str]]:
+    def word_matches(self, text: str) -> Sequence[WordMatch]:
         source = text or ""
         if self.tokenizer is None:
             return list(self._word_re.finditer(source))
-        matches: list[re.Match[str]] = []
+        matches: list[WordMatch] = []
         cursor = 0
         for token in self.tokenizer(source):
             if not token:
@@ -203,10 +222,9 @@ class LanguageProfile:
             pos = source.find(token, cursor)
             if pos < 0:
                 continue
-            hit = re.compile(re.escape(token)).match(source, pos)
-            if hit is not None:
-                matches.append(hit)
-                cursor = hit.end()
+            end = pos + len(token)
+            matches.append(TokenMatch(token, pos, end))
+            cursor = end
         return matches
 
     def split_sentences(self, text: str) -> list[str]:
@@ -269,39 +287,26 @@ class LanguageProfile:
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
-            "code": self.code,
-            "name": self.name,
-            "native_name": self.native_name,
-            "script": self.script,
-            "direction": self.direction,
-            "word_spaced": self.word_spaced,
-            "min_word_length": self.min_word_length,
-            "min_stem_length": self.min_stem_length,
-            "tts_locales": list(self.tts_locales),
-            "tts_rate": self.tts_rate,
+            "code": self.code, "name": self.name, "native_name": self.native_name,
+            "script": self.script, "direction": self.direction, "word_spaced": self.word_spaced,
+            "min_word_length": self.min_word_length, "min_stem_length": self.min_stem_length,
+            "tts_locales": list(self.tts_locales), "tts_rate": self.tts_rate,
             "reading_aids": [aid.to_summary_dict() for aid in self.reading_aids],
         }
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "code": self.code,
-            "name": self.name,
-            "native_name": self.native_name,
-            "script": self.script,
-            "direction": self.direction,
-            "word_spaced": self.word_spaced,
-            "cased": self.cased,
-            "nouns_capitalized": self.nouns_capitalized,
+            "code": self.code, "name": self.name, "native_name": self.native_name,
+            "script": self.script, "direction": self.direction, "word_spaced": self.word_spaced,
+            "cased": self.cased, "nouns_capitalized": self.nouns_capitalized,
             "proficiency_scale": self.proficiency_scale,
             "proficiency_levels": list(self.proficiency_levels),
-            "min_word_length": self.min_word_length,
-            "min_stem_length": self.min_stem_length,
+            "min_word_length": self.min_word_length, "min_stem_length": self.min_stem_length,
             "min_source_length": self.min_source_length,
             "derived_suffixes": list(self.derived_suffixes),
             "abbreviations": list(self.abbreviations),
             "stem_rules": dict(self.stem_rules),
-            "tts_locales": list(self.tts_locales),
-            "tts_rate": self.tts_rate,
+            "tts_locales": list(self.tts_locales), "tts_rate": self.tts_rate,
             "reading_aids": [aid.to_dict() for aid in self.reading_aids],
             "accent_chars": "".join(
                 sorted(self.accent_chars, key=lambda ch: (not ch.islower(), not ch.isalpha(), ch))
@@ -425,19 +430,9 @@ class LanguagePair:
 
 
 __all__ = [
-    "CrossScriptSegmenter",
-    "DiglotSegmenter",
-    "HanOverlapSegmenter",
-    "LanguagePair",
-    "LanguageProfile",
-    "ReadingAid",
-    "SameScriptHMMSegmenter",
-    "_script_predicate",
-    "default_content_word",
-    "default_head_word",
-    "fold_text",
-    "script_predicate",
-    "slugify_text",
-    "union_word_patterns",
-    "viterbi_decode",
+    "CrossScriptSegmenter", "DiglotSegmenter", "HanOverlapSegmenter",
+    "LanguagePair", "LanguageProfile", "ReadingAid", "SameScriptHMMSegmenter",
+    "TokenMatch", "WordMatch", "_script_predicate", "default_content_word",
+    "default_head_word", "fold_text", "script_predicate", "slugify_text",
+    "union_word_patterns", "viterbi_decode",
 ]
