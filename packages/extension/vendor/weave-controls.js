@@ -77,7 +77,12 @@ export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target
     <p class="import-preview" id="import-preview" role="status" aria-live="polite"></p>`;
 }
 
-export function bindWeaveControls(root, options, choice, { fetchPreview, onChange, extraBody = {}, targetLang = '' } = {}) {
+export function bindWeaveControls(
+  root,
+  options,
+  choice,
+  { fetchPreview, onChange, extraBody = {}, targetLang = '', initialPreview = null } = {},
+) {
   if (!root) return { refresh: async () => {} };
 
   let previewSeq = 0;
@@ -98,6 +103,15 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
     }
   };
 
+  const applyPreview = (preview) => {
+    if (!preview) return;
+    const box = $('#import-preview', root);
+    if (box && preview.description !== undefined) box.textContent = preview.description;
+    if (typeof preview.ratio === 'number') {
+      syncRatioUi(Math.round(preview.ratio * 100));
+    }
+  };
+
   const refresh = async () => {
     const seq = ++previewSeq;
     if (typeof fetchPreview === 'function') {
@@ -109,13 +123,7 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
           ...extraBody,
         });
         if (seq !== previewSeq) return;
-        if (preview) {
-          const box = $('#import-preview', root);
-          if (box && preview.description !== undefined) box.textContent = preview.description;
-          if (typeof preview.ratio === 'number') {
-            syncRatioUi(Math.round(preview.ratio * 100));
-          }
-        }
+        applyPreview(preview);
       } catch (err) {
         logWarn('weave-controls', 'Import preview request failed', err);
       }
@@ -180,6 +188,10 @@ export function bindWeaveControls(root, options, choice, { fetchPreview, onChang
     });
   }
 
-  refresh();
+  if (initialPreview) {
+    applyPreview(initialPreview);
+  } else {
+    refresh();
+  }
   return { refresh };
 }

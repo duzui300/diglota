@@ -29,7 +29,6 @@ export {
   setLanguagePair,
   setTargetLang,
   setTargetTextAttrs,
-  syncLanguageLabels,
   targetCode,
   targetDirAttr,
   targetDirection,

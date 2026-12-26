@@ -234,6 +234,32 @@ def import_options() -> dict[str, Any]:
     return levels.options(pair=get_app().active_pair)
 
 
+def _build_import_preview(
+    application: App,
+    *,
+    level: str | None,
+    ratio: float | None,
+    weave: str | None,
+    subject: str | None,
+) -> dict[str, Any]:
+    chosen = resolve_level(level)
+    grain = resolve_weave(weave)
+    amount = clamp_ratio(ratio, chosen)
+    return {
+        "level": chosen.code,
+        "ratio": amount,
+        "weave": grain.code,
+        "weave_name": grain.name,
+        "description": levels.describe(
+            chosen,
+            amount,
+            grain,
+            what=(subject or "article").strip(),
+            pair=application.active_pair,
+        ),
+    }
+
+
 @router.post("/api/import/pair", response_model=ImportPairResponse)
 def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
     """Switch the active language pair (narrow route also allowed for Clipper)."""
@@ -255,29 +281,40 @@ def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
     resolved = registry.get(pair_id)
     application.settings.update_saved({"active_pair": resolved.id})
     application.reload_models()
+    wants_preview = any(
+        value is not None for value in (body.level, body.ratio, body.weave, body.subject)
+    )
+    preview = (
+        _build_import_preview(
+            application,
+            level=body.level,
+            ratio=body.ratio,
+            weave=body.weave,
+            subject=body.subject,
+        )
+        if wants_preview
+        else None
+    )
     return {
         "ok": True,
         "active_pair": application.active_pair.id,
         "language": application.active_pair.to_dict(),
+        "weave_ready": bool(application.settings.resolve_llm("weave").ready),
+        "options": levels.options(pair=application.active_pair),
+        "preview": preview,
     }
 
 
 @router.post("/api/import/preview", response_model=ImportPreviewResponse)
 def import_preview(body: PreviewBody) -> dict[str, Any]:
     application = get_app()
-    chosen = resolve_level(body.level)
-    grain = resolve_weave(body.weave)
-    amount = clamp_ratio(body.ratio, chosen)
-    return {
-        "level": chosen.code,
-        "ratio": amount,
-        "weave": grain.code,
-        "weave_name": grain.name,
-        "description": levels.describe(
-            chosen, amount, grain, what=(body.subject or "article").strip(),
-            pair=application.active_pair,
-        ),
-    }
+    return _build_import_preview(
+        application,
+        level=body.level,
+        ratio=body.ratio,
+        weave=body.weave,
+        subject=body.subject,
+    )
 
 
 def _origin(application: App, entry: LibraryEntry) -> str:

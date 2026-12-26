@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ..languages import LanguagePair
+from ..languages import LanguagePair, is_pure_kana, script_predicate
 
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.S)
 _ITALIC_GLOSS_RE = re.compile(r"\(\*(.+?)\*\)")
@@ -19,9 +19,27 @@ _SUP_RE = re.compile(r"<sup>(.*?)</sup>", re.S)
 
 # Placeholders are smuggled through word segmentation as single opaque tokens.
 _PLACEHOLDER_RE = re.compile("\x00([BGA])(\\d+)\x00")
+_BOLD_PLACEHOLDER_RE = re.compile("\x00B\\d+\x00")
 _GLOSS_PLACEHOLDER_RE = re.compile("\x00G\\d+\x00")
+_RUBY_PLACEHOLDER_RE = re.compile("\x00A\\d+\x00")
 _UNIT_SPLIT = re.compile("(\\s+|\x00[BGA]\\d+\x00)")
 _HAS_WORD_CHAR_RE = re.compile(r"[^\W_]", re.UNICODE)
+_HAN_PUNCT_SPLIT_RE = re.compile(r"([。！？；：、，…]+[」』”\"'’)\]]*)")
+
+
+def _is_han_overlap_pair(pair: LanguagePair) -> bool:
+    return {pair.base.script, pair.target.script} == {"cjk", "kana"}
+
+
+def _score_reading_aid(aid: str, pair: LanguagePair) -> float:
+    """Score a ruby reading aid for Han-overlap pairs (kana -> ja, Latin pinyin -> zh)."""
+    if not aid or not _is_han_overlap_pair(pair):
+        return 0.0
+    if any(is_pure_kana(ch) for ch in aid):
+        return 2.5 if pair.target.script == "kana" else -2.5
+    if any(script_predicate("latin")(ch) for ch in aid):
+        return 2.5 if pair.target.script == "cjk" else -2.5
+    return 0.0
 
 
 def _strip_links(text: str) -> str:

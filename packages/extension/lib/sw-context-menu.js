@@ -7,12 +7,56 @@ import { logWarn } from '../vendor/diag.js';
 import { cleanJobTitle } from '../vendor/job-card.js';
 import { isActiveJobStatus } from '../vendor/job-status.js';
 import { countSelectionWords } from '../vendor/text-utils.js';
-import { capSourceUrl, capText, capTitleHint } from './payload.js';
+import { capSourceUrl, capTextWithMeta, capTitleHint } from './payload.js';
 import { isWeaveReady, MIN_SELECTION_WORDS, targetLabelFromStatus } from './contracts.js';
 import { submitImportAndTrack } from './import-pipeline.js';
 
 export const MENU_PAGE = 'diglota-weave-page';
 export const MENU_SELECTION = 'diglota-weave-selection';
+
+/**
+ * Self-contained page-context helper injected via chrome.scripting.executeScript.
+ * Must NOT reference outer imports or closures.
+ */
+export function readRubyStrippedSelection() {
+  const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function'
+    ? window.getSelection()
+    : null;
+  if (!sel) return '';
+  if (
+    typeof sel.rangeCount === 'number'
+    && sel.rangeCount > 0
+    && typeof sel.getRangeAt === 'function'
+    && typeof document !== 'undefined'
+    && typeof document.createElement === 'function'
+  ) {
+    try {
+      const container = document.createElement('div');
+      for (let i = 0; i < sel.rangeCount; i += 1) {
+        const range = sel.getRangeAt(i);
+        if (range && typeof range.cloneContents === 'function') {
+          container.appendChild(range.cloneContents());
+        }
+      }
+      if (typeof container.querySelectorAll === 'function') {
+        const rubyNodes = container.querySelectorAll('rt, rp');
+        for (let i = 0; i < rubyNodes.length; i += 1) {
+          const el = rubyNodes[i];
+          if (el && typeof el.remove === 'function') {
+            el.remove();
+          } else if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
+            el.parentNode.removeChild(el);
+          }
+        }
+      }
+      const cleaned = String(container.innerText || container.textContent || '').trim();
+      if (cleaned) return cleaned;
+    } catch {
+      // Fall through to sel.toString() when range cloning is unavailable.
+    }
+  }
+  return String(typeof sel.toString === 'function' ? sel.toString() : '').trim();
+}
 
 export function registerContextMenus(chromeApi) {
   chromeApi.contextMenus.removeAll(() => {
@@ -38,7 +82,7 @@ async function buildSelectionBody({ chromeApi, info, tab, choice, notify, logWar
     }
     const injected = await chromeApi.scripting.executeScript({
       target,
-      func: () => (window.getSelection ? String(window.getSelection().toString() || '') : ''),
+      func: readRubyStrippedSelection,
     });
     const liveText = injected && injected[0] && typeof injected[0].result === 'string'
       ? injected[0].result
@@ -61,13 +105,17 @@ async function buildSelectionBody({ chromeApi, info, tab, choice, notify, logWar
     );
     return null;
   }
+  const capped = capTextWithMeta(selectionText);
   return {
-    text: capText(selectionText),
-    source_url: capSourceUrl(tab.url),
-    title_hint: capTitleHint(tab.title),
-    level: choice.level,
-    ratio: choice.ratio,
-    weave: choice.weave,
+    body: {
+      text: capped.text,
+      source_url: capSourceUrl(tab.url),
+      title_hint: capTitleHint(tab.title),
+      level: choice.level,
+      ratio: choice.ratio,
+      weave: choice.weave,
+    },
+    truncated: capped.truncated,
   };
 }
 
@@ -98,14 +146,18 @@ async function buildPageBody({ chromeApi, tab, choice, notify }) {
   }
 
   const useHtml = Boolean(captured.html);
+  const cappedFallback = useHtml ? { text: null, truncated: false } : capTextWithMeta(captured.fallbackText);
   return {
-    html: useHtml ? captured.html : null,
-    text: useHtml ? null : capText(captured.fallbackText),
-    source_url: capSourceUrl(captured.url),
-    title_hint: capTitleHint(captured.title || tab.title),
-    level: choice.level,
-    ratio: choice.ratio,
-    weave: choice.weave,
+    body: {
+      html: useHtml ? captured.html : null,
+      text: cappedFallback.text,
+      source_url: capSourceUrl(captured.url),
+      title_hint: capTitleHint(captured.title || tab.title),
+      level: choice.level,
+      ratio: choice.ratio,
+      weave: choice.weave,
+    },
+    truncated: Boolean(captured.truncated || cappedFallback.truncated),
   };
 }
 
@@ -151,10 +203,11 @@ export function createContextMenuWeaveHandler({
     const activePair = found.status?.active_pair || found.status?.language_pair || null;
     const client = createApiClientImpl({ baseUrl: found.baseUrl });
 
-    const body = info.menuItemId === MENU_SELECTION
+    const built = info.menuItemId === MENU_SELECTION
       ? await buildSelectionBody({ chromeApi, info, tab, choice, notify: jobsManager.notify, logWarnImpl })
       : await buildPageBody({ chromeApi, tab, choice, notify: jobsManager.notify });
-    if (!body) return;
+    if (!built) return;
+    const { body, truncated } = built;
 
     let result;
     try {
@@ -179,10 +232,14 @@ export function createContextMenuWeaveHandler({
 
     const { job } = result;
     if (isActiveJobStatus(job.status)) {
+      const title = cleanJobTitle(job.title || body.title_hint || 'Current page').slice(0, 120);
+      const message = truncated
+        ? `${title} (truncated due to length)`
+        : title;
       await jobsManager.notify(
         `diglota-started:${job.id}`,
         'Weaving in Diglota',
-        cleanJobTitle(job.title || body.title_hint || 'Current page').slice(0, 120),
+        message,
       );
     }
   };

@@ -9,13 +9,13 @@ def _is_cjk(ch: str) -> bool:
     return ("\u4e00" <= ch <= "\u9fff") or ("\u3400" <= ch <= "\u4dbf")
 
 
+def is_pure_kana(ch: str) -> bool:
+    """Return True for Hiragana, Katakana, and Japanese-specific marks (excluding shared Han)."""
+    return ("\u3040" <= ch <= "\u30ff") or ch in ("\u3005", "\u30fc")
+
+
 def _is_kana(ch: str) -> bool:
-    return (
-        ("\u3040" <= ch <= "\u30ff")
-        or ("\u4e00" <= ch <= "\u9fff")
-        or ("\u3400" <= ch <= "\u4dbf")
-        or ch in ("\u3005", "\u30fc")
-    )
+    return is_pure_kana(ch) or _is_cjk(ch)
 
 
 def _is_hangul(ch: str) -> bool:
