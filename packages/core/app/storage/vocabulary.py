@@ -36,10 +36,36 @@ END"""
 
 _WORD_SORT_ORDER_SQL: dict[str, str] = {
     "recent": "w.created_at DESC, w.id DESC",
-    "alpha": "diglot_fold(COALESCE(w.term, '')) ASC, w.id DESC",
+    "alpha": "w.term_folded ASC, w.id DESC",
     "due": f"CASE WHEN ({_STAGE_CASE_SQL}) = '{srs.NEW}' THEN 1 ELSE 0 END ASC, COALESCE(c.due_at, '9999') ASC, w.id DESC",
     "stuck": "COALESCE(c.lapses, 0) DESC, COALESCE(c.interval_days, 0.0) ASC, w.id DESC",
 }
+
+_CARDS_SORT_ORDER_SQL: dict[str, str] = {
+    "due": (
+        f"(CASE WHEN c.interval_days < {srs.MATURE_INTERVAL_DAYS} AND c.reps = 0 "
+        f"AND c.state NOT IN ('{srs.STATE_LEARNING}', '{srs.STATE_RELEARNING}') "
+        "THEN 1 ELSE 0 END) ASC, c.due_at ASC, c.word_id DESC"
+    ),
+    "stuck": "c.lapses DESC, c.interval_days ASC, c.word_id DESC",
+}
+
+_GLOSSARY_WORD_FIELDS = (
+    "id",
+    "term",
+    "lemma",
+    "gloss",
+    "pos",
+    "reading",
+    "hanja",
+    "ipa",
+    "pronunciation_note",
+    "language_pair",
+)
+
+
+def _glossary_word_payload(data: dict[str, Any]) -> dict[str, Any]:
+    return {field: data.get(field) for field in _GLOSSARY_WORD_FIELDS}
 
 
 def _escape_like(text: str) -> str:
@@ -93,17 +119,26 @@ class VocabularyRepo:
         *,
         on_change: Callable[[str | None], Any] | None = None,
         on_vocab_change: Callable[[str | None], Any] | None = None,
+        on_vocab_delta: Callable[[str | None, dict[str, Any] | None], Any] | None = None,
     ) -> None:
         self._db = db
         self._on_change = on_change
         self._on_vocab_change = on_vocab_change
+        self._on_vocab_delta = on_vocab_delta
 
     def _notify_change(self, language_pair: str | None = None) -> None:
         if self._on_change is not None:
             self._on_change(language_pair)
 
-    def _notify_vocab_change(self, language_pair: str | None = None) -> None:
-        if self._on_vocab_change is not None:
+    def _notify_vocab_change(
+        self,
+        language_pair: str | None = None,
+        *,
+        delta: dict[str, Any] | None = None,
+    ) -> None:
+        if self._on_vocab_delta is not None:
+            self._on_vocab_delta(language_pair, delta)
+        elif self._on_vocab_change is not None:
             self._on_vocab_change(language_pair)
         self._notify_change(language_pair)
 
@@ -127,6 +162,7 @@ class VocabularyRepo:
         """Save a word and create its recall card (idempotent and race-safe)."""
         key = (lemma or term).strip().lower()
         clean_term = term.strip()
+        term_folded = fold_text(clean_term)
         stamp = now_iso()
         serialized_runs = _serialize_context_runs(context_runs)
         search_text = build_word_search_text(
@@ -183,19 +219,22 @@ class VocabularyRepo:
                     backfilled = True
                 data = dict(existing)
                 data.pop("search_text", None)
+                data.pop("term_folded", None)
                 data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
             else:
                 cursor = conn.execute(
                     """INSERT INTO words (
                            lemma, term, gloss, pos, note,
                            reading, hanja, ipa, pronunciation_note,
-                           article_slug, context, context_runs, created_at, language_pair, search_text
+                           article_slug, context, context_runs, created_at,
+                           language_pair, search_text, term_folded
                        )
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         key, clean_term, gloss, pos, note,
                         reading, hanja, ipa, pronunciation_note,
-                        article_slug, context, serialized_runs, stamp, language_pair, search_text,
+                        article_slug, context, serialized_runs, stamp,
+                        language_pair, search_text, term_folded,
                     ),
                 )
                 word_id = cursor.lastrowid
@@ -206,9 +245,17 @@ class VocabularyRepo:
                 row = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
                 data = dict(row)
                 data.pop("search_text", None)
+                data.pop("term_folded", None)
                 data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
         if existing is None or backfilled:
-            self._notify_vocab_change(language_pair)
+            self._notify_vocab_change(
+                language_pair,
+                delta={
+                    "op": "upsert",
+                    "word_id": int(data["id"]),
+                    "word": _glossary_word_payload(data),
+                },
+            )
         return data
 
     @staticmethod
@@ -239,16 +286,62 @@ class VocabularyRepo:
         where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         return where_sql, params
 
+    def _all_words_have_recall_cards(self, language_pair: str) -> bool:
+        word_cnt = int(
+            self._db.conn.execute(
+                "SELECT COUNT(*) FROM words WHERE language_pair = ?",
+                (language_pair,),
+            ).fetchone()[0]
+        )
+        card_cnt = int(
+            self._db.conn.execute(
+                "SELECT COUNT(*) FROM cards WHERE language_pair = ? AND kind = 'recall'",
+                (language_pair,),
+            ).fetchone()[0]
+        )
+        return word_cnt == card_cnt
+
     def list_words(
         self, *, limit: int = 500, offset: int = 0, search: str | None = None,
         article_slugs: Sequence[str] | None = None, stage: str | None = None,
         sort: str | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID, include_preview: bool = True,
     ) -> list[dict[str, Any]]:
+        sort_key = (sort or "").strip().lower()
+        stage_key = (stage or "").strip().lower()
+        has_stage_filter = bool(stage_key and stage_key != "all")
+        has_search_filter = bool((search or "").strip()) or bool(
+            [s for s in (article_slugs or ()) if s]
+        )
+        bounded_limit = max(1, int(limit))
+        bounded_offset = max(0, int(offset))
+
+        if (
+            language_pair
+            and sort_key in _CARDS_SORT_ORDER_SQL
+            and not has_stage_filter
+            and not has_search_filter
+            and self._all_words_have_recall_cards(language_pair)
+        ):
+            cards_order = _CARDS_SORT_ORDER_SQL[sort_key]
+            sql = f"""
+                SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
+                       c.reps, c.lapses, c.last_review, c.due_at
+                  FROM cards c
+                  JOIN words w ON w.id = c.word_id
+                 WHERE c.language_pair = ? AND c.kind = 'recall'
+                 ORDER BY {cards_order} LIMIT ? OFFSET ?
+            """
+            return [
+                self._word_row(row, include_preview=include_preview)
+                for row in self._db.conn.execute(
+                    sql, (language_pair, bounded_limit, bounded_offset)
+                )
+            ]
+
         where_sql, params = self._word_filter_clause(
             language_pair=language_pair, search=search, article_slugs=article_slugs, stage=stage
         )
-        sort_key = (sort or "").strip().lower()
         order_sql = _WORD_SORT_ORDER_SQL.get(sort_key, _WORD_SORT_ORDER_SQL["recent"])
         sql = f"""
             SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
@@ -257,9 +350,61 @@ class VocabularyRepo:
             {where_sql}
              ORDER BY {order_sql} LIMIT ? OFFSET ?
         """
-        params.extend([max(1, int(limit)), max(0, int(offset))])
+        params.extend([bounded_limit, bounded_offset])
         return [
             self._word_row(row, include_preview=include_preview)
+            for row in self._db.conn.execute(sql, params)
+        ]
+
+    def list_deck_terms(
+        self,
+        *,
+        limit: int = 2000,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
+        """Return lightweight ``(term, lemma)`` rows for coverage and taught-word checks."""
+        where_sql = " WHERE language_pair = ?" if language_pair else ""
+        params: list[Any] = [language_pair] if language_pair else []
+        params.append(max(1, int(limit)))
+        sql = f"""
+            SELECT term, lemma
+              FROM words
+            {where_sql}
+             ORDER BY created_at DESC, id DESC LIMIT ?
+        """
+        return [
+            {"term": row[0], "lemma": row[1]}
+            for row in self._db.conn.execute(sql, params)
+        ]
+
+    def list_deck_stages(
+        self,
+        *,
+        limit: int = 2000,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
+        """Return lightweight 6-column stage rows for article deck views and weave signals."""
+        where_sql = " WHERE w.language_pair = ?" if language_pair else ""
+        params: list[Any] = [language_pair] if language_pair else []
+        params.append(max(1, int(limit)))
+        sql = f"""
+            SELECT w.term, w.lemma, ({_STAGE_CASE_SQL}) AS stage,
+                   COALESCE(c.reps, 0) AS reps,
+                   COALESCE(c.lapses, 0) AS lapses,
+                   c.due_at
+              FROM words w LEFT JOIN cards c ON c.word_id = w.id AND c.kind = 'recall'
+            {where_sql}
+             ORDER BY w.created_at DESC, w.id DESC LIMIT ?
+        """
+        return [
+            {
+                "term": row[0],
+                "lemma": row[1],
+                "stage": row[2],
+                "reps": row[3],
+                "lapses": row[4],
+                "due_at": row[5],
+            }
             for row in self._db.conn.execute(sql, params)
         ]
 
@@ -274,7 +419,7 @@ class VocabularyRepo:
         params: list[Any] = [language_pair] if language_pair else []
         params.append(max(1, int(limit)))
         sql = f"""
-            SELECT term, lemma, gloss, pos, reading, hanja, ipa,
+            SELECT id, term, lemma, gloss, pos, reading, hanja, ipa,
                    pronunciation_note, language_pair
               FROM words
             {where_sql}
@@ -305,6 +450,36 @@ class VocabularyRepo:
         self, *, search: str | None = None, article_slugs: Sequence[str] | None = None,
         language_pair: str | None = DEFAULT_PAIR_ID,
     ) -> dict[str, int]:
+        has_search = bool((search or "").strip()) or bool(
+            [s for s in (article_slugs or ()) if s]
+        )
+        if not has_search:
+            params: list[Any] = []
+            where_cards = "WHERE kind = 'recall'"
+            if language_pair:
+                where_cards = "WHERE language_pair = ? AND kind = 'recall'"
+                params.append(language_pair)
+            sql = f"""
+                SELECT
+                    COALESCE(SUM(CASE WHEN interval_days >= {srs.MATURE_INTERVAL_DAYS} THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN interval_days < {srs.MATURE_INTERVAL_DAYS} AND reps >= 1 AND interval_days >= {srs.YOUNG_INTERVAL_DAYS} THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN interval_days < {srs.MATURE_INTERVAL_DAYS} AND NOT (reps >= 1 AND interval_days >= {srs.YOUNG_INTERVAL_DAYS}) AND (reps >= 1 OR state IN ('{srs.STATE_LEARNING}', '{srs.STATE_RELEARNING}')) THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN interval_days < {srs.MATURE_INTERVAL_DAYS} AND reps = 0 AND state NOT IN ('{srs.STATE_LEARNING}', '{srs.STATE_RELEARNING}') THEN 1 ELSE 0 END), 0)
+                  FROM cards
+                {where_cards}
+            """
+            mature, young, learning, new_cards = (
+                int(v) for v in self._db.conn.execute(sql, params).fetchone()
+            )
+            total_words = self.word_count(language_pair=language_pair)
+            orphans = max(0, total_words - (mature + young + learning + new_cards))
+            return {
+                srs.NEW: new_cards + orphans,
+                srs.LEARNING: learning,
+                srs.YOUNG: young,
+                srs.MATURE: mature,
+            }
+
         where_sql, params = self._word_filter_clause(
             language_pair=language_pair, search=search, article_slugs=article_slugs
         )
@@ -368,7 +543,10 @@ class VocabularyRepo:
             cursor = conn.execute("DELETE FROM words WHERE id = ?", (word_id,))
             deleted = cursor.rowcount > 0
         if deleted:
-            self._notify_vocab_change(pair_id)
+            self._notify_vocab_change(
+                pair_id,
+                delta={"op": "delete", "word_id": int(word_id)},
+            )
         return deleted
 
     def update_word(self, word_id: int, **fields: Any) -> bool:
@@ -378,6 +556,7 @@ class VocabularyRepo:
             return False
         pair_id: str | None = None
         updated = False
+        updated_payload: dict[str, Any] | None = None
         select_cols = ", ".join(("language_pair", *_SEARCH_COLS))
         with self._db.write() as conn:
             row = conn.execute(
@@ -397,8 +576,21 @@ class VocabularyRepo:
                 (*updates_with_search.values(), word_id),
             )
             updated = cursor.rowcount > 0
+            if updated:
+                updated_payload = _glossary_word_payload(
+                    {**merged, "id": int(word_id), "language_pair": pair_id}
+                )
         if updated:
-            self._notify_vocab_change(pair_id)
+            self._notify_vocab_change(
+                pair_id,
+                delta={
+                    "op": "upsert",
+                    "word_id": int(word_id),
+                    "word": updated_payload,
+                }
+                if updated_payload is not None
+                else None,
+            )
         return updated
 
     @staticmethod
@@ -411,6 +603,7 @@ class VocabularyRepo:
     def _word_row(row: sqlite3.Row, *, include_preview: bool = True) -> dict[str, Any]:
         data = dict(row)
         data.pop("search_text", None)
+        data.pop("term_folded", None)
         data["context_runs"] = _deserialize_context_runs(data.get("context_runs"))
         state = _state_from_dict(data)
         data["stability"] = round(state.stability, 4)

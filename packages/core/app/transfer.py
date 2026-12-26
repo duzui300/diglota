@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -433,7 +434,15 @@ def export_text(
 # --------------------------------------------------------------------------- #
 
 
-def inspect(text: str, *, library: Any = None, deck: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def inspect(
+    text: str,
+    *,
+    library: Any = None,
+    deck: list[dict[str, Any]] | None = None,
+    verified: tuple[Article | None, Share, bool | None] | None = None,
+    deck_rev: int | None = None,
+    deck_provider: Callable[[], list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     """Describe a candidate file without importing it.
 
     This is the point of the whole feature. The question a reader has about a
@@ -445,7 +454,7 @@ def inspect(text: str, *, library: Any = None, deck: list[dict[str, Any]] | None
     if size > MAX_BYTES:
         return {"ok": False, "error": f"file is {size // 1024} kB; the limit is {MAX_BYTES // 1024} kB"}
 
-    article, share, intact = verify(text)
+    article, share, intact = verified if verified is not None else verify(text)
     if article is None:
         return {"ok": False, "error": "this does not look like a diglot lesson",
                 "share": share.to_dict()}
@@ -474,8 +483,17 @@ def inspect(text: str, *, library: Any = None, deck: list[dict[str, Any]] | None
 
     if library is not None:
         result["duplicate"] = _duplicate(article, library)
-    if library is not None and deck is not None:
-        result["known"] = library.coverage(article, deck)
+    if library is not None and (deck is not None or deck_provider is not None):
+        if deck_rev is not None or deck_provider is not None:
+            result["known"] = library.coverage(
+                article,
+                deck,
+                deck_rev=deck_rev,
+                deck_provider=deck_provider,
+                cache_key=f"transfer:{content_fingerprint(article)}",
+            )
+        else:
+            result["known"] = library.coverage(article, deck)
     return result
 
 

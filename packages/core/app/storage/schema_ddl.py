@@ -45,6 +45,22 @@ _V6_PERF_INDEXES: tuple[tuple[str, str], ...] = (
         "idx_lookup_stats_pair_times",
         "CREATE INDEX IF NOT EXISTS idx_lookup_stats_pair_times ON lookup_stats (language_pair, times DESC, term ASC)",
     ),
+    (
+        "idx_words_pair_term_folded",
+        "CREATE INDEX IF NOT EXISTS idx_words_pair_term_folded ON words (language_pair, term_folded ASC, id DESC)",
+    ),
+    (
+        "idx_cards_pair_kind_stuck",
+        "CREATE INDEX IF NOT EXISTS idx_cards_pair_kind_stuck ON cards (language_pair, kind, lapses DESC, interval_days ASC, word_id DESC)",
+    ),
+    (
+        "idx_cards_pair_kind_due",
+        "CREATE INDEX IF NOT EXISTS idx_cards_pair_kind_due ON cards (language_pair, kind, (CASE WHEN interval_days < 21.0 AND reps = 0 AND state NOT IN ('learning', 'relearning') THEN 1 ELSE 0 END) ASC, due_at ASC, word_id DESC)",
+    ),
+    (
+        "idx_cards_pair_kind_stage",
+        "CREATE INDEX IF NOT EXISTS idx_cards_pair_kind_stage ON cards (language_pair, kind, interval_days, reps, state)",
+    ),
 )
 
 _V6_LOOKUP_STATS_DDL = """CREATE TABLE IF NOT EXISTS lookup_stats (
@@ -143,6 +159,7 @@ CREATE TABLE IF NOT EXISTS words (
     created_at         TEXT NOT NULL,
     language_pair      TEXT NOT NULL DEFAULT 'en-es',
     search_text        TEXT,
+    term_folded        TEXT,
     UNIQUE (language_pair, lemma)
 );
 

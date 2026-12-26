@@ -32,8 +32,8 @@ def library() -> dict[str, Any]:
     vocab_rev = application.store.vocab_revision(pair_id)
 
     def load_deck() -> list[dict[str, Any]]:
-        return application.store.list_words(
-            limit=DECK_PAGE_LIMIT, include_preview=False, language_pair=pair_id
+        return application.store.list_deck_terms(
+            limit=DECK_PAGE_LIMIT, language_pair=pair_id
         )
 
     progress = application.store.all_progress(language_pair=pair_id)
@@ -79,8 +79,8 @@ def article(slug: str) -> dict[str, Any]:
     def load_deck() -> list[dict[str, Any]]:
         nonlocal loaded_deck
         if loaded_deck is None:
-            loaded_deck = application.store.list_words(
-                limit=DECK_PAGE_LIMIT, include_preview=False, language_pair=art_pair_id
+            loaded_deck = application.store.list_deck_stages(
+                limit=DECK_PAGE_LIMIT, language_pair=art_pair_id
             )
         return loaded_deck
 

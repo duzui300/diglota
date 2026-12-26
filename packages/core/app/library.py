@@ -183,9 +183,21 @@ class Library:
     def add_article(self, slug: str, article: Article, *, imported: bool = True,
                     path: Path | None = None) -> None:
         """Register an article that was just written to disk."""
+        self._ensure()
         with self._refresh_lock:
+            file_stat = None
+            if path is not None:
+                try:
+                    file_stat = path.stat()
+                except OSError:
+                    file_stat = None
             with self._lock:
                 self._entries[slug] = LibraryEntry(article, imported=imported, path=path)
+                if path is not None and file_stat is not None:
+                    self._file_cache[path] = (
+                        (file_stat.st_mtime_ns, file_stat.st_size, self.pair_id),
+                        [article],
+                    )
                 self._loaded = True
                 self._coverage_cache.clear()
                 self.revision += 1
@@ -202,6 +214,7 @@ class Library:
         deck_provider: Callable[[], list[dict[str, Any]]] | None = None,
         known_stems: set[str] | None = None,
         known_norm: set[str] | None = None,
+        cache_key: str | None = None,
     ) -> dict[str, Any]:
         """How much of an article the learner already has."""
         with self._lock:
@@ -217,6 +230,7 @@ class Library:
             known_stems=known_stems,
             known_norm=known_norm,
             default_pair_id=self.pair_id,
+            cache_key=cache_key,
         )
 
     def _measure_coverage(

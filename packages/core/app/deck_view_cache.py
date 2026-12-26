@@ -47,8 +47,8 @@ class DeckViewCache:
         deck = (
             deck_provider()
             if deck_provider is not None
-            else self._store.list_words(
-                limit=self._deck_page_limit, include_preview=False, language_pair=pair_id
+            else self._store.list_deck_stages(
+                limit=self._deck_page_limit, language_pair=pair_id
             )
         )
         known_set = {w.get("lemma") or "" for w in deck} | {w.get("term") or "" for w in deck}

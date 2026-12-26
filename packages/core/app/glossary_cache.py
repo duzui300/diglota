@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .glossary import Glossary
+from .glossary import Glossary, LayeredGlossary
 from .languages import LanguagePair, get_pair_or_default
 from .library import Library
 from .store import Store
@@ -15,6 +15,7 @@ from .store import Store
 log = logging.getLogger("diglot")
 
 _FlightKey = tuple[str, int, int, int]
+_UNPATCHED_GLOSSARY_BUILD = Glossary.build
 
 
 @dataclass
@@ -46,6 +47,9 @@ class GlossaryCache:
         self._epoch = 0
         # Unified per-pair cache: pair_id -> (lib_rev, vocab_rev, Glossary).
         self._entries: dict[str, tuple[int, int, Glossary]] = {}
+        # Incremental per-pair layered state: pair_id -> (lib_rev, vocab_rev, LayeredGlossary).
+        self._pair_states: dict[str, tuple[int, int, LayeredGlossary]] = {}
+        self._pair_locks: dict[str, threading.Lock] = {}
         # Single-flight rebuild table: (pair_id, epoch, lib_rev, vocab_rev) -> flight.
         self._inflight: dict[_FlightKey, _GlossaryFlight] = {}
         self._active_fallback = Glossary(pair=get_active_pair())
@@ -78,6 +82,7 @@ class GlossaryCache:
         with self._lock:
             self._active_fallback = value
             self._entries.pop(value.pair.id, None)
+            self._pair_states.pop(value.pair.id, None)
 
     def is_cached(self, pair_id: str) -> bool:
         """Return whether ``pair_id`` currently has a cached glossary entry."""
@@ -105,6 +110,8 @@ class GlossaryCache:
         with self._lock:
             self._epoch += 1
             self._entries.clear()
+            self._pair_states.clear()
+            self._pair_locks.clear()
             self._active_fallback = Glossary(pair=active)
             inflight = list(self._inflight.values())
             self._inflight.clear()
@@ -131,16 +138,55 @@ class GlossaryCache:
                 return None, flight, flight_key, epoch, True
             return None, flight, flight_key, epoch, False
 
-    def _build_glossary(self, pair: LanguagePair) -> tuple[int, int, Glossary]:
+    def _pair_build_lock(self, pair_id: str) -> threading.Lock:
+        with self._lock:
+            lock = self._pair_locks.get(pair_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._pair_locks[pair_id] = lock
+            return lock
+
+    def _build_glossary(
+        self, pair: LanguagePair
+    ) -> tuple[int, int, Glossary, LayeredGlossary | None]:
         # Snapshot library and vocabulary revisions before reading articles and rows so
         # any concurrent mutation triggers a refresh on the next call.
         pair_id = pair.id
-        snapshot_lib_rev = self._library.revision
-        snapshot_vocab_rev = self._store.vocab_revision(pair_id)
-        articles = [entry.article for entry in self._library.all(pair_id=pair_id)]
-        deck = self._store.list_glossary_words(limit=5000, language_pair=pair_id)
-        rebuilt = Glossary(pair=pair).build(articles, deck)
-        return snapshot_lib_rev, snapshot_vocab_rev, rebuilt
+        if Glossary.build is not _UNPATCHED_GLOSSARY_BUILD:
+            snapshot_lib_rev = self._library.revision
+            snapshot_vocab_rev = self._store.vocab_revision(pair_id)
+            articles = [entry.article for entry in self._library.all(pair_id=pair_id)]
+            deck = self._store.list_glossary_words(limit=5000, language_pair=pair_id)
+            rebuilt = Glossary(pair=pair).build(articles, deck)
+            return snapshot_lib_rev, snapshot_vocab_rev, rebuilt, None
+
+        pair_lock = self._pair_build_lock(pair_id)
+        with pair_lock:
+            with self._lock:
+                state_entry = self._pair_states.get(pair_id)
+
+            snapshot_lib_rev = self._library.revision
+            if state_entry is None:
+                snapshot_vocab_rev = self._store.vocab_revision(pair_id)
+                articles = [entry.article for entry in self._library.all(pair_id=pair_id)]
+                deck = self._store.list_glossary_words(limit=5000, language_pair=pair_id)
+                layered = LayeredGlossary(pair=pair)
+                layered.sync_corpus(articles)
+                layered.rebuild_deck(deck)
+                return snapshot_lib_rev, snapshot_vocab_rev, layered.glossary, layered
+
+            state_lib_rev, state_vocab_rev, layered = state_entry
+            if snapshot_lib_rev != state_lib_rev:
+                articles = [entry.article for entry in self._library.all(pair_id=pair_id)]
+                layered.sync_corpus(articles)
+
+            snapshot_vocab_rev, deltas = self._store.vocab_deltas_since(pair_id, state_vocab_rev)
+            if deltas is None:
+                deck = self._store.list_glossary_words(limit=5000, language_pair=pair_id)
+                layered.rebuild_deck(deck)
+            elif deltas:
+                layered.apply_deck_deltas(deltas)
+            return snapshot_lib_rev, snapshot_vocab_rev, layered.glossary, layered
 
     def _fail_flight(self, flight_key: _FlightKey, flight: _GlossaryFlight, exc: BaseException) -> None:
         with self._lock:
@@ -158,6 +204,7 @@ class GlossaryCache:
         snapshot_lib_rev: int,
         snapshot_vocab_rev: int,
         rebuilt: Glossary,
+        layered: LayeredGlossary | None = None,
     ) -> Glossary:
         with self._lock:
             if self._inflight.get(flight_key) is flight:
@@ -174,6 +221,10 @@ class GlossaryCache:
                     result = cached[2]
                 else:
                     self._entries[pair_id] = (snapshot_lib_rev, snapshot_vocab_rev, rebuilt)
+                    if layered is not None:
+                        self._pair_states[pair_id] = (snapshot_lib_rev, snapshot_vocab_rev, layered)
+                    else:
+                        self._pair_states.pop(pair_id, None)
                     log.info("glossary rebuilt (%s): %d entries", pair_id, len(rebuilt))
                     result = rebuilt
             flight.result = result
@@ -209,13 +260,20 @@ class GlossaryCache:
             return Glossary(pair=resolved)
 
         try:
-            snapshot_lib_rev, snapshot_vocab_rev, rebuilt = self._build_glossary(resolved)
+            snapshot_lib_rev, snapshot_vocab_rev, rebuilt, layered = self._build_glossary(resolved)
         except BaseException as exc:
             self._fail_flight(flight_key, flight, exc)
             raise
 
         return self._complete_flight(
-            pair_id, flight_key, flight, epoch, snapshot_lib_rev, snapshot_vocab_rev, rebuilt
+            pair_id,
+            flight_key,
+            flight,
+            epoch,
+            snapshot_lib_rev,
+            snapshot_vocab_rev,
+            rebuilt,
+            layered,
         )
 
 
