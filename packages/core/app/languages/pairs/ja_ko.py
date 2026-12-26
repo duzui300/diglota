@@ -35,10 +35,28 @@ JA_KO_PAIR = build_pair(
     shelves=JA_KO_SHELVES,
     accept_language="ja-JP,ja;q=0.9,ko;q=0.8",
     cefr_guidance_overrides={
+        "A1": {
+            "vocabulary": (
+                "high-frequency everyday nouns, time expressions, and concrete verbs "
+                "for food, travel, family, and daily routines."
+            ),
+        },
         "A2": {
             "vocabulary": (
                 "common daily verbs, descriptive adjectives, and frequent Sino-Korean "
                 "compounds that echo Japanese vocabulary."
+            ),
+        },
+        "B1": {
+            "grammar": (
+                "noun-modifying clauses (-(으)ㄴ, -는, -(으)ㄹ), indirect speech (-다고 하다), "
+                "expressing ability/obligation (-(으)ㄹ 수 있다, -아야/어야 하다), and natural plain style (-다)."
+            ),
+        },
+        "B2": {
+            "vocabulary": (
+                "editorial, cultural, and academic vocabulary, nuanced adverbs, and "
+                "collocations where literal Japanese equivalents diverge."
             ),
         },
     },

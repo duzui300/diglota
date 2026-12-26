@@ -71,29 +71,43 @@ def test_builtin_pairs_inherit_target_cefr_guidance_with_zero_output_diffs(
     assert level_for("A2", pair=pair).gloss_rate == expected_a2_gloss
 
 
-def test_ja_ko_inherits_ko_profile_and_preserves_a2_vocabulary_override() -> None:
-    expected_a2_vocab = (
-        "common daily verbs, descriptive adjectives, and frequent Sino-Korean "
-        "compounds that echo Japanese vocabulary."
-    )
-    assert level_for("A2", pair=JA_KO_PAIR).vocabulary == expected_a2_vocab
+def test_ja_ko_inherits_ko_profile_and_preserves_prior_overrides() -> None:
+    expected_overrides = {
+        ("A1", "vocabulary"): (
+            "high-frequency everyday nouns, time expressions, and concrete verbs "
+            "for food, travel, family, and daily routines."
+        ),
+        ("A2", "vocabulary"): (
+            "common daily verbs, descriptive adjectives, and frequent Sino-Korean "
+            "compounds that echo Japanese vocabulary."
+        ),
+        ("B1", "grammar"): (
+            "noun-modifying clauses (-(으)ㄴ, -는, -(으)ㄹ), indirect speech (-다고 하다), "
+            "expressing ability/obligation (-(으)ㄹ 수 있다, -아야/어야 하다), and natural plain style (-다)."
+        ),
+        ("B2", "vocabulary"): (
+            "editorial, cultural, and academic vocabulary, nuanced adverbs, and "
+            "collocations where literal Japanese equivalents diverge."
+        ),
+    }
 
     inherited = build_pair(JA_PROFILE, KO_PROFILE)
     for code in CEFR_CODES:
         actual = level_for(code, pair=JA_KO_PAIR)
         expected = level_for(code, pair=inherited)
         for field in GUIDANCE_FIELDS:
-            if (code, field) == ("A2", "vocabulary"):
-                assert actual.vocabulary != expected.vocabulary
-                continue
-            assert getattr(actual, field) == getattr(expected, field), (
-                f"ja-ko {code}.{field} should inherit KO_PROFILE"
-            )
-            assert "{base}" not in getattr(actual, field)
-            assert "{target}" not in getattr(actual, field)
-
-    # Confirm B2.vocabulary resolves {base} -> Japanese via KO_PROFILE template.
-    assert "literal Japanese translations diverge" in level_for("B2", pair=JA_KO_PAIR).vocabulary
+            value = getattr(actual, field)
+            assert "{base}" not in value
+            assert "{target}" not in value
+            if (code, field) in expected_overrides:
+                assert value == expected_overrides[(code, field)], (
+                    f"ja-ko {code}.{field} should preserve prior override"
+                )
+                assert value != getattr(expected, field)
+            else:
+                assert value == getattr(expected, field), (
+                    f"ja-ko {code}.{field} should inherit KO_PROFILE"
+                )
 
 
 def test_cefr_guidance_overrides_propagates_profile_updates() -> None:
