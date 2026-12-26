@@ -29,6 +29,7 @@ from .scripts import script_predicate
 from .segmenters import (
     CrossScriptSegmenter,
     DiglotSegmenter,
+    HanOverlapSegmenter,
     SameScriptHMMSegmenter,
     viterbi_decode,
 )
@@ -426,6 +427,7 @@ class LanguagePair:
 __all__ = [
     "CrossScriptSegmenter",
     "DiglotSegmenter",
+    "HanOverlapSegmenter",
     "LanguagePair",
     "LanguageProfile",
     "ReadingAid",

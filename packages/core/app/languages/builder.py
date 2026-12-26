@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from .types import (
     CrossScriptSegmenter,
     DiglotSegmenter,
+    HanOverlapSegmenter,
     LanguagePair,
     LanguageProfile,
     SameScriptHMMSegmenter,
@@ -32,6 +33,25 @@ EN_DE_AMBIGUOUS = frozenset(
     "normal real simple global digital solar warm winter bus start stop".split()
 )
 
+DE_ES_AMBIGUOUS = frozenset(
+    "a es da mal tu dar bar bus plan hotel film park sport material normal real "
+    "global digital solar local central social total final natural original "
+    "cultural capital animal ideal metal moral formal legal fatal vital "
+    "universal national international motor doctor autor humor radio piano "
+    "arena drama cafe sofa pasta pizza taxi club chef".split()
+)
+
+DE_FR_AMBIGUOUS = frozenset(
+    "a an des du es mal ton bon art bar bus plan hotel film park sport chef "
+    "club taxi cafe sofa radio piano base code mode note rose route suite zone "
+    "normal global digital local central social total final original capital "
+    "animal ideal metal moral legal fatal vital national international nation "
+    "station region religion version vision mission passion position solution "
+    "tradition information situation minute moment element document instrument "
+    "argument talent patient client agent accent concert salon orange olive "
+    "banane tomate chance service tour".split()
+)
+
 EN_SUFFIXES_FOR_FR: tuple[str, ...] = ("ing", "ough", "ness", "ship", "ight", "ould")
 
 SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
@@ -39,6 +59,8 @@ SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
     ("en", "fr"): EN_FR_AMBIGUOUS,
     ("es", "fr"): ES_FR_AMBIGUOUS,
     ("de", "en"): EN_DE_AMBIGUOUS,
+    ("de", "es"): DE_ES_AMBIGUOUS,
+    ("de", "fr"): DE_FR_AMBIGUOUS,
 }
 
 SAME_SCRIPT_SUFFIX_OVERRIDES: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
@@ -103,7 +125,16 @@ def build_pair(
     )
 
     if segmenter is None:
-        if base.script != target.script:
+        if {base.script, target.script} == {"cjk", "kana"}:
+            cjk_profile = base if base.script == "cjk" else target
+            segmenter = HanOverlapSegmenter(
+                base_code=base.code,
+                target_code=target.code,
+                base_script=base.script,
+                target_script=target.script,
+                zh_words=cjk_profile.stopwords or cjk_profile.function_words,
+            )
+        elif base.script != target.script:
             segmenter = CrossScriptSegmenter(
                 base_code=base.code,
                 target_code=target.code,
