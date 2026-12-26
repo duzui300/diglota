@@ -202,4 +202,70 @@ describe('views/library sub-modules', () => {
     assert.ok(sorted.includes('Sorted by Shortest'));
     assert.ok(sorted.includes('data-slug="b"'));
   });
+
+  it('caches folded article haystacks including URL host and folds query once in filterArticles', async () => {
+    const {
+      articleSearchHaystack,
+      filterArticles,
+    } = await import('../../packages/ui/static/js/views/library/query.js');
+    const article = {
+      slug: 'cafe',
+      title: 'Café en París',
+      author: 'Inés',
+      preview: 'Un texto breve',
+      level: 'A2',
+      shelf: 'Starter',
+      url: 'https://www.example.org/story',
+      progress: { position: 0, completed: false },
+    };
+    const first = articleSearchHaystack(article);
+    const second = articleSearchHaystack(article);
+    assert.equal(first, second);
+    assert.ok(first.includes('cafe en paris'));
+    assert.ok(first.includes('example.org'));
+
+    const matched = filterArticles([article], 'all', 'EXAMPLE.ORG');
+    assert.deepEqual(matched.map((a) => a.slug), ['cafe']);
+    assert.deepEqual(filterArticles([article], 'all', 'nomatch'), []);
+  });
+
+  it('removes circular #/library link when candidate is null and renders pair-aware presets for zero-starter pairs', async () => {
+    const {
+      emptyLibraryHtml,
+      isZeroStarterPair,
+      onboardingStripHtml,
+      recommendedStarterPairId,
+      starterPresetsForPair,
+    } = await import('../../packages/ui/static/js/views/library/templates.js');
+    const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
+
+    hydrateLanguage({
+      active: 'es-en',
+      pairs: [
+        { id: 'es-en', base: { code: 'es', name: 'Spanish' }, target: { code: 'en', name: 'English' } },
+        { id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+      ],
+    });
+
+    assert.equal(isZeroStarterPair(), true);
+    assert.equal(recommendedStarterPairId(), 'en-es');
+    const presets = starterPresetsForPair();
+    assert.equal(presets.length, 3);
+    assert.deepEqual(presets.map((p) => p.level), ['A1', 'A2', 'B1']);
+
+    const stripNull = onboardingStripHtml(null);
+    assert.ok(!stripNull.includes('href="#/library"'), 'onboardingStripHtml(null) must not emit circular #/library link');
+    assert.ok(stripNull.includes('Weave your first English lesson'));
+
+    const stripWithCandidate = onboardingStripHtml({ slug: 'alpha' });
+    assert.ok(stripWithCandidate.includes('href="#/read/alpha"'));
+
+    const emptyHtml = emptyLibraryHtml({ words: 0, articles: [] });
+    assert.ok(emptyHtml.includes('data-zero-starter="1"'));
+    assert.ok(emptyHtml.includes('data-starter-preset="es-a1-cafe"'));
+    assert.ok(emptyHtml.includes('data-starter-level="B1"'));
+    assert.ok(emptyHtml.includes('id="empty-connect-ai"'));
+    assert.ok(emptyHtml.includes('data-switch-starter-pair="en-es"'));
+    assert.ok(!emptyHtml.includes('href="#/library"'));
+  });
 });

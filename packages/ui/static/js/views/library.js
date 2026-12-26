@@ -1,17 +1,16 @@
-import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onLibraryChanged, onPairChanged, onWordSaved } from '../lib/events.js';
-import { registerRouteCleanup, setActiveTab, store } from '../lib/state.js';
+import { registerRouteCleanup, setActiveTab, store, switchLanguagePair } from '../lib/state.js';
 import { clearReadingModeClasses } from '../components/shell.js';
 import { baseName, targetName } from '../lib/language.js';
 import { restoreFocus } from '../lib/focus.js';
 import { openImport, openSettings, openSharedLesson } from '../modals/modals.js';
 import {
   SORT_OPTIONS,
-  articleMatchesFilter,
-  articleMatchesQuery,
   countFilterMatches,
+  filterArticles,
   nextLesson,
 } from './library/query.js';
 import {
@@ -20,6 +19,7 @@ import {
   libraryShelvesHtml,
   libraryToolbarHtml,
   onboardingStripHtml,
+  starterPresetsForPair,
   worthSavingPanelHtml,
 } from './library/templates.js';
 import { captureLibraryFocus, restoreLibraryFocus } from './library/focus.js';
@@ -30,16 +30,37 @@ import {
   wireWorthSavingButtons,
 } from './library/actions.js';
 
+export const SEARCH_DEBOUNCE_MS = 135;
+
 let libraryFilter = store.get('libraryFilter', 'all');
 let librarySort = store.get('librarySort', 'recommended');
 let libraryQuery = '';
 let cachedData = null;
 let revalidationPromise = null;
 let libraryConfirmCleanups = [];
+let searchTimer = null;
+
+function clearSearchTimer() {
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+}
 
 function clearLibraryConfirmCleanups() {
   libraryConfirmCleanups.forEach((fn) => fn());
   libraryConfirmCleanups = [];
+}
+
+function cleanupLibraryView() {
+  clearSearchTimer();
+  clearLibraryConfirmCleanups();
+}
+
+function shelfRenderKey(rows, sortKey, filterKey, query) {
+  const emptyQuery = rows.length === 0 ? query : '';
+  const slugs = rows.map((article) => article.slug).join('\u0001');
+  return `${sortKey}\0${filterKey}\0${emptyQuery}\0${slugs}`;
 }
 
 export function invalidateLibraryCache() {
@@ -54,11 +75,52 @@ function isOnLibraryRoute() {
   return typeof location === 'undefined' || !location.hash || location.hash === '#/library';
 }
 
+async function launchStarterPreset(preset) {
+  await openImport('', preset.title, { mode: 'paste' });
+  const textEl = $('#import-text');
+  if (textEl && preset.text) {
+    textEl.value = preset.text;
+  }
+}
+
 function renderEmptyLibrary(view, data, { backgroundRefresh, focusTarget, savedFocus }) {
   view.innerHTML = emptyLibraryHtml(data);
+  const presets = starterPresetsForPair();
+  const presetById = new Map(presets.map((preset) => [preset.id, preset]));
+
   $('#empty-import', view)?.addEventListener('click', () => openImport());
   $('#empty-share', view)?.addEventListener('click', openSharedLesson);
+  $('[data-empty-share-fallback]', view)?.addEventListener('click', openSharedLesson);
   $('#empty-settings', view)?.addEventListener('click', openSettings);
+  $('#empty-connect-ai', view)?.addEventListener('click', openSettings);
+
+  $$('[data-starter-preset]', view).forEach((button) => {
+    button.addEventListener('click', () => {
+      const preset = presetById.get(button.dataset.starterPreset);
+      if (preset) {
+        launchStarterPreset(preset).catch((err) => {
+          logWarn('library', 'Failed to launch starter preset', err);
+        });
+      }
+    });
+  });
+
+  $$('[data-switch-starter-pair]', view).forEach((button) => {
+    button.addEventListener('click', async () => {
+      const pairId = button.dataset.switchStarterPair;
+      if (!pairId) return;
+      button.disabled = true;
+      try {
+        await switchLanguagePair(pairId);
+        invalidateLibraryCache();
+        await viewLibrary();
+      } catch (err) {
+        button.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
+  });
+
   wireOnboardingButtons(view, {
     onDismissFocus: () => restoreFocus($('#empty-import', view), view),
   });
@@ -67,18 +129,13 @@ function renderEmptyLibrary(view, data, { backgroundRefresh, focusTarget, savedF
   }
 }
 
-function wireLibraryControls(view, data, counts, wireCards) {
+function wireLibraryControls(view, data, counts, wireCards, initialShelfKey = '') {
   const search = $('#library-search', view);
   const sortEl = $('#library-sort', view);
   const match = $('#library-match', view);
   const featureWrap = $('#library-feature-wrap', view);
   const worthWrap = $('#library-worth-wrap', view);
-
-  const filtered = () => {
-    const articles = data.articles || [];
-    const q = libraryQuery.trim();
-    return articles.filter((a) => articleMatchesFilter(a, libraryFilter) && articleMatchesQuery(a, q));
-  };
+  let lastShelfKey = initialShelfKey;
 
   const paintMatch = (rows) => {
     if (!match) return;
@@ -97,32 +154,48 @@ function wireLibraryControls(view, data, counts, wireCards) {
     if (featureWrap) featureWrap.hidden = active;
     if (worthWrap) worthWrap.hidden = libraryFilter !== 'all';
     syncToggleGroup($$('[data-filter]', view), (b) => b.dataset.filter === libraryFilter);
-    const rows = filtered();
-    host.innerHTML = libraryShelvesHtml(rows, q, librarySort, libraryFilter);
+    const rows = filterArticles(data.articles, libraryFilter, q);
+    const nextKey = shelfRenderKey(rows, librarySort, libraryFilter, q);
     paintMatch(rows);
-    wireCards(host);
-    $('#library-search-clear', host)?.addEventListener('click', () => setQuery(''));
+    if (nextKey !== lastShelfKey) {
+      lastShelfKey = nextKey;
+      host.innerHTML = libraryShelvesHtml(rows, q, librarySort, libraryFilter);
+      wireCards(host);
+      $('#library-search-clear', host)?.addEventListener('click', () => setQuery(''));
+    }
   };
 
   const setQuery = (value) => {
+    clearSearchTimer();
     libraryQuery = value;
     if (search) search.value = value;
     refilter();
     search?.focus();
   };
 
+  $('#library-search-clear', view)?.addEventListener('click', () => setQuery(''));
+
   $$('[data-filter]', view).forEach((button) => button.addEventListener('click', () => {
+    clearSearchTimer();
     libraryFilter = button.dataset.filter;
     store.set('libraryFilter', libraryFilter);
     refilter();
   }));
   sortEl?.addEventListener('change', () => {
+    clearSearchTimer();
     librarySort = sortEl.value;
     store.set('librarySort', librarySort);
     refilter();
   });
   if (search) {
-    search.addEventListener('input', () => { libraryQuery = search.value; refilter(); });
+    search.addEventListener('input', () => {
+      libraryQuery = search.value;
+      clearSearchTimer();
+      searchTimer = setTimeout(() => {
+        searchTimer = null;
+        refilter();
+      }, SEARCH_DEBOUNCE_MS);
+    });
     search.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
@@ -158,6 +231,7 @@ function buildLibraryHtml(data, { counts, shown, query, isFiltered, candidate, a
 }
 
 function renderLibraryData(view, data, { backgroundRefresh = false, focusTarget = null, savedFocus = null } = {}) {
+  clearSearchTimer();
   clearLibraryConfirmCleanups();
 
   if (!data.articles.length) {
@@ -170,8 +244,8 @@ function renderLibraryData(view, data, { backgroundRefresh = false, focusTarget 
 
   const query = libraryQuery.trim();
   const isFiltered = libraryFilter !== 'all' || Boolean(query);
-  const shown = data.articles.filter((a) => articleMatchesFilter(a, libraryFilter)
-    && articleMatchesQuery(a, query));
+  const shown = filterArticles(data.articles, libraryFilter, query);
+  const initialShelfKey = shelfRenderKey(shown, librarySort, libraryFilter, query);
   const candidate = nextLesson(data.articles);
   const allRead = data.articles.every((article) => (article.progress || {}).completed);
 
@@ -194,7 +268,7 @@ function renderLibraryData(view, data, { backgroundRefresh = false, focusTarget 
   };
   wireCards(view);
 
-  const { paintMatch } = wireLibraryControls(view, data, counts, wireCards);
+  const { paintMatch } = wireLibraryControls(view, data, counts, wireCards, initialShelfKey);
   paintMatch(shown);
 
   wireWorthSavingButtons(view, { onSaved: invalidateLibraryCache });
@@ -235,7 +309,7 @@ export async function viewLibrary(options = {}) {
   clearReadingModeClasses();
   const view = $('#view');
   view.className = 'view';
-  registerRouteCleanup(clearLibraryConfirmCleanups);
+  registerRouteCleanup(cleanupLibraryView);
 
   if (!backgroundRefresh && cachedData) {
     view.setAttribute('aria-busy', 'false');

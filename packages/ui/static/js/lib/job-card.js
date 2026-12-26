@@ -38,81 +38,131 @@ const PASTE_RECOVERY_CODES = new Set([
   'not_html',
 ]);
 
+export function canRetryJob(job) {
+  const rp = job && job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
+  return Boolean(job?.retryable && rp && (rp.url || rp.text || rp.html));
+}
+
+export function formatJobStepText(job) {
+  return `${job?.step || 'Weaving…'}${job?.detail ? `. ${job.detail}` : ''}`;
+}
+
+export function computeJobPercent(job) {
+  return Math.round((job?.fraction || 0) * 100);
+}
+
+function canPasteRecoverJob(job) {
+  const rp = job && job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
+  return Boolean(
+    job?.suggest_extension
+    || (job?.error_code && PASTE_RECOVERY_CODES.has(String(job.error_code)))
+    || (rp && (rp.url || rp.source_url)),
+  );
+}
+
+function renderRunningBody(job, cleanedTitle, pct) {
+  const progressLabel = `${cleanedTitle || 'Weaving job'} progress`;
+  return `<div class="job-step" data-job-step>${escapeHtml(formatJobStepText(job))}</div>
+      <div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${escapeHtml(progressLabel)}" data-job-progress><i style="width:${pct}%" aria-hidden="true" data-job-progress-fill></i></div>`;
+}
+
+function renderQueuedBody() {
+  return '<div class="job-step muted" data-job-step>Waiting to start</div>';
+}
+
+function renderDoneDiagnostics(result, targetLabel) {
+  const diagItems = [];
+  const usage = result.usage || null;
+  if (usage && usage.total_tokens > 0) {
+    let tok = `${formatTokens(usage.total_tokens)} tokens`;
+    if (usage.cached_tokens > 0 && usage.prompt_tokens > 0) {
+      tok += ` (${Math.round((usage.cached_tokens / usage.prompt_tokens) * 100)}% cached)`;
+    }
+    diagItems.push(`<div class="job-diag-line">${escapeHtml(tok)}</div>`);
+  }
+  if (result.reused > 0) {
+    diagItems.push(`<div class="job-diag-line">${escapeHtml(`${result.reused} cached chunks reused`)}</div>`);
+  }
+  if (result.anchors && !result.anchors.vocab && !result.anchors.grammar) {
+    diagItems.push('<div class="job-diag-line is-warn">Post-reading notes could not be generated.</div>');
+  }
+  if ((result.spread || 0) > 0.45) {
+    diagItems.push(`<div class="job-diag-line is-warn">${escapeHtml(targetLabel)} share varies by ${Math.round(result.spread * 100)} points across paragraphs.</div>`);
+  }
+  if ((result.retained || 1) < 0.9) {
+    diagItems.push(`<div class="job-diag-line is-warn">${Math.round((result.retained || 0) * 100)}% of source text retained in weave.</div>`);
+  }
+  if (!diagItems.length) return '';
+  return `<details class="job-details"><summary>Details</summary><div class="job-details-body">${diagItems.join('')}</div></details>`;
+}
+
+function renderDoneBody(result, targetLabel) {
+  const ratio = Math.round((result.target_ratio ?? result.spanish_ratio ?? 0) * 100);
+  const detailsHtml = renderDoneDiagnostics(result, targetLabel);
+  return `<div class="job-step job-facts">
+      <span>${result.words || 0} words</span>
+      <span>${ratio}% ${escapeHtml(targetLabel)}</span>
+      ${result.level ? `<span>${escapeHtml(result.level)}</span>` : ''}
+      ${(result.focus || []).length ? `<span>${result.focus.length} focus phrases</span>` : ''}
+    </div>${detailsHtml}`;
+}
+
+function renderFailedRecovery(job, ariaTitle) {
+  const btns = [];
+  if (canPasteRecoverJob(job)) {
+    btns.push(`<button type="button" class="btn sm" data-job-paste="${escapeHtml(job.id)}" aria-label="Switch to Paste: ${escapeHtml(ariaTitle)}">Switch to Paste</button>`);
+  }
+  if (canRetryJob(job)) {
+    btns.push(`<button type="button" class="btn ghost sm" data-job-retry="${escapeHtml(job.id)}" aria-label="Retry: ${escapeHtml(ariaTitle)}">Retry</button>`);
+  }
+  if (!btns.length) return '';
+  return `<div class="row job-recovery-actions" style="margin-top:8px">${btns.join('')}</div>`;
+}
+
+function renderFailedBody(job) {
+  return `<div class="job-step job-error-detail" style="color:var(--bad)">${escapeHtml(job.error || 'Failed')}</div>`;
+}
+
+function renderCancelledBody() {
+  return '<div class="job-step muted">Cancelled</div>';
+}
+
+function renderJobBodyAndRecovery(job, { cleanedTitle, ariaTitle, pct, targetLabel, showRecovery }) {
+  if (job.status === 'running') {
+    return { body: renderRunningBody(job, cleanedTitle, pct), recoveryHtml: '' };
+  }
+  if (job.status === 'queued') {
+    return { body: renderQueuedBody(), recoveryHtml: '' };
+  }
+  if (job.status === 'done' && job.result) {
+    return { body: renderDoneBody(job.result, targetLabel), recoveryHtml: '' };
+  }
+  if (job.status === 'failed') {
+    return {
+      body: renderFailedBody(job),
+      recoveryHtml: showRecovery ? renderFailedRecovery(job, ariaTitle) : '',
+    };
+  }
+  return { body: renderCancelledBody(), recoveryHtml: '' };
+}
+
 export function renderJobCardHtml(
   job,
   { targetLabel = 'target language', openLabel = 'Read it', showDismiss = true, showRecovery = true } = {},
 ) {
-  const pct = Math.round((job.fraction || 0) * 100);
+  const pct = computeJobPercent(job);
   const running = job.status === 'running' || job.status === 'queued';
   const slug = job.result && job.result.slug;
   const cleanedTitle = cleanJobTitle(job.title).trim();
   const ariaTitle = cleanedTitle || 'this job';
 
-  let body = '';
-  let recoveryHtml = '';
-  if (job.status === 'running') {
-    const progressLabel = `${cleanedTitle || 'Weaving job'} progress`;
-    body = `<div class="job-step" data-job-step>${escapeHtml(job.step || 'Weaving…')}${job.detail ? `. ${escapeHtml(job.detail)}` : ''}</div>
-      <div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${escapeHtml(progressLabel)}" data-job-progress><i style="width:${pct}%" aria-hidden="true" data-job-progress-fill></i></div>`;
-  } else if (job.status === 'queued') {
-    body = '<div class="job-step muted" data-job-step>Waiting to start</div>';
-  } else if (job.status === 'done' && job.result) {
-    const r = job.result;
-    const ratio = Math.round((r.target_ratio ?? r.spanish_ratio ?? 0) * 100);
-    const diagItems = [];
-    const usage = r.usage || null;
-    if (usage && usage.total_tokens > 0) {
-      let tok = `${formatTokens(usage.total_tokens)} tokens`;
-      if (usage.cached_tokens > 0 && usage.prompt_tokens > 0) {
-        tok += ` (${Math.round((usage.cached_tokens / usage.prompt_tokens) * 100)}% cached)`;
-      }
-      diagItems.push(`<div class="job-diag-line">${escapeHtml(tok)}</div>`);
-    }
-    if (r.reused > 0) {
-      diagItems.push(`<div class="job-diag-line">${escapeHtml(`${r.reused} cached chunks reused`)}</div>`);
-    }
-    if (r.anchors && !r.anchors.vocab && !r.anchors.grammar) {
-      diagItems.push('<div class="job-diag-line is-warn">Post-reading notes could not be generated.</div>');
-    }
-    if ((r.spread || 0) > 0.45) {
-      diagItems.push(`<div class="job-diag-line is-warn">${escapeHtml(targetLabel)} share varies by ${Math.round(r.spread * 100)} points across paragraphs.</div>`);
-    }
-    if ((r.retained || 1) < 0.9) {
-      diagItems.push(`<div class="job-diag-line is-warn">${Math.round((r.retained || 0) * 100)}% of source text retained in weave.</div>`);
-    }
-    const detailsHtml = diagItems.length
-      ? `<details class="job-details"><summary>Details</summary><div class="job-details-body">${diagItems.join('')}</div></details>`
-      : '';
-    body = `<div class="job-step job-facts">
-      <span>${r.words || 0} words</span>
-      <span>${ratio}% ${escapeHtml(targetLabel)}</span>
-      ${r.level ? `<span>${escapeHtml(r.level)}</span>` : ''}
-      ${(r.focus || []).length ? `<span>${r.focus.length} focus phrases</span>` : ''}
-    </div>${detailsHtml}`;
-  } else if (job.status === 'failed') {
-    body = `<div class="job-step job-error-detail" style="color:var(--bad)">${escapeHtml(job.error || 'Failed')}</div>`;
-    if (showRecovery) {
-      const rp = job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
-      const canRetry = Boolean(job.retryable && rp && (rp.url || rp.text || rp.html));
-      const canPaste = Boolean(
-        job.suggest_extension
-        || (job.error_code && PASTE_RECOVERY_CODES.has(String(job.error_code)))
-        || (rp && (rp.url || rp.source_url)),
-      );
-      const btns = [];
-      if (canPaste) {
-        btns.push(`<button type="button" class="btn sm" data-job-paste="${escapeHtml(job.id)}" aria-label="Switch to Paste: ${escapeHtml(ariaTitle)}">Switch to Paste</button>`);
-      }
-      if (canRetry) {
-        btns.push(`<button type="button" class="btn ghost sm" data-job-retry="${escapeHtml(job.id)}" aria-label="Retry: ${escapeHtml(ariaTitle)}">Retry</button>`);
-      }
-      if (btns.length) {
-        recoveryHtml = `<div class="row job-recovery-actions" style="margin-top:8px">${btns.join('')}</div>`;
-      }
-    }
-  } else {
-    body = '<div class="job-step muted">Cancelled</div>';
-  }
+  const { body, recoveryHtml } = renderJobBodyAndRecovery(job, {
+    cleanedTitle,
+    ariaTitle,
+    pct,
+    targetLabel,
+    showRecovery,
+  });
 
   const actionButton = running
     ? `<button type="button" class="icon-btn" data-job-cancel="${escapeHtml(job.id)}" title="Stop ${escapeHtml(ariaTitle)}" aria-label="Stop ${escapeHtml(ariaTitle)}">×</button>`
@@ -153,8 +203,8 @@ export function patchActiveJobCard(cardNode, job) {
     const progressEl = cardNode.querySelector('[data-job-progress]');
     const fillEl = cardNode.querySelector('[data-job-progress-fill]');
     if (!stepEl || !progressEl || !fillEl) return false;
-    stepEl.textContent = `${job.step || 'Weaving…'}${job.detail ? `. ${job.detail}` : ''}`;
-    const pct = Math.round((job.fraction || 0) * 100);
+    stepEl.textContent = formatJobStepText(job);
+    const pct = computeJobPercent(job);
     if (typeof progressEl.setAttribute === 'function') {
       progressEl.setAttribute('aria-valuenow', String(pct));
     }

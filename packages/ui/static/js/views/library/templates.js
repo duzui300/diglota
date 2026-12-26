@@ -1,7 +1,214 @@
 import { escapeHtml, shortenText } from '../../lib/dom.js';
-import { baseName, targetName, targetTextAttrs } from '../../lib/language.js';
+import {
+  baseCode,
+  baseName,
+  getAvailablePairs,
+  getLanguagePair,
+  pairLabel,
+  targetCode,
+  targetName,
+  targetTextAttrs,
+} from '../../lib/language.js';
 import { statusInfo, store } from '../../lib/state.js';
 import { SHELF_FILTERS, SORT_OPTIONS, sortArticles, sortLabelFor, targetRatioOf } from './query.js';
+
+const BUILT_IN_STARTER_PAIR_IDS = new Set([
+  'en-es',
+  'en-fr',
+  'en-ja',
+  'en-ko',
+  'en-de',
+  'en-zh',
+  'ja-ko',
+]);
+
+const STARTER_PRESETS_BY_BASE = {
+  es: [
+    {
+      id: 'es-a1-cafe',
+      level: 'A1',
+      title: 'Un café tranquilo por la mañana',
+      summary: 'A short everyday morning café scene.',
+      text: 'Cada mañana camino hasta el pequeño café de la esquina antes de empezar el día. La panadera abre la puerta a las siete y el olor del pan recién horneado llena toda la calle.\n\nMe siento cerca de la ventana con una taza de café con leche y un cuaderno. Observo a los vecinos que saludan con calma mientras compran fruta fresca en el mercado. Es un momento sencillo, pero me ayuda a pensar con claridad.',
+    },
+    {
+      id: 'es-a2-tren',
+      level: 'A2',
+      title: 'El último tren bajo la lluvia',
+      summary: 'An evening commute home through a rainy city.',
+      text: 'Cuando empezó a llover sobre la estación, el andén se llenó de paraguas oscuros y pasos apresurados. Subí al último tren de la tarde y encontré un asiento libre junto a la ventanilla empañada.\n\nMientras el tren salía del centro, las luces de las tiendas se reflejaban en el agua como líneas doradas. Una mujer frente a mí leía una novela antigua con mucha atención, y el sonido constante de las vías convirtió el viaje en un descanso inesperado.',
+    },
+    {
+      id: 'es-b1-mercado',
+      level: 'B1',
+      title: 'Por qué los mercados de barrio siguen vivos',
+      summary: 'A short essay on neighborhood markets and daily habits.',
+      text: 'Aunque hoy resulta muy fácil pedir casi cualquier producto desde el teléfono, los mercados de barrio mantienen una vitalidad difícil de sustituir. No se trata solo de comprar ingredientes de temporada, sino de conservar una red cotidiana de conversaciones breves y recomendaciones honestas.\n\nQuienes trabajan detrás del mostrador recuerdan qué variedad de manzana prefiere cada familia y avisan cuando llega una cosecha especialmente buena. Esa confianza acumulada transforma una compra rutinaria en parte de la vida comunitaria.',
+    },
+  ],
+  fr: [
+    {
+      id: 'fr-a1-boulangerie',
+      level: 'A1',
+      title: 'Le pain chaud du matin',
+      summary: 'A simple morning visit to the corner bakery.',
+      text: 'Tous les matins, je descends la rue calme jusqu’à la boulangerie du quartier. La vitrine s’illumine tôt et une douce odeur de pain chaud flotte déjà sur le trottoir.\n\nJe prends une baguette croustillante et deux croissants encore tièdes. La boulangère sourit, parle du temps qu’il fait et souhaite une bonne journée à chaque client. En rentrant chez moi, la ville commence tout juste à s’éveiller.',
+    },
+    {
+      id: 'fr-a2-librairie',
+      level: 'A2',
+      title: 'La petite librairie près du canal',
+      summary: 'Browsing a quiet neighborhood bookshop in the rain.',
+      text: 'Quand une averse d’automne surprend les promeneurs près du canal, beaucoup poussent la porte en bois de la petite librairie. À l’intérieur, des lampes jaunes éclairent des tables couvertes de romans, de carnets et d’essais.\n\nLe libraire laisse chacun feuilleter tranquillement sans jamais se presser. On entre souvent pour s’abriter dix minutes, et l’on ressort finalement avec un livre choisi sur un coup de cœur.',
+    },
+    {
+      id: 'fr-b1-marche',
+      level: 'B1',
+      title: 'Pourquoi la marche éclaire les idées',
+      summary: 'An essay on how walking helps clear the mind.',
+      text: 'Depuis des siècles, écrivains et chercheurs remarquent qu’une promenade sans objectif précis débloque souvent un problème qui résistait devant un bureau. Le rythme régulier des pas libère l’attention de l’écran et laisse l’esprit relier des souvenirs dispersés.\n\nMême vingt minutes dans un parc suffisent à ralentir le fil des pensées. Loin des notifications constantes, les détails du paysage offrent une pause qui rend le retour au travail plus net et plus serein.',
+    },
+  ],
+  ja: [
+    {
+      id: 'ja-a1-bakery',
+      level: 'A1',
+      title: '朝のパン屋さん',
+      summary: 'A gentle morning visit to a local bakery.',
+      text: '毎朝七時ごろ、家の近くの小さなパン屋さんが開きます。ドアを開けると、焼きたてのパンのあたたかい香りが広がります。\n\nわたしはいつも食パンとあんぱんを一つずつ買います。店の人は笑顔で「おはようございます」と言ってくれて、一日の始まりが少し楽しくなります。',
+    },
+    {
+      id: 'ja-a2-station',
+      level: 'A2',
+      title: '雨の夕方の駅で',
+      summary: 'Waiting for a train on a rainy evening.',
+      text: '夕方になって急に雨が降り出し、駅のホームには傘を持った人がたくさん集まりました。電光掲示板を見ると、次の電車は三分遅れているようです。\n\n濡れた線路に駅の明かりが映って、いつもより静かな景色に見えました。温かいお茶を飲みながら待っていると、遠くから電車の光がゆっくり近づいてきました。',
+    },
+    {
+      id: 'ja-b1-bookshop',
+      level: 'B1',
+      title: '小さな本屋が街に残すもの',
+      summary: 'A short essay on neighborhood bookshops.',
+      text: 'インターネットで何でもすぐに注文できる時代になっても、街角の小さな本屋には独特の役割があります。目的の一冊を探すだけでなく、棚を眺めるうちに思いがけないテーマと出会えるからです。\n\n店主が季節に合わせて並べた本や手書きの短い紹介文は、その街の関心を静かに映し出します。ページをめくる数分間が、日常の視野を少し広げてくれます。',
+    },
+  ],
+  ko: [
+    {
+      id: 'ko-a1-cafe',
+      level: 'A1',
+      title: '동네 작은 카페의 아침',
+      summary: 'A calm morning routine at a neighborhood café.',
+      text: '매일 아침 여덟 시가 되면 집 앞 작은 카페의 문이 열립니다. 안으로 들어가면 고소한 커피 향과 따뜻한 빵 냄새가 가득합니다.\n\n나는 창가 자리에 앉아 따뜻한 차를 마시며 오늘 할 일을 천천히 적습니다. 창밖으로 출근하는 사람들이 지나가고, 조용한 음악이 아침 시간을 편안하게 만들어 줍니다.',
+    },
+    {
+      id: 'ko-a2-river',
+      level: 'A2',
+      title: '저녁 강변 산책길',
+      summary: 'An evening walk along the river after work.',
+      text: '해가 지기 시작할 무렵 강변 산책로에는 바람이 선선하게 불어옵니다. 자전거를 타는 사람들과 천천히 걷는 가족들이 길 위에서 자연스럽게 어우러집니다.\n\n다리 위의 불빛이 물결에 길게 비치는 모습을 바라보고 있으면 하루 동안 쌓였던 피로가 조금씩 사라집니다. 짧은 산책이지만 내일을 준비하는 좋은 쉼표가 됩니다.',
+    },
+    {
+      id: 'ko-b1-market',
+      level: 'B1',
+      title: '동네 서점이 오래 사랑받는 이유',
+      summary: 'A short essay on why independent bookshops endure.',
+      text: '온라인으로 원하는 책을 몇 초 만에 주문할 수 있는 시대에도 동네 서점을 찾는 발길은 쉽게 끊기지 않습니다. 서점 안에서는 검색창에 입력하지 않았던 낯선 제목과 우연히 마주칠 수 있기 때문입니다.\n\n서점 주인이 직접 고른 책과 짧은 메모는 독자에게 대화를 건네는 역할을 합니다. 잠시 머물며 책장을 넘기는 경험은 바쁜 일상 속에서 생각을 정리할 여유를 선물합니다.',
+    },
+  ],
+  de: [
+    {
+      id: 'de-a1-bakery',
+      level: 'A1',
+      title: 'Frisches Brot am Morgen',
+      summary: 'A simple morning visit to the corner bakery.',
+      text: 'Jeden Morgen gehe ich kurz nach sieben Uhr zur kleinen Bäckerei an der Ecke. Schon vor der Tür riecht es nach warmem Brot und frischem Kaffee.\n\nIch kaufe zwei Brötchen und ein Stück Apfelkuchen für später. Die Bäckerin grüßt freundlich und wünscht allen Kunden einen guten Start in den Tag.',
+    },
+    {
+      id: 'de-a2-tram',
+      level: 'A2',
+      title: 'Die Abendbahn im Regen',
+      summary: 'Riding the tram home through a rainy evening.',
+      text: 'Als am späten Nachmittag der Regen einsetzte, füllte sich die Haltestelle schnell mit bunten Schirmen. Ich stieg in die Straßenbahn ein und fand einen Platz direkt am Fenster.\n\nDraußen spiegelten sich die Lichter der Geschäfte auf dem nassen Pflaster. Während die Bahn ruhig durch die Nebenstraßen fuhr, konnte ich endlich tief durchatmen und den Tag hinter mir lassen.',
+    },
+    {
+      id: 'de-b1-solar',
+      level: 'B1',
+      title: 'Warum kleine Nachbarschaftsprojekte wirken',
+      summary: 'A short essay on local community energy initiatives.',
+      text: 'Große Veränderungen wirken oft abstrakt, solange sie nur in Berichten vorkommen. Wenn jedoch mehrere Haushalte einer Straße gemeinsam ein Dach für Solarenergie nutzen oder einen Hof begrünen, wird der Nutzen unmittelbar sichtbar.\n\nSolche Projekte sparen nicht nur Strom und Kosten, sondern bringen auch Menschen ins Gespräch, die sonst kaum Zeit füreinander finden. Genau diese greifbare Erfahrung motiviert viele Viertel zum Nachahmen.',
+    },
+  ],
+  zh: [
+    {
+      id: 'zh-a1-tea',
+      level: 'A1',
+      title: '清晨的小茶馆',
+      summary: 'A peaceful morning at a neighborhood tea shop.',
+      text: '每天早上七点，街角的小茶馆就会准时开门。走进店里，淡淡的茶香和刚出笼的点心味道让人觉得很安心。\n\n我喜欢坐在靠窗的位置，慢慢喝一杯热茶，看窗外骑车上班的邻居。虽然只有二十分钟，但这一天的节奏都会变得从容起来。',
+    },
+    {
+      id: 'zh-a2-canal',
+      level: 'A2',
+      title: '傍晚河边的灯火',
+      summary: 'Walking along the canal as evening lanterns light up.',
+      text: '傍晚六点以后，河边的微风凉快了许多。两岸的小店陆续点亮了暖黄色的灯笼，灯光轻轻倒映在水面上。\n\n我沿着石板路慢慢散步，听见远处传来轻快的聊天声和茶杯碰撞的声音。走完这一段路，白天的忙碌仿佛也被河水带走了。',
+    },
+    {
+      id: 'zh-b1-rail',
+      level: 'B1',
+      title: '慢下来阅读的价值',
+      summary: 'A short essay on the value of unhurried reading.',
+      text: '信息更新得越快，人们越容易只看标题就匆匆划过。然而真正让人记住并产生思考的，往往是愿意花十来分钟静下心来读完的一段完整文字。\n\n当我们不再急着寻找结论，而是跟着作者的线索慢慢体会细节时，记忆和理解都会变得更加牢固。每天留出一点安静的阅读时间，本身就是一种很好的休息。',
+    },
+  ],
+};
+
+export function isZeroStarterPair(pair = getLanguagePair()) {
+  const id = String(pair?.id || '').toLowerCase();
+  return Boolean(id) && !BUILT_IN_STARTER_PAIR_IDS.has(id);
+}
+
+export function recommendedStarterPairId(pair = getLanguagePair()) {
+  const base = String(baseCode(pair) || '').toLowerCase();
+  const target = String(targetCode(pair) || '').toLowerCase();
+  const reverse = target && base ? `${target}-${base}` : '';
+  if (reverse && BUILT_IN_STARTER_PAIR_IDS.has(reverse)) return reverse;
+  const available = getAvailablePairs() || [];
+  const matching = available.find((p) => BUILT_IN_STARTER_PAIR_IDS.has(String(p?.id || '').toLowerCase())
+    && (p?.base?.code === base || p?.target?.code === target || p?.base?.code === target));
+  if (matching?.id) return matching.id;
+  return 'en-es';
+}
+
+export function starterPresetsForPair(pair = getLanguagePair()) {
+  const base = String(baseCode(pair) || '').toLowerCase();
+  if (STARTER_PRESETS_BY_BASE[base]) return STARTER_PRESETS_BY_BASE[base];
+  const bName = baseName(pair);
+  const tName = targetName(pair);
+  return [
+    {
+      id: `${base || 'pair'}-a1-morning`,
+      level: 'A1',
+      title: `Morning coffee (${bName} → ${tName})`,
+      summary: 'A short A1 daily-routine starter to weave right away.',
+      text: 'Every morning I walk to the small bakery on the corner before the street gets busy. Warm bread sits near the window and the baker greets each neighbor by name.\n\nI buy a loaf and a cup of coffee, then sit by the park bench for ten quiet minutes before starting my day.',
+    },
+    {
+      id: 'generic-a2-rain',
+      level: 'A2',
+      title: `Evening train in the rain (${bName} → ${tName})`,
+      summary: 'An A2 narrative paragraph with clear everyday vocabulary.',
+      text: 'When the evening rain began, commuters gathered under the station roof with dark umbrellas. I boarded the quiet local train and took a window seat.\n\nShop lights reflected along the wet streets outside, turning an ordinary ride home into a calm pause at the end of the afternoon.',
+    },
+    {
+      id: 'generic-b1-reading',
+      level: 'B1',
+      title: `Why slow reading sticks (${bName} → ${tName})`,
+      summary: 'A B1 short essay suited for richer weaving.',
+      text: 'Even when short summaries are everywhere, a few uninterrupted paragraphs still teach more than a dozen quick headlines. Following one idea across a scene gives new words real context.\n\nWhen you return to those phrases a day later, the memory of the story helps the vocabulary surface naturally.',
+    },
+  ];
+}
 
 export function articleCard(article) {
   const coverage = article.coverage || {};
@@ -80,8 +287,12 @@ export function libraryShelvesHtml(articles, query, sortKey, activeFilter = 'all
 
 export function onboardingStripHtml(candidate) {
   if (store.get('onboardingDismissed', false)) return '';
-  const llmReady = Boolean(statusInfo?.llm?.ready);
-  const startHref = candidate ? `#/read/${encodeURIComponent(candidate.slug)}` : '#/library';
+  const llmReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
+  const firstStepHtml = candidate
+    ? `<a href="#/read/${encodeURIComponent(candidate.slug)}"><strong>Read a starter lesson</strong></a>
+          <span class="small muted">Begin with light ${escapeHtml(targetName())} woven into ${escapeHtml(baseName())}.</span>`
+    : `<strong>Weave your first ${escapeHtml(targetName())} lesson</strong>
+          <span class="small muted">Pick an A1–B1 ${escapeHtml(baseName())} starter preset below or weave any article into ${escapeHtml(targetName())}.</span>`;
   return `<section class="onboarding-strip" id="onboarding-strip" aria-label="Getting started">
     <div class="onboarding-head">
       <span class="onboarding-kicker">Getting started</span>
@@ -95,8 +306,7 @@ export function onboardingStripHtml(candidate) {
       <li>
         <span class="step-num">1</span>
         <div>
-          <a href="${startHref}"><strong>Read a starter lesson</strong></a>
-          <span class="small muted">Begin with light ${escapeHtml(targetName())} woven into ${escapeHtml(baseName())}.</span>
+          ${firstStepHtml}
         </div>
       </li>
       <li>
@@ -169,19 +379,61 @@ export function featuredLessonHtml(article, allRead) {
   </section>`;
 }
 
+function starterPairDisplayName(pairId) {
+  const match = (getAvailablePairs() || []).find((p) => String(p?.id || '').toLowerCase() === String(pairId || '').toLowerCase());
+  return match ? pairLabel(match) : pairId;
+}
+
 export function emptyLibraryHtml(data) {
-  const langLabel = targetName();
+  const pair = getLanguagePair();
+  const langLabel = targetName(pair);
+  const bName = baseName(pair);
+  const zeroStarter = isZeroStarterPair(pair);
+  const llmReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
+  const presets = starterPresetsForPair(pair);
+  const starterPairId = recommendedStarterPairId(pair);
+  const starterPairName = starterPairDisplayName(starterPairId);
+
+  const introText = zeroStarter
+    ? `${escapeHtml(pairLabel(pair))} does not include built-in starter lessons yet. Launch a curated ${escapeHtml(bName)} starter below to weave into ${escapeHtml(langLabel)}, or import any article, <code>.epub</code> chapter, or shared lesson file.`
+    : `Weave any web article, <code>.epub</code> chapter, or pasted text into a bilingual lesson, or open a shared lesson file offline.`;
+
+  const presetsHtml = `<div class="panel empty-starter-presets" data-zero-starter-presets="${zeroStarter ? '1' : '0'}" style="margin:20px auto 0;max-width:760px;text-align:left">
+      <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:8px">
+        <h2 style="margin:0;font-size:1rem">Starter presets for ${escapeHtml(pairLabel(pair))}</h2>
+        <span class="small muted">A1–B1 · prefills the weave form</span>
+      </div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+        ${presets.map((preset) => `
+          <button type="button" class="card" data-starter-preset="${escapeHtml(preset.id)}" data-starter-level="${escapeHtml(preset.level)}" style="text-align:left;cursor:pointer;padding:12px">
+            <div class="meta" style="margin-bottom:6px"><span class="chip">${escapeHtml(preset.level)}</span></div>
+            <strong style="display:block;margin-bottom:4px">${escapeHtml(preset.title)}</strong>
+            <span class="small muted">${escapeHtml(preset.summary)}</span>
+          </button>`).join('')}
+      </div>
+    </div>`;
+
+  const noAiFallbackHtml = llmReady ? '' : `<div class="panel empty-no-ai-fallback" style="margin:14px auto 0;max-width:760px;text-align:left">
+      <p class="small" style="margin:0 0 10px"><strong>No AI model connected yet.</strong> Connect a model to weave ${escapeHtml(pairLabel(pair))} lessons, open a shared <code>.md</code> lesson offline, or switch to a pair with built-in starter lessons.</p>
+      <div class="row">
+        <button type="button" class="btn primary sm" id="empty-connect-ai">Connect an AI model</button>
+        <button type="button" class="btn sm" data-empty-share-fallback="1">Open a shared lesson</button>
+        <button type="button" class="btn ghost sm" data-switch-starter-pair="${escapeHtml(starterPairId)}">Try ${escapeHtml(starterPairName)} starters</button>
+      </div>
+    </div>`;
+
   return `
       ${data.words === 0 ? onboardingStripHtml(null) : ''}
-      <div class="empty empty-library">
+      <div class="empty empty-library" data-empty-pair="${escapeHtml(pair?.id || '')}" data-zero-starter="${zeroStarter ? '1' : '0'}">
         <h1>Your ${escapeHtml(langLabel)} shelf is empty</h1>
-        <p>Weave any web article, <code>.epub</code> chapter, or pasted text into a bilingual lesson,
-        or open a shared lesson file offline.</p>
+        <p>${introText}</p>
         <div class="row empty-ctas">
           <button type="button" class="btn primary" id="empty-import">+ Weave a lesson</button>
           <button type="button" class="btn" id="empty-share">Open a shared lesson</button>
           <button type="button" class="btn ghost" id="empty-settings">Settings</button>
         </div>
+        ${presetsHtml}
+        ${noAiFallbackHtml}
       </div>`;
 }
 

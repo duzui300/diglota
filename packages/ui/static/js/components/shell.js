@@ -23,6 +23,43 @@ export function clearReadingModeClasses() {
 }
 
 const RUBY_AID_KINDS = ['furigana', 'pinyin', 'hanja'];
+const proseAdaptiveRubyState = new WeakMap();
+
+export function currentAdaptiveRubyKey(classList = typeof document !== 'undefined' ? document.body?.classList : null) {
+  if (!classList || typeof classList.contains !== 'function') return '';
+  return RUBY_AID_KINDS.filter((kind) => Boolean(classList.contains(`aid-${kind}-adaptive`))).join(',');
+}
+
+function getRecordedAdaptiveRubyKey(proseEl) {
+  if (!proseEl) return null;
+  if (proseEl.dataset && typeof proseEl.dataset.adaptiveRubyKey === 'string') {
+    return proseEl.dataset.adaptiveRubyKey;
+  }
+  return proseAdaptiveRubyState.has(proseEl) ? proseAdaptiveRubyState.get(proseEl) : null;
+}
+
+function recordAdaptiveRubyKey(proseEl, key) {
+  if (!proseEl) return;
+  proseAdaptiveRubyState.set(proseEl, key);
+  if (proseEl.dataset) {
+    proseEl.dataset.adaptiveRubyKey = key;
+  }
+}
+
+function setAttrIfChanged(el, name, value) {
+  if (typeof el?.setAttribute !== 'function') return;
+  if (typeof el.getAttribute === 'function' && el.getAttribute(name) === value) return;
+  el.setAttribute(name, value);
+}
+
+function removeAttrIfPresent(el, name) {
+  if (typeof el?.removeAttribute !== 'function') return;
+  if (typeof el.hasAttribute === 'function' && !el.hasAttribute(name)) return;
+  if (typeof el.hasAttribute !== 'function' && typeof el.getAttribute === 'function' && el.getAttribute(name) === null) {
+    return;
+  }
+  el.removeAttribute(name);
+}
 
 function rubyAidKindOf(rubyEl) {
   const fromData = rubyEl?.dataset?.aidKind;
@@ -33,32 +70,51 @@ function rubyAidKindOf(rubyEl) {
   return '';
 }
 
+function rubyBaseTextOf(rubyEl) {
+  const cached = rubyEl?.dataset?.aidBase;
+  if (typeof cached === 'string' && cached.trim()) return cached.trim();
+  const extracted = String(extractPlainText(rubyEl) || '').trim();
+  if (extracted && rubyEl?.dataset) {
+    rubyEl.dataset.aidBase = extracted;
+  }
+  return extracted;
+}
+
 export function syncAdaptiveRubyTriggers(root = typeof document !== 'undefined' ? document : null) {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : null;
-  const adaptiveKinds = new Set(
-    RUBY_AID_KINDS.filter((kind) => Boolean(bodyClasses?.contains?.(`aid-${kind}-adaptive`))),
-  );
-  root.querySelectorAll('#prose .en ruby').forEach((rubyEl) => {
+  const adaptiveKey = currentAdaptiveRubyKey(bodyClasses);
+  const adaptiveKinds = new Set(adaptiveKey ? adaptiveKey.split(',') : []);
+  const selector = root.id === 'prose' ? '.en ruby' : '#prose .en ruby';
+
+  root.querySelectorAll(selector).forEach((rubyEl) => {
     const kind = rubyAidKindOf(rubyEl);
     const adaptive = Boolean(kind && adaptiveKinds.has(kind));
     if (adaptive) {
-      const baseText = String(rubyEl.dataset?.aidBase || extractPlainText(rubyEl) || '').trim();
-      rubyEl.setAttribute?.('tabindex', '0');
-      rubyEl.setAttribute?.('role', 'button');
-      rubyEl.setAttribute?.('aria-expanded', String(Boolean(rubyEl.classList?.contains?.('aid-peek'))));
-      rubyEl.setAttribute?.(
-        'aria-label',
-        baseText ? `Toggle ${kind} reading for ${baseText}` : `Toggle ${kind} reading`,
-      );
+      const baseText = rubyBaseTextOf(rubyEl);
+      const expanded = String(Boolean(rubyEl.classList?.contains?.('aid-peek')));
+      const label = baseText ? `Toggle ${kind} reading for ${baseText}` : `Toggle ${kind} reading`;
+      setAttrIfChanged(rubyEl, 'tabindex', '0');
+      setAttrIfChanged(rubyEl, 'role', 'button');
+      setAttrIfChanged(rubyEl, 'aria-expanded', expanded);
+      setAttrIfChanged(rubyEl, 'aria-label', label);
     } else {
-      rubyEl.removeAttribute?.('tabindex');
-      rubyEl.removeAttribute?.('role');
-      rubyEl.removeAttribute?.('aria-expanded');
-      rubyEl.removeAttribute?.('aria-label');
-      rubyEl.classList?.remove?.('aid-peek');
+      removeAttrIfPresent(rubyEl, 'tabindex');
+      removeAttrIfPresent(rubyEl, 'role');
+      removeAttrIfPresent(rubyEl, 'aria-expanded');
+      removeAttrIfPresent(rubyEl, 'aria-label');
+      if (rubyEl.classList?.contains?.('aid-peek')) {
+        rubyEl.classList.remove('aid-peek');
+      }
     }
   });
+
+  const proseEl = root.id === 'prose'
+    ? root
+    : (typeof root.querySelector === 'function' ? root.querySelector('#prose') : null);
+  if (proseEl) {
+    recordAdaptiveRubyKey(proseEl, adaptiveKey);
+  }
 }
 
 export function syncShellPrefs({
@@ -95,6 +151,7 @@ export function syncShellPrefs({
   });
 
   // Reading aids (capability-driven per language)
+  const prevAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
   document.body.classList.remove(
     'aid-furigana-adaptive', 'aid-furigana-all', 'aid-furigana-off',
     'aid-pinyin-adaptive', 'aid-pinyin-all', 'aid-pinyin-off',
@@ -128,7 +185,11 @@ export function syncShellPrefs({
     }
   }
   document.body.classList.toggle('has-ruby-active', rubyActive);
-  syncAdaptiveRubyTriggers();
+  const nextAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
+  const prose = $('#prose');
+  if (prevAdaptiveKey !== nextAdaptiveKey || (prose && getRecordedAdaptiveRubyKey(prose) !== nextAdaptiveKey)) {
+    syncAdaptiveRubyTriggers();
+  }
 }
 
 export function syncDuePill(status) {

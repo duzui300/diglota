@@ -26,8 +26,10 @@ import {
   targetLabelForJob,
 } from '../../packages/ui/static/js/lib/job-status.js';
 import {
+  captureFocusedJobControl,
   clearJobCardCache,
   reconcileJobCards,
+  restoreFocusedJobControl,
 } from '../../packages/ui/static/js/lib/job-list-reconciler.js';
 import { createPoller } from '../../packages/ui/static/js/lib/poller.js';
 
@@ -383,5 +385,43 @@ describe('job-status transitions & job-list-reconciler.js', () => {
     clearJobCardCache(container);
     reconcileJobCards(container, [], { doc: fakeDoc });
     assert.equal(container.children.length, 0);
+  });
+
+  it('captures and restores focus across all six interactive job control selectors', () => {
+    const controls = [
+      { selector: '[data-job-open]', makeEl: () => ({ dataset: { jobOpen: 'slug-1' }, tagName: 'BUTTON' }) },
+      { selector: '[data-job-retry]', makeEl: () => ({ dataset: { jobRetry: 'j1' }, tagName: 'BUTTON' }) },
+      { selector: '[data-job-paste]', makeEl: () => ({ dataset: { jobPaste: 'j1' }, tagName: 'BUTTON' }) },
+      { selector: '[data-job-cancel]', makeEl: () => ({ dataset: { jobCancel: 'j1' }, tagName: 'BUTTON' }) },
+      { selector: '[data-job-dismiss]', makeEl: () => ({ dataset: { jobDismiss: 'j1' }, tagName: 'BUTTON' }) },
+      { selector: '.job-details summary', makeEl: () => ({ dataset: {}, tagName: 'SUMMARY' }) },
+    ];
+
+    for (const { selector, makeEl } of controls) {
+      let restoredTarget = null;
+      const control = {
+        ...makeEl(),
+        disabled: false,
+        hidden: false,
+        focus() { restoredTarget = selector; },
+        closest(sel) { return sel === '[data-job-id]' ? card : null; },
+      };
+      const card = {
+        dataset: { jobId: 'j1' },
+        querySelector(sel) {
+          return sel === selector ? control : null;
+        },
+      };
+      const container = {
+        children: [card],
+        contains(el) { return el === card || el === control; },
+      };
+      const fakeDoc = { activeElement: control };
+
+      const captured = captureFocusedJobControl(container, { doc: fakeDoc });
+      assert.deepEqual(captured, { jobId: 'j1', selector, cardIndex: 0 });
+      restoreFocusedJobControl(container, captured);
+      assert.equal(restoredTarget, selector);
+    }
   });
 });
