@@ -86,6 +86,18 @@ def _clean_pair_voice_map(data: dict[Any, Any]) -> dict[str, dict[str, str]]:
     return cleaned
 
 
+def _clean_scoped_voice_map(data: dict[Any, Any]) -> dict[str, dict[str, dict[str, str]]]:
+    scoped: dict[str, dict[str, dict[str, str]]] = {}
+    for provider_key, pairs in data.items():
+        if not isinstance(provider_key, str) or not isinstance(pairs, dict):
+            continue
+        norm_provider = provider_key.strip().lower()
+        pair_map = _clean_pair_voice_map(pairs) if norm_provider else {}
+        if pair_map:
+            scoped[norm_provider] = pair_map
+    return scoped
+
+
 def parse_tts_voices_by_provider(
     raw: str | dict[str, Any] | None,
     *,
@@ -102,16 +114,7 @@ def parse_tts_voices_by_provider(
         pair_map = _clean_pair_voice_map(data)
         provider_key = str(default_provider or "browser").strip().lower() or "browser"
         return {provider_key: pair_map} if pair_map else {}
-
-    scoped: dict[str, dict[str, dict[str, str]]] = {}
-    for provider_key, pairs in data.items():
-        if not isinstance(provider_key, str) or not provider_key.strip() or not isinstance(pairs, dict):
-            continue
-        norm_provider = provider_key.strip().lower()
-        pair_map = _clean_pair_voice_map(pairs)
-        if pair_map:
-            scoped[norm_provider] = pair_map
-    return scoped
+    return _clean_scoped_voice_map(data)
 
 
 def parse_tts_voices(
@@ -135,7 +138,7 @@ def parse_tts_voices(
             if provider_key:
                 return {provider_key: pair_map} if pair_map else {}
         return pair_map
-    return parse_tts_voices_by_provider(data)
+    return _clean_scoped_voice_map(data)
 
 
 def _prepare_llm_panel_changes(settings: Any, changes: dict[str, Any]) -> None:
