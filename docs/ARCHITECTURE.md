@@ -76,7 +76,7 @@ flowchart LR
 │   │   │   ├── storage/              # Modular SQLite persistence
 │   │   │   │   ├── db.py             # Thread-tracked pool, BEGIN IMMEDIATE transactions, backup/reset
 │   │   │   │   ├── schema.py         # PRAGMA user_version = 6 entrypoints
-│   │   │   │   ├── schema_ddl.py     # 8-table DDL definitions
+│   │   │   │   ├── schema_ddl.py     # 9-table DDL definitions
 │   │   │   │   ├── migrations.py     # In-place v4/v5 -> v6 schema migrations
 │   │   │   │   ├── vocabulary.py     # Words, FSRS-4.5 cards, Anki export
 │   │   │   │   ├── reviews.py        # Card grading, review log, atomic undo
@@ -118,7 +118,7 @@ flowchart LR
 │   │   │   ├── srs.py                # Pure-Python FSRS-4.5 spaced repetition scheduler
 │   │   │   └── jobs.py               # Bounded thread-pool job manager with SQLite history & SSE stream
 │   │   └── tests/                    # Core pytest suite
-│   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, components.css, style.css, js/, brand/, fonts/)
+│   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, components.css, style.css, js/, brand/, fonts/, vendor/espeak-phonemizer/)
 │   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/, icons/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests/
@@ -158,7 +158,7 @@ flowchart LR
    - Transient failures during `deep=True` word lookups do not overwrite an existing valid cached gloss.
 6. **Zero-build native ES modules on the frontend.**
    - `packages/ui/static/index.html` loads `<script type="module" src="/static/js/main.js"></script>`.
-   - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome.
+   - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and `mimetypes.add_type("text/javascript", ".mjs")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` and `.mjs` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome (including vendored phonemizer assets under `packages/ui/static/vendor/espeak-phonemizer/`).
    - `tools/sync_extension_assets.py` syncs **14** canonical frontend files (`SYNC_MAP`) from `packages/ui/static/` into `packages/extension/vendor/` — `tokens.css`, `components.css`, `dom.js`, `diag.js`, `api.js`, `weave-controls.js`, `job-card.js`, `job-list-reconciler.js`, `text-utils.js`, `theme.js`, `job-status.js`, `poller.js`, `brand/diglota-mark.svg`, and `brand/diglota-mark-night.svg` — alongside **4** PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js` fallback snapshot (enforced by `python tools/sync_extension_assets.py --check` and `test_extension_sync.py`).
    - `packages/ui/static/js/lib/language.js` centralizes active pair metadata, script-aware tokenization, TTS voice selection, and Unicode-safe cloze logic.
 7. **Storage compatibility identifiers.**
@@ -170,7 +170,7 @@ flowchart LR
 
 Managed by [`packages/core/app/storage/`](../packages/core/app/storage/) with SQLite WAL mode, `PRAGMA foreign_keys = ON`, `PRAGMA user_version = 6`, thread-tracked connections closed on `Store.close()`, and explicit `BEGIN IMMEDIATE` write transactions.
 
-Upgrading a v5 database migrates in place by adding the nullable v6 reading-aid columns (`reading`, `hanja`, `ipa`, `pronunciation_note`) to `words` and `meta` to `jobs` while preserving all existing rows. Upgrading a v4 database takes an online SQLite backup into `data/backups/` and migrates in place by dropping removed peripheral tables while preserving all 8 core tables and applying v6 columns. Incompatible pre-v4 databases are backed up and recreated cleanly.
+Upgrading a v5 database migrates in place by adding the nullable v6 reading-aid columns (`reading`, `hanja`, `ipa`, `pronunciation_note`) to `words` and `meta` to `jobs` while preserving all existing rows. Upgrading a v4 database takes an online SQLite backup into `data/backups/` and migrates in place by dropping removed peripheral tables while preserving existing core tables, creating `lookup_stats` (9 tables total), and applying v6 columns. Incompatible pre-v4 databases are backed up and recreated cleanly.
 
 | Table | Primary key / unique | Purpose |
 |---|---|---|
@@ -181,6 +181,7 @@ Upgrading a v5 database migrates in place by adding the nullable v6 reading-aid 
 | `events` | `id PK` | Daily activity ledger (`read`, `review`) scoped by `language_pair`. |
 | `cache` | `key PK` | Prompt-versioned JSON cache for glosses, explanations, translations, cloze, and weave chunks. |
 | `lookups` | `id PK` | Dictionary lookup history (drives `2+` lookup suggestions in Library and Progress). |
+| `lookup_stats` | `PK(language_pair, lemma)` | Materialized per-pair lookup frequency aggregates maintained by trigger on `lookups` (accelerates `2+` lookup suggestions). |
 | `jobs` | `id PK` | Persistent background import job history (`queued`, `running`, `done`, `failed`, `cancelled`, plus JSON `meta`). |
 
 ---

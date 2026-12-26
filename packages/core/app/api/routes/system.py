@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
+from ...config import APP_VERSION
 from ...languages import get_registry, list_pairs, list_profiles
 from ...llm import LLMClient, LLMError
 from ..deps import get_app, get_shutdown_hook
@@ -48,7 +49,7 @@ def status() -> dict[str, Any]:
     pair_id = pair.id
     describe = application.settings.describe()
     describe["app"] = "diglota"
-    describe["version"] = "2.2.0"
+    describe["version"] = APP_VERSION
     describe["mode"] = getattr(application, "runtime_mode", "web")
     describe["articles"] = len(application.library.all(pair_id=pair_id))
     describe["words"] = application.store.word_count(language_pair=pair_id)

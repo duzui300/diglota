@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from ..config import STATIC_DIR, Settings
+from ..config import APP_VERSION, STATIC_DIR, Settings
 from ..runtime import App
 from .errors import register_exception_handlers
 from .middleware import _is_loopback_host, register_middleware
@@ -77,7 +77,7 @@ def set_shutdown_hook(fastapi_app: FastAPI, hook: Callable[[], None] | None) -> 
 
 def create_app(application: App | None = None) -> FastAPI:
     """Construct and wire the FastAPI application."""
-    fastapi_app = FastAPI(title="Diglota", version="2.2.0", lifespan=lifespan)
+    fastapi_app = FastAPI(title="Diglota", version=APP_VERSION, lifespan=lifespan)
     fastapi_app.state.shutdown_hook = None
     if application is not None:
         fastapi_app.state.app = application
