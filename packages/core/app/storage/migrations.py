@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
+from ..languages import fold_text
 from .schema_ddl import (
     _V5_COMPOSITE_INDEXES,
     _V6_LOOKUP_STATS_DDL,
@@ -72,6 +73,23 @@ def _ensure_word_search_text(conn: sqlite3.Connection) -> None:
         for row in rows
     ]
     conn.executemany("UPDATE words SET search_text = ? WHERE id = ?", updates)
+
+
+def _ensure_word_term_folded(conn: sqlite3.Connection) -> bool:
+    """Add and backfill the pre-folded ``term_folded`` sort column on ``words``."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(words)").fetchall()}
+    if not existing:
+        return False
+    changed = False
+    if "term_folded" not in existing:
+        conn.execute('ALTER TABLE words ADD COLUMN "term_folded" TEXT')
+        changed = True
+    rows = conn.execute("SELECT id, term FROM words WHERE term_folded IS NULL").fetchall()
+    if rows:
+        updates = [(fold_text(str(row[1] or "")), row[0]) for row in rows]
+        conn.executemany("UPDATE words SET term_folded = ? WHERE id = ?", updates)
+        changed = True
+    return changed
 
 
 def _ensure_pair_columns(conn: sqlite3.Connection) -> bool:
@@ -151,9 +169,11 @@ def _ensure_v6_indexes_and_triggers(conn: sqlite3.Connection) -> bool:
     return changed
 
 
-def _ensure_pair_denormalization_and_indexes(conn: sqlite3.Connection) -> None:
+def _ensure_pair_denormalization_and_indexes(
+    conn: sqlite3.Connection, *, force_analyze: bool = False
+) -> None:
     """Idempotently add pair columns, backfill rows, build ``lookup_stats``, indexes, and triggers."""
-    changed = _ensure_pair_columns(conn)
+    changed = _ensure_pair_columns(conn) or force_analyze
     if _ensure_lookup_stats_table(conn):
         changed = True
 
@@ -215,7 +235,8 @@ def _finalize_v6_schema(conn: sqlite3.Connection) -> None:
     _ensure_v6_word_columns(conn)
     _ensure_v6_job_columns(conn)
     _ensure_word_search_text(conn)
-    _ensure_pair_denormalization_and_indexes(conn)
+    term_folded_changed = _ensure_word_term_folded(conn)
+    _ensure_pair_denormalization_and_indexes(conn, force_analyze=term_folded_changed)
 
 
 def _backup_legacy(conn: sqlite3.Connection, db_path: Path, version: int) -> Path:
@@ -259,6 +280,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
 
     if version == 5:
         _ensure_pair_columns(conn)
+        _ensure_word_term_folded(conn)
         conn.executescript(SCHEMA)
         for statement in _V5_COMPOSITE_INDEXES:
             conn.execute(statement)
@@ -277,6 +299,7 @@ def migrate(conn: sqlite3.Connection, db_path: Path | None = None) -> Path | Non
         _drop_tables(conn, DEAD_V4_TABLES)
         _ensure_v6_word_columns(conn)
         _ensure_pair_columns(conn)
+        _ensure_word_term_folded(conn)
     elif (0 < version < 4) or (version == 0 and bool(tables)):
         if has_disk_file and db_path is not None:
             backup_path = _backup_legacy(conn, db_path, version)

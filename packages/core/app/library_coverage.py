@@ -131,6 +131,7 @@ class CoverageCache:
         known_norm: set[str] | None = None,
         pair_id: str | None = None,
         default_pair_id: str | None = None,
+        cache_key: str | None = None,
     ) -> dict[str, Any]:
         """Return cached coverage for ``article`` or compute and store it."""
         art_pair_id = self._resolve_pair_id(
@@ -143,9 +144,10 @@ class CoverageCache:
             deck_rev=deck_rev,
             deck_provider=deck_provider,
         )
-        cache_key = (revision, deck_key, article.slug)
+        entry_key = cache_key if cache_key is not None else article.slug
+        full_cache_key = (revision, deck_key, entry_key)
         with self._lock:
-            hit = self._entries.get(cache_key)
+            hit = self._entries.get(full_cache_key)
         if hit is not None:
             return hit
 
@@ -164,7 +166,7 @@ class CoverageCache:
                 deck_rev=deck_rev,
                 deck_key=deck_key,
             )
-            self._entries[cache_key] = result
+            self._entries[full_cache_key] = result
         return result
 
     def resolve_batch(

@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .diglot import Article
@@ -381,6 +381,305 @@ def _propagate_phonetic_donors(bucket: list[Entry]) -> None:
             for item in group:
                 if not getattr(item, field_name):
                     setattr(item, field_name, donor)
+
+
+_DONOR_FIELDS = ("reading", "hanja", "ipa", "pronunciation_note")
+
+
+def _compute_donor_overrides(bucket: list[Entry]) -> dict[int, Entry]:
+    """Compute non-mutating donor-enriched clones for same-surface entries in a ``w:`` bucket."""
+    overrides: dict[int, Entry] = {}
+    by_surface: dict[str, list[Entry]] = {}
+    for item in bucket:
+        by_surface.setdefault(item.term.strip().lower(), []).append(item)
+    for group in by_surface.values():
+        if len(group) <= 1:
+            continue
+        donors: dict[str, Any] = {}
+        for field_name in _DONOR_FIELDS:
+            donor = next((getattr(item, field_name) for item in group if getattr(item, field_name)), None)
+            if donor:
+                donors[field_name] = donor
+        if not donors:
+            continue
+        for item in group:
+            missing = {
+                field_name: value
+                for field_name, value in donors.items()
+                if not getattr(item, field_name)
+            }
+            if missing:
+                overrides[id(item)] = replace(item, **missing)
+    return overrides
+
+
+class _CorpusLayer:
+    """Per-article cached glossary entries, re-mining only added or changed articles."""
+
+    def __init__(self, pair: LanguagePair) -> None:
+        self.pair = pair
+        self._articles: dict[str, tuple[Article, dict[str, list[Entry]]]] = {}
+        self.entries: dict[str, list[Entry]] = {}
+        self._entry_keys: dict[int, list[str]] = {}
+
+    def _remove_slug(self, slug: str) -> set[str]:
+        removed = self._articles.pop(slug, None)
+        if removed is None:
+            return set()
+        _article, per_article = removed
+        affected: set[str] = set()
+        for key, old_entries in per_article.items():
+            old_ids = {id(e) for e in old_entries}
+            for oid in old_ids:
+                self._entry_keys.pop(oid, None)
+            bucket = self.entries.get(key)
+            if bucket is not None:
+                kept = [e for e in bucket if id(e) not in old_ids]
+                if kept:
+                    self.entries[key] = kept
+                else:
+                    self.entries.pop(key, None)
+            affected.add(key)
+        return affected
+
+    def sync(self, articles: Iterable[Article]) -> set[str]:
+        article_list = list(articles)
+        incoming = {a.slug: a for a in article_list}
+        affected: set[str] = set()
+
+        for slug in list(self._articles):
+            if slug not in incoming:
+                affected |= self._remove_slug(slug)
+
+        scratch: Glossary | None = None
+        for article in article_list:
+            prev = self._articles.get(article.slug)
+            if prev is not None and prev[0] is article:
+                continue
+            if prev is not None:
+                affected |= self._remove_slug(article.slug)
+            if scratch is None:
+                scratch = Glossary(pair=self.pair)
+            scratch.entries = {}
+            scratch._build_seen = {}
+            scratch._absorb_article(article)
+            scratch._build_seen = None
+            per_article = scratch.entries
+            self._articles[article.slug] = (article, per_article)
+            for key, new_entries in per_article.items():
+                self.entries.setdefault(key, []).extend(new_entries)
+                for entry in new_entries:
+                    self._entry_keys.setdefault(id(entry), []).append(key)
+                affected.add(key)
+        return affected
+
+
+class _DeckLayer:
+    """Per-word-id cached deck entries supporting O(1) incremental upsert/delete."""
+
+    def __init__(self, pair: LanguagePair) -> None:
+        self.pair = pair
+        self._by_word_id: dict[int, dict[str, list[Entry]]] = {}
+        self.entries: dict[str, list[Entry]] = {}
+        self._entry_keys: dict[int, list[str]] = {}
+
+    def _remove_word_id(self, word_id: int) -> set[str]:
+        old = self._by_word_id.pop(word_id, None)
+        if old is None:
+            return set()
+        affected: set[str] = set()
+        for key, old_entries in old.items():
+            old_ids = {id(e) for e in old_entries}
+            for oid in old_ids:
+                self._entry_keys.pop(oid, None)
+            bucket = self.entries.get(key)
+            if bucket is not None:
+                kept = [e for e in bucket if id(e) not in old_ids]
+                if kept:
+                    self.entries[key] = kept
+                else:
+                    self.entries.pop(key, None)
+            affected.add(key)
+        return affected
+
+    def rebuild(self, deck: Iterable[dict[str, Any]]) -> set[str]:
+        affected: set[str] = set(self.entries.keys())
+        self._by_word_id.clear()
+        self.entries.clear()
+        self._entry_keys.clear()
+        scratch = Glossary(pair=self.pair)
+        for idx, word in enumerate(deck):
+            raw_id = word.get("id")
+            word_id = int(raw_id) if raw_id is not None else (-1 - idx)
+            scratch.entries = {}
+            scratch._build_seen = {}
+            scratch._absorb_deck_word(word)
+            scratch._build_seen = None
+            per_word = scratch.entries
+            if not per_word:
+                continue
+            self._by_word_id[word_id] = per_word
+            for key, new_entries in per_word.items():
+                self.entries.setdefault(key, []).extend(new_entries)
+                for entry in new_entries:
+                    self._entry_keys.setdefault(id(entry), []).append(key)
+                affected.add(key)
+        return affected
+
+    def apply_deltas(self, deltas: Iterable[dict[str, Any]]) -> set[str]:
+        affected: set[str] = set()
+        scratch: Glossary | None = None
+        for delta in deltas:
+            op = delta.get("op")
+            word_id = int(delta["word_id"])
+            affected |= self._remove_word_id(word_id)
+            if op == "upsert":
+                word = delta.get("word")
+                if not word:
+                    continue
+                if scratch is None:
+                    scratch = Glossary(pair=self.pair)
+                scratch.entries = {}
+                scratch._build_seen = {}
+                scratch._absorb_deck_word(word)
+                scratch._build_seen = None
+                per_word = scratch.entries
+                if not per_word:
+                    continue
+                self._by_word_id[word_id] = per_word
+                for key, new_entries in per_word.items():
+                    bucket = self.entries.setdefault(key, [])
+                    bucket[0:0] = new_entries
+                    for entry in new_entries:
+                        self._entry_keys.setdefault(id(entry), []).append(key)
+                    affected.add(key)
+        return affected
+
+
+class LayeredGlossary:
+    """Maintains separate corpus and deck layers and incrementally updates a unified Glossary."""
+
+    def __init__(self, pair: LanguagePair) -> None:
+        self.pair = pair
+        self.corpus = _CorpusLayer(pair)
+        self.deck = _DeckLayer(pair)
+        self.glossary = Glossary(pair=pair)
+        self._donor_overrides: dict[int, Entry] = {}
+        self._w_key_raw_ids: dict[str, set[int]] = {}
+        self._entry_refcounts: dict[int, int] = {}
+        self._compact_keys_set: set[str] = set()
+
+    def _raw_bucket(self, key: str) -> list[Entry]:
+        corpus_items = self.corpus.entries.get(key)
+        deck_items = self.deck.entries.get(key)
+        if not corpus_items and not deck_items:
+            return []
+        merged: list[Entry] = []
+        seen: set[tuple[str, str, str | None]] = set()
+        if corpus_items:
+            for item in corpus_items:
+                dedup = (item.term, item.gloss, item.article)
+                if dedup not in seen:
+                    seen.add(dedup)
+                    merged.append(item)
+        if deck_items:
+            for item in deck_items:
+                dedup = (item.term, item.gloss, item.article)
+                if dedup not in seen:
+                    seen.add(dedup)
+                    merged.append(item)
+        if len(merged) > 1:
+            merged.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
+        return merged
+
+    def _keys_for_raw_entry(self, raw_id: int) -> list[str]:
+        keys = self.corpus._entry_keys.get(raw_id)
+        if keys is not None:
+            return keys
+        return self.deck._entry_keys.get(raw_id, [])
+
+    def _reconcile_keys(self, affected_keys: set[str]) -> None:
+        if not affected_keys:
+            return
+        keys_to_update = set(affected_keys)
+        w_keys = [k for k in affected_keys if k.startswith("w:")]
+        raw_buckets_cache: dict[str, list[Entry]] = {}
+
+        for w_key in w_keys:
+            raw_bucket = self._raw_bucket(w_key)
+            raw_buckets_cache[w_key] = raw_bucket
+            new_raw_ids = {id(item) for item in raw_bucket}
+            old_raw_ids = self._w_key_raw_ids.get(w_key, set())
+            new_overrides = _compute_donor_overrides(raw_bucket) if len(raw_bucket) > 1 else {}
+
+            # Update or clear overrides for entries currently or previously in this w: bucket.
+            for raw_id in old_raw_ids | new_raw_ids:
+                prev_override = self._donor_overrides.get(raw_id)
+                next_override = new_overrides.get(raw_id)
+                if next_override is None:
+                    if prev_override is not None:
+                        self._donor_overrides.pop(raw_id, None)
+                        keys_to_update.update(self._keys_for_raw_entry(raw_id))
+                elif prev_override != next_override:
+                    self._donor_overrides[raw_id] = next_override
+                    keys_to_update.update(self._keys_for_raw_entry(raw_id))
+
+            if new_raw_ids:
+                self._w_key_raw_ids[w_key] = new_raw_ids
+            else:
+                self._w_key_raw_ids.pop(w_key, None)
+
+        new_buckets: dict[str, list[Entry]] = {}
+        for key in keys_to_update:
+            cached_raw = raw_buckets_cache.get(key)
+            key_raw = cached_raw if cached_raw is not None else self._raw_bucket(key)
+            if key_raw:
+                new_buckets[key] = [
+                    self._donor_overrides.get(id(item), item) for item in key_raw
+                ]
+            else:
+                new_buckets[key] = []
+
+        compact_keys_changed = False
+        with self.glossary._lock:
+            for key, bucket in new_buckets.items():
+                old_bucket = self.glossary.entries.get(key)
+                if old_bucket:
+                    for old_entry in old_bucket:
+                        oid = id(old_entry)
+                        remaining = self._entry_refcounts.get(oid, 0) - 1
+                        if remaining <= 0:
+                            self._entry_refcounts.pop(oid, None)
+                        else:
+                            self._entry_refcounts[oid] = remaining
+                if bucket:
+                    self.glossary.entries[key] = bucket
+                    for new_entry in bucket:
+                        nid = id(new_entry)
+                        self._entry_refcounts[nid] = self._entry_refcounts.get(nid, 0) + 1
+                    if key.startswith("w:") and key not in self._compact_keys_set:
+                        self._compact_keys_set.add(key)
+                        compact_keys_changed = True
+                else:
+                    self.glossary.entries.pop(key, None)
+                    if key.startswith("w:") and key in self._compact_keys_set:
+                        self._compact_keys_set.discard(key)
+                        compact_keys_changed = True
+            self.glossary._entry_count_cache = len(self._entry_refcounts)
+            if compact_keys_changed:
+                self.glossary._compact_keys_cache = None
+
+    def sync_corpus(self, articles: Iterable[Article]) -> None:
+        affected = self.corpus.sync(articles)
+        self._reconcile_keys(affected)
+
+    def rebuild_deck(self, deck: Iterable[dict[str, Any]]) -> None:
+        affected = self.deck.rebuild(deck)
+        self._reconcile_keys(affected)
+
+    def apply_deck_deltas(self, deltas: Iterable[dict[str, Any]]) -> None:
+        affected = self.deck.apply_deltas(deltas)
+        self._reconcile_keys(affected)
 
 
 def _is_usable_single_word(word: str, target: Any) -> bool:

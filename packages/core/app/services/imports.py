@@ -192,11 +192,32 @@ class ImportService:
         self._get_weave_tutor = get_weave_tutor
         self._deck_page_limit = deck_page_limit
 
+    def _load_deck_terms(self, target_pair: str) -> list[dict[str, Any]]:
+        list_terms = getattr(self._store, "list_deck_terms", None)
+        if callable(list_terms):
+            return list_terms(limit=self._deck_page_limit, language_pair=target_pair)
+        return self._store.list_words(
+            limit=self._deck_page_limit,
+            include_preview=False,
+            language_pair=target_pair,
+        )
+
+    def _load_deck_stages(self, target_pair: str) -> list[dict[str, Any]]:
+        list_stages = getattr(self._store, "list_deck_stages", None)
+        if callable(list_stages):
+            return list_stages(limit=self._deck_page_limit, language_pair=target_pair)
+        return self._store.list_words(
+            limit=self._deck_page_limit,
+            include_preview=False,
+            language_pair=target_pair,
+        )
+
     def already_taught(
         self,
         *,
         exclude: str | None = None,
         pair_id: str | None = None,
+        deck: list[dict[str, Any]] | None = None,
     ) -> dict[str, list[str]]:
         target_pair = pair_id or self._get_active_pair().id
         vocab_items: list[str] = []
@@ -206,14 +227,8 @@ class ImportService:
                 continue
             vocab_items += [anchor.term for anchor in entry.article.vocab if anchor.term]
             grammar_items += [note.title for note in entry.article.grammar if note.title]
-        saved = [
-            row.get("term") or ""
-            for row in self._store.list_words(
-                limit=self._deck_page_limit,
-                include_preview=False,
-                language_pair=target_pair,
-            )
-        ]
+        rows = deck if deck is not None else self._load_deck_terms(target_pair)
+        saved = [row.get("term") or "" for row in rows]
         return {"taught": vocab_items + [term for term in saved if term], "explained": grammar_items}
 
     def deck_weave_signals(
@@ -221,14 +236,11 @@ class ImportService:
         *,
         pair_id: str | None = None,
         now: datetime | None = None,
+        deck: list[dict[str, Any]] | None = None,
     ) -> tuple[list[str], list[str]]:
         """Extract mature and due/struggling lemmas from the learner's deck for deck-aware weaving."""
         target_pair = pair_id or self._get_active_pair().id
-        rows = self._store.list_words(
-            limit=self._deck_page_limit,
-            include_preview=False,
-            language_pair=target_pair,
-        )
+        rows = deck if deck is not None else self._load_deck_stages(target_pair)
         ref_now = now or datetime.now(UTC)
         mature, candidates, mature_seen = _collect_weave_candidates(rows, ref_now)
         review = _rank_review_lemmas(candidates, mature_seen)
@@ -259,8 +271,11 @@ class ImportService:
             tutor = self._get_weave_tutor()
             if tutor is None:
                 raise LLMError("the weave model is not configured")
-            known = self.already_taught(pair_id=pair.id)
-            mature_words, review_words = self.deck_weave_signals(pair_id=pair.id)
+            deck_snapshot = self._load_deck_stages(pair.id)
+            known = self.already_taught(pair_id=pair.id, deck=deck_snapshot)
+            mature_words, review_words = self.deck_weave_signals(
+                pair_id=pair.id, deck=deck_snapshot
+            )
             result = import_article(
                 url=url,
                 settings=self._settings,

@@ -250,7 +250,15 @@ def test_article_due_sets_refresh_when_clock_passes_next_due_at(tmp_path, monkey
         stages1 = r1.json()["known_stages"]
         assert "anales" not in stages1["due_lemmas"]
 
-        # Second call still before due_at: served from cache with zero list_words calls.
+        # Second call still before due_at: served from cache with zero list_deck_stages/list_words calls.
+        stage_calls = 0
+        orig_stages = application.store.list_deck_stages
+
+        def counting_stages(*args, **kwargs):
+            nonlocal stage_calls
+            stage_calls += 1
+            return orig_stages(*args, **kwargs)
+
         list_calls = 0
         orig_list = application.store.list_words
 
@@ -259,21 +267,24 @@ def test_article_due_sets_refresh_when_clock_passes_next_due_at(tmp_path, monkey
             list_calls += 1
             return orig_list(*args, **kwargs)
 
+        monkeypatch.setattr(application.store, "list_deck_stages", counting_stages)
         monkeypatch.setattr(application.store, "list_words", counting_list)
         current_time[0] = due_at - timedelta(minutes=5)
         r2 = client.get("/api/article/cached-reading-article")
         assert r2.status_code == 200
         assert "anales" not in r2.json()["known_stages"]["due_lemmas"]
+        assert stage_calls == 0
         assert list_calls == 0
 
-        # Advance clock past due_at WITHOUT any deck write: due sets must refresh.
+        # Advance clock past due_at WITHOUT any deck write: due sets must refresh via slim stage query.
         current_time[0] = due_at + timedelta(seconds=1)
         r3 = client.get("/api/article/cached-reading-article")
         assert r3.status_code == 200
         stages3 = r3.json()["known_stages"]
         assert "anales" in stages3["due_lemmas"]
         assert len(stages3["due_stems"]) > 0
-        assert list_calls == 1
+        assert stage_calls == 1
+        assert list_calls == 0
     finally:
         application.jobs.stop()
         application.store.close()

@@ -335,26 +335,34 @@ def export_passage(slug: str, creator: str = "") -> Response:
     )
 
 
-def _share_pair_id(text: str, default_pair_id: str) -> str:
+def _verify_share(
+    text: str, default_pair_id: str
+) -> tuple[tuple[Article | None, transfer.Share, bool | None] | None, str]:
     if len(text.encode("utf-8")) > transfer.MAX_BYTES:
-        return default_pair_id
-    article, _share, _intact = transfer.verify(text)
+        return None, default_pair_id
+    verified = transfer.verify(text)
+    article = verified[0]
     if article is not None:
-        return getattr(article, "language_pair", None) or default_pair_id
-    return default_pair_id
+        return verified, getattr(article, "language_pair", None) or default_pair_id
+    return verified, default_pair_id
 
 
 @router.post("/api/transfer/inspect", response_model=TransferInspectResponse)
 @router.post("/api/share/inspect", response_model=TransferInspectResponse)
 def inspect_share(body: ShareBody) -> dict[str, Any]:
     application = get_app()
-    art_pair_id = _share_pair_id(body.text, application.active_pair.id)
+    verified, art_pair_id = _verify_share(body.text, application.active_pair.id)
+    vocab_rev = application.store.vocab_revision(art_pair_id)
+
+    def load_deck() -> list[dict[str, Any]]:
+        return application.store.list_deck_terms(limit=5000, language_pair=art_pair_id)
+
     report = transfer.inspect(
         body.text,
         library=application.library,
-        deck=application.store.list_words(
-            limit=5000, include_preview=False, language_pair=art_pair_id
-        ),
+        verified=verified,
+        deck_rev=vocab_rev,
+        deck_provider=load_deck,
     )
     if not report["ok"]:
         raise HTTPException(400, report.get("error") or "this does not look like a diglot lesson")
@@ -365,18 +373,24 @@ def inspect_share(body: ShareBody) -> dict[str, Any]:
 @router.post("/api/share/import", response_model=TransferImportResponse)
 def import_share(body: ShareBody) -> dict[str, Any]:
     application = get_app()
-    art_pair_id = _share_pair_id(body.text, application.active_pair.id)
+    verified, art_pair_id = _verify_share(body.text, application.active_pair.id)
+    vocab_rev = application.store.vocab_revision(art_pair_id)
+
+    def load_deck() -> list[dict[str, Any]]:
+        return application.store.list_deck_terms(limit=5000, language_pair=art_pair_id)
+
     report = transfer.inspect(
         body.text,
         library=application.library,
-        deck=application.store.list_words(
-            limit=5000, include_preview=False, language_pair=art_pair_id
-        ),
+        verified=verified,
+        deck_rev=vocab_rev,
+        deck_provider=load_deck,
     )
     if not report["ok"]:
         raise HTTPException(400, report["error"])
 
-    article, _share, _intact = transfer.verify(body.text)
+    assert verified is not None
+    article = verified[0]
     assert article is not None
     slug, _path = application.library_files.write_shared_passage(
         body.text, article, requested_slug=body.slug

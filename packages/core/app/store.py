@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections import deque
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -37,10 +38,13 @@ class Store:
         self._vocab_rev_seq = 0
         self._vocab_global_rev = 0
         self._vocab_revisions: dict[str, int] = {}
+        # Bounded per-pair vocabulary mutation log: pair_id -> deque[(prev_pair_rev, new_pair_rev, delta)].
+        self._vocab_deltas: dict[str, deque[tuple[int, int, dict[str, Any]]]] = {}
         self.vocab = VocabularyRepo(
             self.db,
             on_change=self._bump_deck_revision,
             on_vocab_change=self._bump_vocab_revision,
+            on_vocab_delta=self._record_vocab_delta,
         )
         self.reviews = ReviewRepo(self.db, on_change=self._bump_deck_revision)
         self.reading = ReadingRepo(self.db)
@@ -58,15 +62,66 @@ class Store:
             return rev
 
     def _bump_vocab_revision(self, language_pair: str | None = None) -> int:
+        return self._record_vocab_delta(language_pair, None)
+
+    def _record_vocab_delta(
+        self,
+        language_pair: str | None = None,
+        delta: dict[str, Any] | None = None,
+    ) -> int:
         with self._rev_lock:
             self._vocab_rev_seq += 1
             rev = self._vocab_rev_seq
             if language_pair:
+                prev_rev = max(
+                    self._vocab_revisions.get(language_pair, 0),
+                    self._vocab_global_rev,
+                )
                 self._vocab_revisions[language_pair] = rev
+                if delta is not None:
+                    buf = self._vocab_deltas.get(language_pair)
+                    if buf is None:
+                        buf = deque(maxlen=256)
+                        self._vocab_deltas[language_pair] = buf
+                    buf.append((prev_rev, rev, delta))
+                else:
+                    self._vocab_deltas.pop(language_pair, None)
             else:
                 self._vocab_global_rev = rev
                 self._vocab_revisions.clear()
+                self._vocab_deltas.clear()
             return rev
+
+    def vocab_deltas_since(
+        self,
+        language_pair: str,
+        since_rev: int,
+    ) -> tuple[int, list[dict[str, Any]] | None]:
+        """Return ``(current_rev, deltas)`` since ``since_rev``, or ``None`` if a full resync is required."""
+        with self._rev_lock:
+            current_rev = max(
+                self._vocab_revisions.get(language_pair, 0),
+                self._vocab_global_rev,
+            )
+            if since_rev == current_rev:
+                return current_rev, []
+            if since_rev < self._vocab_global_rev or since_rev > current_rev:
+                return current_rev, None
+            buf = self._vocab_deltas.get(language_pair)
+            if not buf:
+                return current_rev, None
+            deltas: list[dict[str, Any]] = []
+            cursor = since_rev
+            for prev_rev, new_rev, payload in buf:
+                if new_rev <= since_rev:
+                    continue
+                if prev_rev != cursor:
+                    return current_rev, None
+                deltas.append(payload)
+                cursor = new_rev
+            if cursor != current_rev:
+                return current_rev, None
+            return current_rev, deltas
 
     def deck_revision(self, language_pair: str | None = DEFAULT_PAIR_ID) -> int:
         """Return the monotonic in-process deck revision for ``language_pair``."""
@@ -118,6 +173,22 @@ class Store:
             limit=limit, offset=offset, search=search, article_slugs=article_slugs,
             stage=stage, sort=sort, language_pair=language_pair, include_preview=include_preview,
         )
+
+    def list_deck_terms(
+        self,
+        *,
+        limit: int = 2000,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
+        return self.vocab.list_deck_terms(limit=limit, language_pair=language_pair)
+
+    def list_deck_stages(
+        self,
+        *,
+        limit: int = 2000,
+        language_pair: str | None = DEFAULT_PAIR_ID,
+    ) -> list[dict[str, Any]]:
+        return self.vocab.list_deck_stages(limit=limit, language_pair=language_pair)
 
     def list_glossary_words(
         self,
