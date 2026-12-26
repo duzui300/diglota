@@ -17,11 +17,10 @@ from ...diglot import Article
 from ...fetch import FetchError, blocks_from_text, extract_article, extract_local_document, fetch_url
 from ...ingest import HtmlSource, ImportSource, TextSource, UrlSource
 from ...ingest.pipeline import extract_import_source
-from ...languages import get_registry, list_profiles
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
 from ...runtime import App
-from ..deps import get_app, require_article, require_weave_tutor
+from ..deps import get_app, require_article, require_weave_tutor, validate_language_pair
 from ..errors import error_json_response
 from ..schemas.imports import (
     ExtractFileBody,
@@ -301,22 +300,8 @@ def _build_import_preview(
 def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
     """Switch the active language pair (narrow route also allowed for Clipper)."""
     application = get_app()
-    pair_id = body.active_pair.strip().lower()
-    registry = get_registry()
-    parts = pair_id.split("-")
-    if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
-        raise HTTPException(
-            400,
-            f"invalid language pair {pair_id!r}: base and target language must differ",
-        )
-    if not registry.has(pair_id):
-        profiles = ", ".join(p.code for p in list_profiles())
-        raise HTTPException(
-            422,
-            f"unknown language pair {pair_id!r} (available languages: {profiles})",
-        )
-    resolved = registry.get(pair_id)
-    application.settings.update_saved({"active_pair": resolved.id})
+    resolved_pair_id = validate_language_pair(body.active_pair)
+    application.settings.update_saved({"active_pair": resolved_pair_id})
     application.reload_models()
     wants_preview = any(
         value is not None for value in (body.level, body.ratio, body.weave, body.subject)
@@ -400,25 +385,36 @@ def _verify_share(
     return verified, default_pair_id
 
 
-@router.post("/api/transfer/inspect", response_model=TransferInspectResponse)
-@router.post("/api/share/inspect", response_model=TransferInspectResponse)
-def inspect_share(body: ShareBody) -> dict[str, Any]:
-    application = get_app()
-    verified, art_pair_id = _verify_share(body.text, application.active_pair.id)
+_INVALID_SHARE_DETAIL = "this does not look like a diglot lesson"
+
+
+def _inspect_shared_text(
+    application: App,
+    text: str,
+) -> tuple[dict[str, Any], tuple[Article | None, transfer.Share, bool | None] | None]:
+    verified, art_pair_id = _verify_share(text, application.active_pair.id)
     vocab_rev = application.store.vocab_revision(art_pair_id)
 
     def load_deck() -> list[dict[str, Any]]:
         return application.store.list_deck_terms(limit=5000, language_pair=art_pair_id)
 
     report = transfer.inspect(
-        body.text,
+        text,
         library=application.library,
         verified=verified,
         deck_rev=vocab_rev,
         deck_provider=load_deck,
     )
     if not report["ok"]:
-        raise HTTPException(400, report.get("error") or "this does not look like a diglot lesson")
+        raise HTTPException(400, report.get("error") or _INVALID_SHARE_DETAIL)
+    return report, verified
+
+
+@router.post("/api/transfer/inspect", response_model=TransferInspectResponse)
+@router.post("/api/share/inspect", response_model=TransferInspectResponse)
+def inspect_share(body: ShareBody) -> dict[str, Any]:
+    application = get_app()
+    report, _verified = _inspect_shared_text(application, body.text)
     return report
 
 
@@ -426,21 +422,7 @@ def inspect_share(body: ShareBody) -> dict[str, Any]:
 @router.post("/api/share/import", response_model=TransferImportResponse)
 def import_share(body: ShareBody) -> dict[str, Any]:
     application = get_app()
-    verified, art_pair_id = _verify_share(body.text, application.active_pair.id)
-    vocab_rev = application.store.vocab_revision(art_pair_id)
-
-    def load_deck() -> list[dict[str, Any]]:
-        return application.store.list_deck_terms(limit=5000, language_pair=art_pair_id)
-
-    report = transfer.inspect(
-        body.text,
-        library=application.library,
-        verified=verified,
-        deck_rev=vocab_rev,
-        deck_provider=load_deck,
-    )
-    if not report["ok"]:
-        raise HTTPException(400, report["error"])
+    report, verified = _inspect_shared_text(application, body.text)
 
     assert verified is not None
     article = verified[0]
