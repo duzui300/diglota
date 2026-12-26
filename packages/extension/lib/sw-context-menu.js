@@ -10,53 +10,10 @@ import { countSelectionWords } from '../vendor/text-utils.js';
 import { capSourceUrl, capTextWithMeta, capTitleHint } from './payload.js';
 import { isWeaveReady, MIN_SELECTION_WORDS, targetLabelFromStatus } from './contracts.js';
 import { submitImportAndTrack } from './import-pipeline.js';
+import { CAPTURE_MODES, runCaptureBridge } from './capture-bridge.js';
 
 export const MENU_PAGE = 'diglota-weave-page';
 export const MENU_SELECTION = 'diglota-weave-selection';
-
-/**
- * Self-contained page-context helper injected via chrome.scripting.executeScript.
- * Must NOT reference outer imports or closures.
- */
-export function readRubyStrippedSelection() {
-  const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function'
-    ? window.getSelection()
-    : null;
-  if (!sel) return '';
-  if (
-    typeof sel.rangeCount === 'number'
-    && sel.rangeCount > 0
-    && typeof sel.getRangeAt === 'function'
-    && typeof document !== 'undefined'
-    && typeof document.createElement === 'function'
-  ) {
-    try {
-      const container = document.createElement('div');
-      for (let i = 0; i < sel.rangeCount; i += 1) {
-        const range = sel.getRangeAt(i);
-        if (range && typeof range.cloneContents === 'function') {
-          container.appendChild(range.cloneContents());
-        }
-      }
-      if (typeof container.querySelectorAll === 'function') {
-        const rubyNodes = container.querySelectorAll('rt, rp');
-        for (let i = 0; i < rubyNodes.length; i += 1) {
-          const el = rubyNodes[i];
-          if (el && typeof el.remove === 'function') {
-            el.remove();
-          } else if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
-            el.parentNode.removeChild(el);
-          }
-        }
-      }
-      const cleaned = String(container.innerText || container.textContent || '').trim();
-      if (cleaned) return cleaned;
-    } catch {
-      // Fall through to sel.toString() when range cloning is unavailable.
-    }
-  }
-  return String(typeof sel.toString === 'function' ? sel.toString() : '').trim();
-}
 
 export function registerContextMenus(chromeApi) {
   chromeApi.contextMenus.removeAll(() => {
@@ -75,25 +32,21 @@ export function registerContextMenus(chromeApi) {
 
 async function buildSelectionBody({ chromeApi, info, tab, choice, notify, logWarnImpl }) {
   let selectionText = '';
+  let usedLiveSelection = false;
   try {
     const target = { tabId: tab.id };
     if (typeof info.frameId === 'number') {
       target.frameIds = [info.frameId];
     }
-    const injected = await chromeApi.scripting.executeScript({
-      target,
-      func: readRubyStrippedSelection,
-    });
-    const liveText = injected && injected[0] && typeof injected[0].result === 'string'
-      ? injected[0].result
-      : '';
-    if (liveText.trim()) {
+    const liveText = await runCaptureBridge(chromeApi, target, CAPTURE_MODES.READ_SELECTION);
+    if (typeof liveText === 'string') {
       selectionText = liveText;
+      usedLiveSelection = true;
     }
   } catch (err) {
     logWarnImpl('sw', 'Selection script injection failed; falling back to context menu text', err);
   }
-  if (!selectionText.trim() && info.selectionText) {
+  if (!usedLiveSelection && info.selectionText) {
     selectionText = String(info.selectionText);
   }
   const wordCount = countSelectionWords(selectionText);

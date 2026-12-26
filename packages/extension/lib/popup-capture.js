@@ -18,128 +18,7 @@ import {
   isUnsupportedUrl,
   MIN_SELECTION_WORDS,
 } from './contracts.js';
-
-/**
- * Self-contained Phase 1 probe injected via chrome.scripting.executeScript.
- * Must NOT reference outer imports or closures.
- */
-export function probePageInTab() {
-  const MAX_TITLE_CHARS = 400;
-  const MAX_URL_CHARS = 2048;
-  const MAX_SELECTION_CHARS = 480000;
-  const MIN_SELECTION_CHARS = 25;
-  const UNSUPPORTED = new Set([
-    'chrome:',
-    'edge:',
-    'about:',
-    'chrome-extension:',
-    'moz-extension:',
-    'devtools:',
-    'view-source:',
-    'chrome-search:',
-    'brave:',
-    'opera:',
-    'vivaldi:',
-  ]);
-
-  const win = typeof window !== 'undefined' ? window : null;
-  const doc = typeof document !== 'undefined' ? document : null;
-  if (!doc || !win) {
-    return { ok: false, code: 'no_document', reason: 'No active document available to capture.' };
-  }
-
-  const href = String((win.location && win.location.href) || '');
-  const protocol = String((win.location && win.location.protocol) || '').toLowerCase();
-  if (UNSUPPORTED.has(protocol)) {
-    return {
-      ok: false,
-      code: 'unsupported_page',
-      reason: 'Browser internal pages cannot be captured. Open a regular webpage first.',
-    };
-  }
-
-  const contentType = String(doc.contentType || '').toLowerCase();
-  if (contentType === 'application/pdf') {
-    return {
-      ok: false,
-      code: 'unsupported_pdf',
-      reason: 'PDF viewer tabs cannot be clipped directly. Download the text or paste it in Diglota.',
-    };
-  }
-
-  let normalizedUrl = href.trim();
-  if (normalizedUrl.length > MAX_URL_CHARS) {
-    try {
-      const parsed = new URL(normalizedUrl);
-      if (!parsed.origin || parsed.origin === 'null') {
-        normalizedUrl = '';
-      } else {
-        const stripped = `${parsed.origin}${parsed.pathname}`;
-        normalizedUrl = stripped.length <= MAX_URL_CHARS ? stripped : '';
-      }
-    } catch {
-      normalizedUrl = '';
-    }
-  }
-
-  let selectionText = '';
-  let selectionCharCount = 0;
-  try {
-    const sel = typeof win.getSelection === 'function' ? win.getSelection() : null;
-    let rawSelection = '';
-    if (
-      sel
-      && typeof sel.rangeCount === 'number'
-      && sel.rangeCount > 0
-      && typeof sel.getRangeAt === 'function'
-      && typeof doc.createElement === 'function'
-    ) {
-      try {
-        const container = doc.createElement('div');
-        for (let i = 0; i < sel.rangeCount; i += 1) {
-          const range = sel.getRangeAt(i);
-          if (range && typeof range.cloneContents === 'function') {
-            container.appendChild(range.cloneContents());
-          }
-        }
-        if (typeof container.querySelectorAll === 'function') {
-          const rubyNodes = container.querySelectorAll('rt, rp');
-          for (let i = 0; i < rubyNodes.length; i += 1) {
-            const el = rubyNodes[i];
-            if (el && typeof el.remove === 'function') el.remove();
-            else if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
-              el.parentNode.removeChild(el);
-            }
-          }
-        }
-        rawSelection = String(container.innerText || container.textContent || '').trim();
-      } catch {
-        rawSelection = String(sel.toString ? sel.toString() : '').trim();
-      }
-    } else if (sel) {
-      rawSelection = String(sel.toString ? sel.toString() : sel).trim();
-    }
-    selectionCharCount = rawSelection.length;
-    if (rawSelection.length >= MIN_SELECTION_CHARS) {
-      selectionText = rawSelection.slice(0, MAX_SELECTION_CHARS);
-    }
-  } catch {
-    selectionText = '';
-    selectionCharCount = 0;
-  }
-
-  return {
-    ok: true,
-    url: normalizedUrl,
-    title: String(doc.title || '').trim().slice(0, MAX_TITLE_CHARS),
-    html: '',
-    selectionText,
-    selectionCharCount,
-    fallbackText: '',
-    truncated: false,
-    fullCaptured: false,
-  };
-}
+import { CAPTURE_MODES, runCaptureBridge } from './capture-bridge.js';
 
 export function createPopupCaptureController({
   state,
@@ -372,11 +251,7 @@ export function createPopupCaptureController({
 
   async function captureFullPage(tabId) {
     try {
-      const injected = await chromeApi.scripting.executeScript({
-        target: { tabId },
-        files: ['capture.js'],
-      });
-      const result = injected && injected[0] ? injected[0].result : null;
+      const result = await runCaptureBridge(chromeApi, { tabId }, CAPTURE_MODES.CAPTURE);
       if (!result) {
         return { ok: false, code: 'empty_capture', reason: 'Page capture returned no result.' };
       }
@@ -507,11 +382,7 @@ export function createPopupCaptureController({
 
     let probe;
     try {
-      const injected = await chromeApi.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: probePageInTab,
-      });
-      probe = injected && injected[0] ? injected[0].result : null;
+      probe = await runCaptureBridge(chromeApi, { tabId: tab.id }, CAPTURE_MODES.PROBE);
     } catch (err) {
       return {
         ok: false,

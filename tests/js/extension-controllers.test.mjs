@@ -16,6 +16,17 @@ import {
   pairCodeFromStatus,
   targetLabelFromStatus,
 } from '../../packages/extension/lib/contracts.js';
+import {
+  MAX_TEXT_CHARS,
+  MAX_TITLE_CHARS,
+  MAX_URL_CHARS,
+} from '../../packages/extension/lib/payload.js';
+import {
+  CAPTURE_MODES,
+  CAPTURE_SCRIPT_FILE,
+  invokeOrStageCaptureMode,
+  runCaptureBridge,
+} from '../../packages/extension/lib/capture-bridge.js';
 import { submitImportAndTrack } from '../../packages/extension/lib/import-pipeline.js';
 import { createServiceWorkerController } from '../../packages/extension/service-worker.js';
 import { createPopupController } from '../../packages/extension/popup.js';
@@ -158,11 +169,27 @@ describe('extension lib/contracts.js & capture.js parity', () => {
 
     assert.equal(UNSUPPORTED_PROTOCOLS.size, 11);
     assert.deepEqual([...exported.UNSUPPORTED_PROTOCOLS].sort(), [...UNSUPPORTED_PROTOCOLS].sort());
-    assert.equal(typeof exported.cloneHeadNode, 'function');
-    assert.equal(typeof exported.cloneJsonLdScript, 'function');
-    assert.equal(typeof exported.cloneBodyElement, 'function');
+    assert.equal(exported.LIMITS.MAX_TITLE_CHARS, MAX_TITLE_CHARS);
+    assert.equal(exported.LIMITS.MAX_URL_CHARS, MAX_URL_CHARS);
+    assert.equal(exported.LIMITS.MAX_SELECTION_CHARS, MAX_TEXT_CHARS);
+    assert.equal(exported.LIMITS.MIN_SELECTION_CHARS, 25);
+
+    assert.equal(exported.cloneHeadNode, undefined);
+    assert.equal(exported.cloneJsonLdScript, undefined);
+    assert.equal(exported.cloneBodyElement, undefined);
+    assert.equal(exported.copySafeAttributes, undefined);
+    assert.equal(exported.appendSanitizedChildren, undefined);
+    assert.equal(exported.cloneSanitizedNode, undefined);
+
+    assert.equal(typeof exported.captureCurrentPage, 'function');
+    assert.equal(typeof exported.probeCurrentPage, 'function');
+    assert.equal(typeof exported.readSelectionText, 'function');
     assert.equal(typeof exported.resolveShadowChildren, 'function');
     assert.equal(typeof exported.stripRubyAnnotations, 'function');
+    assert.equal(typeof sandbox.__diglotaCapture, 'function');
+    assert.equal(typeof sandbox.__diglotaCapture.captureCurrentPage, 'function');
+    assert.equal(typeof sandbox.__diglotaCapture.probeCurrentPage, 'function');
+    assert.equal(typeof sandbox.__diglotaCapture.readSelectionText, 'function');
 
     // Test unified stripRubyAnnotations on a plain childNodes tree
     const tree = {
@@ -178,6 +205,151 @@ describe('extension lib/contracts.js & capture.js parity', () => {
     exported.stripRubyAnnotations(tree);
     assert.equal(tree.childNodes.length, 1);
     assert.equal(tree.childNodes[0].nodeValue, '東京');
+  });
+
+  it('keeps probeCurrentPage, readSelectionText, and captureCurrentPage consistent across ruby-only, childNodes, PDF, protocols, and one-shot modes', () => {
+    const capturePath = path.join(REPO_ROOT, 'packages/extension/capture.js');
+    const src = fs.readFileSync(capturePath, 'utf8');
+
+    const helperSandbox = {
+      globalThis: {},
+      TextEncoder,
+      URL,
+      module: { exports: {} },
+    };
+    helperSandbox.globalThis = helperSandbox;
+    const helpers = vm.runInNewContext(src, helperSandbox, { filename: 'capture.js' });
+
+    const makeChildNodesDiv = () => ({
+      nodeType: 1,
+      tagName: 'DIV',
+      childNodes: [],
+      appendChild(node) {
+        this.childNodes.push(node);
+        return node;
+      },
+      get textContent() {
+        const collect = (node) => {
+          if (!node) return '';
+          if (node.nodeType === 3) return node.nodeValue || '';
+          return (node.childNodes || []).map(collect).join('');
+        };
+        return collect(this);
+      },
+    });
+
+    const makeWin = ({ href = 'https://example.com/ja', protocol = 'https:', rangeFactory = null, toString = () => '' } = {}) => ({
+      location: { href, protocol },
+      getSelection: () => (rangeFactory
+        ? { rangeCount: 1, getRangeAt: () => ({ cloneContents: rangeFactory }), toString }
+        : null),
+    });
+
+    // 1. Ruby-only selection returns empty string across all three entry points
+    const rubyOnlyDoc = {
+      contentType: 'text/html',
+      title: 'Ruby Only',
+      createElement: () => makeChildNodesDiv(),
+      documentElement: null,
+    };
+    const rubyOnlyWin = makeWin({
+      rangeFactory: () => ({
+        nodeType: 1,
+        tagName: 'RUBY',
+        childNodes: [
+          { nodeType: 1, tagName: 'RP', childNodes: [{ nodeType: 3, nodeValue: '(' }] },
+          { nodeType: 1, tagName: 'RT', childNodes: [{ nodeType: 3, nodeValue: 'ふりがな' }] },
+          { nodeType: 1, tagName: 'RP', childNodes: [{ nodeType: 3, nodeValue: ')' }] },
+        ],
+      }),
+      toString: () => '(ふりがな)',
+    });
+    assert.equal(helpers.readSelectionText(rubyOnlyDoc, rubyOnlyWin), '');
+    const rubyProbe = helpers.probeCurrentPage(rubyOnlyDoc, rubyOnlyWin);
+    const rubyCapture = helpers.captureCurrentPage(rubyOnlyDoc, rubyOnlyWin);
+    assert.equal(rubyProbe.selectionText, '');
+    assert.equal(rubyProbe.selectionCharCount, 0);
+    assert.equal(rubyCapture.selectionText, '');
+    assert.equal(rubyCapture.selectionCharCount, 0);
+
+    // 2. childNodes tree without querySelectorAll strips <rt>/<rp> identically across all three entry points
+    const childNodesWin = makeWin({
+      rangeFactory: () => ({
+        nodeType: 1,
+        tagName: 'P',
+        childNodes: [
+          { nodeType: 3, nodeValue: '東京' },
+          { nodeType: 1, tagName: 'RT', childNodes: [{ nodeType: 3, nodeValue: 'とうきょう' }] },
+          { nodeType: 3, nodeValue: 'に行くための十分に長い日本語の選択テキストです。' },
+        ],
+      }),
+      toString: () => '東京とうきょうに行くための十分に長い日本語の選択テキストです。',
+    });
+    const expectedText = '東京に行くための十分に長い日本語の選択テキストです。';
+    assert.equal(helpers.readSelectionText(rubyOnlyDoc, childNodesWin), expectedText);
+    const cnProbe = helpers.probeCurrentPage(rubyOnlyDoc, childNodesWin);
+    const cnCapture = helpers.captureCurrentPage(rubyOnlyDoc, childNodesWin);
+    assert.equal(cnProbe.selectionText, expectedText);
+    assert.equal(cnCapture.selectionText, expectedText);
+    assert.equal(cnProbe.selectionCharCount, cnCapture.selectionCharCount);
+
+    // 3. PDF tabs return unsupported_pdf for both probeCurrentPage and captureCurrentPage
+    const pdfDoc = { contentType: 'application/pdf', title: 'Report.pdf' };
+    const pdfWin = makeWin({ href: 'https://example.com/report.pdf', protocol: 'https:' });
+    assert.equal(helpers.probeCurrentPage(pdfDoc, pdfWin).code, 'unsupported_pdf');
+    assert.equal(helpers.captureCurrentPage(pdfDoc, pdfWin).code, 'unsupported_pdf');
+
+    // 4. All 11 unsupported protocols return unsupported_page for both probeCurrentPage and captureCurrentPage
+    for (const protocol of UNSUPPORTED_PROTOCOLS) {
+      const protoWin = makeWin({ href: `${protocol}//internal`, protocol });
+      assert.equal(helpers.probeCurrentPage(rubyOnlyDoc, protoWin).code, 'unsupported_page');
+      assert.equal(helpers.captureCurrentPage(rubyOnlyDoc, protoWin).code, 'unsupported_page');
+    }
+
+    // 5. One-shot mode flag: 'probe' skips DOM serialization, 'readSelection' returns text, and flag is cleared before running (even on throw)
+    let serializedTouched = false;
+    const oneShotDoc = {
+      contentType: 'text/html',
+      title: 'One-Shot Page',
+      createElement: () => makeChildNodesDiv(),
+      get documentElement() {
+        serializedTouched = true;
+        return null;
+      },
+    };
+    const oneShotSandbox = {
+      URL,
+      TextEncoder,
+      document: oneShotDoc,
+      window: childNodesWin,
+      __diglotaCaptureMode: 'probe',
+    };
+    oneShotSandbox.globalThis = oneShotSandbox;
+    const probeRes = vm.runInNewContext(src, oneShotSandbox, { filename: 'capture.js' });
+    assert.equal(probeRes.ok, true);
+    assert.equal(probeRes.fullCaptured, false);
+    assert.equal(probeRes.selectionText, expectedText);
+    assert.equal(serializedTouched, false, 'probe mode must skip full DOM serialization');
+    assert.equal('__diglotaCaptureMode' in oneShotSandbox, false, 'one-shot mode flag must be cleared');
+
+    oneShotSandbox.__diglotaCaptureMode = 'readSelection';
+    const selRes = vm.runInNewContext(src, oneShotSandbox, { filename: 'capture.js' });
+    assert.equal(selRes, expectedText);
+    assert.equal('__diglotaCaptureMode' in oneShotSandbox, false);
+
+    // Flag is cleared immediately before running even if the handler throws
+    const throwingSandbox = {
+      URL,
+      TextEncoder,
+      document: {
+        get contentType() { throw new Error('boom'); },
+      },
+      window: { location: { href: 'https://example.com', protocol: 'https:' } },
+      __diglotaCaptureMode: 'probe',
+    };
+    throwingSandbox.globalThis = throwingSandbox;
+    assert.throws(() => vm.runInNewContext(src, throwingSandbox, { filename: 'capture.js' }), /boom/);
+    assert.equal('__diglotaCaptureMode' in throwingSandbox, false, 'mode flag must be cleared even if handler throws');
   });
 });
 
@@ -440,53 +612,74 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     assert.equal(capturedInit.headers, undefined, 'probeServer must not send custom headers that trigger CORS preflight');
   });
 
-  it('strips <rt>/<rp> ruby nodes in context-menu selection and appends truncation notice to notifications', async () => {
+  it('strips <rt>/<rp> ruby nodes via capture.js bridge in context-menu selection and appends truncation notice to notifications', async () => {
+    const swContextMenu = await import('../../packages/extension/lib/sw-context-menu.js');
     const {
       MENU_PAGE,
       MENU_SELECTION,
       createContextMenuWeaveHandler,
-      readRubyStrippedSelection,
-    } = await import('../../packages/extension/lib/sw-context-menu.js');
-    const { MAX_TEXT_CHARS } = await import('../../packages/extension/lib/payload.js');
+    } = swContextMenu;
+    assert.equal(swContextMenu.readRubyStrippedSelection, undefined, 'readRubyStrippedSelection must be removed');
 
-    // 1. Test readRubyStrippedSelection directly with ruby DOM nodes
-    const origWin = globalThis.window;
-    const origDoc = globalThis.document;
-    try {
-      const rtNode = { tagName: 'RT', removed: false, remove() { this.removed = true; } };
-      const rpNode = { tagName: 'RP', removed: false, remove() { this.removed = true; } };
-      const fakeContainer = {
-        appended: [],
-        appendChild(frag) { this.appended.push(frag); },
-        querySelectorAll(sel) {
-          assert.equal(sel, 'rt, rp');
-          return [rtNode, rpNode];
-        },
-        get innerText() {
-          return rtNode.removed && rpNode.removed ? '東京に行く' : '東京(とうきょう)に行く';
-        },
-      };
-      globalThis.document = { createElement: () => fakeContainer };
-      globalThis.window = {
-        getSelection: () => ({
-          rangeCount: 1,
-          getRangeAt: () => ({ cloneContents: () => ({ ok: true }) }),
-          toString: () => '東京(とうきょう)に行く',
-        }),
-      };
-      assert.equal(readRubyStrippedSelection(), '東京に行く');
+    const captureSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages/extension/capture.js'), 'utf8');
+    const helperSandbox = { globalThis: {}, TextEncoder, URL, module: { exports: {} } };
+    helperSandbox.globalThis = helperSandbox;
+    const { readSelectionText } = vm.runInNewContext(captureSrc, helperSandbox, { filename: 'capture.js' });
 
-      // 2. Fallback to sel.toString() when rangeCount is 0
-      globalThis.window = {
-        getSelection: () => ({ rangeCount: 0, toString: () => 'Fallback selection text' }),
-      };
-      assert.equal(readRubyStrippedSelection(), 'Fallback selection text');
-    } finally {
-      globalThis.window = origWin;
-      globalThis.document = origDoc;
-    }
+    // 1. Test capture.js readSelectionText with ruby DOM nodes & rangeCount === 0 fallback
+    const rtNode = { tagName: 'RT', removed: false, remove() { this.removed = true; } };
+    const rpNode = { tagName: 'RP', removed: false, remove() { this.removed = true; } };
+    const fakeContainer = {
+      appended: [],
+      appendChild(frag) { this.appended.push(frag); },
+      querySelectorAll(sel) {
+        assert.equal(sel, 'rt, rp');
+        return [rtNode, rpNode];
+      },
+      get innerText() {
+        return rtNode.removed && rpNode.removed ? '東京に行く' : '東京(とうきょう)に行く';
+      },
+    };
+    const rubyDoc = { createElement: () => fakeContainer };
+    const rubyWin = {
+      getSelection: () => ({
+        rangeCount: 1,
+        getRangeAt: () => ({ cloneContents: () => ({ ok: true }) }),
+        toString: () => '東京(とうきょう)に行く',
+      }),
+    };
+    assert.equal(readSelectionText(rubyDoc, rubyWin), '東京に行く');
 
-    // 3. Context-menu selection fallback to info.selectionText + truncation notice on oversized text
+    const fallbackWin = {
+      getSelection: () => ({ rangeCount: 0, toString: () => 'Fallback selection text' }),
+    };
+    assert.equal(readSelectionText(rubyDoc, fallbackWin), 'Fallback selection text');
+
+    // 2. Context-menu ruby-only empty string must NOT fall back to info.selectionText
+    const rubyNotifications = [];
+    const rubyChromeApi = createChromeMock();
+    rubyChromeApi.scripting = {
+      executeScript: async () => [{ result: '' }],
+    };
+    const rubyHandler = createContextMenuWeaveHandler({
+      chromeApi: rubyChromeApi,
+      jobsManager: {
+        discoverCurrentServer: async () => ({ ok: true, baseUrl: 'http://127.0.0.1:8787', status: { weave_ready: true } }),
+        getSavedChoice: async () => ({ level: 'auto', ratio: null, weave: 'chunk' }),
+        notify: async (id, title, message) => rubyNotifications.push({ id, title, message }),
+        trackJob: async (job) => [job],
+      },
+      submitImportAndTrackImpl: async () => {
+        throw new Error('should not submit ruby-only empty selection');
+      },
+    });
+    await rubyHandler(
+      { menuItemId: MENU_SELECTION, selectionText: 'furigana '.repeat(130) },
+      { id: 8, url: 'https://example.com/ruby', title: 'Ruby Only' },
+    );
+    assert.match(rubyNotifications.at(-1).id, /^diglota-short-selection:/);
+
+    // 3. Context-menu selection fallback to info.selectionText when injection fails + truncation notice on oversized text
     const notifications = [];
     const chromeApi = createChromeMock();
     chromeApi.scripting = {
@@ -598,6 +791,45 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
       querySelectorAll: () => [],
     };
 
+    const captureSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages/extension/capture.js'), 'utf8');
+    let fullDomSerialized = false;
+    const hugeNodeText = 'x'.repeat(4 * 1024 * 1024);
+    const pageDoc = {
+      contentType: 'text/html',
+      title: 'Article',
+      body: { innerText: 'Fallback body text', textContent: 'Fallback body text' },
+      get documentElement() {
+        fullDomSerialized = true;
+        return {
+          nodeType: 1,
+          tagName: 'HTML',
+          attributes: [],
+          childNodes: [{
+            nodeType: 1,
+            tagName: 'BODY',
+            attributes: [],
+            childNodes: [{ nodeType: 3, nodeValue: hugeNodeText }],
+          }],
+        };
+      },
+      querySelectorAll: () => [],
+      createElement: () => ({
+        appendChild() {},
+        querySelectorAll: () => [],
+        innerText: 'word '.repeat(130).trim(),
+      }),
+    };
+    const pageWin = {
+      location: { href: 'https://example.com/article', protocol: 'https:' },
+      getSelection: () => ({
+        rangeCount: 1,
+        getRangeAt: () => ({ cloneContents: () => ({}) }),
+        toString: () => 'word '.repeat(130).trim(),
+      }),
+    };
+    const tabSandbox = { URL, TextEncoder, document: pageDoc, window: pageWin };
+    tabSandbox.globalThis = tabSandbox;
+
     const scriptCalls = [];
     const apiCalls = [];
     const chromeApi = createChromeMock();
@@ -605,32 +837,12 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
       executeScript: async (args) => {
         scriptCalls.push(args);
         if (args.files) {
-          return [{
-            result: {
-              ok: true,
-              url: 'https://example.com/article',
-              title: 'Article',
-              html: '<article><p>Full HTML</p></article>',
-              selectionText: 'word '.repeat(130).trim(),
-              selectionCharCount: 650,
-              fallbackText: '',
-              truncated: true,
-            },
-          }];
+          assert.deepEqual(args.files, [CAPTURE_SCRIPT_FILE]);
+          return [{ result: vm.runInNewContext(captureSrc, tabSandbox, { filename: 'capture.js' }) }];
         }
-        return [{
-          result: {
-            ok: true,
-            url: 'https://example.com/article',
-            title: 'Article',
-            html: '',
-            selectionText: 'word '.repeat(130).trim(),
-            selectionCharCount: 650,
-            fallbackText: '',
-            truncated: false,
-            fullCaptured: false,
-          },
-        }];
+        const fnSrc = `(${args.func.toString()})(...__args)`;
+        tabSandbox.__args = args.args || [];
+        return [{ result: vm.runInNewContext(fnSrc, tabSandbox, { filename: 'bridge-fn.js' }) }];
       },
     };
     chromeApi.runtime.sendMessage = async (msg) => {
@@ -696,17 +908,20 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     ctrl.bind();
     await ctrl.boot();
 
-    // 1. Two-phase lazy capture: valid selection skips capture.js injection
+    // 1. Two-phase lazy capture: Phase 1 probes via capture.js without full DOM serialization
     assert.equal(ctrl.state.mode, 'selection');
-    assert.equal(scriptCalls.length, 1);
-    assert.equal(typeof scriptCalls[0].func, 'function');
-    assert.equal(scriptCalls[0].files, undefined);
+    assert.equal(fullDomSerialized, false, 'Phase 1 probe must skip full DOM serialization');
+    assert.equal(scriptCalls.length, 2);
+    assert.deepEqual(scriptCalls[0].args, [CAPTURE_MODES.PROBE]);
+    assert.deepEqual(scriptCalls[1].files, [CAPTURE_SCRIPT_FILE]);
 
-    // 2. Switching to page mode lazily injects capture.js and surfaces capture.truncated warning
+    // 2. Switching to page mode lazily invokes loaded __diglotaCapture.captureCurrentPage without re-injecting capture.js
     ctrl.setMode('page');
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(scriptCalls.length, 2);
-    assert.deepEqual(scriptCalls[1].files, ['capture.js']);
+    assert.equal(fullDomSerialized, true, 'Switching to page mode must trigger full DOM serialization');
+    assert.equal(scriptCalls.length, 3);
+    assert.deepEqual(scriptCalls[2].args, [CAPTURE_MODES.CAPTURE]);
+    assert.equal(scriptCalls[2].files, undefined);
     assert.equal(byId.get('clip-warnings').hidden, false);
     assert.match(byId.get('clip-warnings').innerHTML, /very large/i);
 
@@ -756,7 +971,6 @@ describe('Wave 24D: sw-context-menu.js, server.js, service-worker.js, and sw-rou
       MENU_PAGE,
       MENU_SELECTION,
       createContextMenuWeaveHandler,
-      readRubyStrippedSelection,
       registerContextMenus,
     } = await import('../../packages/extension/lib/sw-context-menu.js');
 
@@ -777,42 +991,39 @@ describe('Wave 24D: sw-context-menu.js, server.js, service-worker.js, and sw-rou
     assert.equal(removedAll, true);
     assert.deepEqual(createdMenus.map((m) => m.id), [MENU_PAGE, MENU_SELECTION]);
 
-    // readRubyStrippedSelection handles parentNode.removeChild fallback, catch fallback, and null selection
-    const prevWindow = globalThis.window;
-    const prevDocument = globalThis.document;
-    try {
-      globalThis.window = { getSelection: () => null };
-      assert.equal(readRubyStrippedSelection(), '');
+    // capture.js readSelectionText handles parentNode.removeChild fallback, catch fallback, and null selection
+    const captureSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages/extension/capture.js'), 'utf8');
+    const helperSandbox = { globalThis: {}, TextEncoder, URL, module: { exports: {} } };
+    helperSandbox.globalThis = helperSandbox;
+    const { readSelectionText } = vm.runInNewContext(captureSrc, helperSandbox, { filename: 'capture.js' });
 
-      let removedViaParent = false;
-      globalThis.window = {
-        getSelection: () => ({
-          rangeCount: 1,
-          getRangeAt: () => ({ cloneContents: () => ({}) }),
-          toString: () => 'fallback text',
-        }),
-      };
-      globalThis.document = {
-        createElement: () => ({
-          appendChild() {},
-          querySelectorAll: () => [{
-            parentNode: { removeChild() { removedViaParent = true; } },
-          }],
-          innerText: 'Clean ruby text',
-        }),
-      };
-      assert.equal(readRubyStrippedSelection(), 'Clean ruby text');
-      assert.equal(removedViaParent, true);
+    assert.equal(readSelectionText({}, { getSelection: () => null }), '');
 
-      // Catch branch falls back to sel.toString()
-      globalThis.document = {
-        createElement: () => { throw new Error('DOM clone blocked'); },
-      };
-      assert.equal(readRubyStrippedSelection(), 'fallback text');
-    } finally {
-      globalThis.window = prevWindow;
-      globalThis.document = prevDocument;
-    }
+    let removedViaParent = false;
+    const selWin = {
+      getSelection: () => ({
+        rangeCount: 1,
+        getRangeAt: () => ({ cloneContents: () => ({}) }),
+        toString: () => 'fallback text',
+      }),
+    };
+    const parentDoc = {
+      createElement: () => ({
+        appendChild() {},
+        querySelectorAll: () => [{
+          parentNode: { removeChild() { removedViaParent = true; } },
+        }],
+        innerText: 'Clean ruby text',
+      }),
+    };
+    assert.equal(readSelectionText(parentDoc, selWin), 'Clean ruby text');
+    assert.equal(removedViaParent, true);
+
+    // Catch branch falls back to sel.toString()
+    const throwingDoc = {
+      createElement: () => { throw new Error('DOM clone blocked'); },
+    };
+    assert.equal(readSelectionText(throwingDoc, selWin), 'fallback text');
 
     const makeHarness = ({
       discoverResult = { ok: true, baseUrl: 'http://127.0.0.1:8787', status: { weave_ready: true, active_pair: 'en-es', language: { target: { name: 'Spanish' } } } },
@@ -1329,75 +1540,107 @@ describe('Wave 24D: sw-context-menu.js, server.js, service-worker.js, and sw-rou
     ctrl.stopPopupPolling();
   });
 
-  it('covers popup-capture.js probePageInTab across error, long URL, and selection ruby-stripping branches', async () => {
-    const { probePageInTab } = await import('../../packages/extension/lib/popup-capture.js');
-    const prevWin = globalThis.window;
-    const prevDoc = globalThis.document;
+  it('removes probePageInTab and covers capture.js probeCurrentPage and capture-bridge.js branches', async () => {
+    const popupCapture = await import('../../packages/extension/lib/popup-capture.js');
+    assert.equal(popupCapture.probePageInTab, undefined, 'probePageInTab must be removed from popup-capture.js');
 
-    try {
-      // Missing document/window
-      delete globalThis.window;
-      delete globalThis.document;
-      assert.equal(probePageInTab().code, 'no_document');
+    const captureSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages/extension/capture.js'), 'utf8');
+    const helperSandbox = { globalThis: {}, TextEncoder, URL, module: { exports: {} } };
+    helperSandbox.globalThis = helperSandbox;
+    const { probeCurrentPage } = vm.runInNewContext(captureSrc, helperSandbox, { filename: 'capture.js' });
 
-      // Unsupported protocol
-      globalThis.window = { location: { href: 'chrome://settings', protocol: 'chrome:' } };
-      globalThis.document = { contentType: 'text/html', title: 'Settings' };
-      assert.equal(probePageInTab().code, 'unsupported_page');
+    // Missing document/window
+    assert.equal(probeCurrentPage(null, null).code, 'no_document');
 
-      // Unsupported PDF
-      globalThis.window = { location: { href: 'https://example.com/doc.pdf', protocol: 'https:' } };
-      globalThis.document = { contentType: 'application/pdf', title: 'Doc' };
-      assert.equal(probePageInTab().code, 'unsupported_pdf');
+    // Unsupported protocol
+    assert.equal(
+      probeCurrentPage(
+        { contentType: 'text/html', title: 'Settings' },
+        { location: { href: 'chrome://settings', protocol: 'chrome:' } },
+      ).code,
+      'unsupported_page',
+    );
 
-      // Very long URL stripped to origin+pathname + selection with ruby nodes stripped
-      const longUrl = `https://example.com/article?q=${'x'.repeat(2100)}`;
-      const removed = [];
-      const rtNode = { remove() { removed.push('rt'); } };
-      const rpNode = { parentNode: { removeChild() { removed.push('rp'); } } };
-      const container = {
-        innerText: 'This is a long enough highlighted passage from the article.',
-        appendChild() {},
-        querySelectorAll: () => [rtNode, rpNode],
-      };
-      globalThis.window = {
-        location: { href: longUrl, protocol: 'https:' },
-        getSelection: () => ({
-          rangeCount: 1,
-          getRangeAt: () => ({ cloneContents: () => ({}) }),
-          toString: () => 'fallback',
-        }),
-      };
-      globalThis.document = {
-        contentType: 'text/html',
-        title: '  My Article  ',
-        createElement: () => container,
-      };
-      const okRes = probePageInTab();
-      assert.equal(okRes.ok, true);
-      assert.equal(okRes.url, 'https://example.com/article');
-      assert.equal(okRes.title, 'My Article');
-      assert.deepEqual(removed, ['rt', 'rp']);
-      assert.match(okRes.selectionText, /highlighted passage/);
+    // Unsupported PDF
+    assert.equal(
+      probeCurrentPage(
+        { contentType: 'application/pdf', title: 'Doc' },
+        { location: { href: 'https://example.com/doc.pdf', protocol: 'https:' } },
+      ).code,
+      'unsupported_pdf',
+    );
 
-      // Fallback to sel.toString() when cloneContents throws, and selection fallback when no rangeCount
-      globalThis.window.getSelection = () => ({
+    // Very long URL stripped to origin+pathname + selection with ruby nodes stripped
+    const longUrl = `https://example.com/article?q=${'x'.repeat(2100)}`;
+    const removed = [];
+    const rtNode = { remove() { removed.push('rt'); } };
+    const rpNode = { parentNode: { removeChild() { removed.push('rp'); } } };
+    const container = {
+      innerText: 'This is a long enough highlighted passage from the article.',
+      appendChild() {},
+      querySelectorAll: () => [rtNode, rpNode],
+    };
+    const articleWin = {
+      location: { href: longUrl, protocol: 'https:' },
+      getSelection: () => ({
         rangeCount: 1,
-        getRangeAt: () => { throw new Error('range fail'); },
-        toString: () => 'A fallback selection string that is long enough to keep.',
-      });
-      const fallbackRes = probePageInTab();
-      assert.match(fallbackRes.selectionText, /fallback selection/);
+        getRangeAt: () => ({ cloneContents: () => ({}) }),
+        toString: () => 'fallback',
+      }),
+    };
+    const articleDoc = {
+      contentType: 'text/html',
+      title: '  My Article  ',
+      createElement: () => container,
+    };
+    const okRes = probeCurrentPage(articleDoc, articleWin);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.url, 'https://example.com/article');
+    assert.equal(okRes.title, 'My Article');
+    assert.equal(okRes.fullCaptured, false);
+    assert.deepEqual(removed, ['rt', 'rp']);
+    assert.match(okRes.selectionText, /highlighted passage/);
 
-      globalThis.window.getSelection = () => ({ toString: () => 'short' });
-      const shortRes = probePageInTab();
-      assert.equal(shortRes.selectionText, '');
-      assert.equal(shortRes.selectionCharCount, 5);
-    } finally {
-      if (prevWin === undefined) delete globalThis.window;
-      else globalThis.window = prevWin;
-      if (prevDoc === undefined) delete globalThis.document;
-      else globalThis.document = prevDoc;
-    }
+    // Fallback to sel.toString() when cloneContents throws, and selection fallback when no rangeCount
+    articleWin.getSelection = () => ({
+      rangeCount: 1,
+      getRangeAt: () => { throw new Error('range fail'); },
+      toString: () => 'A fallback selection string that is long enough to keep.',
+    });
+    const fallbackRes = probeCurrentPage(articleDoc, articleWin);
+    assert.match(fallbackRes.selectionText, /fallback selection/);
+
+    articleWin.getSelection = () => ({ toString: () => 'short' });
+    const shortRes = probeCurrentPage(articleDoc, articleWin);
+    assert.equal(shortRes.selectionText, '');
+    assert.equal(shortRes.selectionCharCount, 5);
+
+    // Direct capture-bridge.js coverage: staging mode -> injecting capture.js, then reusing loaded __diglotaCapture
+    const bridgeCalls = [];
+    const bridgeSandbox = { URL, TextEncoder, document: articleDoc, window: articleWin };
+    bridgeSandbox.globalThis = bridgeSandbox;
+    const bridgeChrome = {
+      scripting: {
+        async executeScript(opts) {
+          bridgeCalls.push(opts);
+          if (opts.files) {
+            return [{ result: vm.runInNewContext(captureSrc, bridgeSandbox, { filename: 'capture.js' }) }];
+          }
+          const fnSrc = `(${opts.func.toString()})(...__args)`;
+          bridgeSandbox.__args = opts.args || [];
+          return [{ result: vm.runInNewContext(fnSrc, bridgeSandbox, { filename: 'bridge.js' }) }];
+        },
+      },
+    };
+    assert.equal(typeof invokeOrStageCaptureMode, 'function');
+    const firstRead = await runCaptureBridge(bridgeChrome, { tabId: 11, frameIds: [2] }, CAPTURE_MODES.READ_SELECTION);
+    assert.equal(firstRead, 'short');
+    assert.deepEqual(bridgeCalls[0].target, { tabId: 11, frameIds: [2] });
+    assert.deepEqual(bridgeCalls[1].target, { tabId: 11, frameIds: [2] });
+    assert.deepEqual(bridgeCalls[1].files, [CAPTURE_SCRIPT_FILE]);
+
+    const secondProbe = await runCaptureBridge(bridgeChrome, { tabId: 11, frameIds: [2] }, CAPTURE_MODES.PROBE);
+    assert.equal(secondProbe.ok, true);
+    assert.equal(bridgeCalls.length, 3, 'second bridge call reuses loaded __diglotaCapture without re-injecting');
   });
 });
