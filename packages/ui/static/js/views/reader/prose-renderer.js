@@ -81,7 +81,7 @@ export function sliceRunAnnotations(span, runOffset, runLength) {
   return out;
 }
 
-function isAdaptiveRubyActive(aidKind) {
+export function isAdaptiveRubyActive(aidKind) {
   if (typeof document === 'undefined' || !aidKind) return false;
   return Boolean(document.body?.classList?.contains?.(`aid-${aidKind}-adaptive`));
 }
@@ -341,7 +341,7 @@ export function renderToc(article) {
     </nav></section>`;
 }
 
-function defaultFocusItemHtml(f, langDir, alreadySaved) {
+export function defaultFocusItemHtml(f, langDir, alreadySaved) {
   const btn = focusSaveButtonState(f.es, alreadySaved);
   return `
       <div class="vocab-item">

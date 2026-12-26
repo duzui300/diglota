@@ -3,6 +3,7 @@ import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { emitWordSaved } from '../lib/events.js';
+import { createRouteFetchGuard } from '../lib/route-fetch.js';
 import {
   STAGE_ORDER,
   refreshDuePill,
@@ -10,6 +11,8 @@ import {
 } from '../lib/state.js';
 import { targetName, targetTextAttrs } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
+
+const statsFetch = createRouteFetchGuard();
 
 function activityChartHtml(series) {
   const days = Array.isArray(series) ? series : [];
@@ -166,16 +169,15 @@ export async function viewStats() {
   $('#reader-bar').hidden = true;
   const view = $('#view');
   view.className = 'view';
-  view.setAttribute('aria-busy', 'true');
   view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading progress…</span></div>';
   announce('Loading progress…');
 
-  let stats;
-  try {
-    stats = await api('/api/stats');
-  } finally {
-    view.setAttribute('aria-busy', 'false');
-  }
+  const result = await statsFetch.run(
+    ({ signal }) => api('/api/stats', signal ? { signal } : {}),
+    { busyEl: view, registerCleanup: true },
+  );
+  if (result.aborted) return;
+  const stats = result.value;
   const langLabel = targetName();
   const stages = stats.stages || { new: 0, learning: 0, young: 0, mature: 0 };
   const stageSum = STAGE_ORDER.reduce((sum, [key]) => sum + Number(stages[key] || 0), 0);

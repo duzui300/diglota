@@ -5,6 +5,7 @@ import { runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js
 import { logWarn } from '../lib/diag.js';
 import { emitLibraryChanged, emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import { hasOpenOverlay } from '../lib/focus.js';
+import { createRouteFetchGuard } from '../lib/route-fetch.js';
 import {
   applyPrefs,
   prefs,
@@ -46,6 +47,8 @@ import {
 import { downloadShare } from '../modals/modals.js';
 import {
   createRubyElement,
+  defaultFocusItemHtml,
+  isAdaptiveRubyActive,
   renderBlock,
   renderRail,
   renderSentence,
@@ -56,7 +59,6 @@ import {
   applySavedWordToProseState,
   buildProseWordIndex,
   findWordInProse,
-  focusSaveButtonState,
   hydrateInlineIpaCuesForState,
   hydrateInlineRubyAidsForState,
   normalizeKnownStages,
@@ -82,8 +84,7 @@ export { buildProseWordIndex, renderSentence };
 
 let readerState = null;
 let activeScrollCleanup = null;
-let readerAbortController = null;
-let readerFetchGen = 0;
+const readerFetch = createRouteFetchGuard();
 
 export function currentReaderProgress(slug) {
   if (!readerState || !readerState.article || readerState.article.slug !== slug) return null;
@@ -169,17 +170,6 @@ export async function quickSaveWord(wordEl, slug, options = {}) {
 
 const ADAPTIVE_RUBY_KINDS = ['furigana', 'pinyin', 'hanja'];
 
-function renderFocusVocabItem(f, langDir, alreadySaved) {
-  const btn = focusSaveButtonState(f.es, alreadySaved);
-  return `
-      <div class="vocab-item">
-        <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
-        </div>
-        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' aria-disabled="true"' : ''}>${escapeHtml(btn.text)}</button>
-      </div>`;
-}
-
 function setAidPeek(el, expanded) {
   if (!el) return false;
   const next = Boolean(expanded);
@@ -220,17 +210,12 @@ function rubyKindForElement(rubyEl) {
   return '';
 }
 
-function isAdaptiveRubyKindActive(kind) {
-  if (!kind || typeof document === 'undefined') return false;
-  return Boolean(document.body?.classList?.contains?.(`aid-${kind}-adaptive`));
-}
-
 function hasHiddenAdaptiveRuby(wordEl) {
   if (!wordEl || !wordEl.classList?.contains?.('stage-mature')) return false;
   if (wordEl.classList?.contains?.('aid-peek')) return false;
   const ruby = wordEl.querySelector?.('ruby');
   const kind = rubyKindForElement(ruby);
-  return isAdaptiveRubyKindActive(kind);
+  return isAdaptiveRubyActive(kind);
 }
 
 function openWordLookup(wordEl, slug, pair) {
@@ -276,7 +261,7 @@ function wireProseInteractions(prose, slug, pair) {
       return;
     }
     const baseRuby = event.target.closest('.en ruby');
-    if (baseRuby && isAdaptiveRubyKindActive(rubyKindForElement(baseRuby))) {
+    if (baseRuby && isAdaptiveRubyActive(rubyKindForElement(baseRuby))) {
       event.preventDefault();
       toggleAidPeek(baseRuby);
       return;
@@ -316,7 +301,7 @@ function wireProseInteractions(prose, slug, pair) {
       return;
     }
     const baseRuby = event.target.closest('.en ruby');
-    if (baseRuby && isAdaptiveRubyKindActive(rubyKindForElement(baseRuby))) {
+    if (baseRuby && isAdaptiveRubyActive(rubyKindForElement(baseRuby))) {
       event.preventDefault();
       toggleAidPeek(baseRuby);
       return;
@@ -496,24 +481,9 @@ function syncReaderModeLabels(articlePair) {
 }
 
 export async function viewReader(slug) {
-  if (readerAbortController) {
-    try { readerAbortController.abort(); } catch {}
-    readerAbortController = null;
-  }
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  readerAbortController = controller;
-  const gen = ++readerFetchGen;
-
-  registerRouteCleanup(() => {
-    if (readerAbortController === controller) readerAbortController = null;
-    try { controller?.abort(); } catch {}
-    readerFetchGen += 1;
-  });
-
   setActiveTab('library');
   const view = $('#view');
   view.className = 'view';
-  view.setAttribute('aria-busy', 'true');
   view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading article…</span></div>';
   announce('Loading article…');
 
@@ -521,25 +491,23 @@ export async function viewReader(slug) {
     logWarn('reader', 'Failed to preload glossary for reader', err, { slug });
   });
 
-  let article;
-  let articlePair;
-  try {
-    article = await api(
+  const result = await readerFetch.run(async ({ signal, isCurrent }) => {
+    const loadedArticle = await api(
       `/api/article/${encodeURIComponent(slug)}`,
-      controller ? { signal: controller.signal } : {},
+      signal ? { signal } : {},
     );
-    if (gen !== readerFetchGen) return;
-    articlePair = await ensureLanguagePairDetails(article.language_pair, api);
-  } catch (err) {
-    if (err?.name === 'AbortError' || gen !== readerFetchGen) return;
-    view.setAttribute('aria-busy', 'false');
-    view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
-    return;
-  } finally {
-    if (readerAbortController === controller) readerAbortController = null;
-    if (gen === readerFetchGen) view.setAttribute('aria-busy', 'false');
-  }
-  if (gen !== readerFetchGen) return;
+    if (!isCurrent()) return null;
+    const loadedPair = await ensureLanguagePairDetails(loadedArticle.language_pair, api);
+    return { article: loadedArticle, articlePair: loadedPair };
+  }, {
+    busyEl: view,
+    registerCleanup: true,
+    onError: (err) => {
+      view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
+    },
+  });
+  if (result.aborted || result.error || !result.value) return;
+  const { article, articlePair } = result.value;
 
   const progress = article.progress || {};
   const globalPair = getLanguagePair();
@@ -567,7 +535,7 @@ export async function viewReader(slug) {
   applyPrefs();
 
   const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet, articlePair)).join('');
-  const rail = renderRail(article, articlePair, knownStages, savedSet, { renderFocusItem: renderFocusVocabItem });
+  const rail = renderRail(article, articlePair, knownStages, savedSet, { renderFocusItem: defaultFocusItemHtml });
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const knownPct = Math.round((text.token_ratio || 0) * 100);
@@ -623,7 +591,7 @@ export async function viewReader(slug) {
   wireReader(article, articlePair);
   glossaryReady
     .then(() => {
-      if (gen !== readerFetchGen) return;
+      if (!result.isCurrent()) return;
       hydrateInlineIpaCues(slug);
       hydrateInlineRubyAids(slug);
     })
