@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -30,6 +31,47 @@ from ..schemas.tts import (
 router = APIRouter()
 
 
+def _extract_pair_roles(entry: Any) -> dict[str, str]:
+    if not isinstance(entry, dict):
+        return {}
+    roles: dict[str, str] = {}
+    for role in ("target", "base"):
+        val = entry.get(role)
+        if isinstance(val, str) and val.strip():
+            roles[role] = val.strip()[:160]
+    return roles
+
+
+def _resolve_provider_voices_map(raw_voices: Any, provider: str) -> dict[str, dict[str, str]]:
+    """Return pair -> {target, base} map supporting both flat and provider-scoped shapes."""
+    data: Any = raw_voices
+    if isinstance(raw_voices, str) and raw_voices.strip():
+        try:
+            data = json.loads(raw_voices)
+        except (ValueError, json.JSONDecodeError):
+            data = None
+    if not isinstance(data, dict):
+        return {}
+
+    merged: dict[str, dict[str, str]] = {}
+    for key, entry in data.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        roles = _extract_pair_roles(entry)
+        if roles:
+            merged[key.strip().lower()] = roles
+
+    bucket = data.get(provider)
+    if isinstance(bucket, dict):
+        for pair_key, entry in bucket.items():
+            if not isinstance(pair_key, str) or not pair_key.strip():
+                continue
+            roles = _extract_pair_roles(entry)
+            if roles:
+                merged[pair_key.strip().lower()] = roles
+    return merged
+
+
 def _resolve_voice(
     application: Any,
     role: str,
@@ -42,7 +84,9 @@ def _resolve_voice(
 ) -> str:
     if requested_voice and requested_voice.strip():
         return requested_voice.strip()
-    voices_map = parse_tts_voices(application.settings.tts_voices)
+    endpoint = application.settings.resolve_tts()
+    eff_provider = (provider or endpoint.provider or "openai_compat").strip().lower()
+    voices_map = _resolve_provider_voices_map(application.settings.tts_voices, eff_provider)
     role_key = "base" if role == "base" else "target"
     active_pair = application.active_pair
     pair_id: str | None = None
@@ -67,8 +111,6 @@ def _resolve_voice(
         if pair_entry.get(role_key):
             return pair_entry[role_key]
 
-    endpoint = application.settings.resolve_tts()
-    eff_provider = (provider or endpoint.provider or "openai_compat").strip().lower()
     eff_lang = (
         lang.strip()
         if lang and lang.strip()
@@ -161,7 +203,8 @@ def tts_voices_probe(body: TTSVoicesProbeBody) -> dict[str, Any]:
     eff_api_key = saved.api_key
     eff_ready = saved.ready
 
-    if body.provider is not None or body.base_url is not None:
+    raw_key = (body.api_key or "").strip()
+    if body.provider is not None or body.base_url is not None or raw_key:
         raw_url = (body.base_url or "").strip()
         if eff_provider in ("browser", "browser_neural"):
             eff_base_url = ""
@@ -180,7 +223,9 @@ def tts_voices_probe(body: TTSVoicesProbeBody) -> dict[str, Any]:
                     if preset_match and preset_match.get("base_url")
                     else saved.base_url
                 )
-            if url_origin(eff_base_url) and url_origin(eff_base_url) == url_origin(saved.base_url):
+            if raw_key:
+                eff_api_key = raw_key
+            elif url_origin(eff_base_url) and url_origin(eff_base_url) == url_origin(saved.base_url):
                 eff_api_key = saved.api_key
             else:
                 eff_api_key = ""

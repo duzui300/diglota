@@ -29,6 +29,7 @@ class TTSTestBody(BaseModel):
 class TTSVoicesProbeBody(BaseModel):
     provider: str | None = Field(default=None, max_length=64)
     base_url: str | None = Field(default=None, max_length=2048)
+    api_key: str | None = Field(default=None, max_length=512)
     refresh: bool = False
 
 
@@ -58,7 +59,7 @@ class TTSVoicesResponse(BaseModel):
     ready: bool
     model: str
     voices: list[TTSVoiceItem]
-    saved_voices: dict[str, dict[str, str]]
+    saved_voices: dict[str, dict[str, str] | dict[str, dict[str, str]]]
     presets: list[TTSPresetItem]
     cache: TTSCacheStats
     reachable: bool = True
