@@ -86,7 +86,7 @@ def create_app(application: App | None = None) -> FastAPI:
     for router in ROUTERS:
         fastapi_app.include_router(router)
 
-    @fastapi_app.get("/")
+    @fastapi_app.get("/", include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html", headers={"cache-control": "no-cache"})
 

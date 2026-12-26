@@ -5,9 +5,9 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
@@ -40,7 +40,7 @@ from ..schemas.vocabulary import (
     WordsListResponse,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["vocabulary"])
 
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 _CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
@@ -106,8 +106,6 @@ def _csv_safe(value: Any) -> str:
 def lookup(body: LookupWordBody) -> dict[str, Any]:
     application = get_app()
     term = body.term.strip()
-    if not term:
-        raise HTTPException(400, "term is required")
 
     pair = application.pair_for_slug(body.slug, pair=body.pair)
     pair_id = pair.id
@@ -120,7 +118,7 @@ def lookup(body: LookupWordBody) -> dict[str, Any]:
 
 
 @router.get("/api/glossary", response_model=GlossaryResponse, response_model_exclude_unset=True)
-def glossary(slug: str | None = None) -> dict[str, Any]:
+def glossary(slug: Annotated[str | None, Query(max_length=200)] = None) -> dict[str, Any]:
     application = get_app()
     index = application.ensure_glossary()
     entries = index.compact()
@@ -190,11 +188,11 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
 
 @router.get("/api/words", response_model=WordsListResponse, response_model_exclude_unset=True)
 def words(
-    search: str | None = None,
-    stage: str | None = None,
-    sort: str | None = None,
-    limit: int = DECK_PAGE_LIMIT,
-    offset: int = 0,
+    search: Annotated[str | None, Query(max_length=200)] = None,
+    stage: Annotated[Literal["all", "new", "learning", "young", "mature"] | None, Query()] = None,
+    sort: Annotated[Literal["recent", "alpha", "due", "stuck"] | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=DECK_PAGE_LIMIT)] = DECK_PAGE_LIMIT,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     include_preview: bool = True,
 ) -> dict[str, Any]:
     application = get_app()
@@ -213,7 +211,7 @@ def words(
 
 
 @router.patch("/api/word/{word_id}", response_model=UpdateWordResponse)
-def update_word(word_id: int, body: UpdateWordBody) -> dict[str, Any]:
+def update_word(word_id: Annotated[int, Path(ge=1)], body: UpdateWordBody) -> dict[str, Any]:
     application = get_app()
     existing = application.store.get_word(word_id, include_preview=False)
     if existing is None:
@@ -244,12 +242,22 @@ def update_word(word_id: int, body: UpdateWordBody) -> dict[str, Any]:
 
 
 @router.delete("/api/word/{word_id}", response_model=OkResponse)
-def delete_word(word_id: int) -> dict[str, Any]:
-    get_app().store.delete_word(word_id)
+def delete_word(word_id: Annotated[int, Path(ge=1)]) -> dict[str, Any]:
+    if not get_app().store.delete_word(word_id):
+        raise HTTPException(404, f"no word {word_id}")
     return {"ok": True}
 
 
-@router.get("/api/export.csv")
+@router.get(
+    "/api/export.csv",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "CSV export of saved vocabulary.",
+            "content": {"text/csv": {"schema": {"type": "string"}}},
+        }
+    },
+)
 def export_csv() -> StreamingResponse:
     application = get_app()
     pair = application.active_pair
@@ -375,7 +383,7 @@ def review_cloze(body: ClozeBody) -> dict[str, Any]:
 
 
 @router.post("/api/review/{card_id}", response_model=ReviewResultResponse)
-def submit_review(card_id: int, body: ReviewBody) -> dict[str, Any]:
+def submit_review(card_id: Annotated[int, Path(ge=1)], body: ReviewBody) -> dict[str, Any]:
     application = get_app()
     try:
         return application.store.review_card(card_id, body.rating, elapsed_ms=body.elapsed_ms)

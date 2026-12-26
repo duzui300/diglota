@@ -259,13 +259,13 @@ def test_word_lookup_requires_post_and_blocks_cross_origin_csrf(isolated_env):
     assert _counts() == (0, 0)
     assert llm_calls == []
 
-    # Empty/whitespace term returns 400 with zero side effects.
+    # Empty/whitespace term returns 422 with zero side effects.
     empty_term = client.post(
         "/api/word/lookup",
         json={"term": "   ", "sentence": "Canary context"},
         headers={"Origin": "http://127.0.0.1:8000", "X-Diglota-Request": "1"},
     )
-    assert empty_term.status_code == 400
+    assert empty_term.status_code == 422
     assert _counts() == (0, 0)
     assert llm_calls == []
 

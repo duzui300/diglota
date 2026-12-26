@@ -7,10 +7,10 @@ import binascii
 import logging
 import textwrap
 import urllib.parse
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import JSONResponse, Response
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
 
 from ... import levels, transfer
 from ...diglot import Article
@@ -20,9 +20,9 @@ from ...ingest.pipeline import extract_import_source
 from ...languages import get_registry, list_profiles
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
-from ...logging_setup import generate_request_id, get_request_id
 from ...runtime import App
 from ..deps import get_app, require_article, require_weave_tutor
+from ..errors import error_json_response
 from ..schemas.imports import (
     ExtractFileBody,
     ImportBody,
@@ -41,7 +41,7 @@ from ..schemas.imports import (
 )
 
 log = logging.getLogger("diglot")
-router = APIRouter()
+router = APIRouter(tags=["imports"])
 
 
 def _validate_source_url(raw: str | None) -> str | None:
@@ -173,7 +173,7 @@ def import_url(body: ImportBody) -> dict[str, Any]:
 
 
 @router.post("/api/import/inspect", response_model=ImportInspectResponse)
-def import_inspect(body: InspectBody) -> Any:
+def import_inspect(body: InspectBody, request: Request = None) -> Any:  # type: ignore[assignment]
     """Dry-run article extraction without requiring a configured weave LLM."""
     application = get_app()
     source = _resolve_import_body(
@@ -195,24 +195,18 @@ def import_inspect(body: InspectBody) -> Any:
             blocks_fn=blocks_from_text,
         )
     except FetchError as exc:
-        active_rid = get_request_id()
-        request_id = active_rid if active_rid != "-" else generate_request_id()
-        log.warning(
-            "Import inspect fetch failed (code=%s status=%s): %s",
-            exc.code,
-            exc.status_code,
-            exc,
-        )
-        return JSONResponse(
+        return error_json_response(
+            request,
             status_code=422,
-            content={
-                "detail": str(exc),
+            detail=str(exc),
+            log_level="warning",
+            log_message="Import inspect fetch failed (code=%s status=%s): %s",
+            log_args=(exc.code, exc.status_code, exc),
+            extra_body={
                 "code": exc.code,
                 "status_code": exc.status_code,
                 "suggest_extension": exc.suggest_extension,
-                "request_id": request_id,
             },
-            headers={"X-Request-ID": request_id},
         )
 
     extracted = payload.extracted
@@ -318,7 +312,7 @@ def switch_import_pair(body: ImportPairBody) -> dict[str, Any]:
     if not registry.has(pair_id):
         profiles = ", ".join(p.code for p in list_profiles())
         raise HTTPException(
-            400,
+            422,
             f"unknown language pair {pair_id!r} (available languages: {profiles})",
         )
     resolved = registry.get(pair_id)
@@ -372,8 +366,17 @@ def _free_slug(article: Article, application: App, *, requested: str | None) -> 
     return application.library_files.allocate_slug(article, requested=requested)
 
 
-@router.get("/api/transfer/export/{slug}")
-def export_passage(slug: str, creator: str = "") -> Response:
+@router.get(
+    "/api/transfer/export/{slug}",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Exported diglot lesson Markdown.",
+            "content": {"text/markdown": {"schema": {"type": "string"}}},
+        }
+    },
+)
+def export_passage(slug: str, creator: Annotated[str, Query(max_length=200)] = "") -> Response:
     application = get_app()
     entry = require_article(application, slug)
     text = transfer.export_text(entry, creator=creator.strip(), origin=_origin(application, entry))
