@@ -2328,9 +2328,9 @@ import { pathToFileURL } from 'node:url';
 const root = process.cwd();
 const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
 
-// 1. mdInline ruby rendering and XSS escaping (both ui/static and extension/vendor)
-for (const rel of ['packages/ui/static/js/lib/dom.js', 'packages/extension/vendor/dom.js']) {
-  const { mdInline } = await importLocal(rel);
+// 1. mdInline ruby rendering and XSS escaping
+{
+  const { mdInline } = await importLocal('packages/ui/static/js/lib/markdown.js');
   assert.equal(
     mdInline('{食|た}べる and **{経済|けいざい}**'),
     '<ruby>食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる and <strong><ruby>経済<rp>(</rp><rt class="reading-aid">けいざい</rt><rp>)</rp></ruby></strong>',

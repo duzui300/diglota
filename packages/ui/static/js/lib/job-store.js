@@ -5,7 +5,8 @@
  * from the activity drawer controller in components/jobs.js.
  */
 
-import { announce, toast } from './dom.js';
+import { announce } from './dom.js';
+import { toast } from './toast.js';
 import { api, invalidateGlossary } from './api.js';
 import { logError, logWarn } from './diag.js';
 import { getAvailablePairs, getLanguagePair, targetName } from './language.js';

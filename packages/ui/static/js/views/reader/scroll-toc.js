@@ -1,4 +1,5 @@
-import { $, $$, scrollIntoViewRespectingMotion, toast } from '../../lib/dom.js';
+import { $, $$, scrollIntoViewRespectingMotion } from '../../lib/dom.js';
+import { toast } from '../../lib/toast.js';
 import { stopReading } from '../../lib/speech.js';
 import { articleSections } from './prose-renderer.js';
 

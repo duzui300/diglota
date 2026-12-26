@@ -1,4 +1,5 @@
-import { $, $$, announce, escapeHtml, toast } from '../../lib/dom.js';
+import { $, $$, announce, escapeHtml } from '../../lib/dom.js';
+import { toast } from '../../lib/toast.js';
 import {
   DEFAULT_BROWSER_NEURAL_MODEL,
   ESTIMATED_MODEL_SIZE_MB,

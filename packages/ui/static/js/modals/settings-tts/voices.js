@@ -1,4 +1,5 @@
-import { $, toast } from '../../lib/dom.js';
+import { $ } from '../../lib/dom.js';
+import { toast } from '../../lib/toast.js';
 import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import { api } from '../../lib/api.js';
 import { KOKORO_BROWSER_VOICES } from '../../lib/browser-neural-tts.js';

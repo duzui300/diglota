@@ -1,4 +1,6 @@
-import { $, $$, announce, escapeHtml, mdBlock, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml } from '../lib/dom.js';
+import { mdBlock } from '../lib/markdown.js';
+import { toast } from '../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api, localEntry } from '../lib/api.js';
 import { emitWordSaved } from '../lib/events.js';

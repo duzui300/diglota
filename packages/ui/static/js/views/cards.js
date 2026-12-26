@@ -1,4 +1,6 @@
-import { $, $$, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { bindConfirmAction } from '../lib/confirm-action.js';
+import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { isAriaDisabled, runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js';
 import { emitVocabChanged } from '../lib/events.js';

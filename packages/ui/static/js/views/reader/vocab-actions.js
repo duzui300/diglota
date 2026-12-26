@@ -1,4 +1,5 @@
-import { $, $$, extractPlainText, fold, toast } from '../../lib/dom.js';
+import { $, $$, extractPlainText, fold } from '../../lib/dom.js';
+import { toast } from '../../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../../lib/busy-action.js';
 import { api, cacheLocalEntry, localEntry, localIpa } from '../../lib/api.js';
 import { logWarn } from '../../lib/diag.js';

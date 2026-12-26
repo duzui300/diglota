@@ -1,4 +1,5 @@
-import { $, escapeHtml, toast } from '../../lib/dom.js';
+import { $, escapeHtml } from '../../lib/dom.js';
+import { toast } from '../../lib/toast.js';
 import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import {
   ESTIMATED_MODEL_SIZE_MB,

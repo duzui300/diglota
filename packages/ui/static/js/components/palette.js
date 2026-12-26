@@ -1,4 +1,5 @@
-import { $, $$, announce, escapeHtml, fold, toast } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold } from '../lib/dom.js';
+import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName, targetTextAttrs } from '../lib/language.js';

@@ -1,4 +1,6 @@
-import { $, $$, announce, escapeHtml, extractPlainText, extractSelectionBilingual, mdBlock } from '../lib/dom.js';
+import { extractSelectionBilingual } from '../lib/bilingual-runs.js';
+import { $, $$, announce, escapeHtml, extractPlainText } from '../lib/dom.js';
+import { mdBlock } from '../lib/markdown.js';
 import { speak, speakBilingualText } from '../lib/speech.js';
 import { baseName, minWordLength, selectionTarget, targetName } from '../lib/language.js';
 import {
