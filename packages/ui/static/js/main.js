@@ -24,7 +24,7 @@ import {
 } from './lib/state.js';
 import { syncLanguageLabels } from './components/shell.js';
 import { invalidateImportOptions } from './components/import-controls.js';
-import { initSpeech } from './components/read-player.js';
+import { closeVoicesPopover, initSpeech } from './components/read-player.js';
 import {
   reader,
   refreshVoices,
@@ -160,6 +160,12 @@ document.addEventListener('keydown', (event) => {
     if (!$('#popover').hidden) { closePopover(); return; }
     if (!$('#selection-bar').hidden) { hideSelectionBar(); return; }
     if (!$('#activity').hidden) { closeActivity(); return; }
+    const voicesPopover = $('#player-voices-popover');
+    if (voicesPopover && !voicesPopover.hidden) {
+      event.preventDefault();
+      closeVoicesPopover({ restoreFocus: true });
+      return;
+    }
     if (reader.active || reader.paused) { stopReading(); return; }
   }
 
