@@ -247,7 +247,15 @@ const EN_DE = {
   target: { code: 'de', name: 'German', script: 'latin', word_spaced: true, tts_locales: ['de-DE'] },
 };
 
-const flush = () => new Promise((r) => setTimeout(r, 15));
+const waitFor = async (predicate, timeoutMs = 1500) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = predicate();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return predicate();
+};
 
 beforeEach(() => {
   localStore.clear();
@@ -356,7 +364,7 @@ describe('Wave 20B: Kokoro cold-start loading, cache checks & autoplay pause (03
     syncTtsConfig({ provider: 'browser_neural', ready: true });
 
     const p = readAloud(sent);
-    await flush();
+    await waitFor(() => reader.state === 'loading');
     assert.equal(reader.state, 'loading');
     assert.equal(reader.loading, true);
 
@@ -372,10 +380,8 @@ describe('Wave 20B: Kokoro cold-start loading, cache checks & autoplay pause (03
     audioPlayBehavior = 'autoplay-blocked';
 
     const p = readAloud(sent);
-    await flush();
+    const synthMsg = await waitFor(() => workerMessages.find((m) => m.type === 'synthesize'));
     assert.equal(reader.state, 'loading');
-
-    const synthMsg = workerMessages.find((m) => m.type === 'synthesize');
     assert.ok(synthMsg, 'expected synthesize message to Kokoro worker');
     activeWorkerInstance.onmessage({
       data: { type: 'audio', id: synthMsg.id, wavBuffer: new ArrayBuffer(44) },
@@ -449,8 +455,7 @@ describe('Wave 20B: Unsupported-language gating & worker chunking (ecad02fc, eb8
 
   it('preloadBrowserNeuralModel forwards preloadEspeak flag to worker load message', async () => {
     const p = preloadBrowserNeuralModel({ preloadEspeak: true });
-    await flush();
-    const loadMsg = workerMessages.find((m) => m.type === 'load');
+    const loadMsg = await waitFor(() => workerMessages.find((m) => m.type === 'load'));
     assert.ok(loadMsg);
     assert.equal(loadMsg.preloadEspeak, true);
     activeWorkerInstance.onmessage({ data: { type: 'loaded', id: loadMsg.id } });
@@ -468,7 +473,8 @@ describe('Wave 20B: Parallel eSpeak initialization & checksum integrity (2464231
       path.join(ROOT, 'packages/ui/static/vendor/espeak-phonemizer/VERSION.txt'),
       'utf8',
     );
-    const digest = crypto.createHash('sha256').update(espeakSrc, 'utf8').digest('hex');
+    const normalizedSrc = espeakSrc.replace(/\r\n/g, '\n');
+    const digest = crypto.createHash('sha256').update(normalizedSrc, 'utf8').digest('hex');
     assert.ok(versionTxt.includes(digest), 'VERSION.txt must include current SHA-256 of espeak.mjs');
     assert.ok(espeakSrc.includes('Promise.all'), 'espeak.mjs initialize must fetch assets concurrently');
   });
