@@ -125,7 +125,7 @@ def test_iter_freedict_entries_handles_namespaced_and_plain_xml(tmp_path: Path) 
 
     rows = list(build_lexicons.iter_freedict_entries(tei))
     assert rows == [
-        ("libro", "libro", "n", "book, volume", 1),
+        ("libro", "libro", "noun", "book, volume", 1),
         ("agua", "agua", "", "water", 2),
     ]
 
@@ -205,7 +205,23 @@ def test_synthesize_reverse_entries_merges_and_ranks(monkeypatch: pytest.MonkeyP
     assert by_term["home"] == ("home", "home", "noun", "casa, hogar, vivienda", 1)
 
 
-def test_synthesize_english_pivot_entries_prefers_matching_pos(
+def test_normalize_pos_canonicalizes_aliases_and_drops_unknown() -> None:
+    assert build_lexicons.normalize_pos("N") == "noun"
+    assert build_lexicons.normalize_pos("v.") == "verb"
+    assert build_lexicons.normalize_pos("Adjective") == "adj"
+    assert build_lexicons.normalize_pos("adverb") == "adv"
+    assert build_lexicons.normalize_pos("preposition") == "prep"
+    assert build_lexicons.normalize_pos("conjunction") == "conj"
+    assert build_lexicons.normalize_pos("art") == "det"
+    assert build_lexicons.normalize_pos("pronoun") == "pron"
+    assert build_lexicons.normalize_pos("number") == "num"
+    assert build_lexicons.normalize_pos("particle") == "part"
+    assert build_lexicons.normalize_pos("interjection") == "intj"
+    assert build_lexicons.normalize_pos("phrase") == ""
+    assert build_lexicons.normalize_pos("") == ""
+
+
+def test_synthesize_english_pivot_entries_enforces_strict_pos_match(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     synthetic = {
@@ -213,10 +229,14 @@ def test_synthesize_english_pivot_entries_prefers_matching_pos(
             ("luz_adj", "luz_adj", "adj", "light"),
             ("luz", "luz", "noun", "light"),
             ("fuego", "fuego", "noun", "fire"),
+            ("trabajar", "trabajar", "verb", "work"),
+            ("sin_pos", "sin_pos", "", "blank"),
         ],
         "en-fr": [
             ("lumière", "lumière", "noun", "light"),
             ("feu", "feu", "noun", "fire"),
+            ("travail", "travail", "noun", "work"),
+            ("vide_pos", "vide_pos", "", "blank"),
             ("vide", "vide", "adj", "unmatched"),
             ("skip", "skip", "noun", "a/b"),
         ],
@@ -227,9 +247,10 @@ def test_synthesize_english_pivot_entries_prefers_matching_pos(
 
     rows = build_lexicons._synthesize_english_pivot_entries("es", "fr")
     by_term = {row[0]: row for row in rows}
+    # Cross-POS-only ("travail" noun vs "trabajar" verb) and empty-POS ("vide_pos") are excluded.
     assert set(by_term) == {"lumière", "feu"}
-    # Matching POS ("noun" -> "luz") is ranked ahead of mismatched POS ("adj" -> "luz_adj").
-    assert by_term["lumière"][3] == "luz, luz_adj"
+    # Only matching POS ("noun" -> "luz") is included; "luz_adj" (adj) is rejected.
+    assert by_term["lumière"][3] == "luz"
     assert by_term["feu"][3] == "fuego"
 
 

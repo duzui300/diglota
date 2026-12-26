@@ -52,6 +52,72 @@ from app.languages import (  # noqa: E402
 )
 
 SCHEMA_VERSION = "2"
+CANONICAL_POS_TAGS: frozenset[str] = frozenset(
+    {"noun", "verb", "adj", "adv", "prep", "conj", "det", "pron", "num", "part", "intj"}
+)
+_POS_ALIASES: dict[str, str] = {
+    "n": "noun",
+    "nn": "noun",
+    "noun": "noun",
+    "subst": "noun",
+    "substantive": "noun",
+    "proper noun": "noun",
+    "propn": "noun",
+    "v": "verb",
+    "vb": "verb",
+    "verb": "verb",
+    "vi": "verb",
+    "vt": "verb",
+    "aux": "verb",
+    "auxiliary": "verb",
+    "a": "adj",
+    "adj": "adj",
+    "adjective": "adj",
+    "adv": "adv",
+    "adverb": "adv",
+    "prep": "prep",
+    "preposition": "prep",
+    "adp": "prep",
+    "postp": "prep",
+    "conj": "conj",
+    "conjunction": "conj",
+    "cconj": "conj",
+    "sconj": "conj",
+    "det": "det",
+    "determiner": "det",
+    "art": "det",
+    "article": "det",
+    "pron": "pron",
+    "pronoun": "pron",
+    "num": "num",
+    "number": "num",
+    "numeral": "num",
+    "card": "num",
+    "part": "part",
+    "particle": "part",
+    "prt": "part",
+    "intj": "intj",
+    "interj": "intj",
+    "interjection": "intj",
+    "excl": "intj",
+    "exclamation": "intj",
+}
+
+
+def normalize_pos(pos: str) -> str:
+    """Normalize a raw part-of-speech tag into ``CANONICAL_POS_TAGS`` (or ``''``)."""
+    raw = " ".join((pos or "").strip().lower().replace(".", "").split())
+    if not raw:
+        return ""
+    if raw in CANONICAL_POS_TAGS:
+        return raw
+    if raw in _POS_ALIASES:
+        return _POS_ALIASES[raw]
+    # Handle compound tags like "n, pl" or "verb/noun" by taking the leading token
+    head = re.split(r"[,;/|]", raw, maxsplit=1)[0].strip()
+    return _POS_ALIASES.get(head, "")
+
+
 DEFAULT_PAIRS: tuple[str, ...] = tuple(
     f"{base.code}-{target.code}"
     for base in BUILTIN_PROFILES
@@ -111,7 +177,7 @@ def iter_tsv_entries(path: Path) -> Iterator[RawEntry]:
             if not term or not gloss:
                 continue
             lemma = parts[2].strip() if len(parts) >= 3 and parts[2].strip() else term
-            pos = parts[3].strip() if len(parts) >= 4 else ""
+            pos = normalize_pos(parts[3]) if len(parts) >= 4 else ""
             rank += 1
             freq_rank = rank
             if len(parts) >= 5 and parts[4].strip():
@@ -143,7 +209,7 @@ def iter_freedict_entries(path: Path) -> Iterator[RawEntry]:
             if tag == "orth":
                 orths.append(text)
             elif tag == "pos" and not pos:
-                pos = text.lower()
+                pos = normalize_pos(text)
             elif tag == "quote":
                 quotes.append(text)
         if orths and quotes:
@@ -171,7 +237,7 @@ def iter_kaikki_entries(path: Path) -> Iterator[RawEntry]:
             term = str(record.get("word") or "").strip()
             if not term:
                 continue
-            pos = str(record.get("pos") or "").strip().lower()
+            pos = normalize_pos(str(record.get("pos") or ""))
             senses = record.get("senses") or []
             gloss = ""
             for sense in senses:
@@ -253,7 +319,8 @@ def _synthesize_reverse_entries(source_pair_id: str, *, target_is_english: bool)
     if not rows:
         return []
     grouped: dict[str, tuple[str, list[str], int]] = {}
-    for rank, (term, lemma, pos, gloss) in enumerate(rows, start=1):
+    for rank, (term, lemma, raw_pos, gloss) in enumerate(rows, start=1):
+        pos = normalize_pos(raw_pos)
         display_gloss = lemma or term
         if not display_gloss:
             continue
@@ -273,42 +340,47 @@ def _synthesize_reverse_entries(source_pair_id: str, *, target_is_english: bool)
 
 
 def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[RawEntry]:
-    """Synthesize base-target entries by pivoting through shared English glosses."""
+    """Synthesize base-target entries by pivoting through shared English glosses with strict POS parity."""
     base_rows = SEED_LEXICONS.get(f"en-{base_code}", ())
     target_rows = SEED_LEXICONS.get(f"en-{target_code}", ())
     if not base_rows or not target_rows:
         return []
 
-    # Map normalized English key -> list of (base_display, pos, rank)
-    en_to_base: dict[str, list[tuple[str, str, int]]] = {}
-    for rank, (term, lemma, pos, gloss) in enumerate(base_rows, start=1):
+    # Map (normalized English key, canonical POS) -> list of (base_display, rank)
+    en_to_base: dict[tuple[str, str], list[tuple[str, int]]] = {}
+    for rank, (term, lemma, raw_pos, gloss) in enumerate(base_rows, start=1):
+        b_pos = normalize_pos(raw_pos)
+        if not b_pos:
+            continue
         display = lemma or term
         if not display:
             continue
         for en_key in _extract_gloss_keys(gloss, english=True):
-            bucket = en_to_base.setdefault(en_key, [])
+            bucket = en_to_base.setdefault((en_key, b_pos), [])
             if all(existing[0] != display for existing in bucket):
-                bucket.append((display, pos, rank))
+                bucket.append((display, rank))
 
     synthesized: list[RawEntry] = []
-    for t_rank, (t_term, t_lemma, t_pos, t_gloss) in enumerate(target_rows, start=1):
+    for t_rank, (t_term, t_lemma, raw_t_pos, t_gloss) in enumerate(target_rows, start=1):
+        t_pos = normalize_pos(raw_t_pos)
+        if not t_pos:
+            continue
         en_keys = _extract_gloss_keys(t_gloss, english=True)
         if not en_keys:
             continue
-        matches: list[tuple[int, int, str]] = []  # (pos_mismatch, b_rank, base_display)
+        matches: list[tuple[int, str]] = []  # (b_rank, base_display)
         seen_base: set[str] = set()
         for en_key in en_keys:
-            for b_display, b_pos, b_rank in en_to_base.get(en_key, ()):
+            for b_display, b_rank in en_to_base.get((en_key, t_pos), ()):
                 if b_display in seen_base:
                     continue
                 seen_base.add(b_display)
-                pos_mismatch = 0 if (t_pos and b_pos and t_pos == b_pos) else 1
-                matches.append((pos_mismatch, b_rank, b_display))
+                matches.append((b_rank, b_display))
         if not matches:
             continue
-        matches.sort(key=lambda item: (item[0], item[1], item[2]))
-        top_glosses = [m[2] for m in matches[:3]]
-        best_rank = t_rank + matches[0][1]
+        matches.sort(key=lambda item: (item[0], item[1]))
+        top_glosses = [m[1] for m in matches[:3]]
+        best_rank = t_rank + matches[0][0]
         synthesized.append((t_term, t_lemma or t_term, t_pos, _clean_gloss(", ".join(top_glosses)), best_rank))
     synthesized.sort(key=lambda row: (row[4], row[0]))
     return synthesized
@@ -317,8 +389,8 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
 def iter_seed_entries(pair_id: str) -> Iterator[RawEntry]:
     canonical = canonical_pair_id(pair_id)
     if canonical in SEED_LEXICONS:
-        for idx, (term, lemma, pos, gloss) in enumerate(SEED_LEXICONS[canonical], start=1):
-            yield (term, lemma or term, pos, _clean_gloss(gloss), idx)
+        for idx, (term, lemma, raw_pos, gloss) in enumerate(SEED_LEXICONS[canonical], start=1):
+            yield (term, lemma or term, normalize_pos(raw_pos), _clean_gloss(gloss), idx)
         return
 
     if "-" not in canonical:
@@ -440,7 +512,7 @@ def compile_lexicon_db(
                 lemma_folded,
                 stem,
                 clean_gloss,
-                (pos or "").strip(),
+                normalize_pos(pos or ""),
                 int(freq_rank),
                 clean_reading,
                 clean_hanja,
