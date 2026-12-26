@@ -22,6 +22,7 @@ from app.languages import (
     french_pronunciation_note,
     french_to_ipa,
     german_to_ipa,
+    has_deterministic_ipa,
     normalize_ipa,
     spanish_to_ipa,
 )
@@ -649,6 +650,44 @@ def test_deterministic_ipa_dispatches_es_and_fr_and_returns_none_for_others() ->
     assert deterministic_ipa("时间", "zh") is None
     assert deterministic_ipa("시간", "ko") is None
     assert deterministic_ipa("", "fr") is None
+
+
+@pytest.mark.parametrize(
+    ("lang_code", "expected"),
+    [
+        ("es", True),
+        ("fr", True),
+        ("de", True),
+        ("en", True),
+        ("ES", True),
+        ("Fr", True),
+        (" De ", True),
+        ("\ten\n", True),
+        ("zh", False),
+        ("ko", False),
+        ("ja", False),
+        ("xx", False),
+        ("", False),
+        ("   ", False),
+        (None, False),
+        (123, False),
+        (["es"], False),
+    ],
+)
+def test_has_deterministic_ipa_capability_helper(lang_code: Any, expected: bool) -> None:
+    from app.languages import phonetics
+
+    assert has_deterministic_ipa(lang_code) is expected
+    assert phonetics.has_deterministic_ipa(lang_code) is expected
+
+
+def test_has_deterministic_ipa_reflects_registered_transcribers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.languages import phonetics
+
+    assert has_deterministic_ipa("it") is False
+    monkeypatch.setitem(phonetics._TRANSCRIBERS, "it", lambda text: "/ˈlibro/" if text == "libro" else None)
+    assert has_deterministic_ipa("it") is True
+    assert has_deterministic_ipa(" IT ") is True
 
 
 @pytest.mark.parametrize(

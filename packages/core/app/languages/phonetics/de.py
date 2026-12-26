@@ -20,6 +20,14 @@ _DE_UNSTRESSED_MONOSYLLABLES = frozenset({
 })
 
 _DE_INSEPARABLE_PREFIXES = ("emp", "ent", "ver", "zer", "miss", "be", "ge", "er")
+_DE_INSEPARABLE_PREFIX_IPA: dict[str, str] = {
+    "be": "bə", "ge": "ɡə", "er": "ɛɐ", "ver": "fɛɐ",
+    "zer": "tsɛɐ", "ent": "ɛnt", "emp": "ɛmp", "miss": "mɪs",
+}
+_DE_IEREN_SUFFIXES: tuple[tuple[str, str], ...] = (
+    ("ieren", "ˈiːʁən"), ("ierte", "ˈiːɐtə"), ("ierten", "ˈiːɐtən"), ("iert", "ˈiːɐt"),
+)
+_DE_CHS_PREFIXES = ("wachs", "wechs", "sechs", "fuchs")
 
 _DE_EXCEPTIONS: dict[str, str] = {
     "café": "kaˈfeː", "cafe": "kaˈfeː", "restaurant": "ʁɛstoˈʁɑ̃ː",
@@ -114,6 +122,19 @@ _DE_DIPHTHONGS: tuple[tuple[str, str], ...] = (
     ("ey", "aɪ"), ("ay", "aɪ"), ("au", "aʊ"),
     ("ie", "iː"), ("aa", "aː"), ("ee", "eː"), ("oo", "oː"),
 )
+_DE_FINAL_SUFFIXES: dict[str, str] = {
+    "ig": "ɪç", "er": "ɐ", "ern": "ɐn", "ers": "ɐs", "ert": "ɐt",
+    "en": "ən", "el": "əl", "em": "əm", "es": "əs",
+}
+_DE_STATIC_MULTI: tuple[tuple[str, str], ...] = (
+    ("tsch", "tʃ"), ("sch", "ʃ"),
+    ("ck", "k"), ("tz", "ts"), ("pf", "pf"), ("qu", "kv"),
+    ("ph", "f"), ("th", "t"), ("dt", "t"), ("ng", "ŋ"), ("nk", "ŋk"),
+)
+_DE_INITIAL_S_CLUSTERS: tuple[tuple[str, str], ...] = (("sp", "ʃp"), ("st", "ʃt"))
+_DE_SIMPLE_CHAR_MAP: dict[str, str] = {
+    "ß": "s", "j": "j", "w": "v", "z": "ts", "x": "ks", "g": "ɡ",
+}
 
 
 def _is_de_long_vowel(word: str, i: int) -> bool:
@@ -142,76 +163,106 @@ def _is_de_long_vowel(word: str, i: int) -> bool:
 def _match_de_final_suffix(word: str, i: int, rem: str, has_vowel: bool) -> tuple[str, int] | None:
     if not has_vowel:
         return None
-    if rem == "ig":
-        return "ɪç", 2
-    if rem == "er":
-        return "ɐ", 2
-    if rem == "ern":
-        return "ɐn", 3
-    if rem == "ers":
-        return "ɐs", 3
-    if rem == "ert":
-        return "ɐt", 3
-    if rem == "en":
-        return "ən", 2
-    if rem == "el":
-        return "əl", 2
-    if rem == "em":
-        return "əm", 2
-    if rem == "es":
-        return "əs", 2
+    ipa = _DE_FINAL_SUFFIXES.get(rem)
+    if ipa is not None:
+        return ipa, len(rem)
     if rem == "e" and i > 0:
         return "ə", 1
     return None
 
 
-def _match_de_multi(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
-    n = len(word)
-    if rem.startswith("tsch"):
-        return "tʃ", 4
-    if rem.startswith("sch"):
-        return "ʃ", 3
-    if rem.startswith("chs") and (word in _DE_CHS_WORDS or any(word.startswith(w[:5]) for w in ("wachs", "wechs", "sechs", "fuchs"))):
-        return "ks", 3
-    if rem.startswith("ch"):
-        if i >= 2 and word[i - 2 : i] == "au":
-            return "x", 2
-        if prev in _DE_BACK_VOWELS:
-            return "x", 2
-        return "ç", 2
-    if rem.startswith("ck"):
-        return "k", 2
-    if rem.startswith("tz"):
-        return "ts", 2
-    if rem.startswith("pf"):
-        return "pf", 2
-    if rem.startswith("qu"):
-        return "kv", 2
-    if rem.startswith("ph"):
-        return "f", 2
-    if rem.startswith("th"):
-        return "t", 2
-    if rem.startswith("dt"):
-        return "t", 2
-    if rem.startswith("ng"):
-        return "ŋ", 2
-    if rem.startswith("nk"):
-        return "ŋk", 2
-    if rem.startswith("sp") and (i == 0 or any(word[:i] == p for p in _DE_INSEPARABLE_PREFIXES)):
-        return "ʃp", 2
-    if rem.startswith("st") and (i == 0 or any(word[:i] == p for p in _DE_INSEPARABLE_PREFIXES)):
-        return "ʃt", 2
-    if rem.startswith("tion") and i > 0:
-        return "tsjoːn", 4
-    for seq, ipa in _DE_DIPHTHONGS:
+def _match_de_prefix_table(rem: str, table: tuple[tuple[str, str], ...]) -> tuple[str, int] | None:
+    """Match the first sequence in ``table`` that prefixes ``rem``."""
+    for seq, ipa in table:
         if rem.startswith(seq):
             return ipa, len(seq)
-    # Dehnungs-h: vowel + h not followed by a vowel
+    return None
+
+
+def _match_de_ch(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
+    """Match German ``chs`` (lexicalized /ks/) and contextual ``ch`` (/x/ vs /ç/)."""
+    if rem.startswith("chs") and (word in _DE_CHS_WORDS or word.startswith(_DE_CHS_PREFIXES)):
+        return "ks", 3
+    if rem.startswith("ch"):
+        if (i >= 2 and word[i - 2 : i] == "au") or prev in _DE_BACK_VOWELS:
+            return "x", 2
+        return "ç", 2
+    return None
+
+
+def _match_de_context_multi(word: str, i: int, rem: str) -> tuple[str, int] | None:
+    """Match position-sensitive ``sp``/``st`` clusters and ``-tion``."""
+    if i == 0 or word[:i] in _DE_INSEPARABLE_PREFIX_IPA:
+        cluster = _match_de_prefix_table(rem, _DE_INITIAL_S_CLUSTERS)
+        if cluster is not None:
+            return cluster
+    if rem.startswith("tion") and i > 0:
+        return "tsjoːn", 4
+    return None
+
+
+def _match_de_dehnungs_h(word: str, i: int) -> tuple[str, int] | None:
+    """Match Dehnungs-h: vowel + ``h`` not followed by a vowel."""
+    n = len(word)
     if word[i] in _DE_VOWELS and i + 1 < n and word[i + 1] == "h":
         after_h = word[i + 2] if i + 2 < n else ""
         if after_h not in _DE_VOWELS:
             return _DE_LONG_VOWEL[word[i]], 2
     return None
+
+
+def _match_de_multi(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
+    return (
+        _match_de_prefix_table(rem, _DE_STATIC_MULTI)
+        or _match_de_ch(word, i, rem, prev)
+        or _match_de_context_multi(word, i, rem)
+        or _match_de_prefix_table(rem, _DE_DIPHTHONGS)
+        or _match_de_dehnungs_h(word, i)
+    )
+
+
+def _transcribe_de_vowel(word: str, i: int, nxt: str) -> str:
+    """Transcribe a single German vowel at ``word[i]``."""
+    ch = word[i]
+    n = len(word)
+    if ch == "e" and i + 1 < n and nxt in "rnlms" and i > 0 and i >= n - 2:
+        return "ə"
+    if _is_de_long_vowel(word, i):
+        return _DE_LONG_VOWEL[ch]
+    return _DE_SHORT_VOWEL[ch]
+
+
+def _transcribe_de_consonant(word: str, i: int, prev: str, nxt: str) -> str:
+    """Transcribe a single German consonant at ``word[i]``."""
+    ch = word[i]
+    if ch in _DE_SIMPLE_CHAR_MAP:
+        return _DE_SIMPLE_CHAR_MAP[ch]
+    if ch == "h":
+        return "h" if (i == 0 or prev not in _DE_VOWELS) else ""
+    if ch == "v":
+        voiced = word.startswith(_DE_V_VOICED_PREFIXES) or (
+            i > 0 and prev in _DE_VOWELS and nxt in _DE_VOWELS
+        )
+        return "v" if voiced else "f"
+    if ch == "c":
+        return "ts" if nxt in "eiyäö" else "k"
+    if ch == "r":
+        if prev in _DE_VOWELS and (i == len(word) - 1 or nxt not in _DE_VOWELS):
+            return "ɐ"
+        return "ʁ"
+    if ch == "s":
+        if nxt in _DE_VOWELS and (i == 0 or prev in _DE_VOWELS or prev in "lmnr"):
+            return "z"
+        return "s"
+    return ch
+
+
+def _apply_de_final_devoicing(out: list[str]) -> None:
+    """Apply German final obstruent devoicing (Auslautverhärtung) in place."""
+    if out and out[-1] in _DE_DEVOICE:
+        out[-1] = _DE_DEVOICE[out[-1]]
+    elif len(out) >= 2 and out[-1] in ("s", "t") and out[-2] in _DE_DEVOICE:
+        out[-2] = _DE_DEVOICE[out[-2]]
 
 
 def _transcribe_de_segment(word: str) -> str:
@@ -250,55 +301,16 @@ def _transcribe_de_segment(word: str) -> str:
 
         if ch in _DE_VOWELS:
             has_vowel = True
-            if ch == "e" and i + 1 < n and nxt in "rnlms" and i > 0 and i >= n - 2:
-                out.append("ə")
-            elif _is_de_long_vowel(word, i):
-                out.append(_DE_LONG_VOWEL[ch])
-            else:
-                out.append(_DE_SHORT_VOWEL[ch])
+            out.append(_transcribe_de_vowel(word, i, nxt))
             i += 1
             continue
 
-        if ch == "ß":
-            out.append("s")
-        elif ch == "h":
-            if i == 0 or prev not in _DE_VOWELS:
-                out.append("h")
-        elif ch == "j":
-            out.append("j")
-        elif ch == "w":
-            out.append("v")
-        elif ch == "z":
-            out.append("ts")
-        elif ch == "x":
-            out.append("ks")
-        elif ch == "v":
-            voiced = any(word.startswith(p) for p in _DE_V_VOICED_PREFIXES) or (i > 0 and prev in _DE_VOWELS and nxt in _DE_VOWELS)
-            out.append("v" if voiced else "f")
-        elif ch == "c":
-            out.append("ts" if nxt in "eiyäö" else "k")
-        elif ch == "g":
-            out.append("ɡ")
-        elif ch == "r":
-            if prev in _DE_VOWELS and (i == n - 1 or nxt not in _DE_VOWELS):
-                out.append("ɐ")
-            else:
-                out.append("ʁ")
-        elif ch == "s":
-            if nxt in _DE_VOWELS and (i == 0 or prev in _DE_VOWELS or prev in "lmnr"):
-                out.append("z")
-            else:
-                out.append("s")
-        else:
-            out.append(ch)
+        cons = _transcribe_de_consonant(word, i, prev, nxt)
+        if cons:
+            out.append(cons)
         i += 1
 
-    # Final obstruent devoicing (Auslautverhärtung)
-    if out and out[-1] in _DE_DEVOICE:
-        out[-1] = _DE_DEVOICE[out[-1]]
-    elif len(out) >= 2 and out[-1] in ("s", "t") and out[-2] in _DE_DEVOICE:
-        out[-2] = _DE_DEVOICE[out[-2]]
-
+    _apply_de_final_devoicing(out)
     return "".join(out)
 
 
@@ -323,19 +335,13 @@ def _transcribe_german_word(word: str) -> str:
         if word.startswith(pref) and len(word) - len(pref) >= 3:
             rest = word[len(pref) :]
             if any(c in _DE_VOWELS for c in rest):
-                pref_ipa = {
-                    "be": "bə", "ge": "ɡə", "er": "ɛɐ", "ver": "fɛɐ",
-                    "zer": "tsɛɐ", "ent": "ɛnt", "emp": "ɛmp", "miss": "mɪs",
-                }[pref]
                 rest_ipa = _transcribe_german_word(rest)
                 if rest_ipa and not rest_ipa.startswith("ˈ"):
                     rest_ipa = "ˈ" + rest_ipa
-                return pref_ipa + rest_ipa
+                return _DE_INSEPARABLE_PREFIX_IPA[pref] + rest_ipa
 
     # Check -ieren / -iert verb stress
-    for suf, suf_ipa in (
-        ("ieren", "ˈiːʁən"), ("ierte", "ˈiːɐtə"), ("ierten", "ˈiːɐtən"), ("iert", "ˈiːɐt"),
-    ):
+    for suf, suf_ipa in _DE_IEREN_SUFFIXES:
         if word.endswith(suf) and len(word) > len(suf) + 1:
             stem_ipa = _transcribe_de_segment(word[: -len(suf)])
             return stem_ipa + suf_ipa
