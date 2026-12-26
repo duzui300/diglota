@@ -159,6 +159,10 @@ def test_core_endpoints_and_static_js_mime(isolated_env):
     assert mjs_resp.status_code == 200
     assert mjs_resp.headers["content-type"].startswith("text/javascript")
 
+    wasm_resp = client.get("/static/vendor/espeak-phonemizer/engine/espeak-ng.wasm")
+    assert wasm_resp.status_code == 200
+    assert wasm_resp.headers["content-type"].startswith("application/wasm")
+
 
 def test_jobs_stream_sends_initial_snapshot_and_closes(isolated_env):
     application, client = isolated_env

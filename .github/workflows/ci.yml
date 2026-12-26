@@ -108,7 +108,7 @@ jobs:
           test "$count" -gt 0
 
       - name: Run JavaScript unit tests
-        run: node --test tests/js/*.test.mjs
+        run: node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-lines=81 --test-coverage-branches=64 tests/js/*.test.mjs
 
       - name: Build Chrome and Firefox extension archives
         run: python tools/build_extension.py --browser all

@@ -3192,5 +3192,233 @@ describe('Wave 19E: voices popover bindOverlayFocus, Tab trap, and Escape stack'
   });
 });
 
+describe('Wave 24D: Kokoro worker resilience and eSpeak asset parity', () => {
+  it('validates phonemizer exports, resets phonemizerPromise for retry, rejects empty phonemes and missing input_ids, and splits long chunks', async () => {
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const workerMessages = [];
+    const listeners = new Map();
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      postMessage(msg) {
+        workerMessages.push(msg);
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+
+    let tokenizerMode = 'normal';
+    let phonemizerAttempts = 0;
+    let phonemizerMode = 'invalid';
+    const setVoiceCalls = [];
+    const genIdsCalls = [];
+    const genCalls = [];
+
+    const mockRuntime = {
+      env: { wasmPaths: '' },
+      KokoroTTS: {
+        async from_pretrained(_modelId, opts) {
+          opts.progress_callback?.({ status: 'downloading', file: 'model.onnx', loaded: 5, total: 10 });
+          return {
+            async generate(text, opts2) {
+              genCalls.push({ text, voice: opts2.voice });
+              return { audio: new Float32Array([0.2, -0.2]), sampling_rate: 24000 };
+            },
+            tokenizer(text) {
+              if (tokenizerMode === 'missing_ids') {
+                return {};
+              }
+              if (tokenizerMode === 'long') {
+                return { input_ids: { dims: [1, text.length * 10] } };
+              }
+              return { input_ids: { dims: [1, Math.max(1, text.length)] } };
+            },
+            async generate_from_ids(ids, opts2) {
+              genIdsCalls.push({ ids, voice: opts2.voice });
+              return { audio: new Float32Array([0.1, -0.1, 0.3]), sampling_rate: 24000 };
+            },
+          };
+        },
+      },
+    };
+
+    let workerMod;
+    try {
+      workerMod = await import('../../packages/ui/static/js/lib/kokoro-worker.js');
+      workerMod.setKokoroRuntimeLoaderForTests(async () => mockRuntime);
+      workerMod.setKokoroPhonemizerLoaderForTests(async () => {
+        phonemizerAttempts += 1;
+        if (phonemizerMode === 'invalid') {
+          return { initialize: async () => {}, setVoice: async () => {} }; // missing getPhonemes
+        }
+        if (phonemizerMode === 'init_fail') {
+          return {
+            async initialize() { throw new Error('espeak wasm fetch failed'); },
+            async setVoice() {},
+            getPhonemes() { return []; },
+          };
+        }
+        if (phonemizerMode === 'empty') {
+          return {
+            async initialize() {},
+            async setVoice(lang) { setVoiceCalls.push(lang); },
+            getPhonemes() {
+              return [{ phonemes: '###', terminator: '', isSentenceEnd: false }];
+            },
+          };
+        }
+        return {
+          async initialize() {},
+          async setVoice(lang) { setVoiceCalls.push(lang); },
+          getPhonemes(text) {
+            if (text === 'LONG_PHONEMES') {
+              return [
+                { phonemes: 'uno dos tres cuatro cinco seis siete ocho nueve diez', terminator: '.', isSentenceEnd: true },
+                { phonemes: 'once doce trece catorce quince dieciseis diecisiete', terminator: '.', isSentenceEnd: true },
+              ];
+            }
+            return [{ phonemes: 'ˈola mˈundo', terminator: '', isSentenceEnd: true }];
+          },
+        };
+      });
+
+      const onMessage = listeners.get('message')?.[0];
+      assert.equal(typeof onMessage, 'function');
+
+      // 1. Invalid phonemizer exports -> error and phonemizerPromise resets
+      await onMessage({ data: { type: 'synthesize', id: 101, text: 'Hola', voice: 'ef_dora' } });
+      const err101 = workerMessages.find((m) => m.type === 'error' && m.id === 101);
+      assert.ok(err101);
+      assert.match(err101.error, /Failed to initialize multilingual Kokoro phonemizer/);
+      const attemptsAfter101 = phonemizerAttempts;
+      assert.ok(attemptsAfter101 >= 1, 'invalid phonemizer must be attempted at least once');
+
+      // 2. initialize() rejection -> error and phonemizerPromise resets for subsequent retry
+      phonemizerMode = 'init_fail';
+      await onMessage({ data: { type: 'synthesize', id: 102, text: 'Hola', voice: 'ef_dora' } });
+      const err102 = workerMessages.find((m) => m.type === 'error' && m.id === 102);
+      assert.ok(err102);
+      assert.match(err102.error, /espeak wasm fetch failed/);
+      const attemptsAfter102 = phonemizerAttempts;
+      assert.ok(attemptsAfter102 > attemptsAfter101, 'phonemizerPromise must reset and retry after invalid export');
+
+      // 3. Retry succeeds after reset, but empty sanitized phonemes reject cleanly
+      phonemizerMode = 'empty';
+      await onMessage({ data: { type: 'synthesize', id: 103, text: 'Hola', voice: 'ef_dora' } });
+      const err103 = workerMessages.find((m) => m.type === 'error' && m.id === 103);
+      assert.ok(err103);
+      assert.match(err103.error, /could not phonemize this text/);
+      assert.ok(phonemizerAttempts > attemptsAfter102, 'phonemizerPromise must reset and retry after init failure');
+      assert.deepEqual(setVoiceCalls, ['es']);
+
+      // 4. Reset loader to valid phonemizer, test missing input_ids rejection
+      workerMod.setKokoroPhonemizerLoaderForTests(async () => ({
+        async initialize() {},
+        async setVoice(lang) { setVoiceCalls.push(lang); },
+        getPhonemes(text) {
+          if (text === 'LONG_PHONEMES') {
+            return [
+              { phonemes: 'uno dos tres cuatro cinco seis siete ocho nueve diez', terminator: '.', isSentenceEnd: true },
+              { phonemes: 'once doce trece catorce quince dieciseis diecisiete', terminator: '.', isSentenceEnd: true },
+            ];
+          }
+          return [{ phonemes: 'ˈola mˈundo', terminator: '', isSentenceEnd: true }];
+        },
+      }));
+      tokenizerMode = 'missing_ids';
+      await onMessage({ data: { type: 'synthesize', id: 104, text: 'Bonjour', voice: 'ff_siwis' } });
+      const err104 = workerMessages.find((m) => m.type === 'error' && m.id === 104);
+      assert.ok(err104);
+      assert.match(err104.error, /Failed to tokenize Kokoro phonemes/);
+
+      // 5. Normal multilingual synthesis + multi-chunk phoneme splitting + audio stitching
+      tokenizerMode = 'long';
+      await onMessage({ data: { type: 'synthesize', id: 105, text: 'LONG_PHONEMES', voice: 'ef_dora' } });
+      const audio105 = workerMessages.find((m) => m.type === 'audio' && m.id === 105);
+      assert.ok(audio105, 'long phoneme input should split and stitch audio');
+      assert.ok(genIdsCalls.length >= 2);
+      assert.ok(audio105.wavBuffer instanceof ArrayBuffer);
+
+      // 6. Long English text splitting (>250 chars) & load with preloadEspeak & cancel
+      tokenizerMode = 'normal';
+      const longEnglish = Array.from({ length: 45 }, (_, i) => `Sentence number ${i} has words.`).join(' ');
+      await onMessage({ data: { type: 'synthesize', id: 106, text: longEnglish, voice: 'af_heart' } });
+      assert.ok(workerMessages.some((m) => m.type === 'audio' && m.id === 106));
+      assert.ok(genCalls.length >= 2);
+
+      await onMessage({ data: { type: 'load', id: 107, preloadEspeak: true } });
+      assert.ok(workerMessages.some((m) => m.type === 'loaded' && m.id === 107));
+
+      await onMessage({ data: { type: 'cancel', id: 108 } });
+      assert.ok(workerMessages.some((m) => m.type === 'canceled' && m.id === 108));
+    } finally {
+      workerMod?.setKokoroRuntimeLoaderForTests(null);
+      workerMod?.setKokoroPhonemizerLoaderForTests(null);
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+
+  it('verifies eSpeak lang/manifest.json voice parity and vendored WASM/data asset integrity', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const workerSrc = fs.readFileSync(
+      path.join(repoRoot, 'packages/ui/static/js/lib/kokoro-worker.js'),
+      'utf8',
+    );
+
+    // Extract mapped voices from ESPEAK_VOICE_BY_LANG_PREFIX in kokoro-worker.js
+    const mapBlockMatch = workerSrc.match(/ESPEAK_VOICE_BY_LANG_PREFIX\s*=\s*Object\.freeze\(\{([\s\S]*?)\}\)/);
+    assert.ok(mapBlockMatch, 'ESPEAK_VOICE_BY_LANG_PREFIX must exist in kokoro-worker.js');
+    const mappedVoices = [...mapBlockMatch[1].matchAll(/:\s*'([^']+)'/g)].map((m) => m[1]);
+    assert.deepEqual(mappedVoices.sort(), ['es', 'fr', 'hi', 'it', 'pt-br']);
+
+    const espeakRoot = path.join(repoRoot, 'packages/ui/static/vendor/espeak-phonemizer');
+    const manifestPath = path.join(espeakRoot, 'lang/manifest.json');
+    const wasmPath = path.join(espeakRoot, 'engine/espeak-ng.wasm');
+    const dataPath = path.join(espeakRoot, 'lang/data.data');
+
+    assert.equal(fs.existsSync(manifestPath), true, 'lang/manifest.json must exist');
+    assert.equal(fs.existsSync(wasmPath), true, 'engine/espeak-ng.wasm must exist');
+    assert.equal(fs.existsSync(dataPath), true, 'lang/data.data must exist');
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.ok(Array.isArray(manifest.voices), 'manifest.voices must be an array');
+    for (const voice of mappedVoices) {
+      assert.ok(
+        manifest.voices.includes(voice),
+        `manifest.json must include mapped Kokoro eSpeak voice "${voice}"`,
+      );
+    }
+
+    const wasmBytes = fs.readFileSync(wasmPath);
+    assert.ok(wasmBytes.length > 0, 'espeak-ng.wasm must be non-empty');
+    assert.deepEqual([...wasmBytes.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], 'espeak-ng.wasm must have valid WASM magic header');
+
+    const dataStat = fs.statSync(dataPath);
+    assert.equal(
+      dataStat.size,
+      manifest.data.totalBytes,
+      `lang/data.data size (${dataStat.size}) must match manifest.data.totalBytes (${manifest.data.totalBytes})`,
+    );
+    const computedBytes = Object.values(manifest.data.files).reduce(
+      (maxEnd, entry) => Math.max(maxEnd, entry.offset + entry.length),
+      0,
+    );
+    assert.equal(computedBytes, manifest.data.totalBytes, 'manifest.data.files byte spans must match totalBytes');
+  });
+});
+
 
 
