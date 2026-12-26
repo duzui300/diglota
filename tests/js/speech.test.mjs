@@ -2874,5 +2874,323 @@ describe('Wave 16A: neural TTS ARIA, focus handoff, serialized preview audio, to
   });
 });
 
+describe('Wave 19E: voices popover bindOverlayFocus, Tab trap, and Escape stack', () => {
+  function makeInteractiveEl(tag, { id = '', parent = null } = {}) {
+    const el = new FakeEl(tag);
+    el.id = id;
+    el.isConnected = true;
+    el.parentElement = parent;
+    el.focus = () => {
+      if (globalThis.document) globalThis.document.activeElement = el;
+    };
+    el.contains = (node) => {
+      let cur = node;
+      while (cur) {
+        if (cur === el) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+    el.closest = (selector) => {
+      let cur = el;
+      while (cur) {
+        if (selector === '[hidden]' && cur.hidden) return cur;
+        if (selector === '[inert]' && cur.inert) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    el.getBoundingClientRect = () => ({ height: 40 });
+    el.querySelector = () => null;
+    el.querySelectorAll = () => [];
+    if (parent) parent.children.push(el);
+    return el;
+  }
+
+  it('traps Tab/Shift+Tab inside #player-voices-popover, dismisses on Escape without stopping playback, and guards restoreFocus', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+
+    const view = makeInteractiveEl('main', { id: 'view' });
+    const bar = makeInteractiveEl('div', { id: 'read-player' });
+    const voicesBtn = makeInteractiveEl('button', { id: 'player-voices-btn', parent: bar });
+    const pop = makeInteractiveEl('div', { id: 'player-voices-popover', parent: bar });
+    pop.hidden = true;
+    const targetSel = makeInteractiveEl('select', { id: 'player-voice', parent: pop });
+    const baseSel = makeInteractiveEl('select', { id: 'player-base-voice', parent: pop });
+    pop.querySelectorAll = () => [targetSel, baseSel];
+    const outsideEl = makeInteractiveEl('button', { id: 'outside-target' });
+
+    const docListeners = new Map();
+    const bySelector = {
+      '#view': view,
+      '#read-player': bar,
+      '#player-voices-btn': voicesBtn,
+      '#player-voices-popover': pop,
+      '#player-voice': targetSel,
+      '#player-base-voice': baseSel,
+    };
+
+    globalThis.document = {
+      activeElement: null,
+      body: makeInteractiveEl('body'),
+      querySelector: (sel) => bySelector[sel] || null,
+      querySelectorAll: () => [],
+      addEventListener: (type, fn) => {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        const list = docListeners.get(type);
+        if (list) docListeners.set(type, list.filter((f) => f !== fn));
+      },
+      dispatchEvent: (event) => {
+        for (const fn of [...(docListeners.get(event.type) || [])]) fn(event);
+      },
+    };
+    globalThis.window = {
+      speechSynthesis: createMockSynth([]).synth,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      const freshReadPlayer = await import(`../../packages/ui/static/js/components/read-player.js?wave19e=${Date.now()}`);
+      reader.state = 'playing';
+      bar.hidden = false;
+      freshReadPlayer.wirePlayerControls();
+
+      // No late-bound document keydown listener should be registered by read-player.js.
+      assert.equal((docListeners.get('keydown') || []).length, 0);
+
+      // Open voices popover via button click -> focuses #player-voice.
+      voicesBtn.dispatchEvent({ type: 'click', stopPropagation: () => {} });
+      assert.equal(pop.hidden, false);
+      assert.equal(globalThis.document.activeElement, targetSel);
+
+      // Tab from #player-base-voice wraps to #player-voice.
+      baseSel.focus();
+      const tabEvt = {
+        type: 'keydown',
+        key: 'Tab',
+        shiftKey: false,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      pop.dispatchEvent(tabEvt);
+      assert.equal(tabEvt.defaultPrevented, true);
+      assert.equal(globalThis.document.activeElement, targetSel);
+
+      // Shift+Tab from #player-voice wraps to #player-base-voice.
+      const shiftTabEvt = {
+        type: 'keydown',
+        key: 'Tab',
+        shiftKey: true,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      pop.dispatchEvent(shiftTabEvt);
+      assert.equal(shiftTabEvt.defaultPrevented, true);
+      assert.equal(globalThis.document.activeElement, baseSel);
+
+      // Escape inside #player-voices-popover closes only the popover, stops propagation,
+      // keeps #read-player open, and restores focus to #player-voices-btn.
+      const escEvt = {
+        type: 'keydown',
+        key: 'Escape',
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+      };
+      pop.dispatchEvent(escEvt);
+      assert.equal(escEvt.defaultPrevented, true);
+      assert.equal(escEvt.stopped, true);
+      assert.equal(pop.hidden, true);
+      assert.equal(voicesBtn.getAttribute('aria-expanded'), 'false');
+      assert.equal(reader.state, 'playing');
+      assert.equal(bar.hidden, false);
+      assert.equal(globalThis.document.activeElement, voicesBtn);
+
+      // Clicking outside closes the popover without stealing focus from the clicked target.
+      voicesBtn.dispatchEvent({ type: 'click', stopPropagation: () => {} });
+      assert.equal(pop.hidden, false);
+      outsideEl.focus();
+      globalThis.document.dispatchEvent({ type: 'click', target: outsideEl });
+      assert.equal(pop.hidden, true);
+      assert.equal(globalThis.document.activeElement, outsideEl);
+
+      // Guarded restoreFocus falls back to #view if #player-voices-btn is hidden or disconnected.
+      pop.hidden = false;
+      voicesBtn.hidden = true;
+      freshReadPlayer.closeVoicesPopover({ restoreFocus: true });
+      assert.equal(pop.hidden, true);
+      assert.equal(globalThis.document.activeElement, view);
+    } finally {
+      reader.state = 'idle';
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('main.js Escape stack closes #player-voices-popover before stopReading() and stops reading on second Escape', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevLoc = globalThis.location;
+    const prevFetch = globalThis.fetch;
+    const prevSetInterval = globalThis.setInterval;
+    const prevEventSource = globalThis.EventSource;
+    const prevResizeObserver = globalThis.ResizeObserver;
+
+    const docListeners = new Map();
+    const view = makeInteractiveEl('main', { id: 'view' });
+    const modal = makeInteractiveEl('div', { id: 'modal' });
+    modal.hidden = true;
+    const palette = makeInteractiveEl('div', { id: 'palette' });
+    palette.hidden = true;
+    const popover = makeInteractiveEl('div', { id: 'popover' });
+    popover.hidden = true;
+    const selectionBar = makeInteractiveEl('div', { id: 'selection-bar' });
+    selectionBar.hidden = true;
+    const activity = makeInteractiveEl('div', { id: 'activity' });
+    activity.hidden = true;
+    const readPlayerBar = makeInteractiveEl('div', { id: 'read-player' });
+    readPlayerBar.hidden = true;
+    const voicesBtn = makeInteractiveEl('button', { id: 'player-voices-btn', parent: readPlayerBar });
+    const voicesPopover = makeInteractiveEl('div', { id: 'player-voices-popover', parent: readPlayerBar });
+    voicesPopover.hidden = true;
+    const targetSel = makeInteractiveEl('select', { id: 'player-voice', parent: voicesPopover });
+    const baseSel = makeInteractiveEl('select', { id: 'player-base-voice', parent: voicesPopover });
+    voicesPopover.querySelectorAll = () => [targetSel, baseSel];
+
+    const bySelector = {
+      '#view': view,
+      '#modal': modal,
+      '#palette': palette,
+      '#popover': popover,
+      '#selection-bar': selectionBar,
+      '#activity': activity,
+      '#read-player': readPlayerBar,
+      '#player-voices-btn': voicesBtn,
+      '#player-voices-popover': voicesPopover,
+      '#player-voice': targetSel,
+      '#player-base-voice': baseSel,
+      '#font-up': makeInteractiveEl('button', { id: 'font-up' }),
+      '#font-down': makeInteractiveEl('button', { id: 'font-down' }),
+      '#btn-import': makeInteractiveEl('button', { id: 'btn-import' }),
+      '#btn-settings': makeInteractiveEl('button', { id: 'btn-settings' }),
+      '#reader-back': makeInteractiveEl('button', { id: 'reader-back' }),
+      '#btn-read-aloud': makeInteractiveEl('button', { id: 'btn-read-aloud' }),
+      '#due-pill': makeInteractiveEl('span', { id: 'due-pill' }),
+      '#reader-bar': makeInteractiveEl('div', { id: 'reader-bar' }),
+      '#reader-aids': makeInteractiveEl('div', { id: 'reader-aids' }),
+      '.topbar': makeInteractiveEl('header'),
+    };
+
+    const body = makeInteractiveEl('body');
+    globalThis.document = {
+      title: '',
+      activeElement: null,
+      body,
+      documentElement: { lang: 'en', dataset: {}, style: { setProperty: () => {} } },
+      querySelector: (sel) => bySelector[sel] || null,
+      querySelectorAll: () => [],
+      getElementById: (id) => bySelector[`#${id}`] || null,
+      createElement: (tag) => makeInteractiveEl(tag),
+      addEventListener: (type, fn) => {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        const list = docListeners.get(type);
+        if (list) docListeners.set(type, list.filter((f) => f !== fn));
+      },
+      dispatchEvent: (event) => {
+        for (const fn of [...(docListeners.get(event.type) || [])]) fn(event);
+      },
+    };
+    globalThis.window = {
+      speechSynthesis: createMockSynth([]).synth,
+      scrollTo: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+    };
+    globalThis.location = { hash: '#/library' };
+    globalThis.setInterval = () => 1;
+    globalThis.ResizeObserver = undefined;
+    globalThis.EventSource = class {
+      addEventListener() {}
+      close() {}
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ due_today: 0, articles: [], language: { active: 'en-es', pairs: [EN_ES_PAIR] } }),
+    });
+
+    const { stopPolling } = await import('../../packages/ui/static/js/components/jobs.js');
+    try {
+      await import(`../../packages/ui/static/js/main.js?wave19e=${Date.now()}`);
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Simulate active read-aloud with the voices popover open.
+      reader.state = 'playing';
+      readPlayerBar.hidden = false;
+      voicesPopover.hidden = false;
+      targetSel.focus();
+
+      // Global single-key '?' shortcut must be suppressed while #player-voices-popover is open.
+      const shortcutEvt = {
+        type: 'keydown',
+        key: '?',
+        target: body,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      globalThis.document.dispatchEvent(shortcutEvt);
+      assert.equal(shortcutEvt.defaultPrevented, false);
+      assert.equal(modal.hidden, true);
+
+      // First Escape closes only #player-voices-popover, keeps #read-player open, and restores focus.
+      const firstEsc = {
+        type: 'keydown',
+        key: 'Escape',
+        target: body,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      globalThis.document.dispatchEvent(firstEsc);
+      assert.equal(firstEsc.defaultPrevented, true);
+      assert.equal(voicesPopover.hidden, true);
+      assert.equal(reader.state, 'playing');
+      assert.equal(readPlayerBar.hidden, false);
+      assert.equal(globalThis.document.activeElement, voicesBtn);
+
+      // Second Escape calls stopReading() and hides #read-player.
+      const secondEsc = {
+        type: 'keydown',
+        key: 'Escape',
+        target: voicesBtn,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      globalThis.document.dispatchEvent(secondEsc);
+      assert.equal(reader.state, 'idle');
+      assert.equal(readPlayerBar.hidden, true);
+    } finally {
+      stopPolling();
+      stopReading();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.fetch = prevFetch;
+      globalThis.setInterval = prevSetInterval;
+      globalThis.EventSource = prevEventSource;
+      globalThis.ResizeObserver = prevResizeObserver;
+    }
+  });
+});
+
 
 

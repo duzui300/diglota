@@ -104,14 +104,16 @@ test('focus.js getFocusable handles <summary>, closed <details>, and hasOpenOver
   const palette = makeElement('div', { id: 'palette' });
   const popover = makeElement('div', { id: 'popover' });
   const activity = makeElement('div', { id: 'activity' });
+  const voicesPopover = makeElement('div', { id: 'player-voices-popover' });
   const readPlayer = makeElement('div', { id: 'read-player' });
-  [modal, palette, popover, activity, readPlayer].forEach((el) => { el.hidden = true; });
+  [modal, palette, popover, activity, voicesPopover, readPlayer].forEach((el) => { el.hidden = true; });
 
   const bySelector = {
     '#modal': modal,
     '#palette': palette,
     '#popover': popover,
     '#activity': activity,
+    '#player-voices-popover': voicesPopover,
     '#read-player': readPlayer,
   };
 
@@ -123,7 +125,9 @@ test('focus.js getFocusable handles <summary>, closed <details>, and hasOpenOver
     querySelector: (sel) => bySelector[sel] || null,
   };
 
-  const { getFocusable, hasOpenOverlay, bindOverlayFocus } = await importLocal('packages/ui/static/js/lib/focus.js');
+  const { OVERLAY_SELECTORS, getFocusable, hasOpenOverlay, bindOverlayFocus } = await importLocal('packages/ui/static/js/lib/focus.js');
+
+  assert.ok(OVERLAY_SELECTORS.includes('#player-voices-popover'));
 
   const focusable = getFocusable(root);
   assert.deepEqual(focusable, [firstSummary, openSummary, openBtn]);
@@ -135,6 +139,9 @@ test('focus.js getFocusable handles <summary>, closed <details>, and hasOpenOver
   popover.hidden = false;
   assert.equal(hasOpenOverlay(), true);
   popover.hidden = true;
+  voicesPopover.hidden = false;
+  assert.equal(hasOpenOverlay(), true);
+  voicesPopover.hidden = true;
   assert.equal(hasOpenOverlay(), false);
 
   // bindOverlayFocus traps Tab inside an open overlay.

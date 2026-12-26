@@ -6,6 +6,7 @@ import { $ } from '../lib/dom.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onReadingModeChanged } from '../lib/events.js';
+import { bindOverlayFocus, restoreFocus } from '../lib/focus.js';
 import { KOKORO_BROWSER_VOICES } from '../lib/browser-neural-tts.js';
 import {
   DEFAULT_REMOTE_VOICES,
@@ -109,7 +110,7 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
   );
 }
 
-export function closeVoicesPopover({ restoreFocus = false } = {}) {
+export function closeVoicesPopover({ restoreFocus: shouldRestoreFocus = false } = {}) {
   const pop = $('#player-voices-popover');
   const btn = $('#player-voices-btn');
   if (pop) pop.hidden = true;
@@ -117,9 +118,9 @@ export function closeVoicesPopover({ restoreFocus = false } = {}) {
   if (btn) {
     btn.setAttribute('aria-expanded', 'false');
     btn.classList.remove('active');
-    if (restoreFocus && typeof btn.focus === 'function') {
-      btn.focus();
-    }
+  }
+  if (shouldRestoreFocus) {
+    restoreFocus(btn);
   }
 }
 
@@ -261,6 +262,17 @@ export function wirePlayerControls() {
     baseVoiceSel.addEventListener('change', () => handleOptimisticVoiceChange('base', baseVoiceSel));
   }
 
+  const voicesPopover = $('#player-voices-popover');
+  if (voicesPopover) {
+    bindOverlayFocus(voicesPopover, {
+      onEscape: (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        closeVoicesPopover({ restoreFocus: true });
+      },
+    });
+  }
+
   document.addEventListener?.('click', (event) => {
     const pop = $('#player-voices-popover');
     if (!pop || pop.hidden) return;
@@ -268,15 +280,6 @@ export function wirePlayerControls() {
     const target = event?.target;
     if (target && (pop.contains?.(target) || btn?.contains?.(target))) return;
     closeVoicesPopover();
-  });
-
-  document.addEventListener?.('keydown', (event) => {
-    if (event?.key !== 'Escape') return;
-    const pop = $('#player-voices-popover');
-    if (!pop || pop.hidden) return;
-    event.preventDefault?.();
-    event.stopPropagation?.();
-    closeVoicesPopover({ restoreFocus: true });
   });
 
   syncPlayerUi();
