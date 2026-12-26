@@ -34,7 +34,7 @@ from app.net import (
 
 def _start_server(handler_cls: type[http.server.BaseHTTPRequestHandler]):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     return server, server.server_address[1]
 
@@ -919,7 +919,7 @@ def _start_counting_server(handler_cls: type[http.server.BaseHTTPRequestHandler]
             return req
 
     server = CountingServer(("127.0.0.1", 0), handler_cls)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     return server, server.server_address[1], accepted
 
@@ -1229,7 +1229,7 @@ def test_https_keepalive_reuses_single_tls_handshake(tmp_path, monkeypatch):
 
     server = CountingTLSServer(("127.0.0.1", 0), HTTPSKeepAliveHandler)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
 
     try:

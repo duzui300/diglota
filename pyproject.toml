@@ -4,7 +4,7 @@ line-length = 120
 src = ["packages/core", "packages/win"]
 
 [tool.ruff.lint]
-select = ["E", "F", "B", "I", "UP", "RUF"]
+select = ["E", "F", "B", "I", "UP", "RUF", "S314", "PLW1510"]
 ignore = [
     "E501",    # line length handled pragmatically to avoid churning existing prompts/prose
     "RUF001",  # intentional multilingual/Unicode punctuation in strings
@@ -19,12 +19,15 @@ known-first-party = ["app", "diglota_win"]
 python_version = "3.12"
 explicit_package_bases = true
 mypy_path = ["packages/core", "packages/win", "tools"]
-files = ["packages/core/app", "packages/web", "packages/win", "tools"]
+files = ["packages/core/app", "packages/web", "packages/win", "tools", "run.py"]
 check_untyped_defs = true
+disallow_untyped_defs = true
+warn_return_any = true
+warn_redundant_casts = true
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["brotli", "compression", "compression.*", "zstandard", "webview"]
+module = ["brotli", "compression", "compression.*", "defusedxml", "defusedxml.*", "zstandard", "webview"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

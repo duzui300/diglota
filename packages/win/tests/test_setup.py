@@ -226,7 +226,7 @@ def test_size_is_written_in_units_people_read() -> None:
 
 
 def test_the_default_folder_is_the_folder_setup_runs_from(tmp_path: Path,
-                                                          monkeypatch) -> None:
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable",
                         str(tmp_path / f"Diglota-Setup-{common.VERSION}.exe"))
@@ -234,7 +234,7 @@ def test_the_default_folder_is_the_folder_setup_runs_from(tmp_path: Path,
 
 
 def test_from_a_checkout_the_current_folder_stands_in(tmp_path: Path,
-                                                      monkeypatch) -> None:
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(sys, "frozen", raising=False)
     monkeypatch.chdir(tmp_path)
     assert common.default_install_dir() == tmp_path

@@ -343,6 +343,7 @@ console.log('capture pruning tests passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
     )

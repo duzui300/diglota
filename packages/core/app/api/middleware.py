@@ -261,7 +261,9 @@ def register_middleware(fastapi_app: FastAPI) -> None:
     """Register security guard (inner) and request-ID middleware (outer) on ``fastapi_app``."""
 
     @fastapi_app.middleware("http")
-    async def same_origin_csrf_guard(request: Request, call_next):
+    async def same_origin_csrf_guard(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         """Enforce loopback Host, extension CORS/allowlist, CSRF guard, and request app binding."""
         raw_host = request.headers.get("host")
         if raw_host is not None and not _is_loopback_host(raw_host):
@@ -301,7 +303,9 @@ def register_middleware(fastapi_app: FastAPI) -> None:
     # Registered second so Starlette wraps it OUTSIDE same_origin_csrf_guard,
     # guaranteeing early 403 responses still carry X-Request-ID.
     @fastapi_app.middleware("http")
-    async def request_id_middleware(request: Request, call_next):
+    async def request_id_middleware(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         """Generate a per-request ID, bind it to logging context, and return X-Request-ID."""
         request_id = generate_request_id()
         request.state.request_id = request_id

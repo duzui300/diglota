@@ -13,6 +13,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as SafeET
+
 from ..languages import LanguagePair
 from .blocks import normalize_blocks
 from .dom import _clean_text, _count_source_units, _Node, _TreeBuilder, _walk_blocks
@@ -173,8 +176,8 @@ def _validate_epub_archive(zf: zipfile.ZipFile) -> dict[str, str]:
 def _locate_opf_path(read_entry: Callable[[str], bytes]) -> str:
     container_xml = read_entry("META-INF/container.xml")
     try:
-        container_root = ET.fromstring(container_xml)
-    except ET.ParseError:
+        container_root = SafeET.fromstring(container_xml)
+    except (ET.ParseError, DefusedXmlException):
         raise FetchError("EPUB META-INF/container.xml is malformed", code="invalid_file") from None
 
     for elem in container_root.iter():
@@ -187,8 +190,9 @@ def _locate_opf_path(read_entry: Callable[[str], bytes]) -> str:
 
 def _parse_opf_xml(opf_xml: bytes) -> ET.Element:
     try:
-        return ET.fromstring(opf_xml)
-    except ET.ParseError:
+        root: ET.Element = SafeET.fromstring(opf_xml)
+        return root
+    except (ET.ParseError, DefusedXmlException):
         raise FetchError("EPUB package OPF XML is malformed", code="invalid_file") from None
 
 

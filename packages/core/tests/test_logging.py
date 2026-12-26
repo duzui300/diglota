@@ -583,3 +583,79 @@ def test_centralized_exception_handlers_status_codes_and_logging(
     finally:
         application.jobs.stop()
         application.store.close()
+
+
+def test_web_run_non_reload_lookup_override_handler_cleanup_and_server_info_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import uvicorn
+
+    web_run = _load_web_run_module()
+
+    # 1. _DiglotaServer.run() closes managed handlers iff config.log_config is not None
+    closed_calls: list[int] = []
+    super_runs: list[object] = []
+    monkeypatch.setattr(web_run, "close_managed_handlers", lambda: closed_calls.append(1))
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self, sockets=None: super_runs.append(sockets))
+
+    async def noop_app(scope, receive, send):
+        pass
+
+    srv_with_log = web_run._DiglotaServer(
+        uvicorn.Config(
+            noop_app,
+            host="127.0.0.1",
+            port=8787,
+            log_config={"version": 1, "disable_existing_loggers": False},
+        ),
+        server_file=tmp_path / "server.json",
+    )
+    srv_with_log.run()
+    assert len(closed_calls) == 1
+    assert len(super_runs) == 1
+
+    srv_no_log = web_run._DiglotaServer(
+        uvicorn.Config(noop_app, host="127.0.0.1", port=8787, log_config=None),
+        server_file=tmp_path / "server.json",
+    )
+    srv_no_log.run()
+    assert len(closed_calls) == 1
+    assert len(super_runs) == 2
+
+    # 2. main() non-reload mode prints lookup override and removes server.json on shutdown
+    server_file = tmp_path / "data" / "server.json"
+    web_run.write_server_info(server_file, mode="web", host="127.0.0.1", port=8799)
+    assert server_file.exists()
+
+    fake_settings = Settings(
+        data_dir=tmp_path / "data",
+        corpus_dir=tmp_path / "corpus",
+        llm_base_url="http://127.0.0.1:11434/v1",
+        llm_model="main-model",
+        lookup_llm_base_url="http://127.0.0.1:11434/v1",
+        lookup_llm_model="fast-lookup-model",
+    )
+    captured: dict[str, Any] = {}
+
+    class _FakePublishedServer:
+        def __init__(self, config, *, server_file: Path) -> None:
+            captured["config"] = config
+            self._server_file = server_file
+            self.published_server_info = False
+
+        def run(self) -> None:
+            self.published_server_info = True
+
+    monkeypatch.setattr(web_run.Settings, "load", classmethod(lambda cls: fake_settings))
+    monkeypatch.setattr(web_run, "create_app", lambda: object())
+    monkeypatch.setattr(web_run, "set_shutdown_hook", lambda _app, _hook: None)
+    monkeypatch.setattr(web_run, "_DiglotaServer", _FakePublishedServer)
+    monkeypatch.setattr(sys, "argv", ["run.py", "--host", "127.0.0.1", "--port", "8799"])
+
+    web_run.main()
+
+    assert captured["config"].reload is False
+    assert not server_file.exists()
+    out = capsys.readouterr().out
+    assert "lookup   : local/override (fast-lookup-model)" in out
+

@@ -82,7 +82,7 @@ def parse_corpus(directory: Path) -> list[Article]:
 def content_fingerprint(article: Article) -> str:
     """Stable hash of an article's text, used to invalidate cached AI output."""
     cached = getattr(article, "_content_fingerprint_cache", None)
-    if cached is not None:
+    if isinstance(cached, str):
         return cached
     digest = hashlib.sha256()
     digest.update(article.title.encode("utf-8"))

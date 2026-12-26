@@ -16,7 +16,9 @@ import ctypes
 import sys
 import tkinter as tk
 import tkinter.font as tkfont
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 # Copied from packages/ui/static/style.css and the desktop splash, so setup
 # never introduces a color the reader will not meet again.
@@ -109,7 +111,7 @@ def fit_text(kit: Kit, text: str, font: tuple, width: int) -> str:
 
 
 def rounded(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float,
-            radius: float, **options) -> int:
+            radius: float, **options: Any) -> int:
     """A rounded rectangle as a smoothed polygon -- tkinter has no primitive."""
     radius = min(radius, abs(x2 - x1) / 2, abs(y2 - y1) / 2)
     points = [
@@ -123,7 +125,7 @@ def rounded(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float,
 class Button(tk.Canvas):
     """A rounded button with hover, pressed, focus and disabled states."""
 
-    def __init__(self, master: tk.Misc, kit: Kit, text: str, command,
+    def __init__(self, master: tk.Misc, kit: Kit, text: str, command: Callable[[], object] | None,
                  kind: str = "primary", width: int | None = None) -> None:
         self.kit = kit
         self.command = command
@@ -200,23 +202,23 @@ class Button(tk.Canvas):
         self.configure(cursor="hand2" if enabled else "arrow")
         self._draw()
 
-    def _on_enter(self, _event) -> None:
+    def _on_enter(self, _event: tk.Event[tk.Misc]) -> None:
         self._hover = True
         self._draw()
 
-    def _on_leave(self, _event) -> None:
+    def _on_leave(self, _event: tk.Event[tk.Misc]) -> None:
         self._hover = False
         self._pressed = False
         self._draw()
 
-    def _on_press(self, _event) -> None:
+    def _on_press(self, _event: tk.Event[tk.Misc]) -> None:
         if not self._enabled:
             return
         self.focus_set()
         self._pressed = True
         self._draw()
 
-    def _on_release(self, event) -> None:
+    def _on_release(self, event: tk.Event[tk.Misc]) -> None:
         if not self._enabled or not self._pressed:
             return
         self._pressed = False
@@ -225,7 +227,7 @@ class Button(tk.Canvas):
         if inside and self.command:
             self.command()
 
-    def _activate(self, _event) -> str | None:
+    def _activate(self, _event: tk.Event[tk.Misc]) -> str | None:
         if self._enabled and self.command:
             self.command()
         return "break"
@@ -235,7 +237,7 @@ class Check(tk.Canvas):
     """A checkbox with a text label, toggled by click, Space or Return."""
 
     def __init__(self, master: tk.Misc, kit: Kit, text: str, value: bool = False,
-                 command=None) -> None:
+                 command: Callable[[bool], object] | None = None) -> None:
         self.kit = kit
         self.text = text
         self.value = value

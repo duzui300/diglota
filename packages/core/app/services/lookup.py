@@ -92,13 +92,14 @@ class LookupService:
         return tutor
 
     def _cached_lookup(self, key: str, *, allow_failed: bool = True) -> dict[str, Any] | None:
-        hit = self._store.cache_get(key)
+        hit: dict[str, Any] | None = self._store.cache_get(key)
         if hit is None:
             return None
         if hit.get("failed"):
             if not allow_failed:
                 return None
-            return self._store.cache_get(key, max_age_seconds=self._failure_ttl)
+            refreshed: dict[str, Any] | None = self._store.cache_get(key, max_age_seconds=self._failure_ttl)
+            return refreshed
         return hit
 
     @staticmethod

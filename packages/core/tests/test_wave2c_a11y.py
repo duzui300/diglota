@@ -270,6 +270,7 @@ console.log('wave2c unit dom checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -786,6 +787,7 @@ try {
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
         env=env,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -1241,6 +1243,7 @@ try {
                 [node, "--input-type=module", "-e", script],
                 cwd=ROOT,
                 env=node_env,
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -1476,6 +1479,7 @@ console.log('wave16b import modal a11y checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,

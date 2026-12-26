@@ -217,6 +217,7 @@ console.log('html lang a11y unit checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -308,6 +309,7 @@ console.log('proseDirection unit checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
@@ -413,6 +415,7 @@ console.log('clip-excerpt lang/dir checks passed');
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script],
         cwd=ROOT,
+        check=False,
         capture_output=True,
         text=True,
         timeout=30,
