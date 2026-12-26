@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .stage_sql import is_new_card_expr
+
 SCHEMA_VERSION = 6
 
 DEAD_V4_TABLES = (
@@ -55,7 +57,7 @@ _V6_PERF_INDEXES: tuple[tuple[str, str], ...] = (
     ),
     (
         "idx_cards_pair_kind_due",
-        "CREATE INDEX IF NOT EXISTS idx_cards_pair_kind_due ON cards (language_pair, kind, (CASE WHEN interval_days < 21.0 AND reps = 0 AND state NOT IN ('learning', 'relearning') THEN 1 ELSE 0 END) ASC, due_at ASC, word_id DESC)",
+        f"CREATE INDEX IF NOT EXISTS idx_cards_pair_kind_due ON cards (language_pair, kind, {is_new_card_expr()} ASC, due_at ASC, word_id DESC)",
     ),
     (
         "idx_cards_pair_kind_stage",
