@@ -353,7 +353,7 @@ def test_build_lexicons_supports_tsv_freedict_kaikki_and_max_entries(tmp_path):
     lex2 = PairLexicon(tei_db)
     try:
         hit = lex2.lookup("lecture", pair=EN_FR_PAIR)
-        assert hit is not None and hit.gloss == "reading" and hit.pos == "n"
+        assert hit is not None and hit.gloss == "reading" and hit.pos == "noun"
     finally:
         lex2.close()
 
@@ -384,9 +384,7 @@ def test_bundled_lexicons_resolve_audit_words_and_achieve_high_corpus_coverage()
         assert mgr.lookup("lecture", pair=EN_FR_PAIR) is not None
         assert mgr.lookup("mémoire", pair=EN_FR_PAIR) is not None
 
-        # Verify >85% offline hit rate across built-in starter lessons with an empty deck
-        from app.glossary import Glossary
-
+        # Verify >=85% standalone offline LexiconManager hit rate across built-in starter lessons
         articles_by_pair: dict[str, list] = {p.id: [] for p in BUILTIN_PAIRS}
         for md_path in sorted(corpus_dir.glob("*.md")):
             for art in diglot.parse_file(md_path):
@@ -394,7 +392,6 @@ def test_bundled_lexicons_resolve_audit_words_and_achieve_high_corpus_coverage()
 
         for pair in BUILTIN_PAIRS:
             arts = articles_by_pair[pair.id]
-            glossary = Glossary(pair=pair).build(arts, [])
             unique_words: dict[str, str] = {}
             for art in arts:
                 for blk in art.blocks:
@@ -408,10 +405,10 @@ def test_bundled_lexicons_resolve_audit_words_and_achieve_high_corpus_coverage()
             hits = sum(
                 1
                 for tok in unique_words.values()
-                if glossary.lookup(tok, pair=pair) is not None or mgr.lookup(tok, pair=pair) is not None
+                if mgr.lookup(tok, pair=pair) is not None
             )
             rate = hits / max(1, len(unique_words))
-            assert rate >= 0.85, f"{pair.id} offline hit rate {rate:.1%} below 85%"
+            assert rate >= 0.85, f"{pair.id} standalone lexicon hit rate {rate:.1%} below 85%"
     finally:
         mgr.close()
 
@@ -429,14 +426,17 @@ def test_all_42_compiled_lexicons_open_with_entries() -> None:
             if b.code != t.code
         ]
         assert len(expected_pairs) == 42
+        total_bytes = 0
         for pid in expected_pairs:
             db_path = lexicons_dir / f"{pid}.db"
             assert db_path.is_file(), f"missing compiled lexicon {db_path}"
+            total_bytes += db_path.stat().st_size
             lex = mgr.get(pid)
             assert lex is not None, f"{pid} lexicon unavailable"
             with sqlite3.connect(str(db_path)) as conn:
                 count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-            assert count > 0, f"{pid} lexicon is empty"
+            assert count >= 500, f"{pid} lexicon has only {count} entries (expected >= 500)"
+        assert total_bytes < 10 * 1024 * 1024, f"lexicons size {total_bytes} exceeds 10 MB"
 
         # Spot-check curated, reverse, and English-pivot lookups
         assert mgr.lookup("時間", pair=get_pair("en-ja")) is not None
@@ -447,6 +447,19 @@ def test_all_42_compiled_lexicons_open_with_entries() -> None:
         assert mgr.lookup("water", pair=get_pair("ja-en")) is not None
         assert mgr.lookup("temps", pair=get_pair("es-fr")) is not None
         assert mgr.lookup("時間", pair=get_pair("de-ja")) is not None
+
+        # Strict POS pivot regression checks (no cross-POS homonym bleed)
+        herbst = mgr.lookup("Herbst", pair=get_pair("fr-de"))
+        assert herbst is not None and herbst.pos == "noun"
+        assert "automne" in herbst.gloss and "tomber" not in herbst.gloss
+
+        arbeit = mgr.lookup("Arbeit", pair=get_pair("fr-de"))
+        assert arbeit is not None and arbeit.pos == "noun"
+        assert "travail" in arbeit.gloss and "travailler" not in arbeit.gloss
+
+        unico = mgr.lookup("único", pair=get_pair("fr-es"))
+        assert unico is not None and unico.pos == "adj"
+        assert "unique" in unico.gloss and "uniquement" not in unico.gloss
     finally:
         mgr.close()
 

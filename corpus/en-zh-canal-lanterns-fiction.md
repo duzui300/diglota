@@ -7,7 +7,7 @@
 - **Language Pair:** en-zh
 - **Register:** fiction
 - **Level:** A2
-- **Chinese:** about 48% (Elementary Weave)
+- **Chinese:** about 36% (Elementary Weave)
 - **Weave:** Mixed, as it reads best
 
 # Lanterns Along the Evening Canal

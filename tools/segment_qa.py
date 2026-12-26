@@ -52,16 +52,19 @@ REQUIRED_FRONT_MATTER_KEYS: tuple[str, ...] = (
 FULL_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1", "B2", "C1"})
 STARTER_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1"})
 ALL_SHELVES: frozenset[str] = frozenset({"gentle", "steady", "dense", "immersion"})
+ALL_REGISTERS: frozenset[str] = frozenset({"conversation", "fiction", "news", "essay", "academic"})
 MAX_VOCAB_BOX_ENTRIES = 12
+DECLARED_RATIO_TOLERANCE = 0.15
+_DECLARED_PERCENT_RE = re.compile(r"(\d{1,3})\s*%")
 
 PAIR_COVERAGE_MINIMUMS: dict[str, dict[str, frozenset[str]]] = {
-    "en-es": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
-    "en-fr": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
-    "ja-ko": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
-    "en-ja": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
-    "en-ko": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES},
-    "en-de": {"levels": STARTER_CEFR_LEVELS, "shelves": frozenset()},
-    "en-zh": {"levels": STARTER_CEFR_LEVELS, "shelves": frozenset()},
+    "en-es": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-fr": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "ja-ko": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-ja": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-ko": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-de": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-zh": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
 }
 
 _FRONT_FIELD_RE = re.compile(r"^\s*[-*]\s+\*\*([^*]+?)\*\*\s*(.*)$")
@@ -363,6 +366,44 @@ def validate_front_matter(path: Path) -> list[str]:
     return errors
 
 
+def _audit_declared_target_ratio(
+    article: diglot.Article,
+    pair: LanguagePair,
+    source_text: str | None,
+) -> list[str]:
+    """Verify declared front-matter target percentage matches parsed target_ratio and shelf."""
+    if source_text is None:
+        return []
+    headers = extract_front_matter_headers(source_text)
+    declared_pct: int | None = None
+    for key, value in headers.items():
+        if key in {"article title", "author", "source", "preview", "language pair", "register", "level", "weave"}:
+            continue
+        match = _DECLARED_PERCENT_RE.search(value)
+        if match:
+            declared_pct = int(match.group(1))
+            break
+    if declared_pct is None:
+        return []
+
+    declared_ratio = declared_pct / 100.0
+    parsed_ratio = float(article.stats()["target_ratio"])
+    declared_shelf = pair.shelf_for(declared_ratio)[0]
+    parsed_shelf = pair.shelf_for(parsed_ratio)[0]
+    errors: list[str] = []
+    if declared_shelf != parsed_shelf:
+        errors.append(
+            f"{article.slug}: declared target ratio {declared_pct}% ({declared_shelf}) "
+            f"disagrees with parsed {parsed_ratio:.1%} ({parsed_shelf})"
+        )
+    elif abs(declared_ratio - parsed_ratio) > DECLARED_RATIO_TOLERANCE:
+        errors.append(
+            f"{article.slug}: declared target ratio {declared_pct}% differs from parsed "
+            f"{parsed_ratio:.1%} by more than {DECLARED_RATIO_TOLERANCE:.0%}"
+        )
+    return errors
+
+
 def run_qa(
     corpus_path: Path | None = None,
     *,
@@ -386,6 +427,7 @@ def run_qa(
 
     levels_by_pair: dict[str, set[str]] = defaultdict(set)
     shelves_by_pair: dict[str, set[str]] = defaultdict(set)
+    registers_by_pair: dict[str, set[str]] = defaultdict(set)
     registers_by_pair_level: dict[tuple[str, str], set[str]] = defaultdict(set)
     lexicons: dict[str, PairLexicon | None] = {}
 
@@ -437,6 +479,9 @@ def run_qa(
                 report.errors.extend(
                     _audit_article_ruby(article, pair, source_by_stem.get(article.source))
                 )
+                report.errors.extend(
+                    _audit_declared_target_ratio(article, pair, source_by_stem.get(article.source))
+                )
 
             if spans > 0 and (bad / spans) > TOLERANCE:
                 report.errors.append(
@@ -449,6 +494,8 @@ def run_qa(
             shelf_name = pair.shelf_for(article.stats()["target_ratio"])[0]
             shelves_by_pair[pair.id].add(shelf_name)
             reg_norm = (article.register or "").strip().lower()
+            if reg_norm:
+                registers_by_pair[pair.id].add(reg_norm)
             if level_norm and reg_norm:
                 registers_by_pair_level[(pair.id, level_norm)].add(reg_norm)
 
@@ -482,6 +529,13 @@ def run_qa(
                 if missing_shelves:
                     report.errors.append(
                         f"{pair_id}: missing shelves {', '.join(missing_shelves)}"
+                    )
+                missing_registers = sorted(
+                    reqs.get("registers", frozenset()) - registers_by_pair.get(pair_id, set())
+                )
+                if missing_registers:
+                    report.errors.append(
+                        f"{pair_id}: missing registers {', '.join(missing_registers)}"
                     )
             if "fiction" not in registers_by_pair_level.get(("en-fr", "C1"), set()):
                 report.errors.append("en-fr: missing C1 fiction lesson")

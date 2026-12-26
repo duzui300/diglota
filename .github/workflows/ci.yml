@@ -85,6 +85,9 @@ jobs:
       - name: Run strict corpus segmentation QA
         run: python tools/segment_qa.py --strict
 
+      - name: Run strict lexicon QA
+        run: python tools/lexicon_qa.py --strict
+
       - name: Check JavaScript syntax
         shell: bash
         run: |

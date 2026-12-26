@@ -7,7 +7,7 @@
 - **Language Pair:** en-fr
 - **Register:** news
 - **Level:** B1
-- **French:** about 50% (Intermediate)
+- **French:** about 44% (Elementary Weave)
 - **Weave:** Mixed, as it reads best
 
 # European Cities Are Turning Polluted Rivers Back Into Public Pools
