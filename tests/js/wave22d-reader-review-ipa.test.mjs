@@ -14,6 +14,7 @@ import {
 import { createReaderKeydownHandler } from '../../packages/ui/static/js/views/reader/shortcuts.js';
 import { extractSelectionBilingual } from '../../packages/ui/static/js/lib/dom.js';
 import { resolveSelectionTranslateTarget } from '../../packages/ui/static/js/components/selection-bar.js';
+import { paintEntry } from '../../packages/ui/static/js/components/lookup-popover.js';
 import {
   invalidateGlossary,
   localEntry,
@@ -673,3 +674,222 @@ describe('Wave 22D-6: Article IPA map caching and inline hydration fallback', ()
     }
   });
 });
+
+describe('Wave 22D follow-up: popover save vs. concurrent lookup re-render race', () => {
+  function setupPopoverDom() {
+    const makeEl = (extra = {}) => {
+      const listeners = {};
+      return {
+        textContent: '',
+        innerHTML: '',
+        hidden: false,
+        disabled: false,
+        offsetWidth: 320,
+        offsetHeight: 200,
+        style: {},
+        attrs: {},
+        classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        removeAttribute(k) { delete this.attrs[k]; },
+        getBoundingClientRect() { return { left: 20, top: 80, bottom: 100, height: 20 }; },
+        focus() {},
+        contains() { return false; },
+        addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+        click() { for (const fn of listeners.click || []) fn(); },
+        ...extra,
+      };
+    };
+
+    const dynamicButtons = {};
+    const actionsEl = makeEl();
+    Object.defineProperty(actionsEl, 'innerHTML', {
+      get() { return this._html || ''; },
+      set(html) {
+        this._html = String(html || '');
+        for (const key of Object.keys(dynamicButtons)) delete dynamicButtons[key];
+        for (const id of ['pop-save', 'pop-say', 'pop-deep', 'pop-explain']) {
+          const re = new RegExp(`<button[^>]*id="${id}"[^>]*>([^<]*)</button>`);
+          const m = this._html.match(re);
+          if (m) {
+            dynamicButtons[`#${id}`] = makeEl({
+              id,
+              disabled: this._html.includes(`id="${id}" disabled`),
+              textContent: m[1],
+            });
+          }
+        }
+      },
+    });
+
+    const staticEls = {
+      '#popover': makeEl({ hidden: false }),
+      '#pop-term': makeEl(),
+      '#pop-sub': makeEl(),
+      '#pop-body': makeEl(),
+      '#pop-actions': actionsEl,
+      '#live-polite': makeEl(),
+      '#live-assertive': makeEl(),
+      '.topbar': makeEl({ getBoundingClientRect: () => ({ height: 64 }) }),
+    };
+
+    const lookupEl = (sel) => dynamicButtons[sel] || staticEls[sel] || null;
+    globalThis.document = {
+      body: { classList: { contains: () => false } },
+      activeElement: null,
+      querySelector: lookupEl,
+      querySelectorAll: () => [],
+      getElementById: (id) => lookupEl(`#${id}`),
+      createElement: () => makeEl(),
+    };
+    globalThis.window = {
+      scrollX: 0,
+      scrollY: 0,
+      innerWidth: 1280,
+      innerHeight: 800,
+      dispatchEvent() {},
+    };
+    return { makeEl, dynamicButtons };
+  }
+
+  it('keeps #pop-save in Saving… state across concurrent paintEntry until /api/word/save resolves', async () => {
+    const origFetch = globalThis.fetch;
+    const origDocument = globalThis.document;
+    const origWindow = globalThis.window;
+    const { makeEl, dynamicButtons } = setupPopoverDom();
+
+    let saveCalls = 0;
+    let resolveSave;
+    globalThis.fetch = (url) => {
+      if (String(url).endsWith('/api/word/save')) {
+        saveCalls += 1;
+        return new Promise((resolve) => { resolveSave = resolve; });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ due: 1, new_ready: 0 }),
+      });
+    };
+
+    try {
+      const savedTerm = new Set();
+      const anchor = makeEl();
+      const ctx = {
+        word: 'ventana',
+        sentence: 'La ventana está abierta.',
+        slug: 'es-demo',
+        anchor,
+        savedTerm,
+        pair: ES_PAIR,
+        contextRuns: [{ role: 'target', text: 'La ventana está abierta.' }],
+      };
+
+      // 1. Provisional entry renders Save word
+      paintEntry({ term: 'ventana', lemma: 'ventana', gloss: 'window' }, { ...ctx, provisional: true });
+      assert.equal(dynamicButtons['#pop-save'].disabled, false);
+      assert.equal(dynamicButtons['#pop-save'].textContent, 'Save word');
+
+      // 2. User clicks Save word while /api/word/save is still in flight
+      dynamicButtons['#pop-save'].click();
+      assert.equal(saveCalls, 1);
+      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].textContent, 'Saving…');
+      assert.equal(savedTerm.has('ventana'), false, 'savedTerm must not be mutated before save persists');
+
+      // 3. Concurrent /api/word/lookup resolves and calls paintEntry before save finishes
+      paintEntry({ term: 'ventana', lemma: 'ventana', gloss: 'window', pos: 'noun' }, { ...ctx, provisional: false });
+      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].textContent, 'Saving…', 're-rendered button must NOT show Saved prematurely');
+      assert.equal(savedTerm.has('ventana'), false);
+
+      // Clicking again while in flight must not duplicate /api/word/save
+      dynamicButtons['#pop-save'].click();
+      assert.equal(saveCalls, 1);
+
+      // 4. /api/word/save finally resolves and persists
+      resolveSave({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ id: 1, total: 1 }),
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(savedTerm.has('ventana'), true);
+      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].textContent, 'Saved');
+    } finally {
+      globalThis.fetch = origFetch;
+      globalThis.document = origDocument;
+      globalThis.window = origWindow;
+    }
+  });
+
+  it('re-enables and allows retry on re-rendered #pop-save when /api/word/save fails', async () => {
+    const origFetch = globalThis.fetch;
+    const origDocument = globalThis.document;
+    const origWindow = globalThis.window;
+    const { makeEl, dynamicButtons } = setupPopoverDom();
+
+    let saveCalls = 0;
+    let rejectFirstSave;
+    globalThis.fetch = (url) => {
+      if (String(url).endsWith('/api/word/save')) {
+        saveCalls += 1;
+        if (saveCalls === 1) {
+          return new Promise((_resolve, reject) => { rejectFirstSave = reject; });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ id: 2, total: 1 }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ due: 1, new_ready: 0 }),
+      });
+    };
+
+    try {
+      const savedTerm = new Set();
+      const anchor = makeEl();
+      const ctx = {
+        word: 'puerta',
+        sentence: 'La puerta está cerrada.',
+        slug: 'es-demo',
+        anchor,
+        savedTerm,
+        pair: ES_PAIR,
+      };
+
+      paintEntry({ term: 'puerta', lemma: 'puerta', gloss: 'door' }, { ...ctx, provisional: true });
+      dynamicButtons['#pop-save'].click();
+      // Full lookup re-renders #pop-save while first save is in flight
+      paintEntry({ term: 'puerta', lemma: 'puerta', gloss: 'door', pos: 'noun' }, { ...ctx, provisional: false });
+      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].textContent, 'Saving…');
+
+      // First save fails
+      rejectFirstSave(new Error('network blip'));
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(savedTerm.has('puerta'), false);
+      assert.equal(dynamicButtons['#pop-save'].disabled, false);
+      assert.equal(dynamicButtons['#pop-save'].textContent, 'Save word');
+
+      // Clicking the re-rendered button retries and succeeds
+      dynamicButtons['#pop-save'].click();
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(saveCalls, 2);
+      assert.equal(savedTerm.has('puerta'), true);
+      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].textContent, 'Saved');
+    } finally {
+      globalThis.fetch = origFetch;
+      globalThis.document = origDocument;
+      globalThis.window = origWindow;
+    }
+  });
+});
+
