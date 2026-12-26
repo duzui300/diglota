@@ -43,7 +43,7 @@ from .models import (
     resolve_weave_context,
 )
 from .prompts import build_anchors, choose_focus_vocabulary
-from .scoring import _measure, _prose_word_count, _spread
+from .scoring import _paragraph_counts, _prose_word_count, _ratio_from_counts, _spread_from_counts
 from .weave import weave_chunk
 
 
@@ -423,27 +423,46 @@ def _weave_all_groups(
     return woven, done_units
 
 
+def _chunk_paragraph_counts(
+    selected: list[str],
+    result: WovenChunk,
+    *,
+    used_result: bool,
+    pair: LanguagePair,
+) -> list[tuple[int, int]]:
+    if used_result and result.paragraph_counts is not None and len(result.paragraph_counts) == len(selected):
+        return result.paragraph_counts
+    return [_paragraph_counts(p, pair=pair) for p in selected]
+
+
 def _flatten_woven_layout(
     groups: list[list[str]],
     woven: list[WovenChunk],
     layout: list[tuple[str, Any]],
-) -> tuple[list[tuple[str, str]], list[str]]:
+    *,
+    pair: LanguagePair,
+) -> tuple[list[tuple[str, str]], list[tuple[int, int]], list[str]]:
     woven_by_group: list[list[str]] = []
+    counts_by_group: list[list[tuple[int, int]]] = []
     notes: list[str] = []
     for group, result in zip(groups, woven, strict=True):
         notes += result.notes
-        if result.paragraphs and len(result.paragraphs) == len(group):
-            woven_by_group.append(result.paragraphs)
-        else:
-            woven_by_group.append(result.paragraphs or group)
+        used_result = bool(result.paragraphs)
+        selected = result.paragraphs if used_result else group
+        woven_by_group.append(selected)
+        counts_by_group.append(
+            _chunk_paragraph_counts(selected, result, used_result=used_result, pair=pair)
+        )
 
     out_items: list[tuple[str, str]] = []
+    out_counts: list[tuple[int, int]] = []
     for kind, payload in layout:
         if kind == "h":
             out_items.append(("h", payload))
         else:
             out_items.extend(("p", text) for text in woven_by_group[payload])
-    return out_items, notes
+            out_counts.extend(counts_by_group[payload])
+    return out_items, out_counts, notes
 
 
 def _reassemble_woven_items(
@@ -456,13 +475,14 @@ def _reassemble_woven_items(
     grain: Weave,
     pair: LanguagePair,
 ) -> tuple[list[tuple[str, str]], str, float, float, list[str]]:
-    out_items, notes = _flatten_woven_layout(groups, woven, layout)
+    out_items, out_counts, notes = _flatten_woven_layout(groups, woven, layout, pair=pair)
     out_paragraphs = [text for kind, text in out_items if kind == "p"]
     woven_text = "\n\n".join(out_paragraphs)
-    measured = _measure(woven_text, pair=pair)
+    measured = _ratio_from_counts(out_counts)
     sentence_mode = not grain.mixes_within_a_sentence
-    spread = _spread(
+    spread = _spread_from_counts(
         out_paragraphs,
+        out_counts,
         floor=(55 if sentence_mode else MIN_PARAGRAPH_WORDS),
         pair=pair,
         sentence_mode=sentence_mode,

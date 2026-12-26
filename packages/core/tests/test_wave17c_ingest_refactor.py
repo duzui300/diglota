@@ -426,3 +426,272 @@ def test_ingest_has_zero_tutor_imports_and_meets_size_and_cc_targets() -> None:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 cc = _mccabe_complexity(node)
                 assert cc < 15, f"{mod_name}:{node.name} has CC={cc} (must be < 15)"
+
+
+# ---------------------------------------------------------------------------
+# Wave 22A: Single-pass per-paragraph Viterbi counts and reassembly reuse
+# ---------------------------------------------------------------------------
+
+
+def _long_es_para(tag: str, *, spanish_heavy: bool = False) -> str:
+    if spanish_heavy:
+        return (
+            f"Paragraph {tag} *por la mañana la luz entra suavemente por la ventana abierta* "
+            "*mientras los lectores observan el idioma nuevo con mucha calma*. "
+            "*Cada frase clara ayuda a comprender el texto completo sin perder el ritmo natural* "
+            "and keeps the passage balanced across sentences."
+        )
+    return (
+        f"Paragraph {tag} morning light enters *la ventana abierta* while every reader notices "
+        "*el idioma nuevo* with calm focus across the room. "
+        "Another clear sentence continues the story in steady prose with *una frase breve* "
+        "so the paragraph comfortably clears the word floor."
+    )
+
+
+def test_measure_attempt_and_reassemble_call_parse_spans_once_per_paragraph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ingest import pipeline
+
+    en_es = get_pair("en-es")
+    grain = resolve_weave("chunk")
+    paragraphs = [_long_es_para("1"), _long_es_para("2", spanish_heavy=True), _long_es_para("3")]
+
+    orig_parse_spans = scoring.parse_spans
+    call_count = 0
+
+    def counting_parse_spans(*args: Any, **kwargs: Any) -> Any:
+        nonlocal call_count
+        call_count += 1
+        return orig_parse_spans(*args, **kwargs)
+
+    monkeypatch.setattr(scoring, "parse_spans", counting_parse_spans)
+
+    metrics = scoring._measure_attempt_metrics(
+        paragraphs, source_words=120, grain=grain, resolved=en_es
+    )
+    assert call_count == len(paragraphs)
+    assert len(metrics.paragraph_counts) == len(paragraphs)
+
+    chunk = models.WovenChunk(
+        paragraphs=paragraphs,
+        attempts=1,
+        ratio=metrics.ratio,
+        spread=metrics.spread,
+        paragraph_counts=metrics.paragraph_counts,
+    )
+
+    # Reassembly must reuse paragraph_counts with zero additional parse_spans calls.
+    call_count = 0
+    out_items, woven_text, spread, _retained, _notes = pipeline._reassemble_woven_items(
+        groups=[paragraphs],
+        woven=[chunk],
+        layout=[("h", "Intro"), ("g", 0)],
+        whole="\n\n".join(paragraphs),
+        target=metrics.ratio,
+        grain=grain,
+        pair=en_es,
+    )
+    assert call_count == 0
+    assert out_items[0] == ("h", "Intro")
+    assert woven_text == "\n\n".join(paragraphs)
+    assert spread == pytest.approx(metrics.spread)
+
+
+def test_spread_from_counts_matches_spread_in_chunk_and_sentence_modes() -> None:
+    en_es = get_pair("en-es")
+    paragraphs = [
+        _long_es_para("A"),
+        _long_es_para("B", spanish_heavy=True),
+        'He said "a very long quoted sentence here in full with extra words to make it quote heavy."',
+        "Short paragraph.",
+    ]
+    counts = [scoring._paragraph_counts(p, pair=en_es) for p in paragraphs]
+    assert scoring._spread_from_counts(paragraphs, counts, pair=en_es, sentence_mode=False) == pytest.approx(
+        scoring._spread(paragraphs, pair=en_es, sentence_mode=False)
+    )
+    assert scoring._spread_from_counts(
+        paragraphs, counts, floor=30, pair=en_es, sentence_mode=True
+    ) == pytest.approx(scoring._spread(paragraphs, floor=30, pair=en_es, sentence_mode=True))
+
+
+def test_woven_chunk_cache_roundtrip_and_legacy_fallback() -> None:
+    chunk = models.WovenChunk(
+        paragraphs=["Para one.", "Para two."],
+        attempts=2,
+        ratio=0.4,
+        spread=0.1,
+        notes=["ok"],
+        paragraph_counts=[(4, 10), (6, 15)],
+    )
+    serialized = chunk.to_dict()
+    assert serialized["paragraph_counts"] == [[4, 10], [6, 15]]
+
+    restored = models.WovenChunk.from_dict(serialized)
+    assert restored.paragraph_counts == [(4, 10), (6, 15)]
+
+    # Legacy cache entry without paragraph_counts defaults cleanly to None.
+    legacy = models.WovenChunk.from_dict(
+        {"paragraphs": ["Para one."], "attempts": 1, "ratio": 0.35, "spread": 0.0, "notes": []}
+    )
+    assert legacy.paragraph_counts is None
+
+    # Malformed cache entries also fall back to None instead of raising.
+    for bad in (
+        "not-a-list",
+        [[1]],
+        [[1, 2, 3]],
+        [["bad", 2]],
+        [[True, 2]],
+        [[-1, 2]],
+        [[5, 3]],
+    ):
+        malformed = models.WovenChunk.from_dict({"paragraphs": ["Para one."], "paragraph_counts": bad})
+        assert malformed.paragraph_counts is None
+
+
+def test_reassemble_fallbacks_for_missing_mismatched_and_unwoven_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ingest import pipeline
+
+    en_es = get_pair("en-es")
+    grain = resolve_weave("chunk")
+    p1 = _long_es_para("1")
+    p2 = _long_es_para("2", spanish_heavy=True)
+    p3 = _long_es_para("3")
+
+    orig_parse_spans = scoring.parse_spans
+    calls: list[str] = []
+
+    def tracking_parse_spans(text: str, *args: Any, **kwargs: Any) -> Any:
+        calls.append(text)
+        return orig_parse_spans(text, *args, **kwargs)
+
+    monkeypatch.setattr(scoring, "parse_spans", tracking_parse_spans)
+
+    # 1. Missing paragraph_counts (legacy cache / test double) -> recomputes for each paragraph.
+    calls.clear()
+    pipeline._reassemble_woven_items(
+        groups=[[p1, p2]],
+        woven=[models.WovenChunk(paragraphs=[p1, p2], ratio=0.4)],
+        layout=[("g", 0)],
+        whole=f"{p1}\n\n{p2}",
+        target=0.4,
+        grain=grain,
+        pair=en_es,
+    )
+    assert len(calls) == 2
+
+    # 2. Mismatched paragraph_counts length -> recomputes for each paragraph.
+    calls.clear()
+    pipeline._reassemble_woven_items(
+        groups=[[p1, p2]],
+        woven=[models.WovenChunk(paragraphs=[p1, p2], ratio=0.4, paragraph_counts=[(1, 2)])],
+        layout=[("g", 0)],
+        whole=f"{p1}\n\n{p2}",
+        target=0.4,
+        grain=grain,
+        pair=en_es,
+    )
+    assert len(calls) == 2
+
+    # 3. Empty result.paragraphs falls back to unwoven group and ignores stale paragraph_counts.
+    calls.clear()
+    pipeline._reassemble_woven_items(
+        groups=[[p3]],
+        woven=[models.WovenChunk(paragraphs=[], ratio=0.9, paragraph_counts=[(99, 100)])],
+        layout=[("g", 0)],
+        whole=p3,
+        target=0.4,
+        grain=grain,
+        pair=en_es,
+    )
+    assert len(calls) == 1
+
+
+def test_salvage_and_weave_chunk_populate_and_preserve_paragraph_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ingest import salvage
+
+    en_es = get_pair("en-es")
+    level = resolve_level("B1")
+    grain = resolve_weave("chunk")
+    p1 = _long_es_para("S1")
+    p2 = _long_es_para("S2", spanish_heavy=True)
+
+    # Salvage computes paragraph_counts once per salvaged paragraph and derives ratio from them.
+    class _SalvageClient:
+        model = "fake"
+
+        def complete(self, prompt: str, **_: Any) -> LLMResult:
+            return LLMResult(text=p1 if "S1" in prompt else p2)
+
+    orig_parse_spans = scoring.parse_spans
+    salvage_calls = 0
+
+    def count_salvage_spans(*args: Any, **kwargs: Any) -> Any:
+        nonlocal salvage_calls
+        salvage_calls += 1
+        return orig_parse_spans(*args, **kwargs)
+
+    monkeypatch.setattr(scoring, "parse_spans", count_salvage_spans)
+
+    salvage_result = models.WovenChunk(paragraphs=[])
+    salvage._salvage_chunk_pieces(
+        WeaveContext(client=_SalvageClient(), pair=en_es),
+        wanted=["Source S1 paragraph.", "Source S2 paragraph."],
+        focus=[],
+        target=0.38,
+        level=level,
+        grain=grain,
+        resolved=en_es,
+        usage=None,
+        progress=None,
+        chunk_label="passage 1 of 1",
+        mature_words=(),
+        review_words=(),
+        cancel_event=None,
+        report=lambda _detail: None,
+        result=salvage_result,
+        last_llm_error=None,
+        consecutive_llm_errors=0,
+        single_slot_local=True,
+    )
+    assert salvage_calls == 2
+    assert salvage_result.paragraph_counts is not None
+    assert len(salvage_result.paragraph_counts) == 2
+    assert salvage_result.ratio == pytest.approx(scoring._ratio_from_counts(salvage_result.paragraph_counts))
+
+    # weave_chunk restores best_snapshot paragraph_counts when an earlier attempt beat later retries.
+    attempt_outputs = [
+        _long_es_para("BEST"),
+        "Plain English only without any target words at all across the entire paragraph for testing.",
+        "Plain English only without any target words at all across the entire paragraph for testing.",
+    ]
+
+    class _RetryClient:
+        model = "fake"
+
+        def __init__(self) -> None:
+            self.idx = 0
+
+        def complete(self, prompt: str, **_: Any) -> LLMResult:
+            text = attempt_outputs[self.idx]
+            self.idx += 1
+            return LLMResult(text=text)
+
+    woven = weave_chunk(
+        WeaveContext(client=_RetryClient(), pair=en_es),
+        chunk="Source English paragraph with enough words to evaluate weaving attempts cleanly.",
+        focus=[],
+        target=0.80,
+        level=level,
+        weave=grain,
+        pair=en_es,
+    )
+    assert woven.paragraphs == [_long_es_para("BEST")]
+    assert woven.paragraph_counts == [scoring._paragraph_counts(_long_es_para("BEST"), pair=en_es)]
+
