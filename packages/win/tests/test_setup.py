@@ -506,3 +506,271 @@ def test_remove_install_handles_missing_dir_and_oserrors(
     assert res2.removed == 1
     assert empty_target.exists()
 
+
+# -- PowerShell env passing & Unicode single-quote hardening -------------- #
+
+def test_powershell_quoting_escapes_all_unicode_single_quote_delimiters() -> None:
+    raw = "A'B\u2018C\u2019D\u201aE\u201bF"
+    quoted = common._powershell_quote(raw)
+    assert quoted == "'A''B\u2018\u2018C\u2019\u2019D\u201a\u201aE\u201b\u201bF'"
+
+
+def test_create_shortcut_passes_paths_via_env_and_preserves_environ(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(common.sys, "platform", "win32")
+    monkeypatch.setenv("DIGLOTA_INHERITED_SENTINEL", "keep-me")
+
+    tricky_dir = tmp_path / "Reader's \u2018Copy\u2019; $(calc)"
+    tricky_dir.mkdir()
+    target = tricky_dir / "Diglota.exe"
+    target.write_text("exe", encoding="utf-8")
+    link = tmp_path / "Links" / "Diglota\u201a\u201b.lnk"
+    desc = "Reader's \u2019App"
+
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        link.write_bytes(b"lnk")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(common.subprocess, "run", fake_run)
+    assert common.create_shortcut(link, target, description=desc) is True
+
+    cmd = captured["cmd"]
+    assert isinstance(cmd, list)
+    script = cmd[-1]
+    assert "$env:DIGLOTA_LINK" in script
+    assert "$env:DIGLOTA_TARGET" in script
+    assert "$env:DIGLOTA_WORKDIR" in script
+    assert "$env:DIGLOTA_ICON" in script
+    assert "$env:DIGLOTA_DESC" in script
+    assert "calc" not in script
+    assert "\u2018" not in script
+    assert "\u2019" not in script
+
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert env["DIGLOTA_INHERITED_SENTINEL"] == "keep-me"
+    assert env["DIGLOTA_LINK"] == str(link)
+    assert env["DIGLOTA_TARGET"] == str(target)
+    assert env["DIGLOTA_WORKDIR"] == str(target.parent)
+    assert env["DIGLOTA_ICON"] == f"{target},0"
+    assert env["DIGLOTA_DESC"] == desc
+
+    # Rejects NUL bytes without invoking subprocess.run
+    called = False
+
+    def fail_run(*_args: object, **_kwargs: object) -> None:
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(common.subprocess, "run", fail_run)
+    assert common.create_shortcut(Path("bad\x00.lnk"), target) is False
+    assert common.create_shortcut(link, target, description="bad\x00desc") is False
+    assert called is False
+
+    # Handles OSError and TimeoutExpired cleanly
+    def raise_timeout(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(cmd=["powershell.exe"], timeout=30)
+
+    monkeypatch.setattr(common.subprocess, "run", raise_timeout)
+    assert common.create_shortcut(link, target) is False
+
+
+def test_delete_self_later_passes_paths_via_env_and_rejects_nul(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(common.sys, "platform", "win32")
+    monkeypatch.setenv("DIGLOTA_INHERITED_SENTINEL", "keep-me")
+
+    tricky_dir = tmp_path / "O'Brien \u2018Dir\u2019; $(whoami)"
+    tricky_exe = tricky_dir / "Uninstall\u201a.exe"
+
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def fake_popen(cmd: list[str], **kwargs: object) -> None:
+        calls.append((cmd, kwargs))
+
+    monkeypatch.setattr(common.subprocess, "Popen", fake_popen)
+
+    # Without remove_parent_if_empty, delay clamped to >= 1
+    common.delete_self_later(tricky_exe, delay_seconds=0, remove_parent_if_empty=False)
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    script = cmd[-1]
+    assert "Start-Sleep -Seconds 1;" in script
+    assert "$env:DIGLOTA_DELETE_PATH" in script
+    assert "$env:DIGLOTA_DELETE_PARENT" not in script
+    assert "whoami" not in script
+    assert "\u2018" not in script
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert env["DIGLOTA_INHERITED_SENTINEL"] == "keep-me"
+    assert env["DIGLOTA_DELETE_PATH"] == str(tricky_exe)
+    assert "DIGLOTA_DELETE_PARENT" not in env
+
+    # With remove_parent_if_empty=True
+    common.delete_self_later(tricky_exe, delay_seconds=4, remove_parent_if_empty=True)
+    assert len(calls) == 2
+    cmd2, kwargs2 = calls[1]
+    script2 = cmd2[-1]
+    assert "Start-Sleep -Seconds 4;" in script2
+    assert "$env:DIGLOTA_DELETE_PARENT" in script2
+    assert "whoami" not in script2
+    env2 = kwargs2["env"]
+    assert isinstance(env2, dict)
+    assert env2["DIGLOTA_DELETE_PATH"] == str(tricky_exe)
+    assert env2["DIGLOTA_DELETE_PARENT"] == str(tricky_dir)
+
+    # NUL byte in path is rejected without invoking Popen
+    calls.clear()
+    common.delete_self_later(Path("bad\x00Uninstall.exe"))
+    assert calls == []
+
+    # OSError from Popen is swallowed
+    def raise_oserror(*_args: object, **_kwargs: object) -> None:
+        raise OSError("no powershell")
+
+    monkeypatch.setattr(common.subprocess, "Popen", raise_oserror)
+    common.delete_self_later(tricky_exe)
+
+
+# -- setup error logging -------------------------------------------------- #
+
+def test_log_setup_error_writes_to_target_and_falls_back_to_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "install"
+    target.mkdir()
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(common.tempfile, "gettempdir", lambda: str(temp_dir))
+
+    try:
+        raise RuntimeError("boom in target")
+    except RuntimeError as exc:
+        written = common.log_setup_error("installer (silent)", exc, target)
+
+    assert written == target / common.SETUP_LOG_NAME
+    assert written is not None and written.is_file()
+    content = written.read_text(encoding="utf-8")
+    assert "installer (silent)" in content
+    assert "RuntimeError: boom in target" in content
+    assert "Traceback (most recent call last):" in content
+
+    # Missing target falls back to temp dir without recreating target
+    missing = tmp_path / "deleted-folder"
+    try:
+        raise OSError("disk full")
+    except OSError as exc:
+        fallback = common.log_setup_error("uninstaller (silent)", exc, missing)
+
+    assert not missing.exists()
+    assert fallback == temp_dir / common.SETUP_LOG_NAME
+    assert fallback is not None and "OSError: disk full" in fallback.read_text(encoding="utf-8")
+
+    # When every candidate fails to open, returns None without raising
+    def fail_open(*_args: object, **_kwargs: object) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr("builtins.open", fail_open)
+    assert common.log_setup_error("installer", RuntimeError("x"), target) is None
+
+
+# -- mocked winreg and close_running_app helpers -------------------------- #
+
+def test_winreg_uninstall_entry_helpers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(common.sys, "platform", "win32")
+    store: dict[str, dict[str, tuple[int, object]]] = {}
+    deleted: list[str] = []
+
+    class _FakeKey:
+        def __init__(self, subkey: str) -> None:
+            self.subkey = subkey
+
+        def __enter__(self) -> _FakeKey:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    def create_key(_root: object, subkey: str) -> _FakeKey:
+        store.setdefault(subkey, {})
+        return _FakeKey(subkey)
+
+    def open_key(_root: object, subkey: str) -> _FakeKey:
+        if subkey not in store:
+            raise FileNotFoundError(subkey)
+        return _FakeKey(subkey)
+
+    def set_value_ex(key: _FakeKey, name: str, _reserved: int, kind: int, value: object) -> None:
+        store[key.subkey][name] = (kind, value)
+
+    def query_value_ex(key: _FakeKey, name: str) -> tuple[object, int]:
+        kind, value = store[key.subkey][name]
+        return value, kind
+
+    def delete_key(_root: object, subkey: str) -> None:
+        if subkey not in store:
+            raise FileNotFoundError(subkey)
+        del store[subkey]
+        deleted.append(subkey)
+
+    fake_winreg = SimpleNamespace(
+        HKEY_CURRENT_USER=1,
+        REG_DWORD=4,
+        REG_SZ=1,
+        CreateKey=create_key,
+        OpenKey=open_key,
+        SetValueEx=set_value_ex,
+        QueryValueEx=query_value_ex,
+        DeleteKey=delete_key,
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+
+    assert common.registered_install_dir() is None
+    common.write_uninstall_entry(tmp_path, size_bytes=2048)
+    assert common.registered_install_dir() == tmp_path
+    common.remove_uninstall_entry()
+    assert deleted == [common.UNINSTALL_KEY]
+    # Deleting again is a no-op (FileNotFoundError swallowed)
+    common.remove_uninstall_entry()
+    assert common.registered_install_dir() is None
+
+
+def test_close_running_app_win32_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(common.sys, "platform", "win32")
+
+    # No running window returns True immediately
+    monkeypatch.setattr(common, "_find_app_window", lambda: None)
+    assert common.close_running_app(timeout=0.1) is True
+
+    # Running window receives WM_CLOSE and exits
+    posted: list[tuple[object, int, int, int]] = []
+    fake_user32 = SimpleNamespace(
+        PostMessageW=lambda h, msg, w, lparam: posted.append((h, msg, w, lparam))
+    )
+    monkeypatch.setattr(common.ctypes, "windll", SimpleNamespace(user32=fake_user32), raising=False)
+    monkeypatch.setattr(common, "_find_app_window", lambda: 0x1234)
+    states = iter([True, False])
+    monkeypatch.setattr(common, "app_is_running", lambda: next(states, False))
+
+    assert common.close_running_app(timeout=2.0) is True
+    assert len(posted) == 1
+    assert posted[0][1] == 0x0010
+
+

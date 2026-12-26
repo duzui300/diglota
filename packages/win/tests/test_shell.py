@@ -876,3 +876,103 @@ def test_desktop_state_capture_geometry_request_quit_and_destroy(
 
     shell._destroy(_FailDestroy())
 
+
+def test_boot_catches_create_app_and_engine_exceptions_and_notifies_splash(
+    state: shell.DesktopState,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    import app.api as api_mod
+
+    win = _FakeWindow()
+    state.window = win
+    state.splash_loaded.set()
+
+    def boom_create_app() -> Any:
+        raise RuntimeError("corrupt config")
+
+    monkeypatch.setattr(api_mod, "create_app", boom_create_app)
+
+    with caplog.at_level(logging.ERROR, logger="diglot.desktop"):
+        shell._boot(state)
+
+    assert len(win.js_calls) == 1
+    assert "window.diglota.fail(" in win.js_calls[0]
+    assert "RuntimeError: corrupt config" in win.js_calls[0]
+    assert state.log_path.name in win.js_calls[0]
+    assert any("desktop boot failed" in rec.message for rec in caplog.records)
+    assert any(rec.exc_info and isinstance(rec.exc_info[1], RuntimeError) for rec in caplog.records)
+
+    # Engine.__init__ raising is also caught and forwarded to splash
+    win.js_calls.clear()
+    caplog.clear()
+    monkeypatch.setattr(api_mod, "create_app", lambda: _StubASGI())
+    monkeypatch.setattr(api_mod, "set_shutdown_hook", lambda _app, _cb: None)
+
+    class _CrashEngine:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("engine init boom")
+
+    monkeypatch.setattr(shell, "Engine", _CrashEngine)
+    with caplog.at_level(logging.ERROR, logger="diglot.desktop"):
+        shell._boot(state)
+
+    assert len(win.js_calls) == 1
+    assert "window.diglota.fail(" in win.js_calls[0]
+    assert "RuntimeError: engine init boom" in win.js_calls[0]
+
+    # _js with None window is a safe no-op
+    shell._js(None, "window.diglota.fail('x', 'y')")
+
+
+def test_run_writes_fallback_desktop_log_when_settings_load_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.config as config_mod
+
+    monkeypatch.setattr(shell, "WORKSPACE", tmp_path)
+    monkeypatch.setattr(shell, "webview", SimpleNamespace())
+    monkeypatch.setattr(shell, "_single_instance", lambda: True)
+
+    def fail_load(_cls: Any) -> Any:
+        raise OSError("cannot read settings")
+
+    monkeypatch.setattr(config_mod.Settings, "load", classmethod(fail_load))
+
+    messages: list[str] = []
+    monkeypatch.setattr(shell, "_message_box", lambda msg: messages.append(msg))
+
+    assert shell.run() == 1
+    assert len(messages) == 1
+    expected_log = tmp_path / "data" / "desktop.log"
+    assert str(expected_log) in messages[0]
+    assert expected_log.is_file()
+    log_text = expected_log.read_text(encoding="utf-8")
+    assert "OSError: cannot read settings" in log_text
+    assert "Traceback (most recent call last):" in log_text
+
+    # When workspace data dir is unwritable, falls back to temp dir
+    blocker = tmp_path / "blocked"
+    blocker.write_text("file, not dir", encoding="utf-8")
+    temp_dir = tmp_path / "fallback_tmp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(shell, "WORKSPACE", blocker)
+    monkeypatch.setattr(shell.tempfile, "gettempdir", lambda: str(temp_dir))
+    messages.clear()
+
+    assert shell.run() == 1
+    fallback_log = temp_dir / "diglota-desktop.log"
+    assert str(fallback_log) in messages[0]
+    assert fallback_log.is_file()
+    assert "OSError: cannot read settings" in fallback_log.read_text(encoding="utf-8")
+
+    # When all disk writes fail, _write_fallback_log returns None and notice is omitted
+    monkeypatch.setattr(shell.tempfile, "gettempdir", lambda: str(blocker))
+    messages.clear()
+    assert shell.run() == 1
+    assert "The details are in:" not in messages[0]
+    assert "OSError: cannot read settings" in messages[0]
+
+

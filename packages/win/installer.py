@@ -287,9 +287,15 @@ class InstallerApp:
             common.write_uninstall_entry(self.target, common.folder_size(self.target))
             self.events.put(("done", report))
         except common.SetupError as exc:
-            self.events.put(("error", str(exc)))
+            log_path = common.log_setup_error("installer", exc, self.target)
+            detail = f"{exc}\nLog: {log_path}" if log_path else str(exc)
+            self.events.put(("error", detail))
         except Exception as exc:
-            self.events.put(("error", f"{type(exc).__name__}: {exc}"))
+            log_path = common.log_setup_error("installer", exc, self.target)
+            detail = f"{type(exc).__name__}: {exc}"
+            if log_path:
+                detail += f"\nLog: {log_path}"
+            self.events.put(("error", detail))
 
     def _poll(self) -> None:
         try:
@@ -311,9 +317,11 @@ class InstallerApp:
             self.count.configure(text=f"{done:,} of {total:,} files")
         elif kind == "done":
             self.report = event[1]
+            self.exit_code = 0
             self.busy = False
             self.show_done()
         elif kind == "error":
+            self.exit_code = 1
             self.show_error(event[1])
 
     def _open(self) -> None:
@@ -337,12 +345,25 @@ def install_silently(target: Path, payload: Path, desktop: bool) -> int:
         if common.app_is_running() and not common.close_running_app():
             raise common.SetupError("Diglota is open; close it and run setup again.")
         report = common.install_from_payload(payload, target)
-        common.create_shortcut(common.start_menu_shortcut(), target / common.APP_EXE)
+        start_ok = common.create_shortcut(common.start_menu_shortcut(), target / common.APP_EXE)
+        if not start_ok:
+            common.say("Warning: the Start menu shortcut could not be created.", error=True)
         if desktop:
-            common.create_shortcut(common.desktop_shortcut(), target / common.APP_EXE)
+            desktop_ok = common.create_shortcut(common.desktop_shortcut(), target / common.APP_EXE)
+            if not desktop_ok:
+                common.say("Warning: the desktop shortcut could not be created.", error=True)
         common.write_uninstall_entry(target, common.folder_size(target))
     except common.SetupError as exc:
-        common.say(f"Diglota was not installed: {exc}", error=True)
+        log_path = common.log_setup_error("installer (silent)", exc, target)
+        detail = f"{exc} (details in {log_path})" if log_path else str(exc)
+        common.say(f"Diglota was not installed: {detail}", error=True)
+        return 1
+    except Exception as exc:
+        log_path = common.log_setup_error("installer (silent)", exc, target)
+        detail = f"{type(exc).__name__}: {exc}"
+        if log_path:
+            detail += f" (details in {log_path})"
+        common.say(f"Diglota was not installed: {detail}", error=True)
         return 1
     common.say(f"Diglota {common.VERSION} installed to {report.path}")
     return 0
