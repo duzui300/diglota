@@ -325,15 +325,17 @@ describe('packages/extension/options.js controller', () => {
     assert.equal(prevented, true);
     assert.equal(h.storage[STORAGE_SERVER_KEY], 'http://127.0.0.1:9000');
 
-    // handleTest sets disabled + aria-busy="true" while probing and calls setFieldError on failure
+    // handleTest sets aria-disabled="true" + aria-busy="true" while probing (preserving focus) and calls setFieldError on failure
     const testPromise = testBtn.click();
     await probeStarted;
-    assert.equal(testBtn.disabled, true);
+    assert.equal(testBtn.disabled, false);
+    assert.equal(testBtn.getAttribute('aria-disabled'), 'true');
     assert.equal(testBtn.getAttribute('aria-busy'), 'true');
 
     releaseProbe();
     await testPromise;
     assert.equal(testBtn.disabled, false);
+    assert.equal(testBtn.getAttribute('aria-disabled'), null);
     assert.equal(testBtn.getAttribute('aria-busy'), null);
     assert.equal(input.getAttribute('aria-invalid'), 'true');
     assert.equal(input.getAttribute('aria-describedby'), 'server-url-help status-msg');

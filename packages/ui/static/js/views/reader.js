@@ -1,5 +1,6 @@
 import { $, $$, announce, escapeHtml, hostOf, safeHttpUrl, toast } from '../lib/dom.js';
 import { api, ensureGlossary } from '../lib/api.js';
+import { runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js';
 import { logWarn } from '../lib/diag.js';
 import { emitLibraryChanged, emitWordSaved, onReadingModeChanged } from '../lib/events.js';
 import { hasOpenOverlay } from '../lib/focus.js';
@@ -14,6 +15,7 @@ import {
 import {
   clearReadingModeClasses,
   currentAdaptiveRubyKey,
+  syncAdaptiveGlossTriggers,
   syncAdaptiveRubyTriggers,
   syncLanguageLabels,
 } from '../components/shell.js';
@@ -119,7 +121,7 @@ export async function saveProgress(slug, completed) {
       };
       const btn = $('#btn-done');
       if (btn) {
-        btn.disabled = true;
+        setAriaDisabled(btn, true, { busy: false });
         btn.textContent = 'Finished';
         btn.classList.remove('primary');
       }
@@ -173,7 +175,7 @@ function renderFocusVocabItem(f, langDir, alreadySaved) {
         <div class="vocab-body">
           <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
-        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' disabled' : ''}>${escapeHtml(btn.text)}</button>
+        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' aria-disabled="true"' : ''}>${escapeHtml(btn.text)}</button>
       </div>`;
 }
 
@@ -267,7 +269,7 @@ function wireProseInteractions(prose, slug, pair) {
       return;
     }
     const glossEl = event.target.closest('.gloss.gloss-known');
-    if (glossEl) {
+    if (glossEl && document.body?.classList?.contains?.('gloss-adaptive')) {
       event.preventDefault();
       toggleAidPeek(glossEl);
       return;
@@ -307,7 +309,7 @@ function wireProseInteractions(prose, slug, pair) {
   prose.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const glossEl = event.target.closest('.gloss.gloss-known');
-    if (glossEl) {
+    if (glossEl && document.body?.classList?.contains?.('gloss-adaptive')) {
       event.preventDefault();
       toggleAidPeek(glossEl);
       return;
@@ -330,28 +332,32 @@ function wireProseInteractions(prose, slug, pair) {
 }
 
 function wireRailAndActions(slug, pair) {
-  $$('.rail [data-save-term]').forEach((button) => button.addEventListener('click', async (event) => {
+  $$('.rail [data-save-term]').forEach((button) => button.addEventListener('click', (event) => {
     event.stopPropagation();
-    try {
-      const term = button.dataset.saveTerm;
-      const result = await api('/api/word/save', {
-        method: 'POST',
-        body: {
-          term,
-          gloss: button.dataset.saveGloss || null,
-          reading: button.dataset.saveReading || null,
-          hanja: button.dataset.saveHanja || null,
-          article_slug: slug,
-        },
-      });
-      if (term) {
-        applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
-        emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
-      }
-      applyFocusSaveButtonState(button, term, true);
-      toast(`Saved “${term}”. Your deck now holds ${result.total} words.`);
-      refreshDuePill();
-    } catch (err) { toast(err.message, 'err'); }
+    let saved = false;
+    runFocusPreservingAction(button, async () => {
+      try {
+        const term = button.dataset.saveTerm;
+        const result = await api('/api/word/save', {
+          method: 'POST',
+          body: {
+            term,
+            gloss: button.dataset.saveGloss || null,
+            reading: button.dataset.saveReading || null,
+            hanja: button.dataset.saveHanja || null,
+            article_slug: slug,
+          },
+        });
+        saved = true;
+        if (term) {
+          applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
+          emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
+        }
+        applyFocusSaveButtonState(button, term, true);
+        toast(`Saved “${term}”. Your deck now holds ${result.total} words.`);
+        refreshDuePill();
+      } catch (err) { toast(err.message, 'err'); }
+    }, { keepDisabled: () => saved });
   }));
 
   $$('[data-look]', $('#view')).forEach((chip) => chip.addEventListener('click', () => {
@@ -364,30 +370,32 @@ function wireRailAndActions(slug, pair) {
     });
   }));
 
-  $('#btn-done').addEventListener('click', async () => {
+  $('#btn-done').addEventListener('click', () => {
     const btn = $('#btn-done');
-    btn.disabled = true;
-    try {
-      await api(`/api/article/${encodeURIComponent(slug)}/progress`, {
-        method: 'POST',
-        body: { completed: true, position: 1 },
-      });
-      if (readerState) {
-        readerState.lastPosition = 1;
-        readerState.article.progress = {
-          ...(readerState.article.progress || {}),
-          completed_at: new Date().toISOString(),
-          position: 1,
-        };
+    let finished = false;
+    runFocusPreservingAction(btn, async () => {
+      try {
+        await api(`/api/article/${encodeURIComponent(slug)}/progress`, {
+          method: 'POST',
+          body: { completed: true, position: 1 },
+        });
+        finished = true;
+        if (readerState) {
+          readerState.lastPosition = 1;
+          readerState.article.progress = {
+            ...(readerState.article.progress || {}),
+            completed_at: new Date().toISOString(),
+            position: 1,
+          };
+        }
+        emitLibraryChanged();
+        btn.textContent = 'Finished';
+        btn.classList.remove('primary');
+        toast('Marked as finished', 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
       }
-      emitLibraryChanged();
-      btn.textContent = 'Finished';
-      btn.classList.remove('primary');
-      toast('Marked as finished', 'ok');
-    } catch (err) {
-      btn.disabled = false;
-      toast(err.message, 'err');
-    }
+    }, { keepDisabled: () => finished });
   });
 
   $('#btn-share').addEventListener('click', () => downloadShare(slug));
@@ -400,6 +408,7 @@ function wireReader(article, pair = null) {
   if (prose && prose.dataset?.adaptiveRubyKey !== currentAdaptiveRubyKey()) {
     syncAdaptiveRubyTriggers(prose);
   }
+  if (prose) syncAdaptiveGlossTriggers(prose);
 
   wireProseInteractions(prose, slug, pair);
   wireRailAndActions(slug, pair);

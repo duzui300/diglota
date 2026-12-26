@@ -1,9 +1,10 @@
 import { $, announce } from '../../lib/dom.js';
+import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import { logWarn } from '../../lib/diag.js';
 import { defaultKokoroVoiceForLang, synthesizeBrowserNeural } from '../../lib/browser-neural-tts.js';
 import { baseCode, baseName, pickVoiceFor, targetCode, targetName } from '../../lib/language.js';
 import { speak } from '../../lib/speech.js';
-import { TTS_SAMPLES } from './presets.js';
+import { TTS_SAMPLES, setTtsTestResult } from './presets.js';
 import { readImmediateBrowserVoices } from './voices.js';
 
 let activePreviewAudio = null;
@@ -35,61 +36,51 @@ export async function playPreviewBlob({
   playbackWarnMessage = 'Voice sample playback failed',
   fallbackError = 'Voice test failed.',
 }) {
-  stopPreviewAudio();
   const originalLabel = triggerBtn ? triggerBtn.textContent : 'Test voice';
-  if (triggerBtn) {
-    triggerBtn.disabled = true;
-    triggerBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span> testing…';
-  }
-  if (resultEl) {
-    resultEl.hidden = false;
-    resultEl.className = 'settings-test-result';
-    resultEl.textContent = pendingText;
-  }
-  try {
-    const loaded = await loadBlob();
-    const blob = (loaded && typeof loaded === 'object' && 'blob' in loaded) ? loaded.blob : loaded;
-    const url = URL.createObjectURL(blob);
-    stopPreviewAudio();
-    const audio = new Audio(url);
-    activePreviewAudio = audio;
-    activePreviewUrl = url;
-    const clearActive = () => {
-      if (activePreviewAudio === audio) {
-        activePreviewAudio = null;
-        activePreviewUrl = '';
+  await runFocusPreservingAction(
+    triggerBtn,
+    async () => {
+      stopPreviewAudio();
+      if (resultEl) {
+        setTtsTestResult(resultEl, pendingText, { politeness: 'polite' });
       }
-      try { URL.revokeObjectURL(url); } catch {}
-    };
-    audio.onended = () => {
-      clearActive();
-      announce(endedAnnouncement, { politeness: 'polite' });
-    };
-    audio.onerror = () => {
-      clearActive();
-      announce(errorAnnouncement, { politeness: 'assertive' });
-    };
-    await audio.play().catch((err) => {
-      logWarn('settings-tts', playbackWarnMessage, err);
-    });
-    if (resultEl) {
-      resultEl.className = 'settings-test-result ok';
-      resultEl.textContent = formatSuccess(loaded);
-    }
-  } catch (err) {
-    logWarn('settings-tts', 'Voice preview failed', err);
-    const errText = err?.message || fallbackError;
-    if (resultEl) {
-      resultEl.className = 'settings-test-result err';
-      resultEl.textContent = `✗ ${errText}`;
-    }
-    announce(errText, { politeness: 'assertive' });
-  } finally {
-    if (triggerBtn) {
-      triggerBtn.disabled = false;
-      triggerBtn.textContent = originalLabel;
-    }
-  }
+      try {
+        const loaded = await loadBlob();
+        const blob = (loaded && typeof loaded === 'object' && 'blob' in loaded) ? loaded.blob : loaded;
+        const url = URL.createObjectURL(blob);
+        stopPreviewAudio();
+        const audio = new Audio(url);
+        activePreviewAudio = audio;
+        activePreviewUrl = url;
+        const clearActive = () => {
+          if (activePreviewAudio === audio) {
+            activePreviewAudio = null;
+            activePreviewUrl = '';
+          }
+          try { URL.revokeObjectURL(url); } catch {}
+        };
+        audio.onended = () => {
+          clearActive();
+          announce(endedAnnouncement, { politeness: 'polite' });
+        };
+        audio.onerror = () => {
+          clearActive();
+          announce(errorAnnouncement, { politeness: 'assertive' });
+        };
+        await audio.play().catch((err) => {
+          logWarn('settings-tts', playbackWarnMessage, err);
+        });
+        if (resultEl) {
+          setTtsTestResult(resultEl, formatSuccess(loaded), { kind: 'ok', politeness: 'polite' });
+        }
+      } catch (err) {
+        logWarn('settings-tts', 'Voice preview failed', err);
+        const errText = err?.message || fallbackError;
+        setTtsTestResult(resultEl, `✗ ${errText}`, { kind: 'err', politeness: 'assertive', spokenText: errText });
+      }
+    },
+    { busyHtml: '<span class="spinner" aria-hidden="true"></span> testing…', restoreLabel: originalLabel },
+  );
 }
 
 export function previewBrowserRole({ role, currentPair, chosenVoice, langLabel, sampleText, ttsTestResult }) {
@@ -100,9 +91,7 @@ export function previewBrowserRole({ role, currentPair, chosenVoice, langLabel, 
   const voiceLabel = resolvedVoice?.name
     ? ` — ${resolvedVoice.name}`
     : (chosenVoice ? ` — ${chosenVoice}` : '');
-  ttsTestResult.hidden = false;
-  ttsTestResult.className = 'settings-test-result';
-  ttsTestResult.textContent = `Testing ${langLabel} voice${voiceLabel}…`;
+  setTtsTestResult(ttsTestResult, `Testing ${langLabel} voice${voiceLabel}…`, { politeness: null });
   speak(sampleText, {
     role,
     pair: currentPair,
@@ -110,22 +99,15 @@ export function previewBrowserRole({ role, currentPair, chosenVoice, langLabel, 
     voiceOverride: chosenVoice ? (resolvedVoice || null) : undefined,
     onStart: (utterance) => {
       const activeName = utterance?.voice?.name ? ` — ${utterance.voice.name}` : voiceLabel;
-      ttsTestResult.hidden = false;
-      ttsTestResult.className = 'settings-test-result ok';
-      ttsTestResult.textContent = `✓ Playing ${langLabel} voice${activeName}`;
+      setTtsTestResult(ttsTestResult, `✓ Playing ${langLabel} voice${activeName}`, { kind: 'ok', politeness: null });
     },
     onEnd: (utterance) => {
       const activeName = utterance?.voice?.name ? ` — ${utterance.voice.name}` : voiceLabel;
-      ttsTestResult.hidden = false;
-      ttsTestResult.className = 'settings-test-result ok';
-      ttsTestResult.textContent = `✓ Played ${langLabel} voice${activeName}`;
+      setTtsTestResult(ttsTestResult, `✓ Played ${langLabel} voice${activeName}`, { kind: 'ok', politeness: 'polite' });
     },
     onError: (_code, message) => {
-      ttsTestResult.hidden = false;
-      ttsTestResult.className = 'settings-test-result err';
       const errText = message || 'Browser speech playback failed.';
-      ttsTestResult.textContent = `✗ ${errText}`;
-      announce(errText, { politeness: 'assertive' });
+      setTtsTestResult(ttsTestResult, `✗ ${errText}`, { kind: 'err', politeness: 'assertive', spokenText: errText });
     },
   });
 }

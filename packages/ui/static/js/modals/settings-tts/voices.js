@@ -1,4 +1,5 @@
-import { $, announce, toast } from '../../lib/dom.js';
+import { $, toast } from '../../lib/dom.js';
+import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import { api } from '../../lib/api.js';
 import { KOKORO_BROWSER_VOICES } from '../../lib/browser-neural-tts.js';
 import {
@@ -13,7 +14,7 @@ import {
 import { clearPrefetchCache, ensureVoicesLoaded, refreshVoices } from '../../lib/speech.js';
 import { DEFAULT_REMOTE_VOICES, browserAutoLabel, fillGroupedSelect } from '../../lib/voice-picker.js';
 import { getKokoroPairSupport } from './neural-panel.js';
-import { isRemoteProvider } from './presets.js';
+import { isRemoteProvider, setTtsTestResult } from './presets.js';
 
 export function readImmediateBrowserVoices() {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
@@ -326,31 +327,25 @@ export function wireConnectionCheck({ getSelectedProvider, probeCandidateVoices,
   checkConnBtn.addEventListener('click', async () => {
     const provider = getSelectedProvider();
     if (!isRemoteProvider(provider)) return;
-    checkConnBtn.disabled = true;
-    const prev = checkConnBtn.textContent;
-    checkConnBtn.textContent = 'Checking…';
-    try {
-      const baseUrl = $('#set-tts-base-url')?.value.trim() || '';
-      const apiKey = $('#set-tts-key')?.value.trim() || '';
-      const res = await probeCandidateVoices(provider, baseUrl, { refresh: true, apiKey });
-      if (ttsTestResult && res) {
-        ttsTestResult.hidden = false;
-        if (res.reachable) {
-          ttsTestResult.className = 'settings-test-result ok';
-          const lat = Number.isFinite(res.latency_ms) ? ` in ${res.latency_ms} ms` : '';
-          const msg = `Connected${lat} (${(res.voices || []).length} voices)`;
-          ttsTestResult.textContent = `✓ ${msg}`;
-        } else {
-          ttsTestResult.className = 'settings-test-result err';
-          const errMsg = res.error || 'Endpoint unreachable';
-          ttsTestResult.textContent = `✗ ${errMsg}`;
-          announce(errMsg, { politeness: 'assertive' });
+    await runFocusPreservingAction(
+      checkConnBtn,
+      async () => {
+        const baseUrl = $('#set-tts-base-url')?.value.trim() || '';
+        const apiKey = $('#set-tts-key')?.value.trim() || '';
+        const res = await probeCandidateVoices(provider, baseUrl, { refresh: true, apiKey });
+        if (ttsTestResult && res) {
+          if (res.reachable) {
+            const lat = Number.isFinite(res.latency_ms) ? ` in ${res.latency_ms} ms` : '';
+            const msg = `Connected${lat} (${(res.voices || []).length} voices)`;
+            setTtsTestResult(ttsTestResult, `✓ ${msg}`, { kind: 'ok', politeness: 'polite', spokenText: msg });
+          } else {
+            const errMsg = res.error || 'Endpoint unreachable';
+            setTtsTestResult(ttsTestResult, `✗ ${errMsg}`, { kind: 'err', politeness: 'assertive', spokenText: errMsg });
+          }
         }
-      }
-    } finally {
-      checkConnBtn.disabled = false;
-      checkConnBtn.textContent = prev;
-    }
+      },
+      { busyText: 'Checking…' },
+    );
   });
 }
 
@@ -394,55 +389,48 @@ export function wireVoiceUtilityControls({ tts, getSelectedProvider, getCurrentP
   const refreshVoicesBtn = $('#settings-tts-refresh-voices');
   if (refreshVoicesBtn) {
     refreshVoicesBtn.addEventListener('click', async () => {
-      refreshVoicesBtn.disabled = true;
-      const prevLabel = refreshVoicesBtn.textContent;
-      refreshVoicesBtn.textContent = 'Refreshing…';
-      try {
-        refreshVoices();
-        const provider = getSelectedProvider();
-        const voices = await populateVoiceSelects(provider, {
-          tts,
-          activePair: getCurrentPair(),
-          remoteVoices: getRemoteVoices(),
-          waitForVoices: true,
-          preserveSelection: true,
-          timeoutMs: 1200,
-        });
-        if (ttsTestResult && provider === 'browser') {
-          ttsTestResult.hidden = false;
-          if (voices.length) {
-            ttsTestResult.className = 'settings-test-result ok';
-            const msg = `Found ${voices.length} browser voice${voices.length === 1 ? '' : 's'}.`;
-            ttsTestResult.textContent = `✓ ${msg}`;
-          } else {
-            ttsTestResult.className = 'settings-test-result err';
-            const errMsg = 'Browser still reported 0 Web Speech voices.';
-            ttsTestResult.textContent = `✗ ${errMsg}`;
-            announce(errMsg, { politeness: 'assertive' });
+      await runFocusPreservingAction(
+        refreshVoicesBtn,
+        async () => {
+          refreshVoices();
+          const provider = getSelectedProvider();
+          const voices = await populateVoiceSelects(provider, {
+            tts,
+            activePair: getCurrentPair(),
+            remoteVoices: getRemoteVoices(),
+            waitForVoices: true,
+            preserveSelection: true,
+            timeoutMs: 1200,
+          });
+          if (ttsTestResult && provider === 'browser') {
+            if (voices.length) {
+              const msg = `Found ${voices.length} browser voice${voices.length === 1 ? '' : 's'}.`;
+              setTtsTestResult(ttsTestResult, `✓ ${msg}`, { kind: 'ok', politeness: 'polite', spokenText: msg });
+            } else {
+              const errMsg = 'Browser still reported 0 Web Speech voices.';
+              setTtsTestResult(ttsTestResult, `✗ ${errMsg}`, { kind: 'err', politeness: 'assertive', spokenText: errMsg });
+            }
           }
-        }
-      } finally {
-        refreshVoicesBtn.disabled = false;
-        refreshVoicesBtn.textContent = prevLabel;
-      }
+        },
+        { busyText: 'Refreshing…' },
+      );
     });
   }
 
   const clearCacheBtn = $('#settings-tts-cache-clear');
   if (clearCacheBtn) {
     clearCacheBtn.addEventListener('click', async () => {
-      clearCacheBtn.disabled = true;
-      try {
-        clearPrefetchCache();
-        const res = await api('/api/tts/cache/clear', { method: 'POST' });
-        const info = $('#settings-tts-cache-info');
-        if (info) info.textContent = '0 clips (0 B)';
-        toast(`Cleared ${res.cleared_files || 0} cached audio clips.`);
-      } catch (err) {
-        toast(err.message, 'err');
-      } finally {
-        clearCacheBtn.disabled = false;
-      }
+      await runFocusPreservingAction(clearCacheBtn, async () => {
+        try {
+          clearPrefetchCache();
+          const res = await api('/api/tts/cache/clear', { method: 'POST' });
+          const info = $('#settings-tts-cache-info');
+          if (info) info.textContent = '0 clips (0 B)';
+          toast(`Cleared ${res.cleared_files || 0} cached audio clips.`);
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      });
     });
   }
 }

@@ -253,14 +253,21 @@ export function renderAnnotatedText(text, annotations, {
   return parts.join('');
 }
 
+function isAdaptiveGlossActive() {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.body?.classList?.contains?.('gloss-adaptive'));
+}
+
 function renderSpanGloss(span, knownStages, savedSet, pair, precomputedTokens) {
   const known = isSpanMature(span.text, knownStages, savedSet, pair, precomputedTokens);
   const glossClass = known ? 'gloss gloss-known' : 'gloss';
   const wordLabel = String(span.text || '').trim();
-  const glossExtra = known
+  const adaptive = known && isAdaptiveGlossActive();
+  const dataAttr = known ? ` data-gloss-word="${escapeHtml(wordLabel)}"` : '';
+  const glossExtra = adaptive
     ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle gloss for ${escapeHtml(wordLabel)}" title="Known word — hover or tap to peek"`
     : '';
-  return `<span class="${glossClass}"${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
+  return `<span class="${glossClass}"${dataAttr}${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
 }
 
 export function renderSentence(runs, knownStages, savedSet, pair = null) {
@@ -339,7 +346,7 @@ function defaultFocusItemHtml(f, langDir, alreadySaved) {
         <div class="vocab-body">
           <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
-        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' disabled' : ''}>${escapeHtml(btn.text)}</button>
+        <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' aria-disabled="true"' : ''}>${escapeHtml(btn.text)}</button>
       </div>`;
 }
 

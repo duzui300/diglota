@@ -12,6 +12,7 @@ html, body {
   max-width: 100%;
   min-height: 240px;
   max-height: 600px;
+  scroll-padding-top: 60px;
   background: var(--page);
   color: var(--ink);
   font-family: var(--sans);
@@ -379,12 +380,13 @@ fieldset.field > legend {
   cursor: pointer;
 }
 
-.pair-swap-btn:hover:not(:disabled) {
+.pair-swap-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--ink-3);
   color: var(--ink);
 }
 
-.pair-swap-btn:disabled {
+.pair-swap-btn:disabled,
+.pair-swap-btn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -466,7 +468,7 @@ fieldset.field > legend {
   font-weight: 560;
 }
 
-.btn.primary:hover:not(:disabled) {
+.btn.primary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--accent-ink);
   border-color: var(--accent-ink);
 }
@@ -561,6 +563,12 @@ fieldset.field > legend {
   display: flex;
   min-height: 24px;
   color: inherit;
+}
+
+@media (max-width: 376px) {
+  html, body {
+    scroll-padding-top: 92px;
+  }
 }
 
 @media (forced-colors: active) {

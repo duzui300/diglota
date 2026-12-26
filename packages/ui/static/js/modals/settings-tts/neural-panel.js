@@ -1,4 +1,5 @@
 import { $, escapeHtml, toast } from '../../lib/dom.js';
+import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import {
   ESTIMATED_MODEL_SIZE_MB,
   cancelBrowserNeuralDownload,
@@ -172,14 +173,11 @@ export function wireNeuralModelControls({ selectPresetById, getCurrentPair }) {
   const clearNeuralBtn = $('#settings-tts-neural-clear');
   if (clearNeuralBtn) {
     clearNeuralBtn.addEventListener('click', async () => {
-      clearNeuralBtn.disabled = true;
-      try {
+      await runFocusPreservingAction(clearNeuralBtn, async () => {
         await clearBrowserNeuralCache();
         clearPrefetchCache();
         toast('Cleared cached Kokoro ONNX model.');
-      } finally {
-        clearNeuralBtn.disabled = false;
-      }
+      });
     });
   }
   const fallbackBtn = $('#settings-tts-neural-fallback');

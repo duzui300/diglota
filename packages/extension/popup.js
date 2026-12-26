@@ -1,4 +1,5 @@
 import { $, $$, announce, clearFieldError, setFieldError } from './vendor/dom.js';
+import { isAriaDisabled, runFocusPreservingAction, setAriaDisabled } from './vendor/busy-action.js';
 import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
 import { bindWeaveControls, renderWeaveControlsHtml } from './vendor/weave-controls.js';
@@ -147,9 +148,10 @@ export function createPopupController({
     const btn = query('#btn-submit');
     if (!btn) return;
     if (state.submitting) {
-      btn.disabled = true;
+      setAriaDisabled(btn, true, { busy: true });
       return;
     }
+    setAriaDisabled(btn, false, { busy: false });
     const ready = Boolean(state.baseUrl && isWeaveReady(state.status));
     let hasContent = false;
     if (state.mode === 'page') {
@@ -193,20 +195,34 @@ export function createPopupController({
     </div>`;
     const retryBtn = query('#btn-retry-options', host);
     if (!retryBtn) return;
-    retryBtn.addEventListener('click', async () => {
+    retryBtn.addEventListener('click', () => {
       if (!state.api) return;
-      retryBtn.disabled = true;
-      try {
-        const options = await state.api('/api/import/options');
-        if (seq !== state.bootSeq) return;
-        state.options = options;
-        if (options) renderWeaveSection();
-        else renderWeaveOptionsError(seq);
-      } catch (err) {
-        logWarn('popup', 'Retry loading import options failed', err);
-        if (seq !== state.bootSeq) return;
-        renderWeaveOptionsError(seq);
-      }
+      const retryHadFocus = Boolean(doc && doc.activeElement === retryBtn);
+      runFocusPreservingAction(retryBtn, async () => {
+        try {
+          const options = await state.api('/api/import/options');
+          if (seq !== state.bootSeq) return;
+          state.options = options;
+          if (options) {
+            renderWeaveSection();
+            if (retryHadFocus) {
+              const firstInteractive = query(
+                'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                host,
+              );
+              firstInteractive?.focus?.();
+            }
+          } else {
+            renderWeaveOptionsError(seq);
+            if (retryHadFocus) query('#btn-retry-options', host)?.focus?.();
+          }
+        } catch (err) {
+          logWarn('popup', 'Retry loading import options failed', err);
+          if (seq !== state.bootSeq) return;
+          renderWeaveOptionsError(seq);
+          if (retryHadFocus) query('#btn-retry-options', host)?.focus?.();
+        }
+      });
     });
   }
 
@@ -272,6 +288,7 @@ export function createPopupController({
   async function handleSubmit() {
     if (!state.api) return;
     const btn = query('#btn-submit');
+    if (state.submitting || isAriaDisabled(btn)) return;
     const errEl = query('#submit-error');
     errEl.hidden = true;
     const body = buildSubmitBody(errEl);
@@ -279,7 +296,7 @@ export function createPopupController({
 
     const submitHadFocus = Boolean(doc && doc.activeElement === btn);
     state.submitting = true;
-    btn.disabled = true;
+    setAriaDisabled(btn, true, { busy: true });
     btn.innerHTML = '<span class="spinner" aria-hidden="true"></span> Starting weave…';
 
     let result;
@@ -308,16 +325,20 @@ export function createPopupController({
       });
     } catch (err) {
       state.submitting = false;
+      setAriaDisabled(btn, false, { busy: false });
       errEl.textContent = err?.message || 'Failed to start weave.';
       errEl.hidden = false;
       btn.textContent = DEFAULT_SUBMIT_LABEL;
       updateSubmitEnabled();
+      if (submitHadFocus && !btn.disabled && typeof btn.focus === 'function') {
+        btn.focus();
+      }
       return;
     }
 
     state.submitting = false;
     btn.textContent = 'Queued in Diglota';
-    btn.disabled = true;
+    setAriaDisabled(btn, true, { busy: false });
     moveFocusIfLost(
       btn,
       [

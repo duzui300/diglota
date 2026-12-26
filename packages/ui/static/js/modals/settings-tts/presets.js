@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml, toast } from '../../lib/dom.js';
+import { $, $$, announce, escapeHtml, toast } from '../../lib/dom.js';
 import {
   DEFAULT_BROWSER_NEURAL_MODEL,
   ESTIMATED_MODEL_SIZE_MB,
@@ -123,6 +123,20 @@ export function renderStatusHtml(provider, { tts = {}, probe = null, checking = 
   return renderRemoteStatusHtml(provider, { tts, probe, checking });
 }
 
+export function setTtsTestResult(resultEl, text, { kind = '', politeness = 'polite', spokenText = null } = {}) {
+  const displayText = String(text ?? '');
+  if (resultEl) {
+    resultEl.hidden = false;
+    resultEl.className = kind ? `settings-test-result ${kind}` : 'settings-test-result';
+    resultEl.textContent = displayText;
+  }
+  const rawSpoken = spokenText !== null ? String(spokenText) : displayText.replace(/^[✓✗]\s*/, '');
+  const cleanSpoken = rawSpoken.trim();
+  if (cleanSpoken && politeness) {
+    announce(cleanSpoken, { politeness });
+  }
+}
+
 export function setupGuideHtml(provider) {
   const guide = LOCAL_SETUP_GUIDES[provider];
   if (!guide) return '';
@@ -130,7 +144,7 @@ export function setupGuideHtml(provider) {
     <div class="settings-setup-cmd">
       <div class="settings-setup-cmd-head">
         <span class="small muted">${escapeHtml(item.label)}</span>
-        <button type="button" class="btn ghost xs" data-copy-cmd="${idx}">Copy</button>
+        <button type="button" class="btn ghost xs" data-copy-cmd="${idx}" aria-label="Copy ${escapeHtml(item.label)} command">Copy</button>
       </div>
       <pre><code>${escapeHtml(item.cmd)}</code></pre>
     </div>`).join('');
@@ -219,7 +233,7 @@ export function ttsSectionHtml(tts, ttsVoicesPayload) {
         <p class="small muted">Uses higher-quality cloud voices (such as Edge Natural or Google voices) when available, with automatic fallback to local voices if offline.</p>
       </div>
       <div id="settings-tts-voice-note" class="settings-voice-note small muted" role="status" aria-live="polite" hidden></div>
-      <div id="settings-tts-test-result" class="settings-test-result" role="status" aria-live="polite" hidden></div>
+      <div id="settings-tts-test-result" class="settings-test-result" hidden></div>
       <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
         <button type="button" class="btn sm" id="settings-tts-test">Test voice</button>
         <button type="button" class="btn ghost sm" id="settings-tts-check-connection" ${ttsIsRemote ? '' : 'hidden'}>Check connection</button>

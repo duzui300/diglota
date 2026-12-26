@@ -4,9 +4,14 @@
  */
 
 import { $, $$, announce } from '../vendor/dom.js';
+import { runFocusPreservingAction } from '../vendor/busy-action.js';
 import { logError, logWarn } from '../vendor/diag.js';
 import { patchActiveJobCard, renderJobCardHtml } from '../vendor/job-card.js';
-import { clearJobCardCache, reconcileJobCards } from '../vendor/job-list-reconciler.js';
+import {
+  captureFocusedJobControl,
+  clearJobCardCache,
+  reconcileJobCards,
+} from '../vendor/job-list-reconciler.js';
 import {
   collectJobStatusTransitions,
   isActiveJobStatus,
@@ -63,40 +68,46 @@ export function createPopupJobsController({
   }
 
   async function triggerCancelJob(btn) {
+    const list = query('#jobs-list');
+    const focusInfo = captureFocusedJobControl(list, { doc });
     const card = typeof btn.closest === 'function' ? btn.closest('[data-job-id]') : null;
     const jobId = btn.dataset.jobCancel;
     const job = state.jobs.find((item) => item.id === (card?.dataset.jobId || jobId));
     const errEl = query('#jobs-error') || query('#submit-error');
-    if (errEl) errEl.hidden = true;
-    btn.disabled = true;
-    try {
-      const res = await sendBg({
-        action: ACTIONS.CANCEL_JOB,
-        jobId,
-        baseUrl: job?.baseUrl || state.baseUrl,
-      });
-      if (!res || !res.ok) {
-        throw new Error(res?.error || 'Could not cancel job.');
+    await runFocusPreservingAction(btn, async () => {
+      if (errEl) errEl.hidden = true;
+      try {
+        const res = await sendBg({
+          action: ACTIONS.CANCEL_JOB,
+          jobId,
+          baseUrl: job?.baseUrl || state.baseUrl,
+        });
+        if (!res || !res.ok) {
+          throw new Error(res?.error || 'Could not cancel job.');
+        }
+        if (Array.isArray(res.jobs)) {
+          state.jobs = res.jobs;
+          renderJobs({ focusInfo });
+        }
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err?.message || 'Could not cancel job.';
+          errEl.hidden = false;
+        }
       }
-      if (Array.isArray(res.jobs)) {
-        state.jobs = res.jobs;
-        renderJobs();
-      }
-    } catch (err) {
-      btn.disabled = false;
-      if (errEl) {
-        errEl.textContent = err?.message || 'Could not cancel job.';
-        errEl.hidden = false;
-      }
-    }
+    });
   }
 
   async function triggerDismissJob(btn) {
-    const res = await sendBg({ action: ACTIONS.DISMISS_JOB, jobId: btn.dataset.jobDismiss });
-    if (res && Array.isArray(res.jobs)) {
-      state.jobs = res.jobs;
-      renderJobs();
-    }
+    const list = query('#jobs-list');
+    const focusInfo = captureFocusedJobControl(list, { doc });
+    await runFocusPreservingAction(btn, async () => {
+      const res = await sendBg({ action: ACTIONS.DISMISS_JOB, jobId: btn.dataset.jobDismiss });
+      if (res && Array.isArray(res.jobs)) {
+        state.jobs = res.jobs;
+        renderJobs({ focusInfo });
+      }
+    });
   }
 
   async function handleJobsListClick(event) {
@@ -154,7 +165,7 @@ export function createPopupJobsController({
     }
   }
 
-  function renderJobs() {
+  function renderJobs({ focusInfo = null } = {}) {
     announceJobStatusTransitions(state.jobs);
     const section = query('#jobs-section');
     const list = query('#jobs-list');
@@ -166,7 +177,7 @@ export function createPopupJobsController({
         () => query('#clip-title'),
         () => query('[data-mode].active', query('#mode-chips')),
         () => query('[data-mode]', query('#mode-chips')),
-      ]);
+      ], { force: Boolean(focusInfo) });
       section.hidden = true;
       clearJobCardCache(list);
       lastJobsListHtml = '';
@@ -202,6 +213,7 @@ export function createPopupJobsController({
       }
       reconcileJobCards(list, renderedEntries, {
         doc,
+        focusInfo,
         patchActiveCard: (cardNode, job) => Boolean(
           job && isActiveJobStatus(job.status) && patchActiveJobCard(cardNode, job),
         ),

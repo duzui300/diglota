@@ -315,3 +315,109 @@ console.log('proseDirection unit checks passed');
     assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "proseDirection unit checks passed" in proc.stdout
 
+
+def test_clip_excerpt_lang_and_dir_auto_in_extension_popup() -> None:
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+const { createPopupCaptureController } = await importLocal('packages/extension/lib/popup-capture.js');
+
+function makeNode(id) {
+  const attrs = new Map();
+  return {
+    id,
+    hidden: false,
+    value: '',
+    textContent: '',
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    removeAttribute(k) { attrs.delete(k); },
+  };
+}
+
+const excerptBox = makeNode('excerpt-box');
+const editBox = makeNode('edit-box');
+const excerptEl = makeNode('clip-excerpt');
+const clipTitle = makeNode('clip-title');
+const clipText = makeNode('clip-text');
+const clipMeta = makeNode('clip-meta');
+const els = {
+  '#excerpt-box': excerptBox,
+  '#edit-box': editBox,
+  '#clip-excerpt': excerptEl,
+  '#clip-title': clipTitle,
+  '#clip-text': clipText,
+  '#clip-meta': clipMeta,
+};
+
+const doc = {
+  querySelector: (sel) => els[sel] || null,
+  querySelectorAll: () => [],
+};
+
+const state = {
+  api: async () => ({}),
+  mode: 'page',
+  status: null,
+  capture: { title: 'Demo', url: 'https://example.com' },
+  inspect: null,
+};
+
+const ctrl = createPopupCaptureController({
+  state,
+  doc,
+  chromeApi: null,
+  announceOnce: () => {},
+  moveFocusIfLost: () => {},
+  onStateChange: () => {},
+});
+
+// 1. Detected language sets primaryLangSubtag and dir="auto"
+ctrl.renderInspectMeta({
+  ok: true,
+  title: 'Un article',
+  words: 120,
+  paragraphs: 3,
+  excerpt: 'Bonjour le monde',
+  lang: 'fr-FR',
+});
+assert.equal(excerptEl.getAttribute('lang'), 'fr');
+assert.equal(excerptEl.getAttribute('dir'), 'auto');
+
+// 2. Clearing/unknown lang removes lang attribute and preserves dir="auto"
+ctrl.renderInspectMeta({
+  ok: true,
+  title: 'Unknown',
+  words: 50,
+  paragraphs: 1,
+  excerpt: 'Hello world',
+  lang: '',
+});
+assert.equal(excerptEl.getAttribute('lang'), null);
+assert.equal(excerptEl.getAttribute('dir'), 'auto');
+
+// 3. Switching to edit mode removes lang and dir attributes from #clip-excerpt
+excerptEl.setAttribute('lang', 'ar');
+ctrl.setMode('edit');
+assert.equal(excerptEl.getAttribute('lang'), null);
+assert.equal(excerptEl.getAttribute('dir'), null);
+
+console.log('clip-excerpt lang/dir checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"node script failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "clip-excerpt lang/dir checks passed" in proc.stdout
+
+

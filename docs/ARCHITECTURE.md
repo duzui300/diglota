@@ -18,7 +18,7 @@ flowchart LR
 
     subgraph Frontend["packages/ui/static/ (Zero-Build ES Modules)"]
         MainJS["js/main.js (Hash Router & Shell)"]
-        SharedJS["14 SYNC_MAP Assets (tokens/components.css, 10 js/lib/*.js, 2 brand SVGs)"]
+        SharedJS["15 SYNC_MAP Assets (tokens/components.css, 11 js/lib/*.js, 2 brand SVGs)"]
         LangJS["js/lib/language.js (Active Pair & Script Helpers)"]
         Views["js/views/*, js/modals/*, js/components/*"]
     end
@@ -159,7 +159,7 @@ flowchart LR
 6. **Zero-build native ES modules on the frontend.**
    - `packages/ui/static/index.html` loads `<script type="module" src="/static/js/main.js"></script>`.
    - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and `mimetypes.add_type("text/javascript", ".mjs")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` and `.mjs` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome (including vendored phonemizer assets under `packages/ui/static/vendor/espeak-phonemizer/`).
-   - `tools/sync_extension_assets.py` syncs **14** canonical frontend files (`SYNC_MAP`) from `packages/ui/static/` into `packages/extension/vendor/` — `tokens.css`, `components.css`, `dom.js`, `diag.js`, `api.js`, `weave-controls.js`, `job-card.js`, `job-list-reconciler.js`, `text-utils.js`, `theme.js`, `job-status.js`, `poller.js`, `brand/diglota-mark.svg`, and `brand/diglota-mark-night.svg` — alongside **4** PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js` fallback snapshot (enforced by `python tools/sync_extension_assets.py --check` and `test_extension_sync.py`).
+   - `tools/sync_extension_assets.py` syncs **15** canonical frontend files (`SYNC_MAP`) from `packages/ui/static/` into `packages/extension/vendor/` — `tokens.css`, `components.css`, `dom.js`, `busy-action.js`, `diag.js`, `api.js`, `weave-controls.js`, `job-card.js`, `job-list-reconciler.js`, `text-utils.js`, `theme.js`, `job-status.js`, `poller.js`, `brand/diglota-mark.svg`, and `brand/diglota-mark-night.svg` — alongside **4** PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js` fallback snapshot (enforced by `python tools/sync_extension_assets.py --check` and `test_extension_sync.py`).
    - `packages/ui/static/js/lib/language.js` centralizes active pair metadata, script-aware tokenization, TTS voice selection, and Unicode-safe cloze logic.
 7. **Storage compatibility identifiers.**
    - Environment variables (`DIGLOT_*`), database filename (`data/diglot.db`), CSV export filename (`diglot-vocabulary.csv`), `localStorage` prefix (`diglot.*`), and lesson sharing format (`diglot/1`) keep the `diglot` prefix for upgrade compatibility.

@@ -24,6 +24,27 @@ export function clearReadingModeClasses() {
 
 const RUBY_AID_KINDS = ['furigana', 'pinyin', 'hanja'];
 const proseAdaptiveRubyState = new WeakMap();
+const proseAdaptiveGlossState = new WeakMap();
+
+export function isAdaptiveGlossActive(classList = typeof document !== 'undefined' ? document.body?.classList : null) {
+  return Boolean(classList && typeof classList.contains === 'function' && classList.contains('gloss-adaptive'));
+}
+
+function getRecordedAdaptiveGlossState(proseEl) {
+  if (!proseEl) return null;
+  if (proseEl.dataset && typeof proseEl.dataset.adaptiveGlossActive === 'string') {
+    return proseEl.dataset.adaptiveGlossActive;
+  }
+  return proseAdaptiveGlossState.has(proseEl) ? proseAdaptiveGlossState.get(proseEl) : null;
+}
+
+function recordAdaptiveGlossState(proseEl, key) {
+  if (!proseEl) return;
+  proseAdaptiveGlossState.set(proseEl, key);
+  if (proseEl.dataset) {
+    proseEl.dataset.adaptiveGlossActive = key;
+  }
+}
 
 export function currentAdaptiveRubyKey(classList = typeof document !== 'undefined' ? document.body?.classList : null) {
   if (!classList || typeof classList.contains !== 'function') return '';
@@ -117,6 +138,59 @@ export function syncAdaptiveRubyTriggers(root = typeof document !== 'undefined' 
   }
 }
 
+function glossWordLabelOf(glossEl) {
+  const cached = glossEl?.dataset?.glossWord;
+  if (typeof cached === 'string' && cached.trim()) return cached.trim();
+  const prev = glossEl?.previousElementSibling;
+  if (prev && prev.classList?.contains?.('es')) {
+    const extracted = String(extractPlainText(prev) || '').trim();
+    if (extracted && glossEl?.dataset) {
+      glossEl.dataset.glossWord = extracted;
+    }
+    return extracted;
+  }
+  return '';
+}
+
+export function syncAdaptiveGlossTriggers(root = typeof document !== 'undefined' ? document : null) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : null;
+  const adaptive = isAdaptiveGlossActive(bodyClasses);
+  const selector = root.id === 'prose' ? '.gloss.gloss-known' : '#prose .gloss.gloss-known';
+
+  root.querySelectorAll(selector).forEach((glossEl) => {
+    if (adaptive) {
+      const wordLabel = glossWordLabelOf(glossEl);
+      const expanded = String(Boolean(glossEl.classList?.contains?.('gloss-peek') || glossEl.classList?.contains?.('aid-peek')));
+      const label = wordLabel ? `Toggle gloss for ${wordLabel}` : 'Toggle gloss';
+      setAttrIfChanged(glossEl, 'tabindex', '0');
+      setAttrIfChanged(glossEl, 'role', 'button');
+      setAttrIfChanged(glossEl, 'aria-expanded', expanded);
+      setAttrIfChanged(glossEl, 'aria-label', label);
+      setAttrIfChanged(glossEl, 'title', 'Known word — hover or tap to peek');
+    } else {
+      removeAttrIfPresent(glossEl, 'tabindex');
+      removeAttrIfPresent(glossEl, 'role');
+      removeAttrIfPresent(glossEl, 'aria-expanded');
+      removeAttrIfPresent(glossEl, 'aria-label');
+      removeAttrIfPresent(glossEl, 'title');
+      if (glossEl.classList?.contains?.('gloss-peek')) {
+        glossEl.classList.remove('gloss-peek');
+      }
+      if (glossEl.classList?.contains?.('aid-peek')) {
+        glossEl.classList.remove('aid-peek');
+      }
+    }
+  });
+
+  const proseEl = root.id === 'prose'
+    ? root
+    : (typeof root.querySelector === 'function' ? root.querySelector('#prose') : null);
+  if (proseEl) {
+    recordAdaptiveGlossState(proseEl, adaptive ? '1' : '0');
+  }
+}
+
 export function syncShellPrefs({
   theme,
   size,
@@ -127,6 +201,7 @@ export function syncShellPrefs({
 }) {
   if (typeof document === 'undefined') return;
 
+  const prevAdaptiveGloss = isAdaptiveGlossActive(document.body.classList);
   applyThemeToDocument(theme);
   document.documentElement.style.setProperty('--reader-size', `${size}px`);
   document.body.classList.toggle('reading-mode-fade', readingMode === 'fade');
@@ -186,9 +261,14 @@ export function syncShellPrefs({
   }
   document.body.classList.toggle('has-ruby-active', rubyActive);
   const nextAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
+  const nextAdaptiveGloss = isAdaptiveGlossActive(document.body.classList);
+  const nextAdaptiveGlossKey = nextAdaptiveGloss ? '1' : '0';
   const prose = $('#prose');
   if (prevAdaptiveKey !== nextAdaptiveKey || (prose && getRecordedAdaptiveRubyKey(prose) !== nextAdaptiveKey)) {
     syncAdaptiveRubyTriggers();
+  }
+  if (prevAdaptiveGloss !== nextAdaptiveGloss || (prose && getRecordedAdaptiveGlossState(prose) !== nextAdaptiveGlossKey)) {
+    syncAdaptiveGlossTriggers();
   }
 }
 

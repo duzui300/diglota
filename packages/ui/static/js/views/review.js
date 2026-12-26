@@ -565,7 +565,7 @@ function scheduleSingleCardRequeue() {
   updateHeaderControls();
   const gradesHost = $('#card-grades');
   if (gradesHost) {
-    gradesHost.innerHTML = '<div class="review-requeue-notice" role="status">Missed — bringing this card back in a moment…</div>';
+    gradesHost.innerHTML = '<div class="review-requeue-notice">Missed — bringing this card back in a moment…</div>';
   }
   announce('Missed — bringing this card back in a moment.');
   const pauseGen = renderGeneration;

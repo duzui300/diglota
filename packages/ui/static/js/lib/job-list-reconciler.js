@@ -35,7 +35,15 @@ export function clearJobCardCache(container) {
 }
 
 function focusElement(el) {
-  if (!el || typeof el.focus !== 'function' || el.disabled || el.hidden) return false;
+  if (
+    !el
+    || typeof el.focus !== 'function'
+    || el.disabled
+    || el.hidden
+    || (typeof el.getAttribute === 'function' && el.getAttribute('aria-disabled') === 'true')
+  ) {
+    return false;
+  }
   try {
     el.focus({ preventScroll: true });
   } catch {
@@ -187,6 +195,7 @@ export function reconcileJobCards(
     emptyHtml = '',
     emptySelector = '[data-activity-empty="1"]',
     fallbackFocus = null,
+    focusInfo = null,
     patchActiveCard = null,
     doc = typeof document !== 'undefined' ? document : null,
   } = {},
@@ -194,11 +203,11 @@ export function reconcileJobCards(
   if (!container) return;
 
   const cache = getCardHtmlCache(container);
-  const focusInfo = captureFocusedJobControl(container, { doc });
+  const resolvedFocusInfo = focusInfo || captureFocusedJobControl(container, { doc });
 
   if (!entries.length) {
     reconcileEmptyState(container, { emptyHtml, emptySelector, cache });
-    restoreFocusIfLost(container, focusInfo, fallbackFocus, doc);
+    restoreFocusIfLost(container, resolvedFocusInfo, fallbackFocus, doc);
     return;
   }
 
@@ -215,5 +224,5 @@ export function reconcileJobCards(
     ensureCardPosition(container, cardNode, index);
   });
 
-  restoreFocusIfLost(container, focusInfo, fallbackFocus, doc);
+  restoreFocusIfLost(container, resolvedFocusInfo, fallbackFocus, doc);
 }

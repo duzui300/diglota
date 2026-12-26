@@ -107,10 +107,14 @@ describe('Wave 12B: incremental word-save DOM index and maturity-guarded gloss r
       },
     };
 
+    const railBtnAttrs = new Map();
     const railBtn = {
       dataset: { saveTerm: 'café' },
       disabled: false,
       textContent: 'Save',
+      setAttribute(k, v) { railBtnAttrs.set(k, String(v)); },
+      getAttribute(k) { return railBtnAttrs.get(k) ?? null; },
+      removeAttribute(k) { railBtnAttrs.delete(k); },
     };
 
     globalThis.document = {
@@ -146,7 +150,8 @@ describe('Wave 12B: incremental word-save DOM index and maturity-guarded gloss r
       assert.equal(wordQueryCount, 0);
       assert.equal(glossQueryCount, 0);
       assert.equal(wCafe.dataset.stage, 'new');
-      assert.equal(railBtn.disabled, true);
+      assert.equal(railBtn.disabled, false);
+      assert.equal(railBtn.getAttribute('aria-disabled'), 'true');
       assert.equal(railBtn.textContent, 'Saved');
 
       // 3. Multi-word phrase save: 'el libro' matches 'libro'

@@ -1,9 +1,13 @@
 import { $, $$, announce, toast } from '../lib/dom.js';
+import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { logError } from '../lib/diag.js';
 import { emitSwitchToPaste } from '../lib/events.js';
 import { canRetryJob, cleanJobTitle, patchActiveJobCard, renderJobCardHtml } from '../lib/job-card.js';
-import { reconcileJobCards as reconcileJobCardNodes } from '../lib/job-list-reconciler.js';
+import {
+  captureFocusedJobControl,
+  reconcileJobCards as reconcileJobCardNodes,
+} from '../lib/job-list-reconciler.js';
 import {
   SNAPSHOT_TIMEOUT_MS,
   activeJobCount,
@@ -153,13 +157,13 @@ async function handleJobContainerClick(container, event) {
 
   const cancelBtn = target.closest('[data-job-cancel]');
   if (cancelBtn && container.contains(cancelBtn)) {
-    cancelBtn.disabled = true;
-    try {
-      await api(`/api/jobs/${encodeURIComponent(cancelBtn.dataset.jobCancel)}/cancel`, { method: 'POST' });
-    } catch (err) {
-      cancelBtn.disabled = false;
-      toast(err.message, 'err');
-    }
+    await runFocusPreservingAction(cancelBtn, async () => {
+      try {
+        await api(`/api/jobs/${encodeURIComponent(cancelBtn.dataset.jobCancel)}/cancel`, { method: 'POST' });
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
     return;
   }
 
@@ -168,20 +172,21 @@ async function handleJobContainerClick(container, event) {
     const id = dismissBtn.dataset.jobDismiss;
     const job = jobState.get(id);
     const title = cleanJobTitle(job?.title || '').slice(0, 60) || 'job';
-    dismissBtn.disabled = true;
-    try {
-      await api(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      jobState.delete(id);
-      if (isDetailHost) {
-        reconcileJobCards(container, [], { isDetailHost: true, fallbackFocus: detailFallbackFocus });
+    const focusInfo = captureFocusedJobControl(container);
+    await runFocusPreservingAction(dismissBtn, async () => {
+      try {
+        await api(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        jobState.delete(id);
+        if (isDetailHost) {
+          reconcileJobCards(container, [], { isDetailHost: true, fallbackFocus: detailFallbackFocus, focusInfo });
+        }
+        renderActivity({ focusInfo: isDetailHost ? null : focusInfo });
+        refreshJobPill();
+        announce(`Dismissed: ${title}`, { politeness: 'polite' });
+      } catch (err) {
+        toast(err.message, 'err');
       }
-      renderActivity();
-      refreshJobPill();
-      announce(`Dismissed: ${title}`, { politeness: 'polite' });
-    } catch (err) {
-      dismissBtn.disabled = false;
-      toast(err.message, 'err');
-    }
+    });
     return;
   }
 
@@ -197,13 +202,13 @@ async function handleJobContainerClick(container, event) {
   const retryBtn = target.closest('[data-job-retry]');
   if (retryBtn && container.contains(retryBtn)) {
     const id = retryBtn.dataset.jobRetry;
-    retryBtn.disabled = true;
-    try {
-      await retryJobById(id, isDetailHost ? container : null);
-    } catch (err) {
-      retryBtn.disabled = false;
-      toast(err.message, 'err');
-    }
+    await runFocusPreservingAction(retryBtn, async () => {
+      try {
+        await retryJobById(id, isDetailHost ? container : null);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
     return;
   }
 
@@ -231,7 +236,7 @@ function patchActiveWebJobCard(cardNode, job) {
 function reconcileJobCards(
   container,
   entries,
-  { isDetailHost = false, emptyHtml = '', fallbackFocus = null } = {},
+  { isDetailHost = false, emptyHtml = '', fallbackFocus = null, focusInfo = null } = {},
 ) {
   if (!container) return;
   ensureJobContainerBound(container, isDetailHost);
@@ -239,11 +244,12 @@ function reconcileJobCards(
     emptyHtml,
     emptySelector: '[data-activity-empty="1"]',
     fallbackFocus,
+    focusInfo,
     patchActiveCard: patchActiveWebJobCard,
   });
 }
 
-export function renderActivity() {
+export function renderActivity({ focusInfo = null } = {}) {
   const panel = $('#activity');
   if (panel && panel.hidden) return;
   const list = $('#activity-list');
@@ -255,6 +261,7 @@ export function renderActivity() {
     isDetailHost: false,
     emptyHtml: EMPTY_ACTIVITY_HTML,
     fallbackFocus: activityFallbackFocus,
+    focusInfo,
   });
 }
 

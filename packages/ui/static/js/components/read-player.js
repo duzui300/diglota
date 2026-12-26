@@ -3,6 +3,7 @@
  */
 
 import { $, $$, scrollIntoViewRespectingMotion } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onReadingModeChanged } from '../lib/events.js';
@@ -384,9 +385,9 @@ export function syncPlayerUi() {
   }
 
   const prevBtn = $('#player-prev');
-  if (prevBtn) prevBtn.disabled = loading || reader.index <= 0;
+  if (prevBtn) setAriaDisabled(prevBtn, loading || reader.index <= 0, { busy: loading });
   const nextBtn = $('#player-next');
-  if (nextBtn) nextBtn.disabled = loading || reader.total <= 0 || reader.index >= reader.total - 1;
+  if (nextBtn) setAriaDisabled(nextBtn, loading || reader.total <= 0 || reader.index >= reader.total - 1, { busy: loading });
 
   const rateBtn = $('#player-rate');
   if (rateBtn) {
@@ -430,9 +431,15 @@ function handleOptimisticVoiceChange(role, selectEl) {
 export function wirePlayerControls() {
   if (playerWired || typeof document === 'undefined') return;
   playerWired = true;
-  $('#player-prev')?.addEventListener('click', () => stepReading(-1));
+  $('#player-prev')?.addEventListener('click', () => {
+    if (isAriaDisabled($('#player-prev'))) return;
+    stepReading(-1);
+  });
   $('#player-toggle')?.addEventListener('click', toggleReading);
-  $('#player-next')?.addEventListener('click', () => stepReading(1));
+  $('#player-next')?.addEventListener('click', () => {
+    if (isAriaDisabled($('#player-next'))) return;
+    stepReading(1);
+  });
   $('#player-rate')?.addEventListener('click', cycleReadRate);
   $('#player-target-only')?.addEventListener('click', toggleReadTargetOnly);
   $('#player-stop')?.addEventListener('click', () => {

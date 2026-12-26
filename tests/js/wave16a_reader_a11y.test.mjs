@@ -181,6 +181,7 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
       dataset: { saveTerm: 'la ventana' },
       setAttribute(k, v) { attrs.set(k, String(v)); },
       getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
     };
     const root = { querySelectorAll: () => [btn] };
     syncSavedFocusButtons(
@@ -188,7 +189,8 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
       EN_ES,
       root,
     );
-    assert.equal(btn.disabled, true);
+    assert.equal(btn.disabled, false);
+    assert.equal(btn.getAttribute('aria-disabled'), 'true');
     assert.equal(btn.textContent, 'Saved');
     assert.equal(btn.title, 'Saved in your deck');
     assert.equal(btn.getAttribute('aria-label'), 'Saved la ventana in your deck');
@@ -470,5 +472,108 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
     assert.ok(css.includes('body.aid-furigana-adaptive .en ruby.aid-furigana.aid-peek rt'));
     assert.ok(css.includes('body.voices-popover-open .toasts'));
     assert.ok(css.includes('body.is-reading.voices-popover-open .toasts'));
+  });
+
+  it('gates .gloss.gloss-known button semantics and tab stops on body.gloss-adaptive via syncAdaptiveGlossTriggers', async () => {
+    const { syncAdaptiveGlossTriggers } = await import('../../packages/ui/static/js/components/shell.js');
+    const { refreshAdaptiveGlosses } = await import('../../packages/ui/static/js/views/reader/vocab-actions.js');
+
+    const bodyClasses = new Set();
+    const glossAttrs = new Map();
+    const glossClasses = new Set(['gloss', 'gloss-known']);
+    const glossEl = {
+      dataset: { glossWord: 'casa', glossLookup: 'casa' },
+      previousElementSibling: {
+        classList: { contains: (c) => c === 'es' },
+        textContent: 'casa',
+        childNodes: [],
+      },
+      classList: {
+        add: (...cs) => cs.forEach((c) => glossClasses.add(c)),
+        remove: (...cs) => cs.forEach((c) => glossClasses.delete(c)),
+        toggle: (c, force) => {
+          if (force) glossClasses.add(c);
+          else glossClasses.delete(c);
+        },
+        contains: (c) => glossClasses.has(c),
+      },
+      setAttribute(k, v) { glossAttrs.set(k, String(v)); },
+      getAttribute(k) { return glossAttrs.get(k) ?? null; },
+      removeAttribute(k) { glossAttrs.delete(k); },
+    };
+
+    const root = {
+      id: 'prose',
+      querySelectorAll: (sel) => (sel === '.gloss.gloss-known' || sel === '.gloss' ? [glossEl] : []),
+    };
+
+    globalThis.document = {
+      body: {
+        classList: {
+          add: (...cs) => cs.forEach((c) => bodyClasses.add(c)),
+          remove: (...cs) => cs.forEach((c) => bodyClasses.delete(c)),
+          contains: (c) => bodyClasses.has(c),
+        },
+      },
+      querySelectorAll: root.querySelectorAll,
+    };
+
+    // 1. In gloss-all mode (no body.gloss-adaptive): no role="button", tabindex, or aria-expanded
+    bodyClasses.clear();
+    syncAdaptiveGlossTriggers(root);
+    assert.equal(glossEl.getAttribute('role'), null);
+    assert.equal(glossEl.getAttribute('tabindex'), null);
+    assert.equal(glossEl.getAttribute('aria-expanded'), null);
+    assert.equal(glossEl.getAttribute('aria-label'), null);
+
+    // 2. Switching to gloss-adaptive adds button semantics + tabindex="0"
+    bodyClasses.add('gloss-adaptive');
+    syncAdaptiveGlossTriggers(root);
+    assert.equal(glossEl.getAttribute('role'), 'button');
+    assert.equal(glossEl.getAttribute('tabindex'), '0');
+    assert.equal(glossEl.getAttribute('aria-expanded'), 'false');
+    assert.equal(glossEl.getAttribute('aria-label'), 'Toggle gloss for casa');
+
+    // 3. Switching back to gloss-all or gloss-off strips button semantics and clears peek state
+    glossClasses.add('aid-peek');
+    glossClasses.add('gloss-peek');
+    bodyClasses.delete('gloss-adaptive');
+    syncAdaptiveGlossTriggers(root);
+    assert.equal(glossEl.getAttribute('role'), null);
+    assert.equal(glossEl.getAttribute('tabindex'), null);
+    assert.equal(glossEl.getAttribute('aria-expanded'), null);
+    assert.equal(glossClasses.has('aid-peek'), false);
+    assert.equal(glossClasses.has('gloss-peek'), false);
+
+    // 4. refreshAdaptiveGlosses also respects body.gloss-adaptive
+    const activeState = {
+      knownStages: normalizeKnownStages({ lemmas: { casa: 'mature' } }),
+      saved: new Set(['casa']),
+      pair: EN_ES,
+    };
+    refreshAdaptiveGlosses(activeState, root);
+    assert.equal(glossClasses.has('gloss-known'), true);
+    assert.equal(glossEl.getAttribute('role'), null, 'gloss-all must not gain role="button" on refresh');
+
+    bodyClasses.add('gloss-adaptive');
+    refreshAdaptiveGlosses(activeState, root);
+    assert.equal(glossEl.getAttribute('role'), 'button');
+    assert.equal(glossEl.getAttribute('tabindex'), '0');
+  });
+
+  it('enforces Wave 24A Part 3 CSS contracts: 24px segmented buttons, no topbar order inversions, popup scroll-padding-top', () => {
+    const styleCss = fs.readFileSync(path.join(ROOT, 'packages/ui/static/style.css'), 'utf8');
+    const popupCss = fs.readFileSync(path.join(ROOT, 'packages/extension/popup.css'), 'utf8');
+
+    // .segmented button meets 24x24 minimum target size
+    assert.match(styleCss, /\.segmented button\s*\{[^}]*min-width:\s*24px;\s*min-height:\s*24px;/s);
+
+    // No CSS order inversions inside .topbar media queries
+    assert.doesNotMatch(styleCss, /\.topbar\s+\.tabs\s*\{[^}]*order:/s);
+    assert.doesNotMatch(styleCss, /\.topbar-actions\s*\{[^}]*order:/s);
+
+    // Extension popup has scroll-padding-top for sticky .pop-head at normal and narrow widths
+    assert.match(popupCss, /html,\s*body\s*\{[^}]*scroll-padding-top:\s*60px;/s);
+    assert.match(popupCss, /@media\s*\(max-width:\s*376px\)\s*\{[\s\S]*html,\s*body\s*\{\s*scroll-padding-top:\s*92px;\s*\}/);
   });
 });

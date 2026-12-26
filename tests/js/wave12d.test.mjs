@@ -329,8 +329,8 @@ test('Static HTML and view templates meet Wave 12D ARIA contracts', () => {
   assert.match(cardsJs, /<nav class="deck-pagination"/);
   assert.doesNotMatch(studyTabsJs, /id="card-face"[^>]*targetDirAttr/);
   assert.match(studyTabsJs, /id="card-answer"[^>]*tabindex="-1"/);
-  assert.match(importModalJs, /id="import-link-preflight"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
-  assert.match(importModalJs, /id="import-paste-preflight"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
+  assert.doesNotMatch(importModalJs, /id="import-link-preflight"[^>]*role="status"/);
+  assert.doesNotMatch(importModalJs, /id="import-paste-preflight"[^>]*role="status"/);
   assert.match(importModalJs, /id="import-file-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
   assert.match(importModalJs, /id="import-chapter-preview"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/);
   assert.doesNotMatch(importPreflightJs, /role="status"|role="alert"/);
@@ -514,7 +514,8 @@ test('library.js worth-save invalidates cache without breaking in-view filter, s
   worthBtns[0].dispatchEvent({ type: 'click' });
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.ok(fetchCalls.includes('POST /api/word/save'));
-  assert.equal(worthBtns[0].disabled, true);
+  assert.equal(worthBtns[0].disabled, false);
+  assert.equal(worthBtns[0].getAttribute('aria-disabled'), 'true');
 
   // 1. Clicking a shelf filter chip still renders matching lessons.
   const readingBtn = filterBtns.find((b) => b.dataset.filter === 'reading');

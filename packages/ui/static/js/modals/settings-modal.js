@@ -1,4 +1,5 @@
 import { $, $$, announce, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
+import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { clearRecentErrors, getRecentErrors, logWarn } from '../lib/diag.js';
 import { onPairChanged } from '../lib/events.js';
@@ -259,29 +260,30 @@ function wireProbe({ btnId, resultId, role, urlId, modelId, keyId, label }) {
   const resultEl = $(resultId);
   if (!btn || !resultEl) return;
   btn.addEventListener('click', async () => {
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span> testing…';
-    resultEl.hidden = false;
-    resultEl.className = 'settings-test-result';
-    resultEl.textContent = 'Testing endpoint…';
-    const payload = {
-      role,
-      base_url: $(urlId).value.trim() || null,
-      model: $(modelId).value.trim() || null,
-    };
-    const typedKey = $(keyId).value.trim();
-    if (typedKey) payload.api_key = typedKey;
-    try {
-      const res = await api('/api/settings/test', { method: 'POST', body: payload });
-      resultEl.className = 'settings-test-result ok';
-      resultEl.textContent = `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`;
-    } catch (err) {
-      resultEl.className = 'settings-test-result err';
-      resultEl.textContent = `✗ ${err.message || 'Connection failed'}`;
-    } finally {
-      btn.disabled = false;
-      btn.textContent = label;
-    }
+    await runFocusPreservingAction(
+      btn,
+      async () => {
+        resultEl.hidden = false;
+        resultEl.className = 'settings-test-result';
+        resultEl.textContent = 'Testing endpoint…';
+        const payload = {
+          role,
+          base_url: $(urlId).value.trim() || null,
+          model: $(modelId).value.trim() || null,
+        };
+        const typedKey = $(keyId).value.trim();
+        if (typedKey) payload.api_key = typedKey;
+        try {
+          const res = await api('/api/settings/test', { method: 'POST', body: payload });
+          resultEl.className = 'settings-test-result ok';
+          resultEl.textContent = `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`;
+        } catch (err) {
+          resultEl.className = 'settings-test-result err';
+          resultEl.textContent = `✗ ${err.message || 'Connection failed'}`;
+        }
+      },
+      { busyHtml: '<span class="spinner" aria-hidden="true"></span> testing…', restoreLabel: label },
+    );
   });
 }
 
@@ -318,17 +320,17 @@ function wireQuitButton() {
     confirmTitle: 'Click again to stop Diglota',
     announceMessage: () => 'Confirm quit the app. Activate again to stop Diglota.',
     onConfirm: async (_event, { disarm }) => {
-      button.disabled = true;
-      try {
-        await api('/api/quit', { method: 'POST' });
-        closeModal();
-        toast('Stopped. Everything is saved. You can close this tab.');
-      } catch (err) {
-        button.disabled = false;
-        disarm();
-        announce(err.message || 'Could not stop the app.', { politeness: 'assertive' });
-        toast(err.message, 'err');
-      }
+      await runFocusPreservingAction(button, async () => {
+        try {
+          await api('/api/quit', { method: 'POST' });
+          closeModal();
+          toast('Stopped. Everything is saved. You can close this tab.');
+        } catch (err) {
+          disarm();
+          announce(err.message || 'Could not stop the app.', { politeness: 'assertive' });
+          toast(err.message, 'err');
+        }
+      });
     },
   });
 }
@@ -392,32 +394,34 @@ export async function openSettings() {
   });
 
   const send = async (body, button, { reopen = false } = {}) => {
-    const label = button.textContent;
-    button.disabled = true;
-    button.innerHTML = '<span class="spinner"></span> saving';
-    try {
-      const fresh = await api('/api/settings', { method: 'POST', body });
-      if (fresh.tts) {
-        syncTtsConfig(fresh.tts);
-        if (fresh.tts.provider && isRemoteProvider(fresh.tts.provider) && fresh.tts.ready) {
-          api('/api/tts/voices')
-            .then((v) => { if (v) syncTtsConfig(v); })
-            .catch((err) => {
-              logWarn('settings', 'Failed to refresh TTS voices after save', err);
-            });
+    const label = button?.textContent;
+    await runFocusPreservingAction(
+      button,
+      async () => {
+        try {
+          const fresh = await api('/api/settings', { method: 'POST', body });
+          if (fresh.tts) {
+            syncTtsConfig(fresh.tts);
+            if (fresh.tts.provider && isRemoteProvider(fresh.tts.provider) && fresh.tts.ready) {
+              api('/api/tts/voices')
+                .then((v) => { if (v) syncTtsConfig(v); })
+                .catch((err) => {
+                  logWarn('settings', 'Failed to refresh TTS voices after save', err);
+                });
+            }
+          }
+          refreshVoices();
+          await refreshDuePill();
+          syncLanguageLabels();
+          toast(summarizeSaved(fresh), 'ok');
+          if (reopen) openSettings();
+          else closeModal();
+        } catch (err) {
+          toast(err.message, 'err');
         }
-      }
-      refreshVoices();
-      await refreshDuePill();
-      syncLanguageLabels();
-      toast(summarizeSaved(fresh), 'ok');
-      if (reopen) openSettings();
-      else closeModal();
-    } catch (err) {
-      button.disabled = false;
-      button.textContent = label;
-      toast(err.message, 'err');
-    }
+      },
+      { busyHtml: '<span class="spinner" aria-hidden="true"></span> saving', restoreLabel: label },
+    );
   };
 
   const shortcutsToggle = $('#set-shortcuts-enabled');

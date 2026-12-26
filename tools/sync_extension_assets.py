@@ -38,6 +38,7 @@ SYNC_MAP: tuple[tuple[Path, Path], ...] = (
     (UI_STATIC / "tokens.css", VENDOR_DIR / "tokens.css"),
     (UI_STATIC / "components.css", VENDOR_DIR / "components.css"),
     (UI_STATIC / "js" / "lib" / "dom.js", VENDOR_DIR / "dom.js"),
+    (UI_STATIC / "js" / "lib" / "busy-action.js", VENDOR_DIR / "busy-action.js"),
     (UI_STATIC / "js" / "lib" / "diag.js", VENDOR_DIR / "diag.js"),
     (UI_STATIC / "js" / "lib" / "api.js", VENDOR_DIR / "api.js"),
     (UI_STATIC / "js" / "lib" / "weave-controls.js", VENDOR_DIR / "weave-controls.js"),

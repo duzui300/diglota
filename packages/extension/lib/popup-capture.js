@@ -5,7 +5,7 @@
 
 import { $, $$, clearFieldError, escapeHtml, hostOf, syncToggleGroup } from '../vendor/dom.js';
 import { logWarn } from '../vendor/diag.js';
-import { countSelectionWords } from '../vendor/text-utils.js';
+import { countSelectionWords, primaryLangSubtag } from '../vendor/text-utils.js';
 import {
   TRUNCATION_WARNINGS,
   capSourceUrl,
@@ -248,8 +248,18 @@ export function createPopupCaptureController({
       if (inspect?.excerpt && state.mode !== 'edit') {
         excerptBox.hidden = false;
         excerptText.textContent = inspect.excerpt;
+        const langSubtag = primaryLangSubtag(inspect?.lang);
+        if (langSubtag) {
+          excerptText.setAttribute?.('lang', langSubtag);
+        } else {
+          excerptText.removeAttribute?.('lang');
+        }
+        excerptText.setAttribute?.('dir', 'auto');
       } else {
         excerptBox.hidden = true;
+        excerptText.textContent = '';
+        excerptText.removeAttribute?.('lang');
+        excerptText.removeAttribute?.('dir');
       }
     }
 
@@ -269,8 +279,14 @@ export function createPopupCaptureController({
   function renderEditMode() {
     const editField = query('#edit-text-field');
     const excerptBox = query('#excerpt-box');
+    const excerptText = query('#clip-excerpt');
     if (editField) editField.hidden = false;
     if (excerptBox) excerptBox.hidden = true;
+    if (excerptText) {
+      excerptText.textContent = '';
+      excerptText.removeAttribute?.('lang');
+      excerptText.removeAttribute?.('dir');
+    }
     const textarea = query('#clip-text');
     if (textarea && !textarea.value.trim()) {
       textarea.value = state.inspect?.plain_text || state.capture?.selectionText || state.capture?.fallbackText || '';
