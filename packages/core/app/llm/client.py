@@ -25,6 +25,7 @@ from .capabilities import (
 from .models import (
     _BACKOFF_SECONDS,
     _MAX_BUDGET,
+    _MAX_HTTP_ERROR_CHARS,
     _RETRYABLE,
     LLMError,
     LLMResult,
@@ -131,11 +132,17 @@ def _iter_visible_sse_deltas(
     lines: Any,
     *,
     cancel_check: Callable[[], None] | None = None,
+    api_key: str = "",
 ) -> Iterator[str]:
     think_filter = _ThinkStreamFilter()
     for chunk in _iter_sse_chunks(lines or (), cancel_check=cancel_check):
         if chunk.get("error"):
-            raise LLMError(f"upstream error in stream: {_upstream_error_detail(chunk['error'])}")
+            detail = net.redact_secret(
+                _upstream_error_detail(chunk["error"]),
+                api_key,
+                max_len=_MAX_HTTP_ERROR_CHARS,
+            )
+            raise LLMError(f"upstream error in stream: {detail}")
         choices = chunk.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             continue
@@ -202,6 +209,9 @@ class LLMClient:
         self.effort = effort
         self._caps = _CapabilityState()
 
+    def _redact(self, text: str, *, max_len: int = _MAX_HTTP_ERROR_CHARS) -> str:
+        return net.redact_secret(text, self.api_key, max_len=max_len)
+
     def _open_request(self, request: urllib.request.Request, *, timeout: float) -> Any:
         # Preserve monkeypatched app.llm.urllib.request.urlopen and urllib.request.urlopen in tests.
         pkg = _llm_package()
@@ -254,18 +264,20 @@ class LLMClient:
                 ):
                     adjustments += 1
                     continue
+                safe_detail = self._redact(detail, max_len=_MAX_HTTP_ERROR_CHARS)
                 raise _TransportLLMError(
-                    f"HTTP {exc.code}: {detail}",
+                    f"HTTP {exc.code}: {safe_detail}",
                     status_code=exc.code,
                     fatal=is_fatal_http_status(exc.code),
-                ) from exc
+                ) from None
             except net.NetError as exc:
                 classified = classify_net_error(exc)
+                safe_msg = self._redact(str(classified))
                 raise _TransportLLMError(
-                    str(classified),
+                    safe_msg,
                     status_code=classified.status_code,
                     fatal=classified.fatal,
-                ) from exc
+                ) from None
 
     def _build_request_spec(
         self,
@@ -392,16 +404,30 @@ class LLMClient:
 
                 return _build_llm_result(parsed, latency_ms=latency_ms, attempts_made=attempts_made)
             except _TransportLLMError as exc:
-                last_error = LLMError(str(exc), status_code=exc.status_code, fatal=exc.fatal)
+                raw_msg = str(exc)
+                safe_msg = self._redact(raw_msg, max_len=max(len(raw_msg), _MAX_HTTP_ERROR_CHARS))
+                last_error = LLMError(safe_msg, status_code=exc.status_code, fatal=exc.fatal)
                 last_status, last_fatal = exc.status_code, exc.fatal
-                log.warning("LLM %s transport/HTTP error (status=%s): %s", self.model, exc.status_code, exc)
+                log.warning("LLM %s transport/HTTP error (status=%s): %s", self.model, exc.status_code, safe_msg)
                 if _is_non_retryable_transport(exc):
                     break
-            except (LLMError, OperationCancelled):
+            except OperationCancelled:
                 raise
+            except LLMError as exc:
+                raw_msg = str(exc)
+                safe_msg = self._redact(raw_msg, max_len=max(len(raw_msg), _MAX_HTTP_ERROR_CHARS))
+                raise LLMError(safe_msg, status_code=exc.status_code, fatal=exc.fatal) from None
             except Exception as exc:  # network, timeout, malformed JSON
-                last_error = exc
-                log.warning("LLM %s attempt %d/%d error: %s: %s", self.model, attempt, total_attempts, type(exc).__name__, exc)
+                safe_msg = self._redact(str(exc))
+                last_error = LLMError(safe_msg)
+                log.warning(
+                    "LLM %s attempt %d/%d error: %s: %s",
+                    self.model,
+                    attempt,
+                    total_attempts,
+                    type(exc).__name__,
+                    safe_msg,
+                )
 
             if attempt < total_attempts:
                 net.wait_retry(
@@ -410,11 +436,13 @@ class LLMClient:
                     cancel_event=cancel_event,
                 )
 
+        last_text = str(last_error) if last_error is not None else "unknown error"
+        safe_last = self._redact(last_text, max_len=max(len(last_text), _MAX_HTTP_ERROR_CHARS))
         raise LLMError(
-            f"LLM call failed after {attempts_made} attempt(s): {last_error}",
+            f"LLM call failed after {attempts_made} attempt(s): {safe_last}",
             status_code=last_status,
             fatal=last_fatal,
-        )
+        ) from None
 
     def complete_json(
         self,
@@ -450,7 +478,8 @@ class LLMClient:
                 return parsed, result
             if result.finish_reason != "length":
                 break
-        raise LLMError(f"could not parse JSON from: {cleaned[:300]!r}")
+        safe_preview = self._redact(cleaned, max_len=300)
+        raise LLMError(f"could not parse JSON from: {safe_preview!r}")
 
     def stream_chat(
         self,
@@ -475,22 +504,42 @@ class LLMClient:
         )
         try:
             ctx_resp, _ = self._open_with_downgrade(spec, cancel_check=cancel_check)
-        except (LLMError, OperationCancelled):
+        except OperationCancelled:
             raise
+        except LLMError as exc:
+            raw_msg = str(exc)
+            safe_msg = self._redact(raw_msg, max_len=max(len(raw_msg), _MAX_HTTP_ERROR_CHARS))
+            raise LLMError(safe_msg, status_code=exc.status_code, fatal=exc.fatal) from None
         except Exception as exc:
-            raise LLMError(f"LLM stream failed: {exc}") from exc
+            safe_msg = self._redact(str(exc))
+            raise LLMError(f"LLM stream failed: {safe_msg}") from None
 
-        with ctx_resp as response:
-            json_text, line_iter = _open_response_body(response, cancel_check=cancel_check)
-            if json_text is not None:
-                try:
-                    data = json.loads(json_text)
-                except json.JSONDecodeError as exc:
-                    raise LLMError(f"malformed completion payload: {exc}") from exc
-                choice = _validate_completion_envelope(data, include_keys=False)
-                msg = choice.get("message") or {}
-                cleaned = _strip_thinking(_content_text(msg) if isinstance(msg, dict) else "")
-                if cleaned:
-                    yield cleaned
-                return
-            yield from _iter_visible_sse_deltas(line_iter, cancel_check=cancel_check)
+        try:
+            with ctx_resp as response:
+                json_text, line_iter = _open_response_body(response, cancel_check=cancel_check)
+                if json_text is not None:
+                    try:
+                        data = json.loads(json_text)
+                    except json.JSONDecodeError as exc:
+                        safe_msg = self._redact(str(exc))
+                        raise LLMError(f"malformed completion payload: {safe_msg}") from None
+                    choice = _validate_completion_envelope(data, include_keys=False)
+                    msg = choice.get("message") or {}
+                    cleaned = _strip_thinking(_content_text(msg) if isinstance(msg, dict) else "")
+                    if cleaned:
+                        yield cleaned
+                    return
+                yield from _iter_visible_sse_deltas(
+                    line_iter,
+                    cancel_check=cancel_check,
+                    api_key=self.api_key,
+                )
+        except OperationCancelled:
+            raise
+        except LLMError as exc:
+            raw_msg = str(exc)
+            safe_msg = self._redact(raw_msg, max_len=max(len(raw_msg), _MAX_HTTP_ERROR_CHARS))
+            raise LLMError(safe_msg, status_code=exc.status_code, fatal=exc.fatal) from None
+        except Exception as exc:
+            safe_msg = self._redact(str(exc))
+            raise LLMError(f"LLM stream failed: {safe_msg}") from None

@@ -67,6 +67,17 @@ def error_json_response(
     )
 
 
+def _sanitize_validation_errors(raw_errors: Any) -> Any:
+    """Strip raw ``input`` values from encoded Pydantic errors so secrets are never echoed."""
+    encoded = jsonable_encoder(raw_errors)
+    if not isinstance(encoded, list):
+        return encoded
+    return [
+        {k: v for k, v in entry.items() if k != "input"} if isinstance(entry, dict) else entry
+        for entry in encoded
+    ]
+
+
 def register_exception_handlers(fastapi_app: FastAPI) -> None:
     """Register unified exception handlers on ``fastapi_app``."""
 
@@ -109,7 +120,7 @@ def register_exception_handlers(fastapi_app: FastAPI) -> None:
 
     @fastapi_app.exception_handler(RequestValidationError)
     def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-        errors = jsonable_encoder(exc.errors())
+        errors = _sanitize_validation_errors(exc.errors())
         return error_json_response(
             request,
             status_code=422,
