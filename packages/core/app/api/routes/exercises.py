@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
+from ... import net
 from ...languages import LanguagePair, resolve_language_name
 from ...llm import LLMError
 from ...logging_setup import get_request_id, reset_request_id, set_request_id
@@ -50,6 +51,26 @@ def _log_stream_exception(request_id: str, message: str, *args: Any) -> None:
         reset_request_id(token)
 
 
+def _log_stream_error(request_id: str, exc: BaseException, message: str, *args: Any) -> None:
+    token = set_request_id(request_id)
+    try:
+        log.error(message, *args, exc_info=exc)
+    finally:
+        reset_request_id(token)
+
+
+def _redact_llm_error_detail(detail: str, application: App) -> str:
+    settings = getattr(application, "settings", None)
+    if settings is None:
+        return detail
+    safe = detail
+    for attr in ("llm_api_key", "lookup_llm_api_key", "weave_llm_api_key"):
+        secret = getattr(settings, attr, "")
+        if isinstance(secret, str) and secret:
+            safe = net.redact_secret(safe, secret, max_len=max(len(safe), 240))
+    return safe
+
+
 def _cached_sse_stream(
     *,
     application: App,
@@ -84,8 +105,15 @@ def _cached_sse_stream(
                 application.store.cache_put(key, payload)
             yield _sse("done", {**payload, **done_extras, "cached": False})
         except LLMError as exc:
-            _log_stream_exception(request_id, "%s LLM error %s", log_label, log_context)
-            yield _sse("error", {"detail": str(exc), "request_id": request_id})
+            raw_detail = str(exc)
+            safe_detail = _redact_llm_error_detail(raw_detail, application)
+            safe_exc = (
+                exc
+                if safe_detail == raw_detail and exc.__cause__ is None and exc.__suppress_context__
+                else LLMError(safe_detail, status_code=exc.status_code, fatal=exc.fatal)
+            )
+            _log_stream_error(request_id, safe_exc, "%s LLM error %s", log_label, log_context)
+            yield _sse("error", {"detail": safe_detail, "request_id": request_id})
         except Exception:
             _log_stream_exception(request_id, "%s unexpected error %s", log_label, log_context)
             yield _sse("error", {"detail": generic_error_detail, "request_id": request_id})
