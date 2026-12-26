@@ -10,11 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api import create_app
-from app.api.routes.tts import _resolve_voice
 from app.api.schemas.tts import TTSVoicesResponse
 from app.config import Settings
 from app.runtime import App
-from app.tts import clear_remote_voices_cache
+from app.tts import clear_remote_voices_cache, resolve_voice
 from app.tts.voices import RemoteVoicesProbe
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -203,8 +202,28 @@ def test_resolve_voice_and_schema_support_flat_and_provider_scoped_tts_voices(tm
         tts_provider="kokoro",
         tts_voices=json.dumps({"en-es": {"target": "ef_dora", "base": "af_heart"}}),
     )
-    assert _resolve_voice(app_flat, "target", None, pair="en-es", provider="kokoro") == "ef_dora"
-    assert _resolve_voice(app_flat, "base", None, pair="en-es", provider="kokoro") == "af_heart"
+    assert (
+        resolve_voice(
+            role="target",
+            requested_voice=None,
+            tts_voices=app_flat.settings.tts_voices,
+            active_pair=app_flat.active_pair,
+            pair="en-es",
+            provider="kokoro",
+        )
+        == "ef_dora"
+    )
+    assert (
+        resolve_voice(
+            role="base",
+            requested_voice=None,
+            tts_voices=app_flat.settings.tts_voices,
+            active_pair=app_flat.active_pair,
+            pair="en-es",
+            provider="kokoro",
+        )
+        == "af_heart"
+    )
 
     # Provider-scoped shape
     scoped_payload = {
@@ -216,10 +235,50 @@ def test_resolve_voice_and_schema_support_flat_and_provider_scoped_tts_voices(tm
         tts_provider="openai",
         tts_voices=json.dumps(scoped_payload),
     )
-    assert _resolve_voice(app_scoped, "target", None, pair="en-es", provider="openai") == "nova"
-    assert _resolve_voice(app_scoped, "base", None, pair="en-es", provider="openai") == "alloy"
-    assert _resolve_voice(app_scoped, "target", None, pair="en-es", provider="kokoro") == "em_alex"
-    assert _resolve_voice(app_scoped, "base", None, pair="en-es", provider="kokoro") == "bf_emma"
+    assert (
+        resolve_voice(
+            role="target",
+            requested_voice=None,
+            tts_voices=app_scoped.settings.tts_voices,
+            active_pair=app_scoped.active_pair,
+            pair="en-es",
+            provider="openai",
+        )
+        == "nova"
+    )
+    assert (
+        resolve_voice(
+            role="base",
+            requested_voice=None,
+            tts_voices=app_scoped.settings.tts_voices,
+            active_pair=app_scoped.active_pair,
+            pair="en-es",
+            provider="openai",
+        )
+        == "alloy"
+    )
+    assert (
+        resolve_voice(
+            role="target",
+            requested_voice=None,
+            tts_voices=app_scoped.settings.tts_voices,
+            active_pair=app_scoped.active_pair,
+            pair="en-es",
+            provider="kokoro",
+        )
+        == "em_alex"
+    )
+    assert (
+        resolve_voice(
+            role="base",
+            requested_voice=None,
+            tts_voices=app_scoped.settings.tts_voices,
+            active_pair=app_scoped.active_pair,
+            pair="en-es",
+            provider="kokoro",
+        )
+        == "bf_emma"
+    )
 
     # TTSVoicesResponse accepts both flat and provider-scoped saved_voices
     base_fields = {

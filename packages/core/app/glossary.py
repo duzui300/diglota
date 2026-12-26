@@ -173,20 +173,8 @@ class Glossary:
         for key, bucket in fresh.entries.items():
             if len(bucket) > 1:
                 bucket.sort(key=lambda item: _SOURCE_RANK.get(item.source, 9))
-                if not key.startswith("w:"):
-                    continue
-                by_surface: dict[str, list[Entry]] = {}
-                for item in bucket:
-                    by_surface.setdefault(item.term.strip().lower(), []).append(item)
-                for group in by_surface.values():
-                    if len(group) <= 1:
-                        continue
-                    for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
-                        donor = next((getattr(item, field_name) for item in group if getattr(item, field_name)), None)
-                        if donor:
-                            for item in group:
-                                if not getattr(item, field_name):
-                                    setattr(item, field_name, donor)
+                if key.startswith("w:"):
+                    _propagate_phonetic_donors(bucket)
         fresh._build_seen = None
         compact_keys = frozenset(key for key in fresh.entries if key.startswith("w:"))
         entry_count = len({id(entry) for bucket in fresh.entries.values() for entry in bucket})
@@ -196,23 +184,36 @@ class Glossary:
             self._entry_count_cache = entry_count
         return self
 
-    def _absorb_article(self, article: Article) -> None:
+    def _resolve_article_pair(self, article: Article) -> LanguagePair:
         article_pair_id = getattr(article, "language_pair", None)
         if article_pair_id and article_pair_id == self.pair.id:
-            pair = self.pair
-        else:
-            pair = get_pair_or_default(article_pair_id)
-        target = pair.target
-        target_code = getattr(article, "target_lang", target.code)
-        # 1. Bold focus phrases with their gloss.
+            return self.pair
+        return get_pair_or_default(article_pair_id)
+
+    def _absorb_article(self, article: Article) -> None:
+        pair = self._resolve_article_pair(article)
+        self._absorb_focus_pairs(article, pair)
+        self._absorb_vocab_box(article, pair)
+        self._absorb_inline_spans(article, pair)
+
+    def _absorb_focus_pairs(self, article: Article, pair: LanguagePair) -> None:
         for item in article.focus_pairs():
             if item.en:
-                self._add(Entry(term=item.es, gloss=item.en, source="focus",
-                                article=article.slug, article_title=article.title,
-                                reading=item.reading, hanja=item.hanja), pair=pair)
+                self._add(
+                    Entry(
+                        term=item.es,
+                        gloss=item.en,
+                        source="focus",
+                        article=article.slug,
+                        article_title=article.title,
+                        reading=item.reading,
+                        hanja=item.hanja,
+                    ),
+                    pair=pair,
+                )
 
-        # 2. The post-reading vocabulary box.
-        min_word_len = target.min_word_length
+    def _absorb_vocab_box(self, article: Article, pair: LanguagePair) -> None:
+        min_word_len = pair.target.min_word_length
         for anchor in article.vocab:
             if not anchor.gloss:
                 continue
@@ -220,50 +221,52 @@ class Glossary:
                 form = form.strip().strip("*").strip()
                 if len(form) < min_word_len:
                     continue
-                self._add(Entry(term=form, gloss=anchor.gloss, source="vocabulary box",
-                                article=article.slug, article_title=article.title), pair=pair)
+                self._add(
+                    Entry(
+                        term=form,
+                        gloss=anchor.gloss,
+                        source="vocabulary box",
+                        article=article.slug,
+                        article_title=article.title,
+                    ),
+                    pair=pair,
+                )
 
-        # 3. Inline glosses.
+    def _absorb_inline_spans(self, article: Article, pair: LanguagePair) -> None:
+        target = pair.target
+        target_code = getattr(article, "target_lang", target.code)
         joiner = " " if target.word_spaced else ""
         for block in article.blocks:
             for span in block.spans:
                 if span.lang != target_code or not span.gloss or span.target:
                     continue
-                words = target.tokenize(span.text)
-                if not words:
-                    continue
-                gloss_units = pair.base.count_units(span.gloss)
-                if gloss_units <= 0:
-                    continue
-                if len(words) == 1:
-                    if gloss_units <= 2:
-                        word = words[0]
-                        if len(word) >= min_word_len and target.fold(word) not in target.folded_function_words:
-                            self._add(Entry(term=word, gloss=span.gloss, source="article",
-                                            article=article.slug, article_title=article.title), pair=pair)
-                    continue
+                self._bind_inline_span(article, pair, span, joiner=joiner)
 
-                if not pair.base.word_spaced:
-                    if len(words) <= 4 and gloss_units <= 4:
-                        phrase = joiner.join(words)
-                        self._add(Entry(term=phrase, gloss=span.gloss, source="article",
-                                        article=article.slug, article_title=article.title), pair=pair)
-                    continue
-
-                gloss_tokens = pair.base.tokenize(span.gloss)
-                bind_last = (
-                    gloss_units == 1
-                    or (gloss_units == 2 and bool(gloss_tokens) and pair.base.is_function_word(gloss_tokens[0]))
-                )
-                if bind_last:
-                    last = words[-1]
-                    if len(last) >= min_word_len and target.fold(last) not in target.folded_function_words:
-                        self._add(Entry(term=last, gloss=span.gloss, source="article",
-                                        article=article.slug, article_title=article.title), pair=pair)
-                elif 2 <= gloss_units <= 4 and len(words) >= gloss_units:
-                    phrase = joiner.join(words[-gloss_units:])
-                    self._add(Entry(term=phrase, gloss=span.gloss, source="article",
-                                    article=article.slug, article_title=article.title), pair=pair)
+    def _bind_inline_span(
+        self,
+        article: Article,
+        pair: LanguagePair,
+        span: Any,
+        *,
+        joiner: str,
+    ) -> None:
+        target = pair.target
+        words = target.tokenize(span.text)
+        gloss_units = pair.base.count_units(span.gloss)
+        if not words or gloss_units <= 0:
+            return
+        term = _select_inline_span_term(words, span.gloss, gloss_units, pair=pair, joiner=joiner)
+        if term is not None:
+            self._add(
+                Entry(
+                    term=term,
+                    gloss=span.gloss,
+                    source="article",
+                    article=article.slug,
+                    article_title=article.title,
+                ),
+                pair=pair,
+            )
 
     def _absorb_deck_word(self, word: dict) -> None:
         gloss = (word.get("gloss") or "").strip()
@@ -361,6 +364,56 @@ class Glossary:
                 for key, bucket in self.entries.items()
                 if key.startswith("w:")
             }
+
+
+def _propagate_phonetic_donors(bucket: list[Entry]) -> None:
+    """Backfill missing phonetic fields across same-surface entries in a ``w:`` bucket."""
+    by_surface: dict[str, list[Entry]] = {}
+    for item in bucket:
+        by_surface.setdefault(item.term.strip().lower(), []).append(item)
+    for group in by_surface.values():
+        if len(group) <= 1:
+            continue
+        for field_name in ("reading", "hanja", "ipa", "pronunciation_note"):
+            donor = next((getattr(item, field_name) for item in group if getattr(item, field_name)), None)
+            if not donor:
+                continue
+            for item in group:
+                if not getattr(item, field_name):
+                    setattr(item, field_name, donor)
+
+
+def _is_usable_single_word(word: str, target: Any) -> bool:
+    return len(word) >= target.min_word_length and target.fold(word) not in target.folded_function_words
+
+
+def _select_inline_span_term(
+    words: list[str],
+    gloss: str,
+    gloss_units: int,
+    *,
+    pair: LanguagePair,
+    joiner: str,
+) -> str | None:
+    """Choose the target-language word or phrase an inline gloss binds to."""
+    target = pair.target
+    if len(words) == 1:
+        if gloss_units <= 2 and _is_usable_single_word(words[0], target):
+            return words[0]
+        return None
+
+    if not pair.base.word_spaced:
+        return joiner.join(words) if len(words) <= 4 and gloss_units <= 4 else None
+
+    gloss_tokens = pair.base.tokenize(gloss)
+    bind_last = gloss_units == 1 or (
+        gloss_units == 2 and bool(gloss_tokens) and pair.base.is_function_word(gloss_tokens[0])
+    )
+    if bind_last:
+        return words[-1] if _is_usable_single_word(words[-1], target) else None
+    if 2 <= gloss_units <= 4 and len(words) >= gloss_units:
+        return joiner.join(words[-gloss_units:])
+    return None
 
 
 def normalise(text: str) -> str:

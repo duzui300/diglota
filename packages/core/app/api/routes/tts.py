@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
@@ -13,8 +12,8 @@ from ...config.panel import parse_tts_voices
 from ...net.urls import is_local_base_url, url_origin, validate_base_url
 from ...tts import (
     TTS_PRESETS,
-    default_voice_for_lang,
     probe_remote_voices,
+    resolve_voice,
     sample_sentence_for,
     synthesize_speech,
 )
@@ -29,94 +28,6 @@ from ..schemas.tts import (
 )
 
 router = APIRouter()
-
-
-def _extract_pair_roles(entry: Any) -> dict[str, str]:
-    if not isinstance(entry, dict):
-        return {}
-    roles: dict[str, str] = {}
-    for role in ("target", "base"):
-        val = entry.get(role)
-        if isinstance(val, str) and val.strip():
-            roles[role] = val.strip()[:160]
-    return roles
-
-
-def _resolve_provider_voices_map(raw_voices: Any, provider: str) -> dict[str, dict[str, str]]:
-    """Return pair -> {target, base} map supporting both flat and provider-scoped shapes."""
-    data: Any = raw_voices
-    if isinstance(raw_voices, str) and raw_voices.strip():
-        try:
-            data = json.loads(raw_voices)
-        except (ValueError, json.JSONDecodeError):
-            data = None
-    if not isinstance(data, dict):
-        return {}
-
-    merged: dict[str, dict[str, str]] = {}
-    for key, entry in data.items():
-        if not isinstance(key, str) or not key.strip():
-            continue
-        roles = _extract_pair_roles(entry)
-        if roles:
-            merged[key.strip().lower()] = roles
-
-    bucket = data.get(provider)
-    if isinstance(bucket, dict):
-        for pair_key, entry in bucket.items():
-            if not isinstance(pair_key, str) or not pair_key.strip():
-                continue
-            roles = _extract_pair_roles(entry)
-            if roles:
-                merged[pair_key.strip().lower()] = roles
-    return merged
-
-
-def _resolve_voice(
-    application: Any,
-    role: str,
-    requested_voice: str | None,
-    *,
-    pair: str | None = None,
-    lang: str | None = None,
-    provider: str | None = None,
-    remote_voices: list[dict[str, str]] | None = None,
-) -> str:
-    if requested_voice and requested_voice.strip():
-        return requested_voice.strip()
-    endpoint = application.settings.resolve_tts()
-    eff_provider = (provider or endpoint.provider or "openai_compat").strip().lower()
-    voices_map = _resolve_provider_voices_map(application.settings.tts_voices, eff_provider)
-    role_key = "base" if role == "base" else "target"
-    active_pair = application.active_pair
-    pair_id: str | None = None
-    if pair and pair.strip():
-        pair_id = pair.strip().lower()
-    elif lang and lang.strip():
-        lang_code = lang.strip().lower().split("-")[0]
-        active_lang = (
-            active_pair.base.code if role_key == "base" else active_pair.target.code
-        ).lower()
-        if lang_code == active_lang:
-            pair_id = active_pair.id.lower()
-        elif role_key == "target":
-            candidate = f"{active_pair.base.code.lower()}-{lang_code}"
-            if candidate in voices_map:
-                pair_id = candidate
-    else:
-        pair_id = active_pair.id.lower()
-
-    if pair_id:
-        pair_entry = voices_map.get(pair_id) or {}
-        if pair_entry.get(role_key):
-            return pair_entry[role_key]
-
-    eff_lang = (
-        lang.strip()
-        if lang and lang.strip()
-        else (active_pair.base.code if role_key == "base" else active_pair.target.code)
-    )
-    return default_voice_for_lang(eff_provider, eff_lang, remote_voices=remote_voices)
 
 
 def _build_tts_voices_response(
@@ -254,13 +165,15 @@ def tts_speak(body: TTSSpeakBody) -> Response:
     if not endpoint.ready:
         raise HTTPException(400, "TTS endpoint is not configured.")
 
-    voice = _resolve_voice(
-        application,
-        body.role,
-        body.voice,
+    voice = resolve_voice(
+        role=body.role,
+        requested_voice=body.voice,
+        tts_voices=application.settings.tts_voices,
+        active_pair=application.active_pair,
         pair=body.pair,
         lang=body.lang,
         provider=endpoint.provider,
+        default_provider=endpoint.provider,
     )
     cache = application.tts_cache
     result = synthesize_speech(
@@ -313,12 +226,14 @@ def tts_test(body: TTSTestBody) -> Response:
         application.active_pair.base.code if role_key == "base" else application.active_pair.target.code
     ) or "en"
     lang = (body.lang or default_lang).strip()
-    voice = _resolve_voice(
-        application,
-        role_key,
-        body.voice,
+    voice = resolve_voice(
+        role=role_key,
+        requested_voice=body.voice,
+        tts_voices=application.settings.tts_voices,
+        active_pair=application.active_pair,
         lang=lang,
         provider=provider,
+        default_provider=saved.provider,
     )
     text = (body.text or "").strip() or sample_sentence_for(lang)
 

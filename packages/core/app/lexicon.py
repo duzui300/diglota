@@ -38,6 +38,25 @@ def _clean_term(term: str) -> str:
     return cleaned or stripped
 
 
+def _normalize_lookup_terms(terms: Iterable[str], target) -> dict[str, str]:
+    folded_to_raw: dict[str, str] = {}
+    for raw in terms:
+        cleaned = _clean_term(raw)
+        if not cleaned:
+            continue
+        folded = target.fold(cleaned)
+        if folded and folded not in folded_to_raw:
+            folded_to_raw[folded] = cleaned
+    return folded_to_raw
+
+
+def _matches_inflection(raw: str, candidate: sqlite3.Row, target) -> bool:
+    if target.is_inflection(raw, str(candidate["term"])):
+        return True
+    lemma = candidate["lemma"]
+    return bool(lemma and target.is_inflection(raw, str(lemma)))
+
+
 def _strip_proclitic(folded: str, target) -> str | None:
     """Strip a profile-configured leading proclitic (e.g. French ``l'``, ``d'``)."""
     proclitics = (getattr(target, "stem_rules", None) or {}).get("strip_proclitics")
@@ -149,15 +168,7 @@ class PairLexicon:
         that matched the lexicon.
         """
         target = pair.target
-        folded_to_raw: dict[str, str] = {}
-        for raw in terms:
-            cleaned = _clean_term(raw)
-            if not cleaned:
-                continue
-            folded = target.fold(cleaned)
-            if folded and folded not in folded_to_raw:
-                folded_to_raw[folded] = cleaned
-
+        folded_to_raw = _normalize_lookup_terms(terms, target)
         if not folded_to_raw:
             return {}
 
@@ -172,57 +183,81 @@ class PairLexicon:
                 self._batch_query_column("lemma_folded", remaining, hits)
             # 2b. Proclitic-stripped folded surface/lemma (e.g. French l'eau, d'été)
             if remaining:
-                bare_to_originals: dict[str, list[str]] = {}
-                for folded in remaining:
-                    bare = _strip_proclitic(folded, target)
-                    if bare:
-                        bare_to_originals.setdefault(bare, []).append(folded)
-                if bare_to_originals:
-                    bare_remaining = {bare: bare for bare in bare_to_originals}
-                    bare_hits: dict[str, Entry] = {}
-                    self._batch_query_column("folded", bare_remaining, bare_hits)
-                    if bare_remaining:
-                        self._batch_query_column("lemma_folded", bare_remaining, bare_hits)
-                    for bare_key, entry in bare_hits.items():
-                        bare = bare_key[2:]
-                        for orig_folded in bare_to_originals.get(bare, ()):
-                            if orig_folded in remaining:
-                                hits[f"w:{orig_folded}"] = entry
-                                remaining.pop(orig_folded, None)
+                self._batch_query_proclitics(remaining, hits, target)
             # 3. Inflection-guarded stem matches
             if remaining:
-                stem_map: dict[str, list[tuple[str, str]]] = {}
-                for folded, raw in remaining.items():
-                    stem = target.stem(raw)
-                    if len(stem) >= target.min_stem_length:
-                        stem_map.setdefault(stem, []).append((folded, raw))
-
-                stems = list(stem_map.keys())
-                for start in range(0, len(stems), _SQLITE_IN_BATCH):
-                    chunk = stems[start : start + _SQLITE_IN_BATCH]
-                    placeholders = ",".join("?" for _ in chunk)
-                    rows = self._conn.execute(
-                        f"SELECT {self._select_cols}, stem FROM entries "
-                        f"WHERE stem IN ({placeholders}) ORDER BY freq_rank ASC, id ASC",
-                        chunk,
-                    ).fetchall()
-                    by_stem: dict[str, list[sqlite3.Row]] = {}
-                    for row in rows:
-                        by_stem.setdefault(str(row["stem"]), []).append(row)
-                    for stem_key, forms in ((s, stem_map[s]) for s in chunk if s in by_stem):
-                        candidates = by_stem[stem_key]
-                        for folded, raw in forms:
-                            key = f"w:{folded}"
-                            if key in hits:
-                                continue
-                            for candidate in candidates:
-                                if target.is_inflection(raw, str(candidate["term"])) or (
-                                    candidate["lemma"]
-                                    and target.is_inflection(raw, str(candidate["lemma"]))
-                                ):
-                                    hits[key] = _row_to_entry(candidate, self._optional_cols)
-                                    break
+                self._batch_query_stems(remaining, hits, target)
         return hits
+
+    def _batch_query_proclitics(
+        self,
+        remaining: dict[str, str],
+        hits: dict[str, Entry],
+        target,
+    ) -> None:
+        bare_to_originals: dict[str, list[str]] = {}
+        for folded in remaining:
+            bare = _strip_proclitic(folded, target)
+            if bare:
+                bare_to_originals.setdefault(bare, []).append(folded)
+        if not bare_to_originals:
+            return
+
+        bare_remaining = {bare: bare for bare in bare_to_originals}
+        bare_hits: dict[str, Entry] = {}
+        self._batch_query_column("folded", bare_remaining, bare_hits)
+        if bare_remaining:
+            self._batch_query_column("lemma_folded", bare_remaining, bare_hits)
+        for bare_key, entry in bare_hits.items():
+            for orig_folded in bare_to_originals.get(bare_key[2:], ()):
+                if orig_folded in remaining:
+                    hits[f"w:{orig_folded}"] = entry
+                    remaining.pop(orig_folded, None)
+
+    def _batch_query_stems(
+        self,
+        remaining: dict[str, str],
+        hits: dict[str, Entry],
+        target,
+    ) -> None:
+        stem_map: dict[str, list[tuple[str, str]]] = {}
+        for folded, raw in remaining.items():
+            stem = target.stem(raw)
+            if len(stem) >= target.min_stem_length:
+                stem_map.setdefault(stem, []).append((folded, raw))
+
+        stems = list(stem_map.keys())
+        for start in range(0, len(stems), _SQLITE_IN_BATCH):
+            chunk = stems[start : start + _SQLITE_IN_BATCH]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self._conn.execute(
+                f"SELECT {self._select_cols}, stem FROM entries "
+                f"WHERE stem IN ({placeholders}) ORDER BY freq_rank ASC, id ASC",
+                chunk,
+            ).fetchall()
+            by_stem: dict[str, list[sqlite3.Row]] = {}
+            for row in rows:
+                by_stem.setdefault(str(row["stem"]), []).append(row)
+            for stem_key in chunk:
+                candidates = by_stem.get(stem_key)
+                if candidates:
+                    self._match_stem_candidates(stem_map[stem_key], candidates, target, hits)
+
+    def _match_stem_candidates(
+        self,
+        forms: list[tuple[str, str]],
+        candidates: list[sqlite3.Row],
+        target,
+        hits: dict[str, Entry],
+    ) -> None:
+        for folded, raw in forms:
+            key = f"w:{folded}"
+            if key in hits:
+                continue
+            for candidate in candidates:
+                if _matches_inflection(raw, candidate, target):
+                    hits[key] = _row_to_entry(candidate, self._optional_cols)
+                    break
 
     def _batch_query_column(
         self,

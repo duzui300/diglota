@@ -99,11 +99,140 @@ def _resolve_import_source(
 
 
 @dataclass
-class _ExtractedPayload:
+class ExtractedSource:
     extracted: dict[str, Any]
     final_url: str
     default_source_note: str | None
     hash_payload: str
+
+
+_ExtractedPayload = ExtractedSource
+
+
+def _extract_text_source(
+    resolved_source: TextSource,
+    *,
+    resolved_pair: LanguagePair,
+    min_words: int | None,
+    effective_title_hint: str | None,
+    progress: Any,
+    blocks_fn: Any,
+) -> ExtractedSource:
+    if progress is not None:
+        progress.step("Reading what you pasted", done=1, total=1)
+    kwargs: dict[str, Any] = {
+        "pair": resolved_pair,
+        "strip_headline": not bool(effective_title_hint),
+        "title_hint": effective_title_hint,
+    }
+    if min_words is not None:
+        kwargs["min_words"] = min_words
+    extracted = call_compat(blocks_fn, resolved_source.text, **kwargs)
+    return ExtractedSource(
+        extracted=extracted,
+        final_url=(resolved_source.source_url or "").strip(),
+        default_source_note="pasted text",
+        hash_payload=resolved_source.text,
+    )
+
+
+def _extract_html_source(
+    resolved_source: HtmlSource,
+    *,
+    resolved_pair: LanguagePair,
+    min_words: int | None,
+    progress: Any,
+    extract_fn: Any,
+) -> ExtractedSource:
+    if progress is not None:
+        progress.check()
+        progress.step("Reading the article", done=1, total=1)
+    kwargs: dict[str, Any] = {"pair": resolved_pair}
+    if min_words is not None:
+        kwargs["min_words"] = min_words
+    extracted = call_compat(extract_fn, resolved_source.html, **kwargs)
+    return ExtractedSource(
+        extracted=extracted,
+        final_url=(resolved_source.source_url or extracted.get("canonical_url") or "").strip(),
+        default_source_note="browser capture",
+        hash_payload=resolved_source.html,
+    )
+
+
+def _extract_url_source(
+    resolved_source: UrlSource,
+    *,
+    proxy: str | None,
+    resolved_pair: LanguagePair,
+    progress: Any,
+    fetch_fn: Any,
+    extract_fn: Any,
+) -> ExtractedSource:
+    if not resolved_source.url.strip():
+        raise ImportError_("no article to import: give a link or paste the text")
+    if progress is not None:
+        progress.step("Fetching the page", done=0, total=1)
+    html_text, fetched_url = fetch_fn(
+        resolved_source.url, proxy=proxy, accept_language=resolved_pair.accept_language
+    )
+    if progress is not None:
+        progress.check()
+        progress.step("Reading the article", done=1)
+    extracted = call_compat(extract_fn, html_text, pair=resolved_pair)
+    return ExtractedSource(
+        extracted=extracted,
+        final_url=(fetched_url or extracted.get("canonical_url") or "").strip(),
+        default_source_note=None,
+        hash_payload="",
+    )
+
+
+def extract_import_source(
+    resolved_source: ImportSource,
+    *,
+    pair: LanguagePair,
+    proxy: str | None = None,
+    min_words: int | None = None,
+    title_hint: str | None = None,
+    progress: Any = None,
+    wrap_fetch_errors: bool = False,
+    fetch_fn: Any = None,
+    extract_fn: Any = None,
+    blocks_fn: Any = None,
+) -> ExtractedSource:
+    """Extract structured blocks and metadata from a TextSource, HtmlSource, or UrlSource."""
+    effective_title_hint = (title_hint if title_hint is not None else resolved_source.title_hint) or None
+    try:
+        if isinstance(resolved_source, TextSource):
+            return _extract_text_source(
+                resolved_source,
+                resolved_pair=pair,
+                min_words=min_words,
+                effective_title_hint=effective_title_hint,
+                progress=progress,
+                blocks_fn=blocks_fn or _seam("blocks_from_text", blocks_from_text),
+            )
+        resolved_extract = extract_fn or _seam("extract_article", extract_article)
+        if isinstance(resolved_source, HtmlSource):
+            return _extract_html_source(
+                resolved_source,
+                resolved_pair=pair,
+                min_words=min_words,
+                progress=progress,
+                extract_fn=resolved_extract,
+            )
+        return _extract_url_source(
+            resolved_source,
+            proxy=proxy,
+            resolved_pair=pair,
+            progress=progress,
+            fetch_fn=fetch_fn or _seam("fetch_url", fetch_url),
+            extract_fn=resolved_extract,
+        )
+    except FetchError as exc:
+        if wrap_fetch_errors:
+            raise ImportError_.from_fetch_error(exc) from None
+        raise
 
 
 def _extract_source(
@@ -114,67 +243,15 @@ def _extract_source(
     min_words: int,
     effective_title_hint: str | None,
     progress: Any,
-) -> _ExtractedPayload:
-    if isinstance(resolved_source, TextSource):
-        progress.step("Reading what you pasted", done=1, total=1)
-        blocks_fn = _seam("blocks_from_text", blocks_from_text)
-        try:
-            extracted = call_compat(
-                blocks_fn,
-                resolved_source.text,
-                min_words=min_words,
-                pair=resolved_pair,
-                strip_headline=not bool(effective_title_hint),
-                title_hint=effective_title_hint,
-            )
-        except FetchError as exc:
-            raise ImportError_.from_fetch_error(exc) from None
-        return _ExtractedPayload(
-            extracted=extracted,
-            final_url=(resolved_source.source_url or "").strip(),
-            default_source_note="pasted text",
-            hash_payload=resolved_source.text,
-        )
-
-    extract_fn = _seam("extract_article", extract_article)
-    if isinstance(resolved_source, HtmlSource):
-        progress.check()
-        progress.step("Reading the article", done=1, total=1)
-        try:
-            extracted = call_compat(
-                extract_fn, resolved_source.html, pair=resolved_pair, min_words=min_words
-            )
-        except FetchError as exc:
-            raise ImportError_.from_fetch_error(exc) from None
-        return _ExtractedPayload(
-            extracted=extracted,
-            final_url=(resolved_source.source_url or extracted.get("canonical_url") or "").strip(),
-            default_source_note="browser capture",
-            hash_payload=resolved_source.html,
-        )
-
-    if not resolved_source.url.strip():
-        raise ImportError_("no article to import: give a link or paste the text")
-    progress.step("Fetching the page", done=0, total=1)
-    fetch_fn = _seam("fetch_url", fetch_url)
-    try:
-        html_text, final_url = fetch_fn(
-            resolved_source.url, proxy=settings.proxy, accept_language=resolved_pair.accept_language
-        )
-    except FetchError as exc:
-        raise ImportError_.from_fetch_error(exc) from None
-
-    progress.check()
-    progress.step("Reading the article", done=1)
-    try:
-        extracted = call_compat(extract_fn, html_text, pair=resolved_pair)
-    except FetchError as exc:
-        raise ImportError_.from_fetch_error(exc) from None
-    return _ExtractedPayload(
-        extracted=extracted,
-        final_url=final_url,
-        default_source_note=None,
-        hash_payload="",
+) -> ExtractedSource:
+    return extract_import_source(
+        resolved_source,
+        pair=resolved_pair,
+        proxy=settings.proxy,
+        min_words=min_words,
+        title_hint=effective_title_hint,
+        progress=progress,
+        wrap_fetch_errors=True,
     )
 
 
