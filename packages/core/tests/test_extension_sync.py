@@ -2348,6 +2348,14 @@ const readerSrc = fs.readFileSync(path.join(root, 'packages/ui/static/js/views/r
 const proseRendererSrc = fs.readFileSync(path.join(root, 'packages/ui/static/js/views/reader/prose-renderer.js'), 'utf8');
 assert.ok(proseRendererSrc.includes('f.hanja'), 'renderRail must display f.hanja');
 assert.ok(proseRendererSrc.includes('data-save-hanja='), 'renderRail must bind data-save-hanja');
+assert.ok(
+  /import\s*\{[^}]*\bdefaultFocusItemHtml\b[^}]*\}\s*from\s*['"]\.\/reader\/prose-renderer\.js['"]/.test(readerSrc),
+  'reader.js must import defaultFocusItemHtml from prose-renderer.js',
+);
+assert.ok(
+  readerSrc.includes('renderFocusItem: defaultFocusItemHtml'),
+  'reader.js must pass defaultFocusItemHtml to renderRail',
+);
 assert.ok(readerSrc.includes('hanja: button.dataset.saveHanja || null'), 'save handler must send hanja');
 
 // 3. capture.js strips <rt> and <rp> from selectionText and fallbackText, with safe fallback
