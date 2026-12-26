@@ -12,7 +12,7 @@ import {
   setPreferOnlineBrowserVoices,
   targetName,
 } from '../../lib/language.js';
-import { clearPrefetchCache, ensureVoicesLoaded, refreshVoices } from '../../lib/speech.js';
+import { clearPrefetchCache, effectiveProviderForRole, ensureVoicesLoaded, refreshVoices } from '../../lib/speech.js';
 import { DEFAULT_REMOTE_VOICES, browserAutoLabel, fillGroupedSelect } from '../../lib/voice-picker.js';
 import { getKokoroPairSupport } from './neural-panel.js';
 import { isRemoteProvider, setTtsTestResult } from './presets.js';
@@ -107,14 +107,22 @@ function resolveSavedVoiceMap(ttsVoices, provider, pairId) {
   return ttsVoices[pairId] || ttsVoices[pairKey] || {};
 }
 
+function providerUsesBrowserVoices(provider, pair) {
+  return effectiveProviderForRole('target', pair, provider) === 'browser'
+    || effectiveProviderForRole('base', pair, provider) === 'browser';
+}
+
 function resolveInitialRoleValues({ tts, provider, activePair, preserveSelection, targetSel, baseSel }) {
-  const savedMap = resolveSavedVoiceMap(tts?.voices, provider, activePair?.id);
+  const targetProvider = effectiveProviderForRole('target', activePair, provider);
+  const baseProvider = effectiveProviderForRole('base', activePair, provider);
+  const targetSavedMap = resolveSavedVoiceMap(tts?.voices, targetProvider, activePair?.id);
+  const baseSavedMap = resolveSavedVoiceMap(tts?.voices, baseProvider, activePair?.id);
   const savedTarget = (preserveSelection && targetSel.value)
     ? targetSel.value
-    : (savedMap.target || getVoiceOverride('target', activePair?.id, provider) || '');
+    : (targetSavedMap.target || getVoiceOverride('target', activePair?.id, targetProvider) || '');
   const savedBase = (preserveSelection && baseSel.value)
     ? baseSel.value
-    : (savedMap.base || getVoiceOverride('base', activePair?.id, provider) || '');
+    : (baseSavedMap.base || getVoiceOverride('base', activePair?.id, baseProvider) || '');
   return { savedTarget, savedBase };
 }
 
@@ -216,9 +224,10 @@ export async function populateVoiceSelects(
   const browserOptsEl = $('#settings-tts-browser-options');
   if (!targetSel || !baseSel) return [];
 
-  if (refreshBtn) refreshBtn.hidden = provider !== 'browser';
+  const usesBrowserVoices = providerUsesBrowserVoices(provider, activePair);
+  if (refreshBtn) refreshBtn.hidden = !usesBrowserVoices;
   if (checkBtn) checkBtn.hidden = !isRemoteProvider(provider);
-  if (browserOptsEl) browserOptsEl.hidden = provider !== 'browser';
+  if (browserOptsEl) browserOptsEl.hidden = !usesBrowserVoices;
 
   const { savedTarget, savedBase } = resolveInitialRoleValues({
     tts,
@@ -350,14 +359,24 @@ export function wireConnectionCheck({ getSelectedProvider, probeCandidateVoices,
   });
 }
 
-export function bindLiveVoicesChanged({ targetSel, getSelectedProvider, onBrowserVoicesChanged, onDisconnect }) {
+export function bindLiveVoicesChanged({
+  targetSel,
+  getSelectedProvider,
+  getCurrentPair = null,
+  onBrowserVoicesChanged,
+  onDisconnect,
+}) {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   const onChanged = () => {
     if (!targetSel || targetSel.isConnected === false || $('#set-tts-target-voice') !== targetSel) {
       onDisconnect?.();
       return;
     }
-    if (getSelectedProvider() === 'browser') {
+    const provider = getSelectedProvider();
+    const usesBrowserVoices = typeof getCurrentPair === 'function'
+      ? providerUsesBrowserVoices(provider, getCurrentPair())
+      : (provider === 'browser' || provider === 'browser_neural');
+    if (usesBrowserVoices) {
       onBrowserVoicesChanged();
     }
   };
@@ -375,10 +394,12 @@ export function wireVoiceUtilityControls({ tts, getSelectedProvider, getCurrentP
     preferOnlineToggle.addEventListener('change', () => {
       setPreferOnlineBrowserVoices(preferOnlineToggle.checked);
       refreshVoices();
-      if (getSelectedProvider() === 'browser') {
-        populateVoiceSelects('browser', {
+      const provider = getSelectedProvider();
+      const activePair = getCurrentPair();
+      if (providerUsesBrowserVoices(provider, activePair)) {
+        populateVoiceSelects(provider, {
           tts,
-          activePair: getCurrentPair(),
+          activePair,
           remoteVoices: getRemoteVoices(),
           waitForVoices: false,
           preserveSelection: true,
@@ -395,17 +416,19 @@ export function wireVoiceUtilityControls({ tts, getSelectedProvider, getCurrentP
         async () => {
           refreshVoices();
           const provider = getSelectedProvider();
+          const activePair = getCurrentPair();
           const voices = await populateVoiceSelects(provider, {
             tts,
-            activePair: getCurrentPair(),
+            activePair,
             remoteVoices: getRemoteVoices(),
             waitForVoices: true,
             preserveSelection: true,
             timeoutMs: 1200,
           });
-          if (ttsTestResult && provider === 'browser') {
-            if (voices.length) {
-              const msg = `Found ${voices.length} browser voice${voices.length === 1 ? '' : 's'}.`;
+          if (ttsTestResult && providerUsesBrowserVoices(provider, activePair)) {
+            const browserVoices = provider === 'browser' ? voices : readImmediateBrowserVoices().voices;
+            if (browserVoices.length) {
+              const msg = `Found ${browserVoices.length} browser voice${browserVoices.length === 1 ? '' : 's'}.`;
               setTtsTestResult(ttsTestResult, `✓ ${msg}`, { kind: 'ok', politeness: 'polite', spokenText: msg });
             } else {
               const errMsg = 'Browser still reported 0 Web Speech voices.';

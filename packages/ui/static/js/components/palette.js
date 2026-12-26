@@ -218,10 +218,12 @@ function buildActions() {
       {
         id: 'act-read-aloud',
         category: 'actions',
-        title: reader.active ? 'Pause read aloud' : 'Read article aloud',
+        title: reader.loading
+          ? 'Cancel loading read aloud'
+          : (reader.active ? 'Pause read aloud' : (reader.paused ? 'Resume read aloud' : 'Read article aloud')),
         sub: 'Toggle sentence-by-sentence audio playback',
         meta: 'R',
-        keywords: 'audio speech listen tts play pause read aloud',
+        keywords: 'audio speech listen tts play pause cancel stop resume read aloud',
         run: () => { toggleReading(); },
       },
       {

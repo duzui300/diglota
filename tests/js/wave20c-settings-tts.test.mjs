@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { clearRecentErrors, getRecentErrors } from '../../packages/ui/static/js/lib/diag.js';
 import { DEFAULT_PAIR } from '../../packages/ui/static/js/lib/default-pair.js';
-import { hydrateLanguage, setVoiceOverrides } from '../../packages/ui/static/js/lib/language.js';
+import { hydrateLanguage, pickVoiceFor, setVoiceOverrides } from '../../packages/ui/static/js/lib/language.js';
 import {
   resetBrowserNeuralForTests,
   setBrowserNeuralWorkerFactory,
@@ -26,6 +26,7 @@ import {
   syncNeuralPanel,
 } from '../../packages/ui/static/js/modals/settings-tts/neural-panel.js';
 import { playPreviewBlob } from '../../packages/ui/static/js/modals/settings-tts/preview.js';
+import { bindLiveVoicesChanged } from '../../packages/ui/static/js/modals/settings-tts/voices.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -132,6 +133,10 @@ function createFakeTtsDom({ provider = 'openai', baseUrl = '', model = '', apiKe
   const testResult = createNode('div', { id: 'settings-tts-test-result', hidden: true });
   const voiceNote = createNode('div', { id: 'settings-tts-voice-note', hidden: true });
   const checkConnBtn = createNode('button', { id: 'settings-tts-check-connection', textContent: 'Check connection' });
+  const refreshVoicesBtn = createNode('button', { id: 'settings-tts-refresh-voices', textContent: 'Refresh voices' });
+  const browserOptsEl = createNode('div', { id: 'settings-tts-browser-options' });
+  const preferOnlineToggle = createNode('input', { id: 'set-tts-prefer-online' });
+  preferOnlineToggle.checked = false;
   const testBtn = createNode('button', { id: 'settings-tts-test', textContent: 'Test voice' });
   const previewTargetBtn = createNode('button', { id: 'settings-tts-preview-target', textContent: 'Preview' });
   const previewBaseBtn = createNode('button', { id: 'settings-tts-preview-base', textContent: 'Preview' });
@@ -165,6 +170,9 @@ function createFakeTtsDom({ provider = 'openai', baseUrl = '', model = '', apiKe
     '#settings-tts-test-result': testResult,
     '#settings-tts-voice-note': voiceNote,
     '#settings-tts-check-connection': checkConnBtn,
+    '#settings-tts-refresh-voices': refreshVoicesBtn,
+    '#settings-tts-browser-options': browserOptsEl,
+    '#set-tts-prefer-online': preferOnlineToggle,
     '#settings-tts-test': testBtn,
     '#settings-tts-preview-target': previewTargetBtn,
     '#settings-tts-preview-base': previewBaseBtn,
@@ -196,6 +204,9 @@ function createFakeTtsDom({ provider = 'openai', baseUrl = '', model = '', apiKe
     testResult,
     voiceNote,
     checkConnBtn,
+    refreshVoicesBtn,
+    browserOptsEl,
+    preferOnlineToggle,
     previewTargetBtn,
     previewBaseBtn,
     neuralStatus,
@@ -585,6 +596,119 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       globalThis.document = prevDoc;
       globalThis.window = prevWin;
       globalThis.SpeechSynthesisUtterance = prevUtterance;
+      resetBrowserNeuralForTests();
+    }
+  });
+
+  it('persists, hydrates, and refreshes hybrid Kokoro fallback voices in the browser bucket consistently', async () => {
+    hydrateLanguage({ active: 'en-ja', pairs: [DEFAULT_PAIR, EN_JA_PAIR, DE_JA_PAIR] });
+    setVoiceOverrides({}, { persist: false });
+    resetBrowserNeuralForTests();
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+
+    // ttsSectionHtml keeps browser options & refresh button visible on hybrid (en-ja) and unsupported (de-ja) pairs,
+    // and hides them on fully Kokoro-supported (en-es) pairs.
+    const hybridHtml = ttsSectionHtml({ provider: 'browser_neural', ready: true, voices: {} }, null, EN_JA_PAIR);
+    assert.ok(hybridHtml.includes('id="settings-tts-browser-options" class="settings-browser-options" >'));
+    assert.ok(hybridHtml.includes('id="settings-tts-refresh-voices" >Refresh voices</button>'));
+
+    const supportedHtml = ttsSectionHtml({ provider: 'browser_neural', ready: true, voices: {} }, null, DEFAULT_PAIR);
+    assert.ok(supportedHtml.includes('id="settings-tts-browser-options" class="settings-browser-options" hidden>'));
+    assert.ok(supportedHtml.includes('id="settings-tts-refresh-voices" hidden>Refresh voices</button>'));
+
+    const browserVoices = [
+      { name: 'Google 日本語', voiceURI: 'Google 日本語', lang: 'ja-JP', localService: false },
+      { name: 'Kyoko', voiceURI: 'Kyoko', lang: 'ja-JP', localService: true },
+    ];
+    let voicesChangedCb = null;
+    const fake = createFakeTtsDom({ provider: 'browser_neural' });
+    globalThis.document = fake.doc;
+    globalThis.window = Object.assign(new EventTarget(), {
+      speechSynthesis: {
+        getVoices: () => browserVoices,
+        speak: () => {},
+        cancel: () => {},
+        addEventListener: (evt, fn) => { if (evt === 'voiceschanged') voicesChangedCb = fn; },
+        removeEventListener: (evt, fn) => { if (evt === 'voiceschanged' && voicesChangedCb === fn) voicesChangedCb = null; },
+      },
+    });
+
+    try {
+      const tts = {
+        provider: 'browser_neural',
+        ready: true,
+        voices: {
+          browser: { 'en-ja': { target: 'Kyoko' } },
+          browser_neural: { 'en-ja': { base: 'af_heart' } },
+        },
+      };
+      const handle = wireTtsSection({
+        tts,
+        activePair: EN_JA_PAIR,
+        ttsVoicesPayload: null,
+      });
+
+      // Wait a tick for initial populateVoiceSelects
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Split-bucket hydration: target from browser bucket, base from browser_neural bucket
+      assert.equal(fake.targetSel.value, 'Kyoko');
+      assert.equal(fake.baseSel.value, 'af_heart');
+      assert.equal(fake.refreshVoicesBtn.hidden, false);
+      assert.equal(fake.browserOptsEl.hidden, false);
+
+      // Saving persists target (ja) in browser bucket and base (en) in browser_neural bucket
+      fake.targetSel.value = 'Kyoko';
+      fake.baseSel.value = 'af_bella';
+      const saved = handle.readValues(EN_JA_PAIR);
+      assert.equal(saved.tts_voices.browser['en-ja'].target, 'Kyoko');
+      assert.equal(saved.tts_voices.browser_neural['en-ja'].base, 'af_bella');
+      assert.equal(saved.tts_voices.browser_neural['en-ja'].target, undefined);
+
+      // Runtime Web Speech playback pickVoiceFor aligns with the saved browser bucket override
+      const pickedTarget = pickVoiceFor(browserVoices, 'target', null, EN_JA_PAIR);
+      assert.equal(pickedTarget?.name, 'Kyoko');
+
+      // Refresh voices reports the browser voice count (2), not the Kokoro list length
+      await fake.refreshVoicesBtn.trigger('click');
+      assert.match(fake.testResult.textContent, /Found 2 browser voices\./);
+
+      // Toggling prefer-online repopulates selects under browser_neural on hybrid pair
+      fake.preferOnlineToggle.checked = true;
+      await fake.preferOnlineToggle.trigger('change');
+      assert.match(fake.targetSel.innerHTML, /prefer online browser voice/i);
+
+      // Live voiceschanged refreshes fallback select when new OS voices arrive under browser_neural
+      browserVoices.push({ name: 'Otoya', voiceURI: 'Otoya', lang: 'ja-JP', localService: true });
+      assert.equal(typeof voicesChangedCb, 'function');
+      voicesChangedCb();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.match(fake.targetSel.innerHTML, /Otoya/);
+      assert.equal(fake.targetSel.value, 'Kyoko');
+
+      // Switching to fully Kokoro-supported pair hides browser utility controls
+      handle.onPairChanged(DEFAULT_PAIR);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(fake.refreshVoicesBtn.hidden, true);
+      assert.equal(fake.browserOptsEl.hidden, true);
+
+      handle.cleanup();
+
+      // bindLiveVoicesChanged safe fallback when getCurrentPair is omitted
+      let refreshCount = 0;
+      const fallbackBinding = bindLiveVoicesChanged({
+        targetSel: fake.targetSel,
+        getSelectedProvider: () => 'browser_neural',
+        onBrowserVoicesChanged: () => { refreshCount += 1; },
+      });
+      fallbackBinding.onChanged();
+      assert.equal(refreshCount, 1);
+      fallbackBinding.unbind();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      setVoiceOverrides({}, { persist: false });
       resetBrowserNeuralForTests();
     }
   });

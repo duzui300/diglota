@@ -173,7 +173,7 @@ document.addEventListener('keydown', (event) => {
       closeVoicesPopover({ restoreFocus: true });
       return;
     }
-    if (reader.active || reader.paused) { stopReading(); return; }
+    if (reader.open) { stopReading(); return; }
   }
 
   if ((event.shiftKey && event.key === 'F10')

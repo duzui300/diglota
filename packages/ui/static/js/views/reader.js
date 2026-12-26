@@ -221,7 +221,7 @@ function hasHiddenAdaptiveRuby(wordEl) {
 function openWordLookup(wordEl, slug, pair) {
   const word = wordEl.dataset.word;
   if (!word) return;
-  if (speechReader.active) pauseReading();
+  if (speechReader.engaged) pauseReading();
   const { text: sentence, runs: contextRuns } = sentenceContextAround(wordEl);
   lookupWord(word, sentence, slug, wordEl, readerState.saved, {
     onSaved: applySavedWordToProse,

@@ -535,3 +535,114 @@ describe('Wave 25.2c: speech-reader decomposition & single-source presenter', ()
     ]);
   });
 });
+
+describe('Wave 25.3: shared reader state helpers & per-role effectiveProviderForRole', () => {
+  it('exposes reader.open, reader.engaged, isReaderOpen, and isReaderEngaged across all states and plain stubs', async () => {
+    const speechMod = await import('../../packages/ui/static/js/lib/speech.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+    assert.equal(speechMod.isReaderOpen, readerMod.isReaderOpen);
+    assert.equal(speechMod.isReaderEngaged, readerMod.isReaderEngaged);
+
+    stopReading({ announceStatus: false });
+    assert.equal(reader.state, 'idle');
+    assert.equal(reader.open, false);
+    assert.equal(reader.engaged, false);
+    assert.equal(speechMod.isReaderOpen(), false);
+    assert.equal(speechMod.isReaderEngaged(), false);
+
+    reader.state = 'loading';
+    assert.equal(reader.active, false);
+    assert.equal(reader.loading, true);
+    assert.equal(reader.open, true);
+    assert.equal(reader.engaged, true);
+    assert.equal(speechMod.isReaderOpen(), true);
+    assert.equal(speechMod.isReaderEngaged(), true);
+
+    reader.state = 'playing';
+    assert.equal(reader.active, true);
+    assert.equal(reader.open, true);
+    assert.equal(reader.engaged, true);
+
+    reader.state = 'paused';
+    assert.equal(reader.paused, true);
+    assert.equal(reader.open, true);
+    assert.equal(reader.engaged, false);
+    assert.equal(speechMod.isReaderOpen(), true);
+    assert.equal(speechMod.isReaderEngaged(), false);
+
+    // Plain object test stubs lacking state/open/engaged getters
+    assert.equal(speechMod.isReaderOpen(null), false);
+    assert.equal(speechMod.isReaderEngaged(null), false);
+    assert.equal(speechMod.isReaderOpen({ active: true, paused: false }), true);
+    assert.equal(speechMod.isReaderEngaged({ active: true, paused: false }), true);
+    assert.equal(speechMod.isReaderOpen({ active: false, paused: true }), true);
+    assert.equal(speechMod.isReaderEngaged({ active: false, paused: true }), false);
+    assert.equal(speechMod.isReaderOpen({ active: false, loading: true, paused: false }), true);
+    assert.equal(speechMod.isReaderEngaged({ active: false, loading: true, paused: false }), true);
+    assert.equal(speechMod.isReaderOpen({ state: 'loading' }), true);
+    assert.equal(speechMod.isReaderEngaged({ state: 'loading' }), true);
+    assert.equal(speechMod.isReaderOpen({ state: 'idle' }), false);
+    assert.equal(speechMod.isReaderEngaged({ state: 'paused' }), false);
+
+    stopReading({ announceStatus: false });
+  });
+
+  it('restarts playback from setReadTargetOnly while loading and checks Escape/word-lookup guards', async () => {
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+    resetBrowserNeuralForTests();
+    setLanguagePair(EN_ES);
+    syncTtsConfig({ provider: 'browser_neural', ready: true });
+
+    const s1 = new FakeEl('span', ['sent'], '', [
+      new FakeEl('span', ['en'], 'Hello '),
+      new FakeEl('span', ['es'], 'mundo.'),
+    ]);
+    registerReaderPresenter({
+      getSentences: () => [s1],
+      getSentenceRuns: (sent, { targetOnly }) => (targetOnly
+        ? [{ role: 'target', text: 'mundo.', nodes: [sent.children[1]] }]
+        : [
+            { role: 'base', text: 'Hello', nodes: [sent.children[0]] },
+            { role: 'target', text: 'mundo.', nodes: [sent.children[1]] },
+          ]),
+    });
+
+    readerMod.setReadTargetOnly(false);
+    const prevToken = reader.token;
+    const playPromise = readAloud(s1);
+    await waitFor(() => reader.state === 'loading');
+    const loadingToken = reader.token;
+    assert.ok(loadingToken > prevToken);
+
+    // Toggling targetOnly while loading must restart readAloud (bumping reader.token)
+    readerMod.setReadTargetOnly(true);
+    assert.ok(reader.token > loadingToken);
+    assert.equal(reader.targetOnly, true);
+
+    stopReading({ announceStatus: false });
+    await playPromise;
+    readerMod.setReadTargetOnly(false);
+    registerReaderPresenter(null);
+
+    // Verify main.js Escape guard and reader.js word lookup guard use open/engaged
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/main.js'), 'utf8');
+    const readerViewSrc = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/views/reader.js'), 'utf8');
+    assert.ok(mainSrc.includes('if (reader.open) { stopReading(); return; }'));
+    assert.ok(readerViewSrc.includes('if (speechReader.engaged) pauseReading();'));
+  });
+
+  it('supports provider strings and { provider, ready } config objects in effectiveProviderForRole', async () => {
+    const voicePickerMod = await import('../../packages/ui/static/js/lib/voice-picker.js');
+    const engineMod = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    assert.equal(voicePickerMod.effectiveProviderForRole, engineMod.effectiveProviderForRole);
+
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'browser_neural'), 'browser');
+    assert.equal(voicePickerMod.effectiveProviderForRole('base', EN_DE, 'browser_neural'), 'browser_neural');
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, 'browser_neural'), 'browser_neural');
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'browser'), 'browser');
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'kokoro'), 'kokoro');
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, { provider: 'kokoro', ready: false }), 'browser');
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, { provider: 'kokoro', ready: true }), 'kokoro');
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, { provider: 'browser_neural', ready: true }), 'browser');
+  });
+});

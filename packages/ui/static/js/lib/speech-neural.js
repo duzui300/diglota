@@ -223,11 +223,25 @@ export function isNeuralRoleSupported(role = 'target', pair = null) {
   return isKokoroLangSupported(lang);
 }
 
-export function effectiveProviderForRole(role = 'target', pair = null) {
-  if (!useNeuralTts() || !isNeuralRoleSupported(role, pair)) {
+export function effectiveProviderForRole(role = 'target', pair = null, providerOrConfig = null) {
+  if (providerOrConfig == null) {
+    if (!useNeuralTts() || !isNeuralRoleSupported(role, pair)) {
+      return 'browser';
+    }
+    return ttsConfig.provider;
+  }
+  const isObj = typeof providerOrConfig === 'object';
+  const rawProvider = isObj ? providerOrConfig.provider : providerOrConfig;
+  const provider = String(rawProvider || 'browser').trim().toLowerCase() || 'browser';
+  if (provider === 'browser' || (isObj && providerOrConfig.ready === false)) {
     return 'browser';
   }
-  return ttsConfig.provider;
+  if (provider === 'browser_neural') {
+    const effectivePair = currentPair(pair);
+    const lang = role === 'base' ? baseCode(effectivePair) : targetCode(effectivePair);
+    return isKokoroLangSupported(lang) ? 'browser_neural' : 'browser';
+  }
+  return provider;
 }
 
 function applyAudioPlaybackRate(audio, role, rateMultiplier, pair) {

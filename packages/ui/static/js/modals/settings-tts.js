@@ -7,7 +7,7 @@ import {
   subscribeBrowserNeuralState,
 } from '../lib/browser-neural-tts.js';
 import { getVoiceOverrides, setVoiceOverride } from '../lib/language.js';
-import { subscribeVoicesChanged } from '../lib/speech.js';
+import { effectiveProviderForRole, subscribeVoicesChanged } from '../lib/speech.js';
 import { syncNeuralPanel, wireNeuralModelControls } from './settings-tts/neural-panel.js';
 import {
   TTS_PRESETS,
@@ -68,8 +68,10 @@ function readTtsSectionValues(provider, pair) {
   const ttsKey = $('#set-tts-key')?.value.trim();
   if (ttsKey) result.tts_api_key = ttsKey;
   else if (!remote && !result.tts_base_url) result.tts_api_key = '';
-  setVoiceOverride('target', $('#set-tts-target-voice')?.value || '', pair?.id, provider);
-  setVoiceOverride('base', $('#set-tts-base-voice')?.value || '', pair?.id, provider);
+  const targetProvider = effectiveProviderForRole('target', pair, provider);
+  const baseProvider = effectiveProviderForRole('base', pair, provider);
+  setVoiceOverride('target', $('#set-tts-target-voice')?.value || '', pair?.id, targetProvider);
+  setVoiceOverride('base', $('#set-tts-base-voice')?.value || '', pair?.id, baseProvider);
   result.tts_voices = getVoiceOverrides();
   return result;
 }
@@ -80,7 +82,7 @@ function applyPresetSelection(presetId, state, prober, onStatusChip) {
   state.selectedProvider = preset.id;
   const button = $(`#settings-tts-presets [data-tts-preset="${presetId}"]`);
   if (button) syncToggleGroup($$('#settings-tts-presets [data-tts-preset]'), button);
-  applyTtsPreset(preset, TTS_PRESET_MODELS);
+  applyTtsPreset(preset, TTS_PRESET_MODELS, state.currentPair);
 
   if (preset.id === 'browser_neural') {
     prober.reset({ nextLatestProbe: null });
@@ -137,6 +139,7 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
   liveVoices = bindLiveVoicesChanged({
     targetSel: $('#set-tts-target-voice'),
     getSelectedProvider,
+    getCurrentPair,
     onDisconnect: cleanup,
     onBrowserVoicesChanged: () => populateVoiceSelects(state.selectedProvider, {
       tts, activePair: state.currentPair, remoteVoices: prober.getRemoteVoices(), waitForVoices: false, preserveSelection: true,

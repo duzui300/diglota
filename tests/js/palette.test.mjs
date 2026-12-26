@@ -341,6 +341,42 @@ describe('palette.js interactive DOM and state flows', () => {
       await new Promise((r) => setTimeout(r, 20));
       closePalette();
       assert.equal(isPaletteOpen(), false);
+
+      // Verify act-read-aloud labels and keywords across all 4 reader states
+      const { reader } = await import('../../packages/ui/static/js/lib/speech.js');
+      const prevState = reader.state;
+      try {
+        reader.state = 'loading';
+        openPalette();
+        assert.match(paletteResults.innerHTML, /Cancel loading read aloud/);
+        paletteInput.value = 'cancel';
+        paletteInput.dispatch('input');
+        assert.match(paletteResults.innerHTML, /Cancel loading read aloud/);
+        paletteInput.value = 'stop';
+        paletteInput.dispatch('input');
+        assert.match(paletteResults.innerHTML, /Cancel loading read aloud/);
+        closePalette();
+
+        reader.state = 'playing';
+        openPalette();
+        assert.match(paletteResults.innerHTML, /Pause read aloud/);
+        closePalette();
+
+        reader.state = 'paused';
+        openPalette();
+        assert.match(paletteResults.innerHTML, /Resume read aloud/);
+        paletteInput.value = 'resume';
+        paletteInput.dispatch('input');
+        assert.match(paletteResults.innerHTML, /Resume read aloud/);
+        closePalette();
+
+        reader.state = 'idle';
+        openPalette();
+        assert.match(paletteResults.innerHTML, /Read article aloud/);
+        closePalette();
+      } finally {
+        reader.state = prevState;
+      }
     } finally {
       invalidatePaletteCache('all');
       globalThis.document = prevDoc;
