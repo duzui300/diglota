@@ -29,6 +29,7 @@ from .segmenters import (
     SameScriptHMMSegmenter,
     viterbi_decode,
 )
+from .stemmer import apply_stem_rules
 from .text import (
     _KANJI_CHAR_RE,
     _build_abbrev_re,
@@ -251,7 +252,7 @@ class LanguageProfile:
     def stem(self, word: str) -> str:
         if self.stemmer is not None:
             return self.stemmer(word)
-        return self.fold(self.content_word(word))
+        return apply_stem_rules(word, self.stem_rules, self)
 
     def is_stopword(self, word: str) -> bool:
         return self.fold(word) in self._folded_stopwords

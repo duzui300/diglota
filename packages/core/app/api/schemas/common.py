@@ -25,6 +25,10 @@ class StemRulesInfo(BaseModel):
     normalize: str = "fold"
     irregulars: dict[str, str] | None = None
     suffixes: list[str] = Field(default_factory=list)
+    verb_endings: list[str] | None = None
+    dictionary_ending: str | None = None
+    compound_particles: list[str] | None = None
+    contracted_endings: dict[str, str] | None = None
     pre_suffixes: list[str] | None = None
     pre_suffix_min_len: int | None = None
     single_char_suffixes: list[str] | None = None

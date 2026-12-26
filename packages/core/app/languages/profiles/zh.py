@@ -6,7 +6,6 @@ import functools
 import os
 import re
 import sqlite3
-import unicodedata
 from pathlib import Path
 
 from ..types import LanguageProfile, ReadingAid
@@ -143,16 +142,8 @@ def chinese_tokenize(text: str) -> list[str]:
 
 
 def chinese_stem(word: str) -> str:
-    """Pure-Python Chinese stemmer stripping trailing aspect/plural particles."""
-    raw = unicodedata.normalize("NFKC", (word or "").strip()).lower()
-    if not raw or len(raw) <= 1:
-        return raw
-    for suffix in _ZH_SINGLE_PARTICLES:
-        if raw.endswith(suffix):
-            candidate = raw[: -len(suffix)]
-            if len(candidate) >= 1:
-                return candidate
-    return raw
+    """Chinese stemmer backed by declarative ``_ZH_STEM_RULES``."""
+    return ZH_PROFILE.stem(word)
 
 
 _ZH_STEM_RULES = {
@@ -277,7 +268,7 @@ ZH_PROFILE = LanguageProfile(
         ),
     ),
     tokenizer=chinese_tokenize,
-    stemmer=chinese_stem,
+    stemmer=None,
     stem_rules=_ZH_STEM_RULES,
     explain_headings=("意思", "语法", "注意"),
     byline_prefix="作者：",

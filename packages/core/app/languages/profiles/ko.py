@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import unicodedata
-
-from ..types import LanguageProfile, ReadingAid, default_content_word
+from ..types import LanguageProfile, ReadingAid
 
 KO_WORD_PATTERN = r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+"
 
@@ -64,61 +62,25 @@ _KO_SINGLE_PARTICLES = (
 )
 
 
-def _has_jongseong(ch: str) -> bool:
-    code = ord(ch)
-    return 0xAC00 <= code <= 0xD7A3 and ((code - 0xAC00) % 28) != 0
+_KO_CONTRACTED_ENDINGS: dict[str, str] = {
+    "셨다": "시",
+    "셨어요": "시",
+    "셨습니다": "시",
+}
 
 
 def korean_stem(word: str) -> str:
-    """Strip Korean verb/adjective endings and case/topic particles safely."""
-    text = unicodedata.normalize("NFKC", default_content_word(word)).strip()
-    if not text or len(text) <= 1:
-        return text
-    if text in _KO_IRREGULARS:
-        return _KO_IRREGULARS[text]
-
-    # 1. Verb/adjective endings (handles multi-char endings like -었다, -었어요, -고, -지만).
-    for ending in _KO_VERB_ENDINGS:
-        if text.endswith(ending):
-            candidate = text[: -len(ending)]
-            if len(candidate) >= 1 and (len(ending) >= 2 or len(candidate) >= 2):
-                # Restore contracted vowel stem for -셨다/-셨어요 (e.g. 마셨다 -> 마시).
-                if ending in ("셨다", "셨어요", "셨습니다") and not _has_jongseong(candidate[-1]):
-                    return candidate + "시"
-                return candidate
-
-    # Plain verb/adjective dictionary ending -다:
-    # - Always strip for 3+ char words (바라보다 -> 바라보, 마시다 -> 마시, 이야기하다 -> 이야기하).
-    # - For 2-char words, strip only when first syllable has a final consonant (걷다 -> 걷, 먹다 -> 먹)
-    #   so 2-char nouns like 바다 ("sea") remain intact.
-    if text.endswith("다"):
-        candidate = text[:-1]
-        if len(candidate) >= 2 or (len(candidate) == 1 and _has_jongseong(candidate[0])):
-            return candidate
-
-    # 2. Compound particles (require >= 2-char stem).
-    if len(text) >= 3:
-        for particle in _KO_COMPOUND_PARTICLES:
-            if text.endswith(particle):
-                candidate = text[: -len(particle)]
-                if len(candidate) >= 2:
-                    return candidate
-
-    # 3. 1-char noun particles (allow 1-char noun stems like 집에 -> 집, 책이 -> 책,
-    #    while preserving 2-char words that do not end in a particle).
-    for particle in _KO_SINGLE_PARTICLES:
-        if text.endswith(particle):
-            candidate = text[: -len(particle)]
-            if len(candidate) >= 1:
-                return candidate
-
-    return text
+    """Korean stemmer backed by declarative ``_KO_STEM_RULES``."""
+    return KO_PROFILE.stem(word)
 
 
 _KO_STEM_RULES = {
     "normalize": "nfkc",
     "irregulars": dict(_KO_IRREGULARS),
-    "suffixes": [*_KO_VERB_ENDINGS, "다", *_KO_COMPOUND_PARTICLES],
+    "verb_endings": list(_KO_VERB_ENDINGS),
+    "dictionary_ending": "다",
+    "compound_particles": list(_KO_COMPOUND_PARTICLES),
+    "contracted_endings": dict(_KO_CONTRACTED_ENDINGS),
     "single_char_suffixes": list(_KO_SINGLE_PARTICLES),
     "preserve_words": ["바다"],
     "min_stem": 2,
@@ -239,7 +201,7 @@ KO_PROFILE = LanguageProfile(
             prompt_hint="Sino-Korean hanja characters for Sino-Korean compounds (e.g. {경제|經濟})",
         ),
     ),
-    stemmer=korean_stem,
+    stemmer=None,
     stem_rules=_KO_STEM_RULES,
     explain_headings=("의미", "문법", "주의"),
     byline_prefix="작성: ",
