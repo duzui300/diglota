@@ -111,7 +111,7 @@ export function renderAnnotatedText(text, annotations, {
       const triggerAttrs = adaptiveBaseRuby
         ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle ${escapedAidKind} reading for ${escapedBase}"`
         : '';
-      parts.push(`<ruby class="aid-${escapedAidKind}"${triggerAttrs}>${escapedBase}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
+      parts.push(`<ruby class="aid-${escapedAidKind}" data-aid-base="${escapedBase}"${triggerAttrs}>${escapedBase}<rp>(</rp><rt class="reading-aid">${escapeHtml(ann.aid)}</rt><rp>)</rp></ruby>`);
     }
     cursor = ann.end;
   }

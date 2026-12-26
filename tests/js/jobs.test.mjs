@@ -2,15 +2,25 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  SNAPSHOT_TIMEOUT_MS,
   classifyJobTransition,
   collectFinishedJobIds,
   formatJobSettlementMessage,
   isActiveJobStatus,
   isSettledJobStatus,
+  jobState,
+  renderActivity,
+  renderJobDetail,
   targetLabelForJob,
 } from '../../packages/ui/static/js/components/jobs.js';
 import { hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
-import { patchActiveJobCard, renderJobCardHtml } from '../../packages/ui/static/js/lib/job-card.js';
+import {
+  canRetryJob,
+  computeJobPercent,
+  formatJobStepText,
+  patchActiveJobCard,
+  renderJobCardHtml,
+} from '../../packages/ui/static/js/lib/job-card.js';
 
 describe('jobs.js pure helpers', () => {
   beforeEach(() => {
@@ -190,5 +200,163 @@ describe('jobs.js pure helpers', () => {
 
     // Status change returns false
     assert.equal(patchActiveJobCard(queuedCard, { id: 'q-1', status: 'running', elapsed: 16 }), false);
+  });
+
+  it('exports canRetryJob, formatJobStepText, computeJobPercent, and SNAPSHOT_TIMEOUT_MS', () => {
+    assert.equal(SNAPSHOT_TIMEOUT_MS, 3000);
+    assert.equal(canRetryJob({ retryable: true, retry_params: { url: 'https://example.com' } }), true);
+    assert.equal(canRetryJob({ retryable: true, retry_params: { text: 'hello' } }), true);
+    assert.equal(canRetryJob({ retryable: true, retry_params: { html: '<p>hi</p>' } }), true);
+    assert.equal(canRetryJob({ retryable: true, retry_params: {} }), false);
+    assert.equal(canRetryJob({ retryable: false, retry_params: { url: 'https://example.com' } }), false);
+    assert.equal(canRetryJob(null), false);
+
+    assert.equal(formatJobStepText({ step: 'Weaving', detail: 'Chunk 2/4' }), 'Weaving. Chunk 2/4');
+    assert.equal(formatJobStepText({ step: 'Fetching' }), 'Fetching');
+    assert.equal(formatJobStepText({}), 'Weaving…');
+
+    assert.equal(computeJobPercent({ fraction: 0.456 }), 46);
+    assert.equal(computeJobPercent({}), 0);
+  });
+
+  it('patches active job cards in place during renderActivity and renderJobDetail without replacing DOM nodes', () => {
+    const prevDoc = globalThis.document;
+    try {
+      let replaceCount = 0;
+      const makeCardNode = (id, status) => {
+        const elapsedEl = { textContent: '' };
+        const stepEl = { textContent: '' };
+        const progressEl = {
+          attrs: new Map(),
+          setAttribute(k, v) { this.attrs.set(k, String(v)); },
+        };
+        const fillEl = { style: { width: '0%' } };
+        return {
+          dataset: { jobId: id, jobStatus: status },
+          parentNode: null,
+          _elapsedEl: elapsedEl,
+          _stepEl: stepEl,
+          _progressEl: progressEl,
+          _fillEl: fillEl,
+          querySelector(sel) {
+            if (sel === '[data-job-elapsed]') return elapsedEl;
+            if (sel === '[data-job-step]') return stepEl;
+            if (sel === '[data-job-progress]') return progressEl;
+            if (sel === '[data-job-progress-fill]') return fillEl;
+            return null;
+          },
+          remove() {
+            if (this.parentNode) {
+              const idx = this.parentNode.children.indexOf(this);
+              if (idx >= 0) this.parentNode.children.splice(idx, 1);
+              this.parentNode = null;
+            }
+          },
+        };
+      };
+      const makeContainer = (extra = {}) => ({
+        ...extra,
+        children: [],
+        addEventListener() {},
+        contains() { return false; },
+        appendChild(node) {
+          node.parentNode = this;
+          this.children.push(node);
+        },
+        replaceChild(nextNode, oldNode) {
+          replaceCount += 1;
+          const idx = this.children.indexOf(oldNode);
+          if (idx >= 0) {
+            oldNode.parentNode = null;
+            nextNode.parentNode = this;
+            this.children[idx] = nextNode;
+          }
+        },
+        insertBefore(node, refNode) {
+          const idx = this.children.indexOf(node);
+          if (idx >= 0) this.children.splice(idx, 1);
+          node.parentNode = this;
+          if (!refNode) {
+            this.children.push(node);
+            return;
+          }
+          const refIdx = this.children.indexOf(refNode);
+          if (refIdx >= 0) this.children.splice(refIdx, 0, node);
+          else this.children.push(node);
+        },
+      });
+
+      const panel = { hidden: false };
+      const list = makeContainer();
+      const detailHost = makeContainer({ dataset: { jobDetail: 'live-1' } });
+      globalThis.document = {
+        activeElement: null,
+        querySelector(sel) {
+          if (sel === '#activity') return panel;
+          if (sel === '#activity-list') return list;
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (sel === '[data-job-detail]') return [detailHost];
+          return [];
+        },
+        createElement() {
+          return {
+            firstElementChild: null,
+            set innerHTML(val) {
+              const idMatch = val.match(/data-job-id="([^"]+)"/);
+              const statusMatch = val.match(/data-job-status="([^"]+)"/);
+              this.firstElementChild = makeCardNode(idMatch?.[1] || 'x', statusMatch?.[1] || 'running');
+            },
+          };
+        },
+      };
+
+      jobState.clear();
+      jobState.set('live-1', {
+        id: 'live-1',
+        status: 'running',
+        title: 'Live Essay',
+        step: 'Weaving',
+        detail: 'Chunk 1/3',
+        fraction: 0.33,
+        elapsed: 5,
+        created_at: 100,
+      });
+
+      renderActivity();
+      renderJobDetail('live-1');
+      assert.equal(list.children.length, 1);
+      assert.equal(detailHost.children.length, 1);
+      const activityCardNode = list.children[0];
+      const detailCardNode = detailHost.children[0];
+
+      // Progress tick updates both activity and detail cards in place without replaceChild
+      jobState.set('live-1', {
+        id: 'live-1',
+        status: 'running',
+        title: 'Live Essay',
+        step: 'Weaving',
+        detail: 'Chunk 2/3',
+        fraction: 0.67,
+        elapsed: 14,
+        created_at: 100,
+      });
+      renderActivity();
+      renderJobDetail('live-1');
+
+      assert.equal(replaceCount, 0, 'SSE progress ticks must patch active cards in place without replaceChild');
+      assert.equal(list.children[0], activityCardNode);
+      assert.equal(detailHost.children[0], detailCardNode);
+      assert.equal(activityCardNode._stepEl.textContent, 'Weaving. Chunk 2/3');
+      assert.equal(activityCardNode._elapsedEl.textContent, '14s');
+      assert.equal(activityCardNode._progressEl.attrs.get('aria-valuenow'), '67');
+      assert.equal(activityCardNode._fillEl.style.width, '67%');
+      assert.equal(detailCardNode._stepEl.textContent, 'Weaving. Chunk 2/3');
+      assert.equal(detailCardNode._elapsedEl.textContent, '14s');
+    } finally {
+      jobState.clear();
+      globalThis.document = prevDoc;
+    }
   });
 });

@@ -11,7 +11,12 @@ import {
   setActiveTab,
   setReaderPair,
 } from '../lib/state.js';
-import { clearReadingModeClasses, syncAdaptiveRubyTriggers, syncLanguageLabels } from '../components/shell.js';
+import {
+  clearReadingModeClasses,
+  currentAdaptiveRubyKey,
+  syncAdaptiveRubyTriggers,
+  syncLanguageLabels,
+} from '../components/shell.js';
 import {
   pauseReading,
   readAloud,
@@ -378,7 +383,9 @@ function wireReader(article, pair = null) {
   const slug = article.slug;
   const prose = $('#prose');
   if (readerState) readerState.wordIndex = buildProseWordIndex(prose, pair);
-  syncAdaptiveRubyTriggers(prose);
+  if (prose && prose.dataset?.adaptiveRubyKey !== currentAdaptiveRubyKey()) {
+    syncAdaptiveRubyTriggers(prose);
+  }
 
   wireProseInteractions(prose, slug, pair);
   wireRailAndActions(slug, pair);
@@ -568,7 +575,7 @@ export async function viewReader(slug) {
             </div>` : ''}
           </div>` : ''}
         </div>
-        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}">${blocks}</div>
+        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}" data-adaptive-ruby-key="${escapeHtml(currentAdaptiveRubyKey())}">${blocks}</div>
 
         <div class="article-foot">
           <div class="row article-foot-actions">

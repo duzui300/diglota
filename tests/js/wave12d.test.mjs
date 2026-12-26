@@ -504,7 +504,7 @@ test('library.js worth-save invalidates cache without breaking in-view filter, s
     throw new Error(`Unexpected fetch: ${method} ${url}`);
   };
 
-  const { invalidateLibraryCache, viewLibrary } = await importLocal('packages/ui/static/js/views/library.js');
+  const { SEARCH_DEBOUNCE_MS, invalidateLibraryCache, viewLibrary } = await importLocal('packages/ui/static/js/views/library.js');
   invalidateLibraryCache();
 
   await viewLibrary();
@@ -523,14 +523,37 @@ test('library.js worth-save invalidates cache without breaking in-view filter, s
   assert.doesNotMatch(shelvesEl.innerHTML, /data-slug="alpha-story"/);
   assert.equal(matchEl.textContent, '1 of 2 lesson');
 
-  // 2. Switching back to All and searching in #library-search still finds lessons.
+  // 2. Switching back to All and searching in #library-search coalesces rapid keystrokes and skips unchanged shelf rebuilds.
   const allBtn = filterBtns.find((b) => b.dataset.filter === 'all');
   allBtn.dispatchEvent({ type: 'click' });
+  let shelfWrites = 0;
+  let shelfHtmlBacking = shelvesEl.innerHTML;
+  Object.defineProperty(shelvesEl, 'innerHTML', {
+    configurable: true,
+    get() { return shelfHtmlBacking; },
+    set(val) {
+      shelfWrites += 1;
+      shelfHtmlBacking = val;
+    },
+  });
+  searchEl.value = 'A';
+  searchEl.dispatchEvent({ type: 'input' });
+  searchEl.value = 'Al';
+  searchEl.dispatchEvent({ type: 'input' });
   searchEl.value = 'Alpha';
   searchEl.dispatchEvent({ type: 'input' });
+  assert.equal(shelfWrites, 0, 'rapid keystrokes must be debounced before rebuilding #library-shelves');
+  await new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 30));
+  assert.equal(shelfWrites, 1, 'debounced search must rebuild #library-shelves once');
   assert.match(shelvesEl.innerHTML, /data-slug="alpha-story"/);
   assert.doesNotMatch(shelvesEl.innerHTML, /data-slug="beta-essay"/);
   assert.equal(matchEl.textContent, '1 of 2 lesson');
+
+  // Typing a more specific query that matches the exact same slug skips #library-shelves innerHTML rebuild.
+  searchEl.value = 'Alpha S';
+  searchEl.dispatchEvent({ type: 'input' });
+  await new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 30));
+  assert.equal(shelfWrites, 1, 'unchanged matched slugs must skip #library-shelves rebuild');
 
   // 3. Clearing search and changing #library-sort still renders sorted lessons.
   searchEl.value = '';

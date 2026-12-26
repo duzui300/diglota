@@ -320,6 +320,110 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
     assert.equal(attrs.has('aria-label'), false);
   });
 
+  it('emits data-aid-base on base <ruby> and skips ruby DOM scans on unrelated preference changes', () => {
+    const bodyClasses = createMockClassList();
+    let queryCount = 0;
+    let cloneCount = 0;
+    let attrWriteCount = 0;
+    const attrs = new Map();
+    const rubyClasses = createMockClassList(['aid-furigana']);
+    const baseRubyEl = {
+      classList: rubyClasses,
+      textContent: '東京',
+      dataset: { aidBase: '東京' },
+      cloneNode() {
+        cloneCount += 1;
+        return { querySelectorAll: () => [], textContent: '東京' };
+      },
+      setAttribute(k, v) {
+        attrWriteCount += 1;
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) {
+        attrWriteCount += 1;
+        attrs.delete(k);
+      },
+      hasAttribute(k) { return attrs.has(k); },
+    };
+    const proseEl = {
+      id: 'prose',
+      dataset: { adaptiveRubyKey: '' },
+    };
+
+    globalThis.document = {
+      documentElement: { style: { setProperty() {} } },
+      body: { classList: bodyClasses },
+      querySelector: (sel) => (sel === '#prose' ? proseEl : null),
+      querySelectorAll: (sel) => {
+        if (sel === '#prose .en ruby') {
+          queryCount += 1;
+          return [baseRubyEl];
+        }
+        return [];
+      },
+    };
+
+    // renderAnnotatedText emits data-aid-base regardless of adaptive mode
+    const htmlOff = renderAnnotatedText('東京', [{ start: 0, end: 2, aid: 'とうきょう' }], {
+      isTarget: false,
+      lang: 'ja',
+      knownStages: null,
+      savedSet: new Set(),
+      pair: JA_EN,
+    });
+    assert.ok(htmlOff.includes('data-aid-base="東京"'));
+
+    // Unrelated preference updates (theme, size, readingMode, glossMode) with adaptive mode unchanged
+    // must perform 0 #prose .en ruby queries, 0 cloneNode calls, and 0 attribute writes.
+    for (const size of [18, 19, 20, 21, 22]) {
+      syncShellPrefs({
+        theme: size % 2 === 0 ? 'paper' : 'sepia',
+        size,
+        readingMode: 'bilingual',
+        glossMode: 'adaptive',
+        readingAids: JA_EN.reading_aids,
+        getReadingAidMode: () => 'all',
+      });
+    }
+    assert.equal(queryCount, 0, 'unrelated pref updates must not query #prose .en ruby');
+    assert.equal(cloneCount, 0, 'unrelated pref updates must not clone ruby nodes');
+    assert.equal(attrWriteCount, 0, 'unrelated pref updates must not write ruby attributes');
+
+    // Enabling adaptive mode syncs once using data-aid-base with 0 cloneNode calls
+    syncShellPrefs({
+      theme: 'paper',
+      size: 20,
+      readingMode: 'bilingual',
+      glossMode: 'adaptive',
+      readingAids: JA_EN.reading_aids,
+      getReadingAidMode: () => 'adaptive',
+    });
+    assert.equal(queryCount, 1);
+    assert.equal(cloneCount, 0);
+    assert.equal(attrWriteCount, 4);
+    assert.equal(proseEl.dataset.adaptiveRubyKey, 'furigana');
+
+    // Subsequent unrelated preference update while adaptive stays active performs 0 scans and 0 writes
+    syncShellPrefs({
+      theme: 'night',
+      size: 23,
+      readingMode: 'fade',
+      glossMode: 'off',
+      readingAids: JA_EN.reading_aids,
+      getReadingAidMode: () => 'adaptive',
+    });
+    assert.equal(queryCount, 1);
+    assert.equal(cloneCount, 0);
+    assert.equal(attrWriteCount, 4);
+
+    // Direct idempotent call to syncAdaptiveRubyTriggers writes 0 attributes when already up to date
+    syncAdaptiveRubyTriggers(globalThis.document);
+    assert.equal(queryCount, 2);
+    assert.equal(cloneCount, 0);
+    assert.equal(attrWriteCount, 4);
+  });
+
   it('sets aria-hidden="true" on injected .ipa-cue elements in hydrateInlineIpaCuesForState', () => {
     const inserted = [];
     const wordEl = {
