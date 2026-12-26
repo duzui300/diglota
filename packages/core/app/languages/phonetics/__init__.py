@@ -6,7 +6,9 @@ Provides:
 - ``french_to_ipa(text)``: deterministic broad phonemic IPA transcription for
   French words and phrases (Standard Metropolitan French).
 - ``deterministic_ipa(text, lang_code)``: registry-based dispatcher returning
-  normalized ``/.../`` IPA for supported languages (``es``, ``fr``).
+  normalized ``/.../`` IPA for supported languages (``es``, ``fr``, ``de``, ``en``).
+- ``has_deterministic_ipa(lang_code)``: returns ``True`` when a deterministic
+  IPA transcriber is registered for ``lang_code``.
 - ``normalize_ipa(raw)``: validates and normalizes IPA strings into ``/.../``
   form, rejecting English respellings, prose explanations, and garbage.
 - ``resolve_surface_ipa(...)``: normalizes raw IPA with optional deterministic
@@ -64,6 +66,13 @@ def _deterministic_ipa_cached(text: str, lang_code: str) -> str | None:
     return _dispatch_ipa(text, lang_code)
 
 
+def has_deterministic_ipa(lang_code: str | None) -> bool:
+    """Return ``True`` when a deterministic IPA transcriber is registered for ``lang_code``."""
+    if not lang_code or not isinstance(lang_code, str):
+        return False
+    return lang_code.strip().lower() in _TRANSCRIBERS
+
+
 def deterministic_ipa(text: str | None, lang_code: str | None) -> str | None:
     """Return deterministic normalized ``/.../`` IPA for supported languages."""
     if not text or not isinstance(text, str) or not lang_code or not isinstance(lang_code, str):
@@ -119,6 +128,7 @@ __all__ = [
     "french_pronunciation_note",
     "french_to_ipa",
     "german_to_ipa",
+    "has_deterministic_ipa",
     "normalize_ipa",
     "resolve_surface_ipa",
     "spanish_to_ipa",

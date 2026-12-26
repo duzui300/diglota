@@ -16,6 +16,40 @@ _VOICELESS_OBSTRUENTS = ("p", "t", "k", "f", "θ")
 _VOICELESS_ED = ("p", "k", "f", "θ", "s", "ʃ", "tʃ")
 _DOUBLED_CONSONANTS = frozenset("bdfglmnprstz")
 
+# (suffix, min_word_len, ipa_suffix, restore_e, collapse_double)
+_DERIVATIONAL_SPECS: tuple[tuple[str, int, str, bool, bool], ...] = (
+    ("ly", 5, "li", False, False),
+    ("ness", 7, "nəs", False, False),
+    ("er", 5, "ɚ", True, True),
+    ("est", 6, "ɪst", True, True),
+)
+
+
+def _stem_candidates(
+    stem: str,
+    *,
+    restore_e: bool = False,
+    collapse_double: bool = False,
+    restore_i_to_y: bool = False,
+    restore_y_to_ie: bool = False,
+) -> list[str]:
+    """Generate ordered orthographic base-stem candidates for English suffix stripping."""
+    candidates = [stem]
+    if restore_e:
+        candidates.append(stem + "e")
+    if (
+        collapse_double
+        and len(stem) >= 3
+        and stem[-1] == stem[-2]
+        and stem[-1] in _DOUBLED_CONSONANTS
+    ):
+        candidates.append(stem[:-1])
+    if restore_i_to_y and stem.endswith("i"):
+        candidates.append(stem[:-1] + "y")
+    if restore_y_to_ie and stem.endswith("y"):
+        candidates.append(stem[:-1] + "ie")
+    return candidates
+
 
 def _append_s_allomorph(base_ipa: str) -> str:
     if base_ipa.endswith(_SIBILANT_FINALS):
@@ -57,11 +91,7 @@ def _lookup_ed_inflection(word: str, table: dict[str, str]) -> str | None:
         base = table.get(word[:-3] + "y")
         if base:
             return base + "d"
-    candidates = [word[:-2], word[:-1]]
-    stem = word[:-2]
-    if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] in _DOUBLED_CONSONANTS:
-        candidates.append(stem[:-1])
-    for cand in candidates:
+    for cand in _stem_candidates(word[:-2], restore_e=True, collapse_double=True):
         base = table.get(cand)
         if base:
             return _append_ed_allomorph(base)
@@ -71,13 +101,12 @@ def _lookup_ed_inflection(word: str, table: dict[str, str]) -> str | None:
 def _lookup_ing_inflection(word: str, table: dict[str, str]) -> str | None:
     if len(word) <= 5 or not word.endswith("ing"):
         return None
-    stem = word[:-3]
-    candidates = [stem, stem + "e"]
-    if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] in _DOUBLED_CONSONANTS:
-        candidates.append(stem[:-1])
-    if stem.endswith("y"):
-        candidates.append(stem[:-1] + "ie")
-    for cand in candidates:
+    for cand in _stem_candidates(
+        word[:-3],
+        restore_e=True,
+        collapse_double=True,
+        restore_y_to_ie=True,
+    ):
         base = table.get(cand)
         if base:
             return base + "ɪŋ"
@@ -85,36 +114,17 @@ def _lookup_ing_inflection(word: str, table: dict[str, str]) -> str | None:
 
 
 def _lookup_derivational(word: str, table: dict[str, str]) -> str | None:
-    if word.endswith("ly") and len(word) > 4:
-        stem = word[:-2]
-        for cand in (stem, stem[:-1] + "y" if stem.endswith("i") else ""):
-            if cand and (base := table.get(cand)):
-                return base + "li"
-    if word.endswith("ness") and len(word) > 6:
-        stem = word[:-4]
-        for cand in (stem, stem[:-1] + "y" if stem.endswith("i") else ""):
-            if cand and (base := table.get(cand)):
-                return base + "nəs"
-    if word.endswith("er") and len(word) > 4:
-        stem = word[:-2]
-        cands = [stem, stem + "e"]
-        if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] in _DOUBLED_CONSONANTS:
-            cands.append(stem[:-1])
-        if stem.endswith("i"):
-            cands.append(stem[:-1] + "y")
-        for cand in cands:
-            if base := table.get(cand):
-                return base + "ɚ"
-    if word.endswith("est") and len(word) > 5:
-        stem = word[:-3]
-        cands = [stem, stem + "e"]
-        if len(stem) >= 3 and stem[-1] == stem[-2] and stem[-1] in _DOUBLED_CONSONANTS:
-            cands.append(stem[:-1])
-        if stem.endswith("i"):
-            cands.append(stem[:-1] + "y")
-        for cand in cands:
-            if base := table.get(cand):
-                return base + "ɪst"
+    for suffix, min_len, ipa_suffix, restore_e, collapse_double in _DERIVATIONAL_SPECS:
+        if len(word) >= min_len and word.endswith(suffix):
+            stem = word[: -len(suffix)]
+            for cand in _stem_candidates(
+                stem,
+                restore_e=restore_e,
+                collapse_double=collapse_double,
+                restore_i_to_y=True,
+            ):
+                if base := table.get(cand):
+                    return base + ipa_suffix
     return None
 
 

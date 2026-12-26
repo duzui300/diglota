@@ -11,7 +11,12 @@ from fastapi import APIRouter, HTTPException, Path, Query
 from fastapi.responses import StreamingResponse
 
 from ... import vocab
-from ...languages import deterministic_ipa, get_pair_or_default, resolve_surface_ipa
+from ...languages import (
+    deterministic_ipa,
+    get_pair_or_default,
+    has_deterministic_ipa,
+    resolve_surface_ipa,
+)
 from ...llm import LLMError
 from ...runtime import DECK_PAGE_LIMIT
 from ...services.vocabulary import article_lexicon_entries, list_deck_words
@@ -61,7 +66,7 @@ def _article_ipa_map(
     article = lib_entry.article
     target = pair.target
     target_code = getattr(article, "target_lang", target.code)
-    if deterministic_ipa("a", target.code) is None:
+    if not has_deterministic_ipa(target.code):
         return {}
 
     ipa_map: dict[str, str] = {}
