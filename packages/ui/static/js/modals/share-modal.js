@@ -10,7 +10,7 @@ import {
   targetTextAttrs,
 } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
-import { findPairById } from './import-modal.js';
+import { findPairById } from './import-preflight.js';
 
 function extractDispositionFilename(header, fallback) {
   const raw = String(header || '');
@@ -137,7 +137,7 @@ function buildShareProvenance(share) {
   return parts.length ? `${parts.join(' ')}.` : 'Ready to add to your library.';
 }
 
-function buildShareWarnings(report, { isCrossPair, lessonPairName, activePair }) {
+export function buildShareWarnings(report, { isCrossPair, lessonPairName, activePair }) {
   const warnings = [];
   if (isCrossPair) {
     warnings.push(`<div class="import-lang-mismatch"><span>This lesson is for <strong>${escapeHtml(lessonPairName)}</strong>, while your active pair is <strong>${escapeHtml(pairLabel(activePair))}</strong>. Import &amp; switch so it appears in your library immediately.</span></div>`);
