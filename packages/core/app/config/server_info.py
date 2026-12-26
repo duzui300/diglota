@@ -8,6 +8,8 @@ import os
 import uuid
 from pathlib import Path
 
+APP_VERSION = "2.2.0"
+
 
 def _client_url_host(host: str) -> str:
     cleaned = (host or "").strip()
@@ -24,7 +26,7 @@ def _client_url_host(host: str) -> str:
 
 
 def write_server_info(
-    path: Path, *, mode: str, host: str, port: int, version: str = "2.2.0"
+    path: Path, *, mode: str, host: str, port: int, version: str = APP_VERSION
 ) -> None:
     """Atomically publish the running server's loopback address for local clients."""
     path.parent.mkdir(parents=True, exist_ok=True)

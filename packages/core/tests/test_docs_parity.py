@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import re
 from pathlib import Path
 from types import ModuleType
 
 from app.api.routes import ROUTERS
-from app.config import TTS_PROVIDERS
+from app.config import APP_VERSION, TTS_PROVIDERS
 from app.languages.pairs import BUILTIN_PAIRS
 from app.storage.schema import SCHEMA_VERSION
+from app.storage.schema_ddl import SCHEMA as SCHEMA_DDL
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_DIR = REPO_ROOT / "packages" / "core" / "app" / "config"
@@ -23,6 +25,8 @@ DEV_DOC_PATH = REPO_ROOT / "docs" / "DEVELOPMENT.md"
 PAIRS_DOC_PATH = REPO_ROOT / "docs" / "LANGUAGE_PAIRS.md"
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 SYNC_SCRIPT_PATH = REPO_ROOT / "tools" / "sync_extension_assets.py"
+MANIFEST_PATH = REPO_ROOT / "packages" / "extension" / "manifest.json"
+SETUP_COMMON_PATH = REPO_ROOT / "packages" / "win" / "setup_common.py"
 
 _ENV_LINE_RE = re.compile(r"^\s*#?\s*([A-Z][A-Z0-9_]+)\s*=", re.MULTILINE)
 _API_TABLE_ROW_RE = re.compile(
@@ -39,6 +43,13 @@ _LANG_REL_RE = re.compile(r"`(languages/[A-Za-z0-9_./-]+)`")
 _TREE_BLOCK_RE = re.compile(r"```text\s*\n(.*?)\n```", re.DOTALL)
 _TREE_ENTRY_RE = re.compile(r"^(?P<prefix>(?:│   |    )*)(?:├── |└── )(?P<name>[^#\n]+?)(?:\s+#.*)?$")
 _CI_JOB_RE = re.compile(r"^  ([a-zA-Z0-9_-]+):\s*$")
+_ROUTE_PARAM_RE = re.compile(r"\{[^}]+\}")
+_CREATE_TABLE_RE = re.compile(
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+_SETUP_EXE_VERSION_RE = re.compile(r"Diglota-Setup-(\d+\.\d+\.\d+)\.exe")
+_EXTENSION_ZIP_VERSION_RE = re.compile(r"diglota-extension-(\d+\.\d+\.\d+)\.zip")
 
 _SKIP_PATH_PREFIXES = (
     "data/",
@@ -98,15 +109,28 @@ def test_env_example_and_dev_docs_cover_all_settings_env_vars() -> None:
     assert not missing_in_dev, f"docs/DEVELOPMENT.md is missing env vars from config.py: {missing_in_dev}"
 
 
+def _normalize_route_path(path: str) -> str:
+    return _ROUTE_PARAM_RE.sub("{param}", path)
+
+
 def test_api_docs_cover_all_mounted_routes() -> None:
     mounted = _extract_mounted_api_routes()
     assert mounted, "expected mounted /api/ routes in ROUTERS"
 
     api_text = API_DOC_PATH.read_text(encoding="utf-8")
-    documented = set(_API_TABLE_ROW_RE.findall(api_text)) | set(_API_INLINE_ROUTE_RE.findall(api_text))
+    raw_documented = set(_API_TABLE_ROW_RE.findall(api_text)) | set(_API_INLINE_ROUTE_RE.findall(api_text))
+    documented = {
+        (method, _normalize_route_path(path))
+        for method, path in raw_documented
+        if "*" not in path
+    }
+    normalized_mounted = {(method, _normalize_route_path(path)) for method, path in mounted}
 
-    missing = sorted(mounted - documented)
+    missing = sorted(normalized_mounted - documented)
     assert not missing, f"docs/API.md is missing mounted routes: {missing}"
+
+    stale = sorted(documented - normalized_mounted)
+    assert not stale, f"docs/API.md documents non-mounted/stale routes: {stale}"
 
 
 def test_docs_reflect_schema_version_and_builtin_pairs() -> None:
@@ -288,4 +312,80 @@ def test_dev_docs_and_readme_cover_ci_commands_and_tts_providers() -> None:
 
     missing_tts = [provider for provider in TTS_PROVIDERS if f"`{provider}`" not in dev_text]
     assert not missing_tts, f"docs/DEVELOPMENT.md is missing TTS_PROVIDERS from config.py: {missing_tts}"
+
+    env_text = ENV_EXAMPLE_PATH.read_text(encoding="utf-8")
+    missing_env_tts = [
+        provider for provider in TTS_PROVIDERS if not re.search(rf"\b{re.escape(provider)}\b", env_text)
+    ]
+    assert not missing_env_tts, f".env.example is missing TTS_PROVIDERS from config: {missing_env_tts}"
+
+
+def _extract_module_string_constant(path: Path, name: str) -> str:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id == name
+                    and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)
+                ):
+                    return node.value.value
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == name
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            return node.value.value
+    raise AssertionError(f"{path} does not define string constant {name}")
+
+
+def test_version_parity_across_packages_and_docs() -> None:
+    win_version = _extract_module_string_constant(SETUP_COMMON_PATH, "VERSION")
+    assert win_version == APP_VERSION, (
+        f"packages/win/setup_common.py VERSION ({win_version!r}) != APP_VERSION ({APP_VERSION!r})"
+    )
+
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    assert manifest.get("version") == APP_VERSION, (
+        f"packages/extension/manifest.json version ({manifest.get('version')!r}) != APP_VERSION ({APP_VERSION!r})"
+    )
+
+    readme_text = README_PATH.read_text(encoding="utf-8")
+    readme_setup = _SETUP_EXE_VERSION_RE.findall(readme_text)
+    assert readme_setup, "README.md must reference Diglota-Setup-<version>.exe"
+    assert all(ver == APP_VERSION for ver in readme_setup), (
+        f"README.md setup exe versions {readme_setup} do not match APP_VERSION {APP_VERSION!r}"
+    )
+
+    readme_ext = _EXTENSION_ZIP_VERSION_RE.findall(readme_text)
+    assert readme_ext, "README.md must reference diglota-extension-<version>.zip"
+    assert all(ver == APP_VERSION for ver in readme_ext), (
+        f"README.md extension archive versions {readme_ext} do not match APP_VERSION {APP_VERSION!r}"
+    )
+
+    dev_text = DEV_DOC_PATH.read_text(encoding="utf-8")
+    dev_setup = _SETUP_EXE_VERSION_RE.findall(dev_text)
+    assert dev_setup, "docs/DEVELOPMENT.md must reference Diglota-Setup-<version>.exe"
+    assert all(ver == APP_VERSION for ver in dev_setup), (
+        f"docs/DEVELOPMENT.md setup exe versions {dev_setup} do not match APP_VERSION {APP_VERSION!r}"
+    )
+
+
+def test_sqlite_tables_documented_in_architecture_and_language_pairs() -> None:
+    tables = sorted(set(_CREATE_TABLE_RE.findall(SCHEMA_DDL)))
+    assert tables, "expected CREATE TABLE statements in app.storage.schema_ddl.SCHEMA"
+
+    table_count = str(len(tables))
+    for doc_name, path in (
+        ("docs/ARCHITECTURE.md", ARCH_DOC_PATH),
+        ("docs/LANGUAGE_PAIRS.md", PAIRS_DOC_PATH),
+    ):
+        text = path.read_text(encoding="utf-8")
+        missing_tables = [table for table in tables if f"`{table}`" not in text]
+        assert not missing_tables, f"{doc_name} is missing SQLite tables from schema_ddl.py: {missing_tables}"
+        assert table_count in text, f"{doc_name} must reflect SQLite table count ({table_count})"
 

@@ -23,10 +23,11 @@ from .paths import (
     load_env,
 )
 from .persistence import _SETTINGS_LOCK, _write_private_text
-from .server_info import _client_url_host, remove_server_info, write_server_info
+from .server_info import APP_VERSION, _client_url_host, remove_server_info, write_server_info
 from .settings import Settings, _parse_allowed_extension_ids
 
 __all__ = [
+    "APP_VERSION",
     "BUNDLE_ROOT",
     "DEFAULT_CORPUS",
     "DEFAULT_DATA",

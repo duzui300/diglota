@@ -216,14 +216,12 @@ python packages/win/build.py --installer-only
 
 ### Version bump checklist
 
-When cutting a release, keep versions aligned in:
+When cutting a release, keep versions aligned in (enforced by `packages/core/tests/test_docs_parity.py`):
 
-1. [`packages/win/setup_common.py`](../packages/win/setup_common.py) (`VERSION`)
-2. [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py) (`FastAPI(..., version=...)`)
-3. [`packages/core/app/api/routes/system.py`](../packages/core/app/api/routes/system.py) (`describe["version"]`)
-4. [`packages/core/app/config/server_info.py`](../packages/core/app/config/server_info.py) (`write_server_info(..., version=...)`)
-5. [`packages/extension/manifest.json`](../packages/extension/manifest.json) (`"version"`)
-6. [`README.md`](../README.md) and [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) (installer and extension archive filenames)
+1. [`packages/core/app/config/server_info.py`](../packages/core/app/config/server_info.py) (`APP_VERSION`, re-exported by `app.config` for `FastAPI`, `/api/status`, and `write_server_info`)
+2. [`packages/win/setup_common.py`](../packages/win/setup_common.py) (`VERSION`, kept standalone because the Windows installer specs exclude `app`)
+3. [`packages/extension/manifest.json`](../packages/extension/manifest.json) (`"version"`)
+4. [`README.md`](../README.md) and [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) (installer and extension archive filenames)
 
 ### Maintainer export tool (`tools/publish.py`)
 
