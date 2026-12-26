@@ -389,3 +389,17 @@ def test_sqlite_tables_documented_in_architecture_and_language_pairs() -> None:
         assert not missing_tables, f"{doc_name} is missing SQLite tables from schema_ddl.py: {missing_tables}"
         assert table_count in text, f"{doc_name} must reflect SQLite table count ({table_count})"
 
+
+def test_starter_lesson_counts_match_corpus() -> None:
+    corpus_count = len(list((REPO_ROOT / "corpus").glob("*.md")))
+    assert corpus_count > 0, "expected starter lessons under corpus/"
+    expected_phrase = f"{corpus_count} starter lessons"
+    for doc_name, path in (
+        ("README.md", README_PATH),
+        ("docs/ARCHITECTURE.md", ARCH_DOC_PATH),
+        ("docs/LANGUAGE_PAIRS.md", PAIRS_DOC_PATH),
+    ):
+        text = path.read_text(encoding="utf-8")
+        assert expected_phrase in text, f"{doc_name} must mention {expected_phrase!r}"
+
+

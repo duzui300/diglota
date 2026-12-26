@@ -117,6 +117,21 @@ export function clearJobStreamDegraded() {
 
 export function applyJobUpdate(job, { render = true } = {}) {
   const prev = jobState.get(job.id);
+  const regressed = Boolean(
+    prev
+    && (
+      (isSettledJobStatus(prev.status) && isActiveJobStatus(job?.status))
+      || (prev.status === 'running' && job?.status === 'queued')
+    )
+  );
+  if (regressed) {
+    if (render) {
+      uiHooks.renderActivity();
+      uiHooks.renderJobDetail(prev.id);
+      uiHooks.refreshJobPill();
+    }
+    return;
+  }
   jobState.set(job.id, job);
   const transition = classifyJobTransition(prev, job, {
     alreadyNotified: notifiedJobs.has(job.id),
@@ -200,6 +215,8 @@ export async function loadJobs() {
     const data = await api('/api/jobs');
     clearJobStreamDegraded();
     (data.jobs || []).forEach((job) => {
+      const existing = jobState.get(job.id);
+      if (existing && isSettledJobStatus(existing.status) && isActiveJobStatus(job?.status)) return;
       if (!isActiveJobStatus(job.status)) notifiedJobs.add(job.id);
       jobState.set(job.id, job);
     });
@@ -243,6 +260,8 @@ export function connectJobStream({ snapshotTimeoutMs = SNAPSHOT_TIMEOUT_MS } = {
     clearJobStreamDegraded();
     if (message.type === 'snapshot') {
       (message.jobs || []).forEach((job) => {
+        const existing = jobState.get(job.id);
+        if (existing && isSettledJobStatus(existing.status) && isActiveJobStatus(job?.status)) return;
         if (!isActiveJobStatus(job.status)) notifiedJobs.add(job.id);
         jobState.set(job.id, job);
       });

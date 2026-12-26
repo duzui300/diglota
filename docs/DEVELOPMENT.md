@@ -119,7 +119,7 @@ node tools/ui_verify.mjs
 node tools/ui_verify.mjs --url http://127.0.0.1:8787
 ```
 
-It verifies `en-es`, `en-fr`, and `ja-ko` switching, the distraction-free reader, offline word lookup and saving, `+ Weave` modes, Settings Default and Local Word Lookup, unified Review and Saved Words (including FSRS-4.5 grading and Anki CSV export), Progress, and zero JS or console errors.
+It verifies `en-es`, `en-fr`, `en-ja`, `en-ko`, and `ja-ko` switching, the distraction-free reader, offline word lookup and saving, `+ Weave` modes, Settings Default and Local Word Lookup, unified Review and Saved Words (including FSRS-4.5 grading and Anki CSV export), Progress, and zero JS or console errors.
 
 For live end-to-end network import testing with Playwright against a running server and configured LLM:
 
@@ -136,6 +136,9 @@ python tools/bench_hotpaths.py
 # Audit segmentation across all corpus lessons (en-es, en-fr, ja-ko, en-ja, en-ko, en-de, en-zh)
 python tools/segment_qa.py
 python tools/segment_qa.py --strict
+
+# Audit offline SQLite lexicons (POS parity, hit rates, build sync)
+python tools/lexicon_qa.py --strict
 
 # Rebuild offline SQLite lexicons under lexicons/
 python tools/build_lexicons.py
@@ -169,8 +172,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs three jobs on `pull_request` an
 
 | Job | Runner(s) | Checks |
 |---|---|---|
-| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs` and non-blocking `packages/win/tests` coverage report. |
-| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, JS `node --check` syntax pass, `node --test tests/js/*.test.mjs`, and `python tools/build_extension.py --browser all`. |
+| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs` (core & web >= 90%) and `packages/win/tests` (>= 65%). |
+| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/ run.py`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, `python tools/lexicon_qa.py --strict`, JS `node --check` syntax pass, `node --test tests/js/*.test.mjs` (with coverage gates), and `python tools/build_extension.py --browser all`. |
 | `ui-verify` | `ubuntu-latest`, `windows-latest` | Headless Chrome/Edge CDP smoke suite via `node tools/ui_verify.mjs`. |
 
 ---
