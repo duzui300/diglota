@@ -453,8 +453,7 @@ def test_keys_for_and_vocab_deduplicate_stem_calls_and_match_stems():
     from app.languages import DEFAULT_PAIR
 
     stem_calls = 0
-    orig_stem = DEFAULT_PAIR.target.stemmer
-    assert orig_stem is not None
+    orig_stem = DEFAULT_PAIR.target.stem
 
     def counting_stem(word: str) -> str:
         nonlocal stem_calls

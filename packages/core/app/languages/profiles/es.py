@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import re
-
-from ..types import LanguageProfile, ReadingAid, default_content_word, fold_text
+from ..types import LanguageProfile, ReadingAid
 
 _ES_CLITICS = ("se", "me", "te", "nos", "os", "lo", "la", "le", "los", "las", "les")
-_ES_REFLEXIVE = re.compile(r"(?:" + "|".join(_ES_CLITICS) + r")$")
 
 # High-frequency Spanish irregular forms -> canonical stem (matching folded infinitive stems).
 _ES_IRREGULARS: dict[str, str] = {
@@ -47,26 +44,12 @@ _ES_SUFFIXES = (
     "aba", "ian", "ias", "ado", "ada", "ido", "ida", "are", "ere", "ire", "ara", "era", "ira",
     "ia", "ar", "er", "ir", "es", "os", "as", "an", "en", "o", "a", "e", "s",
 )
-_ES_ENDING = re.compile(r"(?:" + "|".join(_ES_SUFFIXES) + r")$")
 _ES_MIN_STEM = 3
 
 
 def spanish_stem(word: str) -> str:
-    """Spanish stemmer matching irregulars, tenses, clitics, orthographic shifts, and o->ue/e->ie."""
-    text = fold_text(default_content_word(word))
-    if len(text) > 6:
-        text = _ES_REFLEXIVE.sub("", text)
-    if text in _ES_IRREGULARS:
-        return _ES_IRREGULARS[text]
-    trimmed = _ES_ENDING.sub("", text)
-    # Orthographic normalizations for preterite/subjunctive shifts (busqué -> busqu -> busc, llegué -> lleg).
-    if trimmed.endswith("qu") and len(trimmed) >= _ES_MIN_STEM + 1:
-        trimmed = trimmed[:-2] + "c"
-    elif trimmed.endswith("gu") and len(trimmed) >= _ES_MIN_STEM + 1:
-        trimmed = trimmed[:-1]
-    stem = trimmed if len(trimmed) >= _ES_MIN_STEM else text
-    stem = stem.replace("ue", "o").replace("ie", "e")
-    return stem[:6]
+    """Spanish stemmer backed by declarative ``_ES_STEM_RULES``."""
+    return ES_PROFILE.stem(word)
 
 
 _ES_STEM_RULES = {
@@ -268,7 +251,7 @@ ES_PROFILE = LanguageProfile(
             prompt_hint="Spanish broad IPA in slashes; note stressed syllable, silent h, or ll/ñ/rr",
         ),
     ),
-    stemmer=spanish_stem,
+    stemmer=None,
     stem_rules=_ES_STEM_RULES,
     explain_headings=("Significado", "Gramática", "Cuidado"),
     byline_prefix="Por ",

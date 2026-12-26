@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
 from ..types import LanguageProfile, ReadingAid
 
@@ -16,7 +15,6 @@ JA_WORD_PATTERN = (
     r"|[\u3040-\u309f\u30fc]{1,3}"
 )
 _JA_TOKEN_RE = re.compile(JA_WORD_PATTERN)
-_JA_KANJI_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3005]")
 
 # Ordered longest-first so compound auxiliary endings strip before shorter suffixes.
 _JA_CONJUGATION_SUFFIXES = (
@@ -78,33 +76,8 @@ def japanese_tokenize(text: str) -> list[str]:
 
 
 def japanese_stem(word: str) -> str:
-    """Pure-Python rule-based Japanese de-conjugation stemmer."""
-    raw = unicodedata.normalize("NFKC", (word or "").strip())
-    if not raw:
-        return ""
-    tokens = japanese_tokenize(raw)
-    if tokens:
-        kanji_tokens = [tok for tok in tokens if _JA_KANJI_RE.search(tok)]
-        text = max(kanji_tokens, key=len) if kanji_tokens else max(tokens, key=len)
-    else:
-        text = raw
-
-    if len(text) <= 1:
-        return text
-
-    for suffix in _JA_CONJUGATION_SUFFIXES:
-        if text.endswith(suffix):
-            candidate = text[: -len(suffix)]
-            if candidate and (_JA_KANJI_RE.search(candidate) or len(candidate) >= 2):
-                return candidate
-
-    for suffix in _JA_SHORT_ENDINGS:
-        if text.endswith(suffix):
-            candidate = text[: -len(suffix)]
-            if candidate and (_JA_KANJI_RE.search(candidate) or len(candidate) >= 2):
-                return candidate
-
-    return text
+    """Japanese de-conjugation stemmer backed by declarative ``_JA_STEM_RULES``."""
+    return JA_PROFILE.stem(word)
 
 
 _JA_STEM_RULES = {
@@ -231,7 +204,7 @@ JA_PROFILE = LanguageProfile(
         ),
     ),
     tokenizer=japanese_tokenize,
-    stemmer=japanese_stem,
+    stemmer=None,
     stem_rules=_JA_STEM_RULES,
     explain_headings=("意味", "文法", "注意点"),
     byline_prefix="著者: ",

@@ -1686,7 +1686,10 @@ describe('lib/language-stemmer.js multilingual stemming rules', () => {
         name: 'Korean',
         script: 'hangul',
         stem_rules: {
-          suffixes: ['셨어요', '어요', '다', '에서'],
+          verb_endings: ['셨어요', '어요'],
+          dictionary_ending: '다',
+          compound_particles: ['에서'],
+          contracted_endings: { '셨어요': '시' },
           single_char_suffixes: ['은'],
         },
       },
