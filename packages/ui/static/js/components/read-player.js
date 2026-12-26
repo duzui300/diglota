@@ -313,9 +313,9 @@ function syncPlayerRateAndModeControls() {
 export function syncPlayerUi() {
   if (typeof document === 'undefined') return;
   const stateFlags = {
-    open: reader.state !== 'idle',
-    loading: reader.state === 'loading',
-    playing: reader.state === 'playing',
+    open: reader.open,
+    loading: reader.loading,
+    playing: reader.active,
   };
 
   syncHeaderReadButton(stateFlags);
@@ -339,7 +339,7 @@ function handleOptimisticVoiceChange(role, selectEl) {
     reader.token += 1;
     cancelActiveSpeech();
   }
-  if ((reader.state === 'playing' || reader.state === 'loading') && reader.node) {
+  if (reader.engaged && reader.node) {
     readAloud(reader.node, { startRun: reader.runIndex });
   }
   api('/api/settings', { method: 'POST', body: { tts_voices: updated } }).catch((err) => {

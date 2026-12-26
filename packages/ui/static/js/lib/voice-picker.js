@@ -6,6 +6,7 @@
 
 import { escapeHtml } from './dom.js';
 import { getPreferOnlineBrowserVoices } from './language.js';
+export { effectiveProviderForRole } from './speech-neural.js';
 
 export const DEFAULT_REMOTE_VOICES = [
   { id: 'alloy', name: 'Alloy' },

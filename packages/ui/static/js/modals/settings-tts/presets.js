@@ -8,9 +8,11 @@ import {
 } from '../../lib/browser-neural-tts.js';
 import {
   baseName,
+  getLanguagePair,
   getPreferOnlineBrowserVoices,
   targetName,
 } from '../../lib/language.js';
+import { effectiveProviderForRole } from '../../lib/speech.js';
 import { browserNeuralPanelHtml, focusElementIfVisible } from './neural-panel.js';
 
 export const TTS_PRESETS = [
@@ -180,9 +182,11 @@ export function ttsEndpointFieldsHtml(tts, ttsIsRemote) {
   </div>`;
 }
 
-export function ttsSectionHtml(tts, ttsVoicesPayload) {
+export function ttsSectionHtml(tts, ttsVoicesPayload, activePair = getLanguagePair()) {
   const ttsProvider = tts.provider || 'browser';
-  const ttsIsBrowser = ttsProvider === 'browser';
+  const targetProvider = effectiveProviderForRole('target', activePair, ttsProvider);
+  const baseProvider = effectiveProviderForRole('base', activePair, ttsProvider);
+  const usesBrowserVoices = targetProvider === 'browser' || baseProvider === 'browser';
   const ttsIsRemote = isRemoteProvider(ttsProvider);
   const cacheStats = ttsVoicesPayload?.cache || { files: 0, bytes: 0, max_bytes: 250 * 1024 * 1024 };
   const ttsStatus = renderStatusHtml(ttsProvider, { tts, probe: ttsVoicesPayload });
@@ -206,7 +210,7 @@ export function ttsSectionHtml(tts, ttsVoicesPayload) {
           }).join('')}
         </div>
       </fieldset>
-      ${browserNeuralPanelHtml(ttsProvider)}
+      ${browserNeuralPanelHtml(ttsProvider, activePair)}
       ${ttsEndpointFieldsHtml(tts, ttsIsRemote)}
       <div class="settings-voice-grid">
         <div class="field">
@@ -226,7 +230,7 @@ export function ttsSectionHtml(tts, ttsVoicesPayload) {
           </div>
         </div>
       </div>
-      <div id="settings-tts-browser-options" class="settings-browser-options" ${ttsIsBrowser ? '' : 'hidden'}>
+      <div id="settings-tts-browser-options" class="settings-browser-options" ${usesBrowserVoices ? '' : 'hidden'}>
         <label class="toggle" for="set-tts-prefer-online">
           <input type="checkbox" id="set-tts-prefer-online" ${getPreferOnlineBrowserVoices() ? 'checked' : ''}>
           <span>Prefer online browser voices in Auto mode</span>
@@ -238,7 +242,7 @@ export function ttsSectionHtml(tts, ttsVoicesPayload) {
       <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
         <button type="button" class="btn sm" id="settings-tts-test">Test voice</button>
         <button type="button" class="btn ghost sm" id="settings-tts-check-connection" ${ttsIsRemote ? '' : 'hidden'}>Check connection</button>
-        <button type="button" class="btn ghost sm" id="settings-tts-refresh-voices" ${ttsIsBrowser ? '' : 'hidden'}>Refresh voices</button>
+        <button type="button" class="btn ghost sm" id="settings-tts-refresh-voices" ${usesBrowserVoices ? '' : 'hidden'}>Refresh voices</button>
         <button type="button" class="btn ghost sm" id="settings-tts-cache-clear">Clear audio cache</button>
         <span class="small muted" id="settings-tts-cache-info">${cacheStats.files} clips (${formatBytes(cacheStats.bytes)})</span>
       </div>
@@ -309,18 +313,20 @@ function syncPresetEndpointInputs(preset, remote, ttsPresetModels) {
   wireSetupCopyButtons(preset.id);
 }
 
-export function applyTtsPreset(preset, ttsPresetModels) {
+export function applyTtsPreset(preset, ttsPresetModels, pair = getLanguagePair()) {
   const remote = isRemoteProvider(preset.id);
+  const usesBrowserVoices = effectiveProviderForRole('target', pair, preset.id) === 'browser'
+    || effectiveProviderForRole('base', pair, preset.id) === 'browser';
   const fields = $('#settings-tts-endpoint-fields');
   if (fields) fields.hidden = !remote;
   toggleNeuralPanelForPreset(preset.id);
 
   const refreshBtn = $('#settings-tts-refresh-voices');
-  if (refreshBtn) refreshBtn.hidden = preset.id !== 'browser';
+  if (refreshBtn) refreshBtn.hidden = !usesBrowserVoices;
   const checkBtn = $('#settings-tts-check-connection');
   if (checkBtn) checkBtn.hidden = !remote;
   const browserOptsEl = $('#settings-tts-browser-options');
-  if (browserOptsEl) browserOptsEl.hidden = preset.id !== 'browser';
+  if (browserOptsEl) browserOptsEl.hidden = !usesBrowserVoices;
 
   syncPresetEndpointInputs(preset, remote, ttsPresetModels);
 

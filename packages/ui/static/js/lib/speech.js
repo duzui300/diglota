@@ -77,6 +77,8 @@ export {
 export {
   cancelSpeech,
   cycleReadRate,
+  isReaderEngaged,
+  isReaderOpen,
   pauseReading,
   readAloud,
   reader,

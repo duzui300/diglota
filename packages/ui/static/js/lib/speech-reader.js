@@ -18,11 +18,10 @@ let readerPresenter = DEFAULT_READER_PRESENTER;
 let onPlayerUiSync = null;
 let onPlayerVoicesSync = null;
 
-export function registerReaderPresenter(presenter = null) {
+export const registerReaderPresenter = (presenter = null) => {
   readerPresenter = (presenter && typeof presenter === 'object')
-    ? { ...DEFAULT_READER_PRESENTER, ...presenter }
-    : DEFAULT_READER_PRESENTER;
-}
+    ? { ...DEFAULT_READER_PRESENTER, ...presenter } : DEFAULT_READER_PRESENTER;
+};
 
 export function registerPlayerHooks({ onUiSync = null, onVoicesSync = null } = {}) {
   if (typeof onUiSync === 'function') onPlayerUiSync = onUiSync;
@@ -40,10 +39,18 @@ export const reader = {
   set active(value) { this.state = value ? 'playing' : 'idle'; },
   get loading() { return this.state === 'loading'; },
   get paused() { return this.state === 'paused'; },
+  get open() { return this.state !== 'idle'; },
+  get engaged() { return this.state === 'playing' || this.state === 'loading'; },
   token: 0, node: null, index: -1, runIndex: 0, total: 0,
   rate: readStoredRate(),
   targetOnly: readStoredTargetOnly(),
 };
+
+export const isReaderOpen = (r = reader) => Boolean(r && (typeof r.open === 'boolean'
+  ? r.open : (typeof r.state === 'string' ? r.state !== 'idle' : (r.active || r.loading || r.paused))));
+
+export const isReaderEngaged = (r = reader) => Boolean(r && (typeof r.engaged === 'boolean'
+  ? r.engaged : (typeof r.state === 'string' ? (r.state === 'playing' || r.state === 'loading') : (r.active || r.loading))));
 
 function cancelSuspendedAudio() {
   if (!engine.hasSuspendedAudio()) return false;
@@ -52,16 +59,13 @@ function cancelSuspendedAudio() {
   return true;
 }
 
-function restartIfActive(includeLoading = false) {
-  const active = reader.state === 'playing' || (includeLoading && reader.state === 'loading');
-  if (active && reader.node) readAloud(reader.node, { startRun: reader.runIndex });
-}
+const restartIfEngaged = () => { if (reader.engaged && reader.node) readAloud(reader.node, { startRun: reader.runIndex }); };
 
 export function syncTtsConfig(config) {
   const { config: nextConfig, providerChanged, configChanged } = engine.updateTtsConfig(config);
   notifyPlayerVoices();
   if (configChanged && engine.hasSuspendedAudio()) engine.cancelActiveSpeech();
-  if (providerChanged) restartIfActive(true);
+  if (providerChanged) restartIfEngaged();
   return nextConfig;
 }
 
@@ -96,13 +100,10 @@ function resetReaderState() {
   engine.cancelActiveSpeech();
 }
 
-export function handlePageUnload() {
-  resetReaderState();
-  engine.clearPrefetchCache();
-}
+export function handlePageUnload() { resetReaderState(); engine.clearPrefetchCache(); }
 
 export function pauseReading({ announceStatus = true } = {}) {
-  if (reader.state !== 'playing' && reader.state !== 'loading') return;
+  if (!reader.engaged) return;
   const wasLoading = reader.state === 'loading';
   reader.state = 'paused';
   const pauseMessage = reader.total > 0 && reader.index >= 0
@@ -122,7 +123,7 @@ export function pauseReading({ announceStatus = true } = {}) {
 }
 
 export function resumeReading() {
-  if (reader.state === 'playing' || reader.state === 'loading') return;
+  if (reader.engaged) return;
   const sentences = readerPresenter.getSentences();
   if (!sentences.length) { toast('Nothing to read here'); return; }
   const target = reader.node && sentences.includes(reader.node) ? reader.node : sentences[0];
@@ -140,13 +141,13 @@ export function resumeReading() {
 }
 
 export function cancelSpeech() {
-  if (reader.state !== 'idle') { stopReading({ announceStatus: false }); return; }
+  if (reader.open) { stopReading({ announceStatus: false }); return; }
   engine.bumpSpeakSeq();
   engine.cancelActiveSpeech();
 }
 
 export function stopReading({ announceStatus = true } = {}) {
-  const wasActive = reader.state !== 'idle';
+  const wasActive = reader.open;
   resetReaderState();
   highlight(null);
   notifyPlayerUi();
@@ -181,7 +182,7 @@ function applyReadRate(nextRate) {
   }
   engine.clearPrefetchCache();
   notifyPlayerUi();
-  restartIfActive();
+  if (reader.active && reader.node) readAloud(reader.node, { startRun: reader.runIndex });
   return reader.rate;
 }
 
@@ -203,11 +204,11 @@ export function setReadTargetOnly(value) {
   store.set('readTargetOnly', reader.targetOnly);
   cancelSuspendedAudio();
   notifyPlayerUi();
-  restartIfActive();
+  restartIfEngaged();
 }
 
 export const toggleReadTargetOnly = () => setReadTargetOnly(!reader.targetOnly);
-const isRunActive = (token) => reader.token === token && (reader.state === 'playing' || reader.state === 'loading');
+const isRunActive = (token) => reader.token === token && reader.engaged;
 const needsNeuralLoad = (isBrowserNeural, run) => Boolean(
   isBrowserNeural && run && engine.isNeuralRoleSupported(run.role)
   && !engine.hasCachedTtsAudio(run.text, run.role, reader.rate),
@@ -339,7 +340,7 @@ export function toggleReading() {
 }
 
 function prepareSnippetPlayback() {
-  if (reader.state === 'playing' || reader.state === 'loading') pauseReading({ announceStatus: false });
+  if (reader.engaged) pauseReading({ announceStatus: false });
   if (cancelSuspendedAudio() && reader.node) highlight(reader.node, { paused: true });
 }
 

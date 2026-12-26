@@ -5,6 +5,7 @@ import { hasOpenOverlay } from '../../lib/focus.js';
 import { baseName, targetName } from '../../lib/language.js';
 import { prefs, savePref } from '../../lib/state.js';
 import {
+  isReaderOpen,
   reader as speechReader,
   speak,
   speakBilingualText,
@@ -62,7 +63,7 @@ export const READER_SHORTCUTS = Object.freeze({
   },
 });
 
-const PLAYBACK_SHORTCUTS = Object.freeze({
+const SENTENCE_STEP_SHORTCUTS = Object.freeze({
   '[': (event, ctx) => {
     event.preventDefault();
     ctx.stepReading(-1);
@@ -71,6 +72,9 @@ const PLAYBACK_SHORTCUTS = Object.freeze({
     event.preventDefault();
     ctx.stepReading(1);
   },
+});
+
+const SPEED_SHORTCUTS = Object.freeze({
   '-': (event, ctx) => {
     event.preventDefault();
     ctx.toast(`Speed: ${ctx.stepReadRate(-1)}×`);
@@ -120,8 +124,16 @@ export function createReaderKeydownHandler(deps = {}) {
     }
 
     if (ctx.speechReader.active || ctx.speechReader.paused) {
-      const playbackHandler = PLAYBACK_SHORTCUTS[event.key];
-      if (playbackHandler) playbackHandler(event, ctx);
+      const stepHandler = SENTENCE_STEP_SHORTCUTS[event.key];
+      if (stepHandler) {
+        stepHandler(event, ctx);
+        return;
+      }
+    }
+
+    if (isReaderOpen(ctx.speechReader)) {
+      const speedHandler = SPEED_SHORTCUTS[event.key];
+      if (speedHandler) speedHandler(event, ctx);
     }
   };
 }

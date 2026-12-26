@@ -304,6 +304,61 @@ describe('views/reader sub-modules', () => {
     assert.ok(calls.some(([c, v]) => c === 'stepReading' && v === -1));
     assert.ok(calls.some(([c, v]) => c === 'stepReadRate' && v === 1));
   });
+
+  it('allows speed shortcuts during loading while keeping sentence-step keys gated to active/paused', () => {
+    const calls = [];
+    const readerStub = { state: 'loading', active: false, loading: true, paused: false };
+    const handler = createReaderKeydownHandler({
+      prefs: { shortcutsEnabled: true, readingMode: 'bilingual', glossMode: 'adaptive' },
+      toast: (msg) => calls.push(['toast', msg]),
+      hasOpenOverlay: () => false,
+      speechReader: readerStub,
+      stepReading: (d) => calls.push(['stepReading', d]),
+      stepReadRate: (d) => { calls.push(['stepReadRate', d]); return d > 0 ? 1.2 : 0.9; },
+    });
+
+    const mkEvent = (key) => ({
+      key,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: { tagName: 'DIV', isContentEditable: false },
+      preventDefault: () => calls.push(['preventDefault', key]),
+    });
+
+    // During loading: speed keys work, sentence-step keys are ignored
+    handler(mkEvent('['));
+    handler(mkEvent(']'));
+    handler(mkEvent('='));
+    handler(mkEvent('-'));
+    assert.equal(calls.some(([c]) => c === 'stepReading'), false);
+    assert.deepEqual(
+      calls.filter(([c]) => c === 'stepReadRate'),
+      [['stepReadRate', 1], ['stepReadRate', -1]],
+    );
+
+    // During idle: neither sentence-step nor speed keys fire
+    calls.length = 0;
+    Object.assign(readerStub, { state: 'idle', active: false, loading: false, paused: false });
+    handler(mkEvent('['));
+    handler(mkEvent('='));
+    assert.equal(calls.length, 0);
+
+    // Plain stub without state getter still works via loading flag fallback
+    const plainCalls = [];
+    const plainHandler = createReaderKeydownHandler({
+      prefs: { shortcutsEnabled: true },
+      toast: (msg) => plainCalls.push(['toast', msg]),
+      hasOpenOverlay: () => false,
+      speechReader: { active: false, loading: true, paused: false },
+      stepReading: (d) => plainCalls.push(['stepReading', d]),
+      stepReadRate: (d) => { plainCalls.push(['stepReadRate', d]); return 1.2; },
+    });
+    plainHandler(mkEvent('+'));
+    plainHandler(mkEvent(']'));
+    assert.equal(plainCalls.some(([c]) => c === 'stepReading'), false);
+    assert.equal(plainCalls.some(([c, v]) => c === 'stepReadRate' && v === 1), true);
+  });
 });
 
 describe('views/library sub-modules', () => {
