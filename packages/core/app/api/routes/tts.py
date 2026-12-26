@@ -8,7 +8,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
-from ...config import is_local_base_url, parse_tts_voices, url_origin, validate_base_url
+from ...config.panel import parse_tts_voices
+from ...net.urls import is_local_base_url, url_origin, validate_base_url
 from ...tts import (
     TTS_PRESETS,
     default_voice_for_lang,

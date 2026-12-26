@@ -221,7 +221,7 @@ When cutting a release, keep versions aligned in:
 1. [`packages/win/setup_common.py`](../packages/win/setup_common.py) (`VERSION`)
 2. [`packages/core/app/api/__init__.py`](../packages/core/app/api/__init__.py) (`FastAPI(..., version=...)`)
 3. [`packages/core/app/api/routes/system.py`](../packages/core/app/api/routes/system.py) (`describe["version"]`)
-4. [`packages/core/app/config.py`](../packages/core/app/config.py) (`write_server_info(..., version=...)`)
+4. [`packages/core/app/config/server_info.py`](../packages/core/app/config/server_info.py) (`write_server_info(..., version=...)`)
 5. [`packages/extension/manifest.json`](../packages/extension/manifest.json) (`"version"`)
 6. [`README.md`](../README.md) and [`docs/DEVELOPMENT.md`](DEVELOPMENT.md) (installer and extension archive filenames)
 

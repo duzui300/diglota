@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import HTTPException
 
 from .. import net
-from ..config import is_local_base_url, url_origin, validate_base_url
+from ..net.urls import is_local_base_url, url_origin, validate_base_url
 
 
 def resolve_probe_credentials(

@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from .. import net
-from ..config import is_local_base_url
 from ..errors import OperationCancelled
+from ..net.urls import is_local_base_url
 from .capabilities import (
     build_request_spec,
     classify_net_error,

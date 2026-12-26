@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import net
-from ..config import is_local_base_url, url_origin
+from ..net.urls import is_local_base_url, url_origin
 from .client import (
     _extract_error_detail,
     _format_tts_error,
