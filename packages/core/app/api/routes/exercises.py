@@ -21,7 +21,7 @@ from ..deps import require_tutor
 from ..schemas.exercises import ExplainBody, ExplainResponse, TranslateBody, TranslateResponse
 
 log = logging.getLogger("diglot.exercises")
-router = APIRouter()
+router = APIRouter(tags=["exercises"])
 
 
 def _require_tutor_context(
@@ -147,8 +147,6 @@ def _cached_sse_stream(
 def explain(body: ExplainBody) -> dict[str, Any]:
     """An on-demand grammar explanation of a selected passage."""
     application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
-    if not body.text.strip():
-        raise HTTPException(400, "text is required")
     pair_id = pair.id
     key = cache_key(
         "explain", body.text.strip().lower(), (body.question or "").strip().lower(), pair=pair_id
@@ -169,8 +167,6 @@ def translate(body: TranslateBody) -> dict[str, Any]:
     """Translate a selected passage into the requested language."""
     application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     text = body.text.strip()
-    if not text:
-        raise HTTPException(400, "text is required")
     if len(text) > 1200:
         text = text[:1200]
     target = resolve_language_name(body.target, default_pair=pair)
@@ -182,13 +178,20 @@ def translate(body: TranslateBody) -> dict[str, Any]:
     return data or {"translation": ""}
 
 
-@router.post("/api/explain/stream")
+@router.post(
+    "/api/explain/stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "Server-Sent Events stream of grammar explanation deltas.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        }
+    },
+)
 def explain_stream(body: ExplainBody) -> StreamingResponse:
     """Stream a grammar explanation token by token over SSE."""
     application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     text = body.text.strip()
-    if not text:
-        raise HTTPException(400, "text is required")
     key = cache_key("explain", text.lower(), (body.question or "").strip().lower(), pair=pair.id)
     return _cached_sse_stream(
         application=application,
@@ -204,13 +207,20 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
     )
 
 
-@router.post("/api/translate/stream")
+@router.post(
+    "/api/translate/stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "Server-Sent Events stream of sentence translation deltas.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        }
+    },
+)
 def translate_stream(body: TranslateBody) -> StreamingResponse:
     """Stream a sentence translation token by token over SSE."""
     application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     text = body.text.strip()
-    if not text:
-        raise HTTPException(400, "text is required")
     if len(text) > 1200:
         text = text[:1200]
     target = resolve_language_name(body.target, default_pair=pair)

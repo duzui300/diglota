@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .common import ArticleCoverage, ArticleStats, FocusPairItem, LanguagePairInfo
 
 
 class ShareBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(min_length=1, max_length=2_000_000)
     creator: str = Field(default="", max_length=200)
     slug: str | None = Field(default=None, max_length=120)
 
 
 class ImportBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     url: str | None = Field(default=None, max_length=2048)
     html: str | None = Field(default=None, max_length=4 * 1024 * 1024)
     text: str | None = Field(default=None, max_length=500_000)
@@ -28,6 +30,8 @@ class ImportBody(BaseModel):
 
 
 class InspectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     url: str | None = Field(default=None, max_length=2048)
     html: str | None = Field(default=None, max_length=4 * 1024 * 1024)
     text: str | None = Field(default=None, max_length=500_000)
@@ -36,6 +40,8 @@ class InspectBody(BaseModel):
 
 
 class ExtractFileBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     filename: str = Field(min_length=1, max_length=512)
     content_base64: str = Field(min_length=1, max_length=30_000_000)
 
@@ -48,6 +54,8 @@ class ExtractFileBody(BaseModel):
 
 
 class PreviewBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     level: str | None = Field(default=None, max_length=32)
     ratio: float | None = Field(default=None, ge=0.0, le=1.0)
     weave: str | None = Field(default=None, max_length=64)
@@ -55,6 +63,8 @@ class PreviewBody(BaseModel):
 
 
 class ImportPairBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     active_pair: str = Field(min_length=3, max_length=32)
     level: str | None = Field(default=None, max_length=32)
     ratio: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -156,10 +166,18 @@ class ImportPairResponse(BaseModel):
     preview: ImportPreviewResponse | None = None
 
 
+class TransferShareInfo(BaseModel):
+    format: str = ""
+    creator: str = ""
+    created: str = ""
+    origin: str = ""
+    digest: str = ""
+
+
 class TransferInspectResponse(BaseModel):
     ok: bool
     error: str | None = None
-    share: dict[str, Any]
+    share: TransferShareInfo
     intact: bool | None = None
     foreign_format: bool
     title: str
@@ -173,7 +191,7 @@ class TransferInspectResponse(BaseModel):
     teaches: list[FocusPairItem]
     anchor_count: int
     grammar_count: int
-    duplicate: dict[str, Any] | None = None
+    duplicate: ImportDuplicateMatch | None = None
     known: ArticleCoverage | None = None
 
 

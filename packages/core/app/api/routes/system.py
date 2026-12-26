@@ -27,7 +27,7 @@ from ..schemas.system import (
 )
 
 log = logging.getLogger("diglot")
-router = APIRouter()
+router = APIRouter(tags=["system"])
 
 
 @router.post("/api/quit", response_model=QuitResponse)
@@ -42,7 +42,7 @@ def quit_app() -> dict[str, Any]:
     return {"stopping": True}
 
 
-@router.get("/api/status", response_model=StatusResponse)
+@router.get("/api/status", response_model=StatusResponse, response_model_exclude_unset=True)
 def status() -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
@@ -62,7 +62,7 @@ def status() -> dict[str, Any]:
     return describe
 
 
-@router.get("/api/languages", response_model=LanguagesResponse)
+@router.get("/api/languages", response_model=LanguagesResponse, response_model_exclude_unset=True)
 def language_pairs() -> dict[str, Any]:
     """Registered language pairs, profiles, and the currently active pair."""
     application = get_app()
@@ -103,7 +103,7 @@ def _normalize_active_pair_change(raw_pair: str) -> str:
     if not registry.has(pair_id):
         profiles = ", ".join(p.code for p in list_profiles())
         raise HTTPException(
-            400,
+            422,
             f"unknown language pair {pair_id!r} (available languages: {profiles})",
         )
     return registry.get(pair_id).id

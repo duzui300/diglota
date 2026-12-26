@@ -21,7 +21,7 @@ from ..schemas.library import (
 )
 
 log = logging.getLogger("diglot")
-router = APIRouter()
+router = APIRouter(tags=["library"])
 
 
 @router.get("/api/library", response_model=LibraryResponse)

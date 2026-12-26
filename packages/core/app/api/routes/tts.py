@@ -27,7 +27,7 @@ from ..schemas.tts import (
     TTSVoicesResponse,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["tts"])
 
 
 def _build_tts_voices_response(
@@ -153,7 +153,16 @@ def tts_voices_probe(body: TTSVoicesProbeBody) -> dict[str, Any]:
     )
 
 
-@router.post("/api/tts/speak")
+@router.post(
+    "/api/tts/speak",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Synthesized speech audio.",
+            "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
 def tts_speak(body: TTSSpeakBody) -> Response:
     """Synthesize speech through the configured OpenAI-compatible endpoint with LRU disk caching."""
     application = get_app()
@@ -200,7 +209,16 @@ def tts_speak(body: TTSSpeakBody) -> Response:
     )
 
 
-@router.post("/api/tts/test")
+@router.post(
+    "/api/tts/test",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Sample synthesized speech audio.",
+            "content": {"audio/mpeg": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
 def tts_test(body: TTSTestBody) -> Response:
     """Synthesize a short sample sentence to verify a TTS endpoint before or after saving."""
     application = get_app()

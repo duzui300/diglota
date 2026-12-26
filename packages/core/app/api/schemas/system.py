@@ -10,6 +10,8 @@ TTSVoicesMap = dict[str, dict[str, dict[str, str]]] | dict[str, dict[str, str]]
 
 
 class SettingsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     llm_base_url: str | None = Field(default=None, max_length=2048)
     llm_api_key: str | None = Field(default=None, max_length=512)
     llm_model: str | None = Field(default=None, max_length=200)
@@ -31,6 +33,8 @@ SettingsPatch = SettingsBody
 
 
 class TestSettingsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     role: str = Field(default="default", pattern="^(default|lookup|weave)$")
     base_url: str | None = Field(default=None, max_length=2048)
     api_key: str | None = Field(default=None, max_length=512)

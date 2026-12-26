@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, ConfigDict, Field
 
 from .common import (
@@ -28,14 +26,18 @@ __all__ = [
     "NextLessonRef",
     "OkResponse",
     "ProgressBody",
+    "SpanAnnotation",
     "SpanItem",
     "StatsArticleItem",
     "StatsResponse",
     "StreakInfo",
+    "VocabAnchorItem",
 ]
 
 
 class ProgressBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     position: float | None = Field(default=None, ge=0.0, le=1.0)
     seconds: int = Field(default=0, ge=0, le=86_400)
     completed: bool = False
@@ -51,13 +53,20 @@ class ArticleProgress(BaseModel):
     language_pair: str | None = None
 
 
+class SpanAnnotation(BaseModel):
+    base: str
+    aid: str
+    start: int
+    end: int
+
+
 class SpanItem(BaseModel):
     lang: str
     text: str
     gloss: str | None = None
     bold: bool | None = None
     target: bool | None = None
-    annotations: list[dict[str, Any]] | None = None
+    annotations: list[SpanAnnotation] | None = None
 
 
 class ArticleBlock(BaseModel):
@@ -117,13 +126,21 @@ class GrammarItem(BaseModel):
     explanation: str | None = None
 
 
+class VocabAnchorItem(BaseModel):
+    term: str
+    gloss: str | None = None
+    examples: list[str] = Field(default_factory=list)
+    reading: str | None = None
+    hanja: str | None = None
+
+
 class ArticleDetailResponse(LibraryArticleSummary):
     blocks: list[ArticleBlock]
     focus: list[FocusPairItem]
     known: list[str]
     known_stages: KnownStagesInfo
     next_lesson: NextLessonRef | None = None
-    vocab: list[dict[str, Any]] = Field(default_factory=list)
+    vocab: list[VocabAnchorItem] = Field(default_factory=list)
     grammar: list[GrammarItem | str] = Field(default_factory=list)
 
 

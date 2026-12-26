@@ -107,13 +107,13 @@ def test_settings_api_and_diglot_pair_startup_support_composed_pairs(tmp_path: P
         assert resp.json()["active_pair"] == pair_id
         assert client.get("/api/status").json()["active_pair"] == pair_id
 
-    # Identical and unknown pairs return HTTP 400.
+    # Identical pairs return HTTP 400; unknown pairs return HTTP 422.
     bad_same = client.post("/api/settings", json={"active_pair": "en-en"})
     assert bad_same.status_code == 400
     assert "differ" in bad_same.json()["detail"].lower()
 
     bad_unknown = client.post("/api/settings", json={"active_pair": "en-zz"})
-    assert bad_unknown.status_code == 400
+    assert bad_unknown.status_code == 422
     assert "unknown language pair" in bad_unknown.json()["detail"].lower()
 
 
