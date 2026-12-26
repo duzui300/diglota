@@ -106,4 +106,24 @@ describe('lib/sse.js (zero-DOM SSE client)', () => {
     );
     assert.match(streamErr.message, /Stream aborted/);
   });
+
+  it('formats FastAPI 422 validation error arrays consistently with api.js', async () => {
+    let seenErr = null;
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 422,
+      async text() {
+        return JSON.stringify({
+          detail: [{ loc: ['body', 'text'], msg: 'Field required' }],
+          request_id: 'req-422',
+        });
+      },
+    });
+    await assert.rejects(
+      () => streamSse('/api/explain/stream', {}, { onError: (e) => { seenErr = e; } }),
+      /text: Field required/,
+    );
+    assert.equal(seenErr.status, 422);
+    assert.equal(seenErr.requestId, 'req-422');
+  });
 });

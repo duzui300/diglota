@@ -1270,6 +1270,7 @@ describe('lib/job-store.js EventSource stream, snapshot fallback, and settlement
       applyJobUpdate,
       connectJobStream,
       getJobStreamDegradedMessage,
+      jobState,
       loadJobs,
       onJobUpdate,
       registerJobUiHooks,
@@ -1356,6 +1357,14 @@ describe('lib/job-store.js EventSource stream, snapshot fallback, and settlement
 
       // Brand-new active job announces weaving started
       applyJobUpdate({ id: 'j-new', status: 'running', kind: 'import', title: 'New Story' });
+
+      // Stale queued update must not regress a running job
+      applyJobUpdate({ id: 'j-new', status: 'queued', kind: 'import', title: 'New Story' });
+      assert.equal(jobState.get('j-new')?.status, 'running');
+
+      // Stale running update must not regress an already-settled job (e.g. fast SSE failure beating GET /api/jobs/:id)
+      applyJobUpdate({ id: 'j-snap', status: 'running', kind: 'import', title: 'Snap Job' });
+      assert.equal(jobState.get('j-snap')?.status, 'done');
 
       // Stream error closes EventSource and sets degraded state
       es.onerror(new Error('stream dropped'));

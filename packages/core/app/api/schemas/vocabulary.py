@@ -57,6 +57,8 @@ class LookupWordBody(BaseModel):
 
 
 class ContextRunItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     role: Literal["base", "target"]
     text: str = Field(min_length=1, max_length=2000)
 

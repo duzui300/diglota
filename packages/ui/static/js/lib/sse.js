@@ -1,3 +1,5 @@
+import { formatErrorDetail } from './api.js';
+
 export function createFrameScheduler(renderFn) {
   let pendingId = null;
   let usingRaf = false;
@@ -54,8 +56,8 @@ async function parseErrorResponse(res) {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
-  const detail = (data && (data.detail || data.error)) || `HTTP ${res.status}`;
-  const error = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+  const detail = (data && (data.detail ?? data.error)) || `HTTP ${res.status}`;
+  const error = new Error(formatErrorDetail(detail, res.status));
   error.status = res.status;
   error.data = data;
   const bodyRequestId = data && typeof data.request_id === 'string' ? data.request_id.trim() : '';
@@ -94,8 +96,8 @@ function dispatchSseFrame(rawFrame, { onDelta, onDone, onError }, state) {
   }
   if (parsed.event === 'error') {
     const payload = parsed.payload && typeof parsed.payload === 'object' ? parsed.payload : null;
-    const msg = (payload && (payload.detail || payload.error)) || 'Stream failed';
-    const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    const msg = (payload && (payload.detail ?? payload.error)) || 'Stream failed';
+    const err = new Error(formatErrorDetail(msg, 500));
     if (payload) err.data = payload;
     const payloadRequestId = payload && typeof payload.request_id === 'string'
       ? payload.request_id.trim()

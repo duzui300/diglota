@@ -67,8 +67,9 @@ flowchart LR
 │   │   │   │   ├── segmenters.py     # DiglotSegmenter, viterbi_decode, SameScriptHMMSegmenter, CrossScriptSegmenter
 │   │   │   │   ├── text.py           # fold_text, slugify_text, strip_ruby_markup, preview & sentence helpers
 │   │   │   │   ├── scripts.py        # script_predicate Unicode writing-system character predicates
+│   │   │   │   ├── stemmer.py        # Shared declarative rule-based stemmer engine (synced with JS)
 │   │   │   │   ├── prompts.py        # tutor_system_prompt, translation_system_prompt
-│   │   │   │   ├── phonetics/        # es.py, fr.py, ipa.py (deterministic IPA & normalization)
+│   │   │   │   ├── phonetics/        # de.py, en.py, en_data.py, es.py, fr.py, fr_notes.py, ipa.py (deterministic IPA & normalization)
 │   │   │   │   ├── builder.py        # build_pair() automatic segmenter & shelf assembly
 │   │   │   │   ├── registry.py       # Thread-safe LanguageRegistry with pair aliases
 │   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py, de.py, zh.py (7 profiles)
@@ -78,7 +79,10 @@ flowchart LR
 │   │   │   │   ├── schema.py         # PRAGMA user_version = 6 entrypoints
 │   │   │   │   ├── schema_ddl.py     # 9-table DDL definitions
 │   │   │   │   ├── migrations.py     # In-place v4/v5 -> v6 schema migrations
-│   │   │   │   ├── vocabulary.py     # Words, FSRS-4.5 cards, Anki export
+│   │   │   │   ├── vocabulary.py     # Vocabulary repository facade composing queries, writes, and Anki export
+│   │   │   │   ├── vocabulary_queries.py # Vocabulary reads, stage filters, search, and Anki CSV queries
+│   │   │   │   ├── vocabulary_writes.py  # Vocabulary saves, updates, deletes, and FSRS card creation
+│   │   │   │   ├── stage_sql.py      # Shared SQL stage-classification predicates
 │   │   │   │   ├── reviews.py        # Card grading, review log, atomic undo
 │   │   │   │   ├── reading.py        # Progress, lookups, 30-day activity, streak, stats
 │   │   │   │   ├── ops.py            # Prompt-versioned AI cache and background job persistence
@@ -94,7 +98,8 @@ flowchart LR
 │   │   │   ├── services/             # Application service orchestration
 │   │   │   │   ├── imports.py        # URL/file/text/clip import coordination
 │   │   │   │   ├── library_files.py  # Writable library file lifecycle helpers
-│   │   │   │   └── lookup.py         # Offline + LLM word lookup and deep dictionary resolution
+│   │   │   │   ├── lookup.py         # Offline + LLM word lookup and deep dictionary resolution
+│   │   │   │   └── vocabulary.py     # Deck save/update/delete, review, and cloze orchestration
 │   │   │   ├── diglot/               # Diglot Markdown parser, anchors, inline glosses, span segmenter & corpus helpers
 │   │   │   ├── net/                  # Shared stdlib HTTP transport (pinned-DNS SSRF, redirect/auth guards, decompression caps, pool, policy)
 │   │   │   ├── fetch/                # Charset/HTML/JSON-LD readability extractor, anti-bot diagnostics, and local .epub/.txt/.md reader
@@ -109,9 +114,13 @@ flowchart LR
 │   │   │   ├── errors.py             # Shared domain exception hierarchy
 │   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
-│   │   │   ├── glossary.py           # Offline morphological glossary mined from corpus + deck
+│   │   │   ├── glossary.py           # Offline layered morphological glossary mined from corpus + deck
+│   │   │   ├── glossary_cache.py     # Thread-safe per-pair glossary cache manager
+│   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
 │   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
+│   │   │   ├── library_coverage.py   # Per-article vocabulary coverage & next-lesson helpers
+│   │   │   ├── model_registry.py     # Thread-safe hot-reloadable LLM/TTS client registry
 │   │   │   ├── levels.py             # CEFR levels, target-share presets (15% to 75%), and weave grains
 │   │   │   ├── transfer.py           # diglot/1 portable Markdown export, digest verification, and import
 │   │   │   ├── tutor.py              # Chat LLM prompts, streaming helpers, and PROMPT_VERSION cache keys
@@ -122,11 +131,11 @@ flowchart LR
 │   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/, icons/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests/
-├── corpus/                           # 35 starter lessons (8 en-es, 6 en-fr, 5 ja-ko, 5 en-ja, 5 en-ko, 3 en-de, 3 en-zh)
+├── corpus/                           # 40 starter lessons (8 en-es, 6 en-fr, 6 ja-ko, 5 en-ja, 5 en-ko, 5 en-de, 5 en-zh)
 ├── lexicons/                         # 42 prebuilt offline SQLite lexicons (*.db for all ordered pairs of the 7 profiles)
 ├── tests/js/                         # Node.js built-in test runner unit tests (*.test.mjs) for UI, extension, and ui_verify.mjs
 ├── assets/                           # Brand SVG sources & README screenshots
-├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_seed_data.py, lexicon_seed_expansion.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
+├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_qa.py, lexicon_seed_data.py, lexicon_seed_expansion.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
 ├── docs/                             # ARCHITECTURE.md, LANGUAGE_PAIRS.md, API.md, DEVELOPMENT.md
 ├── pyproject.toml                    # Ruff, Mypy, and pytest coverage configuration
 ├── pytest.ini                        # Pytest testpaths and pythonpath configuration
