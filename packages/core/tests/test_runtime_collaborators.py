@@ -38,7 +38,7 @@ def _make_store_and_library(tmp_path: Path, pair_id: str = "en-es") -> tuple[Sto
 
 
 def test_glossary_cache_cross_pair_invalidation_never_falls_back_to_active_pair(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Waiter woken by invalidate() during a non-active pair rebuild never gets the active glossary."""
     store, library = _make_store_and_library(tmp_path, pair_id="en-es")
@@ -47,35 +47,32 @@ def test_glossary_cache_cross_pair_invalidation_never_falls_back_to_active_pair(
         store.add_word(term="sol", lemma="sol", gloss="sun", language_pair="en-es")
         store.add_word(term="lune", lemma="lune", gloss="moon", language_pair="en-fr")
 
-        cache = GlossaryCache(
-            store=store,
-            library=library,
-            get_active_pair=lambda: active[0],
-        )
-
-        # Warm the active-pair glossary (en-es) so active_glossary is populated.
-        es_glossary = cache.ensure()
-        assert es_glossary.pair.id == "en-es"
-        assert es_glossary.lookup("sol") is not None
-
-        orig_build = Glossary.build
         leader_entered = threading.Event()
         release_leader = threading.Event()
         fr_builds = 0
         fr_lock = threading.Lock()
 
-        def gated_build(self: Glossary, articles, deck):
+        def gated_build(pair) -> None:
             nonlocal fr_builds
-            if self.pair.id == "en-fr":
+            if pair.id == "en-fr":
                 with fr_lock:
                     fr_builds += 1
                     is_first = fr_builds == 1
                 if is_first:
                     leader_entered.set()
                     assert release_leader.wait(timeout=5), "timed out waiting to release leader"
-            return orig_build(self, articles, deck)
 
-        monkeypatch.setattr(Glossary, "build", gated_build)
+        cache = GlossaryCache(
+            store=store,
+            library=library,
+            get_active_pair=lambda: active[0],
+            on_build=gated_build,
+        )
+
+        # Warm the active-pair glossary (en-es) so active_glossary is populated.
+        es_glossary = cache.ensure()
+        assert es_glossary.pair.id == "en-es"
+        assert es_glossary.lookup("sol") is not None
 
         leader_results: list[Glossary] = []
         waiter_results: list[Glossary] = []
@@ -97,7 +94,7 @@ def test_glossary_cache_cross_pair_invalidation_never_falls_back_to_active_pair(
         t_waiter = threading.Thread(target=run_waiter)
 
         t_leader.start()
-        assert leader_entered.wait(timeout=5), "leader never entered Glossary.build()"
+        assert leader_entered.wait(timeout=5), "leader never entered GlossaryCache build hook"
 
         # Waiter joins the in-flight en-fr build.
         t_waiter.start()
@@ -139,27 +136,20 @@ def test_glossary_cache_cross_pair_invalidation_never_falls_back_to_active_pair(
 
 
 def test_glossary_cache_single_flight_and_revision_refresh(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """GlossaryCache coalesces concurrent builds, caches per pair, and refreshes on vocab bumps."""
     store, library = _make_store_and_library(tmp_path, pair_id="en-es")
     try:
+        calls: list[str] = []
         cache = GlossaryCache(
             store=store,
             library=library,
             get_active_pair=lambda: get_pair_or_default("en-es"),
+            on_build=lambda pair: calls.append(pair.id),
         )
         store.add_word(term="agua", lemma="agua", gloss="water", language_pair="en-es")
         store.add_word(term="eau", lemma="eau", gloss="water", language_pair="en-fr")
-
-        calls: list[str] = []
-        orig_build = Glossary.build
-
-        def counting_build(self: Glossary, articles, deck):
-            calls.append(self.pair.id)
-            return orig_build(self, articles, deck)
-
-        monkeypatch.setattr(Glossary, "build", counting_build)
 
         g_es_1 = cache.ensure()
         g_es_2 = cache.ensure("en-es")
@@ -172,14 +162,18 @@ def test_glossary_cache_single_flight_and_revision_refresh(
         assert cache.is_cached("en-es")
         assert cache.is_cached("en-fr")
         assert cache.active_glossary is g_es_1
+        fr_revs_before = cache.cached_revisions("en-fr")
+        assert fr_revs_before is not None
 
-        # Mutating only en-fr vocabulary refreshes en-fr without rebuilding en-es.
+        # Mutating only en-fr vocabulary incrementally updates en-fr without rebuilding en-es.
         store.add_word(term="pain", lemma="pain", gloss="bread", language_pair="en-fr")
         g_es_3 = cache.ensure("en-es")
         g_fr_3 = cache.ensure("en-fr")
         assert g_es_3 is g_es_1
-        assert g_fr_3 is not g_fr_1
+        assert g_fr_3 is g_fr_1
         assert g_fr_3.lookup("pain") is not None
+        fr_revs_after = cache.cached_revisions("en-fr")
+        assert fr_revs_after is not None and fr_revs_after[1] > fr_revs_before[1]
         assert calls == ["en-es", "en-fr", "en-fr"]
     finally:
         store.close()
