@@ -37,13 +37,39 @@ def test_rebuilt_ja_and_zh_dbs_have_complete_readings_and_exclude_kana_only() ->
     assert len(ja_dbs) == 6
     assert len(zh_dbs) == 6
 
+    expected_ja_readings = {
+        "上": "うえ",
+        "下": "した",
+        "熱": "ねつ",
+        "二": "に",
+        "組み": "くみ",
+        "明確な": "めいかくな",
+        "適切な": "てきせつな",
+        "重要な": "じゅうような",
+        "低下だけ": "ていかだけ",
+        "小さな": "ちいさな",
+        "歩ける": "あるける",
+        "考えられてい": "かんがえられてい",
+        "夕方頃": "ゆうがたごろ",
+    }
+
     for db in ja_dbs:
         with sqlite3.connect(str(db)) as conn:
             rows = conn.execute("SELECT term, reading FROM entries").fetchall()
+        reading_by_term = {t: r for t, r in rows}
         missing_kanji = [t for t, r in rows if _KANJI_RE.search(t) and not r]
         kana_only_forced = [t for t, r in rows if not _KANJI_RE.search(t) and r]
         assert missing_kanji == [], f"{db.name} missing kanji reading: {missing_kanji[:5]}"
         assert kana_only_forced == [], f"{db.name} forced reading on kana-only terms: {kana_only_forced[:5]}"
+        for term, expected in expected_ja_readings.items():
+            if term in reading_by_term:
+                assert reading_by_term[term] == expected, (
+                    f"{db.name} has wrong reading for {term}: {reading_by_term[term]!r} != {expected!r}"
+                )
+        # Ensure common standalone kanji terms are present in en-ja.db with exact whole-word readings
+        if db.name == "en-ja.db":
+            for term in ("上", "下", "熱", "二"):
+                assert reading_by_term.get(term) == expected_ja_readings[term]
 
     for db in zh_dbs:
         with sqlite3.connect(str(db)) as conn:
@@ -150,6 +176,15 @@ def test_verify_cjk_reading_aids_flags_missing_entries(tmp_path: Path) -> None:
     assert any("en-ja" in e for e in errors)
     assert any("en-zh" in e for e in errors)
     assert any("ja-ko" in e for e in errors)
+
+    # Also verify trailing-kana mismatch detection on *-ja.db
+    with sqlite3.connect(str(tmp_path / "en-ja.db")) as conn:
+        conn.execute(
+            "UPDATE entries SET term = '明確な', lemma = '明確', reading = 'めいかく'"
+        )
+        conn.commit()
+    mismatch_errors = build_lexicons.verify_cjk_reading_aids(tmp_path, ["en-ja"])
+    assert any("mismatched trailing kana" in e for e in mismatch_errors)
 
 
 def test_vocab_anchor_extracts_and_serializes_reading_and_hanja() -> None:

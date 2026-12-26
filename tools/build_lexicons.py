@@ -726,6 +726,27 @@ def verify_cjk_reading_aids(
                     f"{pair_id}: {len(missing)} kanji entries missing reading "
                     f"(sample: {', '.join(missing[:5])})"
                 )
+            suffix_mismatches = []
+            for t, _l, _g, r, _h in rows:
+                if not r:
+                    continue
+                m = re.search(r"([ぁ-んァ-ヶー]+)$", t)
+                if m:
+                    suf = "".join(
+                        chr(ord(c) - 0x60) if 0x30A1 <= ord(c) <= 0x30F6 else c
+                        for c in m.group(1)
+                    )
+                    norm_r = "".join(
+                        chr(ord(c) - 0x60) if 0x30A1 <= ord(c) <= 0x30F6 else c
+                        for c in r
+                    )
+                    if not norm_r.endswith(suf):
+                        suffix_mismatches.append(f"{t}->{r}")
+            if suffix_mismatches:
+                errors.append(
+                    f"{pair_id}: {len(suffix_mismatches)} entries have mismatched trailing kana reading "
+                    f"(sample: {', '.join(suffix_mismatches[:5])})"
+                )
         elif pair_id.endswith("-zh"):
             missing = [t for t, _l, _g, r, _h in rows if _KANJI_RE.search(t) and not r]
             if missing:
