@@ -51,6 +51,9 @@ MAX_CONCURRENT_JOBS = 2
 # Finished jobs kept in the panel.
 HISTORY_LIMIT = 30
 
+# Minimum seconds between queue-overflow warnings per subscriber.
+_DROP_WARN_INTERVAL_S = 30.0
+
 QUEUED = "queued"
 RUNNING = "running"
 DONE = "done"
@@ -171,6 +174,9 @@ class JobManager:
         self._work: dict[str, Callable[[JobContext], Any]] = {}
         self._subscribers: set[queue.Queue] = set()
         self._async_subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str | None]]] = set()
+        self._dropped_events = 0
+        self._drop_warn_interval_s = _DROP_WARN_INTERVAL_S
+        self._drop_state: dict[object, tuple[int, float]] = {}
         self._store = store
         self._stopping = False
         self._workers: list[threading.Thread] = []
@@ -486,9 +492,46 @@ class JobManager:
             self._subscribers.add(channel)
         return channel
 
+    @property
+    def dropped_events(self) -> int:
+        """Total number of job update events dropped due to full subscriber queues."""
+        with self._lock:
+            return self._dropped_events
+
+    def _record_dropped_event(
+        self,
+        channel: object,
+        *,
+        job_id: str = "",
+        kind: str = "sync",
+    ) -> None:
+        should_warn = False
+        with self._lock:
+            self._dropped_events += 1
+            total_dropped = self._dropped_events
+            prev_drops, last_warned = self._drop_state.get(channel, (0, 0.0))
+            channel_drops = prev_drops + 1
+            now = time.monotonic()
+            if last_warned == 0.0 or (now - last_warned) >= self._drop_warn_interval_s:
+                should_warn = True
+                last_warned = now
+            self._drop_state[channel] = (channel_drops, last_warned)
+            active_subscribers = len(self._subscribers) + len(self._async_subscribers)
+        if should_warn:
+            log.warning(
+                "JobManager dropped %d event(s) for slow %s subscriber "
+                "(total_dropped=%d, active_subscribers=%d, job_id=%s)",
+                channel_drops,
+                kind,
+                total_dropped,
+                active_subscribers,
+                job_id or "-",
+            )
+
     def unsubscribe(self, channel: queue.Queue) -> None:
         with self._lock:
             self._subscribers.discard(channel)
+            self._drop_state.pop(channel, None)
 
     def subscribe_async(self, loop: asyncio.AbstractEventLoop) -> asyncio.Queue[str | None]:
         channel: asyncio.Queue[str | None] = asyncio.Queue(maxsize=256)
@@ -501,6 +544,7 @@ class JobManager:
     ) -> None:
         with self._lock:
             self._async_subscribers.discard((loop, channel))
+            self._drop_state.pop(channel, None)
 
     def publish(self, job: Job) -> None:
         """Tell every listener about a change. Never blocks a worker."""
@@ -512,11 +556,18 @@ class JobManager:
             try:
                 channel.put_nowait(payload)
             except queue.Full:
-                pass
+                self._record_dropped_event(channel, job_id=job.id, kind="sync")
         for loop, async_channel in async_channels:
             if not loop.is_closed():
                 try:
-                    loop.call_soon_threadsafe(_async_put, async_channel, payload)
+                    loop.call_soon_threadsafe(
+                        _async_put,
+                        async_channel,
+                        payload,
+                        lambda ch=async_channel, jid=job.id: self._record_dropped_event(
+                            ch, job_id=jid, kind="async"
+                        ),
+                    )
                 except RuntimeError:
                     pass
 
@@ -566,11 +617,18 @@ class JobManager:
             self.unsubscribe_async(loop, channel)
 
 
-def _async_put(channel: asyncio.Queue[str | None], item: str | None) -> None:
+def _async_put(
+    channel: asyncio.Queue[str | None],
+    item: str | None,
+    on_full: Callable[[], None] | None = None,
+) -> None:
     try:
         channel.put_nowait(item)
     except asyncio.QueueFull:
-        pass
+        if on_full is not None:
+            on_full()
+        else:
+            log.warning("JobManager dropped event for slow async subscriber")
 
 
 def _iso(stamp: float | None) -> str | None:

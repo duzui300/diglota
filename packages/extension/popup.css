@@ -564,6 +564,19 @@ fieldset.field > legend {
 }
 
 @media (forced-colors: active) {
+  .chips .choice.active {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+  .chips .choice.active *,
+  .chips .choice.active .choice-code,
+  .chips .choice.active .choice-name,
+  .chips .choice.active .muted {
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
   .status-dot {
     border: 1px solid CanvasText;
     background: Canvas;

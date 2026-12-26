@@ -152,13 +152,43 @@ export function createPopupCaptureController({
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   const queryAll = (sel, root = doc) => (root ? $$(sel, root) : []);
 
-  function renderWarnings(warnings = []) {
+  function renderWarnings(warnings = [], duplicate = null) {
     const warningsEl = query('#clip-warnings');
     if (!warningsEl) return;
     const list = warnings.filter(Boolean);
-    if (list.length) {
+    const hasDuplicate = Boolean(duplicate && duplicate.slug);
+    let duplicateHtml = '';
+    let duplicateUrl = '';
+    if (hasDuplicate) {
+      const base = String(state.baseUrl || '').replace(/\/+$/, '');
+      duplicateUrl = base
+        ? `${base}/#/read/${encodeURIComponent(duplicate.slug)}`
+        : `#/read/${encodeURIComponent(duplicate.slug)}`;
+      const dupTitle = duplicate.title || duplicate.slug;
+      duplicateHtml = `<div class="clip-duplicate-notice">Already in your library: <a href="${escapeHtml(duplicateUrl)}" target="_blank" rel="noopener" data-open-duplicate-lesson="${escapeHtml(duplicate.slug)}">${escapeHtml(dupTitle)}</a>. You can still weave a new copy.</div>`;
+      announceOnce(
+        'clip-duplicate',
+        `Already in your library: matches ${dupTitle}. You can still weave a new copy.`,
+        { politeness: 'polite' },
+      );
+    } else {
+      state.lastAnnouncements?.delete('clip-duplicate');
+    }
+    if (list.length || hasDuplicate) {
       warningsEl.hidden = false;
-      warningsEl.innerHTML = list.map((item) => `<div>${escapeHtml(item)}</div>`).join('');
+      warningsEl.innerHTML = [
+        ...list.map((item) => `<div>${escapeHtml(item)}</div>`),
+        ...(duplicateHtml ? [duplicateHtml] : []),
+      ].join('');
+      if (hasDuplicate) {
+        const dupLink = query('[data-open-duplicate-lesson]', warningsEl);
+        if (dupLink && typeof chromeApi?.tabs?.create === 'function' && /^https?:\/\//i.test(duplicateUrl)) {
+          dupLink.addEventListener('click', (event) => {
+            event.preventDefault();
+            chromeApi.tabs.create({ url: duplicateUrl });
+          });
+        }
+      }
     } else {
       warningsEl.hidden = true;
       warningsEl.innerHTML = '';
@@ -210,7 +240,7 @@ export function createPopupCaptureController({
     if (metaEl) metaEl.textContent = parts.join(' · ');
 
     const inspectWarnings = Array.isArray(inspect?.warnings) ? inspect.warnings : [];
-    renderWarnings([...inspectWarnings, ...extraWarnings]);
+    renderWarnings([...inspectWarnings, ...extraWarnings], inspect?.duplicate || null);
 
     const excerptBox = query('#excerpt-box');
     const excerptText = query('#clip-excerpt');

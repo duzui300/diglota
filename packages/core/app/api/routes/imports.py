@@ -105,6 +105,47 @@ def _make_excerpt(paragraphs: list[str], limit: int = 280) -> str:
     return shortened
 
 
+def _normalize_match_url(raw: str | None) -> str:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError:
+        return cleaned
+    if not parsed.scheme or not parsed.netloc:
+        return cleaned
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/") or "/"
+    return urllib.parse.urlunsplit((scheme, netloc, path, parsed.query, ""))
+
+
+def _find_url_duplicate(
+    application: App,
+    *,
+    pair_id: str,
+    source_urls: tuple[str | None, ...],
+    canonical_url: str | None = None,
+) -> dict[str, str] | None:
+    source_candidates = {
+        norm for raw in source_urls if (norm := _normalize_match_url(raw))
+    }
+    canonical_norm = _normalize_match_url(canonical_url)
+    if not source_candidates and not canonical_norm:
+        return None
+    for entry in application.library.all(pair_id=pair_id):
+        other = entry.article
+        other_norm = _normalize_match_url(other.url)
+        if not other_norm:
+            continue
+        if other_norm in source_candidates:
+            return {"slug": other.slug, "title": other.title, "match": "same source"}
+        if canonical_norm and other_norm == canonical_norm:
+            return {"slug": other.slug, "title": other.title, "match": "same canonical url"}
+    return None
+
+
 @router.post("/api/import", response_model=ImportJobResponse)
 def import_url(body: ImportBody) -> dict[str, Any]:
     """Queue a link, captured HTML, or pasted text to be woven into a lesson."""
@@ -188,12 +229,20 @@ def import_inspect(body: InspectBody) -> Any:
     excerpt = _make_excerpt(paragraphs, limit=280)
     title = (source.title_hint or extracted.get("title") or final_url or "Untitled").strip()
 
+    canonical_url = extracted.get("canonical_url")
+    duplicate = _find_url_duplicate(
+        application,
+        pair_id=pair.id,
+        source_urls=(body.url, final_url, body.source_url),
+        canonical_url=canonical_url,
+    )
+
     return {
         "ok": True,
         "title": title,
         "byline": extracted.get("byline"),
         "lang": extracted.get("lang"),
-        "canonical_url": extracted.get("canonical_url"),
+        "canonical_url": canonical_url,
         "source_url": final_url,
         "words": extracted["words"],
         "paragraphs": len(paragraphs),
@@ -202,6 +251,7 @@ def import_inspect(body: InspectBody) -> Any:
         "plain_text": plain_text,
         "warnings": extracted.get("warnings", []),
         "dropped_citations": extracted.get("dropped_citations", 0),
+        "duplicate": duplicate,
     }
 
 

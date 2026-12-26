@@ -847,6 +847,21 @@ function inferBilingualRuns(text, { term = '', pair = null } = {}) {
   return [{ role: resolveSpeakRole(cleaned, 'target', effectivePair), text: cleaned }];
 }
 
+function normalizeSpeechCompareText(value) {
+  return String(value ?? '')
+    .normalize('NFKC')
+    .replace(/[\p{P}\p{S}\s]+/gu, '')
+    .toLowerCase();
+}
+
+function runsMatchText(normalizedRuns, text) {
+  if (!normalizedRuns.length) return false;
+  const targetNorm = normalizeSpeechCompareText(text);
+  if (!targetNorm) return true;
+  const runsNorm = normalizeSpeechCompareText(normalizedRuns.map((run) => run.text).join(''));
+  return Boolean(runsNorm) && runsNorm === targetNorm;
+}
+
 export async function speakBilingualText(
   text,
   {
@@ -861,7 +876,7 @@ export async function speakBilingualText(
   const cleaned = String(text ?? '').trim();
   const effectivePair = pair || getSpeechPair();
   const normalizedRuns = normalizeBilingualRuns(runs);
-  const plan = normalizedRuns.length
+  const plan = runsMatchText(normalizedRuns, cleaned)
     ? normalizedRuns
     : inferBilingualRuns(cleaned, { term, pair: effectivePair });
   if (!plan.length) return;

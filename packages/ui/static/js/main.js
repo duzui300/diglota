@@ -1,7 +1,7 @@
 import { $, $$, escapeHtml, toast } from './lib/dom.js';
-import { api } from './lib/api.js';
+import { api, invalidateGlossary } from './lib/api.js';
 import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
-import { onLibraryChanged, onPairChanged, onReaderPairChanged, onWordSaved } from './lib/events.js';
+import { onLibraryChanged, onPairChanged, onReaderPairChanged, onVocabChanged } from './lib/events.js';
 import { hasOpenOverlay } from './lib/focus.js';
 import {
   activeReadingAids,
@@ -83,7 +83,10 @@ function syncRouteTitleAndFocus(path, isReading) {
   }
 }
 
+let routeGen = 0;
+
 async function route() {
+  const gen = ++routeGen;
   runRouteCleanups();
   if (isPaletteOpen()) closePalette({ restore: false });
   closePopover({ restore: false });
@@ -107,9 +110,11 @@ async function route() {
     } else {
       await viewLibrary();
     }
+    if (gen !== routeGen) return;
     syncRouteTitleAndFocus(path, isReading);
     syncBarHeights();
   } catch (err) {
+    if (gen !== routeGen || err?.name === 'AbortError') return;
     $('#view').innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${escapeHtml(err.message)}</p></div>`;
     document.title = 'Error — Diglota';
     const view = $('#view');
@@ -380,11 +385,15 @@ onPairChanged(() => {
 });
 
 onReaderPairChanged(() => {
+  syncLanguageLabels();
   renderReaderAids();
   applyPrefs();
 });
 
-onWordSaved(() => invalidatePaletteCache('words'));
+onVocabChanged(() => {
+  invalidateGlossary();
+  invalidatePaletteCache('words');
+});
 onLibraryChanged(() => invalidatePaletteCache('lessons'));
 
 $('#reader-back').addEventListener('click', async () => {

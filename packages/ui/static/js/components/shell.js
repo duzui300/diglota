@@ -4,7 +4,7 @@
  */
 
 import { $, $$, escapeHtml, extractPlainText, syncToggleGroup } from '../lib/dom.js';
-import { registerShellHooks } from '../lib/state.js';
+import { getEffectiveReadingAidPair, registerShellHooks } from '../lib/state.js';
 import { applyThemeToDocument } from '../lib/theme.js';
 import {
   baseCode,
@@ -306,14 +306,15 @@ function syncPairSwitcher(availablePairs, activePair) {
 export function syncLanguageLabels() {
   if (typeof document === 'undefined') return;
   const activePair = getLanguagePair();
+  const readerPair = getEffectiveReadingAidPair() || activePair;
   const availablePairs = getAvailablePairs();
   const availableProfiles = getAvailableProfiles();
 
   if (document.documentElement) {
     document.documentElement.lang = 'en';
   }
-  const tName = targetName();
-  const bName = baseName();
+  const tName = targetName(readerPair);
+  const bName = baseName(readerPair);
   if (!document.title || document.title === 'Diglota' || document.title.startsWith('Diglota:')) {
     document.title = `Diglota: ${pairLabel(activePair)}`;
   }

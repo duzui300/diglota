@@ -1,5 +1,6 @@
 import { $, $$, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { emitVocabChanged } from '../lib/events.js';
 import {
   STAGE_ORDER,
   refreshDuePill,
@@ -304,6 +305,7 @@ function wireCardEditForms(host) {
         }
         cardsState.editingId = null;
         renderCardList();
+        emitVocabChanged({ action: 'edit', wordId: id, word: updated });
         toast('Saved changes');
         $(`[data-edit-card="${CSS.escape(String(id))}"]`, host)?.focus();
       } catch (err) {
@@ -347,6 +349,7 @@ function wireCardDropButtons(host) {
           if (wasLastOnPage) {
             cardsState.offset = Math.max(0, cardsState.offset - (cardsState.limit || DECK_PAGE_SIZE));
           }
+          emitVocabChanged({ action: 'delete', wordId: id, term: row?.term || null });
           toast('Removed from your saved words');
           const applied = await fetchCardsPage();
           if (applied) {

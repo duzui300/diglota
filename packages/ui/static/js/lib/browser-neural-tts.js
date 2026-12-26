@@ -216,8 +216,30 @@ function terminateWorker() {
   }
 }
 
+function buildWorkerError(msg) {
+  const errMsg = String(msg?.error || 'Browser neural TTS failed.');
+  const err = new Error(errMsg);
+  if (typeof msg?.name === 'string' && msg.name.trim()) {
+    err.name = msg.name.trim();
+  }
+  if (typeof msg?.stack === 'string' && msg.stack.trim()) {
+    err.workerStack = msg.stack.trim();
+  }
+  return err;
+}
+
 function settleWorkerRequest(entry, msg) {
-  if (!entry || entry.abandoned) return;
+  if (!entry) return;
+  if (entry.abandoned) {
+    if (msg.type === 'error') {
+      const err = buildWorkerError(msg);
+      logWarn('browser-neural-tts', 'Abandoned browser neural TTS request failed', err, {
+        id: msg.id || entry.id || 0,
+        ...(err.workerStack ? { stack: err.workerStack } : {}),
+      });
+    }
+    return;
+  }
   if (msg.type === 'loaded') {
     writeCacheCompletionMarker(msg.model || state.model);
     setState({
@@ -240,11 +262,15 @@ function settleWorkerRequest(entry, msg) {
   } else if (msg.type === 'canceled') {
     entry.reject(createAbortError('Model download canceled.'));
   } else if (msg.type === 'error') {
-    const errMsg = String(msg.error || 'Browser neural TTS failed.');
+    const err = buildWorkerError(msg);
     if (state.status !== 'ready') {
-      setState({ status: 'error', error: errMsg });
+      setState({ status: 'error', error: err.message });
     }
-    entry.reject(new Error(errMsg));
+    logWarn('browser-neural-tts', 'Browser neural TTS worker returned an error', err, {
+      id: msg.id || entry.id || 0,
+      ...(err.workerStack ? { stack: err.workerStack } : {}),
+    });
+    entry.reject(err);
   }
 }
 
@@ -297,7 +323,16 @@ function ensureWorker() {
       return;
     }
     const entry = msg.id ? pendingRequests.get(msg.id) : null;
-    if (!entry) return;
+    if (!entry) {
+      if (msg.type === 'error') {
+        const err = buildWorkerError(msg);
+        logWarn('browser-neural-tts', 'Stale browser neural TTS worker error', err, {
+          id: msg.id || 0,
+          ...(err.workerStack ? { stack: err.workerStack } : {}),
+        });
+      }
+      return;
+    }
     pendingRequests.delete(msg.id);
     settleWorkerRequest(entry, msg);
   };
@@ -310,12 +345,22 @@ function ensureWorker() {
     terminateWorker();
   };
 
+  const handleMessageError = (event) => {
+    const errMsg = 'Browser neural TTS worker message could not be deserialized.';
+    logError('browser-neural-tts', errMsg, event?.data || errMsg);
+    setState({ status: 'error', error: errMsg });
+    rejectAllPending(new Error(errMsg));
+    terminateWorker();
+  };
+
   if (typeof instance.addEventListener === 'function') {
     instance.addEventListener('message', handleMessage);
     instance.addEventListener('error', handleError);
+    instance.addEventListener('messageerror', handleMessageError);
   } else {
     instance.onmessage = handleMessage;
     instance.onerror = handleError;
+    instance.onmessageerror = handleMessageError;
   }
 
   worker = instance;

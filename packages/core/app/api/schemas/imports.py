@@ -68,6 +68,12 @@ class ImportJobResponse(BaseModel):
     queued: bool
 
 
+class ImportDuplicateMatch(BaseModel):
+    slug: str
+    title: str
+    match: str
+
+
 class ImportInspectResponse(BaseModel):
     ok: bool
     title: str
@@ -82,6 +88,7 @@ class ImportInspectResponse(BaseModel):
     plain_text: str
     warnings: list[str]
     dropped_citations: int
+    duplicate: ImportDuplicateMatch | None = None
 
 
 class ExtractedChapter(BaseModel):

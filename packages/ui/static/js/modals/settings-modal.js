@@ -1,6 +1,6 @@
 import { $, $$, announce, bindConfirmAction, escapeHtml, syncToggleGroup, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
-import { logWarn } from '../lib/diag.js';
+import { clearRecentErrors, getRecentErrors, logWarn } from '../lib/diag.js';
 import { onPairChanged } from '../lib/events.js';
 import { prefs, refreshDuePill, savePref } from '../lib/state.js';
 import { getLanguagePair } from '../lib/language.js';
@@ -129,6 +129,120 @@ function shortcutsSectionHtml() {
         <span>Enable single-key shortcuts</span>
       </label>
     </section>`;
+}
+
+function formatDiagTime(ts) {
+  try {
+    return new Date(ts).toISOString().slice(11, 19);
+  } catch {
+    return '';
+  }
+}
+
+function renderDiagnosticsEntriesHtml(entries) {
+  if (!entries.length) {
+    return '<p class="small muted" style="margin:0">No recent errors recorded.</p>';
+  }
+  const items = [...entries].reverse().map((entry) => {
+    const time = formatDiagTime(entry.ts);
+    const level = entry.level === 'error' ? 'error' : 'warn';
+    const scope = entry.scope || 'app';
+    const message = entry.message || '';
+    const errMsg = entry.error?.message && entry.error.message !== message ? entry.error.message : '';
+    const reqId = entry.error?.requestId || '';
+    return `
+      <li style="padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--page)">
+        <div class="row" style="gap:6px;margin-bottom:2px">
+          <span class="chip ${level === 'error' ? 'warn' : ''}">${escapeHtml(level)}</span>
+          <strong class="small">${escapeHtml(scope)}</strong>
+          ${time ? `<span class="small muted">${escapeHtml(time)}</span>` : ''}
+          ${reqId ? `<code class="small">req:${escapeHtml(reqId)}</code>` : ''}
+        </div>
+        <div class="small">${escapeHtml(message)}${errMsg ? ` — <span class="muted">${escapeHtml(errMsg)}</span>` : ''}</div>
+      </li>`;
+  }).join('');
+  return `<ul style="list-style:none;margin:0;padding:0;max-height:220px;overflow:auto;display:grid;gap:6px">${items}</ul>`;
+}
+
+function diagnosticsSectionHtml() {
+  const entries = getRecentErrors();
+  const countLabel = `${entries.length} ${entries.length === 1 ? 'event' : 'events'}`;
+  return `
+    <section class="settings-section settings-diagnostics-card" aria-labelledby="settings-diag-heading">
+      <div class="settings-section-head">
+        <h3 id="settings-diag-heading">Diagnostics</h3>
+        <div class="settings-state" id="settings-diag-count">
+          <span class="chip ${entries.length ? 'warn' : ''}">${escapeHtml(countLabel)}</span>
+        </div>
+      </div>
+      <p class="small muted" style="margin:4px 0 10px">Recent local warnings and errors kept in memory on this device. Nothing is sent anywhere.</p>
+      <div id="settings-diag-list" class="settings-diag-list" aria-live="polite">
+        ${renderDiagnosticsEntriesHtml(entries)}
+      </div>
+      <div id="settings-diag-status" class="settings-test-result" aria-live="polite" hidden></div>
+      <div class="row" style="margin-top:10px">
+        <button type="button" class="btn sm" id="settings-diag-copy">Copy diagnostics</button>
+        <button type="button" class="btn ghost sm" id="settings-diag-clear">Clear</button>
+      </div>
+    </section>`;
+}
+
+function wireDiagnosticsSection() {
+  const listEl = $('#settings-diag-list');
+  const countEl = $('#settings-diag-count');
+  const statusEl = $('#settings-diag-status');
+  const copyBtn = $('#settings-diag-copy');
+  const clearBtn = $('#settings-diag-clear');
+  if (!listEl) return;
+
+  const setDiagStatus = (text, kind = '') => {
+    if (!statusEl) return;
+    statusEl.hidden = false;
+    statusEl.className = `settings-test-result ${kind}`.trim();
+    statusEl.textContent = text;
+  };
+
+  const renderDiagnostics = () => {
+    const entries = getRecentErrors();
+    const countLabel = `${entries.length} ${entries.length === 1 ? 'event' : 'events'}`;
+    if (countEl) {
+      countEl.innerHTML = `<span class="chip ${entries.length ? 'warn' : ''}">${escapeHtml(countLabel)}</span>`;
+    }
+    listEl.innerHTML = renderDiagnosticsEntriesHtml(entries);
+  };
+
+  copyBtn?.addEventListener('click', async () => {
+    const entries = getRecentErrors();
+    const payload = JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      source: 'web-ui',
+      count: entries.length,
+      entries,
+    }, null, 2);
+    try {
+      if (!navigator?.clipboard?.writeText) {
+        throw new Error('Clipboard API is unavailable.');
+      }
+      await navigator.clipboard.writeText(payload);
+      setDiagStatus('✓ Copied diagnostics to clipboard.', 'ok');
+      toast('Diagnostics copied.', 'ok');
+      announce('Diagnostics copied to clipboard.', { politeness: 'polite' });
+    } catch (err) {
+      logWarn('settings', 'Failed to copy diagnostics', err);
+      renderDiagnostics();
+      setDiagStatus('✗ Could not copy diagnostics to clipboard.', 'err');
+      toast('Could not copy diagnostics.', 'err');
+      announce('Could not copy diagnostics.', { politeness: 'assertive' });
+    }
+  });
+
+  clearBtn?.addEventListener('click', () => {
+    clearRecentErrors();
+    renderDiagnostics();
+    setDiagStatus('✓ Diagnostics cleared.', 'ok');
+    toast('Diagnostics cleared.');
+    announce('Diagnostics cleared.', { politeness: 'polite' });
+  });
 }
 
 function summarizeSaved(fresh) {
@@ -263,6 +377,7 @@ export async function openSettings() {
     ${localLookupSectionHtml(lookup)}
     ${ttsSectionHtml(tts, ttsVoicesPayload)}
     ${shortcutsSectionHtml()}
+    ${diagnosticsSectionHtml()}
     <div class="row settings-footer">
       <button type="button" class="btn primary" id="settings-save">Save settings</button>
       <span class="spacer"></span>
@@ -365,5 +480,6 @@ export async function openSettings() {
     send({ llm_api_key: '', llm_base_url: '', llm_model: '' }, $('#settings-clear'), { reopen: true }));
   $('#set-lookup-clear').addEventListener('click', () =>
     send({ lookup_llm_api_key: '', lookup_llm_base_url: '', lookup_llm_model: '' }, $('#set-lookup-clear'), { reopen: true }));
+  wireDiagnosticsSection();
   wireQuitButton();
 }

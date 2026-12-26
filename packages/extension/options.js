@@ -1,5 +1,11 @@
-import { $, clearFieldError, setFieldError } from './vendor/dom.js';
-import { installGlobalErrorHandlers, logError } from './vendor/diag.js';
+import { $, clearFieldError, escapeHtml, setFieldError } from './vendor/dom.js';
+import {
+  clearRecentErrors,
+  getRecentErrors,
+  installGlobalErrorHandlers,
+  logError,
+  logWarn,
+} from './vendor/diag.js';
 import { THEME_STORAGE_KEY, applyThemeToDocument, resolveTheme } from './vendor/theme.js';
 import { discoverServer, normalizeServerUrl, probeServer } from './lib/server.js';
 
@@ -58,6 +64,42 @@ export function createOptionsController({
 
     const extIdEl = query('#ext-id');
     if (extIdEl) extIdEl.textContent = resolveExtensionId(chromeApi) || '(unavailable)';
+
+    renderDiagnostics();
+  }
+
+  function renderDiagnostics() {
+    const entries = getRecentErrors();
+    const countEl = query('#diag-count');
+    if (countEl) {
+      countEl.textContent = `(${entries.length} ${entries.length === 1 ? 'event' : 'events'})`;
+    }
+    const listEl = query('#diag-list');
+    if (!listEl) return;
+    if (!entries.length) {
+      listEl.innerHTML = '<p class="small muted" style="margin:0">No recent errors recorded.</p>';
+      return;
+    }
+    const itemsHtml = [...entries].reverse().map((entry) => {
+      let time = '';
+      try { time = new Date(entry.ts).toISOString().slice(11, 19); } catch { time = ''; }
+      const level = entry.level === 'error' ? 'error' : 'warn';
+      const scope = entry.scope || 'extension';
+      const message = entry.message || '';
+      const errMsg = entry.error?.message && entry.error.message !== message ? entry.error.message : '';
+      const reqId = entry.error?.requestId || '';
+      return `
+        <li class="diag-item">
+          <div class="diag-meta">
+            <span class="diag-badge ${level === 'error' ? 'err' : ''}">${escapeHtml(level)}</span>
+            <strong>${escapeHtml(scope)}</strong>
+            ${time ? `<span class="small muted">${escapeHtml(time)}</span>` : ''}
+            ${reqId ? `<code>req:${escapeHtml(reqId)}</code>` : ''}
+          </div>
+          <div>${escapeHtml(message)}${errMsg ? ` — <span class="muted">${escapeHtml(errMsg)}</span>` : ''}</div>
+        </li>`;
+    }).join('');
+    listEl.innerHTML = `<ul class="diag-items">${itemsHtml}</ul>`;
   }
 
   async function handleSave() {
@@ -150,9 +192,48 @@ export function createOptionsController({
     try {
       await nav.clipboard.writeText(id);
       setStatus('Copied extension ID to clipboard.', 'ok', '#copy-status-msg');
-    } catch {
+    } catch (err) {
+      logWarn('extension-options', 'Failed to copy extension ID', err);
+      renderDiagnostics();
       setStatus('Select and copy the extension ID above.', '', '#copy-status-msg');
     }
+  }
+
+  async function handleCopyDiagnostics() {
+    const entries = getRecentErrors();
+    const payload = JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      source: 'extension-options',
+      count: entries.length,
+      entries,
+    }, null, 2);
+    try {
+      if (!nav?.clipboard?.writeText) {
+        throw new Error('Clipboard API is unavailable.');
+      }
+      await nav.clipboard.writeText(payload);
+      setStatus('Copied diagnostics to clipboard.', 'ok', '#diag-status-msg');
+    } catch (err) {
+      logWarn('extension-options', 'Failed to copy diagnostics', err);
+      renderDiagnostics();
+      setStatus('Could not copy diagnostics to clipboard.', 'err', '#diag-status-msg');
+    }
+  }
+
+  function handleClearDiagnostics() {
+    clearRecentErrors();
+    renderDiagnostics();
+    setStatus('Diagnostics cleared.', 'ok', '#diag-status-msg');
+  }
+
+  function runAsync(action, fn, statusSelector = '#status-msg') {
+    return (event) => Promise.resolve()
+      .then(() => fn(event))
+      .catch((err) => {
+        logError('extension-options', `${action} failed`, err);
+        renderDiagnostics();
+        setStatus(err?.message || `${action} failed.`, 'err', statusSelector);
+      });
   }
 
   function bind() {
@@ -162,23 +243,40 @@ export function createOptionsController({
         if (event && typeof event.preventDefault === 'function') {
           event.preventDefault();
         }
-        return handleSave();
+        return Promise.resolve()
+          .then(() => handleSave())
+          .catch((err) => {
+            logError('extension-options', 'Save settings failed', err);
+            renderDiagnostics();
+            setStatus(err?.message || 'Save settings failed.', 'err');
+          });
       });
     } else {
-      query('#btn-save')?.addEventListener('click', handleSave);
+      query('#btn-save')?.addEventListener('click', runAsync('Save settings', handleSave));
     }
-    query('#btn-test')?.addEventListener('click', handleTest);
-    query('#btn-reset')?.addEventListener('click', handleReset);
-    query('#btn-copy-id')?.addEventListener('click', handleCopyId);
+    query('#btn-test')?.addEventListener('click', runAsync('Test connection', handleTest));
+    query('#btn-reset')?.addEventListener('click', runAsync('Reset settings', handleReset));
+    query('#btn-copy-id')?.addEventListener(
+      'click',
+      runAsync('Copy extension ID', handleCopyId, '#copy-status-msg'),
+    );
+    query('#btn-copy-diag')?.addEventListener(
+      'click',
+      runAsync('Copy diagnostics', handleCopyDiagnostics, '#diag-status-msg'),
+    );
+    query('#btn-clear-diag')?.addEventListener('click', handleClearDiagnostics);
   }
 
   return {
     setStatus,
     init,
+    renderDiagnostics,
     handleSave,
     handleTest,
     handleReset,
     handleCopyId,
+    handleCopyDiagnostics,
+    handleClearDiagnostics,
     bind,
   };
 }
