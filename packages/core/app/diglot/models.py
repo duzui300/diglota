@@ -111,9 +111,16 @@ class VocabAnchor:
     term: str
     gloss: str | None = None
     examples: list[str] = field(default_factory=list)
+    reading: str | None = None
+    hanja: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"term": self.term, "gloss": self.gloss, "examples": self.examples}
+        out: dict[str, Any] = {"term": self.term, "gloss": self.gloss, "examples": self.examples}
+        if self.reading:
+            out["reading"] = self.reading
+        if self.hanja:
+            out["hanja"] = self.hanja
+        return out
 
 
 @dataclass

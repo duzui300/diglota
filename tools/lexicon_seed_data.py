@@ -1742,6 +1742,9 @@ from lexicon_seed_expansion import (  # noqa: E402
     EXPANSION_TERM_READING_AIDS,
     build_backbone_seed_additions,
 )
+from lexicon_seed_expansion import (  # noqa: E402
+    KOREAN_NATIVE_TERMS as KOREAN_NATIVE_TERMS,
+)
 
 
 def _merge_seed_rows(

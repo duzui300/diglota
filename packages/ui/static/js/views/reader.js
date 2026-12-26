@@ -42,6 +42,7 @@ import {
 } from '../components/overlays.js';
 import { downloadShare } from '../modals/modals.js';
 import {
+  createRubyElement,
   renderBlock,
   renderRail,
   renderSentence,
@@ -54,6 +55,7 @@ import {
   findWordInProse,
   focusSaveButtonState,
   hydrateInlineIpaCuesForState,
+  hydrateInlineRubyAidsForState,
   normalizeKnownStages,
   quickSaveWordAction,
 } from './reader/vocab-actions.js';
@@ -134,12 +136,22 @@ export function hydrateInlineIpaCues(slug, options = {}) {
   });
 }
 
+export function hydrateInlineRubyAids(slug, options = {}) {
+  return hydrateInlineRubyAidsForState(slug, readerState, {
+    ...options,
+    createRubyElement,
+    onSyncAdaptiveRuby: (proseEl) => syncAdaptiveRubyTriggers(proseEl),
+    onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
+  });
+}
+
 export function applySavedWordToProse(payload = {}, options = {}) {
   applySavedWordToProseState(payload, {
     ...options,
     state: options.state || readerState,
     onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
     onHydrateIpa: hydrateInlineIpaCues,
+    onHydrateRuby: hydrateInlineRubyAids,
   });
 }
 
@@ -603,9 +615,10 @@ export async function viewReader(slug) {
     .then(() => {
       if (gen !== readerFetchGen) return;
       hydrateInlineIpaCues(slug);
+      hydrateInlineRubyAids(slug);
     })
     .catch((err) => {
-      logWarn('reader', 'Failed to hydrate reader IPA cues', err, { slug });
+      logWarn('reader', 'Failed to hydrate reader cues', err, { slug });
     });
   restoreScroll(readerState, progress.position);
   updateProgressBar(readerState);
