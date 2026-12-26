@@ -161,6 +161,37 @@ def _measure_text_piece(item: str) -> tuple[int, bool, bool]:
     return seg_len, item[0].isspace(), item[-1].isspace()
 
 
+def _child_qual_p_stats(item: _Node, cm: _DomMetrics, *, pair: LanguagePair | None) -> tuple[int, int]:
+    if item.tag == "p" and cm.trimmed_len > 0:
+        units = _count_source_units(item.all_text(), pair=pair)
+        if units >= 8:
+            return 1, units
+    return 0, 0
+
+
+def _merge_child_node_text(
+    trimmed_len: int,
+    starts_ws: bool,
+    ends_ws: bool,
+    raw_non_empty: bool,
+    tag: str,
+    cm: _DomMetrics,
+) -> tuple[int, bool, bool, bool, int]:
+    if tag == "br":
+        if not raw_non_empty:
+            return trimmed_len, True, True, True, 1
+        return trimmed_len, starts_ws, True, True, 1
+    if not cm.raw_non_empty:
+        return trimmed_len, starts_ws, ends_ws, raw_non_empty, 0
+    c_starts_ws = True if tag in _BREAK_TAGS else cm.starts_ws
+    c_ends_ws = True if tag in _BREAK_TAGS else cm.ends_ws
+    merged = _merge_text_span(
+        trimmed_len, starts_ws, ends_ws, raw_non_empty,
+        cm.trimmed_len, c_starts_ws, c_ends_ws,
+    )
+    return (*merged, 0)
+
+
 def _metrics_for_node(node: _Node, *, pair: LanguagePair | None) -> _DomMetrics:
     trimmed_len = 0
     starts_ws = False
@@ -182,30 +213,14 @@ def _metrics_for_node(node: _Node, *, pair: LanguagePair | None) -> _DomMetrics:
             desc_link_len += cm.desc_link_len + (cm.trimmed_len if tag == "a" else 0)
             if tag in _BLOCK_OR_CONTAINER_TAGS or cm.has_block_or_container_desc:
                 has_block_or_container_desc = True
-            desc_qual_p_count += cm.desc_qual_p_count
-            desc_qual_p_units += cm.desc_qual_p_units
-            if tag == "p" and cm.trimmed_len > 0:
-                units = _count_source_units(item.all_text(), pair=pair)
-                if units >= 8:
-                    desc_qual_p_count += 1
-                    desc_qual_p_units += units
+            p_count, p_units = _child_qual_p_stats(item, cm, pair=pair)
+            desc_qual_p_count += cm.desc_qual_p_count + p_count
+            desc_qual_p_units += cm.desc_qual_p_units + p_units
 
-            if tag == "br":
-                direct_br_count += 1
-                if not raw_non_empty:
-                    raw_non_empty = starts_ws = ends_ws = True
-                else:
-                    ends_ws = True
-                continue
-            if not cm.raw_non_empty:
-                continue
-
-            c_starts_ws = True if tag in _BREAK_TAGS else cm.starts_ws
-            c_ends_ws = True if tag in _BREAK_TAGS else cm.ends_ws
-            trimmed_len, starts_ws, ends_ws, raw_non_empty = _merge_text_span(
-                trimmed_len, starts_ws, ends_ws, raw_non_empty,
-                cm.trimmed_len, c_starts_ws, c_ends_ws,
+            trimmed_len, starts_ws, ends_ws, raw_non_empty, br_inc = _merge_child_node_text(
+                trimmed_len, starts_ws, ends_ws, raw_non_empty, tag, cm
             )
+            direct_br_count += br_inc
         elif item:
             s_len, s_starts_ws, s_ends_ws = _measure_text_piece(item)
             trimmed_len, starts_ws, ends_ws, raw_non_empty = _merge_text_span(
@@ -272,37 +287,52 @@ class _TreeBuilder(HTMLParser):
         self.title_text: str | None = None
         self.script_count = 0
 
+    def _handle_script_starttag(self, tag: str, attr_map: dict[str, str]) -> bool:
+        if tag != "script":
+            return False
+        self.script_count += 1
+        script_type = attr_map.get("type", "").split(";", 1)[0].strip().lower()
+        if not self._skip_stack and script_type == "application/ld+json":
+            self._in_json_ld = True
+            self._json_ld_buf = []
+            self._skip_stack.append((tag, len(self.stack)))
+            return True
+        return False
+
+    def _handle_skipped_starttag(self, tag: str) -> bool:
+        if not self._skip_stack:
+            return False
+        top_tag, top_depth = self._skip_stack[-1]
+        # An unclosed <nav>/<aside> never legitimately wraps <article> or <main>.
+        if top_tag in ("nav", "aside") and tag in _CONTAINER_RECOVERY_TAGS:
+            while self._skip_stack and self._skip_stack[-1][0] in ("nav", "aside"):
+                self._skip_stack.pop()
+            return False
+        if top_tag in _RUBY_SKIP_TAGS and tag in _RUBY_SIBLING_TAGS:
+            # HTML5 allows omitting </rt> and </rp> before sibling ruby tags.
+            while self._skip_stack and self._skip_stack[-1][0] in _RUBY_SKIP_TAGS:
+                self._skip_stack.pop()
+            return False
+        if top_tag not in _RAW_SKIP_TAGS and tag == top_tag and tag not in self._VOID:
+            self._skip_stack.append((tag, top_depth))
+        return True
+
+    def _should_drop_starttag(self, tag: str, attr_map: dict[str, str]) -> bool:
+        if tag not in _DROP and not _is_hidden_element(attr_map):
+            return False
+        if tag not in self._VOID:
+            self._skip_stack.append((tag, len(self.stack)))
+        return True
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         attr_map = {k.lower(): (v or "") for k, v in attrs}
 
-        if tag == "script":
-            self.script_count += 1
-            script_type = attr_map.get("type", "").split(";", 1)[0].strip().lower()
-            if not self._skip_stack and script_type == "application/ld+json":
-                self._in_json_ld = True
-                self._json_ld_buf = []
-                self._skip_stack.append((tag, len(self.stack)))
-                return
-
-        if self._skip_stack:
-            top_tag, top_depth = self._skip_stack[-1]
-            # An unclosed <nav>/<aside> never legitimately wraps <article> or <main>.
-            if top_tag in ("nav", "aside") and tag in _CONTAINER_RECOVERY_TAGS:
-                while self._skip_stack and self._skip_stack[-1][0] in ("nav", "aside"):
-                    self._skip_stack.pop()
-            elif top_tag in _RUBY_SKIP_TAGS and tag in _RUBY_SIBLING_TAGS:
-                # HTML5 allows omitting </rt> and </rp> before sibling ruby tags.
-                while self._skip_stack and self._skip_stack[-1][0] in _RUBY_SKIP_TAGS:
-                    self._skip_stack.pop()
-            else:
-                if top_tag not in _RAW_SKIP_TAGS and tag == top_tag and tag not in self._VOID:
-                    self._skip_stack.append((tag, top_depth))
-                return
-
-        if tag in _DROP or _is_hidden_element(attr_map):
-            if tag not in self._VOID:
-                self._skip_stack.append((tag, len(self.stack)))
+        if self._handle_script_starttag(tag, attr_map):
+            return
+        if self._handle_skipped_starttag(tag):
+            return
+        if self._should_drop_starttag(tag, attr_map):
             return
 
         if tag == "title" and self.title_text is None:
