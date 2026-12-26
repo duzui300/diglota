@@ -425,7 +425,7 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       assert.equal(withoutKey.tts_base_url, 'https://api.openai.com/v1');
       assert.equal(withoutKey.tts_model, 'tts-1');
       assert.equal('tts_api_key' in withoutKey, false);
-      assert.deepEqual(withoutKey.tts_voices['en-es'], { target: 'nova', base: 'alloy' });
+      assert.deepEqual(withoutKey.tts_voices.openai['en-es'], { target: 'nova', base: 'alloy' });
 
       fake.keyInput.value = 'sk-typed-999';
       const withKey = handle.readValues(DEFAULT_PAIR);

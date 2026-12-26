@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .common import LanguagePairInfo, LanguageProfileInfo
 
+TTSVoicesMap = dict[str, dict[str, dict[str, str]]] | dict[str, dict[str, str]]
+
 
 class SettingsBody(BaseModel):
     llm_base_url: str | None = Field(default=None, max_length=2048)
@@ -22,7 +24,7 @@ class SettingsBody(BaseModel):
     tts_base_url: str | None = Field(default=None, max_length=2048)
     tts_api_key: str | None = Field(default=None, max_length=512)
     tts_model: str | None = Field(default=None, max_length=200)
-    tts_voices: dict[str, dict[str, str]] | str | None = None
+    tts_voices: TTSVoicesMap | str | None = None
 
 
 SettingsPatch = SettingsBody
@@ -61,7 +63,7 @@ class StatusTTSInfo(BaseModel):
     ready: bool
     model: str | None = None
     base_url: str | None = None
-    voices: dict[str, dict[str, str]] = Field(default_factory=dict)
+    voices: TTSVoicesMap = Field(default_factory=dict)
 
 
 class LanguageProfileStub(BaseModel):
@@ -162,7 +164,7 @@ class TTSSettingsInfo(BaseModel):
     local: bool
     key_set: bool
     key_hint: str
-    voices: dict[str, dict[str, str]] = Field(default_factory=dict)
+    voices: TTSVoicesMap = Field(default_factory=dict)
     from_: str | None = Field(default=None, alias="from")
 
 

@@ -8,6 +8,7 @@ import {
   DEFAULT_BROWSER_NEURAL_MODEL,
   KOKORO_BROWSER_VOICES,
   isBrowserNeuralSupported,
+  isKokoroLangSupported,
   synthesizeBrowserNeural,
 } from './browser-neural-tts.js';
 import {
@@ -15,6 +16,7 @@ import {
   getLanguagePair,
   getVoiceOverride,
   getVoiceOverrides,
+  setActiveVoiceProvider,
   setVoiceOverrides,
   targetCode,
   ttsRateFor,
@@ -120,59 +122,63 @@ export function getTtsConfig() {
   return { ...ttsConfig, remoteVoices: [...ttsConfig.remoteVoices] };
 }
 
+function normalizeTtsConfig(config, prev) {
+  const provider = String(config.provider || 'browser').trim().toLowerCase() || 'browser';
+  const ready = (provider === 'browser' || provider === 'browser_neural')
+    ? true
+    : Boolean(config.ready);
+  const model = provider === 'browser_neural'
+    ? DEFAULT_BROWSER_NEURAL_MODEL
+    : (provider === 'browser'
+      ? ''
+      : (config.model !== undefined ? String(config.model || '') : prev.model));
+  const base_url = (provider === 'browser' || provider === 'browser_neural')
+    ? ''
+    : (config.base_url !== undefined ? String(config.base_url || '') : prev.base_url);
+
+  let remoteVoices = prev.remoteVoices;
+  if (Array.isArray(config.voices)) {
+    remoteVoices = config.voices.map((v) => ({ ...v }));
+  } else if (provider === 'browser_neural') {
+    remoteVoices = KOKORO_BROWSER_VOICES.map((v) => ({ ...v }));
+  } else if (provider === 'browser' || prev.provider !== provider) {
+    remoteVoices = [];
+  }
+
+  return {
+    ...prev,
+    provider,
+    ready,
+    model,
+    base_url,
+    remoteVoices,
+  };
+}
+
 export function updateTtsConfig(config) {
   if (!config || typeof config !== 'object') {
     return { config: getTtsConfig(), providerChanged: false, configChanged: false };
   }
-  const prevProvider = ttsConfig.provider;
-  const prevReady = ttsConfig.ready;
-  const prevModel = ttsConfig.model;
-  const prevBaseUrl = ttsConfig.base_url;
+  const prev = ttsConfig;
   const prevVoicesJson = JSON.stringify(getVoiceOverrides());
+  const next = normalizeTtsConfig(config, prev);
 
-  const provider = String(config.provider || 'browser').trim().toLowerCase() || 'browser';
-  const nextReady = (provider === 'browser' || provider === 'browser_neural')
-    ? true
-    : Boolean(config.ready);
-  const nextModel = provider === 'browser_neural'
-    ? DEFAULT_BROWSER_NEURAL_MODEL
-    : (provider === 'browser'
-      ? ''
-      : (config.model !== undefined ? String(config.model || '') : ttsConfig.model));
-  const nextBaseUrl = (provider === 'browser' || provider === 'browser_neural')
-    ? ''
-    : (config.base_url !== undefined ? String(config.base_url || '') : ttsConfig.base_url);
+  ttsConfig = next;
+  setActiveVoiceProvider(next.provider);
 
-  let nextRemoteVoices = ttsConfig.remoteVoices;
-  if (Array.isArray(config.voices)) {
-    nextRemoteVoices = config.voices.map((v) => ({ ...v }));
-  } else if (provider === 'browser_neural') {
-    nextRemoteVoices = KOKORO_BROWSER_VOICES.map((v) => ({ ...v }));
-  } else if (provider === 'browser' || prevProvider !== provider) {
-    nextRemoteVoices = [];
-  }
-
-  ttsConfig = {
-    ...ttsConfig,
-    provider,
-    ready: nextReady,
-    model: nextModel,
-    base_url: nextBaseUrl,
-    remoteVoices: nextRemoteVoices,
-  };
   if (config.voices && !Array.isArray(config.voices) && typeof config.voices === 'object') {
-    setVoiceOverrides(config.voices, { persist: true });
+    setVoiceOverrides(config.voices, { persist: true, provider: next.provider });
   }
   if (config.saved_voices && typeof config.saved_voices === 'object') {
-    setVoiceOverrides(config.saved_voices, { persist: true });
+    setVoiceOverrides(config.saved_voices, { persist: true, provider: next.provider });
   }
 
   const nextVoicesJson = JSON.stringify(getVoiceOverrides());
-  const providerChanged = prevProvider !== provider;
+  const providerChanged = prev.provider !== next.provider;
   const configChanged = providerChanged
-    || prevReady !== ttsConfig.ready
-    || prevModel !== ttsConfig.model
-    || prevBaseUrl !== ttsConfig.base_url
+    || prev.ready !== next.ready
+    || prev.model !== next.model
+    || prev.base_url !== next.base_url
     || prevVoicesJson !== nextVoicesJson;
 
   if (configChanged) {
@@ -207,6 +213,14 @@ export function useNeuralTts() {
     return isBrowserNeuralSupported();
   }
   return typeof fetch === 'function';
+}
+
+export function isNeuralRoleSupported(role = 'target', pair = null) {
+  if (!useNeuralTts()) return false;
+  if (ttsConfig.provider !== 'browser_neural') return true;
+  const effectivePair = currentPair(pair);
+  const lang = role === 'base' ? baseCode(effectivePair) : targetCode(effectivePair);
+  return isKokoroLangSupported(lang);
 }
 
 function applyAudioPlaybackRate(audio, role, rateMultiplier, pair) {
@@ -310,8 +324,86 @@ export function cancelNeuralSpeech({ audio = true } = {}) {
 export function prefetchKey(text, role, _rateMultiplier = 1.0, pair = null) {
   const effectivePair = currentPair(pair);
   const roleKey = resolveSpeakRole(text, role, effectivePair);
-  const voice = getVoiceOverride(roleKey, effectivePair.id);
+  const voice = getVoiceOverride(roleKey, effectivePair.id, ttsConfig.provider);
   return `${ttsConfig.provider}|${ttsConfig.base_url || ''}|${ttsConfig.model || ''}|${effectivePair.id || ''}|${roleKey}|${voice}|1.00|${text}`;
+}
+
+export function hasCachedTtsAudio(text, role, rateMultiplier = 1.0, pair = null) {
+  const key = prefetchKey(text, role, rateMultiplier, pair);
+  return prefetchCache.has(key);
+}
+
+function promoteInflightSlot(existing, slot) {
+  if (slot === 'active' && existing.slot === 'prefetch') {
+    if (activeTtsController && activeTtsController !== existing.controller) {
+      abortTtsController('active');
+    }
+    if (prefetchTtsController === existing.controller) {
+      prefetchTtsController = null;
+    }
+    activeTtsController = existing.controller;
+    existing.slot = 'active';
+  } else if (slot !== existing.slot && getSlotController(slot) !== existing.controller) {
+    abortTtsController(slot);
+  }
+}
+
+function evictOldestPrefetchEntry() {
+  while (prefetchCache.size >= MAX_PREFETCH_ENTRIES) {
+    const oldestKey = prefetchCache.keys().next().value;
+    const oldestUrl = prefetchCache.get(oldestKey);
+    prefetchCache.delete(oldestKey);
+    if (oldestUrl && oldestUrl !== activeAudioUrl) {
+      try { URL.revokeObjectURL(oldestUrl); } catch (err) {
+        logWarn('speech', 'Failed to revoke evicted TTS audio URL', err);
+      }
+    }
+  }
+}
+
+function cacheSynthesizedBlob(key, blob, isStale) {
+  const url = URL.createObjectURL(blob);
+  if (isStale()) {
+    try { URL.revokeObjectURL(url); } catch (err) {
+      logWarn('speech', 'Failed to revoke stale TTS audio URL', err);
+    }
+    throw createAbortError();
+  }
+  evictOldestPrefetchEntry();
+  prefetchCache.set(key, url);
+  return url;
+}
+
+async function fetchRemoteTtsBlob({ text, roleKey, voice, lang, pair, signal, isStale }) {
+  const res = await fetch('/api/tts/speak', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Diglota-Request': '1',
+    },
+    body: JSON.stringify({
+      text,
+      role: roleKey,
+      voice,
+      speed: 1.0,
+      lang,
+      pair: pair?.id || undefined,
+    }),
+    signal,
+  });
+  if (!res.ok) {
+    if (isStale()) throw createAbortError();
+    let detail = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data?.detail) detail = data.detail;
+    } catch (err) {
+      logWarn('speech', 'Failed to parse TTS error response', err, { status: res.status });
+    }
+    if (isStale()) throw createAbortError();
+    throw new Error(detail);
+  }
+  return res.blob();
 }
 
 export async function fetchTtsAudioUrl(text, role, rateMultiplier = 1.0, { slot = 'active', pair } = {}) {
@@ -325,22 +417,11 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier = 1.0, { slot 
 
   const existing = prefetchInflight.get(key);
   if (existing && existing.generation === cacheGeneration && !existing.controller?.signal?.aborted) {
-    if (slot === 'active' && existing.slot === 'prefetch') {
-      if (activeTtsController && activeTtsController !== existing.controller) {
-        abortTtsController('active');
-      }
-      if (prefetchTtsController === existing.controller) {
-        prefetchTtsController = null;
-      }
-      activeTtsController = existing.controller;
-      existing.slot = 'active';
-    } else if (slot !== existing.slot && getSlotController(slot) !== existing.controller) {
-      abortTtsController(slot);
-    }
+    promoteInflightSlot(existing, slot);
     return existing.promise;
   }
 
-  const voice = getVoiceOverride(roleKey, effectivePair.id) || undefined;
+  const voice = getVoiceOverride(roleKey, effectivePair.id, ttsConfig.provider) || undefined;
   const lang = roleKey === 'base' ? baseCode(effectivePair) : targetCode(effectivePair);
   const generation = cacheGeneration;
   const controller = startTtsController(slot);
@@ -354,77 +435,40 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier = 1.0, { slot 
     slot,
   };
 
-  const cacheBlobUrl = (blob) => {
-    const url = URL.createObjectURL(blob);
-    if (isStale()) {
-      try { URL.revokeObjectURL(url); } catch (err) {
-        logWarn('speech', 'Failed to revoke stale TTS audio URL', err);
-      }
-      throw createAbortError();
-    }
-    while (prefetchCache.size >= MAX_PREFETCH_ENTRIES) {
-      const oldestKey = prefetchCache.keys().next().value;
-      const oldestUrl = prefetchCache.get(oldestKey);
-      prefetchCache.delete(oldestKey);
-      if (oldestUrl && oldestUrl !== activeAudioUrl) {
-        try { URL.revokeObjectURL(oldestUrl); } catch (err) {
-          logWarn('speech', 'Failed to revoke evicted TTS audio URL', err);
-        }
-      }
-    }
-    prefetchCache.set(key, url);
-    return url;
-  };
-
-  const req = (ttsConfig.provider === 'browser_neural'
+  const blobPromise = ttsConfig.provider === 'browser_neural'
     ? synthesizeBrowserNeural(text, {
       voice,
       lang,
       model: DEFAULT_BROWSER_NEURAL_MODEL,
       signal,
       priority: slot === 'prefetch' ? 'prefetch' : 'active',
-    }).then(cacheBlobUrl)
-    : fetch('/api/tts/speak', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Diglota-Request': '1',
-      },
-      body: JSON.stringify({
-        text,
-        role: roleKey,
-        voice,
-        speed: 1.0,
-        lang,
-        pair: effectivePair?.id || undefined,
-      }),
-      signal,
-    }).then(async (res) => {
-      if (!res.ok) {
-        if (isStale()) throw createAbortError();
-        let detail = `HTTP ${res.status}`;
-        try {
-          const data = await res.json();
-          if (data?.detail) detail = data.detail;
-        } catch (err) {
-          logWarn('speech', 'Failed to parse TTS error response', err, { status: res.status });
-        }
-        if (isStale()) throw createAbortError();
-        throw new Error(detail);
-      }
-      const blob = await res.blob();
-      return cacheBlobUrl(blob);
     })
-  ).finally(() => {
-    if (prefetchInflight.get(key) === entry) {
-      prefetchInflight.delete(key);
-    }
-    clearTtsControllerIfCurrent(entry.slot, controller);
-  });
+    : fetchRemoteTtsBlob({ text, roleKey, voice, lang, pair: effectivePair, signal, isStale });
+
+  const req = blobPromise
+    .then((blob) => cacheSynthesizedBlob(key, blob, isStale))
+    .finally(() => {
+      if (prefetchInflight.get(key) === entry) {
+        prefetchInflight.delete(key);
+      }
+      clearTtsControllerIfCurrent(entry.slot, controller);
+    });
 
   entry.promise = req;
   prefetchInflight.set(key, entry);
   return req;
+}
+
+function isAutoplayBlockError(err) {
+  return err?.name === 'NotAllowedError'
+    || /notallowederror|not allowed|user gesture|autoplay/i.test(String(err?.message || ''));
+}
+
+function classifyPlayError(err, fallbackError) {
+  if (isAutoplayBlockError(err)) {
+    return { status: 'autoplay-blocked', error: err?.name || 'NotAllowedError' };
+  }
+  return { status: 'error', error: err?.message || fallbackError };
 }
 
 export function playAudioUrl(
@@ -494,23 +538,11 @@ export function playAudioUrl(
             finish({ status: 'canceled' });
             return;
           }
-          const isAutoplayBlock = err?.name === 'NotAllowedError'
-            || /notallowederror|not allowed|user gesture|autoplay/i.test(String(err?.message || ''));
-          if (isAutoplayBlock) {
-            finish({ status: 'autoplay-blocked', error: err?.name || 'NotAllowedError' });
-            return;
-          }
-          finish({ status: 'error', error: err?.message || 'audio-play-rejected' });
+          finish(classifyPlayError(err, 'audio-play-rejected'));
         });
       }
     } catch (err) {
-      const isAutoplayBlock = err?.name === 'NotAllowedError'
-        || /notallowederror|not allowed|user gesture|autoplay/i.test(String(err?.message || ''));
-      if (isAutoplayBlock) {
-        finish({ status: 'autoplay-blocked', error: err?.name || 'NotAllowedError' });
-      } else {
-        finish({ status: 'error', error: err?.message || 'audio-play-threw' });
-      }
+      finish(classifyPlayError(err, 'audio-play-threw'));
     }
   });
 }
