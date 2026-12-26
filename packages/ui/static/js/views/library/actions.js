@@ -1,4 +1,5 @@
 import { $, $$, bindConfirmAction, escapeHtml, toast } from '../../lib/dom.js';
+import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import { api } from '../../lib/api.js';
 import { emitLibraryChanged } from '../../lib/events.js';
 import { restoreFocus } from '../../lib/focus.js';
@@ -25,22 +26,22 @@ export function wireRemoveLesson(scope, view, { onDeleted, registerCleanup }) {
       announceMessage: 'Press again to remove this lesson, or Escape to cancel.',
       stopPropagation: true,
       onConfirm: async () => {
-        button.disabled = true;
-        const slug = button.dataset.removeLesson;
-        const cards = $$('.card[data-slug]', view);
-        const idx = cards.findIndex((card) => card.dataset.slug === slug);
-        const nextSlug = idx >= 0 && idx + 1 < cards.length ? cards[idx + 1].dataset.slug : '';
-        const prevSlug = idx > 0 ? cards[idx - 1].dataset.slug : '';
-        try {
-          const result = await api(`/api/article/${encodeURIComponent(slug)}`, { method: 'DELETE' });
-          emitLibraryChanged();
-          toast(`Removed. Your ${result.words_kept} saved words stay in the deck.`);
-          await onDeleted([nextSlug, prevSlug].filter(Boolean));
-        } catch (err) {
-          button.disabled = false;
-          handle.disarm();
-          toast(err.message, 'err');
-        }
+        await runFocusPreservingAction(button, async () => {
+          const slug = button.dataset.removeLesson;
+          const cards = $$('.card[data-slug]', view);
+          const idx = cards.findIndex((card) => card.dataset.slug === slug);
+          const nextSlug = idx >= 0 && idx + 1 < cards.length ? cards[idx + 1].dataset.slug : '';
+          const prevSlug = idx > 0 ? cards[idx - 1].dataset.slug : '';
+          try {
+            const result = await api(`/api/article/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+            emitLibraryChanged();
+            toast(`Removed. Your ${result.words_kept} saved words stay in the deck.`);
+            await onDeleted([nextSlug, prevSlug].filter(Boolean));
+          } catch (err) {
+            handle.disarm();
+            toast(err.message, 'err');
+          }
+        });
       },
     });
     registerCleanup?.(handle.destroy);
@@ -50,23 +51,32 @@ export function wireRemoveLesson(scope, view, { onDeleted, registerCleanup }) {
 export function wireWorthSavingButtons(view, { onSaved }) {
   $$('[data-worth]', view).forEach((button) => button.addEventListener('click', async (event) => {
     event.stopPropagation();
-    try {
-      const result = await api('/api/word/save', {
-        method: 'POST',
-        body: {
-          term: button.dataset.term,
-          lemma: button.dataset.worth,
-          gloss: button.dataset.gloss || null,
-          article_slug: button.dataset.slug || null,
-          context: button.dataset.context || null,
-        },
-      });
-      onSaved?.();
-      button.disabled = true;
-      button.innerHTML = `${escapeHtml(button.dataset.term)} saved`;
-      toast(`Saved. Your deck now holds ${result.total} words.`);
-      refreshDuePill();
-    } catch (err) { toast(err.message, 'err'); }
+    let saved = false;
+    await runFocusPreservingAction(
+      button,
+      async () => {
+        try {
+          const result = await api('/api/word/save', {
+            method: 'POST',
+            body: {
+              term: button.dataset.term,
+              lemma: button.dataset.worth,
+              gloss: button.dataset.gloss || null,
+              article_slug: button.dataset.slug || null,
+              context: button.dataset.context || null,
+            },
+          });
+          saved = true;
+          onSaved?.();
+          button.innerHTML = `${escapeHtml(button.dataset.term)} saved`;
+          toast(`Saved. Your deck now holds ${result.total} words.`);
+          refreshDuePill();
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      },
+      { keepDisabled: () => saved },
+    );
   }));
 }
 

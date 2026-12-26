@@ -1,4 +1,5 @@
 import { $, clearFieldError, escapeHtml, setFieldError } from './vendor/dom.js';
+import { runFocusPreservingAction } from './vendor/busy-action.js';
 import {
   clearRecentErrors,
   getRecentErrors,
@@ -133,16 +134,10 @@ export function createOptionsController({
     const input = query('#server-url');
     const statusEl = query('#status-msg');
     const testBtn = query('#btn-test');
-    clearFieldError(input, statusEl, { hide: false, clearText: false });
-    const raw = (input?.value || '').trim();
-    if (testBtn) {
-      testBtn.disabled = true;
-      if (typeof testBtn.setAttribute === 'function') {
-        testBtn.setAttribute('aria-busy', 'true');
-      }
-    }
-    setStatus('Checking connection…');
-    try {
+    const runProbe = async () => {
+      clearFieldError(input, statusEl, { hide: false, clearText: false });
+      const raw = (input?.value || '').trim();
+      setStatus('Checking connection…');
       if (raw) {
         const res = await probeServerImpl(raw, { timeoutMs: 2000 });
         if (res.ok) {
@@ -168,13 +163,11 @@ export function createOptionsController({
       } else {
         setStatus(found.error || 'No running Diglota server found.', 'err');
       }
-    } finally {
-      if (testBtn) {
-        testBtn.disabled = false;
-        if (typeof testBtn.removeAttribute === 'function') {
-          testBtn.removeAttribute('aria-busy');
-        }
-      }
+    };
+    if (testBtn) {
+      await runFocusPreservingAction(testBtn, runProbe);
+    } else {
+      await runProbe();
     }
   }
 

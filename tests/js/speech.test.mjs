@@ -1768,12 +1768,12 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
     }
   });
 
-  it('keeps Settings TTS test result as a polite status live region without duplicate #live-polite announcements', async () => {
+  it('routes Settings TTS test result through single-channel announce() without redundant inline role="status"', async () => {
     const { ttsSectionHtml, wireTtsSection } = await import('../../packages/ui/static/js/modals/settings-tts.js');
     const html = ttsSectionHtml({ provider: 'browser', cache: { files: 0, bytes: 0 } }, { voices: [] });
     assert.ok(
-      html.includes('id="settings-tts-test-result" class="settings-test-result" role="status" aria-live="polite" hidden'),
-      '#settings-tts-test-result must have role="status" and aria-live="polite"',
+      html.includes('id="settings-tts-test-result" class="settings-test-result" hidden'),
+      '#settings-tts-test-result must not carry inline role="status" or aria-live="polite"',
     );
 
     const prevDoc = globalThis.document;
@@ -1830,11 +1830,11 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
       assert.match(testResult.textContent, /Playing/);
       assert.equal(livePolite.textContent, '', 'onStart must remain silent in #live-polite');
 
-      // onEnd updates #settings-tts-test-result (role="status") without duplicate #live-polite announce
+      // onEnd updates #settings-tts-test-result and announces politely via #live-polite
       utt.onend?.();
       await new Promise((r) => setTimeout(r, 40));
       assert.match(testResult.textContent, /Played/);
-      assert.equal(livePolite.textContent, '', 'onEnd must not duplicate polite announcement into #live-polite');
+      assert.match(livePolite.textContent, /Played/, 'onEnd must announce politely via #live-polite');
 
       // Trigger another preview and fire onError (plus retry utterance onError) -> assertive announcement
       await listeners.get('settings-tts-test:click')?.();
@@ -1918,7 +1918,7 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(testResult.className, 'settings-test-result ok');
       assert.match(testResult.textContent, /Connected in 42 ms \(1 voices\)/);
-      assert.equal(livePolite.textContent, '', 'Check connection success uses #settings-tts-test-result status region without duplicating #live-polite');
+      assert.match(livePolite.textContent, /Connected in 42 ms \(1 voices\)/, 'Check connection success announces politely via #live-polite');
       assert.equal(liveAssertive.textContent, '');
 
       mockPayload = {
@@ -1961,7 +1961,7 @@ describe('Wave 12B: audio live regions, aria-pressed, and reduced-motion scroll'
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(testResult.className, 'settings-test-result ok');
       assert.match(testResult.textContent, /Found 1 browser voice\./);
-      assert.equal(livePolite.textContent, '', 'Refresh voices success uses #settings-tts-test-result status region without duplicating #live-polite');
+      assert.match(livePolite.textContent, /Found 1 browser voice\./, 'Refresh voices success announces politely via #live-polite');
       assert.equal(liveAssertive.textContent, '');
 
       browserVoices = [];
@@ -2417,8 +2417,8 @@ describe('Wave 16A: neural TTS ARIA, focus handoff, serialized preview audio, to
       'Kokoro progressbar must have aria-label="Kokoro model download progress"',
     );
     assert.ok(
-      html.includes('id="settings-tts-test-result" class="settings-test-result" role="status" aria-live="polite" hidden'),
-      '#settings-tts-test-result must have role="status" aria-live="polite"',
+      html.includes('id="settings-tts-test-result" class="settings-test-result" hidden'),
+      '#settings-tts-test-result must rely on single-channel announce() without inline role="status"',
     );
   });
 

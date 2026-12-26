@@ -1,4 +1,5 @@
 import { $, $$, extractPlainText, fold, toast } from '../../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../../lib/busy-action.js';
 import { api, cacheLocalEntry, localEntry, localIpa } from '../../lib/api.js';
 import { logWarn } from '../../lib/diag.js';
 import { emitWordSaved } from '../../lib/events.js';
@@ -135,7 +136,7 @@ export function focusSaveButtonState(term, saved) {
 export function applyFocusSaveButtonState(button, term, saved) {
   if (!button) return;
   const state = focusSaveButtonState(term, saved);
-  button.disabled = state.disabled;
+  setAriaDisabled(button, state.disabled);
   button.textContent = state.text;
   button.title = state.title;
   button.setAttribute?.('aria-label', state.ariaLabel);
@@ -146,7 +147,7 @@ export function syncSavedFocusButtons(activeState, pair, root = null) {
   if (!scope || typeof scope.querySelectorAll !== 'function') return;
   $$('.rail [data-save-term]', scope).forEach((button) => {
     const term = button.dataset?.saveTerm || '';
-    if (button.disabled) {
+    if (isAriaDisabled(button)) {
       applyFocusSaveButtonState(button, term, true);
       return;
     }
@@ -160,6 +161,7 @@ export function refreshAdaptiveGlosses(activeState, proseEl = null, onInvalidate
   const prose = proseEl || $('#prose');
   if (!prose || !activeState) return;
   const pair = activeState.pair || null;
+  const adaptive = typeof document !== 'undefined' && Boolean(document.body?.classList?.contains?.('gloss-adaptive'));
   $$('.gloss', prose).forEach((glossEl) => {
     const prev = glossEl.previousElementSibling;
     if (!prev || !prev.classList.contains('es')) return;
@@ -168,13 +170,24 @@ export function refreshAdaptiveGlosses(activeState, proseEl = null, onInvalidate
     glossEl.classList.toggle('gloss-known', known);
     if (known) {
       const wordLabel = plainPrev.trim();
-      const expanded = glossEl.classList.contains('gloss-peek') || glossEl.classList.contains('aid-peek');
-      glossEl.setAttribute('tabindex', '0');
-      glossEl.setAttribute('role', 'button');
-      glossEl.setAttribute('aria-expanded', String(expanded));
-      glossEl.setAttribute('aria-label', `Toggle gloss for ${wordLabel}`);
-      glossEl.title = 'Known word — hover or tap to peek';
+      if (glossEl.dataset) glossEl.dataset.glossWord = wordLabel;
+      if (adaptive) {
+        const expanded = glossEl.classList.contains('gloss-peek') || glossEl.classList.contains('aid-peek');
+        glossEl.setAttribute('tabindex', '0');
+        glossEl.setAttribute('role', 'button');
+        glossEl.setAttribute('aria-expanded', String(expanded));
+        glossEl.setAttribute('aria-label', `Toggle gloss for ${wordLabel}`);
+        glossEl.title = 'Known word — hover or tap to peek';
+      } else {
+        glossEl.removeAttribute('tabindex');
+        glossEl.removeAttribute('role');
+        glossEl.removeAttribute('aria-expanded');
+        glossEl.removeAttribute('aria-label');
+        glossEl.removeAttribute('title');
+        glossEl.classList.remove('gloss-peek', 'aid-peek');
+      }
     } else {
+      if (glossEl.dataset) delete glossEl.dataset.glossWord;
       glossEl.removeAttribute('tabindex');
       glossEl.removeAttribute('role');
       glossEl.removeAttribute('aria-expanded');

@@ -799,3 +799,28 @@ def test_selection_bar_mobile_touch_and_scroll_reposition() -> None:
             except subprocess.TimeoutExpired:
                 server_proc.kill()
 
+
+def test_wave24a_live_regions_share_modal_and_tts_copy_labels() -> None:
+    """Wave 24A Part 2: deduplicated live regions, share-modal announcements, and distinct copy labels."""
+    import_modal_js = (ROOT / "packages/ui/static/js/modals/import-modal.js").read_text(encoding="utf-8")
+    review_js = (ROOT / "packages/ui/static/js/views/review.js").read_text(encoding="utf-8")
+    presets_js = (ROOT / "packages/ui/static/js/modals/settings-tts/presets.js").read_text(encoding="utf-8")
+    share_modal_js = (ROOT / "packages/ui/static/js/modals/share-modal.js").read_text(encoding="utf-8")
+
+    # 1. Deduplicated inline live regions (single-channel announce())
+    assert '<div id="import-link-preflight"></div>' in import_modal_js
+    assert '<div id="import-paste-preflight"></div>' in import_modal_js
+    assert 'class="review-requeue-notice" role="status"' not in review_js
+    assert '<div class="review-requeue-notice">' in review_js
+    assert 'id="settings-tts-test-result" class="settings-test-result" hidden' in presets_js
+
+    # 2. share-modal.js lookAtShared announces loading/preview/error and hides spinner from AT
+    assert "announce('Inspecting shared lesson…', { politeness: 'polite' })" in share_modal_js
+    assert '<span class="spinner" aria-hidden="true"></span><span class="sr-only">Inspecting shared lesson…</span>' in share_modal_js
+    assert "Shared lesson preview ready:" in share_modal_js
+    assert "{ politeness: 'assertive' }" in share_modal_js
+
+    # 3. Distinct aria-label on local TTS copy-command buttons
+    assert 'aria-label="Copy ${escapeHtml(item.label)} command"' in presets_js
+
+

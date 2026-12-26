@@ -1,5 +1,6 @@
 import { $, $$, announce, escapeHtml, toast } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { emitWordSaved } from '../lib/events.js';
 import {
   STAGE_ORDER,
@@ -141,21 +142,21 @@ function openReset(stats) {
       <button type="button" class="btn ghost" id="reset-cancel">Cancel</button>
     </div>`);
   $('#reset-cancel').addEventListener('click', closeModal);
-  $('#reset-go').addEventListener('click', async () => {
+  $('#reset-go').addEventListener('click', () => {
     const button = $('#reset-go');
-    button.disabled = true;
-    button.innerHTML = '<span class="spinner"></span> resetting';
-    try {
-      const result = await api('/api/reset', { method: 'POST' });
-      closeModal();
-      toast(`Cleared ${result.cleared.words} words and ${result.cleared.reviews} reviews. Your lessons are untouched.`, 'ok');
-      refreshDuePill();
-      viewStats();
-    } catch (err) {
-      button.disabled = false;
-      button.textContent = 'Reset study data';
-      toast(err.message, 'err');
-    }
+    runFocusPreservingAction(button, async () => {
+      button.innerHTML = '<span class="spinner" aria-hidden="true"></span> resetting';
+      try {
+        const result = await api('/api/reset', { method: 'POST' });
+        closeModal();
+        toast(`Cleared ${result.cleared.words} words and ${result.cleared.reviews} reviews. Your lessons are untouched.`, 'ok');
+        refreshDuePill();
+        viewStats();
+      } catch (err) {
+        button.textContent = 'Reset study data';
+        toast(err.message, 'err');
+      }
+    });
   });
 }
 
@@ -275,29 +276,31 @@ export async function viewStats() {
       </div>
     </section>`;
 
-  $$('[data-save-lookup]', view).forEach((button) => button.addEventListener('click', async () => {
-    button.disabled = true;
-    try {
-      const term = button.dataset.term || button.dataset.saveLookup;
-      const result = await api('/api/word/save', {
-        method: 'POST',
-        body: {
-          term,
-          lemma: button.dataset.saveLookup,
-          gloss: button.dataset.gloss || null,
-          article_slug: button.dataset.slug || null,
-          context: button.dataset.context || null,
-        },
-      });
-      button.textContent = 'Saved';
-      button.classList.add('ghost');
-      emitWordSaved({ term, lemma: button.dataset.saveLookup, stage: 'new' });
-      toast(`Saved “${term}”. Deck now holds ${result.total} words.`, 'ok');
-      refreshDuePill();
-    } catch (err) {
-      button.disabled = false;
-      toast(err.message, 'err');
-    }
+  $$('[data-save-lookup]', view).forEach((button) => button.addEventListener('click', () => {
+    let saved = false;
+    runFocusPreservingAction(button, async () => {
+      try {
+        const term = button.dataset.term || button.dataset.saveLookup;
+        const result = await api('/api/word/save', {
+          method: 'POST',
+          body: {
+            term,
+            lemma: button.dataset.saveLookup,
+            gloss: button.dataset.gloss || null,
+            article_slug: button.dataset.slug || null,
+            context: button.dataset.context || null,
+          },
+        });
+        saved = true;
+        button.textContent = 'Saved';
+        button.classList.add('ghost');
+        emitWordSaved({ term, lemma: button.dataset.saveLookup, stage: 'new' });
+        toast(`Saved “${term}”. Deck now holds ${result.total} words.`, 'ok');
+        refreshDuePill();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }, { keepDisabled: () => saved });
   }));
 
   $('#btn-reset').addEventListener('click', () => openReset(stats));

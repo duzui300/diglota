@@ -80,6 +80,7 @@ function createNode(tag = 'div', { id = '', value = '', hidden = false, textCont
     },
     setAttribute(k, v) { attrs.set(k, String(v)); },
     getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
@@ -345,7 +346,10 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
         resultEl,
         pendingText: 'Loading…',
         loadBlob: async () => {
-          sawSpinner = btn.disabled && btn.innerHTML.includes('aria-hidden="true"');
+          sawSpinner = !btn.disabled
+            && btn.getAttribute('aria-disabled') === 'true'
+            && btn.getAttribute('aria-busy') === 'true'
+            && btn.innerHTML.includes('aria-hidden="true"');
           return { blob: new Blob(['abc']), latency: '15' };
         },
         formatSuccess: ({ latency }) => `✓ OK in ${latency} ms`,
@@ -354,6 +358,8 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
 
       assert.equal(sawSpinner, true);
       assert.equal(btn.disabled, false);
+      assert.equal(btn.getAttribute('aria-disabled'), null);
+      assert.equal(btn.getAttribute('aria-busy'), null);
       assert.equal(btn.textContent, 'Preview');
       assert.equal(resultEl.textContent, '✓ OK in 15 ms');
       assert.equal(createdUrls.length, 1);
@@ -381,6 +387,8 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
         loadBlob: async () => { throw new Error('boom'); },
       });
       assert.equal(btn.disabled, false);
+      assert.equal(btn.getAttribute('aria-disabled'), null);
+      assert.equal(btn.getAttribute('aria-busy'), null);
       assert.equal(btn.textContent, 'Preview');
       assert.equal(resultEl.className, 'settings-test-result err');
       assert.equal(resultEl.textContent, '✗ boom');

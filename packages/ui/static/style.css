@@ -914,6 +914,8 @@ h4[tabindex="-1"]:focus {
   gap: 20px;
 }
 .segmented button {
+  min-width: 24px;
+  min-height: 24px;
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -1755,7 +1757,7 @@ input:focus, textarea:focus, select:focus {
   transition: background-color .12s ease, color .12s ease;
 }
 .reader-seg button + button { border-left: 1px solid var(--line); }
-.reader-seg button:hover:not(:disabled) { color: var(--ink); background: var(--surface-2); }
+.reader-seg button:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--ink); background: var(--surface-2); }
 .reader-seg button.active {
   background: var(--surface);
   color: var(--ink);
@@ -3355,12 +3357,15 @@ body.aid-ipa-on .ipa-cue { display: inline; }
     gap: 10px 20px;
   }
   .tabs {
-    order: 3;
     width: 100%;
     overflow-x: auto;
     gap: 20px;
   }
-  .topbar-actions { margin-left: auto; }
+  .topbar-actions {
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
   .view { padding-top: 28px; }
   .library-toolbar { align-items: flex-start; }
   .library-tools { width: 100%; margin-left: 0; }
@@ -3398,9 +3403,8 @@ body.aid-ipa-on .ipa-cue { display: inline; }
   html,
   html:has(body.is-reading) { scroll-padding-top: 12px; }
   .topbar { position: static; padding-inline: 18px; }
-  .tabs { order: 2; gap: 16px; }
+  .tabs { gap: 16px; }
   .topbar-actions {
-    order: 3;
     width: 100%;
     flex-wrap: wrap;
     gap: 8px 12px;

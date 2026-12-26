@@ -1,4 +1,5 @@
 import { $, $$, announce, clearFieldError, escapeHtml, setFieldError, syncToggleGroup, toast } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { onSwitchToPaste } from '../lib/events.js';
 import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
@@ -60,7 +61,7 @@ function linkFieldsHtml(prefill, visible) {
       <button type="button" class="btn sm" id="import-preview-btn">Preview</button>
     </div>
     <p class="field-error" id="import-url-error" role="alert" hidden></p>
-    <div id="import-link-preflight" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="import-link-preflight"></div>
   </div>`;
 }
 
@@ -92,7 +93,7 @@ function pasteFieldsHtml(visible) {
               placeholder="Copy an article from your browser and paste it here, headline and all."></textarea>
     <p class="field-error" id="import-text-error" role="alert" hidden></p>
     <p class="small muted" style="margin:6px 0 0">Keep blank lines between paragraphs so each paragraph weaves cleanly.</p>
-    <div id="import-paste-preflight" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="import-paste-preflight"></div>
   </div>`;
 }
 
@@ -257,12 +258,12 @@ function validateImportInput(fileCtrl) {
 }
 
 async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmitButton }) {
-  if (preflightState.submitting || preflightState.inFlight) return;
+  const button = $('#import-go');
+  if (preflightState.submitting || preflightState.inFlight || isAriaDisabled(button)) return;
   const validated = validateImportInput(fileCtrl);
   if (!validated) return;
   preflightState.submitting = true;
-  const button = $('#import-go');
-  button.disabled = true;
+  setAriaDisabled(button, true, { busy: true });
   button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
   try {
     if (validated.link && preflightState.lastKey !== `link:${validated.url}`) {
@@ -292,7 +293,7 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
     updateJob(job);
     button.textContent = 'Weaving in background';
     button.classList.remove('primary');
-    button.disabled = true;
+    setAriaDisabled(button, true, { busy: false });
   } catch (err) {
     toast(err.message, 'err');
     preflightState.submitting = false;
@@ -347,12 +348,12 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     const button = $('#import-go');
     if (!button) return;
     if (preflightState.submitting) {
-      button.disabled = true;
+      setAriaDisabled(button, true, { busy: true });
       return;
     }
     button.classList.add('primary');
     button.textContent = `Weave into ${targetName()}`;
-    button.disabled = preflightState.inFlight || isFileBlocked();
+    setAriaDisabled(button, preflightState.inFlight || isFileBlocked(), { busy: false });
   };
 
   activeResetSubmitButton = resetSubmitButton;

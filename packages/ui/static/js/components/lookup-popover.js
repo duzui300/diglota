@@ -1,4 +1,5 @@
 import { $, $$, announce, escapeHtml, mdBlock, toast } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api, localEntry } from '../lib/api.js';
 import { emitWordSaved } from '../lib/events.js';
 import { refreshDuePill } from '../lib/state.js';
@@ -315,8 +316,8 @@ function wireSaveButton(data, { word, sentence, slug, anchor, savedTerm, onSaved
   const saveBtn = $('#pop-save');
   if (!saveBtn || already) return;
   saveBtn.addEventListener('click', async () => {
-    if (saveBtn.disabled || isAlreadySaved(savedTerm, data, word) || isSavePending(data, word, pair)) return;
-    saveBtn.disabled = true;
+    if (isAriaDisabled(saveBtn) || isAlreadySaved(savedTerm, data, word) || isSavePending(data, word, pair)) return;
+    setAriaDisabled(saveBtn, true, { busy: true });
     saveBtn.textContent = 'Saving…';
     const termToSave = data.display || data.term || word;
     const lemmaToSave = data.lemma || data.term || word.toLowerCase();
@@ -330,7 +331,7 @@ function wireSaveButton(data, { word, sentence, slug, anchor, savedTerm, onSaved
       addSavedKeys(savedTerm, [lemmaToSave, termToSave, word]);
       if (!popoverAnchor || popoverAnchor === anchor) {
         const activeBtn = $('#pop-save') || saveBtn;
-        activeBtn.disabled = true;
+        setAriaDisabled(activeBtn, true, { busy: false });
         activeBtn.textContent = 'Saved';
         activeBtn.classList.remove('primary');
       }
@@ -341,7 +342,7 @@ function wireSaveButton(data, { word, sentence, slug, anchor, savedTerm, onSaved
       for (const key of pendingKeys) pendingSaveTerms.delete(key);
       if (!popoverAnchor || popoverAnchor === anchor) {
         const activeBtn = $('#pop-save') || saveBtn;
-        activeBtn.disabled = false;
+        setAriaDisabled(activeBtn, false, { busy: false });
         activeBtn.textContent = 'Save word';
         activeBtn.classList.add('primary');
       }
@@ -414,7 +415,7 @@ function renderEntryActions(data, { word, sentence, slug, anchor, savedTerm, pro
   const saving = !already && isSavePending(data, word, pair);
   const disabled = already || saving;
   const label = already ? 'Saved' : (saving ? 'Saving…' : 'Save word');
-  const saveBtnHtml = `<button type="button" class="btn sm ${already ? '' : 'primary'}" id="pop-save" ${disabled ? 'disabled' : ''}>${label}</button>`;
+  const saveBtnHtml = `<button type="button" class="btn sm ${already ? '' : 'primary'}" id="pop-save"${disabled ? ' aria-disabled="true"' : ''}${saving ? ' aria-busy="true"' : ''}>${label}</button>`;
   const speakOpts = pair ? { role: 'target', pair } : 'target';
   if (provisional) {
     $('#pop-actions').innerHTML = `${saveBtnHtml}<button type="button" class="btn sm ghost" id="pop-say">Hear it</button>`;

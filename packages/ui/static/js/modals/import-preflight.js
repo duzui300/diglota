@@ -1,4 +1,5 @@
 import { $, announce, clearFieldError, escapeHtml, setFieldError } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { closeModal } from '../components/overlays.js';
 import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel, targetCode } from '../lib/language.js';
@@ -144,8 +145,11 @@ function readPreflightInputs(mode) {
 }
 
 function setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit) {
-  if (previewBtn) { previewBtn.disabled = true; previewBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…'; }
-  if (submitBtn && !fromSubmit) submitBtn.disabled = true;
+  if (previewBtn) {
+    setAriaDisabled(previewBtn, true, { busy: true });
+    previewBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…';
+  }
+  if (submitBtn && !fromSubmit) setAriaDisabled(submitBtn, true, { busy: true });
   const host = preflightHostFor(mode);
   if (host) {
     host.hidden = false;
@@ -168,7 +172,7 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
     }
     preflightState.inFlight = false;
     if (activePreviewBtn) {
-      activePreviewBtn.disabled = false;
+      setAriaDisabled(activePreviewBtn, false, { busy: false });
       activePreviewBtn.textContent = activePrevLabel;
       activePreviewBtn = null;
       activePrevLabel = '';
@@ -190,7 +194,7 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
     activePreviewBtn = previewBtn;
     activePrevLabel = prevLabel;
     const submitBtn = $('#import-go');
-    const submitWasDisabled = submitBtn ? submitBtn.disabled : false;
+    const submitWasDisabled = submitBtn ? isAriaDisabled(submitBtn) : false;
     preflightState.inFlight = true;
     setPreflightLoading(mode, previewBtn, submitBtn, fromSubmit);
     try {
@@ -219,11 +223,14 @@ export function createPreflightRunner({ preflightState, applyImportMode, resetSu
       if (seq === preflightSeq) {
         if (activeController === controller) activeController = null;
         preflightState.inFlight = false;
-        if (previewBtn) { previewBtn.disabled = false; previewBtn.textContent = prevLabel; }
+        if (previewBtn) {
+          setAriaDisabled(previewBtn, false, { busy: false });
+          previewBtn.textContent = prevLabel;
+        }
         activePreviewBtn = null;
         activePrevLabel = '';
         if (submitBtn && !fromSubmit && !submitWasDisabled) {
-          submitBtn.disabled = Boolean(preflightState.submitting) || isFileBlocked();
+          setAriaDisabled(submitBtn, Boolean(preflightState.submitting) || isFileBlocked(), { busy: false });
         }
       }
     }

@@ -30,22 +30,22 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   box-shadow: none;
   transition: background-color .12s ease, color .12s ease, border-color .12s ease, transform .12s ease;
 }
-.btn:hover { border-color: var(--ink-3); }
-.btn:active { transform: translateY(1px); }
+.btn:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--ink-3); }
+.btn:active:not(:disabled):not([aria-disabled="true"]) { transform: translateY(1px); }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-on); }
-.btn.primary:hover {
+.btn.primary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: color-mix(in oklab, var(--accent) 84%, var(--ink));
   border-color: color-mix(in oklab, var(--accent) 84%, var(--ink));
 }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
-.btn.ghost:hover { background: transparent; color: var(--ink); }
+.btn.ghost:hover:not(:disabled):not([aria-disabled="true"]) { background: transparent; color: var(--ink); }
 .btn.danger {
   color: var(--bad);
   border-color: color-mix(in oklab, var(--bad) 55%, var(--line));
   background: transparent;
 }
-.btn.danger:hover { background: color-mix(in oklab, var(--bad) 8%, transparent); }
+.btn.danger:hover:not(:disabled):not([aria-disabled="true"]) { background: color-mix(in oklab, var(--bad) 8%, transparent); }
 .btn.sm { min-height: 32px; padding: 0 10px; font-size: 12px; }
 .btn.xs {
   min-height: 32px;

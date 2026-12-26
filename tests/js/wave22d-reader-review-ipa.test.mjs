@@ -690,6 +690,7 @@ describe('Wave 22D follow-up: popover save vs. concurrent lookup re-render race'
         attrs: {},
         classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
         setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k] ?? null; },
         removeAttribute(k) { delete this.attrs[k]; },
         getBoundingClientRect() { return { left: 20, top: 80, bottom: 100, height: 20 }; },
         focus() {},
@@ -708,13 +709,18 @@ describe('Wave 22D follow-up: popover save vs. concurrent lookup re-render race'
         this._html = String(html || '');
         for (const key of Object.keys(dynamicButtons)) delete dynamicButtons[key];
         for (const id of ['pop-save', 'pop-say', 'pop-deep', 'pop-explain']) {
-          const re = new RegExp(`<button[^>]*id="${id}"[^>]*>([^<]*)</button>`);
+          const re = new RegExp(`<button([^>]*)id="${id}"([^>]*)>([^<]*)</button>`);
           const m = this._html.match(re);
           if (m) {
+            const attrStr = `${m[1]} ${m[2]}`;
+            const parsedAttrs = {};
+            if (/aria-disabled="true"/.test(attrStr)) parsedAttrs['aria-disabled'] = 'true';
+            if (/aria-busy="true"/.test(attrStr)) parsedAttrs['aria-busy'] = 'true';
             dynamicButtons[`#${id}`] = makeEl({
               id,
-              disabled: this._html.includes(`id="${id}" disabled`),
-              textContent: m[1],
+              disabled: /(?:^|\s)disabled(?:\s|=|$)/.test(attrStr),
+              attrs: parsedAttrs,
+              textContent: m[3],
             });
           }
         }
@@ -786,19 +792,22 @@ describe('Wave 22D follow-up: popover save vs. concurrent lookup re-render race'
 
       // 1. Provisional entry renders Save word
       paintEntry({ term: 'ventana', lemma: 'ventana', gloss: 'window' }, { ...ctx, provisional: true });
-      assert.equal(dynamicButtons['#pop-save'].disabled, false);
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-disabled'), null);
       assert.equal(dynamicButtons['#pop-save'].textContent, 'Save word');
 
       // 2. User clicks Save word while /api/word/save is still in flight
       dynamicButtons['#pop-save'].click();
       assert.equal(saveCalls, 1);
-      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].disabled, false);
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-disabled'), 'true');
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-busy'), 'true');
       assert.equal(dynamicButtons['#pop-save'].textContent, 'Saving…');
       assert.equal(savedTerm.has('ventana'), false, 'savedTerm must not be mutated before save persists');
 
       // 3. Concurrent /api/word/lookup resolves and calls paintEntry before save finishes
       paintEntry({ term: 'ventana', lemma: 'ventana', gloss: 'window', pos: 'noun' }, { ...ctx, provisional: false });
-      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-disabled'), 'true');
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-busy'), 'true');
       assert.equal(dynamicButtons['#pop-save'].textContent, 'Saving…', 're-rendered button must NOT show Saved prematurely');
       assert.equal(savedTerm.has('ventana'), false);
 
@@ -815,7 +824,9 @@ describe('Wave 22D follow-up: popover save vs. concurrent lookup re-render race'
       await new Promise((r) => setTimeout(r, 0));
 
       assert.equal(savedTerm.has('ventana'), true);
-      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].disabled, false);
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-disabled'), 'true');
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-busy'), null);
       assert.equal(dynamicButtons['#pop-save'].textContent, 'Saved');
     } finally {
       globalThis.fetch = origFetch;
@@ -867,7 +878,7 @@ describe('Wave 22D follow-up: popover save vs. concurrent lookup re-render race'
       dynamicButtons['#pop-save'].click();
       // Full lookup re-renders #pop-save while first save is in flight
       paintEntry({ term: 'puerta', lemma: 'puerta', gloss: 'door', pos: 'noun' }, { ...ctx, provisional: false });
-      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-disabled'), 'true');
       assert.equal(dynamicButtons['#pop-save'].textContent, 'Saving…');
 
       // First save fails
@@ -875,7 +886,7 @@ describe('Wave 22D follow-up: popover save vs. concurrent lookup re-render race'
       await new Promise((r) => setTimeout(r, 0));
 
       assert.equal(savedTerm.has('puerta'), false);
-      assert.equal(dynamicButtons['#pop-save'].disabled, false);
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-disabled'), null);
       assert.equal(dynamicButtons['#pop-save'].textContent, 'Save word');
 
       // Clicking the re-rendered button retries and succeeds
@@ -883,7 +894,7 @@ describe('Wave 22D follow-up: popover save vs. concurrent lookup re-render race'
       await new Promise((r) => setTimeout(r, 0));
       assert.equal(saveCalls, 2);
       assert.equal(savedTerm.has('puerta'), true);
-      assert.equal(dynamicButtons['#pop-save'].disabled, true);
+      assert.equal(dynamicButtons['#pop-save'].getAttribute('aria-disabled'), 'true');
       assert.equal(dynamicButtons['#pop-save'].textContent, 'Saved');
     } finally {
       globalThis.fetch = origFetch;
