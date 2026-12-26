@@ -179,7 +179,7 @@ import assert from 'node:assert/strict';
 import {{ pathToFileURL }} from 'node:url';
 
 const calls = [];
-const pill = {{ hidden: true, textContent: '' }};
+const pill = {{ hidden: true, textContent: '', title: '' }};
 const switcher = {{ dataset: {{}}, innerHTML: '', value: '' }};
 
 globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}} }};
@@ -239,12 +239,14 @@ globalThis.fetch = async (url, opts = {{}}) => {{
 
 const stateMod = await import(pathToFileURL({json.dumps(str(REPO_ROOT / "packages/ui/static/js/lib/state.js"))}).href);
 const langMod = await import(pathToFileURL({json.dumps(str(REPO_ROOT / "packages/ui/static/js/lib/language.js"))}).href);
+await import(pathToFileURL({json.dumps(str(REPO_ROOT / "packages/ui/static/js/components/shell.js"))}).href);
 
 // 1. refreshDuePill() must call only GET /api/status and never GET /api/languages.
 await stateMod.refreshDuePill();
 assert.deepEqual(calls, ['GET /api/status']);
 assert.equal(pill.hidden, false);
 assert.equal(pill.textContent, 4);
+assert.equal(pill.title, '4 due for review');
 assert.equal(langMod.getLanguagePair().id, 'en-es');
 assert.equal(langMod.getAvailablePairs().length, 2);
 

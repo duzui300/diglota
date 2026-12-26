@@ -394,6 +394,7 @@ globalThis.document = {
 };
 
 const lang = await importLocal('packages/ui/static/js/lib/language.js');
+const { syncLanguageLabels } = await importLocal('packages/ui/static/js/components/shell.js');
 const byCode = Object.fromEntries(profiles.map((p) => [p.code, p]));
 
 // 1. hydrateLanguage stores payload.profiles and syncLanguageLabels populates inline selectors.
@@ -402,7 +403,7 @@ lang.hydrateLanguage({
   profiles,
   language: { id: 'en-ja', base: byCode.en, target: byCode.ja },
 });
-lang.syncLanguageLabels();
+syncLanguageLabels();
 assert.equal(lang.getAvailableProfiles().length, 7);
 assert.equal(elements.get('pair-base').value, 'en');
 assert.equal(elements.get('pair-target').value, 'ja');

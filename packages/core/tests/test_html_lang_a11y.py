@@ -64,11 +64,14 @@ const {
   dictionaryForm,
   setLanguagePair,
   setTargetLang,
-  syncLanguageLabels,
   targetCode,
   targetLangAttr,
   targetTextAttrs,
 } = await importLocal('packages/ui/static/js/lib/language.js');
+
+const {
+  syncLanguageLabels,
+} = await importLocal('packages/ui/static/js/components/shell.js');
 
 const {
   renderWeaveControlsHtml,
