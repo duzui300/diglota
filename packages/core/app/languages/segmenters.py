@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from .scripts import script_predicate
+from .scripts import is_pure_kana, script_predicate
 from .text import fold_text
 
 
@@ -72,7 +72,7 @@ def viterbi_decode(
         switch = penalties[i]
         stay_base, from_target = cost[0], cost[1] + switch
         stay_target, from_base = cost[1], cost[0] + switch
-        back.append((0 if stay_base <= from_target else 1, 1 if stay_target <= from_base else 0))
+        back.append((0 if stay_base <= from_target else 1, 0 if from_base <= stay_target else 1))
         cost = [min(stay_base, from_target) + value, min(stay_target, from_base) - value]
 
     state = 0 if cost[0] <= cost[1] else 1
@@ -269,3 +269,77 @@ class CrossScriptSegmenter:
             has_kana_only = any(is_base(ch) and not is_target(ch) for ch in src)
             return has_cjk and not has_kana_only
         return False
+
+
+_ZH_EXCLUSIVE_FUNCTION_CHARS = frozenset("这那没给让从对过呢吗吧啊很我她它还们")
+
+
+@dataclass(frozen=True)
+class HanOverlapSegmenter:
+    """Segmenter for Han-overlapping pairs (``ja-zh`` and ``zh-ja``)."""
+
+    base_code: str
+    target_code: str
+    base_script: str
+    target_script: str
+    zh_words: frozenset[str] = frozenset()
+    switch_penalty: float = 1.8
+    punctuated_switch: float = 0.35
+
+    _zh_single_chars: frozenset[str] = field(init=False, repr=False, compare=False)
+    _zh_multi_words: tuple[str, ...] = field(init=False, repr=False, compare=False)
+    _zh_exclusive_chars: frozenset[str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        singles = frozenset(w for w in self.zh_words if len(w) == 1)
+        multis = tuple(sorted((w for w in self.zh_words if len(w) >= 2), key=len, reverse=True))
+        exclusive = (singles & _ZH_EXCLUSIVE_FUNCTION_CHARS) | _ZH_EXCLUSIVE_FUNCTION_CHARS
+        object.__setattr__(self, "_zh_single_chars", singles)
+        object.__setattr__(self, "_zh_multi_words", multis)
+        object.__setattr__(self, "_zh_exclusive_chars", exclusive)
+
+    def _zh_sign(self) -> float:
+        return 1.0 if self.target_script == "cjk" else -1.0
+
+    def word_score(self, word: str) -> float:
+        if not word:
+            return 0.0
+        zh_sign = self._zh_sign()
+        if any(is_pure_kana(ch) for ch in word):
+            return -2.5 * zh_sign
+        is_cjk = script_predicate("cjk")
+        han_count = sum(1 for ch in word if is_cjk(ch))
+        if han_count == 0:
+            return 0.0
+        if any(mw in word for mw in self._zh_multi_words):
+            return 2.0 * zh_sign
+        if any(ch in self._zh_exclusive_chars for ch in word):
+            return 1.8 * zh_sign
+        zh_hits = sum(1 for ch in word if ch in self._zh_single_chars)
+        if zh_hits >= 2 and han_count >= 3:
+            return 1.8 * zh_sign
+        if zh_hits == 1 and han_count == 1:
+            return 1.5 * zh_sign
+        return 0.5 * zh_sign
+
+    def decode(
+        self,
+        scores: Sequence[float],
+        weights: Sequence[float] | None = None,
+        soft_break: Sequence[bool] | None = None,
+    ) -> list[int]:
+        return viterbi_decode(
+            scores,
+            weights=weights,
+            switch_penalty=self.switch_penalty,
+            soft_break=soft_break,
+            punctuated_switch=self.punctuated_switch,
+        )
+
+    def has_target_language(self, text: str) -> bool:
+        src = text or ""
+        if self.target_script == "kana":
+            return any(is_pure_kana(ch) for ch in src)
+        if any(is_pure_kana(ch) for ch in src):
+            return False
+        return self.word_score(src) > 0.5

@@ -53,11 +53,12 @@ from .registry import (
     register_profile,
     resolve_language_name,
 )
-from .scripts import script_predicate
+from .scripts import is_pure_kana, script_predicate
 from .text import is_quote_heavy, join_sentences, shorten_preview, strip_ruby_markup
 from .types import (
     CrossScriptSegmenter,
     DiglotSegmenter,
+    HanOverlapSegmenter,
     LanguagePair,
     LanguageProfile,
     ReadingAid,
@@ -89,6 +90,7 @@ __all__ = [
     "ZH_PROFILE",
     "CrossScriptSegmenter",
     "DiglotSegmenter",
+    "HanOverlapSegmenter",
     "LanguagePair",
     "LanguageProfile",
     "LanguageRegistry",
@@ -112,6 +114,7 @@ __all__ = [
     "get_pair_or_default",
     "get_profile",
     "get_registry",
+    "is_pure_kana",
     "is_quote_heavy",
     "japanese_stem",
     "japanese_tokenize",
