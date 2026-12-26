@@ -8,7 +8,7 @@ import sys
 from typing import Any
 
 from .. import net
-from ..config import is_local_base_url
+from ..net.urls import is_local_base_url
 from .disk_cache import TTSDiskCache
 from .presets import (
     _FORMAT_MIME,

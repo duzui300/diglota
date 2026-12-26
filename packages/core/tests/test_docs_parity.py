@@ -14,7 +14,7 @@ from app.languages.pairs import BUILTIN_PAIRS
 from app.storage.schema import SCHEMA_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CONFIG_PATH = REPO_ROOT / "packages" / "core" / "app" / "config.py"
+CONFIG_DIR = REPO_ROOT / "packages" / "core" / "app" / "config"
 ENV_EXAMPLE_PATH = REPO_ROOT / ".env.example"
 README_PATH = REPO_ROOT / "README.md"
 API_DOC_PATH = REPO_ROOT / "docs" / "API.md"
@@ -50,22 +50,23 @@ _SKIP_PATH_PREFIXES = (
 
 
 def _extract_config_env_vars() -> set[str]:
-    tree = ast.parse(CONFIG_PATH.read_text(encoding="utf-8"), filename=str(CONFIG_PATH))
     found: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if (
-            isinstance(func, ast.Attribute)
-            and func.attr == "get"
-            and isinstance(func.value, ast.Attribute)
-            and func.value.attr == "environ"
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str)
-        ):
-            found.add(node.args[0].value)
+    for path in sorted(CONFIG_DIR.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "get"
+                and isinstance(func.value, ast.Attribute)
+                and func.value.attr == "environ"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                found.add(node.args[0].value)
     return found
 
 

@@ -8,7 +8,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
-from ..config import url_origin
+from ..net.urls import url_origin
 
 DEFAULT_CACHE_MAX_BYTES = 250 * 1024 * 1024  # 250 MB
 MAX_TTS_TEXT_CHARS = 4000

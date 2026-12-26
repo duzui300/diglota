@@ -104,7 +104,7 @@ flowchart LR
 │   │   │   ├── runtime.py            # Thread-safe App container (hot model reload, glossary cache, singleflight lookup)
 │   │   │   ├── server.py             # Compatibility facade exporting app, App, ctx, schemas, and route callables
 │   │   │   ├── store.py              # Store facade composing storage repositories
-│   │   │   ├── config.py             # Settings precedence (.env / DIGLOT_ENV_FILE vs data/settings.json)
+│   │   │   ├── config/               # Settings facade package (paths, server_info, persistence, panel, endpoints, settings)
 │   │   │   ├── cache_keys.py         # Deterministic prompt-versioned cache key builders
 │   │   │   ├── errors.py             # Shared domain exception hierarchy
 │   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
@@ -139,7 +139,7 @@ flowchart LR
 ## 3. Core architectural invariants
 
 1. **Two roots (`PROJECT_ROOT` and `BUNDLE_ROOT`).**
-   - Configured in [`packages/core/app/config.py`](../packages/core/app/config.py).
+   - Configured in [`packages/core/app/config/`](../packages/core/app/config/).
    - `PROJECT_ROOT` holds writable user state (`data/`, `corpus/`, `.env`). In a frozen PyInstaller build (`sys.frozen`), it resolves to the directory containing `Diglota.exe`.
    - `BUNDLE_ROOT` holds read-only shipped assets (`packages/ui/static/`). When frozen, it resolves to `sys._MEIPASS`.
 2. **One engine across all surfaces.**
