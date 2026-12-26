@@ -147,10 +147,10 @@ python tools/segment_preview.py corpus/ja-ko-morning-market.md
 
 ### Frontend syntax check and browser extension (`packages/extension/`)
 
-The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/), and [`packages/extension/`](../packages/extension/README.md) ships a zero-build Manifest V3 browser extension that reuses 14 canonical CSS/JS/brand assets (`SYNC_MAP`) synced into `packages/extension/vendor/` plus 4 PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js`.
+The UI uses zero-build native ES modules under [`packages/ui/static/js/`](../packages/ui/static/js/), and [`packages/extension/`](../packages/extension/README.md) ships a zero-build Manifest V3 browser extension that reuses 15 canonical CSS/JS/brand assets (`SYNC_MAP`) synced into `packages/extension/vendor/` plus 4 PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js`.
 
 ```bash
-# Sync 14 shared vendor files, 4 PNG icons, and default-pair.js
+# Sync 15 shared vendor files, 4 PNG icons, and default-pair.js
 python tools/sync_extension_assets.py
 
 # Verify extension vendor assets, icons, and default-pair.js have not drifted (also enforced by pytest)
