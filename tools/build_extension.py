@@ -41,6 +41,7 @@ ALLOWED_ROOT_FILES = frozenset(
 )
 ALLOWED_LIB_FILES = frozenset(
     {
+        "lib/capture-bridge.js",
         "lib/contracts.js",
         "lib/import-pipeline.js",
         "lib/payload.js",
