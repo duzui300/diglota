@@ -4,6 +4,6 @@ The upstream dist/ and data/ folders are renamed to engine/ and lang/ so the
 repository's build-output and user-data gitignore rules do not hide them.
 Russian dictionary (ru.data) omitted; includeRussian is never requested.
 
-fecb161bdac20536f48b44d810aec1e5e53e5b5b3e7ef4788d2c4663e3f5e421  espeak.mjs
+45c0965b5c07eb0cd48d57cf5d8c37afb1921453508fe56f7b11f20c96a68e62  espeak.mjs
 39a70d0b2c6ee8cd0af7f403ced3814a8f03a0c31f0a5a5ded58053c76386417  engine/espeak-ng.wasm
 2523419ad84f0fe8ce96b253394ea9788bc1a1f86d5fb9ded31691afb005bb8a  lang/data.data

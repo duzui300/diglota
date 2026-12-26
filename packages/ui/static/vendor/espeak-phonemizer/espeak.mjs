@@ -162,46 +162,55 @@ function sourcesForBase(base) {
  *   `setVoice("ru")` works. Defaults to false, since most sessions never
  *   need it and it dwarfs every other language's data combined.
  */
+async function loadEspeakAssets(sources, includeRussian) {
+  if (includeRussian && !sources.ru) {
+    throw new Error('initialize: includeRussian is true but no "ru" data source was provided');
+  }
+  const tasks = [
+    readJSON(sources.manifest),
+    createEspeakModule({
+      locateFile: () => resolveWasmLocation(sources.wasm),
+    }),
+    readAsset(sources.data),
+  ];
+  if (includeRussian) {
+    tasks.push(readAsset(sources.ru));
+  }
+  const [loadedManifest, loadedModule, dataBytes, ruBytes = null] = await Promise.all(tasks);
+  return { loadedManifest, loadedModule, dataBytes, ruBytes };
+}
+
 export async function initialize(dataDir, includeRussian = false) {
   if (Module) return;
 
-  let sources;
+  let assets;
   if (dataDir && typeof dataDir === 'object') {
-    sources = dataDir;
+    const sources = dataDir;
     for (const required of ['wasm', 'manifest', 'data']) {
       if (!sources[required]) {
         throw new Error(`initialize: dataDir object is missing required "${required}" source`);
       }
     }
-    manifest = await readJSON(sources.manifest);
+    assets = await loadEspeakAssets(sources, includeRussian);
   } else {
-    let base = dataDir || (await defaultDistDir()).replace(/\/+$/, '');
-    sources = sourcesForBase(base);
+    const base = dataDir || (await defaultDistDir()).replace(/\/+$/, '');
+    const sources = sourcesForBase(base);
     try {
-      manifest = await readJSON(sources.manifest);
+      assets = await loadEspeakAssets(sources, includeRussian);
     } catch {
       // Fall back to loading data from the npm CDN.
-      base = `https://cdn.jsdelivr.net/npm/espeak-phonemizer@${PACKAGE_VERSION}/dist`;
-      sources = sourcesForBase(base);
-      manifest = await readJSON(sources.manifest);
+      const cdnBase = `https://cdn.jsdelivr.net/npm/espeak-phonemizer@${PACKAGE_VERSION}/dist`;
+      assets = await loadEspeakAssets(sourcesForBase(cdnBase), includeRussian);
     }
   }
 
-  const loadedModule = await createEspeakModule({
-    locateFile: () => resolveWasmLocation(sources.wasm),
-  });
+  manifest = assets.loadedManifest;
+  Module = assets.loadedModule;
 
-  Module = loadedModule;
+  mountBucket(manifest.data, assets.dataBytes);
 
-  const dataBytes = await readAsset(sources.data);
-  mountBucket(manifest.data, dataBytes);
-
-  if (includeRussian) {
-    if (!sources.ru) {
-      throw new Error('initialize: includeRussian is true but no "ru" data source was provided');
-    }
-    const ruBytes = await readAsset(sources.ru);
-    mountBucket(manifest.ru, ruBytes);
+  if (includeRussian && assets.ruBytes) {
+    mountBucket(manifest.ru, assets.ruBytes);
     russianLoaded = true;
   }
 

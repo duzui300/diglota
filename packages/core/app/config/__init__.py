@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from ..net.urls import is_local_base_url, url_origin, validate_base_url
 from .endpoints import LLM_ROLES, LLMEndpoint, TTSEndpoint, key_hint_for
-from .panel import PANEL_KEYS, TTS_PROVIDERS, parse_tts_voices
+from .panel import PANEL_KEYS, TTS_PROVIDERS, parse_tts_voices, parse_tts_voices_by_provider
 from .paths import (
     BUNDLE_ROOT,
     DEFAULT_CORPUS,
@@ -51,6 +51,7 @@ __all__ = [
     "key_hint_for",
     "load_env",
     "parse_tts_voices",
+    "parse_tts_voices_by_provider",
     "remove_server_info",
     "url_origin",
     "validate_base_url",

@@ -66,11 +66,16 @@ def _extract_pair_voice_roles(entry: Any) -> dict[str, str]:
     return roles
 
 
-def parse_tts_voices(raw: str | dict[str, Any] | None) -> dict[str, dict[str, str]]:
-    """Parse per-pair voice overrides from a JSON string or dict."""
-    data = _decode_voices_mapping(raw)
-    if data is None:
-        return {}
+def _is_flat_pair_voices(data: dict[Any, Any]) -> bool:
+    for entry in data.values():
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("target"), str) or isinstance(entry.get("base"), str):
+            return True
+    return False
+
+
+def _clean_pair_voice_map(data: dict[Any, Any]) -> dict[str, dict[str, str]]:
     cleaned: dict[str, dict[str, str]] = {}
     for pair_key, entry in data.items():
         if not isinstance(pair_key, str) or not pair_key.strip():
@@ -79,6 +84,58 @@ def parse_tts_voices(raw: str | dict[str, Any] | None) -> dict[str, dict[str, st
         if roles:
             cleaned[pair_key.strip().lower()] = roles
     return cleaned
+
+
+def parse_tts_voices_by_provider(
+    raw: str | dict[str, Any] | None,
+    *,
+    default_provider: str = "browser",
+) -> dict[str, dict[str, dict[str, str]]]:
+    """Parse voice overrides into ``{provider: {pair_id: {target, base}}}``.
+
+    Legacy flat ``{pair_id: {target, base}}`` maps are scoped under ``default_provider``.
+    """
+    data = _decode_voices_mapping(raw)
+    if data is None:
+        return {}
+    if _is_flat_pair_voices(data):
+        pair_map = _clean_pair_voice_map(data)
+        provider_key = str(default_provider or "browser").strip().lower() or "browser"
+        return {provider_key: pair_map} if pair_map else {}
+
+    scoped: dict[str, dict[str, dict[str, str]]] = {}
+    for provider_key, pairs in data.items():
+        if not isinstance(provider_key, str) or not provider_key.strip() or not isinstance(pairs, dict):
+            continue
+        norm_provider = provider_key.strip().lower()
+        pair_map = _clean_pair_voice_map(pairs)
+        if pair_map:
+            scoped[norm_provider] = pair_map
+    return scoped
+
+
+def parse_tts_voices(
+    raw: str | dict[str, Any] | None,
+    *,
+    default_provider: str | None = None,
+) -> dict[str, Any]:
+    """Parse voice overrides from a JSON string or dict.
+
+    Supports both provider-scoped ``{provider: {pair_id: {target, base}}}`` and
+    legacy flat ``{pair_id: {target, base}}`` payloads. When ``default_provider``
+    is provided, legacy flat payloads are migrated into that provider bucket.
+    """
+    data = _decode_voices_mapping(raw)
+    if data is None:
+        return {}
+    if _is_flat_pair_voices(data):
+        pair_map = _clean_pair_voice_map(data)
+        if default_provider:
+            provider_key = str(default_provider).strip().lower()
+            if provider_key:
+                return {provider_key: pair_map} if pair_map else {}
+        return pair_map
+    return parse_tts_voices_by_provider(data)
 
 
 def _prepare_llm_panel_changes(settings: Any, changes: dict[str, Any]) -> None:
