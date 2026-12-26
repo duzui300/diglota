@@ -3,11 +3,11 @@ import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import { onPairChanged } from '../lib/events.js';
 import { prefs, refreshDuePill, savePref } from '../lib/state.js';
-import { getLanguagePair, getVoiceOverrides, setVoiceOverride } from '../lib/language.js';
+import { getLanguagePair } from '../lib/language.js';
 import { syncLanguageLabels } from '../components/shell.js';
 import { refreshVoices, syncTtsConfig } from '../lib/speech.js';
 import { closeModal, openModal } from '../components/overlays.js';
-import { ttsSectionHtml, wireTtsSection } from './settings-tts.js';
+import { isRemoteProvider, ttsSectionHtml, wireTtsSection } from './settings-tts.js';
 
 const PROVIDER_PRESETS = [
   { id: 'openai', label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', local: false },
@@ -219,28 +219,19 @@ function wireQuitButton() {
   });
 }
 
-function buildSettingsPayload(selectedTtsProvider, activePair) {
-  const isNonRemoteTts = selectedTtsProvider === 'browser' || selectedTtsProvider === 'browser_neural';
+function buildSettingsPayload(ttsSection, activePair) {
   const body = {
     llm_base_url: $('#set-base-url').value.trim(),
     llm_model: $('#set-model').value.trim(),
     lookup_llm_base_url: $('#set-lookup-base-url').value.trim(),
     lookup_llm_model: $('#set-lookup-model').value.trim(),
-    tts_provider: selectedTtsProvider,
-    tts_base_url: isNonRemoteTts ? '' : ($('#set-tts-base-url')?.value.trim() || ''),
-    tts_model: isNonRemoteTts ? '' : ($('#set-tts-model')?.value.trim() || ''),
+    ...ttsSection.readValues(activePair),
   };
   const defaultKey = $('#set-key').value.trim();
   if (defaultKey) body.llm_api_key = defaultKey;
   const lookupKey = $('#set-lookup-key').value.trim();
   if (lookupKey) body.lookup_llm_api_key = lookupKey;
   else if (!body.lookup_llm_base_url && !body.lookup_llm_model) body.lookup_llm_api_key = '';
-  const ttsKey = $('#set-tts-key')?.value.trim();
-  if (ttsKey) body.tts_api_key = ttsKey;
-  else if ((selectedTtsProvider === 'browser' || selectedTtsProvider === 'browser_neural') && !body.tts_base_url) body.tts_api_key = '';
-  setVoiceOverride('target', $('#set-tts-target-voice')?.value || '', activePair.id);
-  setVoiceOverride('base', $('#set-tts-base-voice')?.value || '', activePair.id);
-  body.tts_voices = getVoiceOverrides();
   return body;
 }
 
@@ -293,7 +284,7 @@ export async function openSettings() {
       const fresh = await api('/api/settings', { method: 'POST', body });
       if (fresh.tts) {
         syncTtsConfig(fresh.tts);
-        if (fresh.tts.provider && fresh.tts.provider !== 'browser' && fresh.tts.provider !== 'browser_neural' && fresh.tts.ready) {
+        if (fresh.tts.provider && isRemoteProvider(fresh.tts.provider) && fresh.tts.ready) {
           api('/api/tts/voices')
             .then((v) => { if (v) syncTtsConfig(v); })
             .catch((err) => {
@@ -330,7 +321,7 @@ export async function openSettings() {
   });
 
   $('#settings-save').addEventListener('click', () => {
-    send(buildSettingsPayload(ttsSection.getSelectedProvider(), activePair), $('#settings-save'));
+    send(buildSettingsPayload(ttsSection, activePair), $('#settings-save'));
   });
 
   wirePresetGroup({
