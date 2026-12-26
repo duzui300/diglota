@@ -285,6 +285,25 @@ class _SilentProgress:
         pass
 
 
+def _parse_paragraph_counts(raw: Any) -> list[tuple[int, int]] | None:
+    if not isinstance(raw, list):
+        return None
+    parsed: list[tuple[int, int]] = []
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        if isinstance(item[0], bool) or isinstance(item[1], bool):
+            return None
+        try:
+            target_n, total_n = int(item[0]), int(item[1])
+        except (TypeError, ValueError):
+            return None
+        if target_n < 0 or total_n < 0 or target_n > total_n:
+            return None
+        parsed.append((target_n, total_n))
+    return parsed
+
+
 @dataclass
 class WovenChunk:
     paragraphs: list[str]
@@ -292,9 +311,10 @@ class WovenChunk:
     ratio: float = 0.0
     spread: float = 0.0
     notes: list[str] = field(default_factory=list)
+    paragraph_counts: list[tuple[int, int]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "paragraphs": self.paragraphs,
             "attempts": self.attempts,
             "ratio": self.ratio,
@@ -302,6 +322,9 @@ class WovenChunk:
             "notes": self.notes,
             "reused": False,
         }
+        if self.paragraph_counts is not None:
+            payload["paragraph_counts"] = [list(pair) for pair in self.paragraph_counts]
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WovenChunk:
@@ -311,4 +334,5 @@ class WovenChunk:
             ratio=float(data.get("ratio") or 0.0),
             spread=float(data.get("spread") or 0.0),
             notes=["reused a passage woven earlier", *list(data.get("notes") or [])],
+            paragraph_counts=_parse_paragraph_counts(data.get("paragraph_counts")),
         )

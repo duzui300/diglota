@@ -91,11 +91,11 @@ def _run_weave_attempts(
     llm_semaphore: threading.Semaphore | None,
     report: Callable[[str], None],
     result: WovenChunk,
-) -> tuple[tuple[list[str], float, float, int] | None, LLMError | None, int, bool]:
+) -> tuple[tuple[list[str], float, float, int, list[tuple[int, int]]] | None, LLMError | None, int, bool]:
     feedback: str | None = None
     ask = target
     best_score: tuple[int, int, float, float] | None = None
-    best_snapshot: tuple[list[str], float, float, int] | None = None
+    best_snapshot: tuple[list[str], float, float, int, list[tuple[int, int]]] | None = None
     consecutive_llm_errors = 0
     last_llm_error: LLMError | None = None
 
@@ -141,9 +141,11 @@ def _run_weave_attempts(
 
         result.notes.extend(ev.notes)
         if best_score is None or ev.score > best_score:
-            best_score, best_snapshot = ev.score, (ev.paragraphs, ev.ratio, ev.spread, attempt)
-        result.attempts, result.ratio, result.spread, result.paragraphs = (
-            attempt, ev.ratio, ev.spread, ev.paragraphs,
+            best_score, best_snapshot = ev.score, (
+                ev.paragraphs, ev.ratio, ev.spread, attempt, ev.paragraph_counts,
+            )
+        result.attempts, result.ratio, result.spread, result.paragraphs, result.paragraph_counts = (
+            attempt, ev.ratio, ev.spread, ev.paragraphs, ev.paragraph_counts,
         )
         if ev.accepted:
             return best_snapshot, last_llm_error, consecutive_llm_errors, True
@@ -198,10 +200,12 @@ def weave_chunk(
         return result
 
     if best_snapshot is not None:
-        best_paragraphs, best_ratio, best_spread, best_attempt = best_snapshot
+        best_paragraphs, best_ratio, best_spread, best_attempt, best_counts = best_snapshot
         if best_attempt != result.attempts:
             result.notes.append(f"kept best attempt ({best_attempt} at {best_ratio:.0%})")
-        result.paragraphs, result.ratio, result.spread = best_paragraphs, best_ratio, best_spread
+        result.paragraphs, result.ratio, result.spread, result.paragraph_counts = (
+            best_paragraphs, best_ratio, best_spread, best_counts,
+        )
 
     if not result.paragraphs and wanted:
         _salvage_chunk_pieces(

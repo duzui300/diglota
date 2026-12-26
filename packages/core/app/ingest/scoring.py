@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 from ..diglot import parse_spans
 from ..languages import DEFAULT_PAIR, LanguagePair, is_quote_heavy, strip_ruby_markup
@@ -16,10 +17,10 @@ from .models import (
 )
 
 
-def _ratio_of(text: str, *, pair: LanguagePair | None = None) -> float:
-    """Share of words the segmenter reads as target language, for one passage."""
+def _paragraph_counts(text: str, *, pair: LanguagePair | None = None) -> tuple[int, int]:
+    """Return ``(target_units, total_units)`` from a single ``parse_spans`` pass."""
     if not text.strip():
-        return 0.0
+        return 0, 0
     resolved = pair or DEFAULT_PAIR
     target_code = resolved.target.code
     target_n = base_n = 0
@@ -28,7 +29,19 @@ def _ratio_of(text: str, *, pair: LanguagePair | None = None) -> float:
             target_n += resolved.target.count_units(span.text)
         else:
             base_n += resolved.base.count_units(span.text)
-    total = target_n + base_n
+    return target_n, target_n + base_n
+
+
+def _ratio_from_counts(counts: Sequence[tuple[int, int]]) -> float:
+    """Aggregate target-language share from per-paragraph ``(target_units, total_units)``."""
+    target_n = sum(target_units for target_units, _ in counts)
+    total = sum(total_units for _, total_units in counts)
+    return target_n / total if total else 0.0
+
+
+def _ratio_of(text: str, *, pair: LanguagePair | None = None) -> float:
+    """Share of words the segmenter reads as target language, for one passage."""
+    target_n, total = _paragraph_counts(text, pair=pair)
     return target_n / total if total else 0.0
 
 
@@ -74,12 +87,35 @@ def _spread(
     return max(ratios) - min(ratios)
 
 
+def _spread_from_counts(
+    paragraphs: Sequence[str],
+    counts: Sequence[tuple[int, int]],
+    *,
+    floor: int = MIN_PARAGRAPH_WORDS,
+    pair: LanguagePair | None = None,
+    sentence_mode: bool = False,
+) -> float:
+    """The gap between the least and most target-language paragraph, reusing precomputed counts."""
+    ratios: list[float] = []
+    for p, (target_n, total) in zip(paragraphs, counts, strict=True):
+        words = _prose_word_count(p, pair=pair)
+        if words < floor:
+            continue
+        if sentence_mode and (_sentence_count(p, pair=pair) < 2 or _is_quote_heavy(p)):
+            continue
+        ratios.append(target_n / total if total else 0.0)
+    if len(ratios) < 2:
+        return 0.0
+    return max(ratios) - min(ratios)
+
+
 @dataclass(frozen=True)
 class _AttemptMetrics:
     ratio: float
     spread: float
     output_words: int
     kept: float
+    paragraph_counts: list[tuple[int, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -92,6 +128,7 @@ class _AttemptEvaluation:
     next_ask: float
     feedback: str | None
     notes: list[str]
+    paragraph_counts: list[tuple[int, int]] = field(default_factory=list)
 
 
 def _measure_attempt_metrics(
@@ -102,18 +139,26 @@ def _measure_attempt_metrics(
     resolved: LanguagePair,
 ) -> _AttemptMetrics:
     """Compute target-language ratio, paragraph spread, and length retention."""
-    blob = "\n\n".join(paragraphs)
-    ratio = _measure(blob, pair=resolved)
+    paragraph_counts = [_paragraph_counts(p, pair=resolved) for p in paragraphs]
+    ratio = _ratio_from_counts(paragraph_counts)
     sentence_mode = not grain.mixes_within_a_sentence
-    spread = _spread(
+    spread = _spread_from_counts(
         paragraphs,
+        paragraph_counts,
         floor=(55 if sentence_mode else MIN_PARAGRAPH_WORDS),
         pair=resolved,
         sentence_mode=sentence_mode,
     )
+    blob = "\n\n".join(paragraphs)
     output_words = _prose_word_count(blob, pair=resolved)
     kept = output_words / source_words if source_words else 1.0
-    return _AttemptMetrics(ratio=ratio, spread=spread, output_words=output_words, kept=kept)
+    return _AttemptMetrics(
+        ratio=ratio,
+        spread=spread,
+        output_words=output_words,
+        kept=kept,
+        paragraph_counts=paragraph_counts,
+    )
 
 
 def _score_attempt(
@@ -226,6 +271,7 @@ def _evaluate_weave_attempt(
         return _AttemptEvaluation(
             paragraphs=paragraphs, ratio=metrics.ratio, spread=metrics.spread, score=score,
             accepted=True, next_ask=ask, feedback=None, notes=notes,
+            paragraph_counts=metrics.paragraph_counts,
         )
 
     next_ask, feedback, retry_notes = _format_retry_feedback(
@@ -243,4 +289,5 @@ def _evaluate_weave_attempt(
     return _AttemptEvaluation(
         paragraphs=paragraphs, ratio=metrics.ratio, spread=metrics.spread, score=score,
         accepted=False, next_ask=next_ask, feedback=feedback, notes=notes,
+        paragraph_counts=metrics.paragraph_counts,
     )
