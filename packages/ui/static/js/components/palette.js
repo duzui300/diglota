@@ -573,10 +573,12 @@ export function closePalette({ restore = true } = {}) {
   }
 }
 
-function shortcutRow(keys, desc) {
-  return `<tr>
+function shortcutRow(keys, desc, { singleKey = false } = {}) {
+  const rowClass = singleKey ? ' class="is-single-key"' : '';
+  const statusBadge = singleKey ? ' <span class="shortcut-status">Off</span>' : '';
+  return `<tr${rowClass}>
     <td class="shortcuts-keys">${keys}</td>
-    <td>${escapeHtml(desc)}</td>
+    <td>${escapeHtml(desc)}${statusBadge}</td>
   </tr>`;
 }
 
@@ -600,7 +602,7 @@ export function openShortcutsModal() {
         <table class="shortcuts-table">
           <tbody>
             ${shortcutRow(`<kbd class="kbd">${mod}</kbd> + <kbd class="kbd">K</kbd>`, 'Open quick switcher')}
-            ${shortcutRow('<kbd class="kbd">?</kbd>', 'Show keyboard shortcuts')}
+            ${shortcutRow('<kbd class="kbd">?</kbd>', 'Show keyboard shortcuts', { singleKey: true })}
             ${shortcutRow('<kbd class="kbd">Esc</kbd>', 'Close palette, dialog, popover, or stop reading aloud')}
           </tbody>
         </table>
@@ -609,13 +611,13 @@ export function openShortcutsModal() {
         <h3>Reader</h3>
         <table class="shortcuts-table">
           <tbody>
-            ${shortcutRow('<kbd class="kbd">G</kbd>', 'Cycle inline glosses (Adaptive / All / Off)')}
-            ${shortcutRow('<kbd class="kbd">F</kbd>', `Fade ${baseLabel} text`)}
-            ${shortcutRow('<kbd class="kbd">E</kbd>', `Toggle ${langLabel} only`)}
-            ${shortcutRow('<kbd class="kbd">R</kbd>', 'Play or pause read aloud')}
-            ${shortcutRow('<kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd>', 'Previous / next sentence while reading aloud')}
-            ${shortcutRow('<kbd class="kbd">-</kbd> / <kbd class="kbd">+</kbd>', 'Slower / faster read-aloud speed')}
-            ${shortcutRow('<kbd class="kbd">S</kbd>', 'Speak selected text')}
+            ${shortcutRow('<kbd class="kbd">G</kbd>', 'Cycle inline glosses (Adaptive / All / Off)', { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">F</kbd>', `Fade ${baseLabel} text`, { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">E</kbd>', `Toggle ${langLabel} only`, { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">R</kbd>', 'Play or pause read aloud', { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd>', 'Previous / next sentence while reading aloud', { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">-</kbd> / <kbd class="kbd">+</kbd>', 'Slower / faster read-aloud speed', { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">S</kbd>', 'Speak selected text', { singleKey: true })}
             ${shortcutRow('<kbd class="kbd">Shift</kbd> + Click', 'Quick-save a word to your deck')}
             ${shortcutRow('<kbd class="kbd">Alt</kbd> + Click', 'Read aloud from that sentence')}
           </tbody>
@@ -625,10 +627,10 @@ export function openShortcutsModal() {
         <h3>Review</h3>
         <table class="shortcuts-table">
           <tbody>
-            ${shortcutRow('<kbd class="kbd">Space</kbd>', 'Reveal answer (or check typed answer)')}
-            ${shortcutRow('<kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd>', 'Rate card: Again, Hard, Good, Easy')}
-            ${shortcutRow('<kbd class="kbd">S</kbd>', 'Hear pronunciation')}
-            ${shortcutRow('<kbd class="kbd">Z</kbd>', 'Undo last rating')}
+            ${shortcutRow('<kbd class="kbd">Space</kbd>', 'Reveal answer (or check typed answer)', { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd>', 'Rate card: Again, Hard, Good, Easy', { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">S</kbd>', 'Hear pronunciation', { singleKey: true })}
+            ${shortcutRow('<kbd class="kbd">Z</kbd>', 'Undo last rating', { singleKey: true })}
           </tbody>
         </table>
       </section>

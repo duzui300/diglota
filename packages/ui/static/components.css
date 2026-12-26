@@ -298,10 +298,19 @@ fieldset.field {
     forced-color-adjust: none;
   }
   .choice.active,
+  .chips .choice.active,
   .btn.primary {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+    forced-color-adjust: none;
+  }
+  .choice.active *,
+  .choice.active .choice-code,
+  .choice.active .choice-name,
+  .choice.active .muted,
+  .chips .choice.active * {
+    color: HighlightText;
     forced-color-adjust: none;
   }
   .job {
