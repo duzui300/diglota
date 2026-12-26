@@ -62,7 +62,7 @@ def _count_answer_units(text: str, pair: LanguagePair | None) -> int:
     return len(text.split())
 
 
-def _trim_answer(text: str, *, max_words: int = 130, pair: LanguagePair | None = None) -> str:
+def trim_answer(text: str, *, max_words: int = 130, pair: LanguagePair | None = None) -> str:
     """Backstop for an answer that ignores its length instruction."""
     if not text or _count_answer_units(text, pair) <= max_words:
         return text
@@ -86,6 +86,9 @@ def _trim_answer(text: str, *, max_words: int = 130, pair: LanguagePair | None =
                 sentences.pop()
             trimmed = joiner.join(sentences)
     return trimmed
+
+
+_trim_answer = trim_answer
 
 
 class Tutor:
@@ -189,7 +192,7 @@ Rules: no preamble, do not restate the question or the sentence, do not explain 
             prompt, system=self.pair.system_prompt(), max_tokens=700, effort="low",
             timeout=EXPLAIN_TIMEOUT, attempts=2,
         )
-        return _trim_answer(result.text.strip(), pair=self.pair)
+        return trim_answer(result.text.strip(), pair=self.pair)
 
     def stream_explain(self, *, text: str, sentence: str, question: str | None = None) -> Iterator[str]:
         """Stream a short grammar explanation delta by delta."""

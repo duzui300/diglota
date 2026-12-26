@@ -16,6 +16,7 @@ from ... import levels, transfer
 from ...diglot import Article
 from ...fetch import FetchError, blocks_from_text, extract_article, extract_local_document, fetch_url
 from ...ingest import HtmlSource, ImportSource, TextSource, UrlSource
+from ...ingest.pipeline import extract_import_source
 from ...languages import get_registry, list_profiles
 from ...levels import clamp_ratio, resolve_level, resolve_weave
 from ...library import LibraryEntry
@@ -143,25 +144,15 @@ def import_inspect(body: InspectBody) -> Any:
     )
     pair = application.active_pair
     try:
-        if isinstance(source, HtmlSource):
-            extracted = extract_article(source.html, pair=pair)
-            final_url = source.source_url or extracted.get("canonical_url") or None
-        elif isinstance(source, TextSource):
-            extracted = blocks_from_text(
-                source.text,
-                pair=pair,
-                strip_headline=not bool(source.title_hint),
-                title_hint=source.title_hint,
-            )
-            final_url = source.source_url or None
-        else:
-            html_text, fetched_url = fetch_url(
-                source.url,
-                proxy=application.settings.proxy,
-                accept_language=pair.accept_language,
-            )
-            extracted = extract_article(html_text, pair=pair)
-            final_url = fetched_url or extracted.get("canonical_url") or None
+        payload = extract_import_source(
+            source,
+            pair=pair,
+            proxy=application.settings.proxy,
+            title_hint=source.title_hint,
+            fetch_fn=fetch_url,
+            extract_fn=extract_article,
+            blocks_fn=blocks_from_text,
+        )
     except FetchError as exc:
         active_rid = get_request_id()
         request_id = active_rid if active_rid != "-" else generate_request_id()
@@ -183,6 +174,8 @@ def import_inspect(body: InspectBody) -> Any:
             headers={"X-Request-ID": request_id},
         )
 
+    extracted = payload.extracted
+    final_url = payload.final_url or None
     blocks = extracted["blocks"]
     paragraphs = [b["text"] for b in blocks if b["kind"] == "p"]
     headings = [b["text"] for b in blocks if b["kind"] == "h"]

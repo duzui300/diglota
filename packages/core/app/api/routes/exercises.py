@@ -14,7 +14,7 @@ from ...languages import LanguagePair, resolve_language_name
 from ...llm import LLMError
 from ...logging_setup import get_request_id, reset_request_id, set_request_id
 from ...runtime import App
-from ...tutor import Tutor, _trim_answer, cache_key
+from ...tutor import Tutor, cache_key, trim_answer
 from ..deps import require_tutor
 from ..schemas.exercises import ExplainBody, ExplainResponse, TranslateBody, TranslateResponse
 
@@ -151,7 +151,7 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
         stream_fn=lambda: tutor.stream_explain(
             text=text, sentence=body.sentence, question=body.question
         ),
-        finalize=lambda raw: _trim_answer(raw, pair=pair),
+        finalize=lambda raw: trim_answer(raw, pair=pair),
         log_label="explain_stream",
         log_context=f"for pair={pair.id}",
         generic_error_detail="Explanation stream failed.",

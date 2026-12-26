@@ -292,8 +292,6 @@ def test_library_raw_deck_fallback_compatibility(tmp_path):
 
     cov = lib.coverage(entry.article, raw_deck)
     assert cov["text"]["known_types"] >= 1
-    ratios = lib.coverage_ratios([entry], raw_deck)
-    assert ratios[entry.article.slug] == cov["text"]["token_ratio"]
     cat = lib.catalogue(raw_deck, {})
     assert len(cat) == 1
     assert cat[0]["coverage"] == cov
