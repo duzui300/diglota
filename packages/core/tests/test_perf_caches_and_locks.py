@@ -707,8 +707,7 @@ def test_ensure_glossary_single_flight_coalesces_concurrent_rebuilds_and_handles
         threading.Event().wait(0.05)
 
         # Lock must remain free while builder runs and waiters block.
-        assert application._glossary_lock.acquire(timeout=0.5)
-        application._glossary_lock.release()
+        assert application.glossary_cache.is_lock_free(timeout=0.5)
 
         allow_finish.set()
         for t in threads:
