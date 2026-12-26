@@ -491,3 +491,47 @@ describe('Wave 20B: Parallel eSpeak initialization & checksum integrity (2464231
     assert.ok(workerSrc.includes('preloadEspeak'));
   });
 });
+
+describe('Wave 25.2c: speech-reader decomposition & single-source presenter', () => {
+  it('keeps speech-reader.js under 350 lines with zero direct prose CSS selectors', () => {
+    const src = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/speech-reader.js'),
+      'utf8',
+    );
+    const lineCount = src.split(/\r?\n/).length;
+    assert.ok(lineCount < 350, `Expected speech-reader.js < 350 lines, got ${lineCount}`);
+    for (const selector of ["'.w'", "'.gloss'", "'.sent-play'", "'.reading-aid'", "'.ipa-cue'", "'.es'", "'w'"]) {
+      assert.equal(src.includes(selector), false, `speech-reader.js must not hardcode ${selector}`);
+    }
+  });
+
+  it('unifies DOM presenter, ARIA labels, and effectiveProviderForRole without duplicates', async () => {
+    const speechSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/speech.js'),
+      'utf8',
+    );
+    assert.equal(speechSrc.includes('createFallbackDomPresenter'), false);
+    assert.equal(speechSrc.includes('registerSpeechInitHook'), false);
+
+    const presenterMod = await import('../../packages/ui/static/js/lib/speech-presenter.js');
+    const speechMod = await import('../../packages/ui/static/js/lib/speech.js');
+    const engineMod = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const bilingualMod = await import('../../packages/ui/static/js/lib/speech-bilingual.js');
+
+    assert.equal(speechMod.PLAYER_TOGGLE_ARIA_LABELS, presenterMod.PLAYER_TOGGLE_ARIA_LABELS);
+    assert.equal(speechMod.PLAYER_TOGGLE_ARIA_LABELS.cancelLoading, 'Cancel loading read aloud');
+    assert.equal(speechMod.formatPlaybackSpeedAriaLabel, presenterMod.formatPlaybackSpeedAriaLabel);
+
+    setLanguagePair(EN_DE);
+    syncTtsConfig({ provider: 'browser_neural', ready: true });
+    assert.equal(engineMod.effectiveProviderForRole('target', EN_DE), 'browser');
+    assert.equal(engineMod.effectiveProviderForRole('base', EN_DE), 'browser_neural');
+
+    const inferred = bilingualMod.inferBilingualRuns('I saw hola today', { term: 'hola', pair: EN_ES });
+    assert.deepEqual(inferred, [
+      { role: 'base', text: 'I saw' },
+      { role: 'target', text: 'hola' },
+      { role: 'base', text: 'today' },
+    ]);
+  });
+});

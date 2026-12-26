@@ -2,7 +2,7 @@
  * Read-aloud player bar DOM bindings, bilingual Voices popover, and UI synchronization.
  */
 
-import { $, $$, scrollIntoViewRespectingMotion } from '../lib/dom.js';
+import { $ } from '../lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
@@ -11,7 +11,6 @@ import { bindOverlayFocus, restoreFocus } from '../lib/focus.js';
 import {
   KOKORO_BROWSER_VOICES,
   getBrowserNeuralState,
-  isKokoroLangSupported,
   subscribeBrowserNeuralState,
 } from '../lib/browser-neural-tts.js';
 import {
@@ -20,19 +19,18 @@ import {
   fillGroupedSelect,
 } from '../lib/voice-picker.js';
 import {
-  baseCode,
   baseName,
   buildBrowserVoiceGroups,
   getVoiceOverride,
   isOnlineBrowserVoice,
   partitionVoicesFor,
   setVoiceOverride,
-  targetCode,
   targetName,
 } from '../lib/language.js';
 import {
   cancelActiveSpeech,
   clearPrefetchCache,
+  effectiveProviderForRole,
   formatRateLabel,
   getBaseVoice,
   getSpeechPair,
@@ -43,6 +41,11 @@ import {
   pickVoice,
   registerVoicesSyncedHook,
 } from '../lib/speech-engine.js';
+import {
+  PLAYER_TOGGLE_ARIA_LABELS,
+  createDomReaderPresenter,
+  formatPlaybackSpeedAriaLabel,
+} from '../lib/speech-presenter.js';
 import {
   cycleReadRate,
   handlePageUnload,
@@ -57,22 +60,12 @@ import {
   toggleReading,
 } from '../lib/speech-reader.js';
 
-export const PLAYER_TOGGLE_ARIA_LABELS = Object.freeze({
-  play: 'Play read aloud (R)',
-  pause: 'Pause read aloud (R)',
-  cancelLoading: 'Cancel loading read aloud',
-});
-
-export function formatPlaybackSpeedAriaLabel(label) {
-  return `Playback speed ${label}`;
-}
+export { PLAYER_TOGGLE_ARIA_LABELS, formatPlaybackSpeedAriaLabel };
 
 let playerWired = false;
 let unloadBound = false;
 let eventsBound = false;
 let voicesChangedBound = false;
-let activeRunNodes = [];
-let activeWordNode = null;
 let neuralState = getBrowserNeuralState();
 let compactMediaQuery = null;
 
@@ -84,6 +77,27 @@ function isCompactPlayerViewport() {
     compactMediaQuery = window.matchMedia('(max-width: 620px)');
   }
   return Boolean(compactMediaQuery?.matches);
+}
+
+function moveCompactControls(compact, { actionsHost, inner, rateBtn, targetBtn, stopBtn }) {
+  if (compact) {
+    actionsHost.hidden = false;
+    for (const btn of [rateBtn, targetBtn]) {
+      if (btn && btn.parentElement !== actionsHost && typeof actionsHost.appendChild === 'function') {
+        actionsHost.appendChild(btn);
+      }
+    }
+    return;
+  }
+  actionsHost.hidden = true;
+  for (const node of [rateBtn, targetBtn]) {
+    if (!node || node.parentElement === inner) continue;
+    if (stopBtn && stopBtn.parentElement === inner && typeof inner.insertBefore === 'function') {
+      inner.insertBefore(node, stopBtn);
+    } else if (typeof inner.appendChild === 'function') {
+      inner.appendChild(node);
+    }
+  }
 }
 
 export function syncCompactPlayerLayout() {
@@ -110,116 +124,7 @@ export function syncCompactPlayerLayout() {
     pop.setAttribute?.('aria-label', compact ? 'Read aloud options' : 'Read aloud voices');
   }
   if (!actionsHost || !inner) return;
-
-  if (compact) {
-    actionsHost.hidden = false;
-    if (rateBtn && rateBtn.parentElement !== actionsHost && typeof actionsHost.appendChild === 'function') {
-      actionsHost.appendChild(rateBtn);
-    }
-    if (targetBtn && targetBtn.parentElement !== actionsHost && typeof actionsHost.appendChild === 'function') {
-      actionsHost.appendChild(targetBtn);
-    }
-  } else {
-    actionsHost.hidden = true;
-    const insertBeforeStop = (node) => {
-      if (!node || node.parentElement === inner) return;
-      if (stopBtn && stopBtn.parentElement === inner && typeof inner.insertBefore === 'function') {
-        inner.insertBefore(node, stopBtn);
-      } else if (typeof inner.appendChild === 'function') {
-        inner.appendChild(node);
-      }
-    };
-    insertBeforeStop(rateBtn);
-    insertBeforeStop(targetBtn);
-  }
-}
-
-function clearRunAndWordHighlightsDom() {
-  for (const node of activeRunNodes) {
-    node?.classList?.remove('speaking-run');
-  }
-  activeRunNodes = [];
-  if (activeWordNode) {
-    activeWordNode.classList?.remove('speaking-word');
-    activeWordNode = null;
-  }
-}
-
-function createDomReaderPresenter() {
-  return {
-    getSentences() {
-      return typeof document !== 'undefined' ? $$('#prose .sent') : [];
-    },
-    scrollSentenceIntoView(sentence) {
-      if (!sentence || typeof sentence.getBoundingClientRect !== 'function' || typeof window === 'undefined') {
-        scrollIntoViewRespectingMotion(sentence, { block: 'nearest', behavior: 'smooth' });
-        return;
-      }
-      const rect = sentence.getBoundingClientRect();
-      const bar = $('#reader-bar');
-      const player = $('#read-player');
-      const barRect = bar && !bar.hidden ? bar.getBoundingClientRect() : null;
-      const playerRect = player && !player.hidden ? player.getBoundingClientRect() : null;
-      const safeTop = barRect && barRect.bottom > 0 ? barRect.bottom + 8 : 12;
-      const safeBottom = playerRect && playerRect.top > 0
-        ? Math.min(window.innerHeight, playerRect.top - 8)
-        : window.innerHeight - 12;
-      if (rect.top >= safeTop && rect.bottom <= safeBottom) {
-        return;
-      }
-      scrollIntoViewRespectingMotion(sentence, { block: 'nearest', behavior: 'smooth' });
-    },
-    highlightSentence(prevNode, nextNode, { paused = false } = {}) {
-      if (prevNode && prevNode !== nextNode) {
-        prevNode.classList?.remove('speaking', 'speaking-paused');
-      }
-      if (nextNode) {
-        nextNode.classList?.add('speaking');
-        nextNode.classList?.toggle('speaking-paused', paused);
-      }
-    },
-    setSentencePaused(node, paused) {
-      if (!node) return;
-      node.classList?.add('speaking');
-      node.classList?.toggle('speaking-paused', Boolean(paused));
-    },
-    highlightRun(run) {
-      clearRunAndWordHighlightsDom();
-      if (!run || !Array.isArray(run.nodes)) return;
-      for (const node of run.nodes) {
-        if (node && node.classList) {
-          node.classList.add('speaking-run');
-          activeRunNodes.push(node);
-        }
-      }
-    },
-    highlightWord(hit) {
-      if (hit === activeWordNode) return;
-      if (activeWordNode) activeWordNode.classList?.remove('speaking-word');
-      activeWordNode = hit || null;
-      if (activeWordNode) activeWordNode.classList?.add('speaking-word');
-    },
-    clearWordHighlight() {
-      if (activeWordNode) {
-        activeWordNode.classList?.remove('speaking-word');
-        activeWordNode = null;
-      }
-    },
-    clearRunAndWordHighlights: clearRunAndWordHighlightsDom,
-  };
-}
-
-function effectiveProviderForRole(ttsConfig, role, pair) {
-  if (!ttsConfig || ttsConfig.provider === 'browser' || !ttsConfig.ready) {
-    return 'browser';
-  }
-  if (ttsConfig.provider === 'browser_neural') {
-    const roleLang = role === 'base' ? baseCode(pair) : targetCode(pair);
-    if (!isKokoroLangSupported(roleLang)) {
-      return 'browser';
-    }
-  }
-  return ttsConfig.provider;
+  moveCompactControls(compact, { actionsHost, inner, rateBtn, targetBtn, stopBtn });
 }
 
 function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices }) {
@@ -230,7 +135,7 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
   if (labelEl) labelEl.textContent = `${langLabel} voice`;
   select.setAttribute('aria-label', `${langLabel} voice`);
 
-  const provider = effectiveProviderForRole(ttsConfig, role, pair);
+  const provider = effectiveProviderForRole(role, pair);
   const savedVoice = getVoiceOverride(role, pair.id, provider);
 
   if (provider !== 'browser') {
@@ -319,76 +224,75 @@ export function syncPlayerVoiceOptions() {
   populateRoleSelect(baseSel, 'base', { ttsConfig, pair, allBrowserVoices });
 }
 
-function formatLoadingStatusText() {
+function getDownloadingPercent() {
   const st = neuralState || getBrowserNeuralState();
   const pct = Number.isFinite(Number(st?.progress)) ? Math.round(Number(st.progress)) : 0;
-  if (st?.status === 'downloading' && pct > 0 && pct < 100) {
-    return `Downloading voice ${pct}%`;
-  }
-  return 'Loading voice…';
+  return (st?.status === 'downloading' && pct > 0 && pct < 100) ? pct : null;
 }
 
-export function syncPlayerUi() {
-  if (typeof document === 'undefined') return;
-  const open = reader.state !== 'idle';
-  const loading = reader.state === 'loading';
-  const playing = reader.state === 'playing';
-  const loadingStatus = loading ? formatLoadingStatusText() : '';
+function formatLoadingStatusText() {
+  const pct = getDownloadingPercent();
+  return pct !== null ? `Downloading voice ${pct}%` : 'Loading voice…';
+}
 
+function syncHeaderReadButton({ open, loading, playing }) {
   const headerBtn = $('#btn-read-aloud');
-  if (headerBtn) {
-    if (loading) {
-      const pct = Number.isFinite(Number(neuralState?.progress)) ? Math.round(Number(neuralState.progress)) : 0;
-      headerBtn.textContent = (neuralState?.status === 'downloading' && pct > 0 && pct < 100)
-        ? `Loading ${pct}%`
-        : 'Loading…';
-    } else {
-      headerBtn.textContent = playing ? 'Pause' : (reader.state === 'paused' ? 'Resume' : 'Read aloud');
-    }
-    headerBtn.classList.toggle('active', open);
-    headerBtn.setAttribute('aria-pressed', String(playing || loading));
+  if (!headerBtn) return;
+  if (loading) {
+    const pct = getDownloadingPercent();
+    headerBtn.textContent = pct !== null ? `Loading ${pct}%` : 'Loading…';
+  } else {
+    headerBtn.textContent = playing ? 'Pause' : (reader.state === 'paused' ? 'Resume' : 'Read aloud');
   }
+  headerBtn.classList.toggle('active', open);
+  headerBtn.setAttribute('aria-pressed', String(playing || loading));
+}
 
+function syncPlayerBarVisibility({ open, loading }) {
   const bar = $('#read-player');
   if (bar) {
     bar.hidden = !open;
     bar.classList?.toggle('is-loading', loading);
   }
   document.body.classList.toggle('read-player-open', open);
-  if (!open) {
-    closeVoicesPopover();
-  }
+  if (!open) closeVoicesPopover();
+}
 
+function syncPlayerToggleButton({ loading, playing }) {
   const toggleBtn = $('#player-toggle');
-  if (toggleBtn) {
-    if (loading) {
-      toggleBtn.textContent = 'Loading…';
-      toggleBtn.setAttribute('aria-label', PLAYER_TOGGLE_ARIA_LABELS.cancelLoading);
-    } else {
-      toggleBtn.textContent = playing ? 'Pause' : 'Play';
-      toggleBtn.setAttribute(
-        'aria-label',
-        playing ? PLAYER_TOGGLE_ARIA_LABELS.pause : PLAYER_TOGGLE_ARIA_LABELS.play,
-      );
-    }
+  if (!toggleBtn) return;
+  if (loading) {
+    toggleBtn.textContent = 'Loading…';
+    toggleBtn.setAttribute('aria-label', PLAYER_TOGGLE_ARIA_LABELS.cancelLoading);
+    return;
   }
+  toggleBtn.textContent = playing ? 'Pause' : 'Play';
+  toggleBtn.setAttribute(
+    'aria-label',
+    playing ? PLAYER_TOGGLE_ARIA_LABELS.pause : PLAYER_TOGGLE_ARIA_LABELS.play,
+  );
+}
 
+function syncPlayerPositionStatus(loading) {
   const posEl = $('#player-pos');
-  if (posEl) {
-    if (loading) {
-      posEl.textContent = loadingStatus;
-    } else {
-      posEl.textContent = reader.total > 0 && reader.index >= 0
-        ? `${reader.index + 1} / ${reader.total}`
-        : '';
-    }
+  if (!posEl) return;
+  if (loading) {
+    posEl.textContent = formatLoadingStatusText();
+    return;
   }
+  posEl.textContent = reader.total > 0 && reader.index >= 0
+    ? `${reader.index + 1} / ${reader.total}`
+    : '';
+}
 
+function syncPlayerNavButtons(loading) {
   const prevBtn = $('#player-prev');
   if (prevBtn) setAriaDisabled(prevBtn, loading || reader.index <= 0, { busy: loading });
   const nextBtn = $('#player-next');
   if (nextBtn) setAriaDisabled(nextBtn, loading || reader.total <= 0 || reader.index >= reader.total - 1, { busy: loading });
+}
 
+function syncPlayerRateAndModeControls() {
   const rateBtn = $('#player-rate');
   if (rateBtn) {
     const label = formatRateLabel(reader.rate);
@@ -404,14 +308,29 @@ export function syncPlayerUi() {
     targetBtn.classList.toggle('active', reader.targetOnly);
     targetBtn.setAttribute('aria-pressed', String(reader.targetOnly));
   }
+}
 
+export function syncPlayerUi() {
+  if (typeof document === 'undefined') return;
+  const stateFlags = {
+    open: reader.state !== 'idle',
+    loading: reader.state === 'loading',
+    playing: reader.state === 'playing',
+  };
+
+  syncHeaderReadButton(stateFlags);
+  syncPlayerBarVisibility(stateFlags);
+  syncPlayerToggleButton(stateFlags);
+  syncPlayerPositionStatus(stateFlags.loading);
+  syncPlayerNavButtons(stateFlags.loading);
+  syncPlayerRateAndModeControls();
   syncCompactPlayerLayout();
 }
 
 function handleOptimisticVoiceChange(role, selectEl) {
   const nextVoice = selectEl.value || '';
   const pair = getSpeechPair();
-  const provider = effectiveProviderForRole(getTtsConfig(), role, pair);
+  const provider = effectiveProviderForRole(role, pair);
   const updated = setVoiceOverride(role, nextVoice, pair.id, provider);
   pickVoice();
   syncPlayerVoiceOptions();
