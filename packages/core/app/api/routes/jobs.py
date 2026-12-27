@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from ..deps import get_app
 from ..schemas.jobs import JobCancelResponse, JobResponse, JobsListResponse, OkResponse
+from ..sse import async_job_event_stream
 
 router = APIRouter(tags=["jobs"])
 
@@ -32,7 +33,7 @@ def jobs() -> dict[str, Any]:
 async def jobs_stream(request: Request) -> StreamingResponse:
     application = get_app(request)
     return StreamingResponse(
-        application.jobs.async_event_stream(request=request),
+        async_job_event_stream(application.jobs, request=request),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

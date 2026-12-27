@@ -33,12 +33,13 @@ import queue
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC
 from typing import Any
 
 from .errors import OperationCancelled
+from .job_events import JobEventBroker
+from .job_persistence import JobPersistence
 from .logging_setup import get_request_id, reset_request_id, set_request_id
 
 log = logging.getLogger("diglot.jobs")
@@ -50,9 +51,6 @@ MAX_CONCURRENT_JOBS = 2
 
 # Finished jobs kept in the panel.
 HISTORY_LIMIT = 30
-
-# Minimum seconds between queue-overflow warnings per subscriber.
-_DROP_WARN_INTERVAL_S = 30.0
 
 QUEUED = "queued"
 RUNNING = "running"
@@ -164,24 +162,31 @@ class JobContext:
 
 
 class JobManager:
-    """A queue, a fixed pool of workers, and a list of subscribers."""
+    """A queue and a fixed pool of workers coordinating background jobs."""
 
-    def __init__(self, workers: int = MAX_CONCURRENT_JOBS, store: Any = None) -> None:
+    def __init__(
+        self,
+        workers: int = MAX_CONCURRENT_JOBS,
+        store: Any = None,
+        *,
+        persistence: JobPersistence | None = None,
+        events: JobEventBroker | None = None,
+    ) -> None:
         self._jobs: dict[str, Job] = {}
         self._order: list[str] = []
         self._lock = threading.RLock()
         self._queue: queue.Queue[str] = queue.Queue()
         self._work: dict[str, Callable[[JobContext], Any]] = {}
-        self._subscribers: set[queue.Queue] = set()
-        self._async_subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str | None]]] = set()
-        self._dropped_events = 0
-        self._drop_warn_interval_s = _DROP_WARN_INTERVAL_S
-        self._drop_state: dict[object, tuple[int, float]] = {}
-        self._store = store
+        self._persistence = (
+            persistence
+            if persistence is not None
+            else JobPersistence(store, history_limit=HISTORY_LIMIT)
+        )
+        self._events = events if events is not None else JobEventBroker()
         self._stopping = False
         self._workers: list[threading.Thread] = []
 
-        if store is not None:
+        if store is not None or persistence is not None:
             self._load_history()
 
         for index in range(max(1, workers)):
@@ -192,60 +197,14 @@ class JobManager:
     # -- history ---------------------------------------------------------- #
 
     def _load_history(self) -> None:
-        """Reload past jobs, and mark anything that was mid-flight as interrupted.
-
-        A job recorded as running at startup cannot still be running -- the
-        process that was running it is gone.
-        """
-        try:
-            for record in self._store.list_jobs(limit=HISTORY_LIMIT):
-                created = _parse_ts(record.get("created_at"))
-                finished = _parse_ts(record.get("finished_at"))
-                job = Job(
-                    id=record["id"], kind=record["kind"], title=record["title"],
-                    status=record["status"], step=record["step"],
-                    done=record["done"], total=record["total"], detail=record["detail"],
-                    error=record["error"],
-                    error_code=record.get("error_code"),
-                    status_code=record.get("status_code"),
-                    retryable=bool(record.get("retryable", False)),
-                    suggest_extension=bool(record.get("suggest_extension", False)),
-                    retry_params=record.get("retry_params") if isinstance(record.get("retry_params"), dict) else None,
-                    language_pair=record.get("language_pair"),
-                    request_id=record.get("request_id"),
-                    result=record.get("result"),
-                    created_at=created if created is not None else time.time(),
-                    finished_at=finished,
-                )
-                if job.running:
-                    job.status = FAILED
-                    job.error = "interrupted: the server restarted while this was running"
-                    job.retryable = bool(job.retry_params)
-                    job.finished_at = time.time()
-                    self._persist(job)
-                self._jobs[job.id] = job
-                self._order.append(job.id)
-        except Exception:  # a broken history must not stop the server booting
-            log.warning("failed to load job history from store", exc_info=True)
+        """Reload past jobs and mark anything that was mid-flight as interrupted."""
+        for job in self._persistence.load_history():
+            self._jobs[job.id] = job
+            self._order.append(job.id)
 
     def _persist(self, job: Job, **overrides: Any) -> None:
-        """Write a job's state, with any overrides applied to the record.
-
-        Overrides exist so a state change can be made durable *before* it is
-        applied to the shared object -- see :meth:`_finish`.
-        """
-        if self._store is None:
-            return
-        try:
-            record = job.to_dict()
-            record.update(overrides)
-            created = overrides.get("created_at", job.created_at)
-            finished = overrides.get("finished_at", job.finished_at)
-            record["created_at"] = _iso(created)
-            record["finished_at"] = _iso(finished) if finished else None
-            self._store.save_job(record)
-        except Exception:  # persistence is a nicety; the job still runs
-            log.warning("failed to persist job %s (%s) to store", job.id, job.kind, exc_info=True)
+        """Write a job's state, with any overrides applied to the record."""
+        self._persistence.save(job, **overrides)
 
     # -- submission ------------------------------------------------------- #
 
@@ -290,13 +249,9 @@ class JobManager:
         return evicted
 
     def _prune_store(self, job_ids: list[str]) -> None:
-        if not job_ids or self._store is None:
+        if not job_ids:
             return
-        for job_id in job_ids:
-            try:
-                self._store.delete_job(job_id)
-            except Exception:
-                log.warning("failed to prune evicted job %s from store", job_id, exc_info=True)
+        self._persistence.prune(job_ids)
 
     def _trim(self) -> None:
         with self._lock:
@@ -443,11 +398,7 @@ class JobManager:
                 return False
             self._jobs.pop(job_id, None)
             self._order.remove(job_id)
-        if self._store is not None:
-            try:
-                self._store.delete_job(job_id)
-            except Exception:
-                log.warning("failed to delete dismissed job %s from store", job_id, exc_info=True)
+        self._persistence.delete(job_id)
         return True
 
     def clear_finished(self) -> None:
@@ -456,200 +407,45 @@ class JobManager:
                            if jid in self._jobs and not self._jobs[jid].running]:
                 self._jobs.pop(job_id, None)
                 self._order.remove(job_id)
-        if self._store is not None:
-            try:
-                self._store.clear_finished_jobs()
-            except Exception:
-                log.warning("failed to clear finished jobs from store", exc_info=True)
+        self._persistence.clear_finished()
 
     @property
     def active(self) -> int:
         with self._lock:
             return sum(1 for job in self._jobs.values() if job.running)
 
+    @property
+    def stopping(self) -> bool:
+        return self._stopping
+
     def stop(self) -> None:
         self._stopping = True
-        with self._lock:
-            channels = list(self._subscribers)
-            async_channels = list(self._async_subscribers)
-        for channel in channels:
-            try:
-                channel.put_nowait(None)
-            except queue.Full:
-                pass
-        for loop, async_channel in async_channels:
-            if not loop.is_closed():
-                try:
-                    loop.call_soon_threadsafe(_async_put, async_channel, None)
-                except RuntimeError:
-                    pass
+        self._events.close()
 
     # -- subscribers ------------------------------------------------------ #
 
-    def subscribe(self) -> queue.Queue:
-        channel: queue.Queue = queue.Queue(maxsize=256)
-        with self._lock:
-            self._subscribers.add(channel)
-        return channel
+    def subscribe(self) -> queue.Queue[str | None]:
+        return self._events.subscribe()
 
     @property
     def dropped_events(self) -> int:
         """Total number of job update events dropped due to full subscriber queues."""
-        with self._lock:
-            return self._dropped_events
+        return self._events.dropped_events
 
-    def _record_dropped_event(
-        self,
-        channel: object,
-        *,
-        job_id: str = "",
-        kind: str = "sync",
-    ) -> None:
-        should_warn = False
-        with self._lock:
-            self._dropped_events += 1
-            total_dropped = self._dropped_events
-            prev_drops, last_warned = self._drop_state.get(channel, (0, 0.0))
-            channel_drops = prev_drops + 1
-            now = time.monotonic()
-            if last_warned == 0.0 or (now - last_warned) >= self._drop_warn_interval_s:
-                should_warn = True
-                last_warned = now
-            self._drop_state[channel] = (channel_drops, last_warned)
-            active_subscribers = len(self._subscribers) + len(self._async_subscribers)
-        if should_warn:
-            log.warning(
-                "JobManager dropped %d event(s) for slow %s subscriber "
-                "(total_dropped=%d, active_subscribers=%d, job_id=%s)",
-                channel_drops,
-                kind,
-                total_dropped,
-                active_subscribers,
-                job_id or "-",
-            )
-
-    def unsubscribe(self, channel: queue.Queue) -> None:
-        with self._lock:
-            self._subscribers.discard(channel)
-            self._drop_state.pop(channel, None)
+    def unsubscribe(self, channel: queue.Queue[str | None]) -> None:
+        self._events.unsubscribe(channel)
 
     def subscribe_async(self, loop: asyncio.AbstractEventLoop) -> asyncio.Queue[str | None]:
-        channel: asyncio.Queue[str | None] = asyncio.Queue(maxsize=256)
-        with self._lock:
-            self._async_subscribers.add((loop, channel))
-        return channel
+        return self._events.subscribe_async(loop)
 
     def unsubscribe_async(
         self, loop: asyncio.AbstractEventLoop, channel: asyncio.Queue[str | None]
     ) -> None:
-        with self._lock:
-            self._async_subscribers.discard((loop, channel))
-            self._drop_state.pop(channel, None)
+        self._events.unsubscribe_async(loop, channel)
 
     def publish(self, job: Job) -> None:
         """Tell every listener about a change. Never blocks a worker."""
         with self._lock:
             payload = json.dumps({"type": "job", "job": job.to_dict()}, ensure_ascii=False)
-            channels = list(self._subscribers)
-            async_channels = list(self._async_subscribers)
-        for channel in channels:
-            try:
-                channel.put_nowait(payload)
-            except queue.Full:
-                self._record_dropped_event(channel, job_id=job.id, kind="sync")
-        for loop, async_channel in async_channels:
-            if not loop.is_closed():
-                try:
-                    loop.call_soon_threadsafe(
-                        _async_put,
-                        async_channel,
-                        payload,
-                        lambda ch=async_channel, jid=job.id: self._record_dropped_event(
-                            ch, job_id=jid, kind="async"
-                        ),
-                    )
-                except RuntimeError:
-                    pass
-
-    def event_stream(self, heartbeat: float = 15.0) -> Iterable[str]:
-        """Server-sent events: a snapshot on connect, then a line per change."""
-        channel = self.subscribe()
-        try:
-            yield f"data: {json.dumps({'type': 'snapshot', 'jobs': self.snapshot()})}\n\n"
-            while not self._stopping:
-                try:
-                    msg = channel.get(timeout=heartbeat)
-                except queue.Empty:
-                    if self._stopping:
-                        break
-                    yield ": keep-alive\n\n"
-                    continue
-                if msg is None:
-                    break
-                yield f"data: {msg}\n\n"
-        finally:
-            self.unsubscribe(channel)
-
-    async def async_event_stream(
-        self, heartbeat: float = 15.0, request: Any = None
-    ) -> AsyncIterator[str]:
-        """Non-blocking SSE stream on the asyncio event loop."""
-        loop = asyncio.get_running_loop()
-        channel = self.subscribe_async(loop)
-        try:
-            yield f"data: {json.dumps({'type': 'snapshot', 'jobs': self.snapshot()})}\n\n"
-            while not self._stopping:
-                if request is not None and await request.is_disconnected():
-                    break
-                try:
-                    msg = await asyncio.wait_for(channel.get(), timeout=heartbeat)
-                except TimeoutError:
-                    if self._stopping:
-                        break
-                    if request is not None and await request.is_disconnected():
-                        break
-                    yield ": keep-alive\n\n"
-                    continue
-                if msg is None:
-                    break
-                yield f"data: {msg}\n\n"
-        finally:
-            self.unsubscribe_async(loop, channel)
-
-
-def _async_put(
-    channel: asyncio.Queue[str | None],
-    item: str | None,
-    on_full: Callable[[], None] | None = None,
-) -> None:
-    try:
-        channel.put_nowait(item)
-    except asyncio.QueueFull:
-        if on_full is not None:
-            on_full()
-        else:
-            log.warning("JobManager dropped event for slow async subscriber")
-
-
-def _iso(stamp: float | None) -> str | None:
-    if stamp is None:
-        return None
-    from datetime import datetime
-
-    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
-
-
-def _parse_ts(value: str | float | int | None) -> float | None:
-    if value is None or value == "":
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    from datetime import datetime
-
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.timestamp()
+            job_id = job.id
+        self._events.publish(payload, job_id=job_id)

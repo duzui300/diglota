@@ -6,7 +6,6 @@ import asyncio
 import io
 import json
 import logging
-import queue
 import sys
 import threading
 import time
@@ -25,7 +24,8 @@ from app.api import create_app  # noqa: E402
 from app.api.routes.exercises import _cached_sse_stream  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.ingest.concurrency import run_cancellable_pool  # noqa: E402
-from app.jobs import Job, JobManager, _async_put  # noqa: E402
+from app.job_events import JobEventBroker, _async_put  # noqa: E402
+from app.jobs import Job, JobManager  # noqa: E402
 from app.llm import LLMError  # noqa: E402
 from app.logging_setup import (  # noqa: E402
     close_managed_handlers,
@@ -241,13 +241,12 @@ def test_cached_sse_stream_resets_request_id_on_error_and_early_close(tmp_path: 
 def test_job_manager_tracks_sync_and_async_queue_drops_with_throttled_warnings(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    manager = JobManager(workers=1)
+    now = [100.0]
+    broker = JobEventBroker(drop_warn_interval_s=60.0, max_queue_size=1, clock=lambda: now[0])
+    manager = JobManager(workers=1, events=broker)
     try:
-        manager._drop_warn_interval_s = 60.0
-        sync_channel: queue.Queue[Any] = queue.Queue(maxsize=1)
+        sync_channel = manager.subscribe()
         sync_channel.put_nowait("occupied")
-        with manager._lock:
-            manager._subscribers.add(sync_channel)
 
         job = Job(id="job-overflow-1", kind="import", title="Overflow Test")
         with caplog.at_level(logging.WARNING, logger="diglot.jobs"):
@@ -258,12 +257,13 @@ def test_job_manager_tracks_sync_and_async_queue_drops_with_throttled_warnings(
 
         assert elapsed < 1.0
         assert manager.dropped_events == 5
+        assert broker.dropped_events == 5
         sync_warnings = [r for r in caplog.records if "slow sync subscriber" in r.getMessage()]
         assert len(sync_warnings) == 1
         assert "job-overflow-1" in sync_warnings[0].getMessage()
 
         # Verify throttling allows a new warning once the interval elapses.
-        manager._drop_warn_interval_s = 0.0
+        now[0] += 61.0
         with caplog.at_level(logging.WARNING, logger="diglot.jobs"):
             manager.publish(job)
         assert manager.dropped_events == 6
@@ -271,21 +271,18 @@ def test_job_manager_tracks_sync_and_async_queue_drops_with_throttled_warnings(
         assert len(sync_warnings_after) == 2
 
         manager.unsubscribe(sync_channel)
-        assert sync_channel not in manager._drop_state
+        assert sync_channel not in broker._drop_state
 
         # Verify async subscriber queue overflow via _async_put and publish.
         async def _run_async_overflow() -> None:
             loop = asyncio.get_running_loop()
-            async_channel: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
+            async_channel = manager.subscribe_async(loop)
             async_channel.put_nowait("occupied")
-            with manager._lock:
-                manager._async_subscribers.add((loop, async_channel))
-            manager._drop_warn_interval_s = 60.0
             for _ in range(3):
                 manager.publish(job)
             await asyncio.sleep(0.05)
             manager.unsubscribe_async(loop, async_channel)
-            assert async_channel not in manager._drop_state
+            assert async_channel not in broker._drop_state
 
         with caplog.at_level(logging.WARNING, logger="diglot.jobs"):
             asyncio.run(_run_async_overflow())

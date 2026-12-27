@@ -221,7 +221,9 @@ def test_job_manager_restores_timestamps_and_stops_sse_cleanly(tmp_path):
         assert reloaded.to_dict()["elapsed"] == pytest.approx(60.0, abs=0.2)
 
         # SSE stream terminates immediately when mgr.stop() is called
-        stream = iter(mgr.event_stream(heartbeat=30.0))
+        from app.api.sse import job_event_stream
+
+        stream = iter(job_event_stream(mgr, heartbeat=30.0))
         first = next(stream)
         assert "snapshot" in first
         t = threading.Timer(0.05, mgr.stop)
