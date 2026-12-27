@@ -225,7 +225,7 @@ def _strip_kana_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bool
                 rows += godan_a_row
             if rows and len(candidate) >= 2 and candidate[-1] in rows:
                 trimmed = candidate[:-1]
-                if _KANJI_CHAR_RE.search(trimmed):
+                if _KANJI_CHAR_RE.search(trimmed) or (len(suffix) >= 2 and len(trimmed) >= 2):
                     return trimmed, True
             if suffix in godan_a_required:
                 continue

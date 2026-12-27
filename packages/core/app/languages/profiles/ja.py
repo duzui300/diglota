@@ -2,106 +2,179 @@
 
 from __future__ import annotations
 
+import functools
+import os
 import re
+import sqlite3
+from pathlib import Path
 
 from ..types import LanguageProfile, ReadingAid
 
 # Kanji stem + okurigana (breaking at standalone particles so nouns and particles
 # stay separate, while keeping で attached inside voiced te-forms, progressive
-# forms, and copula forms), Katakana runs, and short Hiragana runs for unspaced prose.
+# forms, and copula forms), Katakana runs, and full Hiragana runs (segmented via
+# dictionary-guided bidirectional maximum matching in ``japanese_tokenize``).
 _JA_PARTICLE_BREAK = r"はをにへのもやとが"
 JA_WORD_PATTERN = (
     rf"[\u4e00-\u9fff\u3400-\u4dbf\u3005]+"
     rf"(?:[んい]で|で(?=す|した|い(?:る|て|た|ます|ました))|(?![{_JA_PARTICLE_BREAK}で])[\u3040-\u309f]){{0,8}}"
     r"|[\u30a0-\u30ff\u30fc]+"
-    r"|[\u3040-\u309f\u30fc]{1,3}"
+    r"|[\u3040-\u309f\u30fc]+"
 )
 _JA_TOKEN_RE = re.compile(JA_WORD_PATTERN)
+_JA_HIRA_RUN_RE = re.compile(r"^[\u3040-\u309f\u30fc]+$")
+
+# Compact built-in core Japanese hiragana vocabulary so tokenization works cleanly
+# even when bundled SQLite lexicons are absent in isolated test environments.
+_JA_CORE_WORDS: frozenset[str] = frozenset(
+    """おはようございます おはよう こんにちは こんばんは さようなら ありがとう
+    ありがとうございます すみません ごめんなさい ください いただきます ごちそうさま
+    おねがいします いらっしゃいませ おいしい まずい たのしい うれしい かなしい
+    さびしい すばらしい めずらしい やさしい あたたかい すずしい つめたい あぶない
+    きたない うるさい いそがしい むずかしい おもしろい つよい よわい おおきい
+    ちいさい あたらしい ふるい ながい みじかい たかい ひくい ひろい せまい おもい
+    かるい はやい おそい ちかい とおい あかるい くらい きれい しずか にぎやか
+    げんき だいじょうぶ たいへん たいせつ べんり ふべん ゆうめい しんせつ まじめ
+    ていねい かんたん ふくざつ ひつよう じゅうよう あんぜん きけん しあわせ ざんねん
+    ほんとう かわいい かっこいい ゆっくり たくさん とても あまり ぜんぜん すこし
+    ちょっと もうすぐ さっき いつも ときどき たまに めったに けっして かならず
+    たぶん きっと もしかして ようやく やっと ついに すでに まだ もう また すぐ
+    いま きょう あした きのう まいにち まいあさ まいばん ここ そこ あそこ どこ
+    これ それ あれ どれ この その あの どの こちら そちら あちら どちら わたし
+    あなた かれ かのじょ わたしたち みんな だれ なに なん いつ なぜ どう どうして
+    どうやって どんな どのくらい いくつ いくら こと もの ところ とき ため よう
+    ほう わけ はず つもり まま あいだ うち あと まえ うえ した なか そと となり
+    ちかく むこう そば まわり かわり おかげ せい ばかり だけ ほど くらい ぐらい
+    など なんか なんて ながら けれど けれども けど のに ので から まで より
+    そして しかし でも だから それで それでは それから それでも そのため ところで
+    ところが たとえば もちろん やっぱり やはり だいたい ちょうど まっすぐ どんどん
+    はっきり しっかり びっくり すっかり のんびり にっこり うっかり さっぱり そろそろ
+    いろいろ さまざま さまざまな わざわざ だんだん ますます いよいよ それぞれ もっとも
+    について にとって によって による によると によれば として において においても
+    にもかかわらず にとどまらない にほかならない というわけではない といった のうちに
+    できる できた できます できない ある あった あります ない なかった いる いた
+    います する した します しない なる なった なります ならない である です でした
+    だった だろう でしょう ではない ではなく ます ました ません ませんでした ている
+    ていた ています ていました くれる くれた くれます あげる あげた あげます もらう
+    もらった もらいます ことができる""".split()
+)
+
+
+def _resolve_ja_lexicons_dir() -> str:
+    env_dir = os.environ.get("DIGLOT_LEXICONS", "").strip()
+    if env_dir:
+        return env_dir
+    try:
+        from ... import config
+
+        return str(config.LEXICONS_DIR)
+    except Exception:
+        return str(Path(__file__).resolve().parents[4] / "lexicons")
+
+
+@functools.lru_cache(maxsize=8)
+def _load_ja_vocab(lexicons_dir: str) -> tuple[frozenset[str], int]:
+    words: set[str] = set(_JA_CORE_WORDS)
+    base = Path(lexicons_dir)
+    if base.is_dir():
+        for db_path in sorted(base.glob("*-ja.db")):
+            try:
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            except sqlite3.Error:
+                continue
+            try:
+                for term, lemma in conn.execute("SELECT term, lemma FROM entries"):
+                    for candidate in (term, lemma):
+                        if (
+                            candidate
+                            and len(candidate) >= 2
+                            and not candidate.startswith("を")
+                            and _JA_HIRA_RUN_RE.match(candidate)
+                        ):
+                            words.add(candidate)
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()
+    vocab = frozenset(words)
+    max_len = max((len(w) for w in vocab), default=1)
+    return vocab, max_len
+
+
+def _ja_fmm_segment(run: str, vocab: frozenset[str], max_len: int) -> list[str]:
+    out: list[str] = []
+    n = len(run)
+    i = 0
+    while i < n:
+        end = min(n, i + max_len)
+        matched = False
+        for j in range(end, i + 1, -1):
+            piece = run[i:j]
+            if piece in vocab:
+                out.append(piece)
+                i = j
+                matched = True
+                break
+        if not matched:
+            out.append(run[i])
+            i += 1
+    return out
+
+
+def _ja_bmm_segment(run: str, vocab: frozenset[str], max_len: int) -> list[str]:
+    out: list[str] = []
+    j = len(run)
+    while j > 0:
+        start = max(0, j - max_len)
+        matched = False
+        for i in range(start, j - 1):
+            piece = run[i:j]
+            if piece in vocab:
+                out.append(piece)
+                j = i
+                matched = True
+                break
+        if not matched:
+            out.append(run[j - 1])
+            j -= 1
+    out.reverse()
+    return out
+
+
+def _segment_ja_hiragana_run(run: str, vocab: frozenset[str], max_len: int) -> list[str]:
+    if len(run) <= 1 or run in vocab:
+        return [run]
+    fwd = _ja_fmm_segment(run, vocab, max_len)
+    bwd = _ja_bmm_segment(run, vocab, max_len)
+    if fwd == bwd:
+        return fwd
+    if len(fwd) != len(bwd):
+        return fwd if len(fwd) < len(bwd) else bwd
+    fwd_singles = sum(1 for tok in fwd if len(tok) == 1)
+    bwd_singles = sum(1 for tok in bwd if len(tok) == 1)
+    if fwd_singles != bwd_singles:
+        return fwd if fwd_singles < bwd_singles else bwd
+    return bwd
 
 # Ordered longest-first so compound auxiliary endings strip before shorter suffixes.
 _JA_CONJUGATION_SUFFIXES = (
-    "ませんでした",
-    "していました",
-    "くありません",
-    "んでいました",
-    "いでいました",
-    "っていました",
-    "いていました",
-    "ていました",
-    "でいました",
-    "なかったら",
-    "しています",
-    "くなかった",
-    "んでいます",
-    "いでいます",
-    "っています",
-    "いています",
-    "ています",
-    "でいます",
-    "なかった",
-    "んでいる",
-    "んでいて",
-    "んでいた",
-    "いでいる",
-    "いでいて",
-    "いでいた",
-    "っている",
-    "っていて",
-    "っていた",
-    "いている",
-    "いていて",
-    "いていた",
-    "している",
-    "していた",
-    "されます",
-    "されない",
-    "ました",
-    "ません",
-    "ている",
-    "でいる",
-    "ていた",
-    "でいた",
-    "ていて",
-    "でいて",
-    "だった",
-    "でした",
-    "ければ",
-    "かった",
-    "られる",
-    "させる",
-    "られた",
-    "させた",
-    "される",
-    "された",
-    "されて",
-    "しない",
-    "します",
-    "くない",
-    "ます",
-    "ない",
-    "なく",
-    "たい",
-    "たく",
-    "った",
-    "って",
-    "いた",
-    "いて",
-    "いだ",
-    "いで",
-    "んだ",
-    "んで",
-    "した",
-    "して",
-    "する",
-    "せず",
-    "せば",
-    "くて",
-    "れる",
-    "れた",
-    "せる",
-    "せた",
-    "だっ",
-    "です",
+    "ませんでした", "していました", "くありません", "んでいました", "いでいました",
+    "っていました", "いていました", "ていました", "でいました", "なかったら",
+    "しています", "くなかった", "んでいます", "いでいます", "っています",
+    "いています", "ています", "でいます", "なかった", "んでいる",
+    "んでいて", "んでいた", "いでいる", "いでいて", "いでいた",
+    "っている", "っていて", "っていた", "いている", "いていて",
+    "いていた", "している", "していた", "されます", "されない",
+    "ました", "ません", "ている", "でいる", "ていた",
+    "でいた", "ていて", "でいて", "だった", "でした",
+    "ければ", "かった", "られる", "させる", "られた",
+    "させた", "される", "された", "されて", "しない",
+    "します", "くない", "ます", "ない", "なく",
+    "たい", "たく", "った", "って", "いた",
+    "いて", "いだ", "いで", "んだ", "んで",
+    "した", "して", "する", "せず", "せば",
+    "くて", "れる", "れた", "せる", "せた",
+    "だっ", "です",
 )
 
 _JA_SHORT_ENDINGS = (
@@ -115,55 +188,40 @@ _JA_GODAN_A_ROW = "わかがさたらばまな"
 # Suffixes that strip a preceding i-row kana when a kanji stem remains
 # (polite/desiderative auxiliaries and i-row Ichidan alignment).
 _JA_GODAN_I_SUFFIXES = (
-    "ませんでした",
-    "ていました",
-    "ています",
-    "なかったら",
-    "なかった",
-    "ました",
-    "ません",
-    "ている",
-    "ていた",
-    "ていて",
-    "られる",
-    "られた",
-    "させる",
-    "させた",
-    "ます",
-    "ない",
-    "なく",
-    "たい",
-    "たく",
-    "る",
-    "た",
-    "て",
+    "ませんでした", "ていました", "ています", "なかったら", "なかった",
+    "ました", "ません", "ている", "ていた", "ていて",
+    "られる", "られた", "させる", "させた", "ます",
+    "ない", "なく", "たい", "たく", "る", "た", "て",
 )
 
 # Suffixes that strip a preceding a-row kana when a kanji stem remains.
 _JA_GODAN_A_SUFFIXES = (
-    "なかったら",
-    "なかった",
-    "ない",
-    "なく",
-    "れる",
-    "れた",
-    "せる",
-    "せた",
+    "なかったら", "なかった", "ない", "なく", "れる", "れた", "せる", "せた",
 )
 
 # Passive/causative suffixes that only strip when preceded by an a-row kana
 # (so Ichidan verbs like 忘れる/見せる fall through to る/た -> 忘れ/見せ).
-_JA_GODAN_A_REQUIRED_SUFFIXES = (
-    "れる",
-    "れた",
-    "せる",
-    "せた",
-)
+_JA_GODAN_A_REQUIRED_SUFFIXES = ("れる", "れた", "せる", "せた")
 
 
 def japanese_tokenize(text: str) -> list[str]:
-    """Dependency-free Japanese kanji+okurigana tokenizer for unspaced prose."""
-    return _JA_TOKEN_RE.findall(text or "")
+    """Dependency-free dictionary-guided Japanese tokenizer for unspaced prose."""
+    if not text:
+        return []
+    runs = _JA_TOKEN_RE.findall(text)
+    if not runs:
+        return []
+    vocab: frozenset[str] | None = None
+    max_len = 1
+    tokens: list[str] = []
+    for run in runs:
+        if len(run) > 1 and _JA_HIRA_RUN_RE.match(run):
+            if vocab is None:
+                vocab, max_len = _load_ja_vocab(_resolve_ja_lexicons_dir())
+            tokens.extend(_segment_ja_hiragana_run(run, vocab, max_len))
+        else:
+            tokens.append(run)
+    return tokens
 
 
 def japanese_stem(word: str) -> str:

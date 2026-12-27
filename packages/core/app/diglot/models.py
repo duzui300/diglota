@@ -10,6 +10,7 @@ from ..languages import (
     DEFAULT_PAIR_ID,
     EN_ES_PAIR,
     LanguagePair,
+    LanguageProfile,
     get_pair_or_default,
 )
 
@@ -120,8 +121,9 @@ class Span:
     # the lesson rather than incidental target-language prose.
     target: bool = False
     annotations: list[dict[str, Any]] | None = None
+    tokens: list[tuple[int, int]] | None = None
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, token_profile: LanguageProfile | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"lang": self.lang, "text": self.text}
         if self.gloss:
             out["gloss"] = self.gloss
@@ -131,6 +133,11 @@ class Span:
             out["target"] = True
         if self.annotations:
             out["annotations"] = [dict(a) for a in self.annotations]
+        resolved_tokens = self.tokens
+        if resolved_tokens is None and token_profile is not None and not token_profile.word_spaced:
+            resolved_tokens = token_profile.token_spans(self.text)
+        if resolved_tokens is not None:
+            out["tokens"] = [[int(start), int(end)] for start, end in resolved_tokens]
         return out
 
 
@@ -142,8 +149,20 @@ class Block:
     spans: list[Span] = field(default_factory=list)
     level: int = 0
 
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"kind": self.kind, "spans": [s.to_dict() for s in self.spans]}
+    def to_dict(
+        self,
+        *,
+        target_lang: str | None = None,
+        token_profile: LanguageProfile | None = None,
+    ) -> dict[str, Any]:
+        emit_tokens = token_profile is not None and not token_profile.word_spaced and bool(target_lang)
+        out: dict[str, Any] = {
+            "kind": self.kind,
+            "spans": [
+                s.to_dict(token_profile=token_profile if (emit_tokens and s.lang == target_lang) else None)
+                for s in self.spans
+            ],
+        }
         if self.kind == "h":
             out["level"] = self.level
         return out
@@ -255,9 +274,14 @@ class Article:
             "stats": self.stats(),
         }
         if with_blocks:
+            pair = get_pair_or_default(self.language_pair)
+            token_profile = pair.target if not pair.target.word_spaced else None
             data["vocab"] = [v.to_dict() for v in self.vocab]
             data["grammar"] = [g.to_dict() for g in self.grammar]
-            data["blocks"] = [b.to_dict() for b in self.blocks]
+            data["blocks"] = [
+                b.to_dict(target_lang=self.target_lang, token_profile=token_profile)
+                for b in self.blocks
+            ]
         return data
 
     def focus_pairs(self) -> list[VocabPair]:

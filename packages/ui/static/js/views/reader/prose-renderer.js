@@ -9,6 +9,7 @@ import {
   splitSentencePieces,
   splitTargetTokens,
   targetTextAttrs,
+  tokensFromOffsets,
 } from '../../lib/language.js';
 import { focusSaveButtonState, isFocusTermSaved, isSpanMature, wordMastery } from './vocab-actions.js';
 
@@ -50,9 +51,16 @@ function wordSpanHtml(word, innerHtml, knownStages, savedSet, pair = null) {
   return `<span class="${classes.join(' ')}" data-word="${escapeHtml(word)}"${stageAttr} tabindex="0" role="button">${innerHtml}</span>`;
 }
 
+export function sliceRunTokens(span, runOffset, runLength, runText = null) {
+  if (!Array.isArray(span?.tokens)) return null;
+  const text = runText !== null ? String(runText) : String(span.text ?? '').slice(runOffset, runOffset + runLength);
+  return tokensFromOffsets(text, span.tokens, runOffset, runLength);
+}
+
 export function targetWordsHtml(text, knownStages, savedSet, pair = null, precomputedTokens = null) {
   const p = pair || undefined;
-  const tokens = precomputedTokens || splitTargetTokens(text, p);
+  const resolved = Array.isArray(precomputedTokens) ? tokensFromOffsets(text, precomputedTokens) : null;
+  const tokens = resolved || splitTargetTokens(text, p);
   return tokens.map((seg) => {
     if (!seg.isWord) return escapeHtml(seg.text);
     return wordSpanHtml(seg.word, escapeHtml(seg.text), knownStages, savedSet, p);
@@ -162,7 +170,8 @@ function renderAnnotatedTargetText(text, validAnns, {
   aidKind, knownStages, savedSet, pair = null, precomputedTokens = null,
 }) {
   const p = pair || undefined;
-  const tokens = precomputedTokens || splitTargetTokens(text, p);
+  const resolved = Array.isArray(precomputedTokens) ? tokensFromOffsets(text, precomputedTokens) : null;
+  const tokens = resolved || splitTargetTokens(text, p);
   let offset = 0;
   const indexed = tokens.map((seg) => {
     const start = offset;
@@ -284,10 +293,14 @@ export function renderSentence(runs, knownStages, savedSet, pair = null) {
       return `<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>`;
     }
     const classes = `es${span.target ? ' target' : ''}${span.bold ? ' bold' : ''}`;
+    const serverRunTokens = sliceRunTokens(span, run.offset, run.text.length, run.text);
     const canReuseTokens = Boolean(run.offset === 0 && run.endsSpan && span.gloss);
-    const precomputedTokens = canReuseTokens ? splitTargetTokens(run.text, p) : null;
+    const precomputedTokens = serverRunTokens || (canReuseTokens ? splitTargetTokens(run.text, p) : null);
+    const glossTokens = (run.endsSpan && span.gloss)
+      ? (run.offset === 0 ? precomputedTokens : sliceRunTokens(span, 0, span.text.length, span.text))
+      : null;
     const gloss = (run.endsSpan && span.gloss)
-      ? renderSpanGloss(span, knownStages, savedSet, p, precomputedTokens)
+      ? renderSpanGloss(span, knownStages, savedSet, p, glossTokens)
       : '';
     const body = renderAnnotatedText(run.text, runAnnotations, {
       isTarget: true, lang: span.lang, knownStages, savedSet, pair: p, precomputedTokens,

@@ -15,6 +15,7 @@ import {
   minWordLength,
   splitTargetTokens,
   stemWord,
+  tokensFromOffsets,
 } from '../../lib/language.js';
 
 const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf々]/;
@@ -82,7 +83,8 @@ export function wordMastery(word, knownStages, savedSet, pair = null) {
 export function isSpanMature(spanText, knownStages, savedSet, pair = null, precomputedTokens = null) {
   const p = pair || undefined;
   const minLen = minWordLength(p);
-  const tokens = precomputedTokens || splitTargetTokens(spanText, p);
+  const resolved = Array.isArray(precomputedTokens) ? tokensFromOffsets(spanText, precomputedTokens) : null;
+  const tokens = resolved || splitTargetTokens(spanText, p);
   const words = tokens
     .filter((seg) => seg.isWord && seg.word)
     .map((seg) => seg.word)
@@ -194,7 +196,19 @@ export function refreshAdaptiveGlosses(activeState, proseEl = null, onInvalidate
     const prev = glossEl.previousElementSibling;
     if (!prev || !prev.classList.contains('es')) return;
     const plainPrev = extractPlainText(prev);
-    const known = isSpanMature(plainPrev, activeState.knownStages, activeState.saved, pair);
+    const renderedWords = typeof prev.querySelectorAll === 'function'
+      ? $$('.w', prev)
+        .map((el) => el.dataset?.word)
+        .filter(Boolean)
+        .map((word) => ({ text: word, isWord: true, word }))
+      : [];
+    const known = isSpanMature(
+      plainPrev,
+      activeState.knownStages,
+      activeState.saved,
+      pair,
+      renderedWords.length ? renderedWords : null,
+    );
     glossEl.classList.toggle('gloss-known', known);
     if (known) {
       const wordLabel = plainPrev.trim();
