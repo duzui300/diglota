@@ -53,6 +53,11 @@ export function createPopupCaptureController({
     } else {
       state.lastAnnouncements?.delete('clip-duplicate');
     }
+    if (list.length) {
+      announceOnce('clip-warnings', list.join(' '), { politeness: 'assertive' });
+    } else {
+      state.lastAnnouncements?.delete('clip-warnings');
+    }
     if (list.length || hasDuplicate) {
       warningsEl.hidden = false;
       warningsEl.innerHTML = [

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Diglota Clipper Settings</title>
 <link rel="stylesheet" href="vendor/tokens.css">
+<link rel="stylesheet" href="vendor/components.css">
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -123,43 +124,6 @@
   .diag-list {
     margin: 8px 0 10px;
   }
-  .diag-items {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    max-height: 220px;
-    overflow: auto;
-    display: grid;
-    gap: 6px;
-  }
-  .diag-item {
-    padding: 6px 8px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    background: var(--page);
-    font-size: 12.5px;
-    overflow-wrap: anywhere;
-  }
-  .diag-meta {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    align-items: center;
-    margin-bottom: 2px;
-  }
-  .diag-badge {
-    display: inline-block;
-    padding: 1px 6px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--ink-2);
-  }
-  .diag-badge.err {
-    color: var(--bad);
-    border-color: var(--bad);
-  }
   @media (forced-colors: active) {
     .btn.primary {
       background: Highlight;
@@ -233,7 +197,7 @@
           <p class="small muted" style="margin:0 0 8px">
             Recent local extension warnings and errors kept in memory on this device. Nothing is sent externally.
           </p>
-          <div class="diag-list" id="diag-list" aria-live="polite">
+          <div class="diag-list" id="diag-list">
             <p class="small muted" style="margin:0">No recent errors recorded.</p>
           </div>
           <div class="row">

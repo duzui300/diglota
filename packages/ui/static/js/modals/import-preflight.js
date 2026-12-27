@@ -77,6 +77,9 @@ export function renderPreflightResult(mode, inspected, { silent = false } = {}) 
     ${duplicateHtml}`;
 
   if (!silent) {
+    const warningsNote = warnings.length
+      ? ` ${warnings.join(' ')}`
+      : '';
     const mismatchNote = mismatchHtml
       ? ` Detected ${inspected.lang}, which differs from your active base language ${baseName()}.`
       : '';
@@ -84,7 +87,7 @@ export function renderPreflightResult(mode, inspected, { silent = false } = {}) 
       ? ` Already in your library: matches ${inspected.duplicate.title || inspected.duplicate.slug}.`
       : '';
     announce(
-      `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${mismatchNote}${duplicateNote}`,
+      `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${warningsNote}${mismatchNote}${duplicateNote}`,
       { politeness: 'polite' },
     );
   }

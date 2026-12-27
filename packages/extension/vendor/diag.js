@@ -6,6 +6,8 @@
  * article bodies, selection text, or credentials.
  */
 
+import { escapeHtml } from './dom.js';
+
 const PREFIX = '[diglota]';
 const MAX_RECENT_ERRORS = 50;
 const MAX_MESSAGE_CHARS = 240;
@@ -160,6 +162,40 @@ export function getRecentErrors() {
 
 export function clearRecentErrors() {
   recentErrors.length = 0;
+}
+
+function formatDiagTime(ts) {
+  try {
+    return new Date(ts).toISOString().slice(11, 19);
+  } catch {
+    return '';
+  }
+}
+
+export function renderDiagnosticsListHtml(entries, { defaultScope = 'app' } = {}) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (!list.length) {
+    return '<p class="small muted" style="margin:0">No recent errors recorded.</p>';
+  }
+  const items = [...list].reverse().map((entry) => {
+    const time = formatDiagTime(entry.ts);
+    const level = entry.level === 'error' ? 'error' : 'warn';
+    const scope = entry.scope || defaultScope;
+    const message = entry.message || '';
+    const errMsg = entry.error?.message && entry.error.message !== message ? entry.error.message : '';
+    const reqId = entry.error?.requestId || '';
+    return `
+      <li class="diag-item">
+        <div class="diag-meta">
+          <span class="diag-badge${level === 'error' ? ' err' : ''}">${escapeHtml(level)}</span>
+          <strong>${escapeHtml(scope)}</strong>
+          ${time ? `<span class="small muted">${escapeHtml(time)}</span>` : ''}
+          ${reqId ? `<code>req:${escapeHtml(reqId)}</code>` : ''}
+        </div>
+        <div>${escapeHtml(message)}${errMsg ? ` — <span class="muted">${escapeHtml(errMsg)}</span>` : ''}</div>
+      </li>`;
+  }).join('');
+  return `<ul class="diag-items" tabindex="0" role="region" aria-label="Recent diagnostics">${items}</ul>`;
 }
 
 export function installGlobalErrorHandlers(scope = 'app', target = globalThis) {

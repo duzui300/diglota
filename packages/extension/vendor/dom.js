@@ -121,6 +121,29 @@ export function announce(message, { politeness = 'polite' } = {}) {
   }
 }
 
+/**
+ * Update a visual status banner and optionally announce its message via the
+ * permanently mounted `#live-polite` or `#live-assertive` live regions.
+ * Pass `politeness: null` to update the banner visually without announcing.
+ */
+export function setStatusBanner(
+  el,
+  text,
+  { baseClass = 'settings-test-result', kind = '', politeness = 'polite', spokenText = null } = {},
+) {
+  const displayText = String(text ?? '');
+  if (el) {
+    el.hidden = false;
+    el.className = kind ? `${baseClass} ${kind}` : baseClass;
+    el.textContent = displayText;
+  }
+  const rawSpoken = spokenText !== null ? String(spokenText) : displayText.replace(/^[✓✗]\s*/, '');
+  const cleanSpoken = rawSpoken.trim();
+  if (cleanSpoken && politeness) {
+    announce(cleanSpoken, { politeness });
+  }
+}
+
 export function prefersReducedMotion() {
   return typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
