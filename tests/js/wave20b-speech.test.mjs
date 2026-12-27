@@ -529,9 +529,19 @@ describe('Wave 25.2c: speech-reader decomposition & single-source presenter', ()
 
     const inferred = bilingualMod.inferBilingualRuns('I saw hola today', { term: 'hola', pair: EN_ES });
     assert.deepEqual(inferred, [
-      { role: 'base', text: 'I saw' },
-      { role: 'target', text: 'hola' },
-      { role: 'base', text: 'today' },
+      { role: 'target', text: 'I saw hola today' },
+    ]);
+
+    const enJa = {
+      id: 'en-ja',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true, tts_locales: ['en-US'] },
+      target: { code: 'ja', name: 'Japanese', script: 'kana', word_spaced: false, tts_locales: ['ja-JP'] },
+    };
+    const jaInferred = bilingualMod.inferBilingualRuns('I visited 東京 yesterday', { term: '東京', pair: enJa });
+    assert.deepEqual(jaInferred, [
+      { role: 'base', text: 'I visited' },
+      { role: 'target', text: '東京' },
+      { role: 'base', text: 'yesterday' },
     ]);
   });
 });
