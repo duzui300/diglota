@@ -202,6 +202,7 @@ describe('Precomputed CJK span tokens and Korean CJK-punctuation splitting', () 
     assert.deepEqual(cloze, {
       sentence: '정착하는 경향이 _____。독자가 추론할 때',
       kind: 'word',
+      surface: '확인되었다',
     });
 
     // CJK punctuation also splits non-Hangul spaced scripts without gluing.

@@ -360,5 +360,13 @@ process.stdout.write(JSON.stringify({{
     }
     assert res["koGlued"] == [], f"Glued Korean tokens across CJK punct: {res['koGlued'][:5]}"
     assert res["koHangulMismatches"] == [], f"Korean Hangul mismatches: {res['koHangulMismatches'][:5]}"
-    assert res["blank1"] == {"sentence": "정착하는 경향이 _____。독자가 문장의 흐름 속에서", "kind": "word"}
-    assert res["blank2"] == {"sentence": "정확하게 _____。이는 독해가 단순한 해독이 아니라", "kind": "word"}
+    assert res["blank1"] == {
+        "sentence": "정착하는 경향이 _____。독자가 문장의 흐름 속에서",
+        "kind": "word",
+        "surface": "확인되었다",
+    }
+    assert res["blank2"] == {
+        "sentence": "정확하게 _____。이는 독해가 단순한 해독이 아니라",
+        "kind": "word",
+        "surface": "파악했다",
+    }

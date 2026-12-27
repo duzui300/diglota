@@ -193,29 +193,38 @@ def resolve_review_cloze(
     key = cache_key("cloze", vocab.fold(clean_word), digest, pair=pair_id)
     cached = store.cache_get(key)
     if isinstance(cached, dict) and "sentence" in cached:
+        raw_surface = cached.get("surface")
+        cached_surface = raw_surface.strip() if isinstance(raw_surface, str) and raw_surface.strip() else None
         if cached["sentence"] is not None:
-            return {"sentence": cached["sentence"], "cached": True}
+            return {"sentence": cached["sentence"], "surface": cached_surface, "cached": True}
         fresh_miss = store.cache_get(key, max_age_seconds=_CLOZE_MISS_TTL_SECONDS)
         if isinstance(fresh_miss, dict) and "sentence" in fresh_miss:
-            return {"sentence": None, "cached": True}
+            return {"sentence": None, "surface": None, "cached": True}
 
     active_tutor = lookup_tutor or tutor
     if active_tutor is None:
-        return {"sentence": None, "cached": False}
+        return {"sentence": None, "surface": None, "cached": False}
 
+    surface: str | None = None
     if hasattr(active_tutor, "cloze_candidates_result"):
         outcome = active_tutor.cloze_candidates_result(word=clean_word, sentence=clean_sentence)
         if outcome.error:
-            return {"sentence": None, "cached": False}
+            return {"sentence": None, "surface": None, "cached": False}
         blanked = outcome.sentence
+        raw_surface = getattr(outcome, "surface", None)
+        if isinstance(raw_surface, str) and raw_surface.strip():
+            surface = raw_surface.strip()
     else:
         try:
             blanked = active_tutor.cloze_candidates(word=clean_word, sentence=clean_sentence)
         except LLMError:
-            return {"sentence": None, "cached": False}
+            return {"sentence": None, "surface": None, "cached": False}
 
-    store.cache_put(key, {"sentence": blanked})
-    return {"sentence": blanked, "cached": False}
+    cache_payload: dict[str, Any] = {"sentence": blanked}
+    if surface is not None:
+        cache_payload["surface"] = surface
+    store.cache_put(key, cache_payload)
+    return {"sentence": blanked, "surface": surface, "cached": False}
 
 
 def list_deck_words(

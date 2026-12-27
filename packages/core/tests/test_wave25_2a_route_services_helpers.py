@@ -324,7 +324,7 @@ def test_resolve_review_cloze_caching_ttl_tutor_fallback_and_dispatch(tmp_path: 
             word=word,
             sentence=sentence,
             pair_id=pair_id,
-        ) == {"sentence": None, "cached": False}
+        ) == {"sentence": None, "surface": None, "cached": False}
         assert store.cache_get(expected_key) is None
 
         # 2. lookup_tutor preferred over tutor, using cloze_candidates_result
@@ -337,7 +337,9 @@ def test_resolve_review_cloze_caching_ttl_tutor_fallback_and_dispatch(tmp_path: 
                 self.calls += 1
                 return self.outcome
 
-        lookup_t = ResultTutor(ClozeOutcome(sentence="Ella _____ al mercado.", error=False))
+        lookup_t = ResultTutor(
+            ClozeOutcome(sentence="Ella _____ al mercado.", error=False, surface="vuelve")
+        )
         fallback_t = ResultTutor(ClozeOutcome(sentence="WRONG", error=False))
 
         first = resolve_review_cloze(
@@ -348,12 +350,15 @@ def test_resolve_review_cloze_caching_ttl_tutor_fallback_and_dispatch(tmp_path: 
             lookup_tutor=lookup_t,
             tutor=fallback_t,
         )
-        assert first == {"sentence": "Ella _____ al mercado.", "cached": False}
+        assert first == {"sentence": "Ella _____ al mercado.", "surface": "vuelve", "cached": False}
         assert lookup_t.calls == 1
         assert fallback_t.calls == 0
-        assert store.cache_get(expected_key) == {"sentence": "Ella _____ al mercado."}
+        assert store.cache_get(expected_key) == {
+            "sentence": "Ella _____ al mercado.",
+            "surface": "vuelve",
+        }
 
-        # Positive cache hit does not invoke tutor again
+        # Positive cache hit does not invoke tutor again and preserves cached surface
         second = resolve_review_cloze(
             store,
             word=word,
@@ -362,8 +367,22 @@ def test_resolve_review_cloze_caching_ttl_tutor_fallback_and_dispatch(tmp_path: 
             lookup_tutor=lookup_t,
             tutor=fallback_t,
         )
-        assert second == {"sentence": "Ella _____ al mercado.", "cached": True}
+        assert second == {"sentence": "Ella _____ al mercado.", "surface": "vuelve", "cached": True}
         assert lookup_t.calls == 1
+
+        # Legacy cached entry without a "surface" key remains valid and returns surface=None
+        legacy_sentence = "Ayer fui al parque."
+        legacy_digest = hashlib.sha1(legacy_sentence.encode("utf-8")).hexdigest()[:16]
+        legacy_key = cache_key("cloze", vocab.fold("ir"), legacy_digest, pair=pair_id)
+        store.cache_put(legacy_key, {"sentence": "Ayer _____ al parque."})
+        legacy_hit = resolve_review_cloze(
+            store,
+            word="ir",
+            sentence=legacy_sentence,
+            pair_id=pair_id,
+            lookup_tutor=lookup_t,
+        )
+        assert legacy_hit == {"sentence": "Ayer _____ al parque.", "surface": None, "cached": True}
 
         # 3. Legacy cloze_candidates method dispatch: LLMError is not cached, non-match is cached with 24h TTL
         class LegacyTutor:
@@ -391,7 +410,7 @@ def test_resolve_review_cloze_caching_ttl_tutor_fallback_and_dispatch(tmp_path: 
             pair_id=pair_id,
             tutor=legacy,
         )
-        assert err_res == {"sentence": None, "cached": False}
+        assert err_res == {"sentence": None, "surface": None, "cached": False}
         assert store.cache_get(miss_key) is None
 
         # Non-match IS cached and served from cache within 24h TTL
@@ -402,7 +421,7 @@ def test_resolve_review_cloze_caching_ttl_tutor_fallback_and_dispatch(tmp_path: 
             pair_id=pair_id,
             tutor=legacy,
         )
-        assert miss_res == {"sentence": None, "cached": False}
+        assert miss_res == {"sentence": None, "surface": None, "cached": False}
         assert legacy.calls == 2
 
         cached_miss = resolve_review_cloze(
@@ -412,7 +431,7 @@ def test_resolve_review_cloze_caching_ttl_tutor_fallback_and_dispatch(tmp_path: 
             pair_id=pair_id,
             tutor=legacy,
         )
-        assert cached_miss == {"sentence": None, "cached": True}
+        assert cached_miss == {"sentence": None, "surface": None, "cached": True}
         assert legacy.calls == 2
 
         # Expire negative cache entry past _CLOZE_MISS_TTL_SECONDS -> retries
@@ -427,7 +446,7 @@ def test_resolve_review_cloze_caching_ttl_tutor_fallback_and_dispatch(tmp_path: 
             pair_id=pair_id,
             tutor=legacy,
         )
-        assert retried == {"sentence": "El _____ sale pronto.", "cached": False}
+        assert retried == {"sentence": "El _____ sale pronto.", "surface": None, "cached": False}
         assert legacy.calls == 3
     finally:
         store.close()
