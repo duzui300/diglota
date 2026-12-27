@@ -13,6 +13,7 @@ from app import transfer
 from app.config import Settings
 from app.diglot import Article, Block, Span, content_fingerprint, parse_article
 from app.glossary import Glossary
+from app.glossary import extract as glossary_extract
 from app.languages import LanguagePair, fold_text
 from app.runtime import App
 from app.server import create_app
@@ -174,20 +175,20 @@ def test_word_edits_skip_article_reabsorb_and_library_refresh_mines_only_new_art
         application.ensure_glossary()
 
         article_calls = 0
-        orig_absorb_article = Glossary._absorb_article
+        orig_mine_article = glossary_extract._mine_article
 
-        def spy_absorb_article(self: Glossary, article: Article) -> None:
+        def spy_mine_article(article: Article, pair: LanguagePair) -> Any:
             nonlocal article_calls
             article_calls += 1
-            orig_absorb_article(self, article)
+            return orig_mine_article(article, pair)
 
         deck_calls = 0
-        orig_absorb_deck = Glossary._absorb_deck_word
+        orig_mine_deck = glossary_extract._mine_deck_word
 
-        def spy_absorb_deck(self: Glossary, word: dict[str, Any]) -> None:
+        def spy_mine_deck(word: dict[str, Any], pair: LanguagePair, **kwargs: Any) -> Any:
             nonlocal deck_calls
             deck_calls += 1
-            orig_absorb_deck(self, word)
+            return orig_mine_deck(word, pair, **kwargs)
 
         list_glossary_calls = 0
         orig_list_glossary = application.store.list_glossary_words
@@ -197,8 +198,8 @@ def test_word_edits_skip_article_reabsorb_and_library_refresh_mines_only_new_art
             list_glossary_calls += 1
             return orig_list_glossary(*args, **kwargs)
 
-        monkeypatch.setattr(Glossary, "_absorb_article", spy_absorb_article)
-        monkeypatch.setattr(Glossary, "_absorb_deck_word", spy_absorb_deck)
+        monkeypatch.setattr(glossary_extract, "_mine_article", spy_mine_article)
+        monkeypatch.setattr(glossary_extract, "_mine_deck_word", spy_mine_deck)
         monkeypatch.setattr(application.store, "list_glossary_words", spy_list_glossary)
 
         # Single add_word: 0 article absorbs, 1 deck word absorb, 0 full deck reloads.
