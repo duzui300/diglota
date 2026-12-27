@@ -233,6 +233,7 @@ def test_summary_schemas_forbid_extra_nlp_fields() -> None:
             "word_spaced": True,
             "min_word_length": 3,
             "min_stem_length": 3,
+            "min_source_length": 4,
             "tts_locales": ["en-US"],
             "tts_rate": 1.0,
             "reading_aids": [],
@@ -291,6 +292,7 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
             "word_spaced",
             "min_word_length",
             "min_stem_length",
+            "min_source_length",
             "tts_locales",
             "tts_rate",
             "reading_aids",
@@ -309,6 +311,10 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
         assert profiles_by_code["ja"]["word_spaced"] is False
         assert profiles_by_code["ja"]["min_word_length"] == 1
         assert profiles_by_code["ja"]["min_stem_length"] == 1
+        assert profiles_by_code["ja"]["min_source_length"] == 1
+        assert profiles_by_code["ko"]["min_word_length"] == 2
+        assert profiles_by_code["ko"]["min_stem_length"] == 1
+        assert profiles_by_code["ko"]["min_source_length"] == 1
         assert profiles_by_code["ja"]["tts_locales"] == ["ja-JP", "ja"]
 
         # Active language pair preserves full metadata (including stem_rules & stopwords).

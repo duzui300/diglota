@@ -305,14 +305,15 @@ class PairLexicon:
 
             stem = target.stem(cleaned)
             if len(stem) >= target.min_stem_length:
-                rows = self._conn.execute(
-                    f"SELECT {self._select_cols} FROM entries "
-                    "WHERE stem = ? ORDER BY freq_rank ASC, id ASC",
-                    (stem,),
-                ).fetchall()
-                best = _best_stem_candidate(cleaned, rows, target)
-                if best is not None:
-                    return _row_to_entry(best, self._optional_cols)
+                for col in ("folded", "lemma_folded", "stem"):
+                    rows = self._conn.execute(
+                        f"SELECT {self._select_cols} FROM entries "
+                        f"WHERE {col} = ? ORDER BY freq_rank ASC, id ASC",
+                        (stem,),
+                    ).fetchall()
+                    best = _best_stem_candidate(cleaned, rows, target)
+                    if best is not None:
+                        return _row_to_entry(best, self._optional_cols)
         return None
 
     def lookup_many(self, terms: Iterable[str], *, pair: LanguagePair) -> dict[str, Entry]:
@@ -428,21 +429,27 @@ class PairLexicon:
                 stem_map.setdefault(stem, []).append((folded, raw))
 
         stems = list(stem_map.keys())
-        for start in range(0, len(stems), _SQLITE_IN_BATCH):
-            chunk = stems[start : start + _SQLITE_IN_BATCH]
-            placeholders = ",".join("?" for _ in chunk)
-            rows = self._conn.execute(
-                f"SELECT {self._select_cols}, stem FROM entries "
-                f"WHERE stem IN ({placeholders}) ORDER BY freq_rank ASC, id ASC",
-                chunk,
-            ).fetchall()
-            by_stem: dict[str, list[sqlite3.Row]] = {}
-            for row in rows:
-                by_stem.setdefault(str(row["stem"]), []).append(row)
-            for stem_key in chunk:
-                candidates = by_stem.get(stem_key)
-                if candidates:
-                    self._match_stem_candidates(stem_map[stem_key], candidates, target, hits)
+        for col in ("folded", "lemma_folded", "stem"):
+            active_stems = [
+                s for s in stems if any(f"w:{folded}" not in hits for folded, _raw in stem_map[s])
+            ]
+            if not active_stems:
+                break
+            for start in range(0, len(active_stems), _SQLITE_IN_BATCH):
+                chunk = active_stems[start : start + _SQLITE_IN_BATCH]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT {self._select_cols}, {col} AS match_key FROM entries "
+                    f"WHERE {col} IN ({placeholders}) ORDER BY freq_rank ASC, id ASC",
+                    chunk,
+                ).fetchall()
+                by_key: dict[str, list[sqlite3.Row]] = {}
+                for row in rows:
+                    by_key.setdefault(str(row["match_key"]), []).append(row)
+                for stem_key in chunk:
+                    candidates = by_key.get(stem_key)
+                    if candidates:
+                        self._match_stem_candidates(stem_map[stem_key], candidates, target, hits)
 
     def _match_stem_candidates(
         self,

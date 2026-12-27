@@ -45,6 +45,7 @@ class StemRulesInfo(BaseModel):
     strip_proclitics: list[str] | None = None
     min_stem: int = 1
     min_word_len_for_suffix: int | None = None
+    min_compound_particle_stem: int | None = None
     min_single_char_stem: int | None = None
     max_len: int = 0
 

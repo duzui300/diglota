@@ -419,6 +419,10 @@ export const minStemLength = (pair = activePair) => {
   const n = Number((pair || activePair).target?.min_stem_length);
   return Number.isFinite(n) && n >= 1 ? n : 3;
 };
+export const minSourceLength = (pair = activePair) => {
+  const n = Number((pair || activePair).target?.min_source_length);
+  return Number.isFinite(n) && n >= 1 ? n : (minStemLength(pair) + 1);
+};
 
 export function isTargetLang(lang, pair = activePair) {
   return String(lang || '') === targetCode(pair);

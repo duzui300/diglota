@@ -20,6 +20,7 @@ export {
   isTargetLang,
   isWordSpaced,
   loadLanguagePair,
+  minSourceLength,
   minStemLength,
   minWordLength,
   pairLabel,
