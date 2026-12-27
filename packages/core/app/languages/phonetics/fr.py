@@ -7,10 +7,7 @@ import unicodedata
 
 from .ipa import normalize_ipa
 
-# --------------------------------------------------------------------------- #
 # Deterministic French broad IPA transcriber
-# --------------------------------------------------------------------------- #
-
 _FR_WORD_RE = re.compile(
     r"[A-Za-zÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ]+(?:['’-][A-Za-zÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ]+)*"
 )
@@ -30,9 +27,10 @@ _FR_EXCEPTIONS: dict[str, str] = {
     "a": "a", "à": "a", "ai": "e", "au": "o", "aux": "o", "aujourd'hui": "oʒuʁdɥi",
     "beaucoup": "boku", "bien": "bjɛ̃", "ce": "sə", "ces": "se", "cette": "sɛt",
     "clé": "kle", "clef": "kle", "clefs": "kle", "client": "klijɑ̃", "cœur": "kœʁ", "coeur": "kœʁ",
-    "comme": "kɔm", "dans": "dɑ̃", "de": "də", "des": "de", "deux": "dø", "dix": "dis",
+    "comme": "kɔm", "comment": "kɔmɑ̃", "compact": "kɔ̃pakt", "contact": "kɔ̃takt", "correct": "kɔʁɛkt",
+    "dans": "dɑ̃", "de": "də", "des": "de", "deux": "dø", "direct": "diʁɛkt", "dix": "dis",
     "donc": "dɔ̃k", "du": "dy", "eau": "o", "eaux": "o", "elle": "ɛl", "elles": "ɛl",
-    "en": "ɑ̃", "es": "ɛ", "est": "ɛ", "et": "e", "été": "ete", "être": "ɛtʁ",
+    "en": "ɑ̃", "es": "ɛ", "est": "ɛ", "et": "e", "été": "ete", "être": "ɛtʁ", "exact": "ɛɡzakt",
     "femme": "fam", "femmes": "fam", "fils": "fis", "gens": "ʒɑ̃", "heure": "œʁ", "heures": "œʁ",
     "hier": "jɛʁ", "homme": "ɔm", "hommes": "ɔm", "huit": "ɥit", "il": "il", "ils": "il",
     "impatient": "ɛ̃pasjɑ̃", "je": "ʒə", "la": "la", "là": "la", "le": "lə", "les": "le",
@@ -40,17 +38,23 @@ _FR_EXCEPTIONS: dict[str, str] = {
     "mer": "mɛʁ", "mes": "me", "mille": "mil", "moi": "mwa", "mon": "mɔ̃", "monsieur": "məsjø",
     "ne": "nə", "neuf": "nœf", "non": "nɔ̃", "nos": "no", "nous": "nu", "nuit": "nɥi",
     "œil": "œj", "oeil": "œj", "on": "ɔ̃", "ont": "ɔ̃", "ou": "u", "où": "u", "oui": "wi",
-    "par": "paʁ", "pas": "pa", "patient": "pasjɑ̃", "pays": "pei", "peu": "pø", "plus": "ply",
+    "par": "paʁ", "pas": "pa", "patient": "pasjɑ̃", "pays": "pei", "peu": "pø", "pied": "pje", "pieds": "pje", "plus": "ply",
     "pour": "puʁ", "puis": "pɥi", "quand": "kɑ̃", "que": "kə", "quel": "kɛl", "quelle": "kɛl",
     "qui": "ki", "quotient": "kɔsjɑ̃", "rien": "ʁjɛ̃", "sa": "sa", "sans": "sɑ̃", "se": "sə",
-    "seconde": "səɡɔ̃d", "sept": "sɛt", "ses": "se", "si": "si", "six": "sis", "sœur": "sœʁ",
-    "soeur": "sœʁ", "soi": "swa", "son": "sɔ̃", "sont": "sɔ̃", "sous": "su", "suis": "sɥi",
-    "sur": "syʁ", "ta": "ta", "te": "tə", "temps": "tɑ̃", "tes": "te", "toi": "twa", "ton": "tɔ̃",
-    "toujours": "tuʒuʁ", "tous": "tu", "tout": "tu", "toute": "tut", "toutes": "tut",
-    "tranquille": "tʁɑ̃kil", "très": "tʁɛ", "trois": "tʁwa", "trop": "tʁo", "tu": "ty",
-    "un": "œ̃", "une": "yn", "vers": "vɛʁ", "ville": "vil", "villes": "vil", "vingt": "vɛ̃",
-    "voir": "vwaʁ", "vos": "vo", "vous": "vu", "y": "i", "yeux": "jø",
+    "seconde": "səɡɔ̃d", "sept": "sɛt", "ses": "se", "si": "si", "six": "sis", "sœur": "sœʁ", "soeur": "sœʁ", "soi": "swa",
+    "son": "sɔ̃", "sont": "sɔ̃", "sous": "su", "strict": "stʁikt", "suis": "sɥi", "sur": "syʁ", "ta": "ta", "te": "tə",
+    "temps": "tɑ̃", "tes": "te", "toi": "twa", "ton": "tɔ̃", "toujours": "tuʒuʁ", "tous": "tu", "tout": "tu", "toute": "tut",
+    "toutes": "tut", "tranquille": "tʁɑ̃kil", "très": "tʁɛ", "trois": "tʁwa", "trop": "tʁo", "tu": "ty", "un": "œ̃", "une": "yn",
+    "vers": "vɛʁ", "ville": "vil", "villes": "vil", "vingt": "vɛ̃", "voir": "vwaʁ", "vos": "vo", "vous": "vu", "y": "i", "yeux": "jø",
+    "impact": "ɛ̃pakt", "intact": "ɛ̃takt",
 }
+
+_FR_LIAISON_CONSONANT: dict[str, str] = {
+    **dict.fromkeys(("les", "des", "ces", "mes", "tes", "ses", "nos", "vos", "leurs", "aux", "deux", "trois", "six", "dix", "nous", "vous", "ils", "elles", "très", "plus", "dans", "sans", "sous", "chez"), "z"),
+    **dict.fromkeys(("un", "mon", "ton", "son", "on", "en", "bien", "rien", "aucun"), "n"),
+    **dict.fromkeys(("tout", "petit", "grand", "quand", "est", "sont", "c'est"), "t"),
+}
+_FR_MUTE_H_WORDS = frozenset({"habitude", "herbe", "heure", "heures", "histoire", "hiver", "homme", "hommes", "honneur", "hôpital", "horaire", "hôtel", "huile", "humain", "humble"})
 
 _FR_LATERAL_ILL_WORDS = frozenset(
     "ville villes village villages mille million millions milliard milliards "
@@ -78,7 +82,7 @@ _FR_SILENT_MENT_VERBS = frozenset(
 
 # Words ending in -er/-ers where final r is pronounced /ɛʁ/.
 _FR_PRONOUNCED_ER_WORDS = frozenset({
-    "amer", "amers", "cancer", "cher", "chers", "cuiller", "cuillers", "divers",
+    "amer", "amers", "cancer", "cher", "chers", "cuiller", "cuillers", "divers", "enfer", "enfers",
     "envers", "fer", "fers", "fier", "fiers", "hier", "hiver", "hivers", "laser",
     "leader", "mer", "mers", "revers", "super", "tiers", "travers", "univers", "vers",
 })
@@ -150,6 +154,8 @@ def _match_fr_ent_ending(word: str, i: int, rem: str) -> tuple[str | None, bool]
     """Match final ``-ment``, ``-ient``, and verbal/nominal ``-ent`` endings."""
     if rem == "ment" and word not in _FR_SILENT_MENT_VERBS:
         return "mɑ̃", True
+    if rem == "ent" and word.endswith("mment") and word not in _FR_SILENT_MENT_VERBS:
+        return "ɑ̃", True
     if rem == "ient" and not word.endswith(("tient", "vient")):
         return ("jɑ̃" if word in _FR_PRONOUNCED_ENT_WORDS else "i"), True
     if (
@@ -163,7 +169,7 @@ def _match_fr_ent_ending(word: str, i: int, rem: str) -> tuple[str | None, bool]
 
 def _match_fr_ending(word: str, i: int, rem: str, out_len: int) -> tuple[str | None, bool]:
     """Match word-final French endings; returns ``(ipa_or_None, matched)``."""
-    if rem in ("e", "es") and i > 0 and out_len >= 1:
+    if rem in ("e", "es", "ts", "ds") and i > 0 and out_len >= 1:
         return None, True
     if rem == "ps" and i > 0 and word[i - 1] in ("m", "r", "n"):
         return None, True
@@ -186,12 +192,7 @@ def _match_fr_prefix_table(rem: str, table: tuple[tuple[str, str], ...]) -> tupl
     return None
 
 
-def _match_fr_nasal_table(
-    word: str,
-    i: int,
-    rem: str,
-    table: tuple[tuple[str, str], ...],
-) -> tuple[str, int] | None:
+def _match_fr_nasal_table(word: str, i: int, rem: str, table: tuple[tuple[str, str], ...]) -> tuple[str, int] | None:
     """Match the first nasal vowel sequence in ``table`` at a valid nasal boundary."""
     for seq, ipa in table:
         if rem.startswith(seq) and _is_fr_nasal_boundary(word, i + len(seq)):
@@ -283,14 +284,7 @@ def _match_fr_double_consonant(ch: str, nxt: str) -> tuple[str, int] | None:
     return None
 
 
-def _match_fr_sequence(
-    word: str,
-    i: int,
-    rem: str,
-    prev: str,
-    ch: str,
-    nxt: str,
-) -> tuple[str, int] | None:
+def _match_fr_sequence(word: str, i: int, rem: str, prev: str, ch: str, nxt: str) -> tuple[str, int] | None:
     """Run ordered multi-character matchers at ``word[i]``."""
     return (
         _match_fr_special_sequence(word, i, rem, prev)
@@ -308,6 +302,8 @@ def _match_fr_sequence(
 def _transcribe_fr_e(word: str, i: int) -> str:
     """Transcribe single ``e`` as open ``ɛ`` in closed syllables or ``ə`` otherwise."""
     n = len(word)
+    if i + 1 < n and word[i + 1] == "x":
+        return "ɛ"
     if i + 2 < n and word[i + 1] not in _FR_VOWELS and word[i + 2] not in _FR_VOWELS:
         return "ɛ"
     if i + 1 == n - 1 and word[i + 1] not in _FR_VOWELS and word[i + 1] not in _FR_SILENT_FINAL:
@@ -431,15 +427,20 @@ def _french_to_raw_ipa(text: str | None) -> str | None:
     words = _FR_WORD_RE.findall(normalized.lower())
     if not words:
         return None
-    transcribed = [t for w in words if (t := _transcribe_french_word(w))]
+    transcribed: list[str] = []
+    for idx, word in enumerate(words):
+        ipa = _transcribe_french_word(word)
+        if not ipa:
+            continue
+        if idx > 0 and (word[0] in _FR_VOWELS or word in _FR_MUTE_H_WORDS):
+            liaison = _FR_LIAISON_CONSONANT.get(words[idx - 1].replace("’", "'"))
+            if liaison:
+                ipa = liaison + ipa
+        transcribed.append(ipa)
     return f"/{' '.join(transcribed)}/" if transcribed else None
 
 
 def french_to_ipa(text: str | None) -> str | None:
-    """Transcribe a French word or phrase into broad phonemic IPA ``/.../``.
-
-    Returns ``None`` if ``text`` is empty, contains no transcribable French
-    words, or contains non-Latin script characters.
-    """
+    """Transcribe a French word or phrase into broad phonemic IPA ``/.../``."""
     raw = _french_to_raw_ipa(text)
     return normalize_ipa(raw) if raw else None

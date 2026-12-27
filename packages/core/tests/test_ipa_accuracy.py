@@ -784,7 +784,7 @@ def test_french_to_ipa_bugfix_rules(word: str, expected_ipa: str) -> None:
         ("stylo", "/stilo/"),
         ("sec", "/sɛk/"),
         ("garçon", "/ɡaʁsɔ̃/"),
-        ("exemple", "/əɡzɑ̃pl/"),
+        ("exemple", "/ɛɡzɑ̃pl/"),
         ("taxi", "/taksi/"),
         ("coq", "/kɔk/"),
         ("wagon", "/waɡɔ̃/"),
@@ -1043,10 +1043,20 @@ def test_french_pronunciation_notes_and_lexicon_hygiene() -> None:
         assert 1 <= len(note.split()) <= 12
         assert deterministic_pronunciation_note(word, "fr") == note
 
-    assert deterministic_pronunciation_note("hablar", "es") is None
-    assert deterministic_pronunciation_note("Buch", "de") is None
+    assert deterministic_pronunciation_note("hablar", "es") is not None
+    assert deterministic_pronunciation_note("Buch", "de") is not None
+    assert deterministic_pronunciation_note("water", "en") is not None
+    assert deterministic_pronunciation_note("時間", "ja") is None
+    assert deterministic_pronunciation_note("时间", "zh") is None
+    assert deterministic_pronunciation_note("시간", "ko") is None
     assert french_pronunciation_note("") is None
     assert french_pronunciation_note("中文") is None
+
+    for mono in ("eau", "beau", "fils"):
+        mono_note = french_pronunciation_note(mono)
+        assert mono_note is not None
+        assert "final-syllable stress" not in mono_note.lower()
+        assert 1 <= len(mono_note.split()) <= 12
 
     lex_dir = Path(__file__).resolve().parents[3] / "lexicons"
     for db_path in sorted(lex_dir.glob("*-fr.db")):
@@ -1069,4 +1079,158 @@ def test_french_pronunciation_notes_and_lexicon_hygiene() -> None:
                 assert total > 0 and with_notes == total
         finally:
             conn.close()
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_substrings"),
+    [
+        # 6 audited German double-stress words -> single primary stress
+        ("Ergebnis", ("ɛɐˈ",)),
+        ("vergessen", ("fɛɐˈɡɛsən",)),
+        ("Gegenwart", ("ˈɡeːɡ",)),
+        ("verbessern", ("fɛɐˈbɛsɐn",)),
+        ("begegnet", ("bəˈɡ",)),
+        ("Begegnung", ("bəˈɡ", "ʊŋ")),
+        # 4 audited false be-/ge- prefix splits
+        ("Beitrag", ("ˈbaɪtʁa",)),
+        ("Beispiel", ("ˈbaɪʃpiːl",)),
+        ("gestern", ("ˈɡɛstɐn",)),
+        ("Berge", ("ˈbɛɐɡə",)),
+        # Unstressed -ig- uses short /ɪ/
+        ("einige", ("ˈaɪnɪɡə",)),
+        ("weniger", ("ˈveːnɪɡɐ",)),
+        ("Genehmigungen", ("ɡəˈneːmɪɡʊŋən",)),
+        ("einzigartig", ("ˈaɪntsɪɡaɐtɪç",)),
+        ("nachhaltige", ("ɪɡə",)),
+        ("vielfältige", ("ɪɡə",)),
+        ("überschüssiger", ("ɪɡɐ",)),
+        # -s+chen diminutives & stressed e in bequem
+        ("bisschen", ("ˈbɪsçən",)),
+        ("Häuschen", ("ˈhɔʏsçən",)),
+        ("Röschen", ("sçən",)),
+        ("Döschen", ("sçən",)),
+        ("Näschen", ("sçən",)),
+        ("Höschen", ("sçən",)),
+        ("bequem", ("bəˈkveːm",)),
+        # Non-prefix words with impossible 2-consonant remainder onsets (nt, ns, lt)
+        ("ernten", ("ˈɛɐntən",)),
+        ("Ernte", ("ˈɛɐntə",)),
+        ("ernsthaft", ("ˈɛɐnst",)),
+        ("gelten", ("ˈɡɛltən",)),
+    ],
+)
+def test_german_to_ipa_audited_fixes(word: str, expected_substrings: tuple[str, ...]) -> None:
+    ipa = german_to_ipa(word)
+    assert ipa is not None
+    assert normalize_ipa(ipa) == ipa
+    assert ipa.count("ˈ") == 1, f"Expected single primary stress in german_to_ipa({word!r}) -> {ipa!r}"
+    for sub in expected_substrings:
+        assert sub in ipa, f"Expected {sub!r} in german_to_ipa({word!r}) -> {ipa!r}"
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_ipa"),
+    [
+        ("vêtements", "/vɛtəmɑ̃/"),
+        ("enfants", "/ɑ̃fɑ̃/"),
+        ("comment", "/kɔmɑ̃/"),
+        ("exemple", "/ɛɡzɑ̃pl/"),
+        ("exister", "/ɛɡziste/"),
+        ("exiger", "/ɛɡziʒe/"),
+        ("pied", "/pje/"),
+        ("enfer", "/ɑ̃fɛʁ/"),
+        ("direct", "/diʁɛkt/"),
+        ("contact", "/kɔ̃takt/"),
+        ("exact", "/ɛɡzakt/"),
+        ("les amis", "/le zami/"),
+        ("un ami", "/œ̃ nami/"),
+        ("nous avons", "/nu zavɔ̃/"),
+    ],
+)
+def test_french_to_ipa_audited_wave26_fixes_and_liaison(phrase: str, expected_ipa: str) -> None:
+    ipa = french_to_ipa(phrase)
+    assert ipa == expected_ipa, f"french_to_ipa({phrase!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "women",
+        "doubt",
+        "vision",
+        "chef",
+        "chaos",
+        "blood",
+        "poor",
+        "prove",
+        "guitar",
+        "interesting",
+        "castle",
+        "ghost",
+        "stomach",
+        "receipt",
+    ],
+)
+def test_english_to_ipa_covers_common_words_beyond_starter_set(word: str) -> None:
+    ipa = english_to_ipa(word)
+    assert ipa is not None
+    assert normalize_ipa(ipa) == ipa
+    assert deterministic_ipa(word, "en") == ipa
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "overcaffeinated",
+        "microblogging",
+        "bramblewood",
+        "unfriendliness",
+        "flabbergasting",
+    ],
+)
+def test_english_to_ipa_oov_morphological_and_g2p_fallback(word: str) -> None:
+    ipa = english_to_ipa(word)
+    assert ipa is not None
+    assert normalize_ipa(ipa) == ipa
+
+
+def test_european_pronunciation_notes_and_recompiled_lexicons() -> None:
+    import sqlite3
+
+    samples = {
+        "en": ("doubt", "thought", "castle", "vision", "knight", "water", "cat"),
+        "es": ("hablar", "niño", "perro", "calle", "queso", "pingüino", "sol"),
+        "de": ("Buch", "ich", "Schule", "Straße", "Häuser", "Tag", "verstehen", "Ergebnis"),
+        "fr": ("bonjour", "vêtements", "comment", "eau", "beau", "fils"),
+    }
+    for lang, words in samples.items():
+        for word in words:
+            note = deterministic_pronunciation_note(word, lang)
+            assert note is not None, f"Missing note for ({word!r}, {lang!r})"
+            assert 1 <= len(note.split()) <= 12, f"Note too long for ({word!r}, {lang!r}): {note!r}"
+        assert deterministic_pronunciation_note("", lang) is None
+        assert deterministic_pronunciation_note("12345", lang) is None
+        assert deterministic_pronunciation_note("日本語", lang) is None
+
+    lex_dir = Path(__file__).resolve().parents[3] / "lexicons"
+    for lang in ("en", "es", "de", "fr"):
+        total = with_notes = 0
+        for db_path in sorted(lex_dir.glob(f"*-{lang}.db")):
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            try:
+                for term, ipa, note in conn.execute("SELECT term, ipa, pronunciation_note FROM entries"):
+                    total += 1
+                    assert ipa and normalize_ipa(ipa) == ipa, f"Invalid IPA in {db_path.name}: {term} -> {ipa}"
+                    if lang == "de":
+                        assert ipa.count("ˈ") <= 1, f"Double stress in {db_path.name}: {term} -> {ipa}"
+                    if note:
+                        with_notes += 1
+                        assert len(note.split()) <= 12, f"Long note in {db_path.name}: {term} -> {note}"
+            finally:
+                conn.close()
+        assert total > 0 and (with_notes / total) >= 0.95, (
+            f"Low note coverage for *-{lang}.db: {with_notes}/{total}"
+        )
+
 

@@ -21,8 +21,11 @@ import functools
 from collections.abc import Callable
 
 from .de import _german_to_raw_ipa, german_to_ipa
+from .de_notes import german_pronunciation_note
 from .en import _english_to_raw_ipa, english_to_ipa
+from .en_notes import english_pronunciation_note
 from .es import _spanish_to_raw_ipa, spanish_to_ipa
+from .es_notes import spanish_pronunciation_note
 from .fr import _french_to_raw_ipa, french_to_ipa
 from .fr_notes import french_pronunciation_note
 from .ipa import _VALID_IPA_RE, _is_valid_ipa_char, normalize_ipa
@@ -44,6 +47,9 @@ _RAW_FOR_BUILTIN: dict[Transcriber, Transcriber] = {
 }
 
 _PRONUNCIATION_NOTERS: dict[str, Transcriber] = {
+    "en": english_pronunciation_note,
+    "es": spanish_pronunciation_note,
+    "de": german_pronunciation_note,
     "fr": french_pronunciation_note,
 }
 
@@ -124,12 +130,15 @@ __all__ = [
     "_is_valid_ipa_char",
     "deterministic_ipa",
     "deterministic_pronunciation_note",
+    "english_pronunciation_note",
     "english_to_ipa",
     "french_pronunciation_note",
     "french_to_ipa",
+    "german_pronunciation_note",
     "german_to_ipa",
     "has_deterministic_ipa",
     "normalize_ipa",
     "resolve_surface_ipa",
+    "spanish_pronunciation_note",
     "spanish_to_ipa",
 ]
