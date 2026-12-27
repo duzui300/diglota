@@ -89,68 +89,92 @@ function hasHangulJongseong(ch) {
   return code >= 0xac00 && code <= 0xd7a3 && ((code - 0xac00) % 28) !== 0;
 }
 
-function stripHangulSuffixes(text, rules) {
-  if (text.length <= 1) return { trimmed: text, stripped: false };
-  const verbEndings = Array.isArray(rules.verb_endings)
-    ? rules.verb_endings
-    : (Array.isArray(rules.suffixes) ? rules.suffixes : []);
-  const dictEnding = typeof rules.dictionary_ending === 'string' && rules.dictionary_ending
-    ? rules.dictionary_ending
-    : '';
-  const compoundParticles = Array.isArray(rules.compound_particles) ? rules.compound_particles : [];
+function matchSuffix(text, suffixes, predicate) {
+  if (!Array.isArray(suffixes)) return null;
+  for (const suffix of suffixes) {
+    if (typeof suffix === 'string' && suffix && text.endsWith(suffix)) {
+      const candidate = text.slice(0, -suffix.length);
+      if (predicate(candidate, suffix)) {
+        return { candidate, suffix };
+      }
+    }
+  }
+  return null;
+}
+
+function stripHangulVerbEnding(text, rules) {
+  const verbEndings = Array.isArray(rules.verb_endings) ? rules.verb_endings : rules.suffixes;
+  const matched = matchSuffix(
+    text,
+    verbEndings,
+    (candidate, ending) => candidate.length >= 1 && (ending.length >= 2 || candidate.length >= 2),
+  );
+  if (!matched) return null;
+  const { candidate, suffix: ending } = matched;
   const contractedEndings = rules.contracted_endings
     && typeof rules.contracted_endings === 'object'
     && !Array.isArray(rules.contracted_endings)
     ? rules.contracted_endings
     : null;
-
-  for (const ending of verbEndings) {
-    if (ending && text.endsWith(ending)) {
-      const candidate = text.slice(0, -ending.length);
-      if (candidate.length >= 1 && (ending.length >= 2 || candidate.length >= 2)) {
-        if (
-          contractedEndings
-          && Object.prototype.hasOwnProperty.call(contractedEndings, ending)
-          && !hasHangulJongseong(candidate[candidate.length - 1])
-        ) {
-          return { trimmed: `${candidate}${contractedEndings[ending]}`, stripped: true };
-        }
-        return { trimmed: candidate, stripped: true };
-      }
-    }
+  if (
+    contractedEndings
+    && Object.prototype.hasOwnProperty.call(contractedEndings, ending)
+    && !hasHangulJongseong(candidate[candidate.length - 1])
+  ) {
+    return `${candidate}${contractedEndings[ending]}`;
   }
+  return candidate;
+}
 
-  if (dictEnding && text.endsWith(dictEnding)) {
-    const candidate = text.slice(0, -dictEnding.length);
-    if (candidate.length >= 2 || (candidate.length === 1 && hasHangulJongseong(candidate[0]))) {
-      return { trimmed: candidate, stripped: true };
-    }
+function stripHangulDictionaryEnding(text, rules) {
+  const dictEnding = typeof rules.dictionary_ending === 'string' && rules.dictionary_ending
+    ? rules.dictionary_ending
+    : '';
+  if (!dictEnding || !text.endsWith(dictEnding)) return null;
+  const candidate = text.slice(0, -dictEnding.length);
+  if (candidate.length >= 2 || (candidate.length === 1 && hasHangulJongseong(candidate[0]))) {
+    return candidate;
   }
+  return null;
+}
 
+function stripHangulCompoundParticle(text, rules) {
+  if (text.length < 3) return null;
   const minCompoundStem = Number.isFinite(Number(rules.min_compound_particle_stem))
     ? Number(rules.min_compound_particle_stem)
     : 2;
-  if (text.length >= 3) {
-    for (const particle of compoundParticles) {
-      if (particle && text.endsWith(particle)) {
-        const candidate = text.slice(0, -particle.length);
-        if (candidate.length >= minCompoundStem) {
-          return { trimmed: candidate, stripped: true };
-        }
-      }
+  const matched = matchSuffix(
+    text,
+    rules.compound_particles,
+    (candidate) => candidate.length >= minCompoundStem,
+  );
+  return matched ? matched.candidate : null;
+}
+
+function stripHangulSingleParticle(text, rules) {
+  const matched = matchSuffix(
+    text,
+    rules.single_char_suffixes,
+    (candidate) => candidate.length >= 1,
+  );
+  return matched ? matched.candidate : null;
+}
+
+const HANGUL_SUFFIX_STAGES = [
+  stripHangulVerbEnding,
+  stripHangulDictionaryEnding,
+  stripHangulCompoundParticle,
+  stripHangulSingleParticle,
+];
+
+function stripHangulSuffixes(text, rules) {
+  if (text.length <= 1) return { trimmed: text, stripped: false };
+  for (const stage of HANGUL_SUFFIX_STAGES) {
+    const trimmed = stage(text, rules);
+    if (trimmed !== null) {
+      return { trimmed, stripped: true };
     }
   }
-
-  const singleParticles = Array.isArray(rules.single_char_suffixes) ? rules.single_char_suffixes : [];
-  for (const particle of singleParticles) {
-    if (particle && text.endsWith(particle)) {
-      const candidate = text.slice(0, -particle.length);
-      if (candidate.length >= 1) {
-        return { trimmed: candidate, stripped: true };
-      }
-    }
-  }
-
   return { trimmed: text, stripped: false };
 }
 
@@ -189,39 +213,42 @@ function stripKanaSuffixes(text, rules) {
   return { trimmed: text, stripped: false };
 }
 
-function stripSuffixes(text, rules, profile, minStem, minWordForSuffix) {
-  if (profile.script === 'hangul') {
-    return stripHangulSuffixes(text, rules);
-  }
-  if (profile.script === 'kana') {
-    return stripKanaSuffixes(text, rules);
-  }
+const SCRIPT_SUFFIX_STRIPPERS = {
+  hangul: stripHangulSuffixes,
+  kana: stripKanaSuffixes,
+};
 
-  const suffixes = Array.isArray(rules.suffixes) ? rules.suffixes : [];
-  if (suffixes.length && text.length >= minWordForSuffix) {
-    for (const suffix of suffixes) {
-      if (suffix && text.endsWith(suffix)) {
-        const candidate = text.slice(0, -suffix.length);
-        if (candidate.length >= minStem) {
-          return { trimmed: candidate, stripped: true };
-        }
-      }
+function stripGenericSuffixes(text, rules, minStem, minWordForSuffix) {
+  if (text.length >= minWordForSuffix) {
+    const matched = matchSuffix(text, rules.suffixes, (candidate) => candidate.length >= minStem);
+    if (matched) {
+      return { trimmed: matched.candidate, stripped: true };
     }
   }
 
-  if (Array.isArray(rules.single_char_suffixes) && rules.single_char_suffixes.length) {
-    const minSingle = Number.isFinite(Number(rules.min_single_char_stem)) ? Number(rules.min_single_char_stem) : 1;
-    for (const suffix of rules.single_char_suffixes) {
-      if (suffix && text.endsWith(suffix)) {
-        const candidate = text.slice(0, -suffix.length);
-        if (candidate.length >= minSingle) {
-          return { trimmed: candidate, stripped: true };
-        }
-      }
-    }
+  const minSingle = Number.isFinite(Number(rules.min_single_char_stem))
+    ? Number(rules.min_single_char_stem)
+    : 1;
+  const matched = matchSuffix(
+    text,
+    rules.single_char_suffixes,
+    (candidate) => candidate.length >= minSingle,
+  );
+  if (matched) {
+    return { trimmed: matched.candidate, stripped: true };
   }
 
   return { trimmed: text, stripped: false };
+}
+
+function stripSuffixes(text, rules, profile, minStem, minWordForSuffix) {
+  const stripper = Object.prototype.hasOwnProperty.call(SCRIPT_SUFFIX_STRIPPERS, profile.script)
+    ? SCRIPT_SUFFIX_STRIPPERS[profile.script]
+    : null;
+  if (stripper) {
+    return stripper(text, rules);
+  }
+  return stripGenericSuffixes(text, rules, minStem, minWordForSuffix);
 }
 
 function applyPostSuffixReplacements(trimmed, rules, minStem) {
