@@ -14,7 +14,7 @@ from ..diglot import parse_article
 from ..errors import OperationCancelled
 from ..fetch import MIN_SOURCE_WORDS, FetchError, blocks_from_text, extract_article, fetch_url
 from ..languages import LanguagePair, get_pair_or_default, shorten_preview
-from ..levels import Level, Weave, clamp_ratio, resolve_level, resolve_weave, tolerance_for
+from ..levels import Level, Weave, clamp_ratio, resolve_level, resolve_weave, tolerance_for, validate_profile_level
 from ..llm import LLMClient
 from .assemble import assemble_markdown, slugify, write_lesson_atomic
 from .cache import anchors_cache_key, focus_cache_key, weave_cache_key
@@ -42,7 +42,7 @@ from .models import (
     log,
     resolve_weave_context,
 )
-from .prompts import build_anchors, choose_focus_vocabulary
+from .prompts import FocusVocabulary, build_anchors, choose_focus_vocabulary
 from .scoring import _paragraph_counts, _prose_word_count, _ratio_from_counts, _spread_from_counts
 from .weave import weave_chunk
 
@@ -272,7 +272,13 @@ def _resolve_focus_vocabulary(
     cached_focus = cache.get(f_key) if cache is not None else None
     if isinstance(cached_focus, list) and cached_focus:
         usage.add_cache_hit()
-        return cached_focus
+        return FocusVocabulary(cached_focus)
+    if isinstance(cached_focus, dict):
+        cached_items = cached_focus.get("items")
+        if isinstance(cached_items, list) and cached_items:
+            usage.add_cache_hit()
+            cached_level = validate_profile_level(cached_focus.get("level"), pair=pair)
+            return FocusVocabulary(cached_items, inferred_level=cached_level)
 
     choose_fn = _seam("choose_focus_vocabulary", choose_focus_vocabulary)
     focus: list[dict[str, str]] = call_compat(
@@ -286,8 +292,9 @@ def _resolve_focus_vocabulary(
         usage=usage,
         cancel_check=progress.check,
     )
+    inferred = validate_profile_level(getattr(focus, "inferred_level", None), pair=pair)
     if cache is not None and focus:
-        cache.put(f_key, focus)
+        cache.put(f_key, {"items": list(focus), "level": inferred} if inferred else list(focus))
     return focus
 
 
@@ -698,10 +705,10 @@ def import_article(
 ) -> dict[str, Any]:
     """Fetch, extract, weave and shelve one article. Returns a report."""
     progress = progress or _SilentProgress()
-    requested_level = resolve_level(level_code)
+    resolved_pair = pair or get_pair_or_default(getattr(settings, "active_pair", None))
+    requested_level = resolve_level(level_code, pair=resolved_pair)
     grain = resolve_weave(weave)
     target = clamp_ratio(ratio, requested_level)
-    resolved_pair = pair or get_pair_or_default(getattr(settings, "active_pair", None))
     resolved_source = _resolve_import_source(
         source=source, url=url, html=html, text=text, source_url=source_url, title_hint=title_hint,
     )
@@ -729,7 +736,8 @@ def import_article(
         already_taught=already_taught, pair=resolved_pair, model_name=model_name,
         cache=cache, usage=usage, progress=progress,
     )
-    level: str | None = requested_level.code if requested_level.code != "auto" else None
+    inferred_level = validate_profile_level(getattr(focus, "inferred_level", None), pair=resolved_pair)
+    level: str | None = requested_level.code if requested_level.code != "auto" else inferred_level
 
     progress.check()
     progress.step(f"Weaving {resolved_pair.target.name} into the text (aiming for {target:.0%})", done=2, total=total_units)

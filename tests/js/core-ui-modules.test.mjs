@@ -26,6 +26,7 @@ import {
   subscribeEvent,
 } from '../../packages/ui/static/js/lib/events.js';
 import { DEFAULT_PAIR } from '../../packages/ui/static/js/lib/default-pair.js';
+import { store } from '../../packages/ui/static/js/lib/state.js';
 import {
   bindWeaveControls,
   renderWeaveControlsHtml,
@@ -441,6 +442,84 @@ describe('components/import-controls.js', () => {
       invalidateImportOptions();
       globalThis.fetch = prevFetch;
       globalThis.document = prevDoc;
+    }
+  });
+
+  it('resets stored importLevel when switching to a pair with a different proficiency scale', async () => {
+    const prevFetch = globalThis.fetch;
+    const prevDoc = globalThis.document;
+    const prevStorage = globalThis.localStorage;
+    const memStorage = new Map();
+    globalThis.localStorage = {
+      getItem: (k) => (memStorage.has(k) ? memStorage.get(k) : null),
+      setItem: (k, v) => memStorage.set(k, String(v)),
+      removeItem: (k) => memStorage.delete(k),
+    };
+    let activePayload = {
+      default_level: 'auto',
+      min_ratio: 0.15,
+      max_ratio: 0.75,
+      levels: [
+        { code: 'N5', name: 'Beginner', grammar: 'Basic', suggested_ratio: 0.22 },
+        { code: 'N3', name: 'Intermediate', grammar: 'Mid', suggested_ratio: 0.4 },
+        { code: 'auto', name: 'Let the app estimate', grammar: 'Auto', suggested_ratio: 0.38 },
+      ],
+      amounts: [],
+      weaves: [],
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      async json() {
+        return activePayload;
+      },
+      async text() {
+        return JSON.stringify(activePayload);
+      },
+    });
+    globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
+
+    try {
+      importChoice.level = 'B1';
+      store.set('importLevel', 'B1');
+      invalidateImportOptions();
+
+      // Switching from CEFR ('B1') to JLPT resets stale level to 'auto'
+      const jaOptions = await loadImportOptions();
+      assert.equal(importChoice.level, 'auto');
+      assert.equal(store.get('importLevel'), 'auto');
+      const jaHtml = importControlsHtml(jaOptions);
+      assert.ok(jaHtml.includes('data-level="N3"'));
+
+      // Selecting a valid JLPT level is preserved on reload of same scale
+      importChoice.level = 'N3';
+      store.set('importLevel', 'N3');
+      invalidateImportOptions();
+      await loadImportOptions();
+      assert.equal(importChoice.level, 'N3');
+
+      // Switching from JLPT ('N3') to TOPIK resets to 'auto'
+      activePayload = {
+        ...activePayload,
+        levels: [
+          { code: 'TOPIK I-1', name: 'Beginner', grammar: 'Basic', suggested_ratio: 0.22 },
+          { code: 'TOPIK II-3', name: 'Intermediate', grammar: 'Mid', suggested_ratio: 0.4 },
+          { code: 'auto', name: 'Let the app estimate', grammar: 'Auto', suggested_ratio: 0.38 },
+        ],
+      };
+      invalidateImportOptions();
+      const koOptions = await loadImportOptions();
+      assert.equal(importChoice.level, 'auto');
+      assert.equal(store.get('importLevel'), 'auto');
+      assert.ok(importControlsHtml(koOptions).includes('data-level="TOPIK II-3"'));
+    } finally {
+      importChoice.level = 'auto';
+      store.set('importLevel', 'auto');
+      invalidateImportOptions();
+      globalThis.fetch = prevFetch;
+      globalThis.document = prevDoc;
+      globalThis.localStorage = prevStorage;
     }
   });
 });

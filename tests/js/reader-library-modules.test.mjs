@@ -414,6 +414,48 @@ describe('views/library sub-modules', () => {
     assert.deepEqual(sortArticles(sampleArticles, 'known').map((a) => a.slug), ['c', 'b', 'a']);
   });
 
+  it('sorts CEFR, JLPT, TOPIK, and HSK lessons accurately from beginner to advanced', () => {
+    const mk = (slug, level) => ({ slug, level, stats: { words: 200, target_ratio: 0.3 } });
+
+    const jlpt = [mk('n1', 'N1'), mk('n5', 'N5'), mk('n3', ' n3 '), mk('n2', 'N2'), mk('n4', 'N4')];
+    assert.deepEqual(sortArticles(jlpt, 'level').map((a) => a.slug), ['n5', 'n4', 'n3', 'n2', 'n1']);
+
+    const topik = [
+      mk('t6', 'TOPIK II-6'),
+      mk('t1', 'TOPIK I-1'),
+      mk('t4', 'topik  ii-4'),
+      mk('t2', 'TOPIK I-2'),
+      mk('t5', 'TOPIK II-5'),
+      mk('t3', 'TOPIK II 3'),
+    ];
+    assert.deepEqual(sortArticles(topik, 'level').map((a) => a.slug), ['t1', 't2', 't3', 't4', 't5', 't6']);
+
+    const hsk = [
+      mk('h6', 'HSK 6'),
+      mk('h2', 'hsk2'),
+      mk('h1', 'HSK 1'),
+      mk('h5', 'HSK 5'),
+      mk('h4', 'HSK  4'),
+      mk('h3', 'HSK 3'),
+    ];
+    assert.deepEqual(sortArticles(hsk, 'level').map((a) => a.slug), ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+    const cefr = [
+      mk('unk', 'Unknown'),
+      mk('c2', 'C2'),
+      mk('a1', 'A1'),
+      mk('b2', 'B2'),
+      mk('none', null),
+      mk('a2', 'A2'),
+      mk('c1', 'C1'),
+      mk('b1', 'B1'),
+    ];
+    assert.deepEqual(
+      sortArticles(cefr, 'level').map((a) => a.slug),
+      ['a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'unk', 'none'],
+    );
+  });
+
   it('renders empty and sorted shelf templates', () => {
     const emptySearch = libraryShelvesHtml([], 'xyz', 'recommended', 'all');
     assert.ok(emptySearch.includes('library-search-clear'));

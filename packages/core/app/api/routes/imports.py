@@ -278,7 +278,8 @@ def _build_import_preview(
     weave: str | None,
     subject: str | None,
 ) -> dict[str, Any]:
-    chosen = resolve_level(level)
+    pair = application.active_pair
+    chosen = resolve_level(level, pair=pair)
     grain = resolve_weave(weave)
     amount = clamp_ratio(ratio, chosen)
     return {
@@ -291,7 +292,7 @@ def _build_import_preview(
             amount,
             grain,
             what=(subject or "article").strip(),
-            pair=application.active_pair,
+            pair=pair,
         ),
     }
 

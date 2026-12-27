@@ -15,7 +15,35 @@ export const SORT_OPTIONS = [
   ['recent', 'Recent'],
 ];
 
-export const LEVEL_RANK = { A1: 1, A2: 2, B1: 3, B2: 4, C1: 5, C2: 6 };
+export const LEVEL_RANK = {
+  A1: 1,
+  A2: 2,
+  B1: 3,
+  B2: 4,
+  C1: 5,
+  C2: 6,
+  N5: 1,
+  N4: 2,
+  N3: 3,
+  N2: 4,
+  N1: 5,
+  'TOPIK I-1': 1,
+  'TOPIK I-2': 2,
+  'TOPIK II-3': 3,
+  'TOPIK II-4': 4,
+  'TOPIK II-5': 5,
+  'TOPIK II-6': 6,
+  'HSK 1': 1,
+  'HSK 2': 2,
+  'HSK 3': 3,
+  'HSK 4': 4,
+  'HSK 5': 5,
+  'HSK 6': 6,
+};
+
+const COMPACT_LEVEL_RANK = Object.fromEntries(
+  Object.entries(LEVEL_RANK).map(([code, rank]) => [code.replace(/[\s_-]+/g, ''), rank]),
+);
 
 export function targetRatioOf(article) {
   const stats = article.stats || {};
@@ -75,8 +103,13 @@ function knownRatioOf(article) {
 }
 
 function levelRankOf(article) {
-  const code = String(article.level || '').trim().toUpperCase().slice(0, 2);
-  return LEVEL_RANK[code] || 99;
+  const normalized = String(article.level || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!normalized) return 99;
+  if (LEVEL_RANK[normalized] !== undefined) return LEVEL_RANK[normalized];
+  const compact = normalized.replace(/[\s_-]+/g, '');
+  if (COMPACT_LEVEL_RANK[compact] !== undefined) return COMPACT_LEVEL_RANK[compact];
+  const leading = normalized.split(/[\s(·—-]+/)[0];
+  return LEVEL_RANK[leading] ?? 99;
 }
 
 function recencyKeyOf(article) {
