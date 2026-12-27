@@ -363,7 +363,7 @@ def test_compile_lexicon_db_deduplicates_ranks_and_writes_atomically(tmp_path: P
         ).fetchall()
         assert rows == [
             ("libro", "book", 2, "ˈliβɾo", "note"),
-            ("Casa", "house (best rank)", 5, rows[1][3], ""),
+            ("Casa", "house (best rank)", 5, rows[1][3], "Penultimate-syllable stress"),
         ]
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         assert meta["schema_version"] == build_lexicons.SCHEMA_VERSION

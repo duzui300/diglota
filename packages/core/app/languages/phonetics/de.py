@@ -27,6 +27,17 @@ _DE_INSEPARABLE_PREFIX_IPA: dict[str, str] = {
 _DE_IEREN_SUFFIXES: tuple[tuple[str, str], ...] = (
     ("ieren", "ˈiːʁən"), ("ierte", "ˈiːɐtə"), ("ierten", "ˈiːɐtən"), ("iert", "ˈiːɐt"),
 )
+_DE_NON_PREFIX_STARTS = (
+    "bei", "beu", "gei", "geu",
+    "berg", "bess", "bett", "gegen", "gestern", "geld", "gelb", "gern", "erde",
+)
+_DE_NON_PREFIX_EXACT = frozenset({"erste", "ersten", "erster", "erstes", "erstens", "erstmal"})
+_DE_SCHEN_DIMINUTIVES = (
+    "häuschen", "häuschens", "mäuschen", "mäuschens", "gläschen", "gläschens",
+    "röschen", "röschens", "döschen", "döschens", "näschen", "näschens",
+    "bläschen", "bläschens", "gräschen", "gräschens", "päuschen", "päuschens",
+    "höschen", "höschens", "lieschen", "lieschens",
+)
 _DE_CHS_PREFIXES = ("wachs", "wechs", "sechs", "fuchs")
 
 _DE_EXCEPTIONS: dict[str, str] = {
@@ -94,6 +105,8 @@ _DE_EXCEPTIONS: dict[str, str] = {
     "fahren": "ˈfaːʁən", "tragen": "ˈtʁaːɡən", "fragen": "ˈfʁaːɡən", "sagen": "ˈzaːɡən",
     "hören": "ˈhøːʁən", "sparen": "ˈʃpaːʁən", "teilen": "ˈtaɪlən",
     "zahlen": "ˈtsaːlən", "holen": "ˈhoːlən", "planen": "ˈplaːnən",
+    "bequem": "bəˈkveːm", "beispiel": "ˈbaɪʃpiːl", "beispiele": "ˈbaɪʃpiːlə",
+    "beispielen": "ˈbaɪʃpiːlən",
 }
 
 _DE_V_VOICED_PREFIXES = (
@@ -151,6 +164,9 @@ def _is_de_long_vowel(word: str, i: int) -> bool:
         # Single final consonant: short in closed monosyllables like 'man', 'mit', 'hat', 'ab'
         return False
     c2 = word[i + 2]
+    # Unstressed -ig- suffix before vowel (e.g. einige, weniger, Genehmigungen) uses short /ɪ/
+    if word[i] == "i" and c1 == "g" and any(c in _DE_VOWELS for c in word[:i]):
+        return False
     # Single consonant followed by vowel -> open syllable -> long vowel
     if c2 in _DE_VOWELS:
         return c1 not in ("x",)
@@ -192,7 +208,7 @@ def _match_de_ch(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | No
 
 def _match_de_context_multi(word: str, i: int, rem: str) -> tuple[str, int] | None:
     """Match position-sensitive ``sp``/``st`` clusters and ``-tion``."""
-    if i == 0 or word[:i] in _DE_INSEPARABLE_PREFIX_IPA:
+    if i == 0:
         cluster = _match_de_prefix_table(rem, _DE_INITIAL_S_CLUSTERS)
         if cluster is not None:
             return cluster
@@ -211,9 +227,19 @@ def _match_de_dehnungs_h(word: str, i: int) -> tuple[str, int] | None:
     return None
 
 
+def _match_de_diminutive(word: str, i: int, rem: str) -> tuple[str, int] | None:
+    """Match German ``-s+chen`` diminutives before unconditional ``sch`` -> ``ʃ``."""
+    if i > 0 and rem in ("sschen", "sschens"):
+        return ("sçən", 6) if rem == "sschen" else ("sçəns", 7)
+    if i >= 3 and rem in ("schen", "schens") and word.endswith(_DE_SCHEN_DIMINUTIVES):
+        return ("sçən", 5) if rem == "schen" else ("sçəns", 6)
+    return None
+
+
 def _match_de_multi(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
     return (
-        _match_de_prefix_table(rem, _DE_STATIC_MULTI)
+        _match_de_diminutive(word, i, rem)
+        or _match_de_prefix_table(rem, _DE_STATIC_MULTI)
         or _match_de_ch(word, i, rem, prev)
         or _match_de_context_multi(word, i, rem)
         or _match_de_prefix_table(rem, _DE_DIPHTHONGS)
@@ -221,11 +247,11 @@ def _match_de_multi(word: str, i: int, rem: str, prev: str) -> tuple[str, int] |
     )
 
 
-def _transcribe_de_vowel(word: str, i: int, nxt: str) -> str:
+def _transcribe_de_vowel(word: str, i: int, nxt: str, *, has_prev_vowel: bool = True) -> str:
     """Transcribe a single German vowel at ``word[i]``."""
     ch = word[i]
     n = len(word)
-    if ch == "e" and i + 1 < n and nxt in "rnlms" and i > 0 and i >= n - 2:
+    if has_prev_vowel and ch == "e" and i + 1 < n and nxt in "rnlms" and i > 0 and i >= n - 2:
         return "ə"
     if _is_de_long_vowel(word, i):
         return _DE_LONG_VOWEL[ch]
@@ -300,8 +326,9 @@ def _transcribe_de_segment(word: str) -> str:
             continue
 
         if ch in _DE_VOWELS:
+            had_vowel = has_vowel
             has_vowel = True
-            out.append(_transcribe_de_vowel(word, i, nxt))
+            out.append(_transcribe_de_vowel(word, i, nxt, has_prev_vowel=had_vowel))
             i += 1
             continue
 
@@ -320,7 +347,19 @@ def _count_ipa_syllables(ipa: str) -> int:
     return sum(1 for ch in cleaned if ch in "aeiouyɛɔɪʊʏøœəɐV")
 
 
-def _transcribe_german_word(word: str) -> str:
+def _is_valid_de_prefix_split(word: str, rest: str) -> bool:
+    """Guard against diphthong splits, non-prefix stems, and impossible consonant onsets."""
+    if word in _DE_NON_PREFIX_EXACT or word.startswith(_DE_NON_PREFIX_STARTS):
+        return False
+    if not any(c in _DE_VOWELS for c in rest):
+        return False
+    if len(rest) >= 2 and rest[0] not in _DE_VOWELS and rest[1] not in _DE_VOWELS:
+        if rest[0] == rest[1] or rest[0] == "r":
+            return False
+    return True
+
+
+def _transcribe_german_word(word: str, *, allow_prefix: bool = True) -> str:
     if not word:
         return ""
     if word in _DE_EXCEPTIONS:
@@ -330,15 +369,16 @@ def _transcribe_german_word(word: str) -> str:
         parts = [_transcribe_german_word(p) for p in word.split("-") if p]
         return " ".join(parts)
 
-    # Check inseparable prefix (only when remainder has a vowel and >= 3 chars)
-    for pref in _DE_INSEPARABLE_PREFIXES:
-        if word.startswith(pref) and len(word) - len(pref) >= 3:
-            rest = word[len(pref) :]
-            if any(c in _DE_VOWELS for c in rest):
-                rest_ipa = _transcribe_german_word(rest)
-                if rest_ipa and not rest_ipa.startswith("ˈ"):
-                    rest_ipa = "ˈ" + rest_ipa
-                return _DE_INSEPARABLE_PREFIX_IPA[pref] + rest_ipa
+    # Check inseparable prefix at most once per word
+    if allow_prefix:
+        for pref in _DE_INSEPARABLE_PREFIXES:
+            if word.startswith(pref) and len(word) - len(pref) >= 3:
+                rest = word[len(pref) :]
+                if _is_valid_de_prefix_split(word, rest):
+                    rest_ipa = _transcribe_german_word(rest, allow_prefix=False)
+                    if rest_ipa and not rest_ipa.startswith("ˈ"):
+                        rest_ipa = "ˈ" + rest_ipa
+                    return _DE_INSEPARABLE_PREFIX_IPA[pref] + rest_ipa
 
     # Check -ieren / -iert verb stress
     for suf, suf_ipa in _DE_IEREN_SUFFIXES:

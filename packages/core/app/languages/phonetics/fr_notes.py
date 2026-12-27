@@ -87,6 +87,28 @@ def _silent_letter_cue(word: str, ipa_body: str) -> str | None:
     return None
 
 
+def _monosyllable_cue(word: str, ipa_body: str) -> str:
+    if "eau" in word and "o" in ipa_body:
+        return "eau pronounced /o/"
+    if word == "fils":
+        return "silent l; pronounced final s"
+    if word.endswith("s") and ipa_body.endswith("s"):
+        return "pronounced final s"
+    if "oi" in word and "wa" in ipa_body:
+        return "oi pronounced /wa/"
+    if "ou" in word and "u" in ipa_body:
+        return "ou pronounced /u/"
+    if "au" in word and "o" in ipa_body:
+        return "au pronounced /o/"
+    if "ch" in word and "ʃ" in ipa_body:
+        return "ch pronounced /ʃ/"
+    if "œ" in ipa_body or "ø" in ipa_body:
+        return "rounded front vowel"
+    if "ʒ" in ipa_body:
+        return "soft /ʒ/ consonant"
+    return "clear single syllable"
+
+
 def french_pronunciation_note(text: str | None) -> str | None:
     """Return a concise (<= 12 words) deterministic French pronunciation cue."""
     if not text or not isinstance(text, str):
@@ -123,8 +145,10 @@ def french_pronunciation_note(text: str | None) -> str | None:
             cues.append("uvular r")
 
     syllables = len(_IPA_VOWEL_RE.findall(ipa_body))
-    if syllables >= 2 or not cues:
+    if syllables >= 2:
         cues.append("final-syllable stress")
+    elif not cues:
+        cues.append(_monosyllable_cue(primary, ipa_body))
 
     note = "; ".join(cues)
     if not note:
