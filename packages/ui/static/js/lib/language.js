@@ -12,6 +12,7 @@ export {
   baseName,
   baseTextAttrs,
   ensureLanguagePairDetails,
+  findPairById,
   getAllSupportedPairs,
   getAvailablePairs,
   getAvailableProfiles,

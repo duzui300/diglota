@@ -4,7 +4,7 @@ import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { onSwitchToPaste } from '../lib/events.js';
 import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
-import { baseName, getAllSupportedPairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
+import { baseName, findPairById, getAllSupportedPairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
 import { openModal } from '../components/overlays.js';
 import { updateJob } from '../components/jobs.js';
 import {
@@ -24,7 +24,6 @@ import {
 } from './import-file.js';
 import {
   createPreflightRunner,
-  findPairById,
   primaryLangSubtag,
   renderPreflightResult,
 } from './import-preflight.js';
@@ -202,16 +201,21 @@ function applyImportMode(mode) {
   if (focus && !focus.value) focus.focus();
 }
 
-function wirePairSelector(preflightState, resetSubmitButton, { fileCtrl = null, runPreflight = null } = {}) {
+function createPairSwitcher(
+  preflightState,
+  resetSubmitButton,
+  { getFileCtrl = () => null, getRunPreflight = () => null } = {},
+) {
   const pairSelect = $('#import-pair-select');
-  if (!pairSelect) return;
-  pairSelect.addEventListener('change', async () => {
-    const fromPreflight = pairSelect.dataset?.switchSource === 'preflight';
-    if (pairSelect.dataset) delete pairSelect.dataset.switchSource;
+
+  const switchImportPair = async (nextPairId, { source = 'select' } = {}) => {
+    if (!pairSelect || !nextPairId) return;
+    const fromPreflight = source === 'preflight';
     const pairSelectHadFocus = typeof document !== 'undefined' && document.activeElement === pairSelect;
+    pairSelect.value = nextPairId;
     pairSelect.disabled = true;
     try {
-      await switchLanguagePair(pairSelect.value);
+      await switchLanguagePair(nextPairId);
       invalidateImportOptions();
       const nextOptions = await loadImportOptions();
       const controlsHost = $('#import-controls-host');
@@ -221,15 +225,19 @@ function wirePairSelector(preflightState, resetSubmitButton, { fileCtrl = null, 
       }
       applyImportMode(importMode);
       resetSubmitButton();
-      fileCtrl?.refreshPairState?.();
+      getFileCtrl()?.refreshPairState?.();
       if (preflightState.lastData) {
         const lastMode = preflightState.lastData.mode;
         const shouldReinspect = lastMode === 'link'
           || (lastMode === 'paste' && Boolean($('#import-source-url')?.value.trim()));
+        const runPreflight = getRunPreflight();
         if (shouldReinspect && typeof runPreflight === 'function') {
           await runPreflight(lastMode);
         } else {
-          renderPreflightResult(lastMode, preflightState.lastData.inspected, { silent: true });
+          renderPreflightResult(lastMode, preflightState.lastData.inspected, {
+            silent: true,
+            onSwitchPair: (pairId) => switchImportPair(pairId, { source: 'preflight' }),
+          });
         }
       }
       announce(`Active language pair switched to ${pairLabel(getLanguagePair())}`);
@@ -249,7 +257,13 @@ function wirePairSelector(preflightState, resetSubmitButton, { fileCtrl = null, 
         }
       }
     }
-  });
+  };
+
+  if (pairSelect) {
+    pairSelect.addEventListener('change', () => switchImportPair(pairSelect.value, { source: 'select' }));
+  }
+
+  return (pairId) => switchImportPair(pairId, { source: 'preflight' });
 }
 
 function validateImportInput(fileCtrl) {
@@ -432,12 +446,22 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   };
 
   activeResetSubmitButton = resetSubmitButton;
+  let runPreflight = null;
+  const onSwitchPair = createPairSwitcher(preflightState, resetSubmitButton, {
+    getFileCtrl: () => fileCtrl,
+    getRunPreflight: () => runPreflight,
+  });
   fileCtrl = createFileImportController({ applyImportMode, resetSubmitButton, findPairById });
-  const runPreflight = createPreflightRunner({ preflightState, applyImportMode, resetSubmitButton, isFileBlocked });
+  runPreflight = createPreflightRunner({
+    preflightState,
+    applyImportMode,
+    resetSubmitButton,
+    isFileBlocked,
+    onSwitchPair,
+  });
 
   $('#import-preview-btn')?.addEventListener('click', () => runPreflight('link'));
   $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
-  wirePairSelector(preflightState, resetSubmitButton, { fileCtrl, runPreflight });
 
   $$('[data-way]').forEach((button) => button.addEventListener('click', () => {
     applyImportMode(button.dataset.way);

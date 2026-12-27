@@ -4,13 +4,21 @@ import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
-import { getLanguagePair, pairLabel } from '../lib/language.js';
+import { getLanguagePair } from '../lib/language.js';
+import { buildShareWarnings } from '../lib/share-warnings.js';
+import {
+  buildChapterOptionsHtml,
+  buildChapterSelectionModel,
+  buildDiglotCalloutModel,
+  buildFileStatusText,
+  MAX_TEXT_CHARS,
+  MAX_TITLE_CHARS,
+  MAX_URL_CHARS,
+  MIN_SOURCE_WORDS,
+} from '../lib/import-view-models.js';
 import { closeModal } from '../components/overlays.js';
-import { buildShareWarnings } from './share-modal.js';
-import { MAX_TEXT_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS } from './import-preflight.js';
 
-export const MIN_SOURCE_WORDS = 120;
-export { MAX_TEXT_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS };
+export { MAX_TEXT_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS, MIN_SOURCE_WORDS };
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -56,57 +64,7 @@ export async function doOfflineDiglotImport(
   }
 }
 
-function paintDiglotCallout(diglotCallout, inspectedShare, rawText, findPairById, { silent = false } = {}) {
-  if (!diglotCallout) return;
-  if (!inspectedShare?.ok) {
-    diglotCallout.hidden = true;
-    diglotCallout.innerHTML = '';
-    return;
-  }
-  const lessonPairId = inspectedShare.language_pair || null;
-  const lessonPair = lessonPairId ? findPairById(lessonPairId) : null;
-  const activePair = getLanguagePair();
-  const isCrossPair = Boolean(lessonPairId && lessonPairId !== activePair.id);
-  const lessonPairName = lessonPair ? pairLabel(lessonPair) : (lessonPairId || '');
-  const warningsHtml = buildShareWarnings(inspectedShare, {
-    isCrossPair,
-    lessonPairName,
-    activePair,
-  });
-
-  diglotCallout.hidden = false;
-  diglotCallout.innerHTML = `
-    <div class="diglot-offline-banner">
-      <div>
-        <strong>Ready-made lesson detected${lessonPairName ? ` (${escapeHtml(lessonPairName)})` : ''}.</strong>
-        <span class="small muted">${isCrossPair
-          ? `This lesson uses ${escapeHtml(lessonPairName)}. Import and switch pairs so it appears in your library right away.`
-          : 'Import directly into your library with no AI model needed.'}</span>
-      </div>
-      <div class="row" style="gap:6px">
-        ${isCrossPair
-          ? `<button type="button" class="btn primary sm" id="import-diglot-switch">Import &amp; switch to ${escapeHtml(lessonPairName)}</button>
-             <button type="button" class="btn sm" id="import-diglot-direct">Import only</button>`
-          : '<button type="button" class="btn primary sm" id="import-diglot-direct">Import offline</button>'}
-      </div>
-    </div>
-    ${warningsHtml}`;
-
-  if (!silent) {
-    const summaryParts = [
-      isCrossPair
-        ? `Ready-made lesson detected${lessonPairName ? ` (${lessonPairName})` : ''}. This lesson uses ${lessonPairName}. Import and switch pairs so it appears in your library right away.`
-        : `Ready-made lesson detected${lessonPairName ? ` (${lessonPairName})` : ''}. Import directly into your library with no AI model needed.`,
-    ];
-    if (inspectedShare.intact === false) {
-      summaryParts.push('This lesson was edited after export.');
-    }
-    if (inspectedShare.duplicate?.title) {
-      summaryParts.push(`Already in your library: matches ${inspectedShare.duplicate.title}.`);
-    }
-    announce(summaryParts.join(' '), { politeness: 'polite' });
-  }
-
+function bindDiglotCalloutActions(diglotCallout, rawText, lessonPairId) {
   const switchBtn = $('#import-diglot-switch', diglotCallout);
   if (switchBtn) {
     switchBtn.addEventListener('click', () => {
@@ -125,6 +83,31 @@ function paintDiglotCallout(diglotCallout, inspectedShare, rawText, findPairById
   if (dupLink) {
     dupLink.addEventListener('click', () => closeModal());
   }
+}
+
+function clearDiglotCallout(diglotCallout) {
+  if (!diglotCallout) return;
+  diglotCallout.hidden = true;
+  diglotCallout.innerHTML = '';
+}
+
+function paintDiglotCallout(diglotCallout, inspectedShare, rawText, findPairById, { silent = false } = {}) {
+  if (!diglotCallout) return;
+  const model = buildDiglotCalloutModel(inspectedShare, {
+    activePair: getLanguagePair(),
+    findPairById,
+    renderWarnings: buildShareWarnings,
+  });
+  if (!model) {
+    clearDiglotCallout(diglotCallout);
+    return;
+  }
+  diglotCallout.hidden = false;
+  diglotCallout.innerHTML = model.html;
+  if (!silent) {
+    announce(model.announcement, { politeness: 'polite' });
+  }
+  bindDiglotCalloutActions(diglotCallout, rawText, model.lessonPairId);
 }
 
 async function renderDiglotCallout(
@@ -149,8 +132,7 @@ async function renderDiglotCallout(
   if (!inspectedShare?.ok) {
     state.inspectedShare = null;
     state.inspectedShareText = '';
-    diglotCallout.hidden = true;
-    diglotCallout.innerHTML = '';
+    clearDiglotCallout(diglotCallout);
     return;
   }
   state.inspectedShare = inspectedShare;
@@ -160,14 +142,7 @@ async function renderDiglotCallout(
 
 function populateChapterOptions(chapterSelect, chapterField, chapters) {
   if (chapters.length > 1 && chapterSelect && chapterField) {
-    chapterSelect.innerHTML = chapters.map((ch, i) => {
-      const w = Number(ch.words || 0);
-      const charCount = String(ch.text || '').length;
-      const statusTag = charCount > MAX_TEXT_CHARS
-        ? ' — too long'
-        : (w < MIN_SOURCE_WORDS ? ' — too short' : '');
-      return `<option value="${i}">Chapter ${i + 1}: ${escapeHtml(ch.title)} (${w.toLocaleString()} words${statusTag})</option>`;
-    }).join('');
+    chapterSelect.innerHTML = buildChapterOptionsHtml(chapters);
     chapterField.hidden = false;
   } else if (chapterField) {
     chapterField.hidden = true;
@@ -206,77 +181,52 @@ function ensureChapterDescribedBy(chapterSelect, chapterPreview) {
   }
 }
 
-function selectChapterFromState(state, idx, { dropzone = null, chapterSelect, chapterPreview, resetSubmitButton }) {
-  const chapters = state.extractedDoc?.chapters;
-  if (!chapters || !chapters.length) return;
-  const chapter = chapters[idx] || chapters[0];
-  const isMultiChapter = chapters.length > 1;
-  state.selectedChapterText = chapter.text || '';
-  const words = Number(chapter.words || 0);
-  const charCount = state.selectedChapterText.length;
-  state.chapterTooLong = charCount > MAX_TEXT_CHARS;
-  state.chapterTooShort = !state.chapterTooLong && words < MIN_SOURCE_WORDS;
-  const titleInput = $('#import-title');
-  if (titleInput) {
-    const rawTitle = isMultiChapter
-      ? `${state.extractedDoc.title}: ${chapter.title}`
-      : (chapter.title || state.extractedDoc.title || '');
-    titleInput.value = rawTitle.slice(0, MAX_TITLE_CHARS);
+function setElementAriaInvalid(el, invalid) {
+  if (!el) return;
+  if (invalid) {
+    if (typeof el.setAttribute === 'function') el.setAttribute('aria-invalid', 'true');
+  } else if (typeof el.removeAttribute === 'function') {
+    el.removeAttribute('aria-invalid');
   }
-  if (state.chapterTooLong || state.chapterTooShort) {
-    const actionHint = state.chapterTooLong
-      ? (isMultiChapter ? 'Pick another chapter.' : 'Split the file into smaller parts.')
-      : (isMultiChapter ? 'Pick another chapter.' : 'Choose a longer file.');
-    const warningText = state.chapterTooLong
-      ? `Too long to weave (${charCount.toLocaleString()} characters — maximum ${MAX_TEXT_CHARS.toLocaleString()} characters allowed). ${actionHint}`
-      : `Too short to weave (${words.toLocaleString()} words — minimum ${MIN_SOURCE_WORDS} words required). ${actionHint}`;
-    if (chapterPreview) {
-      chapterPreview.hidden = false;
-      chapterPreview.innerHTML = `<span class="import-chapter-warn">${escapeHtml(warningText)}</span>`;
-    }
-    const invalidTarget = isMultiChapter ? chapterSelect : dropzone;
-    const otherTarget = isMultiChapter ? dropzone : chapterSelect;
-    if (invalidTarget && typeof invalidTarget.setAttribute === 'function') {
-      invalidTarget.setAttribute('aria-invalid', 'true');
-    }
-    if (otherTarget && typeof otherTarget.removeAttribute === 'function') {
-      otherTarget.removeAttribute('aria-invalid');
-    }
+}
+
+function applyChapterValidity(model, els) {
+  const { dropzone, chapterSelect, chapterPreview } = els;
+  if (model.isBlocked) {
+    setElementAriaInvalid(chapterSelect, model.isMultiChapter);
+    setElementAriaInvalid(dropzone, !model.isMultiChapter);
     ensureChapterDescribedBy(chapterSelect, chapterPreview);
-    if (!isMultiChapter) ensureChapterDescribedBy(dropzone, chapterPreview);
-    announce(warningText, { politeness: 'assertive' });
-  } else {
-    if (chapterSelect && typeof chapterSelect.removeAttribute === 'function') {
-      chapterSelect.removeAttribute('aria-invalid');
-    }
-    if (dropzone && typeof dropzone.removeAttribute === 'function') {
-      dropzone.removeAttribute('aria-invalid');
-    }
-    ensureChapterDescribedBy(chapterSelect, chapterPreview);
-    if (chapterPreview) {
-      chapterPreview.hidden = false;
-      chapterPreview.textContent = chapter.preview
-        ? `${words.toLocaleString()} words — ${chapter.preview}`
-        : `${words.toLocaleString()} words`;
-    }
+    if (!model.isMultiChapter) ensureChapterDescribedBy(dropzone, chapterPreview);
+    return;
+  }
+  setElementAriaInvalid(chapterSelect, false);
+  setElementAriaInvalid(dropzone, false);
+  ensureChapterDescribedBy(chapterSelect, chapterPreview);
+}
+
+function selectChapterFromState(state, idx, els, resetSubmitButton) {
+  const model = buildChapterSelectionModel(state.extractedDoc, idx);
+  if (!model) return;
+  state.selectedChapterText = model.selectedText;
+  state.chapterTooLong = model.tooLong;
+  state.chapterTooShort = model.tooShort;
+  if (els.titleInput) els.titleInput.value = model.title;
+  if (els.chapterPreview) {
+    els.chapterPreview.hidden = false;
+    if (model.isBlocked) els.chapterPreview.innerHTML = model.previewHtml;
+    else els.chapterPreview.textContent = model.previewText;
+  }
+  applyChapterValidity(model, els);
+  if (model.announcement) {
+    announce(model.announcement, { politeness: 'assertive' });
   }
   resetSubmitButton();
 }
 
-async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById }) {
-  if (!chosen) return;
-  if (state.abortController) {
-    try { state.abortController.abort(); } catch {}
-    state.abortController = null;
-  }
-  const seq = ++state.fileSeq;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  state.abortController = controller;
-  const isCurrent = () => state.fileSeq === seq;
-
+function resetExtractionState(state, els, chosen, { applyImportMode, resetSubmitButton }) {
   applyImportMode('file');
-  clearFieldError(els.dropzone, $('#import-file-error'));
-  clearFieldError(els.chapterSelect, $('#import-file-error'));
+  clearFieldError(els.dropzone, els.fileError);
+  clearFieldError(els.chapterSelect, els.fileError);
   ensureChapterDescribedBy(els.chapterSelect, els.chapterPreview);
   if (els.chapterPreview) {
     els.chapterPreview.hidden = true;
@@ -290,12 +240,57 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
   state.inspectedShareText = '';
   resetSubmitButton();
   if (els.chapterField) els.chapterField.hidden = true;
-  if (els.diglotCallout) { els.diglotCallout.hidden = true; els.diglotCallout.innerHTML = ''; }
+  clearDiglotCallout(els.diglotCallout);
   if (els.fileStatus) {
     els.fileStatus.setAttribute?.('aria-live', 'polite');
     els.fileStatus.innerHTML = `<span class="spinner" aria-hidden="true"></span> reading ${escapeHtml(chosen.name)}…`;
   }
+}
 
+function startExtractionRequest(state) {
+  if (state.abortController) {
+    try { state.abortController.abort(); } catch {}
+    state.abortController = null;
+  }
+  const seq = ++state.fileSeq;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  state.abortController = controller;
+  return { controller, isCurrent: () => state.fileSeq === seq };
+}
+
+function looksLikeDiglotDocument(data, rawText) {
+  if (data.is_diglot) return true;
+  return data.kind === 'md' && (rawText.includes('diglot/1') || /^##\s+Read\b/m.test(rawText));
+}
+
+async function applyExtractedDocument(data, chosen, state, els, { resetSubmitButton, findPairById, signal, isCurrent }) {
+  state.extractedDoc = data;
+  const chapters = data.chapters || [];
+  if (!chapters.length) throw new Error('No readable text found in that file.');
+  if (els.fileStatus) {
+    els.fileStatus.textContent = buildFileStatusText(chosen.name, chapters);
+  }
+  populateChapterOptions(els.chapterSelect, els.chapterField, chapters);
+  selectChapterFromState(state, 0, els, resetSubmitButton);
+  const rawText = chapters[0].text || '';
+  if (els.diglotCallout && looksLikeDiglotDocument(data, rawText)) {
+    await renderDiglotCallout(els.diglotCallout, rawText, state, findPairById, { signal, isCurrent });
+  }
+}
+
+function handleFileExtractionError(err, els, isCurrent) {
+  if (err?.name === 'AbortError' || !isCurrent()) return;
+  if (els.fileStatus) {
+    els.fileStatus.setAttribute?.('aria-live', 'off');
+    els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
+  }
+  toast(err.message, 'err');
+}
+
+async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById }) {
+  if (!chosen) return;
+  const { controller, isCurrent } = startExtractionRequest(state);
+  resetExtractionState(state, els, chosen, { applyImportMode, resetSubmitButton });
   try {
     const content_base64 = arrayBufferToBase64(await chosen.arrayBuffer());
     if (!isCurrent()) return;
@@ -305,43 +300,33 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
       body: { filename: chosen.name, content_base64 },
     });
     if (!isCurrent()) return;
-    state.extractedDoc = data;
-    const chapters = data.chapters || [];
-    if (!chapters.length) throw new Error('No readable text found in that file.');
-
-    const totalWords = chapters.reduce((sum, ch) => sum + Number(ch.words || 0), 0);
-    if (els.fileStatus) {
-      els.fileStatus.textContent = chapters.length > 1
-        ? `${chosen.name} (${chapters.length} chapters, ${totalWords.toLocaleString()} words)`
-        : `${chosen.name} (${totalWords.toLocaleString()} words)`;
-    }
-    populateChapterOptions(els.chapterSelect, els.chapterField, chapters);
-    selectChapterFromState(state, 0, {
-      dropzone: els.dropzone,
-      chapterSelect: els.chapterSelect,
-      chapterPreview: els.chapterPreview,
+    await applyExtractedDocument(data, chosen, state, els, {
       resetSubmitButton,
+      findPairById,
+      signal: controller?.signal || null,
+      isCurrent,
     });
-
-    const rawText = chapters[0].text || '';
-    const looksDiglot = Boolean(data.is_diglot)
-      || (data.kind === 'md' && (rawText.includes('diglot/1') || /^##\s+Read\b/m.test(rawText)));
-    if (looksDiglot && els.diglotCallout) {
-      await renderDiglotCallout(els.diglotCallout, rawText, state, findPairById, {
-        signal: controller?.signal || null,
-        isCurrent,
-      });
-    }
   } catch (err) {
-    if (err?.name === 'AbortError' || !isCurrent()) return;
-    if (els.fileStatus) {
-      els.fileStatus.setAttribute?.('aria-live', 'off');
-      els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
-    }
-    toast(err.message, 'err');
+    handleFileExtractionError(err, els, isCurrent);
   } finally {
     if (state.abortController === controller) state.abortController = null;
   }
+}
+
+function wireDropzoneControls(els, onFile) {
+  if (!els.dropzone || !els.fileInput) return;
+  els.dropzone.addEventListener('click', () => els.fileInput.click());
+  els.dropzone.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      els.fileInput.click();
+    }
+  });
+  els.fileInput.addEventListener('change', () => {
+    const chosen = els.fileInput.files && els.fileInput.files[0];
+    if (chosen) onFile(chosen);
+  });
+  wireDragAndDrop(els.dropzone, els.form, onFile);
 }
 
 export function createFileImportController({ applyImportMode, resetSubmitButton, findPairById }) {
@@ -349,10 +334,13 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     dropzone: $('#import-dropzone'),
     fileInput: $('#import-file-input'),
     fileStatus: $('#import-file-status'),
+    fileError: $('#import-file-error'),
     chapterField: $('#import-chapter-field'),
     chapterSelect: $('#import-chapter'),
     chapterPreview: $('#import-chapter-preview'),
     diglotCallout: $('#import-diglot-callout'),
+    titleInput: $('#import-title'),
+    form: $('#import-form'),
   };
   const state = {
     extractedDoc: null,
@@ -368,29 +356,11 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
 
   if (els.chapterSelect) {
     els.chapterSelect.addEventListener('change', () => {
-      clearFieldError(els.chapterSelect, $('#import-file-error'));
-      selectChapterFromState(state, Number(els.chapterSelect.value) || 0, {
-        dropzone: els.dropzone,
-        chapterSelect: els.chapterSelect,
-        chapterPreview: els.chapterPreview,
-        resetSubmitButton,
-      });
+      clearFieldError(els.chapterSelect, els.fileError);
+      selectChapterFromState(state, Number(els.chapterSelect.value) || 0, els, resetSubmitButton);
     });
   }
-  if (els.dropzone && els.fileInput) {
-    els.dropzone.addEventListener('click', () => els.fileInput.click());
-    els.dropzone.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        els.fileInput.click();
-      }
-    });
-    els.fileInput.addEventListener('change', () => {
-      const chosen = els.fileInput.files && els.fileInput.files[0];
-      if (chosen) onFile(chosen);
-    });
-    wireDragAndDrop(els.dropzone, $('#import-form'), onFile);
-  }
+  wireDropzoneControls(els, onFile);
 
   return {
     dropzone: els.dropzone,

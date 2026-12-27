@@ -274,6 +274,15 @@ export function getLanguagePair() {
   return activePair;
 }
 
+export function findPairById(pairId) {
+  const id = normalizeCode(pairId);
+  if (!id) return null;
+  const hit = getAllSupportedPairs().find((p) => normalizeCode(p?.id) === id);
+  if (hit) return hit;
+  const active = getLanguagePair();
+  return active && normalizeCode(active.id) === id ? active : null;
+}
+
 export function resolveLanguagePair(pairOrId, { fallback = activePair } = {}) {
   if (!pairOrId) return fallback;
   if (typeof pairOrId === 'object' && pairOrId.base && pairOrId.target) return pairOrId;
