@@ -4,16 +4,23 @@ import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import { api } from '../../lib/api.js';
 import { KOKORO_BROWSER_VOICES } from '../../lib/browser-neural-tts.js';
 import {
+  baseCode,
   baseName,
   buildBrowserVoiceGroups,
   getPreferOnlineBrowserVoices,
   getVoiceOverride,
   partitionVoicesFor,
   setPreferOnlineBrowserVoices,
+  targetCode,
   targetName,
 } from '../../lib/language.js';
 import { clearPrefetchCache, effectiveProviderForRole, ensureVoicesLoaded, refreshVoices } from '../../lib/speech.js';
-import { DEFAULT_REMOTE_VOICES, browserAutoLabel, fillGroupedSelect } from '../../lib/voice-picker.js';
+import {
+  DEFAULT_REMOTE_VOICES,
+  browserAutoLabel,
+  buildNeuralVoiceSelectOptions,
+  fillGroupedSelect,
+} from '../../lib/voice-picker.js';
 import { getKokoroPairSupport } from './neural-panel.js';
 import { isRemoteProvider, setTtsTestResult } from './presets.js';
 
@@ -188,23 +195,41 @@ async function populateBrowserNeuralSelects({ targetSel, baseSel, noteEl, active
   const support = getKokoroPairSupport(activePair);
   updateNeuralVoiceNote(noteEl, support, activePair);
 
-  const flatOptions = KOKORO_BROWSER_VOICES.map((v) => ({
-    value: v.id,
-    label: v.lang ? `${v.name} (${v.lang})` : v.name,
-  }));
   const needsBrowserVoices = !support.targetSupported || !support.baseSupported;
   const browserVoices = needsBrowserVoices
     ? await loadBrowserVoicesForFallback(waitForVoices, timeoutMs)
     : [];
 
   if (support.targetSupported) {
-    fillGroupedSelect(targetSel, { autoLabel: 'Auto (language-matched Kokoro)', flatOptions }, savedTarget);
+    fillGroupedSelect(
+      targetSel,
+      {
+        autoLabel: 'Auto (language-matched Kokoro)',
+        ...buildNeuralVoiceSelectOptions(KOKORO_BROWSER_VOICES, {
+          langCode: targetCode(activePair),
+          langLabel: targetName(activePair),
+          provider: 'browser_neural',
+        }),
+      },
+      savedTarget,
+    );
   } else {
     fillBrowserRoleSelect(targetSel, browserVoices, 'target', activePair, savedTarget);
   }
 
   if (support.baseSupported) {
-    fillGroupedSelect(baseSel, { autoLabel: 'Auto (language-matched Kokoro)', flatOptions }, savedBase);
+    fillGroupedSelect(
+      baseSel,
+      {
+        autoLabel: 'Auto (language-matched Kokoro)',
+        ...buildNeuralVoiceSelectOptions(KOKORO_BROWSER_VOICES, {
+          langCode: baseCode(activePair),
+          langLabel: baseName(activePair),
+          provider: 'browser_neural',
+        }),
+      },
+      savedBase,
+    );
   } else {
     fillBrowserRoleSelect(baseSel, browserVoices, 'base', activePair, savedBase);
   }
@@ -266,12 +291,30 @@ export async function populateVoiceSelects(
 
   updateRemoteVoiceNote(noteEl, probe);
   const serverList = Array.isArray(remoteVoices) && remoteVoices.length ? remoteVoices : DEFAULT_REMOTE_VOICES;
-  const flatOptions = serverList.map((v) => ({
-    value: v.id || v.name,
-    label: v.lang ? `${v.name || v.id} (${v.lang})` : (v.name || v.id),
-  }));
-  fillGroupedSelect(targetSel, { autoLabel: 'Auto (language-matched)', flatOptions }, savedTarget);
-  fillGroupedSelect(baseSel, { autoLabel: 'Auto (language-matched)', flatOptions }, savedBase);
+  fillGroupedSelect(
+    targetSel,
+    {
+      autoLabel: 'Auto (language-matched)',
+      ...buildNeuralVoiceSelectOptions(serverList, {
+        langCode: targetCode(activePair),
+        langLabel: targetName(activePair),
+        provider,
+      }),
+    },
+    savedTarget,
+  );
+  fillGroupedSelect(
+    baseSel,
+    {
+      autoLabel: 'Auto (language-matched)',
+      ...buildNeuralVoiceSelectOptions(serverList, {
+        langCode: baseCode(activePair),
+        langLabel: baseName(activePair),
+        provider,
+      }),
+    },
+    savedBase,
+  );
   return serverList;
 }
 

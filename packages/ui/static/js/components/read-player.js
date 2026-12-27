@@ -15,16 +15,19 @@ import {
 } from '../lib/browser-neural-tts.js';
 import {
   DEFAULT_REMOTE_VOICES,
+  buildNeuralVoiceSelectOptions,
   engineLabelFor,
   fillGroupedSelect,
 } from '../lib/voice-picker.js';
 import {
+  baseCode,
   baseName,
   buildBrowserVoiceGroups,
   getVoiceOverride,
   isOnlineBrowserVoice,
   partitionVoicesFor,
   setVoiceOverride,
+  targetCode,
   targetName,
 } from '../lib/language.js';
 import {
@@ -140,20 +143,20 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
 
   if (provider !== 'browser') {
     const engineLabel = engineLabelFor(provider);
+    const langCode = isBase ? baseCode(pair) : targetCode(pair);
     const list = ttsConfig.remoteVoices.length
       ? ttsConfig.remoteVoices
       : (provider === 'browser_neural' ? KOKORO_BROWSER_VOICES : DEFAULT_REMOTE_VOICES);
-    const flatOptions = list
-      .map((v) => {
-        const id = String(v.id || v.name || '').trim();
-        return id ? { value: id, label: `${engineLabel}: ${v.name || id}` } : null;
-      })
-      .filter(Boolean);
     fillGroupedSelect(
       select,
       {
         autoLabel: `${engineLabel}: Auto`,
-        flatOptions,
+        ...buildNeuralVoiceSelectOptions(list, {
+          langCode,
+          langLabel,
+          provider,
+          labelPrefix: `${engineLabel}: `,
+        }),
         allowUnknown: false,
       },
       savedVoice,

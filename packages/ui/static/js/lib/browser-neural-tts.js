@@ -39,6 +39,16 @@ const KOKORO_BROWSER_VOICE_PREFIXES = new Set([
   'ef', 'em', 'ff', 'fm', 'hf', 'hm', 'if', 'im', 'pf', 'pm',
 ]);
 
+const KOKORO_LANG_BY_PREFIX_CHAR = Object.freeze({
+  a: 'en',
+  b: 'en',
+  e: 'es',
+  f: 'fr',
+  h: 'hi',
+  i: 'it',
+  p: 'pt',
+});
+
 let worker = null;
 let workerFactory = null;
 let reqSeq = 0;
@@ -91,18 +101,35 @@ export function setBrowserNeuralWorkerFactory(factory) {
   workerFactory = typeof factory === 'function' ? factory : null;
 }
 
+function normalizeKokoroLangCode(lang) {
+  return String(lang || '').trim().toLowerCase().replace('_', '-').split('-')[0];
+}
+
 export function isKokoroBrowserVoiceSupported(voice) {
   const prefix = String(voice || '').trim().slice(0, 2).toLowerCase();
   return KOKORO_BROWSER_VOICE_PREFIXES.has(prefix);
 }
 
+export function kokoroVoiceLang(voice) {
+  if (!isKokoroBrowserVoiceSupported(voice)) return '';
+  const first = String(voice || '').trim().charAt(0).toLowerCase();
+  return KOKORO_LANG_BY_PREFIX_CHAR[first] || '';
+}
+
 export function defaultKokoroVoiceForLang(lang) {
-  const code = String(lang || '').trim().toLowerCase().replace('_', '-').split('-')[0];
+  const code = normalizeKokoroLangCode(lang);
   return (code && KOKORO_LANG_DEFAULTS[code]) || '';
 }
 
 export function isKokoroLangSupported(lang) {
   return Boolean(defaultKokoroVoiceForLang(lang));
+}
+
+export function isKokoroVoiceCompatibleWithLang(voice, lang) {
+  if (!isKokoroBrowserVoiceSupported(voice)) return false;
+  const code = normalizeKokoroLangCode(lang);
+  if (!code) return true;
+  return kokoroVoiceLang(voice) === code;
 }
 
 const KOKORO_CACHE_MARKER_KEY = 'diglot.kokoroCachedModel';
@@ -590,19 +617,35 @@ export async function synthesizeBrowserNeural(
     throw new Error('Text to synthesize must not be empty.');
   }
   const requestedVoice = String(voice || '').trim();
+  const normLang = normalizeKokoroLangCode(lang);
+  if (normLang && !isKokoroLangSupported(normLang)) {
+    throw new Error(
+      `Browser Neural (Kokoro) does not support ${normLang} offline. `
+      + 'Use English, Spanish, French, Hindi, Italian, or Portuguese voices, '
+      + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
+    );
+  }
   let effVoice = requestedVoice;
+  const langFallback = defaultKokoroVoiceForLang(normLang);
   if (!effVoice || !isKokoroBrowserVoiceSupported(effVoice)) {
-    const langFallback = defaultKokoroVoiceForLang(lang);
     if (langFallback) {
       if (requestedVoice) {
         logWarn('browser-neural-tts', 'Ignoring unsupported Kokoro voice override; falling back to language default', null, {
           requestedVoice,
           fallbackVoice: langFallback,
-          lang,
+          lang: normLang,
         });
       }
       effVoice = langFallback;
     }
+  } else if (normLang && !isKokoroVoiceCompatibleWithLang(effVoice, normLang)) {
+    logWarn('browser-neural-tts', 'Ignoring language-mismatched Kokoro voice override; falling back to language default', null, {
+      requestedVoice,
+      voiceLang: kokoroVoiceLang(effVoice),
+      lang: normLang,
+      fallbackVoice: langFallback,
+    });
+    effVoice = langFallback;
   }
   if (!effVoice || !isKokoroBrowserVoiceSupported(effVoice)) {
     const shown = requestedVoice || String(lang || '').trim() || 'this language';
@@ -612,11 +655,13 @@ export async function synthesizeBrowserNeural(
       + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
     );
   }
+  const effLang = normLang || kokoroVoiceLang(effVoice);
   const result = await enqueueSynthesisRequest(
     {
       type: 'synthesize',
       text: cleaned,
       voice: effVoice,
+      lang: effLang,
       model: model || DEFAULT_BROWSER_NEURAL_MODEL,
     },
     { signal, priority },
