@@ -684,10 +684,10 @@ def test_has_deterministic_ipa_capability_helper(lang_code: Any, expected: bool)
 def test_has_deterministic_ipa_reflects_registered_transcribers(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.languages import phonetics
 
-    assert has_deterministic_ipa("it") is False
-    monkeypatch.setitem(phonetics._TRANSCRIBERS, "it", lambda text: "/ˈlibro/" if text == "libro" else None)
-    assert has_deterministic_ipa("it") is True
-    assert has_deterministic_ipa(" IT ") is True
+    assert has_deterministic_ipa("nl") is False
+    monkeypatch.setitem(phonetics._TRANSCRIBERS, "nl", lambda text: "/ˈboːk/" if text == "boek" else None)
+    assert has_deterministic_ipa("nl") is True
+    assert has_deterministic_ipa(" NL ") is True
 
 
 @pytest.mark.parametrize(
@@ -813,7 +813,7 @@ def test_phonetics_registry_dispatcher_and_decomposed_matchers(monkeypatch: pyte
     from app.languages.phonetics import fr as fr_mod
 
     # Registry contains built-in transcribers and dispatches case/whitespace-insensitively.
-    assert set(phonetics._TRANSCRIBERS.keys()) == {"es", "fr", "de", "en"}
+    assert set(phonetics._TRANSCRIBERS.keys()) == {"es", "fr", "de", "en", "it", "pt", "ru"}
     assert phonetics._TRANSCRIBERS["es"] is spanish_to_ipa
     assert phonetics._TRANSCRIBERS["fr"] is french_to_ipa
     assert phonetics._TRANSCRIBERS["de"] is german_to_ipa
@@ -830,10 +830,10 @@ def test_phonetics_registry_dispatcher_and_decomposed_matchers(monkeypatch: pyte
     assert deterministic_ipa(long_text, "es") is None  # exceeds _MAX_IPA_LEN cleanly
 
     # Registering a custom transcriber in _TRANSCRIBERS works without modifying built-in logic.
-    monkeypatch.setitem(phonetics._TRANSCRIBERS, "it", lambda text: "/ˈlibro/" if text == "libro" else None)
+    monkeypatch.setitem(phonetics._TRANSCRIBERS, "nl", lambda text: "/ˈboːk/" if text == "boek" else None)
     phonetics._deterministic_ipa_cached.cache_clear()
-    assert deterministic_ipa("libro", "it") == "/ˈlibro/"
-    assert deterministic_ipa("other", "it") is None
+    assert deterministic_ipa("boek", "nl") == "/ˈboːk/"
+    assert deterministic_ipa("other", "nl") is None
 
     # Decomposed ES & FR helpers behave predictably in isolation.
     assert es_mod._match_es_digraph("chico", 0, 5) == ((("tʃ", False, False),), 2)

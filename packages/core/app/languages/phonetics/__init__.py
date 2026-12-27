@@ -20,6 +20,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable
 
+from .ar import arabic_has_tashkeel, arabic_strip_tashkeel, arabic_transliterate
 from .de import _german_to_raw_ipa, german_to_ipa
 from .de_notes import german_pronunciation_note
 from .en import _english_to_raw_ipa, english_to_ipa
@@ -29,6 +30,9 @@ from .es_notes import spanish_pronunciation_note
 from .fr import _french_to_raw_ipa, french_to_ipa
 from .fr_notes import french_pronunciation_note
 from .ipa import _VALID_IPA_RE, _is_valid_ipa_char, normalize_ipa
+from .it import _italian_to_raw_ipa, italian_to_ipa
+from .pt import _portuguese_to_raw_ipa, portuguese_to_ipa
+from .ru import _russian_to_raw_ipa, russian_to_ipa
 
 Transcriber = Callable[[str | None], str | None]
 
@@ -37,6 +41,9 @@ _TRANSCRIBERS: dict[str, Transcriber] = {
     "fr": french_to_ipa,
     "de": german_to_ipa,
     "en": english_to_ipa,
+    "it": italian_to_ipa,
+    "pt": portuguese_to_ipa,
+    "ru": russian_to_ipa,
 }
 
 _RAW_FOR_BUILTIN: dict[Transcriber, Transcriber] = {
@@ -44,6 +51,9 @@ _RAW_FOR_BUILTIN: dict[Transcriber, Transcriber] = {
     french_to_ipa: _french_to_raw_ipa,
     german_to_ipa: _german_to_raw_ipa,
     english_to_ipa: _english_to_raw_ipa,
+    italian_to_ipa: _italian_to_raw_ipa,
+    portuguese_to_ipa: _portuguese_to_raw_ipa,
+    russian_to_ipa: _russian_to_raw_ipa,
 }
 
 _PRONUNCIATION_NOTERS: dict[str, Transcriber] = {
@@ -128,6 +138,9 @@ def resolve_surface_ipa(
 __all__ = [
     "_VALID_IPA_RE",
     "_is_valid_ipa_char",
+    "arabic_has_tashkeel",
+    "arabic_strip_tashkeel",
+    "arabic_transliterate",
     "deterministic_ipa",
     "deterministic_pronunciation_note",
     "english_pronunciation_note",
@@ -137,8 +150,11 @@ __all__ = [
     "german_pronunciation_note",
     "german_to_ipa",
     "has_deterministic_ipa",
+    "italian_to_ipa",
     "normalize_ipa",
+    "portuguese_to_ipa",
     "resolve_surface_ipa",
+    "russian_to_ipa",
     "spanish_pronunciation_note",
     "spanish_to_ipa",
 ]

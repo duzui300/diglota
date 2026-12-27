@@ -52,6 +52,70 @@ DE_FR_AMBIGUOUS = frozenset(
     "banane tomate chance service tour".split()
 )
 
+EN_IT_AMBIGUOUS = frozenset(
+    "a in no me non per come via piano pasta pizza opera tempo solo duo trio "
+    "radio hotel bar bus taxi film sport gas bar tone note base mode code "
+    "data area idea drama arena studio video audio extra ultra".split()
+)
+
+ES_IT_AMBIGUOUS = frozenset(
+    "a con da de di e en in la le lo ma me mi ni no o per se si su te ti tra "
+    "un una uno bene male solo come dove quando quanto tutto tutta altro altra "
+    "casa mano mundo mondo tempo anno giorno notte vita cosa parte caso punto "
+    "modo forma arte musica storia cultura idea problema sistema modello base".split()
+)
+
+FR_IT_AMBIGUOUS = frozenset(
+    "a de di en il in la le ma me mi ne ni non o on par per se si su ta te "
+    "tu un une una bene bien mal solo piano opera tempo studio radio hotel "
+    "bar bus taxi film sport base mode note zone rose route suite art air".split()
+)
+
+DE_IT_AMBIGUOUS = frozenset(
+    "in da di ma so per solo piano pasta pizza opera tempo radio hotel bar "
+    "bus taxi film sport bank park warm winter data area idea drama arena "
+    "studio video audio extra ultra base mode note tone".split()
+)
+
+EN_PT_AMBIGUOUS = frozenset(
+    "a em in no me se da do de os as um uma ou por para com sem ser ter "
+    "ver dar ir vir bar bus hotel film park sport radio piano drama arena "
+    "area idea data base mode code note tone real simple normal local total "
+    "final natural central social animal capital hospital material".split()
+)
+
+ES_PT_AMBIGUOUS = frozenset(
+    "a al ante bajo con contra de desde durante en entre hacia hasta para "
+    "por segun sin sobre tras y e o u ni que quien cual como cuando donde "
+    "si no mas menos muy ya bien mal todo toda todos todas otro otra mismo "
+    "misma cada algo nada ser estar tener ter haber hacer fazer poder querer "
+    "saber ver dar ir vir casa vida tiempo tempo mundo dia noite mano parte "
+    "cosa coisa caso forma modo punto lugar grupo nombre numero nuevo grande".split()
+)
+
+FR_PT_AMBIGUOUS = frozenset(
+    "a de du en et la le les ma me mes mon ne ni non ou par pour que qui "
+    "sa se ses si son sur ta te tes ton tu un une bien mal fin plan point "
+    "real simple general social total final natural local central normal "
+    "original material cultural capital animal hotel base art air bar bus "
+    "film sport radio piano drama arena area idea".split()
+)
+
+DE_PT_AMBIGUOUS = frozenset(
+    "a da de em in no so um bar bus hotel film park sport radio piano drama "
+    "arena area idea base mode code note real normal global digital local "
+    "central social total final natural original cultural capital animal "
+    "ideal metal moral formal legal fatal vital motor doctor autor humor".split()
+)
+
+IT_PT_AMBIGUOUS = frozenset(
+    "a com con da de di do e em in la le lo ma me mi na ne ni no o os ou "
+    "para per por se si su te ti um un una bene mal solo come como dove "
+    "quando quanto tutto tudo altro outro casa vida vita tempo anno ano "
+    "dia giorno notte noite parte cosa coisa caso modo forma punto ponto "
+    "arte musica cultura storia historia idea problema sistema modello base".split()
+)
+
 EN_SUFFIXES_FOR_FR: tuple[str, ...] = ("ing", "ough", "ness", "ship", "ight", "ould")
 
 SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
@@ -61,6 +125,15 @@ SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
     ("de", "en"): EN_DE_AMBIGUOUS,
     ("de", "es"): DE_ES_AMBIGUOUS,
     ("de", "fr"): DE_FR_AMBIGUOUS,
+    ("en", "it"): EN_IT_AMBIGUOUS,
+    ("es", "it"): ES_IT_AMBIGUOUS,
+    ("fr", "it"): FR_IT_AMBIGUOUS,
+    ("de", "it"): DE_IT_AMBIGUOUS,
+    ("en", "pt"): EN_PT_AMBIGUOUS,
+    ("es", "pt"): ES_PT_AMBIGUOUS,
+    ("fr", "pt"): FR_PT_AMBIGUOUS,
+    ("de", "pt"): DE_PT_AMBIGUOUS,
+    ("it", "pt"): IT_PT_AMBIGUOUS,
 }
 
 SAME_SCRIPT_SUFFIX_OVERRIDES: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {

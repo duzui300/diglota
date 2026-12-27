@@ -46,6 +46,8 @@ export const DEFAULT_PAIR = {
       "ance",
       "ence"
     ],
+    "sentence_end_pattern": "[.!?…]+[\\\"”'’)\\]]*",
+    "sentence_punct": ".!?…\"'“‘-–—(",
     "abbreviations": [
       "Mr",
       "Mrs",
@@ -614,6 +616,8 @@ export const DEFAULT_PAIR = {
       "ante",
       "eria"
     ],
+    "sentence_end_pattern": "[.!?…]+[\\\"”'’)\\]]*",
+    "sentence_punct": ".!?…¿¡\"'“‘-–—(",
     "abbreviations": [
       "Sr",
       "Sra",

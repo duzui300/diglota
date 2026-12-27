@@ -71,7 +71,7 @@ def test_lazy_pair_composition_unlocks_all_42_pairs_and_rejects_invalid() -> Non
                 assert reg.get_or_default(pair_id) is pair
                 composed_count += 1
 
-    assert composed_count == 42
+    assert composed_count == 110
     # Built-in overrides and aliases are preserved.
     assert reg.get("jp-kr") is reg.get("ja-ko")
     assert reg.get("ja-ko").aliases == ("jp-kr",)
@@ -501,7 +501,7 @@ lang.hydrateLanguage({
   language: { id: 'en-ja', base: byCode.en, target: byCode.ja },
 });
 syncLanguageLabels();
-assert.equal(lang.getAvailableProfiles().length, 7);
+assert.equal(lang.getAvailableProfiles().length, 11);
 assert.equal(elements.get('pair-base').value, 'en');
 assert.equal(elements.get('pair-target').value, 'ja');
 assert.equal(lang.minWordLength(), 1);

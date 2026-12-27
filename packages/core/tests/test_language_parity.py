@@ -678,11 +678,11 @@ def test_declarative_only_profile_python_and_node_parity() -> None:
 
 
 def test_builtin_profiles_use_declarative_stemmer_and_explicit_ko_schema() -> None:
-    """All 7 built-in profiles set stemmer=None and Korean uses explicit structured stem_rules."""
+    """All 11 built-in profiles set stemmer=None and Korean uses explicit structured stem_rules."""
     from app.api.schemas.common import StemRulesInfo
     from app.languages.profiles import BUILTIN_PROFILES
 
-    assert len(BUILTIN_PROFILES) == 7
+    assert len(BUILTIN_PROFILES) == 11
     for profile in BUILTIN_PROFILES:
         assert profile.stemmer is None, f"Expected {profile.code} profile to set stemmer=None"
         assert profile.stem_rules, f"Expected {profile.code} profile to define stem_rules"
