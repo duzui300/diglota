@@ -574,7 +574,8 @@ SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("séance", "séance", "noun", "session"),
         ("syntaxique", "syntaxique", "adj", "syntactic"),
         ("surtout", "surtout", "adv", "especially, above all"),
-        ("suis", "être", "verb", "I am; I follow"),
+        ("suis", "être", "verb", "I am"),
+        ("suis", "suivre", "verb", "I follow"),
         ("suffire", "suffire", "verb", "to suffice, be enough"),
         ("suffit", "suffire", "verb", "is enough"),
         ("structure", "structure", "noun", "structure"),
@@ -1737,6 +1738,16 @@ SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
     ],
 }
 
+from lexicon_seed_concepts import (  # noqa: E402
+    EXTRA_TERM_READING_AIDS,
+    build_extra_concept_seed_additions,
+)
+from lexicon_seed_concepts import (  # noqa: E402
+    TERM_READING_AIDS_BY_POS as TERM_READING_AIDS_BY_POS,
+)
+from lexicon_seed_expansion import (  # noqa: E402
+    CONCEPT_BACKBONE as CONCEPT_BACKBONE,
+)
 from lexicon_seed_expansion import (  # noqa: E402
     EXPANSION_SEED_LEXICONS,
     EXPANSION_TERM_READING_AIDS,
@@ -1763,8 +1774,13 @@ def _merge_seed_rows(
 
 _merge_seed_rows(SEED_LEXICONS, EXPANSION_SEED_LEXICONS)
 _merge_seed_rows(SEED_LEXICONS, build_backbone_seed_additions())
+_merge_seed_rows(SEED_LEXICONS, build_extra_concept_seed_additions())
 
 TERM_READING_AIDS: dict[str, dict[str, str]] = {
     lang: dict(entries) for lang, entries in EXPANSION_TERM_READING_AIDS.items()
 }
+for _lang, _extra_aids in EXTRA_TERM_READING_AIDS.items():
+    _bucket = TERM_READING_AIDS.setdefault(_lang, {})
+    for _term, _aid in _extra_aids.items():
+        _bucket.setdefault(_term, _aid)
 

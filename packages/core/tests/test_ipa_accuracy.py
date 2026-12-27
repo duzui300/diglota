@@ -946,6 +946,8 @@ def test_german_to_ipa_rejects_empty_and_non_latin() -> None:
         ("dogs", ("z",)),
         ("watches", ("ɪz",)),
         ("running", ("ɪŋ",)),
+        ("busan", ("buˈsɑn",)),
+        ("hangzhou", ("hɑŋˈdʒoʊ",)),
     ],
 )
 def test_english_to_ipa_table_and_inflections(word: str, expected_substrings: tuple[str, ...]) -> None:

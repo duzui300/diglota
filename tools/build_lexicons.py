@@ -42,7 +42,18 @@ if str(CORE) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lexicon_seed_data import KOREAN_NATIVE_TERMS, SEED_LEXICONS, TERM_READING_AIDS  # noqa: E402
+from lexicon_seed_concepts import (  # noqa: E402
+    build_backbone_term_concepts,
+    iter_aligned_backbone_concepts,
+    normalize_en_concept_key,
+)
+from lexicon_seed_data import (  # noqa: E402
+    CONCEPT_BACKBONE,
+    KOREAN_NATIVE_TERMS,
+    SEED_LEXICONS,
+    TERM_READING_AIDS,
+    TERM_READING_AIDS_BY_POS,
+)
 
 from app.languages import (  # noqa: E402
     BUILTIN_PROFILES,
@@ -151,7 +162,7 @@ def _resolve_pair(pair_id: str) -> LanguagePair:
         return pair
     if "-" in canonical:
         base_code, target_code = canonical.split("-", 1)
-        return create_pair(base_code, target_code)
+        return create_pair(base_code, target_code, register=False)
     raise ValueError(f"unknown language pair: {pair_id!r}")
 
 
@@ -280,8 +291,8 @@ def iter_external_entries(path: Path, fmt: str = "auto") -> Iterator[RawEntry]:
         raise ValueError(f"unsupported dictionary format: {resolved!r}")
 
 
-_PAREN_RE = re.compile(r"\s*\([^)]*\)")
-_SPLIT_GLOSS_RE = re.compile(r"[,;、]+")
+_PAREN_RE = re.compile(r"\s*(?:\([^)]*\)|（[^）]*）)")
+_SPLIT_GLOSS_RE = re.compile(r"[,;、；]+")
 _CLEAN_EN_HEADWORD_RE = re.compile(r"^[A-Za-z][A-Za-z' -]*$")
 
 
@@ -322,11 +333,16 @@ def _synthesize_reverse_entries(source_pair_id: str, *, target_is_english: bool)
     if not rows:
         return []
     grouped: dict[str, tuple[str, list[str], int]] = {}
+    term_rank_pos: dict[tuple[str, str], tuple[str, int]] = {}
     for rank, (term, lemma, raw_pos, gloss) in enumerate(rows, start=1):
         pos = normalize_pos(raw_pos)
         display_gloss = lemma or term
         if not display_gloss:
             continue
+        if pos:
+            term_rank_pos.setdefault((display_gloss.lower(), pos), (display_gloss, rank))
+            if term:
+                term_rank_pos.setdefault((term.lower(), pos), (display_gloss, rank))
         for head in _extract_gloss_keys(gloss, english=target_is_english):
             if head not in grouped:
                 grouped[head] = (pos, [display_gloss], rank)
@@ -336,6 +352,29 @@ def _synthesize_reverse_entries(source_pair_id: str, *, target_is_english: bool)
                     translations.append(display_gloss)
                 if not g_pos and pos:
                     grouped[head] = (pos, translations, g_rank)
+
+    # Recover aligned English headwords from concept backbone entries whose source term
+    # is present in the seed table (e.g. multi-sense terms deduplicated during seed merge).
+    if target_is_english and source_pair_id.startswith("en-"):
+        src_lang = source_pair_id.split("-", 1)[1]
+        for _cid, pos, terms in iter_aligned_backbone_concepts(CONCEPT_BACKBONE):
+            src_term = terms.get(src_lang, "").strip()
+            if not src_term:
+                continue
+            hit = term_rank_pos.get((src_term.lower(), pos))
+            if hit is None:
+                continue
+            display_gloss, rank = hit
+            for head in _extract_gloss_keys(terms.get("en", ""), english=True):
+                if head not in grouped:
+                    grouped[head] = (pos, [display_gloss], rank)
+                else:
+                    g_pos, translations, g_rank = grouped[head]
+                    if display_gloss not in translations and len(translations) < 3:
+                        translations.append(display_gloss)
+                    if not g_pos and pos:
+                        grouped[head] = (pos, translations, g_rank)
+
     out: list[RawEntry] = []
     for head, (pos, translations, rank) in sorted(grouped.items(), key=lambda kv: (kv[1][2], kv[0])):
         out.append((head, head, pos, _clean_gloss(", ".join(translations)), rank))
@@ -343,14 +382,15 @@ def _synthesize_reverse_entries(source_pair_id: str, *, target_is_english: bool)
 
 
 def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[RawEntry]:
-    """Synthesize base-target entries by pivoting through shared English glosses with strict POS parity."""
+    """Synthesize base-target entries via canonical concept IDs and normalized English keys with strict POS parity."""
     base_rows = SEED_LEXICONS.get(f"en-{base_code}", ())
     target_rows = SEED_LEXICONS.get(f"en-{target_code}", ())
     if not base_rows or not target_rows:
         return []
 
-    # Map (normalized English key, canonical POS) -> list of (base_display, rank)
-    en_to_base: dict[tuple[str, str], list[tuple[str, int]]] = {}
+    base_allowed: dict[tuple[str, str], tuple[str, int]] = {}
+    en_exact_to_base: dict[tuple[str, str], list[tuple[str, int]]] = {}
+    en_norm_to_base: dict[tuple[str, str], list[tuple[str, int]]] = {}
     for rank, (term, lemma, raw_pos, gloss) in enumerate(base_rows, start=1):
         b_pos = normalize_pos(raw_pos)
         if not b_pos:
@@ -358,33 +398,105 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
         display = lemma or term
         if not display:
             continue
+        base_allowed.setdefault((display.lower(), b_pos), (display, rank))
+        if term:
+            base_allowed.setdefault((term.lower(), b_pos), (display, rank))
         for en_key in _extract_gloss_keys(gloss, english=True):
-            bucket = en_to_base.setdefault((en_key, b_pos), [])
+            exact_bucket = en_exact_to_base.setdefault((en_key, b_pos), [])
+            if all(existing[0] != display for existing in exact_bucket):
+                exact_bucket.append((display, rank))
+            norm_key = normalize_en_concept_key(en_key, b_pos)
+            if norm_key:
+                norm_bucket = en_norm_to_base.setdefault((norm_key, b_pos), [])
+                if all(existing[0] != display for existing in norm_bucket):
+                    norm_bucket.append((display, rank))
+
+    _base_term_cids, base_cid_to_terms = build_backbone_term_concepts(
+        CONCEPT_BACKBONE, base_code, base_allowed
+    )
+    cid_to_base: dict[tuple[str, str], list[tuple[str, int]]] = {}
+    for (cid, b_pos), terms in base_cid_to_terms.items():
+        bucket = cid_to_base.setdefault((cid, b_pos), [])
+        for b_term in terms:
+            hit = base_allowed.get((b_term.lower(), b_pos))
+            if hit is None:
+                continue
+            display, rank = hit
             if all(existing[0] != display for existing in bucket):
                 bucket.append((display, rank))
+
+    # Index target-language rows for backbone concept lookup and lemma fallback.
+    target_allowed: dict[tuple[str, str], bool] = {}
+    target_lemma_keys: dict[tuple[str, str], list[str]] = {}
+    for t_term, t_lemma, raw_t_pos, t_gloss in target_rows:
+        t_pos = normalize_pos(raw_t_pos)
+        if not t_pos:
+            continue
+        clean_lemma = t_lemma or t_term
+        if t_term:
+            target_allowed[(t_term.lower(), t_pos)] = True
+        if clean_lemma:
+            target_allowed[(clean_lemma.lower(), t_pos)] = True
+            if t_term == clean_lemma:
+                keys = _extract_gloss_keys(t_gloss, english=True)
+                if keys:
+                    target_lemma_keys.setdefault((clean_lemma.lower(), t_pos), []).extend(keys)
+
+    target_term_cids, _target_cid_terms = build_backbone_term_concepts(
+        CONCEPT_BACKBONE, target_code, target_allowed
+    )
+
+    def _collect_matches(
+        cids: Sequence[str],
+        en_keys: Sequence[str],
+        t_pos: str,
+    ) -> list[tuple[int, int, str]]:
+        matches: list[tuple[int, int, str]] = []  # (tier, b_rank, base_display)
+        seen_base: set[str] = set()
+        for cid in cids:
+            for b_display, b_rank in cid_to_base.get((cid, t_pos), ()):
+                if b_display not in seen_base:
+                    seen_base.add(b_display)
+                    matches.append((0, b_rank, b_display))
+        for en_key in en_keys:
+            for b_display, b_rank in en_exact_to_base.get((en_key, t_pos), ()):
+                if b_display not in seen_base:
+                    seen_base.add(b_display)
+                    matches.append((1, b_rank, b_display))
+        for en_key in en_keys:
+            norm_key = normalize_en_concept_key(en_key, t_pos)
+            if not norm_key:
+                continue
+            for b_display, b_rank in en_norm_to_base.get((norm_key, t_pos), ()):
+                if b_display not in seen_base:
+                    seen_base.add(b_display)
+                    matches.append((2, b_rank, b_display))
+        return matches
 
     synthesized: list[RawEntry] = []
     for t_rank, (t_term, t_lemma, raw_t_pos, t_gloss) in enumerate(target_rows, start=1):
         t_pos = normalize_pos(raw_t_pos)
         if not t_pos:
             continue
+        clean_lemma = t_lemma or t_term
         en_keys = _extract_gloss_keys(t_gloss, english=True)
-        if not en_keys:
-            continue
-        matches: list[tuple[int, str]] = []  # (b_rank, base_display)
-        seen_base: set[str] = set()
-        for en_key in en_keys:
-            for b_display, b_rank in en_to_base.get((en_key, t_pos), ()):
-                if b_display in seen_base:
-                    continue
-                seen_base.add(b_display)
-                matches.append((b_rank, b_display))
+        cids = list(target_term_cids.get((t_term.lower(), t_pos), ()))
+        if clean_lemma and clean_lemma.lower() != t_term.lower():
+            for cid in target_term_cids.get((clean_lemma.lower(), t_pos), ()):
+                if cid not in cids:
+                    cids.append(cid)
+
+        matches = _collect_matches(cids, en_keys, t_pos)
+        if not matches and clean_lemma and clean_lemma.lower() != t_term.lower():
+            lemma_keys = target_lemma_keys.get((clean_lemma.lower(), t_pos), ())
+            if lemma_keys:
+                matches = _collect_matches((), lemma_keys, t_pos)
         if not matches:
             continue
-        matches.sort(key=lambda item: (item[0], item[1]))
-        top_glosses = [m[1] for m in matches[:3]]
-        best_rank = t_rank + matches[0][0]
-        synthesized.append((t_term, t_lemma or t_term, t_pos, _clean_gloss(", ".join(top_glosses)), best_rank))
+        matches.sort(key=lambda item: (item[0], item[1], item[2]))
+        top_glosses = [m[2] for m in matches[:3]]
+        best_rank = t_rank + matches[0][1]
+        synthesized.append((t_term, clean_lemma, t_pos, _clean_gloss(", ".join(top_glosses)), best_rank))
     synthesized.sort(key=lambda row: (row[4], row[0]))
     return synthesized
 
@@ -489,6 +601,46 @@ def _propagated_ko_hanja_map() -> dict[str, str]:
     return propagated
 
 
+_KO_HADA_CONJ_RE = re.compile(
+    r"^([가-힣]{2,})(?:하다|하는|한다|한다는|하는지|한|할|해|해서|했다|했다고|해야|하며|하고|하면|하니까|하니까요|하듯|하게|하지만|하면서도|합니다|합시다|해요|했어요|했어|했을|하네요|하셨어요|하세요)$"
+)
+
+
+def _extract_korean_hada_roots(term: str, lemma: str) -> list[str]:
+    """Extract candidate 2+ syllable Sino-Korean noun roots from -하다 or conjugated 하- forms."""
+    roots: list[str] = []
+    seen: set[str] = set()
+    for form in (lemma, term):
+        clean = (form or "").strip()
+        if not clean or " " in clean:
+            continue
+        if clean.endswith("하다") and len(clean) >= 4:
+            root = clean[:-2]
+            if root not in seen and root not in KOREAN_NATIVE_TERMS:
+                seen.add(root)
+                roots.append(root)
+        m = _KO_HADA_CONJ_RE.match(clean)
+        if m:
+            root = m.group(1)
+            if root not in seen and root not in KOREAN_NATIVE_TERMS:
+                seen.add(root)
+                roots.append(root)
+    return roots
+
+
+def _resolve_korean_hada_hanja(term: str, lemma: str) -> str:
+    """Resolve Hanja for a Korean -하다 verb/adjective from its Sino-Korean noun root."""
+    if _is_native_korean(term, lemma):
+        return ""
+    ko_map = TERM_READING_AIDS.get("ko") or {}
+    prop_map = _propagated_ko_hanja_map()
+    for root in _extract_korean_hada_roots(term, lemma):
+        resolved = ko_map.get(root) or prop_map.get(root) or ""
+        if resolved:
+            return resolved
+    return ""
+
+
 def _resolve_reading_aids(
     target_code: str,
     term: str,
@@ -500,10 +652,22 @@ def _resolve_reading_aids(
     *,
     gloss: str = "",
     base_code: str = "",
+    pos: str = "",
 ) -> tuple[str, str, str, str]:
-    """Fill missing reading-aid fields from curated term maps, gloss derivation, and IPA."""
+    """Fill missing reading-aid fields from POS-aware maps, -하다 root stripping, gloss derivation, and IPA."""
     code = (target_code or "").strip().lower()
     base = (base_code or "").strip().lower()
+    norm_pos = normalize_pos(pos or "")
+    pos_map = TERM_READING_AIDS_BY_POS.get(code)
+    if pos_map and norm_pos:
+        pos_aid = pos_map.get((term, norm_pos)) or pos_map.get((lemma, norm_pos)) or ""
+        if pos_aid:
+            if code == "ko":
+                if not hanja:
+                    hanja = pos_aid
+            elif not reading:
+                reading = pos_aid
+
     lang_map = TERM_READING_AIDS.get(code)
     if lang_map:
         if code == "ja" and not _KANJI_RE.search(term):
@@ -522,6 +686,8 @@ def _resolve_reading_aids(
         if not hanja:
             prop_map = _propagated_ko_hanja_map()
             hanja = prop_map.get(term) or prop_map.get(lemma) or ""
+        if not hanja:
+            hanja = _resolve_korean_hada_hanja(term, lemma)
     if not ipa:
         ipa = deterministic_ipa(term, code) or ""
     if not pronunciation_note:
@@ -556,6 +722,7 @@ def compile_lexicon_db(
         if not folded:
             continue
         stem = target.stem(clean_term)
+        norm_pos = normalize_pos(pos or "")
         clean_reading, clean_hanja, clean_ipa, clean_pron = _resolve_reading_aids(
             target.code,
             clean_term,
@@ -566,6 +733,7 @@ def compile_lexicon_db(
             pron_note or "",
             gloss=clean_gloss,
             base_code=pair.base.code,
+            pos=norm_pos,
         )
         key = (folded, lemma_folded)
         existing = deduped.get(key)
@@ -577,7 +745,7 @@ def compile_lexicon_db(
                 lemma_folded,
                 stem,
                 clean_gloss,
-                normalize_pos(pos or ""),
+                norm_pos,
                 int(freq_rank),
                 clean_reading,
                 clean_hanja,
@@ -718,17 +886,17 @@ def verify_cjk_reading_aids(
             continue
         with sqlite3.connect(str(db_path)) as conn:
             rows = conn.execute(
-                "SELECT term, lemma, gloss, reading, hanja FROM entries"
+                "SELECT term, lemma, pos, gloss, reading, hanja FROM entries"
             ).fetchall()
         if pair_id.endswith("-ja"):
-            missing = [t for t, _l, _g, r, _h in rows if _KANJI_RE.search(t) and not r]
+            missing = [t for t, _l, _p, _g, r, _h in rows if _KANJI_RE.search(t) and not r]
             if missing:
                 errors.append(
                     f"{pair_id}: {len(missing)} kanji entries missing reading "
                     f"(sample: {', '.join(missing[:5])})"
                 )
             suffix_mismatches = []
-            for t, _l, _g, r, _h in rows:
+            for t, _l, _p, _g, r, _h in rows:
                 if not r:
                     continue
                 m = re.search(r"([ぁ-んァ-ヶー]+)$", t)
@@ -749,22 +917,40 @@ def verify_cjk_reading_aids(
                     f"(sample: {', '.join(suffix_mismatches[:5])})"
                 )
         elif pair_id.endswith("-zh"):
-            missing = [t for t, _l, _g, r, _h in rows if _KANJI_RE.search(t) and not r]
+            missing = [t for t, _l, _p, _g, r, _h in rows if _KANJI_RE.search(t) and not r]
             if missing:
                 errors.append(
                     f"{pair_id}: {len(missing)} hanzi entries missing reading "
                     f"(sample: {', '.join(missing[:5])})"
                 )
-        elif pair_id == "ja-ko":
-            missing_derivable = [
-                f"{term}({gloss})"
-                for term, lemma, gloss, _r, hanja in rows
-                if not hanja and _derive_ja_ko_hanja_from_gloss(term, lemma, gloss)
+            bad_de = [
+                f"{t}({p})->{r}"
+                for t, _l, p, _g, r, _h in rows
+                if t == "地" and p == "part" and r != "de"
             ]
-            if missing_derivable:
+            if bad_de:
+                errors.append(f"{pair_id}: particle 地 expected reading 'de', got {', '.join(bad_de)}")
+        elif pair_id.endswith("-ko"):
+            if pair_id == "ja-ko":
+                missing_derivable = [
+                    f"{term}({gloss})"
+                    for term, lemma, _p, gloss, _r, hanja in rows
+                    if not hanja and _derive_ja_ko_hanja_from_gloss(term, lemma, gloss)
+                ]
+                if missing_derivable:
+                    errors.append(
+                        f"{pair_id}: {len(missing_derivable)} derivable pure-kanji gloss entries "
+                        f"missing hanja (sample: {', '.join(missing_derivable[:5])})"
+                    )
+            missing_hada = [
+                f"{term}({lemma})"
+                for term, lemma, _p, _g, _r, hanja in rows
+                if not hanja and _resolve_korean_hada_hanja(term, lemma)
+            ]
+            if missing_hada:
                 errors.append(
-                    f"{pair_id}: {len(missing_derivable)} derivable pure-kanji gloss entries "
-                    f"missing hanja (sample: {', '.join(missing_derivable[:5])})"
+                    f"{pair_id}: {len(missing_hada)} recoverable -하다 entries missing hanja "
+                    f"(sample: {', '.join(missing_hada[:5])})"
                 )
     return errors
 

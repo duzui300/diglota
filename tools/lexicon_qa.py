@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import re
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -40,6 +41,17 @@ DEFAULT_LEXICONS_DIR = ROOT / "lexicons"
 DEFAULT_CORPUS_DIR = corpus_dir()
 MIN_ENTRIES_PER_DB = 500
 MIN_STARTER_HIT_RATE = 0.85
+MIN_REVERSED_EN_HIT_RATE = 0.45
+MIN_PIVOTED_HIT_RATES: dict[str, float] = {
+    "es": 0.60,
+    "fr": 0.58,
+    "de": 0.60,
+    "zh": 0.60,
+    "ja": 0.40,
+    "ko": 0.42,
+}
+LATIN_TARGET_LANGS: frozenset[str] = frozenset({"en", "es", "fr", "de"})
+_FULLWIDTH_DELIM_RE = re.compile(r"[（）；]")
 MAX_TOTAL_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
@@ -49,6 +61,7 @@ class LexiconQAReport:
     total_bytes: int = 0
     entry_counts: dict[str, int] = field(default_factory=dict)
     hit_rates: dict[str, tuple[int, int, float]] = field(default_factory=dict)
+    all_pair_hit_rates: dict[str, tuple[int, int, float]] = field(default_factory=dict)
     wrong_pos_entries: list[tuple[str, str, str, str]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -220,6 +233,21 @@ def _audit_lookup_regressions(
                     f"{pair_id}: false-positive stem {word!r} expected None, got {hit.term!r}"
                 )
 
+    if report.entry_counts.get("fr-en", 0) >= min_entries:
+        fr_en = get_pair("fr-en")
+        hit = mgr.lookup("i follow", pair=fr_en)
+        if hit is None or hit.gloss != "suivre":
+            got = f"{hit.term}->{hit.gloss}" if hit else "None"
+            report.errors.append(f"fr-en: 'i follow' expected gloss 'suivre', got {got}")
+
+    for pair_id, proper_noun in (("ko-en", "busan"), ("zh-en", "hangzhou")):
+        if report.entry_counts.get(pair_id, 0) < min_entries:
+            continue
+        hit = mgr.lookup(proper_noun, pair=get_pair(pair_id))
+        if hit is None or not hit.ipa:
+            got = f"{hit.term}(ipa={hit.ipa!r})" if hit else "None"
+            report.errors.append(f"{pair_id}: proper noun {proper_noun!r} missing IPA, got {got}")
+
 
 def run_lexicon_qa(
     lexicons_dir: Path | None = None,
@@ -276,6 +304,29 @@ def run_lexicon_qa(
                         f"{pair_id}: non-canonical POS tag(s): {', '.join(sorted(bad_pos))}"
                     )
 
+                fw_bad = [
+                    row[0]
+                    for row in conn.execute("SELECT term FROM entries").fetchall()
+                    if _FULLWIDTH_DELIM_RE.search(row[0])
+                ]
+                if fw_bad:
+                    report.errors.append(
+                        f"{pair_id}: {len(fw_bad)} headword(s) contain fullwidth delimiters "
+                        f"(sample: {', '.join(fw_bad[:5])})"
+                    )
+
+                target_code = pair_id.split("-", 1)[1]
+                if target_code in LATIN_TARGET_LANGS:
+                    empty_ipa = [
+                        row[0]
+                        for row in conn.execute("SELECT term FROM entries WHERE ipa = ''").fetchall()
+                    ]
+                    if empty_ipa:
+                        report.errors.append(
+                            f"{pair_id}: {len(empty_ipa)} Latin-target entry(ies) missing IPA "
+                            f"(sample: {', '.join(empty_ipa[:5])})"
+                        )
+
                 if strict and check_sync:
                     actual_rows = {
                         (r[0], r[1]): (r[2], r[3])
@@ -298,6 +349,14 @@ def run_lexicon_qa(
             offenders = _audit_pivoted_db_pos(pair_id, db_path, base_pos_cache)
             report.wrong_pos_entries.extend(offenders)
 
+    cjk_pairs = [
+        pid
+        for pid in expected_pairs
+        if pid.endswith(("-ja", "-zh", "-ko")) and report.entry_counts.get(pid, 0) >= min_entries
+    ]
+    if cjk_pairs:
+        report.errors.extend(build_lexicons.verify_cjk_reading_aids(lex_dir, cjk_pairs))
+
     if report.wrong_pos_entries:
         sample = ", ".join(
             f"{pid}:{term}({pos})->{gloss}"
@@ -314,11 +373,30 @@ def run_lexicon_qa(
             f"exceeds limit {max_total_bytes / (1024 * 1024):.1f} MB"
         )
 
-    # Standalone LexiconManager.lookup hit rate across starter lessons for all 7 built-in pairs
+    # Standalone LexiconManager.lookup hit rate across starter lessons for all 42 pairs
     articles_by_pair: dict[str, list[diglot.Article]] = {p.id: [] for p in BUILTIN_PAIRS}
+    starter_words_by_lang: dict[str, dict[str, str]] = {}
     for md_path in sorted(corp_dir.glob("*.md")):
         for art in diglot.parse_file(md_path):
             articles_by_pair.setdefault(art.language_pair, []).append(art)
+            art_pair = get_pair(art.language_pair)
+            if art_pair is None:
+                continue
+            for blk in art.blocks:
+                for span in blk.spans:
+                    prof = (
+                        art_pair.target
+                        if span.lang == art_pair.target.code
+                        else (art_pair.base if span.lang == art_pair.base.code else None)
+                    )
+                    if prof is None:
+                        continue
+                    bucket = starter_words_by_lang.setdefault(prof.code, {})
+                    for tok in prof.tokenize(span.text):
+                        folded = prof.fold(tok)
+                        if len(folded) < prof.min_word_length or folded in prof.stopwords:
+                            continue
+                        bucket.setdefault(folded, tok)
 
     mgr = LexiconManager(lex_dir)
     try:
@@ -345,10 +423,35 @@ def run_lexicon_qa(
             )
             rate = hits / max(1, total)
             report.hit_rates[pair.id] = (hits, total, rate)
+            report.all_pair_hit_rates[pair.id] = (hits, total, rate)
             if total > 0 and rate < min_hit_rate:
                 report.errors.append(
                     f"{pair.id}: standalone LexiconManager hit rate {hits}/{total} "
                     f"({rate:.1%}) is below {min_hit_rate:.0%}"
+                )
+
+        builtin_ids = {p.id for p in BUILTIN_PAIRS}
+        for pair_id in expected_pairs:
+            if pair_id in builtin_ids or report.entry_counts.get(pair_id, 0) < min_entries:
+                continue
+            _base_c, target_c = pair_id.split("-", 1)
+            lang_words = starter_words_by_lang.get(target_c, {})
+            if not lang_words:
+                continue
+            pair = get_pair(pair_id)
+            total = len(lang_words)
+            hits = sum(1 for tok in lang_words.values() if mgr.lookup(tok, pair=pair) is not None)
+            rate = hits / max(1, total)
+            report.all_pair_hit_rates[pair_id] = (hits, total, rate)
+            threshold = (
+                MIN_REVERSED_EN_HIT_RATE
+                if target_c == "en"
+                else MIN_PIVOTED_HIT_RATES.get(target_c, 0.0)
+            )
+            if threshold > 0 and rate < threshold:
+                report.errors.append(
+                    f"{pair_id}: starter-lesson hit rate {hits}/{total} "
+                    f"({rate:.1%}) is below {threshold:.0%}"
                 )
         _audit_lookup_regressions(mgr, report, min_entries=min_entries)
     finally:
