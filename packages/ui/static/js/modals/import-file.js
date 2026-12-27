@@ -1,4 +1,5 @@
 import { $, announce, clearFieldError, escapeHtml } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
@@ -24,6 +25,7 @@ export async function doOfflineDiglotImport(
   rawText,
   { switchPair = false, lessonPairId = null, siblingButtons = null } = {},
 ) {
+  if (isAriaDisabled(btn)) return;
   const orig = btn.textContent;
   const containerButtons = btn?.closest?.('.diglot-offline-banner')?.querySelectorAll?.('button');
   const buttons = Array.from(new Set([
@@ -33,7 +35,8 @@ export async function doOfflineDiglotImport(
     $('#import-diglot-switch'),
     $('#import-diglot-direct'),
   ].filter(Boolean)));
-  for (const item of buttons) item.disabled = true;
+  if (buttons.some((item) => isAriaDisabled(item))) return;
+  for (const item of buttons) setAriaDisabled(item, true, { busy: true });
   btn.innerHTML = '<span class="spinner" aria-hidden="true"></span> importing';
   try {
     const res = await api('/api/share/import', { method: 'POST', body: { text: rawText } });
@@ -45,7 +48,7 @@ export async function doOfflineDiglotImport(
     emitLibraryChanged();
     location.hash = `#/read/${encodeURIComponent(res.slug)}`;
   } catch (err) {
-    for (const item of buttons) item.disabled = false;
+    for (const item of buttons) setAriaDisabled(item, false, { busy: false });
     btn.textContent = orig;
     toast(err.message, 'err');
   }
@@ -104,13 +107,17 @@ function paintDiglotCallout(diglotCallout, inspectedShare, rawText, findPairById
 
   const switchBtn = $('#import-diglot-switch', diglotCallout);
   if (switchBtn) {
-    switchBtn.addEventListener('click', () =>
-      doOfflineDiglotImport(switchBtn, rawText, { switchPair: true, lessonPairId }));
+    switchBtn.addEventListener('click', () => {
+      if (isAriaDisabled(switchBtn)) return;
+      doOfflineDiglotImport(switchBtn, rawText, { switchPair: true, lessonPairId });
+    });
   }
   const directBtn = $('#import-diglot-direct', diglotCallout);
   if (directBtn) {
-    directBtn.addEventListener('click', () =>
-      doOfflineDiglotImport(directBtn, rawText, { switchPair: false, lessonPairId }));
+    directBtn.addEventListener('click', () => {
+      if (isAriaDisabled(directBtn)) return;
+      doOfflineDiglotImport(directBtn, rawText, { switchPair: false, lessonPairId });
+    });
   }
   const dupLink = $('.panel.duplicate a', diglotCallout);
   if (dupLink) {

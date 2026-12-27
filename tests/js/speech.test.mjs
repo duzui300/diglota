@@ -3170,7 +3170,7 @@ describe('Wave 19E: voices popover bindOverlayFocus, Tab trap, and Escape stack'
       assert.equal(readPlayerBar.hidden, false);
       assert.equal(globalThis.document.activeElement, voicesBtn);
 
-      // Second Escape calls stopReading() and hides #read-player.
+      // Second Escape calls stopReading() and hides #read-player, restoring focus to #btn-read-aloud.
       const secondEsc = {
         type: 'keydown',
         key: 'Escape',
@@ -3181,6 +3181,7 @@ describe('Wave 19E: voices popover bindOverlayFocus, Tab trap, and Escape stack'
       globalThis.document.dispatchEvent(secondEsc);
       assert.equal(reader.state, 'idle');
       assert.equal(readPlayerBar.hidden, true);
+      assert.equal(globalThis.document.activeElement, bySelector['#btn-read-aloud']);
     } finally {
       stopPolling();
       stopReading();

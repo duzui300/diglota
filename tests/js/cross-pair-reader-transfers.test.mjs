@@ -363,9 +363,20 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
     }
   });
 
-  it('disables all sibling buttons during in-flight POST in acceptShared and re-enables them on error', async () => {
-    const btnSwitch = { id: 'share-accept-switch', disabled: false, closest: () => null };
-    const btnDirect = { id: 'share-accept', disabled: false, closest: () => null };
+  it('marks all sibling buttons aria-disabled and aria-busy during in-flight POST in acceptShared and clears them on error', async () => {
+    const makeBtn = (id) => {
+      const attrs = new Map();
+      return {
+        id,
+        disabled: false,
+        closest: () => null,
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        removeAttribute(k) { attrs.delete(k); },
+      };
+    };
+    const btnSwitch = makeBtn('share-accept-switch');
+    const btnDirect = makeBtn('share-accept');
     const toasts = [];
     const toastHost = {
       append(el) {
@@ -388,24 +399,53 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
       body: { appendChild() {} },
     };
 
+    let fetchCalls = 0;
     let rejectPost;
-    globalThis.fetch = () => new Promise((_, reject) => { rejectPost = reject; });
+    globalThis.fetch = () => {
+      fetchCalls += 1;
+      return new Promise((_, reject) => { rejectPost = reject; });
+    };
 
     const pending = acceptShared('# Lesson', { button: btnDirect });
-    assert.equal(btnDirect.disabled, true);
-    assert.equal(btnSwitch.disabled, true);
+    assert.equal(btnDirect.disabled, false);
+    assert.equal(btnSwitch.disabled, false);
+    assert.equal(btnDirect.getAttribute('aria-disabled'), 'true');
+    assert.equal(btnDirect.getAttribute('aria-busy'), 'true');
+    assert.equal(btnSwitch.getAttribute('aria-disabled'), 'true');
+    assert.equal(btnSwitch.getAttribute('aria-busy'), 'true');
+
+    // Duplicate activation while busy must be ignored
+    await acceptShared('# Lesson', { button: btnSwitch });
+    assert.equal(fetchCalls, 1);
 
     rejectPost(new Error('Network down'));
     await pending;
 
     assert.equal(btnDirect.disabled, false);
     assert.equal(btnSwitch.disabled, false);
+    assert.equal(btnDirect.getAttribute('aria-disabled'), null);
+    assert.equal(btnDirect.getAttribute('aria-busy'), null);
+    assert.equal(btnSwitch.getAttribute('aria-disabled'), null);
+    assert.equal(btnSwitch.getAttribute('aria-busy'), null);
     assert.ok(toasts.some((t) => t.className.includes('err')));
   });
 
-  it('disables all sibling buttons during in-flight POST in doOfflineDiglotImport and re-enables them on error', async () => {
-    const btnSwitch = { id: 'import-diglot-switch', disabled: false, textContent: 'Import & switch', innerHTML: '', closest: () => null };
-    const btnDirect = { id: 'import-diglot-direct', disabled: false, textContent: 'Import only', innerHTML: '', closest: () => null };
+  it('marks all sibling buttons aria-disabled and aria-busy during in-flight POST in doOfflineDiglotImport and clears them on error', async () => {
+    const makeBtn = (id, textContent) => {
+      const attrs = new Map();
+      return {
+        id,
+        disabled: false,
+        textContent,
+        innerHTML: '',
+        closest: () => null,
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) ?? null; },
+        removeAttribute(k) { attrs.delete(k); },
+      };
+    };
+    const btnSwitch = makeBtn('import-diglot-switch', 'Import & switch');
+    const btnDirect = makeBtn('import-diglot-direct', 'Import only');
     const toastHost = { append() {} };
     const liveEl = { textContent: '', setAttribute() {} };
     globalThis.document = {
@@ -422,18 +462,34 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
       body: { appendChild() {} },
     };
 
+    let fetchCalls = 0;
     let rejectPost;
-    globalThis.fetch = () => new Promise((_, reject) => { rejectPost = reject; });
+    globalThis.fetch = () => {
+      fetchCalls += 1;
+      return new Promise((_, reject) => { rejectPost = reject; });
+    };
 
     const pending = doOfflineDiglotImport(btnDirect, '# Lesson', { switchPair: false, lessonPairId: 'en-fr' });
-    assert.equal(btnDirect.disabled, true);
-    assert.equal(btnSwitch.disabled, true);
+    assert.equal(btnDirect.disabled, false);
+    assert.equal(btnSwitch.disabled, false);
+    assert.equal(btnDirect.getAttribute('aria-disabled'), 'true');
+    assert.equal(btnDirect.getAttribute('aria-busy'), 'true');
+    assert.equal(btnSwitch.getAttribute('aria-disabled'), 'true');
+    assert.equal(btnSwitch.getAttribute('aria-busy'), 'true');
+
+    // Duplicate activation while busy must be ignored
+    await doOfflineDiglotImport(btnSwitch, '# Lesson', { switchPair: true, lessonPairId: 'en-fr' });
+    assert.equal(fetchCalls, 1);
 
     rejectPost(new Error('Import failed'));
     await pending;
 
     assert.equal(btnDirect.disabled, false);
     assert.equal(btnSwitch.disabled, false);
+    assert.equal(btnDirect.getAttribute('aria-disabled'), null);
+    assert.equal(btnDirect.getAttribute('aria-busy'), null);
+    assert.equal(btnSwitch.getAttribute('aria-disabled'), null);
+    assert.equal(btnSwitch.getAttribute('aria-busy'), null);
     assert.equal(btnDirect.textContent, 'Import only');
   });
 

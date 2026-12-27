@@ -1,4 +1,5 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
@@ -118,18 +119,16 @@ function renderEmptyLibrary(view, data, { backgroundRefresh, focusTarget, savedF
   });
 
   $$('[data-switch-starter-pair]', view).forEach((button) => {
-    button.addEventListener('click', async () => {
+    button.addEventListener('click', () => {
       const pairId = button.dataset.switchStarterPair;
       if (!pairId) return;
-      button.disabled = true;
-      try {
+      runFocusPreservingAction(button, async () => {
         await switchLanguagePair(pairId);
         invalidateLibraryCache();
         await viewLibrary();
-      } catch (err) {
-        button.disabled = false;
+      }).catch((err) => {
         toast(err.message, 'err');
-      }
+      });
     });
   });
 

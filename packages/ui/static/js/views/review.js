@@ -1,4 +1,5 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
@@ -118,11 +119,13 @@ function onReviewKeydown(event) {
 }
 
 function updateHeaderControls() {
+  const submitting = session.phase === 'submitting';
   const undoBtn = $('#review-undo');
   if (undoBtn) {
     undoBtn.hidden = !session.lastAction;
-    undoBtn.disabled = session.phase === 'submitting';
+    setAriaDisabled(undoBtn, submitting, { busy: submitting });
   }
+  $$('#card-grades button').forEach((btn) => setAriaDisabled(btn, submitting, { busy: submitting }));
   const practiceBadge = $('#review-practice-badge');
   if (practiceBadge) practiceBadge.hidden = !session.practice;
   const countEl = $('#review-count');
@@ -187,7 +190,11 @@ export async function viewReview() {
     reviewAutoAudio = event.target.checked;
     store.set('reviewAutoAudio', reviewAutoAudio);
   });
-  $('#review-undo').addEventListener('click', () => undoLastReview());
+  const undoBtn = $('#review-undo');
+  undoBtn.addEventListener('click', () => {
+    if (isAriaDisabled(undoBtn)) return;
+    undoLastReview();
+  });
 
   document.addEventListener?.('keydown', onReviewKeydown);
   renderCard({ passiveAutoAudio: true });
@@ -406,7 +413,10 @@ function checkCloze(card) {
 function renderGrades(card) {
   $('#card-grades').innerHTML = reviewGradesHtml(card, session.practice);
   $$('#card-grades button').forEach((button) =>
-    button.addEventListener('click', () => gradeCard(button.dataset.rating)));
+    button.addEventListener('click', () => {
+      if (isAriaDisabled(button)) return;
+      gradeCard(button.dataset.rating);
+    }));
   const answerEl = $('#card-answer');
   if (answerEl && typeof answerEl.focus === 'function') {
     try {
@@ -464,7 +474,6 @@ export async function gradeCard(rating) {
   if (!card) return;
 
   session.phase = 'submitting';
-  $$('#card-grades button').forEach((btn) => { btn.disabled = true; });
   updateHeaderControls();
 
   let response = null;
@@ -476,7 +485,6 @@ export async function gradeCard(rating) {
       });
     } catch (err) {
       session.phase = 'idle';
-      $$('#card-grades button').forEach((btn) => { btn.disabled = false; });
       updateHeaderControls();
       toast(err.message, 'err');
       return;
