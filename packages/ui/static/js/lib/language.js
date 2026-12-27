@@ -1,6 +1,7 @@
 /**
  * Compatibility facade re-exporting language-pair state, morphological
- * stemming, browser voice preferences/scoring, and text tokenization helpers.
+ * stemming, browser voice preferences/scoring, text tokenization, and
+ * study-text helpers.
  */
 
 export {

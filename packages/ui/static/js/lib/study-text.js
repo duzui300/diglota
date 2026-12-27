@@ -1,4 +1,4 @@
-import { escapeHtml, escapeRegExp, fold } from './dom.js';
+import { escapeHtml, escapeRegExp } from './dom.js';
 import { getLanguagePair, targetTextAttrs } from './language-state.js';
 import {
   TRIM_PUNCT_RE,
@@ -41,12 +41,12 @@ function blankOutSpacedPhrase(text, content) {
   const first = content[0];
   const last = content[content.length - 1];
   const firstPart = first.length >= 4
-    ? `${escapeRegExp(first.slice(0, Math.max(4, first.length - 2)))}[^\\s.,;:!?。！？]*`
+    ? `${escapeRegExp(first.slice(0, Math.max(4, first.length - 2)))}[^\\s.,;:!?。！？؟؛،।॥]*`
     : escapeRegExp(first);
   const lastPart = last.length >= 4
-    ? `${escapeRegExp(last.slice(0, Math.max(4, last.length - 2)))}[^\\s.,;:!?。！？]*`
+    ? `${escapeRegExp(last.slice(0, Math.max(4, last.length - 2)))}[^\\s.,;:!?。！？؟؛،।॥]*`
     : `${escapeRegExp(last)}(?![\\p{L}\\p{N}\\p{M}])`;
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${firstPart}[^.!?。！？]{0,42}?${lastPart})`, 'iu');
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${firstPart}[^.!?。！？؟؛।॥]{0,42}?${lastPart})`, 'iu');
   const phraseMatch = pattern.exec(text);
   if (phraseMatch) return { sentence: text.replace(pattern, '_____'), kind: 'phrase', surface: phraseMatch[1] };
   return null;
@@ -59,7 +59,7 @@ function blankOutSpacedCandidate(text, candidates) {
     if (exactMatch) return { sentence: text.replace(exactRe, '_____'), kind: 'word', surface: exactMatch[1] };
     if (candidate.length < 4) continue;
     const head = candidate.slice(0, Math.max(4, candidate.length - 2));
-    const stemRe = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(head)}[^\\s.,;:!?。！？]*)`, 'iu');
+    const stemRe = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(head)}[^\\s.,;:!?。！？؟؛،।॥]*)`, 'iu');
     const stemMatch = stemRe.exec(text);
     if (stemMatch) return { sentence: text.replace(stemRe, '_____'), kind: 'word', surface: stemMatch[1] };
   }
@@ -82,7 +82,7 @@ function blankOutSpaced(text, targetTerm, active) {
 
   const words = targetTerm.split(/[\s/,(]+/).map(cleanSpacedWord).filter(Boolean);
   const stopwords = getTargetStopwordSet(active);
-  const content = words.filter((w) => w.length >= 2 && !stopwords.has(fold(w)));
+  const content = words.filter((w) => w.length >= 2 && !stopwords.has(foldForCompare(w, active)));
 
   if (content.length >= 2) {
     const phraseResult = blankOutSpacedPhrase(text, content);

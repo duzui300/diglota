@@ -11,6 +11,8 @@ import {
   splitTargetTokens,
   tokenizeWords,
 } from '../../packages/ui/static/js/lib/language-tokenize.js';
+import { getLanguagePair, setLanguagePair } from '../../packages/ui/static/js/lib/language-state.js';
+import { blankOut } from '../../packages/ui/static/js/lib/study-text.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -130,5 +132,23 @@ test('UI stylesheets use CSS logical properties and RTL bidirectional isolation'
       /\btext-align:\s*(?:left|right)\b/,
       `${name} should not contain physical text-align: left/right`,
     );
+  }
+});
+
+test('blankOut respects Arabic punctuation boundaries without swallowing ؟ or ،', () => {
+  const prev = getLanguagePair();
+  try {
+    setLanguagePair(AR_PAIR);
+    const stemMatch = blankOut('هل قرأت الكتاب؟ نعم، قرأته.', 'الكتابة');
+    assert.ok(stemMatch, 'expected stem match before Arabic question mark');
+    assert.equal(stemMatch.surface, 'الكتاب');
+    assert.equal(stemMatch.sentence, 'هل قرأت _____؟ نعم، قرأته.');
+
+    const phraseMatch = blankOut('قرأت الكتاب القديم، ثم نمت.', 'الكتاب القديمة');
+    assert.ok(phraseMatch, 'expected phrase match before Arabic comma');
+    assert.equal(phraseMatch.surface, 'الكتاب القديم');
+    assert.equal(phraseMatch.sentence, 'قرأت _____، ثم نمت.');
+  } finally {
+    setLanguagePair(prev);
   }
 });

@@ -7,7 +7,7 @@ import { STRIP_AID_SELECTOR, extractPlainText, extractSelectionPlainText } from 
 import { getLanguagePair, isNonSpacedRole, isWordSpaced } from './language.js';
 
 export const PUNCT_ONLY_RE = /^[\p{P}\p{S}\s]+$/u;
-export const CLOSING_PUNCT_RE = /^[.,!?;:)\]}”’»。、！？）」』】）…]+/;
+export const CLOSING_PUNCT_RE = /^[.,!?;:)\]}”’»。、！？）」』】）…؟؛،।॥]+/;
 export const OPENING_PUNCT_RE = /[([{“‘«（「『【（¡¿]$/;
 
 const STRIP_AID_PARTS = STRIP_AID_SELECTOR.split(',').map((s) => s.trim()).filter(Boolean);

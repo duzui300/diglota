@@ -18,7 +18,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | Method | Path | Tier | Description |
 |---|---|---|---|
 | `GET` | `/api/status` | Offline | App identity (`app`, `version`, `mode`), server readiness, article, word, and due counts, configured LLM role summaries, active language pair, and registered pair list. Never returns raw API keys. |
-| `GET` | `/api/languages` | Offline | Lists registered language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`), single-language profiles, and the active pair ID. |
+| `GET` | `/api/languages` | Offline | Lists registered built-in language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`), all 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar` — composable into 110 ordered pairs, including RTL Arabic), and the active pair ID. |
 | `GET` | `/api/settings` | Offline | Returns active pair and non-secret settings for `llm` (default), `lookup_llm`, `weave_llm`, and `tts` (`ready`, `local`, `key_set`, masked `key_hint`, `from`, `override`). |
 | `POST` | `/api/settings` | Offline | Saves overrides (`llm_*`, `lookup_llm_*`, `weave_llm_*`, `tts_*`, `active_pair`) atomically to `data/settings.json` and hot-reloads AI clients. An empty string clears an override back to `.env`. |
 | `POST` | `/api/settings/test` | Offline (probes target endpoint) | Sends a short test completion (`Reply with OK.`) against the default, lookup, or weave endpoint and returns `{ok, latency_ms, model, detail}` with secret scrubbing on errors. |
@@ -71,7 +71,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 
 ---
 
-## 5. Import, weaving, and `.md` sharing (`api/routes/imports.py`)
+## 5. Import and weaving (`api/routes/imports.py`)
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
@@ -81,13 +81,20 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | `GET` | `/api/import/options` | Offline | Returns CEFR levels, target-share presets and bounds, and weave modes for the active pair. |
 | `POST` | `/api/import/pair` | Offline | Switches the active language pair (also allowlisted for the Diglota Clipper extension) and hot-reloads active-pair state. |
 | `POST` | `/api/import/preview` | Offline | Returns a one-line summary of the selected level, target share, and weave mode. |
+
+---
+
+## 6. Lesson export and `.md` sharing (`api/routes/transfer.py`)
+
+| Method | Path | Tier | Description |
+|---|---|---|---|
 | `GET` | `/api/transfer/export/{slug}?creator=...` | Offline | Downloads a `diglot/1` stamped Markdown lesson (`.md` attachment). |
 | `POST` | `/api/transfer/inspect` | Offline | Inspects a shared `.md` lesson without importing: verifies digest, checks duplicates, and measures vocabulary coverage. Also mounted at `POST /api/share/inspect`. |
 | `POST` | `/api/transfer/import` | Offline | Synchronously saves a verified shared `.md` lesson into `data/library/` under a collision-free slug and refreshes the library. Also mounted at `POST /api/share/import`. |
 
 ---
 
-## 6. Background jobs and SSE (`api/routes/jobs.py`)
+## 7. Background jobs and SSE (`api/routes/jobs.py`)
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
@@ -100,7 +107,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 
 ---
 
-## 7. Pluggable Text-to-Speech (`api/routes/tts.py`)
+## 8. Pluggable Text-to-Speech (`api/routes/tts.py`)
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
