@@ -237,7 +237,7 @@ def test_review_cloze_endpoint_uses_tutor_and_caches_result(review_client):
         json={"word": "ir", "sentence": "Ayer fui al mercado."},
     )
     assert no_tutor.status_code == 200
-    assert no_tutor.json() == {"sentence": None, "cached": False}
+    assert no_tutor.json() == {"sentence": None, "surface": None, "cached": False}
 
     calls: list[tuple[str, str]] = []
 
@@ -253,7 +253,7 @@ def test_review_cloze_endpoint_uses_tutor_and_caches_result(review_client):
         json={"word": "ir", "sentence": "Ayer fui al mercado."},
     )
     assert first.status_code == 200
-    assert first.json() == {"sentence": "Ayer _____ al mercado.", "cached": False}
+    assert first.json() == {"sentence": "Ayer _____ al mercado.", "surface": None, "cached": False}
     assert len(calls) == 1
 
     second = client.post(
@@ -261,7 +261,7 @@ def test_review_cloze_endpoint_uses_tutor_and_caches_result(review_client):
         json={"word": "ir", "sentence": "Ayer fui al mercado."},
     )
     assert second.status_code == 200
-    assert second.json() == {"sentence": "Ayer _____ al mercado.", "cached": True}
+    assert second.json() == {"sentence": "Ayer _____ al mercado.", "surface": None, "cached": True}
     assert len(calls) == 1
 
 

@@ -326,6 +326,36 @@ describe('views/review/produce-grading.js (pure, zero DOM stubs)', () => {
     assert.deepEqual(evaluateProduceAnswer('shi4chang3', zhCard, ZH_PAIR), { kind: 'reading' });
     assert.equal(foldProduceForCompare('市 场', ZH_PAIR), '市场');
   });
+
+  it('accepts exact and accent-folded matches against expectedSurface while keeping term, lemma, and reading valid', () => {
+    const verbCard = { term: 'hablar', lemma: 'hablar', reading: '' };
+    assert.deepEqual(
+      evaluateProduceAnswer('habló', verbCard, ES_PAIR, { expectedSurface: 'habló' }),
+      { kind: 'exact' },
+    );
+    assert.deepEqual(
+      evaluateProduceAnswer('hablo', verbCard, ES_PAIR, { expectedSurface: 'habló' }),
+      { kind: 'close' },
+    );
+    assert.deepEqual(
+      evaluateProduceAnswer('hablar', verbCard, ES_PAIR, { expectedSurface: 'habló' }),
+      { kind: 'exact' },
+    );
+    assert.deepEqual(
+      evaluateProduceAnswer('comió', verbCard, ES_PAIR, { expectedSurface: 'habló' }),
+      { kind: 'diff' },
+    );
+
+    const irregCard = { term: 'volver', lemma: 'volver', reading: '' };
+    assert.deepEqual(
+      evaluateProduceAnswer('vuelve', irregCard, ES_PAIR, { expectedSurface: 'vuelve' }),
+      { kind: 'exact' },
+    );
+    assert.deepEqual(
+      evaluateProduceAnswer('vuelve', irregCard, ES_PAIR, 'vuelve'),
+      { kind: 'exact' },
+    );
+  });
 });
 
 describe('views/review/session-state.js (pure, zero DOM stubs)', () => {

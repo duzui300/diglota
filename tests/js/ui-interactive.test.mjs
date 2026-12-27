@@ -766,7 +766,7 @@ describe('views/review.js interactive produce, hint, diacritic, and summary flow
         });
       }
       if (String(url) === '/api/review/cloze') {
-        return jsonResp({ sentence: 'Un _____ viejo crece aquí.' });
+        return jsonResp({ sentence: 'Un _____ viejo crece aquí.', surface: 'roble', cached: false });
       }
       if (String(url) === '/api/review/10') {
         return jsonResp({ ok: true, review_id: 99, state: { due: 0, new_ready: 0 } });
@@ -790,16 +790,22 @@ describe('views/review.js interactive produce, hint, diacritic, and summary flow
       autoAudio.checked = true;
       autoAudio.dispatch('change', { target: autoAudio });
 
-      // Switch to produce mode -> triggers tutor cloze upgrade
+      // Switch to produce mode -> triggers tutor cloze upgrade and keeps context audio hidden pre-reveal
+      contextHear.hidden = true;
       modeProduce.dispatch('click');
       await new Promise((r) => setTimeout(r, 20));
       assert.ok(apiCalls.some((c) => c.url === '/api/review/cloze'));
+      assert.match(stage.innerHTML, /id="card-context-hear"[^>]*hidden/);
+      assert.equal(contextHear.hidden, true);
 
-      // Insert diacritic at cursor and submit with Enter
+      // Insert diacritic at cursor, then submit inflected tutor surface form with Enter
       diacriticBtn.dispatch('click', { shiftKey: false });
       assert.equal(clozeInput.value, 'á');
-      clozeInput.value = 'árbol';
+      clozeInput.value = 'roble';
       clozeInput.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+      assert.match(byId.get('#card-answer').innerHTML, /Exact match/);
+      assert.match(producePrompt.innerHTML, /Un <span class="blank is-filled">roble<\/span> viejo crece aquí\./);
+      assert.equal(contextHear.hidden, false);
 
       // Rate Good -> transitions to summary screen
       await rateGood.dispatch('click');
@@ -1750,9 +1756,36 @@ describe('lib/language-stemmer.js multilingual stemming rules', () => {
 
     hydrateLanguage({ active: 'en-es', pairs: [enEs, enJa] });
     assert.deepEqual(tokenizeWords('hello, world!', 'base'), ['hello', 'world']);
-    assert.equal(blankOut('El libro rojo es grande.', 'libros grandes')?.kind, 'phrase');
-    assert.equal(blankOut('私は毎日学校へ行きます。', '学校')?.kind, 'word');
-    assert.equal(blankOut('私は毎日学校へ行きます。', '毎日 駅')?.kind, 'word');
+    assert.deepEqual(blankOut('El libro rojo es grande.', 'libros grandes'), {
+      sentence: 'El _____.',
+      kind: 'phrase',
+      surface: 'libro rojo es grande',
+    });
+    assert.deepEqual(blankOut('Ella hablaba rápido.', 'hablar'), {
+      sentence: 'Ella _____ rápido.',
+      kind: 'word',
+      surface: 'hablaba',
+    });
+    assert.deepEqual(blankOut('El Café está listo.', 'café'), {
+      sentence: 'El _____ está listo.',
+      kind: 'word',
+      surface: 'Café',
+    });
+    assert.deepEqual(blankOut('私は毎日学校へ行きます。', '学校'), {
+      sentence: '私は毎日_____へ行きます。',
+      kind: 'word',
+      surface: '学校',
+    });
+    assert.deepEqual(blankOut('私は毎日学校へ行きます。', '毎日 駅'), {
+      sentence: '私は_____学校へ行きます。',
+      kind: 'word',
+      surface: '毎日',
+    });
+    assert.deepEqual(blankOut('私は毎日学校へ行きます。', '毎日 学校'), {
+      sentence: '私は_____へ行きます。',
+      kind: 'phrase',
+      surface: '毎日学校',
+    });
     assert.equal(blankOut('私は毎日学校へ行きます。', '存在しない語'), null);
   });
 });

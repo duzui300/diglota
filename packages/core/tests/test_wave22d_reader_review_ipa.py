@@ -195,7 +195,11 @@ def test_tutor_cloze_candidates_result_distinguishes_error_from_non_match() -> N
 
     hit_tutor = Tutor(_FakeClozeClient([{"surface": "vuelve"}]))  # type: ignore[arg-type]
     hit_outcome = hit_tutor.cloze_candidates_result(word="volver", sentence=sentence)
-    assert hit_outcome == ClozeOutcome(sentence="Ella _____ al mercado cada mañana.", error=False)
+    assert hit_outcome == ClozeOutcome(
+        sentence="Ella _____ al mercado cada mañana.",
+        error=False,
+        surface="vuelve",
+    )
 
 
 def test_review_cloze_skips_caching_llm_error_and_uses_ttl_for_non_matches(tmp_path: Path) -> None:
@@ -221,18 +225,26 @@ def test_review_cloze_skips_caching_llm_error_and_uses_ttl_for_non_matches(tmp_p
 
         r1 = client.post("/api/review/cloze", json={"word": "volver", "sentence": sentence})
         assert r1.status_code == 200
-        assert r1.json() == {"sentence": None, "cached": False}
+        assert r1.json() == {"sentence": None, "surface": None, "cached": False}
         assert state.store.cache_get(v2_key) is None
 
-        # 2. Next call retries and succeeds, then caches positive result
+        # 2. Next call retries and succeeds, then caches positive result with surface
         r2 = client.post("/api/review/cloze", json={"word": "volver", "sentence": sentence})
         assert r2.status_code == 200
-        assert r2.json() == {"sentence": "Ella _____ al mercado cada mañana.", "cached": False}
+        assert r2.json() == {
+            "sentence": "Ella _____ al mercado cada mañana.",
+            "surface": "vuelve",
+            "cached": False,
+        }
         assert fake_client.calls == 2
 
         r3 = client.post("/api/review/cloze", json={"word": "volver", "sentence": sentence})
         assert r3.status_code == 200
-        assert r3.json() == {"sentence": "Ella _____ al mercado cada mañana.", "cached": True}
+        assert r3.json() == {
+            "sentence": "Ella _____ al mercado cada mañana.",
+            "surface": "vuelve",
+            "cached": True,
+        }
         assert fake_client.calls == 2
 
         # 3. Genuine non-match caches with bounded TTL, serves cached until expired, retries after expiry
@@ -246,11 +258,11 @@ def test_review_cloze_skips_caching_llm_error_and_uses_ttl_for_non_matches(tmp_p
         state.tutor = Tutor(miss_client, pair=state.active_pair)  # type: ignore[arg-type]
 
         m1 = client.post("/api/review/cloze", json={"word": "mercado", "sentence": miss_sentence})
-        assert m1.json() == {"sentence": None, "cached": False}
+        assert m1.json() == {"sentence": None, "surface": None, "cached": False}
         assert miss_client.calls == 1
 
         m2 = client.post("/api/review/cloze", json={"word": "mercado", "sentence": miss_sentence})
-        assert m2.json() == {"sentence": None, "cached": True}
+        assert m2.json() == {"sentence": None, "surface": None, "cached": True}
         assert miss_client.calls == 1
 
         # Backdate created_at beyond TTL (25 hours ago) -> forces retry
@@ -259,7 +271,7 @@ def test_review_cloze_skips_caching_llm_error_and_uses_ttl_for_non_matches(tmp_p
             conn.execute("UPDATE cache SET created_at = ? WHERE key = ?", (expired_iso, miss_key))
 
         m3 = client.post("/api/review/cloze", json={"word": "mercado", "sentence": miss_sentence})
-        assert m3.json() == {"sentence": "El _____ sale a las ocho.", "cached": False}
+        assert m3.json() == {"sentence": "El _____ sale a las ocho.", "surface": "tren", "cached": False}
         assert miss_client.calls == 2
     finally:
         _close_app_client(state, client)

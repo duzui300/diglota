@@ -322,15 +322,22 @@ export function blankOut(sentence, term) {
   if (isNonSpacedProfile(active.target, targetTerm) || HANGUL_CHAR_RE.test(targetTerm) || NON_SPACED_CHAR_RE.test(targetTerm)) {
     const cleanTerm = targetTerm.replace(TRIM_PUNCT_RE, '');
     if (cleanTerm && text.includes(cleanTerm)) {
-      return { sentence: text.replace(cleanTerm, '_____'), kind: cleanTerm.includes(' ') ? 'phrase' : 'word' };
+      return {
+        sentence: text.replace(cleanTerm, '_____'),
+        kind: cleanTerm.includes(' ') ? 'phrase' : 'word',
+        surface: cleanTerm,
+      };
     }
     const tokens = tokenizeWords(targetTerm, 'target');
     if (tokens.length >= 2) {
       const pattern = new RegExp(`(${escapeRegExp(tokens[0])}[^。！？.!?]{0,24}?${escapeRegExp(tokens[tokens.length - 1])})`, 'u');
-      if (pattern.test(text)) return { sentence: text.replace(pattern, '_____'), kind: 'phrase' };
+      const match = pattern.exec(text);
+      if (match) return { sentence: text.replace(pattern, '_____'), kind: 'phrase', surface: match[1] };
     }
     for (const candidate of tokens) {
-      if (text.includes(candidate)) return { sentence: text.replace(candidate, '_____'), kind: 'word' };
+      if (text.includes(candidate)) {
+        return { sentence: text.replace(candidate, '_____'), kind: 'word', surface: candidate };
+      }
     }
     return null;
   }
@@ -340,8 +347,13 @@ export function blankOut(sentence, term) {
   const exactTermPattern = trimmedTerm
     ? new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${trimmedTerm.split(/\s+/).map(escapeRegExp).join('\\s+')})(?![\\p{L}\\p{N}\\p{M}])`, 'iu')
     : null;
-  if (exactTermPattern && exactTermPattern.test(text)) {
-    return { sentence: text.replace(exactTermPattern, '_____'), kind: trimmedTerm.includes(' ') ? 'phrase' : 'word' };
+  const exactTermMatch = exactTermPattern ? exactTermPattern.exec(text) : null;
+  if (exactTermMatch) {
+    return {
+      sentence: text.replace(exactTermPattern, '_____'),
+      kind: trimmedTerm.includes(' ') ? 'phrase' : 'word',
+      surface: exactTermMatch[1],
+    };
   }
 
   const words = targetTerm.split(/[\s/,(]+/).map(clean).filter(Boolean);
@@ -358,17 +370,20 @@ export function blankOut(sentence, term) {
       ? `${escapeRegExp(last.slice(0, Math.max(4, last.length - 2)))}[^\\s.,;:!?。！？]*`
       : `${escapeRegExp(last)}(?![\\p{L}\\p{N}\\p{M}])`;
     const pattern = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${firstPart}[^.!?。！？]{0,42}?${lastPart})`, 'iu');
-    if (pattern.test(text)) return { sentence: text.replace(pattern, '_____'), kind: 'phrase' };
+    const phraseMatch = pattern.exec(text);
+    if (phraseMatch) return { sentence: text.replace(pattern, '_____'), kind: 'phrase', surface: phraseMatch[1] };
   }
 
   const candidates = content.length ? content : [...words].sort((a, b) => b.length - a.length);
   for (const candidate of candidates) {
     const exactRe = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(candidate)})(?![\\p{L}\\p{N}\\p{M}])`, 'iu');
-    if (exactRe.test(text)) return { sentence: text.replace(exactRe, '_____'), kind: 'word' };
+    const exactMatch = exactRe.exec(text);
+    if (exactMatch) return { sentence: text.replace(exactRe, '_____'), kind: 'word', surface: exactMatch[1] };
     if (candidate.length < 4) continue;
     const head = candidate.slice(0, Math.max(4, candidate.length - 2));
     const stemRe = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(head)}[^\\s.,;:!?。！？]*)`, 'iu');
-    if (stemRe.test(text)) return { sentence: text.replace(stemRe, '_____'), kind: 'word' };
+    const stemMatch = stemRe.exec(text);
+    if (stemMatch) return { sentence: text.replace(stemRe, '_____'), kind: 'word', surface: stemMatch[1] };
   }
   return null;
 }
