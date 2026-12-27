@@ -143,9 +143,9 @@ describe('palette.js interactive DOM and state flows', () => {
       invalidatePaletteCache,
       isPaletteOpen,
       openPalette,
-      openShortcutsModal,
       registerPaletteActions,
     } = await import('../../packages/ui/static/js/components/palette.js');
+    const { openShortcutsModal } = await import('../../packages/ui/static/js/modals/shortcuts-modal.js');
     const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
 
     const byId = new Map();
@@ -265,6 +265,7 @@ describe('palette.js interactive DOM and state flows', () => {
         openImport: () => triggered.push('import'),
         openSettings: () => triggered.push('settings'),
         openCardsWithQuery: (q) => triggered.push(`cards:${q}`),
+        openShortcuts: () => triggered.push('shortcuts'),
       });
 
       invalidatePaletteCache('all');
@@ -325,6 +326,13 @@ describe('palette.js interactive DOM and state flows', () => {
       paletteInput.dispatch('input');
       paletteEl.dispatch('click', { target: paletteResults._paletteRows[0] });
       assert.ok(triggered.includes('import'));
+
+      // Reopen, filter to keyboard shortcuts action and trigger openShortcuts callback
+      openPalette();
+      paletteInput.value = 'keyboard shortcuts';
+      paletteInput.dispatch('input');
+      paletteEl.dispatch('click', { target: paletteResults._paletteRows[0] });
+      assert.ok(triggered.includes('shortcuts'));
 
       // openShortcutsModal renders macOS modifier and toggles shortcutsEnabled pref
       openShortcutsModal();

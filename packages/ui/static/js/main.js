@@ -46,7 +46,6 @@ import {
   invalidatePaletteCache,
   isPaletteOpen,
   openPalette,
-  openShortcutsModal,
   registerPaletteActions,
 } from './components/palette.js';
 import { closeActivity, connectJobStream, initJobs, onJobUpdate } from './components/jobs.js';
@@ -55,7 +54,7 @@ import { currentReaderProgress, hydrateInlineIpaCues, saveProgress, viewReader }
 import { resetCardsState } from './views/cards.js';
 import { openCardsWithQuery, viewCards, viewReview } from './views/review.js';
 import { viewStats } from './views/stats.js';
-import { openImport, openSettings } from './modals/modals.js';
+import { openImport, openSettings, openShortcutsModal } from './modals/modals.js';
 
 function syncRouteTitleAndFocus(path, isReading) {
   const view = $('#view');
@@ -438,7 +437,7 @@ $$('.theme-switch button').forEach((button) =>
   button.addEventListener('click', () => savePref('theme', button.dataset.themeSet)));
 
 installGlobalErrorHandlers('ui');
-registerPaletteActions({ openImport, openSettings, openCardsWithQuery });
+registerPaletteActions({ openImport, openSettings, openCardsWithQuery, openShortcuts: openShortcutsModal });
 initSpeech();
 initOverlays();
 initJobs();
