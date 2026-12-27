@@ -11,7 +11,11 @@ import {
   targetTextAttrs,
   tokensFromOffsets,
 } from '../../lib/language.js';
-import { focusSaveButtonState, isFocusTermSaved, isSpanMature, wordMastery } from './vocab-actions.js';
+import { adaptiveGlossTriggerAttrString, isAdaptiveGlossActive } from '../../components/shell.js';
+import { buildRubyHtml, createRubyElement } from './aid-dom.js';
+import { focusSaveButtonState, isFocusTermSaved, isSpanMature, wordMastery } from './vocab-state.js';
+
+export { buildRubyHtml, createRubyElement };
 
 export function splitIntoRuns(spans, pair = null) {
   const runs = [];
@@ -115,38 +119,6 @@ function normalizeAnnotations(annotations, textLength) {
     prevEnd = ann.end;
   }
   return nonOverlapping;
-}
-
-export function buildRubyHtml(baseText, aidText, aidKind, attrs = '') {
-  const escapedAidKind = escapeHtml(aidKind || 'ruby');
-  return `<ruby class="aid-${escapedAidKind}"${attrs}>${escapeHtml(baseText)}<rp>(</rp><rt class="reading-aid">${escapeHtml(aidText)}</rt><rp>)</rp></ruby>`;
-}
-
-export function createRubyElement(baseText, aidText, aidKind, doc = typeof document !== 'undefined' ? document : null) {
-  if (!doc || typeof doc.createElement !== 'function') return null;
-  const ruby = doc.createElement('ruby');
-  ruby.className = `aid-${aidKind || 'ruby'}`;
-  const baseNode = typeof doc.createTextNode === 'function'
-    ? doc.createTextNode(String(baseText ?? ''))
-    : null;
-  const rpOpen = doc.createElement('rp');
-  rpOpen.textContent = '(';
-  const rt = doc.createElement('rt');
-  rt.className = 'reading-aid';
-  rt.textContent = String(aidText ?? '');
-  const rpClose = doc.createElement('rp');
-  rpClose.textContent = ')';
-  if (typeof ruby.appendChild === 'function') {
-    if (baseNode) {
-      ruby.appendChild(baseNode);
-    } else {
-      ruby.textContent = String(baseText ?? '');
-    }
-    ruby.appendChild(rpOpen);
-    ruby.appendChild(rt);
-    ruby.appendChild(rpClose);
-  }
-  return ruby;
 }
 
 function projectUnitRubyHtml(unitText, unitStart, unitAnns, aidKind) {
@@ -264,20 +236,13 @@ export function renderAnnotatedText(text, annotations, {
   return parts.join('');
 }
 
-function isAdaptiveGlossActive() {
-  if (typeof document === 'undefined') return false;
-  return Boolean(document.body?.classList?.contains?.('gloss-adaptive'));
-}
-
 function renderSpanGloss(span, knownStages, savedSet, pair, precomputedTokens) {
   const known = isSpanMature(span.text, knownStages, savedSet, pair, precomputedTokens);
   const glossClass = known ? 'gloss gloss-known' : 'gloss';
   const wordLabel = String(span.text || '').trim();
   const adaptive = known && isAdaptiveGlossActive();
   const dataAttr = known ? ` data-gloss-word="${escapeHtml(wordLabel)}"` : '';
-  const glossExtra = adaptive
-    ? ` tabindex="0" role="button" aria-expanded="false" aria-label="Toggle gloss for ${escapeHtml(wordLabel)}" title="Known word — hover or tap to peek"`
-    : '';
+  const glossExtra = adaptive ? adaptiveGlossTriggerAttrString(wordLabel, false) : '';
   return `<span class="${glossClass}"${dataAttr}${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
 }
 

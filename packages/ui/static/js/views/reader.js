@@ -3,13 +3,12 @@ import { toast } from '../lib/toast.js';
 import { api, ensureGlossary } from '../lib/api.js';
 import { runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js';
 import { logWarn } from '../lib/diag.js';
-import { emitLibraryChanged, emitWordSaved, onReadingModeChanged } from '../lib/events.js';
+import { emitLibraryChanged, onReadingModeChanged } from '../lib/events.js';
 import { hasOpenOverlay } from '../lib/focus.js';
 import { createRouteFetchGuard } from '../lib/route-fetch.js';
 import {
   applyPrefs,
   prefs,
-  refreshDuePill,
   registerRouteCleanup,
   setActiveTab,
   setReaderPair,
@@ -30,7 +29,6 @@ import {
 } from '../lib/speech.js';
 import {
   baseName,
-  baseTextAttrs,
   ensureLanguagePairDetails,
   getLanguagePair,
   pairLabel,
@@ -46,7 +44,6 @@ import {
 } from '../components/overlays.js';
 import { downloadShare } from '../modals/modals.js';
 import {
-  createRubyElement,
   defaultFocusItemHtml,
   isAdaptiveRubyActive,
   renderBlock,
@@ -63,22 +60,16 @@ import {
   hydrateInlineRubyAidsForState,
   normalizeKnownStages,
   quickSaveWordAction,
+  saveWordToDeck,
 } from './reader/vocab-actions.js';
 import {
   computeScrollPosition,
   createScrollController,
-  invalidateSectionOffsets,
   restoreScroll,
   updateProgressBar,
   wireToc,
 } from './reader/scroll-toc.js';
 import { createReaderKeydownHandler } from './reader/shortcuts.js';
-
-export function renderPhraseBdi(isTarget, classes, body, p) {
-  return isTarget
-    ? `<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>`
-    : `<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>`;
-}
 
 export { buildProseWordIndex, renderSentence };
 
@@ -134,38 +125,15 @@ export async function saveProgress(slug, completed) {
 }
 
 export function hydrateInlineIpaCues(slug, options = {}) {
-  hydrateInlineIpaCuesForState(slug, readerState, {
-    ...options,
-    onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
-  });
-}
-
-export function hydrateInlineRubyAids(slug, options = {}) {
-  return hydrateInlineRubyAidsForState(slug, readerState, {
-    ...options,
-    createRubyElement,
-    onSyncAdaptiveRuby: (proseEl) => syncAdaptiveRubyTriggers(proseEl),
-    onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
-  });
+  hydrateInlineIpaCuesForState(slug, readerState, options);
 }
 
 export function applySavedWordToProse(payload = {}, options = {}) {
-  applySavedWordToProseState(payload, {
-    ...options,
-    state: options.state || readerState,
-    onInvalidateOffsets: () => invalidateSectionOffsets(readerState),
-    onHydrateIpa: hydrateInlineIpaCues,
-    onHydrateRuby: hydrateInlineRubyAids,
-  });
+  applySavedWordToProseState(payload, { ...options, state: options.state || readerState });
 }
 
 export async function quickSaveWord(wordEl, slug, options = {}) {
-  return quickSaveWordAction(wordEl, slug, {
-    ...options,
-    state: options.state || readerState,
-    getSentenceContext: sentenceContextAround,
-    onApplied: (detail) => applySavedWordToProse(detail),
-  });
+  return quickSaveWordAction(wordEl, slug, { ...options, state: options.state || readerState });
 }
 
 const ADAPTIVE_RUBY_KINDS = ['furigana', 'pinyin', 'hanja'];
@@ -322,27 +290,20 @@ function wireRailAndActions(slug, pair) {
     event.stopPropagation();
     let saved = false;
     runFocusPreservingAction(button, async () => {
-      try {
-        const term = button.dataset.saveTerm;
-        const result = await api('/api/word/save', {
-          method: 'POST',
-          body: {
-            term,
-            gloss: button.dataset.saveGloss || null,
-            reading: button.dataset.saveReading || null,
-            hanja: button.dataset.saveHanja || null,
-            article_slug: slug,
-          },
-        });
-        saved = true;
-        if (term) {
-          applySavedWordToProse({ term, lemma: term, word: term, stage: 'new' });
-          emitWordSaved({ term, lemma: term, word: term, stage: 'new' });
-        }
-        applyFocusSaveButtonState(button, term, true);
-        toast(`Saved “${term}”. Your deck now holds ${result.total} words.`);
-        refreshDuePill();
-      } catch (err) { toast(err.message, 'err'); }
+      const term = button.dataset.saveTerm;
+      const res = await saveWordToDeck({
+        term,
+        gloss: button.dataset.saveGloss || null,
+        reading: button.dataset.saveReading || null,
+        hanja: button.dataset.saveHanja || null,
+        article_slug: slug,
+      }, {
+        detail: term ? { term, lemma: term, word: term, stage: 'new' } : null,
+        onApplied: (detail) => applySavedWordToProse(detail),
+        onSaved: () => applyFocusSaveButtonState(button, term, true),
+        formatToast: (result) => `Saved “${term}”. Your deck now holds ${result.total} words.`,
+      });
+      saved = res.saved;
     }, { keepDisabled: () => saved });
   }));
 
@@ -480,41 +441,8 @@ function syncReaderModeLabels(articlePair) {
   }
 }
 
-export async function viewReader(slug) {
-  setActiveTab('library');
-  const view = $('#view');
-  view.className = 'view';
-  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading article…</span></div>';
-  announce('Loading article…');
-
-  const glossaryReady = ensureGlossary(slug).catch((err) => {
-    logWarn('reader', 'Failed to preload glossary for reader', err, { slug });
-  });
-
-  const result = await readerFetch.run(async ({ signal, isCurrent }) => {
-    const loadedArticle = await api(
-      `/api/article/${encodeURIComponent(slug)}`,
-      signal ? { signal } : {},
-    );
-    if (!isCurrent()) return null;
-    const loadedPair = await ensureLanguagePairDetails(loadedArticle.language_pair, api);
-    return { article: loadedArticle, articlePair: loadedPair };
-  }, {
-    busyEl: view,
-    registerCleanup: true,
-    onError: (err) => {
-      view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
-    },
-  });
-  if (result.aborted || result.error || !result.value) return;
-  const { article, articlePair } = result.value;
-
+function initReaderState(article, articlePair) {
   const progress = article.progress || {};
-  const globalPair = getLanguagePair();
-  const isCrossPair = Boolean(
-    article.language_pair
-    && String(articlePair.id || '').toLowerCase() !== String(globalPair.id || '').toLowerCase(),
-  );
   const knownStages = normalizeKnownStages(article.known_stages);
   const savedSet = new Set((article.known || []).map((w) => String(w).toLowerCase()));
   const mountTime = Date.now();
@@ -533,26 +461,38 @@ export async function viewReader(slug) {
   syncReaderModeLabels(articlePair);
   clearReadingModeClasses();
   applyPrefs();
+  return { progress, knownStages, savedSet };
+}
 
-  const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet, articlePair)).join('');
-  const rail = renderRail(article, articlePair, knownStages, savedSet, { renderFocusItem: defaultFocusItemHtml });
+function buildArticleHeaderHtml(article, articlePair, globalPair) {
+  const isCrossPair = Boolean(
+    article.language_pair
+    && String(articlePair.id || '').toLowerCase() !== String(globalPair.id || '').toLowerCase(),
+  );
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const knownPct = Math.round((text.token_ratio || 0) * 100);
   const langLabel = targetName(articlePair);
   const safeArticleUrl = safeHttpUrl(article.url);
   const ratio = Math.round((article.stats?.target_ratio ?? article.stats?.spanish_ratio ?? 0) * 100);
-  const next = article.next_lesson || null;
-  const isFinished = Boolean(progress.completed_at);
   const crossPairBadge = isCrossPair
     ? `<span class="chip accent" data-reader-pair="${escapeHtml(articlePair.id)}" title="Reading in ${escapeHtml(pairLabel(articlePair))} while your active pair remains ${escapeHtml(pairLabel(globalPair))}">${escapeHtml(pairLabel(articlePair))}</span>`
     : '';
   const unknownChipAttrs = targetTextAttrs(articlePair);
+  const unknownWordsHtml = (text.unknown || []).length
+    ? `<div class="unknown-words"><span class="muted">New to you</span>
+              ${text.unknown.slice(0, 10).map((word) => `<button type="button" class="chip" ${unknownChipAttrs} data-look="${escapeHtml(word)}">${escapeHtml(word)}</button>`).join('')}
+            </div>`
+    : '';
+  const coverageHtml = text.types && knownPct > 0
+    ? `<div class="coverage-line band-${escapeHtml(coverage.band || '')}">
+            <strong>${knownPct}%</strong> of the ${escapeHtml(langLabel)} words here are already in your deck.
+            ${escapeHtml(coverage.advice || '')}
+            ${unknownWordsHtml}
+          </div>`
+    : '';
 
-  view.innerHTML = `
-    <div class="reader-wrap ${rail ? 'has-rail' : ''}">
-      <div class="article">
-        <div class="article-head">
+  return `<div class="article-head">
           <h1>${escapeHtml(article.title)}</h1>
           ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
           <div class="source">
@@ -561,29 +501,65 @@ export async function viewReader(slug) {
             <span>${article.stats.words} words</span>
             <span>${ratio}% ${escapeHtml(langLabel)}</span>
           </div>
-          ${text.types && knownPct > 0 ? `<div class="coverage-line band-${escapeHtml(coverage.band || '')}">
-            <strong>${knownPct}%</strong> of the ${escapeHtml(langLabel)} words here are already in your deck.
-            ${escapeHtml(coverage.advice || '')}
-            ${(text.unknown || []).length ? `<div class="unknown-words"><span class="muted">New to you</span>
-              ${text.unknown.slice(0, 10).map((word) => `<button type="button" class="chip" ${unknownChipAttrs} data-look="${escapeHtml(word)}">${escapeHtml(word)}</button>`).join('')}
-            </div>` : ''}
-          </div>` : ''}
-        </div>
-        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}" data-adaptive-ruby-key="${escapeHtml(currentAdaptiveRubyKey())}">${blocks}</div>
+          ${coverageHtml}
+        </div>`;
+}
 
-        <div class="article-foot">
+function buildArticleFooterHtml({ isFinished, next }) {
+  const nextLink = next
+    ? `<a class="btn" id="btn-next-lesson" href="#/read/${encodeURIComponent(next.slug)}" title="${escapeHtml(next.title)}">Next lesson →</a>`
+    : '<a class="btn" id="btn-next-lesson" href="#/library">Back to library</a>';
+  return `<div class="article-foot">
           <div class="row article-foot-actions">
             <button type="button" class="btn ${isFinished ? '' : 'primary'}" id="btn-done" ${isFinished ? 'disabled' : ''}>
               ${isFinished ? 'Finished' : 'Mark as finished'}
             </button>
-            ${next
-              ? `<a class="btn" id="btn-next-lesson" href="#/read/${encodeURIComponent(next.slug)}" title="${escapeHtml(next.title)}">Next lesson →</a>`
-              : '<a class="btn" id="btn-next-lesson" href="#/library">Back to library</a>'}
+            ${nextLink}
             <span class="spacer"></span>
             <button type="button" class="btn ghost sm" id="btn-share"
                     title="Download this lesson as a Markdown file">Export .md</button>
           </div>
-        </div>
+        </div>`;
+}
+
+export async function viewReader(slug) {
+  setActiveTab('library');
+  const view = $('#view');
+  view.className = 'view';
+  view.innerHTML = '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading article…</span></div>';
+  announce('Loading article…');
+
+  const glossaryReady = ensureGlossary(slug).catch((err) => {
+    logWarn('reader', 'Failed to preload glossary for reader', err, { slug });
+  });
+
+  const result = await readerFetch.run(async ({ signal, isCurrent }) => {
+    const loadedArticle = await api(`/api/article/${encodeURIComponent(slug)}`, signal ? { signal } : {});
+    if (!isCurrent()) return null;
+    const loadedPair = await ensureLanguagePairDetails(loadedArticle.language_pair, api);
+    return { article: loadedArticle, articlePair: loadedPair };
+  }, {
+    busyEl: view,
+    registerCleanup: true,
+    onError: (err) => {
+      view.innerHTML = `<div class="empty"><h1>Could not open that article</h1><p>${escapeHtml(err.message)}</p></div>`;
+    },
+  });
+  if (result.aborted || result.error || !result.value) return;
+  const { article, articlePair } = result.value;
+  const { progress, knownStages, savedSet } = initReaderState(article, articlePair);
+
+  const blocks = article.blocks.map((block, index) => renderBlock(block, index, knownStages, savedSet, articlePair)).join('');
+  const rail = renderRail(article, articlePair, knownStages, savedSet, { renderFocusItem: defaultFocusItemHtml });
+  const headerHtml = buildArticleHeaderHtml(article, articlePair, getLanguagePair());
+  const footerHtml = buildArticleFooterHtml({ isFinished: Boolean(progress.completed_at), next: article.next_lesson || null });
+
+  view.innerHTML = `
+    <div class="reader-wrap ${rail ? 'has-rail' : ''}">
+      <div class="article">
+        ${headerHtml}
+        <div class="prose" id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}" data-adaptive-ruby-key="${escapeHtml(currentAdaptiveRubyKey())}">${blocks}</div>
+        ${footerHtml}
       </div>
       ${rail}
     </div>`;
@@ -592,8 +568,8 @@ export async function viewReader(slug) {
   glossaryReady
     .then(() => {
       if (!result.isCurrent()) return;
-      hydrateInlineIpaCues(slug);
-      hydrateInlineRubyAids(slug);
+      hydrateInlineIpaCuesForState(slug, readerState);
+      hydrateInlineRubyAidsForState(slug, readerState);
     })
     .catch((err) => {
       logWarn('reader', 'Failed to hydrate reader cues', err, { slug });
