@@ -15,6 +15,7 @@ from ...languages import (
 )
 from ...runtime import DECK_PAGE_LIMIT
 from ...services.vocabulary import (
+    article_glossary_entries,
     article_ipa_map,
     article_lexicon_entries,
     list_deck_words,
@@ -94,6 +95,45 @@ def glossary(slug: Annotated[str | None, Query(max_length=200)] = None) -> dict[
     return {"entries": entries, "count": len(index)}
 
 
+def _hydrate_context_and_runs(
+    library: Any,
+    *,
+    article_slug: str | None,
+    term: str,
+    context: str | None,
+    context_runs: list[dict[str, str]] | None,
+) -> tuple[str | None, list[dict[str, str]] | None]:
+    """Hydrate missing context and/or bilingual ``context_runs`` from the source article."""
+    slug = (article_slug or "").strip()
+    has_context = bool((context or "").strip())
+    runs = context_runs if context_runs else None
+    if not slug or (has_context and runs):
+        return context, runs
+    entry = library.get(slug)
+    if entry is None:
+        return context, runs
+    if not has_context:
+        derived_context, derived_runs = entry.article.context_with_runs_for(term)
+        return derived_context or context, runs or derived_runs
+    derived_runs = entry.article.context_runs_for(context or "")
+    return context, derived_runs or runs
+
+
+def _hydrate_card_context(card: dict[str, Any], library: Any) -> None:
+    """In-place backfill of missing ``context`` / ``context_runs`` on a review card."""
+    hydrated_context, hydrated_runs = _hydrate_context_and_runs(
+        library,
+        article_slug=card.get("article_slug"),
+        term=str(card.get("term") or ""),
+        context=card.get("context"),
+        context_runs=card.get("context_runs"),
+    )
+    if hydrated_context and not (card.get("context") or "").strip():
+        card["context"] = hydrated_context
+    if hydrated_runs and not card.get("context_runs"):
+        card["context_runs"] = hydrated_runs
+
+
 @router.get("/api/glossary/article/{slug}", response_model=ArticleGlossaryResponse)
 def article_glossary(slug: str) -> dict[str, Any]:
     """Return article-scoped offline lexicon entries and deterministic IPA map for ``slug``."""
@@ -104,18 +144,34 @@ def article_glossary(slug: str) -> dict[str, Any]:
     lex_entries = article_lexicon_entries(
         application.library,
         application.lexicons,
-        application.active_pair.id,
+        pair.id,
         slug,
         exclude_keys=compact_keys,
     )
+    index_entries = getattr(index, "entries", None) or {}
+    is_cross_pair = pair.id != application.active_pair.id
+    if is_cross_pair:
+        glossary_article = article_glossary_entries(
+            application.library,
+            slug,
+            pair,
+            index_entries,
+        )
+        entries: dict[str, list[dict[str, Any]]] = dict(lex_entries)
+        for key, items in glossary_article.items():
+            entries[key] = [*items, *entries[key]] if key in entries else items
+        ipa_glossary: dict[str, list[Any]] = {}
+    else:
+        entries = lex_entries
+        ipa_glossary = index_entries
     ipa_map = article_ipa_map(
         application.library,
         slug,
         pair,
-        getattr(index, "entries", None) or {},
-        lex_entries,
+        ipa_glossary,
+        entries,
     )
-    return {"slug": slug, "entries": lex_entries, "count": len(lex_entries), "ipa": ipa_map}
+    return {"slug": slug, "entries": entries, "count": len(entries), "ipa": ipa_map}
 
 
 @router.get("/api/lookups", response_model=LookupsResponse)
@@ -140,12 +196,20 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
         target_code=pair.target.code,
         allow_fallback=True,
     )
+    raw_runs = [run.model_dump() for run in body.context_runs] if body.context_runs else None
+    hydrated_context, hydrated_runs = _hydrate_context_and_runs(
+        application.library,
+        article_slug=body.article_slug,
+        term=body.term,
+        context=body.context,
+        context_runs=raw_runs,
+    )
     word = application.store.add_word(
         term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
         note=body.note, reading=body.reading, hanja=body.hanja,
         ipa=resolved_ipa, pronunciation_note=body.pronunciation_note,
-        article_slug=body.article_slug, context=body.context,
-        context_runs=[run.model_dump() for run in body.context_runs] if body.context_runs else None,
+        article_slug=body.article_slug, context=hydrated_context,
+        context_runs=hydrated_runs,
         language_pair=pair_id,
     )
     return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
@@ -283,11 +347,7 @@ def review_queue(
     pair_id = application.active_pair.id
     cards = application.store.due_cards(limit=limit, include_new=new, language_pair=pair_id)
     for card in cards:
-        if card.get("context"):
-            continue
-        entry = application.library.get(card.get("article_slug") or "")
-        if entry is not None:
-            card["context"] = entry.article.context_for(card["term"])
+        _hydrate_card_context(card, application.library)
     return {
         "cards": cards,
         "due": application.store.due_count(language_pair=pair_id),
@@ -304,6 +364,7 @@ def undo_review(body: UndoReviewBody) -> dict[str, Any]:
         raise HTTPException(409, "only the latest review for a card can be undone")
     if result.status is UndoReviewStatus.NOT_FOUND or result.card is None:
         raise HTTPException(404, f"no review {body.review_id}")
+    _hydrate_card_context(result.card, application.library)
     return {
         "ok": True,
         "card": result.card,

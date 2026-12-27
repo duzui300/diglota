@@ -69,22 +69,7 @@ function splitRunsByScriptBoundary(cleaned, effectivePair) {
   return runs;
 }
 
-function splitRunsByTermMatch(cleaned, term) {
-  const cleanTerm = String(term || '').trim();
-  if (!cleanTerm || cleanTerm.length >= cleaned.length) return [];
-  const idx = cleaned.toLowerCase().indexOf(cleanTerm.toLowerCase());
-  if (idx < 0) return [];
-  const runs = [];
-  const before = cleaned.slice(0, idx).trim();
-  const matched = cleaned.slice(idx, idx + cleanTerm.length).trim();
-  const after = cleaned.slice(idx + cleanTerm.length).trim();
-  if (before && !PUNCT_ONLY_RE.test(before)) runs.push({ role: 'base', text: before });
-  if (matched) runs.push({ role: 'target', text: matched });
-  if (after && !PUNCT_ONLY_RE.test(after)) runs.push({ role: 'base', text: after });
-  return runs;
-}
-
-export function inferBilingualRuns(text, { term = '', pair = null } = {}) {
+export function inferBilingualRuns(text, { pair = null } = {}) {
   const cleaned = String(text ?? '').trim();
   if (!cleaned) return [];
   const effectivePair = pair || getSpeechPair();
@@ -95,9 +80,6 @@ export function inferBilingualRuns(text, { term = '', pair = null } = {}) {
     const scriptRuns = splitRunsByScriptBoundary(cleaned, effectivePair);
     if (scriptRuns.length) return scriptRuns;
   }
-
-  const termRuns = splitRunsByTermMatch(cleaned, term);
-  if (termRuns.length) return termRuns;
 
   return [{ role: resolveSpeakRole(cleaned, 'target', effectivePair), text: cleaned }];
 }

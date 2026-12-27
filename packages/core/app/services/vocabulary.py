@@ -82,6 +82,55 @@ def article_lexicon_entries(
     return out
 
 
+def article_glossary_entries(
+    library: Library,
+    slug: str,
+    pair: Any,
+    glossary_entries: dict[str, list[Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Collect compact target-pair glossary entries for words appearing in ``slug``."""
+    lib_entry = library.get(slug)
+    if lib_entry is None or not glossary_entries:
+        return {}
+    article = lib_entry.article
+    target = pair.target
+    target_code = getattr(article, "target_lang", target.code)
+    _tokens, folded_to_token = _collect_uncovered_article_tokens(
+        article,
+        target=target,
+        target_code=target_code,
+        exclude_keys=None,
+        apply_min_length=False,
+    )
+    candidate_keys = [f"w:{folded}" for folded in folded_to_token]
+    for focus in article.focus_pairs():
+        folded_focus = target.fold(focus.es)
+        if folded_focus:
+            key = f"w:{folded_focus}"
+            if key not in candidate_keys:
+                candidate_keys.append(key)
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for key in candidate_keys:
+        bucket = glossary_entries.get(key)
+        if not bucket:
+            continue
+        ordered = sorted(
+            bucket,
+            key=lambda item: (
+                0
+                if (item.get("article") if isinstance(item, dict) else getattr(item, "article", None))
+                == slug
+                else 1
+            ),
+        )
+        out[key] = [
+            dict(item) if isinstance(item, dict) else item.to_dict()
+            for item in ordered
+        ]
+    return out
+
+
 def article_ipa_map(
     library: Library,
     slug: str,
