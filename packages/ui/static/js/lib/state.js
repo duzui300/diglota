@@ -1,4 +1,5 @@
-import { api, invalidateGlossary } from './api.js';
+import { api } from './api.js';
+import { invalidateGlossary } from './glossary-cache.js';
 import { logWarn } from './diag.js';
 import { emitPairChanged, emitReaderPairChanged, emitReadingModeChanged } from './events.js';
 import {

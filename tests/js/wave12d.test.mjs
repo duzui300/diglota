@@ -264,7 +264,7 @@ test('language.js targetTextAttrs, baseTextAttrs, and setTargetLang handle RTL a
   assert.equal(form, '<div class="form-of">infinitive <b lang="ar" dir="rtl">كتب</b></div>');
 });
 
-test('api.js ensureGlossary fetches global and article glossaries concurrently', async () => {
+test('glossary-cache.js ensureGlossary fetches global and article glossaries concurrently', async () => {
   const started = [];
   const resolvers = new Map();
 
@@ -279,7 +279,7 @@ test('api.js ensureGlossary fetches global and article glossaries concurrently',
     });
   };
 
-  const { ensureGlossary, invalidateGlossary } = await importLocal('packages/ui/static/js/lib/api.js');
+  const { ensureGlossary, invalidateGlossary } = await importLocal('packages/ui/static/js/lib/glossary-cache.js');
   invalidateGlossary();
 
   const p = ensureGlossary('parallel-slug');

@@ -40,7 +40,7 @@ import {
   invalidateGlossary,
   localEntry,
   preloadArticleGlossary,
-} from '../../packages/ui/static/js/lib/api.js';
+} from '../../packages/ui/static/js/lib/glossary-cache.js';
 import {
   hydrateInlineIpaCues,
   quickSaveWord,

@@ -21,7 +21,7 @@ import {
   invalidateGlossary,
   preloadArticleGlossary,
   ensureGlossary,
-} from '../../packages/ui/static/js/lib/api.js';
+} from '../../packages/ui/static/js/lib/glossary-cache.js';
 import { syncLanguageLabels } from '../../packages/ui/static/js/components/shell.js';
 import { lookupWord } from '../../packages/ui/static/js/components/lookup-popover.js';
 import { speakBilingualText } from '../../packages/ui/static/js/lib/speech-reader.js';

@@ -160,9 +160,9 @@ def test_frontend_source_regression_no_languages_in_refresh_or_library_in_reader
     assert "loadJobs" not in main_js
     assert "const statusReady = refreshDuePill();\nroute();" in main_js
 
-    # api.js ensureGlossary fetches global and article glossaries concurrently with Promise.all.
-    api_js = (REPO_ROOT / "packages/ui/static/js/lib/api.js").read_text(encoding="utf-8")
-    assert "Promise.all" in api_js
+    # glossary-cache.js ensureGlossary fetches global and article glossaries concurrently with Promise.all.
+    glossary_cache_js = (REPO_ROOT / "packages/ui/static/js/lib/glossary-cache.js").read_text(encoding="utf-8")
+    assert "Promise.all" in glossary_cache_js
 
     # jobs.js connectJobStream has an SSE snapshot timeout fallback.
     jobs_js = (REPO_ROOT / "packages/ui/static/js/components/jobs.js").read_text(encoding="utf-8")

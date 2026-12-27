@@ -7,7 +7,7 @@ import {
   ensureGlossary,
   invalidateGlossary,
   localEntry,
-} from '../../packages/ui/static/js/lib/api.js';
+} from '../../packages/ui/static/js/lib/glossary-cache.js';
 import { applySavedWordToProse, hydrateInlineIpaCues } from '../../packages/ui/static/js/views/reader.js';
 import { syncShellPrefs } from '../../packages/ui/static/js/components/shell.js';
 

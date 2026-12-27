@@ -2,11 +2,12 @@ import { $, $$, announce, escapeHtml } from '../lib/dom.js';
 import { mdBlock, resolveReadingAidKind } from '../lib/markdown.js';
 import { toast } from '../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
-import { api, localEntry } from '../lib/api.js';
+import { api } from '../lib/api.js';
+import { localEntry } from '../lib/glossary-cache.js';
 import { emitWordSaved } from '../lib/events.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { getLanguagePair, setTargetLang, targetTextAttrs } from '../lib/language.js';
+import { setTargetLang, targetTextAttrs } from '../lib/language.js';
 import { bindOverlayFocus, restoreFocus, saveFocus } from '../lib/focus.js';
 import { createFrameScheduler, streamSse } from '../lib/sse.js';
 
@@ -223,15 +224,9 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   const controller = startStreamController();
   const pop = openLookupLoading(word, anchor, deep, pair);
 
-  const activePairId = getLanguagePair().id;
-  const isCrossPair = Boolean(pair && pair.id && pair.id !== activePairId);
   const local = (deep || fresh)
     ? null
-    : localEntry(word, slug, {
-      pair: pair?.id,
-      activePair: activePairId,
-      skipGlobalGlossary: isCrossPair,
-    });
+    : localEntry(word, slug, pair ? { pair } : null);
   if (local) {
     paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: true, onSaved, pair, contextRuns });
     placePopover(pop, anchor);
