@@ -20,7 +20,7 @@ import {
   normalizeKnownStages,
   syncSavedFocusButtons,
 } from '../../packages/ui/static/js/views/reader/vocab-actions.js';
-import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/api.js';
+import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/glossary-cache.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -572,8 +572,43 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
     assert.doesNotMatch(styleCss, /\.topbar\s+\.tabs\s*\{[^}]*order:/s);
     assert.doesNotMatch(styleCss, /\.topbar-actions\s*\{[^}]*order:/s);
 
-    // Extension popup has scroll-padding-top for sticky .pop-head at normal and narrow widths
+    // Extension popup has scroll-padding-top for sticky .head at normal width and resets it when unstuck on narrow widths
     assert.match(popupCss, /html,\s*body\s*\{[^}]*scroll-padding-top:\s*60px;/s);
-    assert.match(popupCss, /@media\s*\(max-width:\s*376px\)\s*\{[\s\S]*html,\s*body\s*\{\s*scroll-padding-top:\s*92px;\s*\}/);
+    assert.match(popupCss, /@media\s*\(max-width:\s*376px\)\s*\{[\s\S]*html,\s*body\s*\{\s*scroll-padding-top:\s*12px;\s*\}/);
+  });
+
+  it('emits lang attributes on rail .vocab-reading and .vocab-hanja spans in Focus and Recycled vocabulary', () => {
+    const railHtml = renderRail(
+      {
+        slug: 'ja-demo',
+        blocks: [],
+        focus: [
+          { es: '東京', en: 'Tokyo', reading: 'とうきょう', hanja: '東京' },
+        ],
+        vocab: [
+          { term: '市場', gloss: 'market', reading: 'いちば', hanja: '市場' },
+        ],
+      },
+      EN_JA,
+      null,
+      new Set(),
+    );
+
+    assert.ok(
+      railHtml.includes('<span class="reading-aid vocab-reading aid-furigana" lang="ja" dir="ltr">(とうきょう)</span>'),
+      'Focus rail .vocab-reading must carry target lang attribute and aid class',
+    );
+    assert.ok(
+      railHtml.includes('<span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(東京)</span>'),
+      'Focus rail .vocab-hanja must carry lang="zh-Hant" and aid-hanja class',
+    );
+    assert.ok(
+      railHtml.includes('<span class="reading-aid vocab-reading aid-furigana" lang="ja" dir="ltr">(いちば)</span>'),
+      'Recycled rail .vocab-reading must carry target lang attribute and aid class',
+    );
+    assert.ok(
+      railHtml.includes('<span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(市場)</span>'),
+      'Recycled rail .vocab-hanja must carry lang="zh-Hant" and aid-hanja class',
+    );
   });
 });

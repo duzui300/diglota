@@ -4,7 +4,7 @@ import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { onSwitchToPaste } from '../lib/events.js';
 import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
-import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
+import { baseName, findPairById, getAllSupportedPairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
 import { openModal } from '../components/overlays.js';
 import { updateJob } from '../components/jobs.js';
 import {
@@ -15,10 +15,15 @@ import {
   wireImportControls,
 } from '../components/import-controls.js';
 import { openSettings } from './settings-modal.js';
-import { createFileImportController, MIN_SOURCE_WORDS } from './import-file.js';
+import {
+  createFileImportController,
+  MAX_TEXT_CHARS,
+  MAX_TITLE_CHARS,
+  MAX_URL_CHARS,
+  MIN_SOURCE_WORDS,
+} from './import-file.js';
 import {
   createPreflightRunner,
-  findPairById,
   primaryLangSubtag,
   renderPreflightResult,
 } from './import-preflight.js';
@@ -58,7 +63,7 @@ function linkFieldsHtml(prefill, visible) {
   return `<div class="field" id="import-link-fields" ${visible ? '' : 'hidden'}>
     <label for="import-url">Article URL</label>
     <div class="import-url-row">
-      <input type="url" id="import-url" placeholder="https://…" value="${escapeHtml(prefill)}">
+      <input type="url" id="import-url" maxlength="${MAX_URL_CHARS}" placeholder="https://…" value="${escapeHtml(prefill)}">
       <button type="button" class="btn sm" id="import-preview-btn">Preview</button>
     </div>
     <p class="field-error" id="import-url-error" role="alert" hidden></p>
@@ -98,19 +103,35 @@ function pasteFieldsHtml(visible) {
   </div>`;
 }
 
+function groupedPairOptionsHtml(pairs, activeId) {
+  const groups = new Map();
+  for (const pair of pairs) {
+    if (!pair?.id) continue;
+    const baseKey = String(pair.base?.code || '').toLowerCase() || pair.id;
+    const baseLabel = pair.base?.name ? String(pair.base.name).trim() : baseKey.toUpperCase();
+    if (!groups.has(baseKey)) groups.set(baseKey, { label: baseLabel, items: [] });
+    groups.get(baseKey).items.push(pair);
+  }
+  const renderOption = (p) => `<option value="${escapeHtml(p.id)}" ${p.id === activeId ? 'selected' : ''}>${escapeHtml(pairLabel(p))}</option>`;
+  if (groups.size <= 1) {
+    return pairs.map(renderOption).join('');
+  }
+  return [...groups.values()]
+    .map((group) => `<optgroup label="From ${escapeHtml(group.label)}">${group.items.map(renderOption).join('')}</optgroup>`)
+    .join('');
+}
+
 function importSourceHtml(prefill, titleHint, sourceUrl = '') {
   const link = importMode === 'link';
   const file = importMode === 'file';
   const paste = importMode === 'paste';
   const active = getLanguagePair();
-  const pairs = getAvailablePairs();
+  const pairs = getAllSupportedPairs();
   const optionPairs = pairs.length ? [...pairs] : [active];
   if (active?.id && !optionPairs.some((p) => p && p.id === active.id)) {
     optionPairs.push(active);
   }
-  const pairOptions = optionPairs
-    .map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === active.id ? 'selected' : ''}>${escapeHtml(pairLabel(p))}</option>`)
-    .join('');
+  const pairOptions = groupedPairOptionsHtml(optionPairs, active.id);
 
   return `
     <div class="import-pair-bar">
@@ -128,11 +149,13 @@ function importSourceHtml(prefill, titleHint, sourceUrl = '') {
     ${pasteFieldsHtml(paste)}
     <div class="field">
       <label for="import-title">Title <span class="muted" id="import-title-note"></span></label>
-      <input type="text" id="import-title" value="${escapeHtml(titleHint)}">
+      <input type="text" id="import-title" maxlength="${MAX_TITLE_CHARS}" value="${escapeHtml(titleHint)}">
+      <p class="field-error" id="import-title-error" role="alert" hidden></p>
     </div>
     <div class="field" id="import-source-field" ${paste ? '' : 'hidden'}>
       <label for="import-source-url">Original URL (optional)</label>
-      <input type="url" id="import-source-url" placeholder="https://…, kept with the lesson for reference" value="${escapeHtml(sourceUrl)}">
+      <input type="url" id="import-source-url" maxlength="${MAX_URL_CHARS}" placeholder="https://…, kept with the lesson for reference" value="${escapeHtml(sourceUrl)}">
+      <p class="field-error" id="import-source-url-error" role="alert" hidden></p>
     </div>`;
 }
 
@@ -155,6 +178,8 @@ function applyImportMode(mode) {
   clearFieldError($('#import-dropzone'), $('#import-file-error'));
   clearFieldError($('#import-chapter'), $('#import-file-error'));
   clearFieldError($('#import-text'), $('#import-text-error'));
+  clearFieldError($('#import-title'), $('#import-title-error'));
+  clearFieldError($('#import-source-url'), $('#import-source-url-error'));
   const link = valid === 'link';
   const file = valid === 'file';
   const paste = valid === 'paste';
@@ -176,16 +201,21 @@ function applyImportMode(mode) {
   if (focus && !focus.value) focus.focus();
 }
 
-function wirePairSelector(preflightState, resetSubmitButton, { fileCtrl = null, runPreflight = null } = {}) {
+function createPairSwitcher(
+  preflightState,
+  resetSubmitButton,
+  { getFileCtrl = () => null, getRunPreflight = () => null } = {},
+) {
   const pairSelect = $('#import-pair-select');
-  if (!pairSelect) return;
-  pairSelect.addEventListener('change', async () => {
-    const fromPreflight = pairSelect.dataset?.switchSource === 'preflight';
-    if (pairSelect.dataset) delete pairSelect.dataset.switchSource;
+
+  const switchImportPair = async (nextPairId, { source = 'select' } = {}) => {
+    if (!pairSelect || !nextPairId) return;
+    const fromPreflight = source === 'preflight';
     const pairSelectHadFocus = typeof document !== 'undefined' && document.activeElement === pairSelect;
+    pairSelect.value = nextPairId;
     pairSelect.disabled = true;
     try {
-      await switchLanguagePair(pairSelect.value);
+      await switchLanguagePair(nextPairId);
       invalidateImportOptions();
       const nextOptions = await loadImportOptions();
       const controlsHost = $('#import-controls-host');
@@ -195,15 +225,19 @@ function wirePairSelector(preflightState, resetSubmitButton, { fileCtrl = null, 
       }
       applyImportMode(importMode);
       resetSubmitButton();
-      fileCtrl?.refreshPairState?.();
+      getFileCtrl()?.refreshPairState?.();
       if (preflightState.lastData) {
         const lastMode = preflightState.lastData.mode;
         const shouldReinspect = lastMode === 'link'
           || (lastMode === 'paste' && Boolean($('#import-source-url')?.value.trim()));
+        const runPreflight = getRunPreflight();
         if (shouldReinspect && typeof runPreflight === 'function') {
           await runPreflight(lastMode);
         } else {
-          renderPreflightResult(lastMode, preflightState.lastData.inspected, { silent: true });
+          renderPreflightResult(lastMode, preflightState.lastData.inspected, {
+            silent: true,
+            onSwitchPair: (pairId) => switchImportPair(pairId, { source: 'preflight' }),
+          });
         }
       }
       announce(`Active language pair switched to ${pairLabel(getLanguagePair())}`);
@@ -223,7 +257,13 @@ function wirePairSelector(preflightState, resetSubmitButton, { fileCtrl = null, 
         }
       }
     }
-  });
+  };
+
+  if (pairSelect) {
+    pairSelect.addEventListener('change', () => switchImportPair(pairSelect.value, { source: 'select' }));
+  }
+
+  return (pairId) => switchImportPair(pairId, { source: 'preflight' });
 }
 
 function validateImportInput(fileCtrl) {
@@ -231,14 +271,34 @@ function validateImportInput(fileCtrl) {
   const file = importMode === 'file';
   const urlInput = $('#import-url');
   const textInput = $('#import-text');
-  const url = link ? urlInput.value.trim() : '';
-  const text = link ? '' : (file ? fileCtrl.getSelectedText().trim() : textInput.value.trim());
+  const titleInput = $('#import-title');
+  const sourceUrlInput = $('#import-source-url');
+  const url = link ? (urlInput?.value.trim() || '') : '';
+  const text = link ? '' : (file ? fileCtrl.getSelectedText().trim() : (textInput?.value.trim() || ''));
+  const title = titleInput?.value.trim() || '';
+  const sourceUrl = (!link && !file) ? (sourceUrlInput?.value.trim() || '') : '';
   if (link && !url) {
     setFieldError(urlInput, $('#import-url-error'), 'Paste a URL first, or switch to a file or pasted text.');
     return null;
   }
+  if (link && url.length > MAX_URL_CHARS) {
+    setFieldError(
+      urlInput,
+      $('#import-url-error'),
+      `URL is too long (${url.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
+    );
+    return null;
+  }
   if (file && !text) {
     setFieldError(fileCtrl.dropzone, $('#import-file-error'), 'Drop or choose an .epub, .txt, or .md file first.');
+    return null;
+  }
+  if (file && (fileCtrl.isChapterTooLong?.() || text.length > MAX_TEXT_CHARS)) {
+    const chapterField = $('#import-chapter-field');
+    const hasChapterPicker = Boolean(chapterField && !chapterField.hidden && $('#import-chapter'));
+    const chapterTarget = hasChapterPicker ? $('#import-chapter') : fileCtrl.dropzone;
+    const longMsg = `Selected text is too long (${text.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Split the file into smaller parts or pick another chapter.`;
+    setFieldError(chapterTarget, $('#import-file-error'), longMsg);
     return null;
   }
   if (file && fileCtrl.isChapterTooShort()) {
@@ -253,6 +313,30 @@ function validateImportInput(fileCtrl) {
   }
   if (!link && !file && !text) {
     setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
+    return null;
+  }
+  if (!link && !file && text.length > MAX_TEXT_CHARS) {
+    setFieldError(
+      textInput,
+      $('#import-text-error'),
+      `Pasted text is too long (${text.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Paste a shorter excerpt or split it into parts.`,
+    );
+    return null;
+  }
+  if (title.length > MAX_TITLE_CHARS) {
+    setFieldError(
+      titleInput,
+      $('#import-title-error'),
+      `Title is too long (${title.length.toLocaleString()} characters — maximum is ${MAX_TITLE_CHARS.toLocaleString()}).`,
+    );
+    return null;
+  }
+  if (sourceUrl.length > MAX_URL_CHARS) {
+    setFieldError(
+      sourceUrlInput,
+      $('#import-source-url-error'),
+      `Original URL is too long (${sourceUrl.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
+    );
     return null;
   }
   return { link, url, text };
@@ -306,7 +390,10 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
 
 export async function openImport(prefill = '', titleHint = '', opts = {}) {
   bindSwitchToPasteEvent();
-  openModal('Weave a lesson', '<div id="import-form"><div class="empty"><span class="spinner" aria-hidden="true"></span></div></div>');
+  openModal(
+    'Weave a lesson',
+    '<div id="import-form"><div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading import options…</span></div></div>',
+  );
   let options;
   try {
     options = await loadImportOptions();
@@ -344,7 +431,8 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   applyImportMode(importMode);
 
   let fileCtrl = null;
-  const isFileBlocked = () => importMode === 'file' && Boolean(fileCtrl?.isChapterTooShort());
+  const isFileBlocked = () => importMode === 'file'
+    && Boolean(fileCtrl?.isChapterTooShort() || fileCtrl?.isChapterTooLong?.());
   const resetSubmitButton = () => {
     const button = $('#import-go');
     if (!button) return;
@@ -358,12 +446,22 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   };
 
   activeResetSubmitButton = resetSubmitButton;
+  let runPreflight = null;
+  const onSwitchPair = createPairSwitcher(preflightState, resetSubmitButton, {
+    getFileCtrl: () => fileCtrl,
+    getRunPreflight: () => runPreflight,
+  });
   fileCtrl = createFileImportController({ applyImportMode, resetSubmitButton, findPairById });
-  const runPreflight = createPreflightRunner({ preflightState, applyImportMode, resetSubmitButton, isFileBlocked });
+  runPreflight = createPreflightRunner({
+    preflightState,
+    applyImportMode,
+    resetSubmitButton,
+    isFileBlocked,
+    onSwitchPair,
+  });
 
   $('#import-preview-btn')?.addEventListener('click', () => runPreflight('link'));
   $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
-  wirePairSelector(preflightState, resetSubmitButton, { fileCtrl, runPreflight });
 
   $$('[data-way]').forEach((button) => button.addEventListener('click', () => {
     applyImportMode(button.dataset.way);
@@ -381,7 +479,14 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   };
   $('#import-url')?.addEventListener('input', () => clearPreflight('#import-url', '#import-url-error', '#import-link-preflight'));
   $('#import-text')?.addEventListener('input', () => clearPreflight('#import-text', '#import-text-error', '#import-paste-preflight'));
-  $('#import-title')?.addEventListener('input', () => resetSubmitButton());
+  $('#import-title')?.addEventListener('input', () => {
+    clearFieldError($('#import-title'), $('#import-title-error'));
+    resetSubmitButton();
+  });
+  $('#import-source-url')?.addEventListener('input', () => {
+    clearFieldError($('#import-source-url'), $('#import-source-url-error'));
+    resetSubmitButton();
+  });
   $('#import-go').addEventListener('click', () =>
     submitImport({ preflightState, fileCtrl, runPreflight, resetSubmitButton }));
 }

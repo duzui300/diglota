@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from ..diglot import parse_spans
 from ..errors import OperationCancelled
 from ..fetch import FetchError, count_source_units
 from ..languages import LanguagePair, join_sentences
@@ -111,6 +112,15 @@ def _count_units(text: str, pair: LanguagePair | None = None) -> int:
         return count_source_units(source, None)
     if pair.base.word_spaced and pair.target.word_spaced:
         return len(source.split())
+    if {pair.base.script, pair.target.script} == {"cjk", "kana"}:
+        total = 0
+        for line in source.splitlines():
+            if not line.strip():
+                continue
+            for span in parse_spans(line, pair=pair):
+                profile = pair.target if span.lang == pair.target.code else pair.base
+                total += profile.count_units(span.text)
+        return total
     if pair.base.script != pair.target.script:
         return pair.base.count_units(source) + pair.target.count_units(source)
     return pair.base.count_units(source)

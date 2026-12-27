@@ -6,6 +6,7 @@
  */
 
 import { getLanguagePair } from './language.js';
+import { registerSpeechTextPairGetter } from './speech-text.js';
 import {
   cancelWebSpeech,
   notifyVoicesSynced,
@@ -17,6 +18,7 @@ import {
   cancelNeuralSpeech,
   clearPrefetchCache,
   registerNeuralSpeechPairGetter,
+  registerNeuralVoiceRefreshHook,
 } from './speech-neural.js';
 
 export const RATE_STEPS = [0.6, 0.75, 0.9, 1.0, 1.2, 1.5];
@@ -28,8 +30,10 @@ export function getSpeechPair() {
   return speechPair || getLanguagePair();
 }
 
+registerSpeechTextPairGetter(getSpeechPair);
 registerWebSpeechPairGetter(getSpeechPair);
 registerNeuralSpeechPairGetter(getSpeechPair);
+registerNeuralVoiceRefreshHook(pickVoice);
 
 export function setSpeechPair(pair) {
   const next = (pair && typeof pair === 'object' && pair.base && pair.target) ? pair : null;
@@ -84,9 +88,13 @@ export function cancelActiveSpeech({ synth = true, audio = true } = {}) {
 }
 
 export {
+  chunkTextForSpeech,
+  resolveSpeakRole,
+} from './speech-text.js';
+
+export {
   LOCAL_STARTUP_TIMEOUT_MS,
   ONLINE_STARTUP_TIMEOUT_MS,
-  chunkTextForSpeech,
   ensureVoicesLoaded,
   formatSpeechErrorMessage,
   getActiveUtterance,
@@ -98,7 +106,6 @@ export {
   pickVoice,
   registerVoicesSyncedHook,
   resetMissingVoiceWarned,
-  resolveSpeakRole,
   runWebSpeechUtterance,
   scheduleMissingVoiceWarning,
   speakChunkWebSpeech,

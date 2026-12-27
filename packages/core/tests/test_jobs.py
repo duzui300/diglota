@@ -324,12 +324,38 @@ def test_subscribers_receive_updates(manager):
 
 
 def test_event_stream_opens_with_a_snapshot(manager):
+    from app.api.sse import job_event_stream
+
     manager.submit(kind="test", title="listed", work=lambda p: {})
-    stream = manager.event_stream(heartbeat=0.05)
+    stream = job_event_stream(manager, heartbeat=0.05)
     first = next(stream)
     assert first.startswith("data: ")
     assert '"snapshot"' in first
     stream.close()
+
+
+def test_sync_event_stream_emits_heartbeat_live_update_and_stops():
+    from app.api.sse import job_event_stream
+    from app.jobs import Job
+
+    mgr = JobManager(workers=1)
+    try:
+        stream = job_event_stream(mgr, heartbeat=0.02)
+        first = next(stream)
+        assert '"snapshot"' in first
+
+        heartbeat = next(stream)
+        assert heartbeat == ": keep-alive\n\n"
+
+        mgr.publish(Job(id="job-sync-1", kind="test", title="sync live"))
+        update = next(stream)
+        assert update.startswith("data: ")
+        assert '"job-sync-1"' in update
+
+        mgr.stop()
+        assert list(stream) == []
+    finally:
+        mgr.stop()
 
 
 def test_unsubscribing_stops_delivery(manager):
@@ -343,7 +369,7 @@ def test_unsubscribing_stops_delivery(manager):
 def test_async_put_handles_queue_full_with_and_without_callback(caplog):
     import asyncio
 
-    from app.jobs import _async_put
+    from app.job_events import _async_put
 
     async def scenario():
         q: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
@@ -366,13 +392,14 @@ def test_async_event_stream_update_heartbeat_stop_and_backpressure():
     import asyncio
     import json
 
+    from app.api.sse import async_job_event_stream
     from app.jobs import Job
 
     async def scenario():
         mgr = JobManager(workers=1)
         try:
             # 1. Snapshot, heartbeat on timeout, live publish fan-out, and stop wakeup
-            stream = mgr.async_event_stream(heartbeat=0.02)
+            stream = async_job_event_stream(mgr, heartbeat=0.02)
             first = await anext(stream)
             assert first.startswith("data: ")
             assert json.loads(first.removeprefix("data: "))["type"] == "snapshot"
@@ -411,7 +438,8 @@ def test_async_event_stream_update_heartbeat_stop_and_backpressure():
 def test_async_event_stream_disconnect_branches_and_runtime_error_tolerance():
     import asyncio
 
-    from app.jobs import Job
+    from app.api.sse import async_job_event_stream
+    from app.job_events import JobEventBroker
 
     class _DisconnectRequest:
         def __init__(self, sequence: list[bool]) -> None:
@@ -433,7 +461,10 @@ def test_async_event_stream_disconnect_branches_and_runtime_error_tolerance():
             # 1. Disconnect immediately before waiting
             req_immediate = _DisconnectRequest([True])
             chunks_immediate = [
-                chunk async for chunk in mgr.async_event_stream(heartbeat=0.05, request=req_immediate)
+                chunk
+                async for chunk in async_job_event_stream(
+                    mgr, heartbeat=0.05, request=req_immediate
+                )
             ]
             assert len(chunks_immediate) == 1
             assert '"snapshot"' in chunks_immediate[0]
@@ -441,18 +472,206 @@ def test_async_event_stream_disconnect_branches_and_runtime_error_tolerance():
             # 2. Disconnect detected after heartbeat timeout
             req_after_timeout = _DisconnectRequest([False, True])
             chunks_timeout = [
-                chunk async for chunk in mgr.async_event_stream(heartbeat=0.02, request=req_after_timeout)
+                chunk
+                async for chunk in async_job_event_stream(
+                    mgr, heartbeat=0.02, request=req_after_timeout
+                )
             ]
             assert len(chunks_timeout) == 1
             assert '"snapshot"' in chunks_timeout[0]
-
-            # 3. RuntimeError from a broken loop during publish() and stop() is ignored
-            broken_q: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
-            mgr._async_subscribers.add((_BrokenLoop(), broken_q))  # type: ignore[arg-type]
-            mgr.publish(Job(id="job-err", kind="test", title="broken loop"))
-            mgr.stop()
         finally:
             mgr.stop()
 
+        # 3. RuntimeError from a broken loop during publish() and close() is ignored
+        broker = JobEventBroker()
+        broken_loop = _BrokenLoop()
+        broken_q = broker.subscribe_async(broken_loop)  # type: ignore[arg-type]
+        broker.publish('{"type":"job"}', job_id="job-err")
+        broker.close()
+        broker.unsubscribe_async(broken_loop, broken_q)  # type: ignore[arg-type]
+
     asyncio.run(scenario())
+
+
+# --------------------------------------------------------- JobEventBroker ---
+
+
+def test_job_event_broker_has_dedicated_lock_and_fans_out_sync_and_async(caplog):
+    import asyncio
+
+    from app.job_events import JobEventBroker
+
+    now = [100.0]
+    broker = JobEventBroker(drop_warn_interval_s=30.0, max_queue_size=1, clock=lambda: now[0])
+    mgr = JobManager(workers=1, events=broker)
+    try:
+        # Broker lock is completely independent from JobManager worker lock.
+        assert broker._lock is not mgr._lock
+
+        sync_ch = broker.subscribe()
+        broker.publish('{"type":"job","id":"1"}', job_id="1")
+        assert sync_ch.get_nowait() == '{"type":"job","id":"1"}'
+
+        # Overflow sync subscriber while throttling warnings.
+        sync_ch.put_nowait("full")
+        with caplog.at_level("WARNING", logger="diglot.jobs"):
+            broker.publish('{"type":"job","id":"2"}', job_id="2")
+            broker.publish('{"type":"job","id":"3"}', job_id="3")
+            now[0] += 31.0
+            broker.publish('{"type":"job","id":"4"}', job_id="4")
+
+        assert broker.dropped_events == 3
+        warnings = [r for r in caplog.records if "slow sync subscriber" in r.getMessage()]
+        assert len(warnings) == 2
+
+        # close() does not raise even when a sync queue is full.
+        broker.close()
+        broker.unsubscribe(sync_ch)
+
+        async def _async_check() -> None:
+            loop = asyncio.get_running_loop()
+            ch = broker.subscribe_async(loop)
+            broker.publish('{"type":"job","id":"a1"}', job_id="a1")
+            assert await ch.get() == '{"type":"job","id":"a1"}'
+            broker.close()
+            assert await ch.get() is None
+            broker.unsubscribe_async(loop, ch)
+
+        asyncio.run(_async_check())
+    finally:
+        mgr.stop()
+
+
+# --------------------------------------------------------- JobPersistence ---
+
+
+def test_job_persistence_deserialization_recovery_timestamps_and_pruning(tmp_path):
+    from app.job_persistence import JobPersistence, _iso, _parse_ts
+    from app.jobs import Job
+
+    # Timestamp helpers
+    assert _iso(None) is None
+    iso_val = _iso(1735689600.0)
+    assert iso_val == "2025-01-01T00:00:00+00:00"
+    assert _parse_ts(None) is None
+    assert _parse_ts("") is None
+    assert _parse_ts(123) == 123.0
+    assert _parse_ts("not-a-timestamp") is None
+    assert _parse_ts("2025-01-01T00:00:00") == pytest.approx(1735689600.0)
+    assert _parse_ts("2025-01-01T00:00:00+00:00") == pytest.approx(1735689600.0)
+
+    # None store is a safe no-op
+    noop = JobPersistence(None)
+    assert noop.load_history() == []
+    noop.save(Job(id="j0", kind="test", title="noop"))
+    noop.delete("j0")
+    noop.prune(["j0"])
+    noop.clear_finished()
+
+    store = Store(tmp_path / "persistence.db")
+    try:
+        persistence = JobPersistence(store)
+        full_record = {
+            "id": "job-16",
+            "kind": "import",
+            "title": "Full 16-field job",
+            "status": DONE,
+            "step": "done",
+            "done": 5,
+            "total": 5,
+            "detail": "complete",
+            "error": None,
+            "error_code": "E_NONE",
+            "status_code": 200,
+            "retryable": True,
+            "suggest_extension": True,
+            "retry_params": {"url": "https://example.com"},
+            "language_pair": "en-es",
+            "request_id": "req-42",
+            "result": {"slug": "demo"},
+            "created_at": "2025-01-01T00:00:00+00:00",
+            "finished_at": "2025-01-01T00:01:30+00:00",
+        }
+        job = persistence.deserialize(full_record)
+        assert job.id == "job-16"
+        assert job.error_code == "E_NONE"
+        assert job.status_code == 200
+        assert job.retryable is True
+        assert job.suggest_extension is True
+        assert job.retry_params == {"url": "https://example.com"}
+        assert job.language_pair == "en-es"
+        assert job.request_id == "req-42"
+        assert job.result == {"slug": "demo"}
+        assert job.finished_at is not None
+        assert job.finished_at - job.created_at == pytest.approx(90.0)
+
+        # Non-dict retry_params is normalized to None
+        non_dict = dict(full_record, retry_params="invalid")
+        assert persistence.deserialize(non_dict).retry_params is None
+
+        # Save a finished job and an in-flight job, then test recovery + prune + delete + clear
+        persistence.save(job)
+        interrupted = Job(
+            id="job-mid",
+            kind="import",
+            title="Mid-flight",
+            status=RUNNING,
+            retry_params={"url": "https://example.com/mid"},
+        )
+        persistence.save(interrupted)
+
+        loaded = {j.id: j for j in persistence.load_history()}
+        assert loaded["job-16"].status == DONE
+        assert loaded["job-mid"].status == FAILED
+        assert "interrupted" in (loaded["job-mid"].error or "")
+        assert loaded["job-mid"].retryable is True
+        assert loaded["job-mid"].finished_at is not None
+
+        persistence.prune(["job-16"])
+        remaining_ids = {j.id for j in persistence.load_history()}
+        assert "job-16" not in remaining_ids
+        assert "job-mid" in remaining_ids
+
+        persistence.delete("job-mid")
+        assert persistence.load_history() == []
+
+        persistence.save(job)
+        persistence.clear_finished()
+        assert persistence.load_history() == []
+    finally:
+        store.close()
+
+
+def test_job_persistence_store_errors_are_non_fatal(caplog):
+    from app.job_persistence import JobPersistence
+    from app.jobs import Job
+
+    class _FailingStore:
+        def list_jobs(self, limit: int = 30):
+            raise OSError("read boom")
+
+        def save_job(self, record):
+            raise OSError("write boom")
+
+        def delete_job(self, job_id: str):
+            raise OSError(f"delete boom {job_id}")
+
+        def clear_finished_jobs(self):
+            raise OSError("clear boom")
+
+    persistence = JobPersistence(_FailingStore())
+    with caplog.at_level("WARNING", logger="diglot.jobs"):
+        assert persistence.load_history() == []
+        persistence.save(Job(id="j-err", kind="test", title="err"))
+        persistence.prune(["j-err"])
+        persistence.delete("j-err")
+        persistence.clear_finished()
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "diglot.jobs"]
+    assert any("load job history" in m for m in messages)
+    assert any("persist job" in m for m in messages)
+    assert any("prune evicted job" in m for m in messages)
+    assert any("delete dismissed job" in m for m in messages)
+    assert any("clear finished jobs" in m for m in messages)
+
 

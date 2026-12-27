@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml } from '../../lib/dom.js';
+import { $, $$, escapeHtml, setStatusBanner } from '../../lib/dom.js';
 import { toast } from '../../lib/toast.js';
 import {
   DEFAULT_BROWSER_NEURAL_MODEL,
@@ -127,17 +127,7 @@ export function renderStatusHtml(provider, { tts = {}, probe = null, checking = 
 }
 
 export function setTtsTestResult(resultEl, text, { kind = '', politeness = 'polite', spokenText = null } = {}) {
-  const displayText = String(text ?? '');
-  if (resultEl) {
-    resultEl.hidden = false;
-    resultEl.className = kind ? `settings-test-result ${kind}` : 'settings-test-result';
-    resultEl.textContent = displayText;
-  }
-  const rawSpoken = spokenText !== null ? String(spokenText) : displayText.replace(/^[✓✗]\s*/, '');
-  const cleanSpoken = rawSpoken.trim();
-  if (cleanSpoken && politeness) {
-    announce(cleanSpoken, { politeness });
-  }
+  setStatusBanner(resultEl, text, { baseClass: 'settings-test-result', kind, politeness, spokenText });
 }
 
 export function setupGuideHtml(provider) {

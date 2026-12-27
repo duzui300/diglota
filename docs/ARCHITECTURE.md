@@ -24,7 +24,7 @@ flowchart LR
     end
 
     subgraph Core["packages/core/app/"]
-        API["api/ (FastAPI Factory, Host/CSRF/Extension CORS Middleware, Schemas, 7 Route Modules)"]
+        API["api/ (FastAPI Factory, Host/CSRF/Extension CORS Middleware, Schemas, 8 Route Modules)"]
         FacadeS["server.py (Compatibility Facade)"]
         Runtime["runtime.py (Thread-Safe App Container)"]
         Domain["Domain Packages & Modules (diglot/, net/, fetch/, ingest/, llm/, tts/, services/, vocab, glossary, lexicon, library, levels, transfer, tutor, srs, jobs)"]
@@ -69,10 +69,10 @@ flowchart LR
 │   │   │   │   ├── scripts.py        # script_predicate Unicode writing-system character predicates
 │   │   │   │   ├── stemmer.py        # Shared declarative rule-based stemmer engine (synced with JS)
 │   │   │   │   ├── prompts.py        # tutor_system_prompt, translation_system_prompt
-│   │   │   │   ├── phonetics/        # de.py, en.py, en_data.py, es.py, fr.py, fr_notes.py, ipa.py (deterministic IPA & normalization)
+│   │   │   │   ├── phonetics/        # ar.py, de.py, de_notes.py, en.py, en_data.py, en_notes.py, es.py, es_notes.py, fr.py, fr_notes.py, ipa.py, it.py, pt.py, ru.py (deterministic IPA & normalization)
 │   │   │   │   ├── builder.py        # build_pair() automatic segmenter & shelf assembly
 │   │   │   │   ├── registry.py       # Thread-safe LanguageRegistry with pair aliases
-│   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py, de.py, zh.py (7 profiles)
+│   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py, de.py, zh.py, it.py, pt.py, ru.py, ar.py (11 profiles, incl. RTL ar)
 │   │   │   │   └── pairs/            # en_es.py, en_fr.py, ja_ko.py, en_ja.py, en_ko.py, en_de.py, en_zh.py (7 pairs)
 │   │   │   ├── storage/              # Modular SQLite persistence
 │   │   │   │   ├── db.py             # Thread-tracked pool, BEGIN IMMEDIATE transactions, backup/reset
@@ -94,9 +94,10 @@ flowchart LR
 │   │   │   │   ├── middleware.py     # Host/CSRF guard, extension CORS allowlist, request IDs
 │   │   │   │   ├── probes.py         # Endpoint connectivity probes for Settings Test connection
 │   │   │   │   ├── schemas/          # Pydantic request models (common, exercises, imports, jobs, library, system, tts, vocabulary)
-│   │   │   │   └── routes/           # system, library, vocabulary, exercises, imports, jobs, tts (7 modules)
+│   │   │   │   └── routes/           # system, library, vocabulary, exercises, imports, transfer, jobs, tts (8 modules)
 │   │   │   ├── services/             # Application service orchestration
 │   │   │   │   ├── imports.py        # URL/file/text/clip import coordination
+│   │   │   │   ├── library.py        # Library catalogue & article payload assembly
 │   │   │   │   ├── library_files.py  # Writable library file lifecycle helpers
 │   │   │   │   ├── lookup.py         # Offline + LLM word lookup and deep dictionary resolution
 │   │   │   │   └── vocabulary.py     # Deck save/update/delete, review, and cloze orchestration
@@ -109,13 +110,13 @@ flowchart LR
 │   │   │   ├── runtime.py            # Thread-safe App container (hot model reload, glossary cache, singleflight lookup)
 │   │   │   ├── server.py             # Compatibility facade exporting app, App, ctx, schemas, and route callables
 │   │   │   ├── store.py              # Store facade composing storage repositories
-│   │   │   ├── config/               # Settings facade package (paths, server_info, persistence, panel, endpoints, settings)
+│   │   │   ├── config/               # Settings facade package (paths, server_info, persistence, panel, endpoints, settings; each < 200 lines)
 │   │   │   ├── cache_keys.py         # Deterministic prompt-versioned cache key builders
 │   │   │   ├── errors.py             # Shared domain exception hierarchy
 │   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
-│   │   │   ├── glossary.py           # Offline layered morphological glossary mined from corpus + deck
-│   │   │   ├── glossary_cache.py     # Thread-safe per-pair glossary cache manager
+│   │   │   ├── glossary/             # Offline layered morphological glossary package (index, extract, layered, cache)
+│   │   │   ├── glossary_cache.py     # Compatibility shim re-exporting app.glossary.cache
 │   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
 │   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
@@ -125,14 +126,16 @@ flowchart LR
 │   │   │   ├── transfer.py           # diglot/1 portable Markdown export, digest verification, and import
 │   │   │   ├── tutor.py              # Chat LLM prompts, streaming helpers, and PROMPT_VERSION cache keys
 │   │   │   ├── srs.py                # Pure-Python FSRS-4.5 spaced repetition scheduler
+│   │   │   ├── job_events.py         # JobEventBroker pub/sub fan-out for SSE job streams
+│   │   │   ├── job_persistence.py    # SQLite job history persistence adapter
 │   │   │   └── jobs.py               # Bounded thread-pool job manager with SQLite history & SSE stream
 │   │   └── tests/                    # Core pytest suite
 │   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, components.css, style.css, js/, brand/, fonts/, vendor/espeak-phonemizer/)
 │   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/, icons/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests/
-├── corpus/                           # 40 starter lessons (8 en-es, 6 en-fr, 6 ja-ko, 5 en-ja, 5 en-ko, 5 en-de, 5 en-zh)
-├── lexicons/                         # 42 prebuilt offline SQLite lexicons (*.db for all ordered pairs of the 7 profiles)
+├── corpus/                           # 73 starter lessons (8 en-es, 6 en-fr, 6 ja-ko, 5 en-ja, 5 en-ko, 5 en-de, 5 en-zh + 33 reverse-to-English & cross-CJK)
+├── lexicons/                         # 42 prebuilt offline SQLite lexicons (*.db for all ordered pairs of the 7 starter-corpus profiles)
 ├── tests/js/                         # Node.js built-in test runner unit tests (*.test.mjs) for UI, extension, and ui_verify.mjs
 ├── assets/                           # Brand SVG sources & README screenshots
 ├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_qa.py, lexicon_seed_data.py, lexicon_seed_expansion.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
@@ -169,7 +172,8 @@ flowchart LR
    - `packages/ui/static/index.html` loads `<script type="module" src="/static/js/main.js"></script>`.
    - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and `mimetypes.add_type("text/javascript", ".mjs")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` and `.mjs` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome (including vendored phonemizer assets under `packages/ui/static/vendor/espeak-phonemizer/`).
    - `tools/sync_extension_assets.py` syncs **15** canonical frontend files (`SYNC_MAP`) from `packages/ui/static/` into `packages/extension/vendor/` — `tokens.css`, `components.css`, `dom.js`, `busy-action.js`, `diag.js`, `api.js`, `weave-controls.js`, `job-card.js`, `job-list-reconciler.js`, `text-utils.js`, `theme.js`, `job-status.js`, `poller.js`, `brand/diglota-mark.svg`, and `brand/diglota-mark-night.svg` — alongside **4** PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js` fallback snapshot (enforced by `python tools/sync_extension_assets.py --check` and `test_extension_sync.py`).
-   - `packages/ui/static/js/lib/language.js` centralizes active pair metadata, script-aware tokenization, TTS voice selection, and Unicode-safe cloze logic.
+   - `packages/ui/static/js/lib/api.js` is a pure HTTP transport wrapper (synced to the extension), while `packages/ui/static/js/lib/glossary-cache.js` owns web-only glossary, article-lexicon, and IPA caching.
+   - `packages/ui/static/js/lib/language.js` is a compatibility facade over `packages/ui/static/js/lib/language-state.js`, `packages/ui/static/js/lib/language-stemmer.js`, `packages/ui/static/js/lib/language-tokenize.js`, `packages/ui/static/js/lib/study-text.js`, and `packages/ui/static/js/lib/speech-voices.js`; `packages/ui/static/js/lib/bilingual-runs.js` unifies bilingual DOM run extraction; and reader vocabulary/aid logic is layered across `packages/ui/static/js/views/reader/vocab-state.js`, `packages/ui/static/js/views/reader/aid-dom.js`, and `packages/ui/static/js/views/reader/vocab-actions.js`. Language profiles drive script tokenization, prose `dir`/RTL target spans, and declarative reading aids (`ipa` phonetic cues for Italian, Portuguese, and Russian; `tashkeel` ruby transliteration for Arabic; `furigana`, `pinyin`, and `hanja` ruby for Japanese, Chinese, and Korean) through `components/shell.js` and `views/reader/prose-renderer.js`.
 7. **Storage compatibility identifiers.**
    - Environment variables (`DIGLOT_*`), database filename (`data/diglot.db`), CSV export filename (`diglot-vocabulary.csv`), `localStorage` prefix (`diglot.*`), and lesson sharing format (`diglot/1`) keep the `diglot` prefix for upgrade compatibility.
 

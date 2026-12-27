@@ -1408,25 +1408,25 @@ hydrateLanguage({
 const { renderPreflightResult } = await importLocal('packages/ui/static/js/modals/import-preflight.js');
 const { createFileImportController } = await importLocal('packages/ui/static/js/modals/import-file.js');
 
-// A. renderPreflightResult announces ready summary + mismatch, tags switchSource on click, and respects silent: true
+// A. renderPreflightResult announces ready summary + mismatch, invokes onSwitchPair on click, and respects silent: true
+const switchedPairs = [];
 renderPreflightResult('link', {
   title: 'Tokyo Essay',
   words: 450,
   paragraphs: 6,
   lang: 'ja',
+}, {
+  onSwitchPair: (targetPairId) => {
+    switchedPairs.push(targetPairId);
+  },
 });
 await new Promise((r) => setTimeout(r, 40));
 assert.match(livePolite.textContent, /Tokyo Essay.*450 words.*ready to weave/i);
 
-let changeTriggered = false;
-pairSelect.addEventListener('change', () => {
-  changeTriggered = true;
-  assert.equal(pairSelect.dataset.switchSource, 'preflight');
-  assert.equal(pairSelect.value, 'ja-ko');
-});
 assert.ok(preflightSwitchBtn, 'Expected [data-preflight-switch-pair] button');
 preflightSwitchBtn.dispatchEvent({ type: 'click' });
-assert.equal(changeTriggered, true);
+assert.deepEqual(switchedPairs, ['ja-ko']);
+assert.equal(pairSelect.dataset.switchSource, undefined);
 
 livePolite.textContent = '';
 renderPreflightResult('link', { title: 'Silent Essay', words: 300, paragraphs: 4, lang: 'en' }, { silent: true });

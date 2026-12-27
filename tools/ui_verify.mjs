@@ -434,7 +434,7 @@ async function runSuite(cdp, baseUrl) {
     if (current.base === targetCode && current.target === baseCode) {
       await cdp.evalJson(`document.getElementById('pair-swap').click()`);
       await cdp.waitFor(
-        `document.getElementById('pair-base')?.value === ${JSON.stringify(baseCode)} && document.getElementById('pair-target')?.value === ${JSON.stringify(targetCode)} && !document.getElementById('pair-base')?.disabled`,
+        `document.getElementById('pair-base')?.value === ${JSON.stringify(baseCode)} && document.getElementById('pair-target')?.value === ${JSON.stringify(targetCode)} && !document.getElementById('pair-base')?.disabled && document.getElementById('pair-base')?.getAttribute('aria-disabled') !== 'true'`,
         10000,
         `swap pair to ${baseCode}-${targetCode}`,
       );
@@ -447,7 +447,7 @@ async function runSuite(cdp, baseUrl) {
         sel.dispatchEvent(new Event('change', { bubbles: true }));
       })()`);
       await cdp.waitFor(
-        `document.getElementById('pair-base')?.value === ${JSON.stringify(baseCode)} && !document.getElementById('pair-base')?.disabled`,
+        `document.getElementById('pair-base')?.value === ${JSON.stringify(baseCode)} && !document.getElementById('pair-base')?.disabled && document.getElementById('pair-base')?.getAttribute('aria-disabled') !== 'true'`,
         10000,
         `switch base to ${baseCode}`,
       );
@@ -460,7 +460,7 @@ async function runSuite(cdp, baseUrl) {
         sel.dispatchEvent(new Event('change', { bubbles: true }));
       })()`);
       await cdp.waitFor(
-        `document.getElementById('pair-target')?.value === ${JSON.stringify(targetCode)} && !document.getElementById('pair-target')?.disabled`,
+        `document.getElementById('pair-target')?.value === ${JSON.stringify(targetCode)} && !document.getElementById('pair-target')?.disabled && document.getElementById('pair-target')?.getAttribute('aria-disabled') !== 'true'`,
         10000,
         `switch target to ${targetCode}`,
       );
@@ -1005,6 +1005,33 @@ async function runSuite(cdp, baseUrl) {
   check('Mobile Read Aloud start keeps article heading below sticky reader bar',
     readAloudMobile.h1Top >= readAloudMobile.barBottom - 2,
     JSON.stringify(readAloudMobile));
+
+  // Verify J2 keyboard journey: Voices popover Escape -> #player-voices-btn -> 2nd Escape closes #read-player and restores focus to #btn-read-aloud.
+  await cdp.evalJson(`document.getElementById('btn-read-aloud')?.click()`);
+  await cdp.waitFor(`!document.getElementById('read-player')?.hidden`, 5000, 'read-player open for keyboard journey');
+  await cdp.evalJson(`document.getElementById('player-voices-btn')?.click()`);
+  await cdp.waitFor(`!document.getElementById('player-voices-popover')?.hidden`, 5000, 'voices popover open');
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp.waitFor(`Boolean(document.getElementById('player-voices-popover')?.hidden)`, 5000, 'voices popover closed on 1st Escape');
+  const afterFirstEscId = await cdp.evalJson(`document.activeElement?.id || ''`);
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp.waitFor(`Boolean(document.getElementById('read-player')?.hidden)`, 5000, 'read-player closed on 2nd Escape');
+  const afterSecondEscId = await cdp.evalJson(`document.activeElement?.id || ''`);
+  check('Read-aloud Escape stack restores focus to #player-voices-btn then #btn-read-aloud',
+    afterFirstEscId === 'player-voices-btn' && afterSecondEscId === 'btn-read-aloud',
+    `afterFirstEsc=${afterFirstEscId}, afterSecondEsc=${afterSecondEscId}`);
+
+  // Verify activating #player-stop while focused restores focus to #btn-read-aloud.
+  await cdp.evalJson(`document.getElementById('btn-read-aloud')?.click()`);
+  await cdp.waitFor(`!document.getElementById('read-player')?.hidden`, 5000, 'read-player reopened');
+  await cdp.evalJson(`(() => { const stop = document.getElementById('player-stop'); stop?.focus(); stop?.click(); })()`);
+  await cdp.waitFor(`Boolean(document.getElementById('read-player')?.hidden)`, 5000, 'read-player closed on stop');
+  const afterStopId = await cdp.evalJson(`document.activeElement?.id || ''`);
+  check('Activating focused #player-stop restores focus to #btn-read-aloud',
+    afterStopId === 'btn-read-aloud',
+    `activeElement=${afterStopId}`);
 
   check('zero uncaught JS exceptions', cdp.pageErrors.length === 0, cdp.pageErrors.join('; '));
   check('zero console errors', cdp.consoleErrors.length === 0, cdp.consoleErrors.join('; '));

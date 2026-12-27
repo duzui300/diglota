@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from ..languages import DEFAULT_PAIR, LanguagePair
-from ..levels import Level, Weave, level_for, weave_for
+from ..levels import Level, Weave, level_for, validate_profile_level, weave_for
 from ..llm import LLMClient
 from .compat import call_compat
 from .models import (
@@ -20,6 +20,38 @@ from .models import (
     _UsageCounter,
     resolve_weave_context,
 )
+
+
+class FocusVocabulary(list[dict[str, str]]):
+    """Focus vocabulary items paired with an optional validated native level."""
+
+    def __init__(
+        self,
+        items: Sequence[dict[str, str]] = (),
+        *,
+        inferred_level: str | None = None,
+    ) -> None:
+        super().__init__(items)
+        self.inferred_level: str | None = inferred_level
+
+
+def _normalize_focus_items(items: object, count: int) -> list[dict[str, str]]:
+    if not isinstance(items, list) or not items:
+        raise ImportError_("the tutor did not return a usable vocabulary list")
+    normalized: list[dict[str, str]] = []
+    for raw_item in items:
+        if not isinstance(raw_item, dict):
+            continue
+        term = _focus_target(raw_item)
+        if not term:
+            continue
+        gloss = _focus_gloss(raw_item)
+        normalized.append({**raw_item, "target": term, "gloss": gloss, "es": term, "en": gloss})
+        if len(normalized) >= count:
+            break
+    if not normalized:
+        raise ImportError_("the tutor did not return a usable vocabulary list")
+    return normalized
 
 
 def choose_focus_vocabulary(
@@ -112,22 +144,10 @@ Title: {title}
     if usage is not None:
         usage.add(llm_res)
     items = data.get("items") if isinstance(data, dict) else None
-    if not isinstance(items, list) or not items:
-        raise ImportError_("the tutor did not return a usable vocabulary list")
-    normalized: list[dict[str, str]] = []
-    for raw_item in items:
-        if not isinstance(raw_item, dict):
-            continue
-        term = _focus_target(raw_item)
-        if not term:
-            continue
-        gloss = _focus_gloss(raw_item)
-        normalized.append({**raw_item, "target": term, "gloss": gloss, "es": term, "en": gloss})
-        if len(normalized) >= count:
-            break
-    if not normalized:
-        raise ImportError_("the tutor did not return a usable vocabulary list")
-    return normalized
+    normalized = _normalize_focus_items(items, count)
+    raw_level = data.get("level") if isinstance(data, dict) else None
+    inferred_level = validate_profile_level(raw_level, pair=resolved)
+    return FocusVocabulary(normalized, inferred_level=inferred_level)
 
 
 def _density_and_distribution(
@@ -328,6 +348,12 @@ pick the grammar this passage actually exercises that is not on this list.
 {listed}
 """
     sample = _sample_text(woven, 6000)
+    aid_rules_block = _reading_aid_rules(resolved)
+    aid_section = (
+        f"\nReading aid rules (apply to vocab headwords, examples, and grammar quotes):{aid_rules_block}\n"
+        if aid_rules_block
+        else ""
+    )
     prompt = f"""Produce the post-reading anchors for this diglot lesson ({base_name} prose with {target_name} woven into it).
 
 1. "vocab": for each focus item, the headword, its {base_name} gloss, and 2-3 examples
@@ -337,7 +363,7 @@ pick the grammar this passage actually exercises that is not on this list.
    Each note names a construction, quotes a real sentence from the lesson, and
    explains in 2-4 sentences of {base_name} why it works that way and what a learner
    gets wrong about it. The sentence quoted must be in the lesson text below.
-{avoid_block}
+{aid_section}{avoid_block}
 Return JSON:
 {{
   "vocab": [

@@ -176,6 +176,14 @@ def test_korean_particle_stemming_and_ja_word_matches():
     with pytest.raises(IndexError):
         matches[0].start(1)
 
+    # Conjugation-safe で handling and 6-to-8-char okurigana tokenization.
+    assert JA_PROFILE.tokenize("電車で行く") == ["電車", "で", "行く"]
+    assert JA_PROFILE.tokenize("公園で歩く") == ["公園", "で", "歩く"]
+    assert JA_PROFILE.tokenize("本を読んで泳いで飲んでいる") == ["本", "を", "読んで", "泳いで", "飲んでいる"]
+    assert JA_PROFILE.tokenize("静かです") == ["静かです"]
+    assert JA_PROFILE.tokenize("書きませんでした") == ["書きませんでした"]
+    assert JA_PROFILE.tokenize("飲んでいました") == ["飲んでいました"]
+
 
 def test_cjk_word_matches_does_not_evict_re_cache_and_zh_tokenizer_preserves_headwords(monkeypatch, tmp_path):
     import re

@@ -2,7 +2,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
-import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/api.js';
+import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/glossary-cache.js';
 import {
   buildRubyHtml,
   createRubyElement,
@@ -161,8 +161,8 @@ describe('Wave 23A CJK ruby builder, rail rendering, and client hydration', () =
       },
       EN_JA,
     );
-    assert.match(html, /class="reading-aid vocab-reading">\(としょかん\)<\/span>/);
-    assert.match(html, /class="reading-aid vocab-hanja">\(時間\)<\/span>/);
+    assert.match(html, /class="reading-aid vocab-reading aid-furigana" lang="ja" dir="ltr">\(としょかん\)<\/span>/);
+    assert.match(html, /class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">\(時間\)<\/span>/);
   });
 
   it('hydrates furigana onto unannotated JA kanji words, skips kana-only and existing ruby, and syncs callbacks', () => {

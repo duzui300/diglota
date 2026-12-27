@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import io
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query
@@ -15,8 +13,15 @@ from ...languages import (
 )
 from ...runtime import DECK_PAGE_LIMIT
 from ...services.vocabulary import (
+    article_glossary_entries,
     article_ipa_map,
     article_lexicon_entries,
+    build_vocabulary_index,
+    csv_safe,
+    enrich_review_cards,
+    format_vocabulary_csv,
+    hydrate_card_context,
+    hydrate_context_and_runs,
     list_deck_words,
     resolve_review_cloze,
 )
@@ -46,19 +51,8 @@ from ..schemas.vocabulary import (
 
 router = APIRouter(tags=["vocabulary"])
 
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
-_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
-
-
-def _csv_safe(value: Any) -> str:
-    """Neutralize spreadsheet formula prefixes (CSV injection defense)."""
-    text = str(value or "")
-    if text and (
-        text[0] in _CSV_FORMULA_PREFIXES
-        or text.lstrip().startswith(_CSV_FORMULA_TRIGGERS)
-    ):
-        return "'" + text
-    return text
+# Compatibility alias for tests importing _csv_safe from this route module.
+_csv_safe = csv_safe
 
 
 @router.post("/api/word/lookup", response_model=WordLookupResponse)
@@ -104,18 +98,34 @@ def article_glossary(slug: str) -> dict[str, Any]:
     lex_entries = article_lexicon_entries(
         application.library,
         application.lexicons,
-        application.active_pair.id,
+        pair.id,
         slug,
         exclude_keys=compact_keys,
     )
+    index_entries = getattr(index, "entries", None) or {}
+    is_cross_pair = pair.id != application.active_pair.id
+    if is_cross_pair:
+        glossary_article = article_glossary_entries(
+            application.library,
+            slug,
+            pair,
+            index_entries,
+        )
+        entries: dict[str, list[dict[str, Any]]] = dict(lex_entries)
+        for key, items in glossary_article.items():
+            entries[key] = [*items, *entries[key]] if key in entries else items
+        ipa_glossary: dict[str, list[Any]] = {}
+    else:
+        entries = lex_entries
+        ipa_glossary = index_entries
     ipa_map = article_ipa_map(
         application.library,
         slug,
         pair,
-        getattr(index, "entries", None) or {},
-        lex_entries,
+        ipa_glossary,
+        entries,
     )
-    return {"slug": slug, "entries": lex_entries, "count": len(lex_entries), "ipa": ipa_map}
+    return {"slug": slug, "entries": entries, "count": len(entries), "ipa": ipa_map}
 
 
 @router.get("/api/lookups", response_model=LookupsResponse)
@@ -140,12 +150,20 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
         target_code=pair.target.code,
         allow_fallback=True,
     )
+    raw_runs = [run.model_dump() for run in body.context_runs] if body.context_runs else None
+    hydrated_context, hydrated_runs = hydrate_context_and_runs(
+        application.library,
+        article_slug=body.article_slug,
+        term=body.term,
+        context=body.context,
+        context_runs=raw_runs,
+    )
     word = application.store.add_word(
         term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
         note=body.note, reading=body.reading, hanja=body.hanja,
         ipa=resolved_ipa, pronunciation_note=body.pronunciation_note,
-        article_slug=body.article_slug, context=body.context,
-        context_runs=[run.model_dump() for run in body.context_runs] if body.context_runs else None,
+        article_slug=body.article_slug, context=hydrated_context,
+        context_runs=hydrated_runs,
         language_pair=pair_id,
     )
     return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
@@ -227,31 +245,13 @@ def export_csv() -> StreamingResponse:
     application = get_app()
     pair = application.active_pair
     rows = application.store.export_rows(language_pair=pair.id)
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow([
-        pair.target.name, pair.base.name, "Part of speech",
-        "Context", "Article", "Interval (days)", "Stability", "Difficulty",
-        "IPA", "Pronunciation note", "Reading", "Hanja",
-    ])
-    for row in rows:
-        writer.writerow([
-            _csv_safe(row["term"]),
-            _csv_safe(row["gloss"] or ""),
-            _csv_safe(row["pos"] or ""),
-            _csv_safe(row["context"] or ""),
-            _csv_safe(row["article_slug"] or ""),
-            f"{row['interval_days'] or 0:.1f}",
-            f"{row['stability'] or 0:.2f}",
-            f"{row['difficulty'] or 0:.2f}",
-            _csv_safe(row["ipa"] or ""),
-            _csv_safe(row["pronunciation_note"] or ""),
-            _csv_safe(row["reading"] or ""),
-            _csv_safe(row["hanja"] or ""),
-        ])
-    buffer.seek(0)
+    content = format_vocabulary_csv(
+        rows,
+        target_name=pair.target.name,
+        base_name=pair.base.name,
+    )
     return StreamingResponse(
-        iter([buffer.getvalue()]),
+        iter([content]),
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="diglot-vocabulary.csv"'},
     )
@@ -263,15 +263,7 @@ def vocabulary_index() -> dict[str, Any]:
     pair_id = application.active_pair.id
     index = application.library.vocabulary_index(pair_id=pair_id)
     known = application.store.known_terms(language_pair=pair_id)
-    out: dict[str, list[dict[str, str]]] = {}
-    for key, record in index.items():
-        if key not in known:
-            continue
-        for article_ref in record["articles"]:
-            out.setdefault(article_ref["slug"], []).append(
-                {"term": record["term"], "gloss": record.get("gloss") or ""}
-            )
-    return {"by_article": out}
+    return {"by_article": build_vocabulary_index(index, known)}
 
 
 @router.get("/api/review", response_model=ReviewQueueResponse)
@@ -281,13 +273,10 @@ def review_queue(
 ) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
-    cards = application.store.due_cards(limit=limit, include_new=new, language_pair=pair_id)
-    for card in cards:
-        if card.get("context"):
-            continue
-        entry = application.library.get(card.get("article_slug") or "")
-        if entry is not None:
-            card["context"] = entry.article.context_for(card["term"])
+    cards = enrich_review_cards(
+        application.store.due_cards(limit=limit, include_new=new, language_pair=pair_id),
+        application.library,
+    )
     return {
         "cards": cards,
         "due": application.store.due_count(language_pair=pair_id),
@@ -304,6 +293,7 @@ def undo_review(body: UndoReviewBody) -> dict[str, Any]:
         raise HTTPException(409, "only the latest review for a card can be undone")
     if result.status is UndoReviewStatus.NOT_FOUND or result.card is None:
         raise HTTPException(404, f"no review {body.review_id}")
+    hydrate_card_context(result.card, application.library)
     return {
         "ok": True,
         "card": result.card,

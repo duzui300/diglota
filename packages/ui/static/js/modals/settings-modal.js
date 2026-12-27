@@ -1,9 +1,9 @@
 import { bindConfirmAction } from '../lib/confirm-action.js';
-import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, setStatusBanner, syncToggleGroup } from '../lib/dom.js';
 import { toast } from '../lib/toast.js';
 import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
-import { clearRecentErrors, getRecentErrors, logWarn } from '../lib/diag.js';
+import { clearRecentErrors, getRecentErrors, logWarn, renderDiagnosticsListHtml } from '../lib/diag.js';
 import { onPairChanged } from '../lib/events.js';
 import { prefs, refreshDuePill, savePref } from '../lib/state.js';
 import { getLanguagePair } from '../lib/language.js';
@@ -64,7 +64,7 @@ function defaultAiSectionHtml(llm) {
                placeholder="${llm.key_set ? 'leave blank to keep current key' : 'paste your API key (optional for localhost)'}">
         <p class="small muted" style="margin:6px 0 0">Stored locally on this machine and sent only to your chosen endpoint.</p>
       </div>
-      <div id="settings-test-result" class="settings-test-result" aria-live="polite" hidden></div>
+      <div id="settings-test-result" class="settings-test-result" hidden></div>
       <div class="row" style="margin-top:10px">
         <button type="button" class="btn sm" id="settings-test">Test connection</button>
         <button type="button" class="btn ghost sm" id="settings-clear">Clear key</button>
@@ -112,7 +112,7 @@ function localLookupSectionHtml(lookup) {
         <input type="password" id="set-lookup-key" autocapitalize="off" autocorrect="off" spellcheck="false"
                placeholder="${lookup.key_set ? 'leave blank to keep current key' : 'optional for localhost'}">
       </div>
-      <div id="settings-lookup-test-result" class="settings-test-result" aria-live="polite" hidden></div>
+      <div id="settings-lookup-test-result" class="settings-test-result" hidden></div>
       <div class="row" style="margin-top:10px">
         <button type="button" class="btn sm" id="settings-lookup-test">Test lookup connection</button>
         <button type="button" class="btn ghost sm" id="set-lookup-clear">Use default model</button>
@@ -134,39 +134,6 @@ function shortcutsSectionHtml() {
     </section>`;
 }
 
-function formatDiagTime(ts) {
-  try {
-    return new Date(ts).toISOString().slice(11, 19);
-  } catch {
-    return '';
-  }
-}
-
-function renderDiagnosticsEntriesHtml(entries) {
-  if (!entries.length) {
-    return '<p class="small muted" style="margin:0">No recent errors recorded.</p>';
-  }
-  const items = [...entries].reverse().map((entry) => {
-    const time = formatDiagTime(entry.ts);
-    const level = entry.level === 'error' ? 'error' : 'warn';
-    const scope = entry.scope || 'app';
-    const message = entry.message || '';
-    const errMsg = entry.error?.message && entry.error.message !== message ? entry.error.message : '';
-    const reqId = entry.error?.requestId || '';
-    return `
-      <li style="padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--page)">
-        <div class="row" style="gap:6px;margin-bottom:2px">
-          <span class="chip ${level === 'error' ? 'warn' : ''}">${escapeHtml(level)}</span>
-          <strong class="small">${escapeHtml(scope)}</strong>
-          ${time ? `<span class="small muted">${escapeHtml(time)}</span>` : ''}
-          ${reqId ? `<code class="small">req:${escapeHtml(reqId)}</code>` : ''}
-        </div>
-        <div class="small">${escapeHtml(message)}${errMsg ? ` — <span class="muted">${escapeHtml(errMsg)}</span>` : ''}</div>
-      </li>`;
-  }).join('');
-  return `<ul style="list-style:none;margin:0;padding:0;max-height:220px;overflow:auto;display:grid;gap:6px">${items}</ul>`;
-}
-
 function diagnosticsSectionHtml() {
   const entries = getRecentErrors();
   const countLabel = `${entries.length} ${entries.length === 1 ? 'event' : 'events'}`;
@@ -179,10 +146,10 @@ function diagnosticsSectionHtml() {
         </div>
       </div>
       <p class="small muted" style="margin:4px 0 10px">Recent local warnings and errors kept in memory on this device. Nothing is sent anywhere.</p>
-      <div id="settings-diag-list" class="settings-diag-list" aria-live="polite">
-        ${renderDiagnosticsEntriesHtml(entries)}
+      <div id="settings-diag-list" class="settings-diag-list">
+        ${renderDiagnosticsListHtml(entries, { defaultScope: 'app' })}
       </div>
-      <div id="settings-diag-status" class="settings-test-result" aria-live="polite" hidden></div>
+      <div id="settings-diag-status" class="settings-test-result" hidden></div>
       <div class="row" style="margin-top:10px">
         <button type="button" class="btn sm" id="settings-diag-copy">Copy diagnostics</button>
         <button type="button" class="btn ghost sm" id="settings-diag-clear">Clear</button>
@@ -199,10 +166,7 @@ function wireDiagnosticsSection() {
   if (!listEl) return;
 
   const setDiagStatus = (text, kind = '') => {
-    if (!statusEl) return;
-    statusEl.hidden = false;
-    statusEl.className = `settings-test-result ${kind}`.trim();
-    statusEl.textContent = text;
+    setStatusBanner(statusEl, text, { kind, politeness: null });
   };
 
   const renderDiagnostics = () => {
@@ -211,7 +175,7 @@ function wireDiagnosticsSection() {
     if (countEl) {
       countEl.innerHTML = `<span class="chip ${entries.length ? 'warn' : ''}">${escapeHtml(countLabel)}</span>`;
     }
-    listEl.innerHTML = renderDiagnosticsEntriesHtml(entries);
+    listEl.innerHTML = renderDiagnosticsListHtml(entries, { defaultScope: 'app' });
   };
 
   copyBtn?.addEventListener('click', async () => {
@@ -228,14 +192,12 @@ function wireDiagnosticsSection() {
       }
       await navigator.clipboard.writeText(payload);
       setDiagStatus('✓ Copied diagnostics to clipboard.', 'ok');
-      toast('Diagnostics copied.', 'ok');
-      announce('Diagnostics copied to clipboard.', { politeness: 'polite' });
+      toast('Diagnostics copied to clipboard.', 'ok');
     } catch (err) {
       logWarn('settings', 'Failed to copy diagnostics', err);
       renderDiagnostics();
       setDiagStatus('✗ Could not copy diagnostics to clipboard.', 'err');
       toast('Could not copy diagnostics.', 'err');
-      announce('Could not copy diagnostics.', { politeness: 'assertive' });
     }
   });
 
@@ -244,7 +206,6 @@ function wireDiagnosticsSection() {
     renderDiagnostics();
     setDiagStatus('✓ Diagnostics cleared.', 'ok');
     toast('Diagnostics cleared.');
-    announce('Diagnostics cleared.', { politeness: 'polite' });
   });
 }
 
@@ -265,9 +226,7 @@ function wireProbe({ btnId, resultId, role, urlId, modelId, keyId, label }) {
     await runFocusPreservingAction(
       btn,
       async () => {
-        resultEl.hidden = false;
-        resultEl.className = 'settings-test-result';
-        resultEl.textContent = 'Testing endpoint…';
+        setStatusBanner(resultEl, 'Testing endpoint…', { politeness: 'polite' });
         const payload = {
           role,
           base_url: $(urlId).value.trim() || null,
@@ -277,11 +236,17 @@ function wireProbe({ btnId, resultId, role, urlId, modelId, keyId, label }) {
         if (typedKey) payload.api_key = typedKey;
         try {
           const res = await api('/api/settings/test', { method: 'POST', body: payload });
-          resultEl.className = 'settings-test-result ok';
-          resultEl.textContent = `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`;
+          setStatusBanner(
+            resultEl,
+            `✓ Connected in ${res.latency_ms} ms${res.model ? ` (${res.model})` : ''}`,
+            { kind: 'ok', politeness: 'polite' },
+          );
         } catch (err) {
-          resultEl.className = 'settings-test-result err';
-          resultEl.textContent = `✗ ${err.message || 'Connection failed'}`;
+          setStatusBanner(
+            resultEl,
+            `✗ ${err.message || 'Connection failed'}`,
+            { kind: 'err', politeness: 'assertive' },
+          );
         }
       },
       { busyHtml: '<span class="spinner" aria-hidden="true"></span> testing…', restoreLabel: label },

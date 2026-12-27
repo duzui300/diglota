@@ -1,0 +1,298 @@
+"""Unit tests for RTL infrastructure, combining-mark handling, and it/pt/ru/ar profiles."""
+
+from __future__ import annotations
+
+import ast
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CORE = ROOT / "packages" / "core"
+sys.path.insert(0, str(CORE))
+
+from app.languages import (  # noqa: E402
+    AR_PROFILE,
+    BUILTIN_PROFILES,
+    IT_PROFILE,
+    PT_PROFILE,
+    RU_PROFILE,
+    CrossScriptSegmenter,
+    LanguageProfile,
+    LanguageRegistry,
+    SameScriptHMMSegmenter,
+    arabic_has_tashkeel,
+    arabic_stem,
+    arabic_strip_tashkeel,
+    arabic_transliterate,
+    deterministic_ipa,
+    get_pair,
+    get_profile,
+    has_deterministic_ipa,
+    italian_stem,
+    italian_to_ipa,
+    normalize_ipa,
+    portuguese_stem,
+    portuguese_to_ipa,
+    russian_stem,
+    russian_to_ipa,
+)
+from app.languages.builder import SAME_SCRIPT_AMBIGUOUS_WORDS  # noqa: E402
+
+
+def test_all_11_builtin_profiles_register_and_compose_cleanly() -> None:
+    codes = {p.code for p in BUILTIN_PROFILES}
+    assert codes == {"en", "es", "fr", "ja", "ko", "de", "zh", "it", "pt", "ru", "ar"}
+    assert len(BUILTIN_PROFILES) == 11
+
+    reg = LanguageRegistry()
+    for base in codes:
+        for target in codes:
+            if base == target:
+                continue
+            pair = reg.get(f"{base}-{target}")
+            assert pair.base.code == base
+            assert pair.target.code == target
+
+    # Same-script Latin pairs use HMM segmenter and have ambiguous word lists
+    for a, b in (
+        ("en", "it"), ("es", "it"), ("fr", "it"), ("de", "it"),
+        ("en", "pt"), ("es", "pt"), ("fr", "pt"), ("de", "pt"), ("it", "pt"),
+    ):
+        assert (a, b) in SAME_SCRIPT_AMBIGUOUS_WORDS
+        assert isinstance(get_pair(f"{a}-{b}").segmenter, SameScriptHMMSegmenter)
+
+    # Cross-script pairs for Russian (Cyrillic) and Arabic (Arabic) use CrossScriptSegmenter
+    for pid in ("en-ru", "ru-en", "en-ar", "ar-en", "it-ru", "pt-ar", "ru-ar"):
+        assert isinstance(get_pair(pid).segmenter, CrossScriptSegmenter)
+
+
+def test_sentence_splitting_arabic_indic_and_custom_profile_patterns() -> None:
+    ar_text = "مَرْحَباً بِكَ؟ كَيْفَ حَالُكَ؛ أَنَا بِخَيْرٍ."
+    assert AR_PROFILE.split_sentences(ar_text) == [
+        "مَرْحَباً بِكَ؟",
+        "كَيْفَ حَالُكَ؛",
+        "أَنَا بِخَيْرٍ.",
+    ]
+
+    en_ar = get_pair("en-ar")
+    mixed = "Welcome friend. كَيْفَ حَالُكَ؟ Everything is fine؛ thanks."
+    assert en_ar.split_sentences(mixed) == [
+        "Welcome friend.",
+        "كَيْفَ حَالُكَ؟",
+        "Everything is fine؛",
+        "thanks.",
+    ]
+
+    # Indic danda (।) and double danda (॥)
+    hi_profile = LanguageProfile(
+        code="hi",
+        name="Hindi",
+        native_name="हिन्दी",
+        script="devanagari",
+        sentence_end_pattern=r"[।॥.!?…]+[\"”'’)\]]*",
+        sentence_punct="।॥.!?…\"'“‘-–—(",
+    )
+    assert hi_profile.split_sentences("नमस्ते। कैसे हैं आप॥ धन्यवाद.") == [
+        "नमस्ते।",
+        "कैसे हैं आप॥",
+        "धन्यवाद.",
+    ]
+
+    # Custom profile sentence_end_pattern is respected and serialized in to_dict()
+    custom = LanguageProfile(
+        code="xx",
+        name="Custom",
+        native_name="Custom",
+        sentence_end_pattern=r"[.!?…‽]+[\"”'’)\]]*",
+    )
+    assert custom.split_sentences("What happened‽ Nothing much.") == [
+        "What happened‽",
+        "Nothing much.",
+    ]
+    serialized = AR_PROFILE.to_dict()
+    assert serialized["direction"] == "rtl"
+    assert "؟" in serialized["sentence_end_pattern"]
+    assert "؛" in serialized["sentence_end_pattern"]
+    assert "؟" in serialized["sentence_punct"]
+
+
+def test_new_profile_tokenization_and_stemming_parity() -> None:
+    # Italian
+    assert italian_stem("parlando") == "parl"
+    assert italian_stem("l'acqua") == "acqu"
+    assert italian_stem("fatto") == "fac"
+    assert IT_PROFILE.is_stopword("della")
+
+    # Portuguese
+    assert portuguese_stem("falando") == "fal"
+    assert portuguese_stem("feito") == "faz"
+    assert portuguese_stem("casas") == "cas"
+    assert PT_PROFILE.is_stopword("não")
+
+    # Russian
+    assert russian_stem("читали") == "чит"
+    assert russian_stem("сказал") == "сказ"
+    assert russian_stem("городами") == "город"
+    assert RU_PROFILE.is_stopword("очень")
+
+    # Arabic: vocalized tokens stay intact as single words, prefix/suffix stripping works
+    assert AR_PROFILE.tokenize("مَرْحَباً بِكَ في الكِتَابِ") == ["مَرْحَباً", "بِكَ", "في", "الكِتَابِ"]
+    assert arabic_stem("الكِتَابِ") == "كتاب"
+    assert arabic_stem("المدرسة") == "مدرس"
+    assert arabic_stem("المعلمون") == "معلم"
+    assert arabic_stem("الله") == "الله"
+    assert AR_PROFILE.is_stopword("في")
+
+    # Verify Python <-> JS stemmer parity for all 4 new profiles
+    node = shutil.which("node")
+    if node:
+        cases = [
+            ("it", ["parlando", "l'acqua", "fatto", "città"]),
+            ("pt", ["falando", "feito", "casas", "coração"]),
+            ("ru", ["читали", "сказал", "городами", "люди"]),
+            ("ar", ["الكِتَابِ", "المدرسة", "المعلمون", "الله"]),
+        ]
+        payload = [
+            {"profile": get_profile(code).to_dict(), "words": words}
+            for code, words in cases
+        ]
+        script = r"""
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const data = JSON.parse(fs.readFileSync(0, 'utf8'));
+const mod = await import(pathToFileURL('packages/ui/static/js/lib/language-stemmer.js').href);
+const out = {};
+for (const entry of data) {
+  const pair = { id: `en-${entry.profile.code}`, base: { code: 'en', script: 'latin' }, target: entry.profile };
+  out[entry.profile.code] = entry.words.map((w) => mod.stemWord(w, pair));
+}
+process.stdout.write(JSON.stringify(out));
+"""
+        proc = subprocess.run(
+            [node, "--input-type=module", "-e", script],
+            cwd=ROOT,
+            input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            timeout=30,
+        )
+        js_out = json.loads(proc.stdout)
+        for code, words in cases:
+            profile = get_profile(code)
+            assert js_out[code] == [profile.stem(w) for w in words], f"Stem parity mismatch for {code}"
+
+
+def test_deterministic_ipa_for_it_pt_ru_and_arabic_reading_aid() -> None:
+    for code in ("es", "fr", "de", "en", "it", "pt", "ru"):
+        assert has_deterministic_ipa(code) is True
+
+    # Italian IPA
+    it_casa = italian_to_ipa("casa")
+    it_figlio = italian_to_ipa("figlio")
+    it_gnocchi = italian_to_ipa("gnocchi")
+    it_scena = italian_to_ipa("scena")
+    assert it_casa == "/ˈkaza/"
+    assert it_figlio is not None and "ʎ" in it_figlio
+    assert it_gnocchi is not None and "ɲ" in it_gnocchi and "kː" in it_gnocchi
+    assert it_scena is not None and "ʃ" in it_scena
+    assert deterministic_ipa("ciao", "it") == italian_to_ipa("ciao")
+    assert italian_to_ipa("") is None
+    assert italian_to_ipa("مرحبا") is None
+
+    # Portuguese IPA
+    pt_coracao = portuguese_to_ipa("coração")
+    pt_filho = portuguese_to_ipa("filho")
+    pt_manha = portuguese_to_ipa("manhã")
+    pt_carro = portuguese_to_ipa("carro")
+    assert pt_coracao is not None and "ɐ̃w" in pt_coracao and normalize_ipa(pt_coracao) == pt_coracao
+    assert pt_filho is not None and "ʎ" in pt_filho
+    assert pt_manha is not None and "ɲ" in pt_manha
+    assert pt_carro is not None and "ʁ" in pt_carro
+    assert deterministic_ipa("olá", "pt") == portuguese_to_ipa("olá")
+    assert portuguese_to_ipa("") is None
+    assert portuguese_to_ipa("привет") is None
+
+    # Russian IPA
+    ru_privet = russian_to_ipa("привет")
+    ru_god = russian_to_ipa("год")
+    ru_yozh = russian_to_ipa("ёж")
+    ru_shchi = russian_to_ipa("щи")
+    assert ru_privet is not None and "ʲ" in ru_privet and normalize_ipa(ru_privet) == ru_privet
+    assert ru_god is not None and ru_god.endswith("t/")
+    assert ru_yozh is not None and "j" in ru_yozh and ru_yozh.endswith("ʂ/")
+    assert ru_shchi is not None and "ɕː" in ru_shchi
+    assert deterministic_ipa("мир", "ru") == russian_to_ipa("мир")
+    assert russian_to_ipa("") is None
+    assert russian_to_ipa("hello") is None
+
+    # Arabic vocalization and transliteration reading aid
+    assert arabic_has_tashkeel("مَرْحَباً") is True
+    assert arabic_has_tashkeel("مرحبا") is False
+    assert arabic_strip_tashkeel("مَرْحَباً") == "مرحبا"
+    trans = arabic_transliterate("مَرْحَباً بِالْكِتَابِ؟")
+    assert trans is not None
+    assert "marḥab" in trans and "?" in trans
+    assert arabic_transliterate("Al-kitab: الكِتَاب") is not None
+    assert arabic_transliterate("hello world") is None
+    assert arabic_transliterate("") is None
+
+
+def test_cross_script_and_same_script_segmentation_for_new_profiles() -> None:
+    from app import diglot
+
+    en_ru = get_pair("en-ru")
+    ru_spans = diglot.parse_spans("The morning was quiet и город просыпался медленно.", pair=en_ru)
+    langs = {span.lang for span in ru_spans}
+    assert langs == {"en", "ru"}
+
+    en_ar = get_pair("en-ar")
+    ar_spans = diglot.parse_spans("He opened الكِتَاب الجَدِيد on the table.", pair=en_ar)
+    ar_langs = {span.lang for span in ar_spans}
+    assert ar_langs == {"en", "ar"}
+
+    en_it = get_pair("en-it")
+    it_spans = diglot.parse_spans("We walked through la città vecchia and drank un caffè molto buono.", pair=en_it)
+    it_langs = {span.lang for span in it_spans}
+    assert it_langs == {"en", "it"}
+
+    en_pt = get_pair("en-pt")
+    pt_spans = diglot.parse_spans("She read uma história muito bonita about the city.", pair=en_pt)
+    pt_langs = {span.lang for span in pt_spans}
+    assert pt_langs == {"en", "pt"}
+
+
+def test_new_modules_are_pure_python_and_pyinstaller_compatible() -> None:
+    """Verify new profile and phonetics modules import only Python stdlib + internal app modules."""
+    stdlib = sys.stdlib_module_names
+    targets = [
+        CORE / "app" / "languages" / "profiles" / "it.py",
+        CORE / "app" / "languages" / "profiles" / "pt.py",
+        CORE / "app" / "languages" / "profiles" / "ru.py",
+        CORE / "app" / "languages" / "profiles" / "ar.py",
+        CORE / "app" / "languages" / "phonetics" / "it.py",
+        CORE / "app" / "languages" / "phonetics" / "pt.py",
+        CORE / "app" / "languages" / "phonetics" / "ru.py",
+        CORE / "app" / "languages" / "phonetics" / "ar.py",
+    ]
+    for path in targets:
+        assert path.is_file(), f"missing expected module {path}"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    assert top in stdlib or top == "app", f"Non-stdlib import {alias.name!r} in {path}"
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                top = node.module.split(".")[0]
+                assert top in stdlib or top == "app", f"Non-stdlib import {node.module!r} in {path}"
+
+    # Verify PyInstaller spec references packages/core and packages/ui/static and excludes native bloat
+    spec_text = (ROOT / "packages" / "win" / "diglota.spec").read_text(encoding="utf-8")
+    assert "packages/ui/static" in spec_text
+    assert 'ROOT / "packages" / "core"' in spec_text
+    assert "Analysis(" in spec_text

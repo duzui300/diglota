@@ -74,7 +74,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   align-items: flex-start;
   gap: 1px;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
   line-height: 1.25;
   transition: border-color .12s ease, background .12s ease;
   background: transparent;
@@ -112,7 +112,7 @@ fieldset.field {
 }
 .field label .muted, fieldset.field > legend .muted { display: block; margin-top: 2px; font-weight: 400; }
 .field label .ratio-value {
-  float: right;
+  float: inline-end;
   font-variant-numeric: tabular-nums;
   font-weight: 650;
   color: var(--accent-ink);
@@ -274,8 +274,8 @@ fieldset.field {
 .job-details summary:hover { color: var(--ink); }
 .job-details-body {
   margin-top: 6px;
-  padding-left: 10px;
-  border-left: 1px solid var(--line-soft);
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--line-soft);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -284,6 +284,59 @@ fieldset.field {
 .job-diag-line.is-warn { color: var(--warn); }
 .job-error-detail { white-space: pre-wrap; word-break: break-word; }
 .job-recovery-actions { gap: 8px; }
+
+.diag-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.diag-items:focus-visible {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+}
+.diag-item {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--page);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.diag-meta {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 2px;
+}
+.diag-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.diag-badge.err {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+bdi,
+[dir="rtl"],
+[dir="ltr"] {
+  unicode-bidi: isolate;
+}
+[dir="rtl"] .choice {
+  text-align: start;
+}
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -317,9 +370,18 @@ fieldset.field {
     border: 1px solid CanvasText;
   }
   .job.running {
-    border-left: 3px solid Highlight;
+    border-inline-start: 3px solid Highlight;
   }
   .job.failed {
-    border-left: 3px solid Mark;
+    border-inline-start: 3px solid Mark;
+  }
+  .diag-item {
+    border-color: CanvasText;
+  }
+  .diag-badge.err {
+    background: Mark;
+    color: MarkText;
+    border-color: Mark;
+    forced-color-adjust: none;
   }
 }

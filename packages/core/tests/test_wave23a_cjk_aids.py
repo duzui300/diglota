@@ -270,3 +270,41 @@ def test_glossary_absorb_article_preserves_hanja_on_ja_ko_starter_lessons() -> N
         if entry.source == "article" and entry.hanja
     ]
     assert len(article_entries_with_hanja) > 0
+
+
+def test_rebuilt_dbs_fix_ko_ja_fullwidth_hada_hanja_zh_de_and_fr_suis() -> None:
+    lexicons_dir = ROOT / "lexicons"
+
+    # 1. ko-ja.db has none of the 8 corrupted fullwidth headwords and has all split entries
+    with sqlite3.connect(str(lexicons_dir / "ko-ja.db")) as conn:
+        ko_ja_terms = {r[0] for r in conn.execute("SELECT term FROM entries").fetchall()}
+    for bad in ("少なくて；書いて", "時；詩", "時が；詩が", "注いで；従って", "目；雪", "個；犬", "閉じて；巻いて", "ミンス（人名）"):
+        assert bad not in ko_ja_terms
+    for good in ("少なくて", "書いて", "時", "詩", "時が", "詩が", "注いで", "従って", "目", "雪", "個", "犬", "閉じて", "巻いて", "ミンス"):
+        assert good in ko_ja_terms
+
+    # 2. Recoverable Sino-Korean -하다 verbs carry Hanja in en-ko.db and ja-ko.db
+    with sqlite3.connect(str(lexicons_dir / "en-ko.db")) as conn:
+        en_ko_hanja = dict(conn.execute("SELECT term, hanja FROM entries").fetchall())
+    assert en_ko_hanja.get("도착하다") == "到着"
+    assert en_ko_hanja.get("시작하다") == "始作"
+    assert en_ko_hanja.get("사용하다") == "使用"
+    assert en_ko_hanja.get("계속하다") == "繼續"
+
+    with sqlite3.connect(str(lexicons_dir / "ja-ko.db")) as conn:
+        ja_ko_hanja = dict(conn.execute("SELECT term, hanja FROM entries").fetchall())
+    assert ja_ko_hanja.get("시작했다") == "始作"
+    assert ja_ko_hanja.get("기록하는") == "記錄"
+
+    # 3. Chinese particle 地 carries reading 'de' in all *-zh.db files where present
+    for db in sorted(lexicons_dir.glob("*-zh.db")):
+        with sqlite3.connect(str(db)) as conn:
+            for _term, pos, reading in conn.execute("SELECT term, pos, reading FROM entries WHERE term = '地'"):
+                if pos == "part":
+                    assert reading == "de", f"{db.name}: expected 地(part) -> 'de', got {reading!r}"
+
+    # 4. fr-en.db maps 'i follow' to 'suivre' rather than 'être'
+    with sqlite3.connect(str(lexicons_dir / "fr-en.db")) as conn:
+        row = conn.execute("SELECT gloss FROM entries WHERE term = 'i follow'").fetchone()
+    assert row is not None and row[0] == "suivre"
+

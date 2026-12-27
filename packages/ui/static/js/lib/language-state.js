@@ -65,6 +65,69 @@ export function getAvailableProfiles() {
   return availableProfiles.map(cloneProfile);
 }
 
+export function getAllSupportedPairs() {
+  const knownById = new Map();
+  for (const pair of availablePairs) {
+    const id = normalizeCode(pair?.id);
+    if (id) knownById.set(id, pair);
+  }
+  if (activePair?.id && !knownById.has(normalizeCode(activePair.id))) {
+    knownById.set(normalizeCode(activePair.id), activePair);
+  }
+
+  const profileMap = new Map();
+  const addProfile = (prof) => {
+    const code = normalizeCode(prof?.code);
+    if (!code || !prof?.name) return;
+    profileMap.set(code, enrichProfileFromAvailable(prof));
+  };
+  for (const prof of availableProfiles) addProfile(prof);
+
+  const profiles = [...profileMap.values()];
+  const result = [];
+  const seenIds = new Set();
+
+  if (profiles.length >= 2) {
+    for (const base of profiles) {
+      const baseCodeNorm = normalizeCode(base.code);
+      for (const target of profiles) {
+        const targetCodeNorm = normalizeCode(target.code);
+        if (!baseCodeNorm || !targetCodeNorm || baseCodeNorm === targetCodeNorm) continue;
+        const id = `${base.code}-${target.code}`;
+        const idKey = normalizeCode(id);
+        if (seenIds.has(idKey)) continue;
+        seenIds.add(idKey);
+        const known = knownById.get(idKey);
+        if (known) {
+          result.push(clonePair({
+            ...known,
+            id: known.id || id,
+            label: known.label || `${base.name} → ${target.name}`,
+            base: mergeProfile(base, known.base),
+            target: mergeProfile(target, known.target),
+          }));
+        } else {
+          result.push({
+            id,
+            label: `${base.name} → ${target.name}`,
+            base: cloneProfile(base),
+            target: cloneProfile(target),
+          });
+        }
+      }
+    }
+  }
+
+  for (const pair of [...availablePairs, activePair]) {
+    const idKey = normalizeCode(pair?.id);
+    if (!idKey || seenIds.has(idKey) || !pair?.base || !pair?.target) continue;
+    seenIds.add(idKey);
+    result.push(clonePair(pair));
+  }
+
+  return result;
+}
+
 function mergeProfile(fallback, incoming) {
   if (!incoming || typeof incoming !== 'object') return cloneProfile(fallback);
   return {
@@ -209,6 +272,15 @@ export async function ensureLanguagePairDetails(pairOrId, fetcher, { url = '/api
 
 export function getLanguagePair() {
   return activePair;
+}
+
+export function findPairById(pairId) {
+  const id = normalizeCode(pairId);
+  if (!id) return null;
+  const hit = getAllSupportedPairs().find((p) => normalizeCode(p?.id) === id);
+  if (hit) return hit;
+  const active = getLanguagePair();
+  return active && normalizeCode(active.id) === id ? active : null;
 }
 
 export function resolveLanguagePair(pairOrId, { fallback = activePair } = {}) {
@@ -370,7 +442,28 @@ function isObjectRecord(value) {
 }
 
 function findAvailablePairById(id) {
-  return typeof id === 'string' ? (availablePairs.find((p) => p.id === id) || null) : null;
+  if (typeof id !== 'string') return null;
+  const normalized = normalizeCode(id);
+  if (!normalized) return null;
+  const known = availablePairs.find((p) => (
+    normalizeCode(p?.id) === normalized
+    || (Array.isArray(p?.aliases) && p.aliases.some((alias) => normalizeCode(alias) === normalized))
+  ));
+  if (known) return known;
+  const parts = normalized.split('-');
+  if (parts.length === 2 && parts[0] && parts[1] && parts[0] !== parts[1]) {
+    const baseProfile = findAvailableProfile(parts[0]);
+    const targetProfile = findAvailableProfile(parts[1]);
+    if (baseProfile && targetProfile) {
+      return {
+        id: `${baseProfile.code}-${targetProfile.code}`,
+        label: `${baseProfile.name} → ${targetProfile.name}`,
+        base: cloneProfile(baseProfile),
+        target: cloneProfile(targetProfile),
+      };
+    }
+  }
+  return null;
 }
 
 function resolveHydratedPairCandidate(payload) {
@@ -418,6 +511,10 @@ export const minWordLength = (pair = activePair) => {
 export const minStemLength = (pair = activePair) => {
   const n = Number((pair || activePair).target?.min_stem_length);
   return Number.isFinite(n) && n >= 1 ? n : 3;
+};
+export const minSourceLength = (pair = activePair) => {
+  const n = Number((pair || activePair).target?.min_source_length);
+  return Number.isFinite(n) && n >= 1 ? n : (minStemLength(pair) + 1);
 };
 
 export function isTargetLang(lang, pair = activePair) {

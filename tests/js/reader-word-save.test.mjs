@@ -8,6 +8,7 @@ const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
 
 const {
   getLanguagePair,
+  minSourceLength,
   setLanguagePair,
 } = await importLocal('packages/ui/static/js/lib/language.js');
 
@@ -15,6 +16,11 @@ const {
   applySavedWordToProse,
   buildProseWordIndex,
 } = await importLocal('packages/ui/static/js/views/reader.js');
+
+const {
+  findWordInProse,
+  wordMastery,
+} = await importLocal('packages/ui/static/js/views/reader/vocab-actions.js');
 
 const EN_ES_PAIR = {
   id: 'en-es',
@@ -232,6 +238,95 @@ describe('Wave 12B: incremental word-save DOM index and maturity-guarded gloss r
       // Re-saving 'hablando' as 'new' when already overridden does not re-trigger gloss refresh
       applySavedWordToProse({ term: 'hablando', lemma: 'hablando', word: 'hablando', stage: 'new' }, { state });
       assert.equal(glossQueryCount, 1, 'Repeated non-maturity-changing save should skip refreshAdaptiveGlosses');
+    } finally {
+      globalThis.document = prevDoc;
+      setLanguagePair(originalPair);
+    }
+  });
+
+  it('highlights inflected Korean forms immediately when saving 2-syllable nouns (학교, 마을) and respects minSourceLength', () => {
+    const originalPair = getLanguagePair();
+    const prevDoc = globalThis.document;
+
+    const JA_KO_PAIR = {
+      id: 'ja-ko',
+      base: { code: 'ja', name: 'Japanese', script: 'kana', word_spaced: false },
+      target: {
+        code: 'ko',
+        name: 'Korean',
+        script: 'hangul',
+        word_spaced: true,
+        min_word_length: 2,
+        min_stem_length: 1,
+        min_source_length: 1,
+        stopwords: [],
+        stem_rules: {
+          normalize: 'nfkc',
+          verb_endings: ['했습니다', '했어요', '합니다', '했다', '해요', '해서', '하다'],
+          dictionary_ending: '다',
+          compound_particles: ['에서는', '에서', '으로'],
+          single_char_suffixes: ['은', '는', '이', '가', '을', '를', '에', '로', '의'],
+          preserve_words: ['바다'],
+          min_stem: 1,
+          min_compound_particle_stem: 1,
+          min_single_char_stem: 1,
+          max_len: 0,
+        },
+      },
+    };
+
+    const wHakgyoEseo = makeWordEl('학교에서');
+    const wHakgyoReul = makeWordEl('학교를');
+    const wMaeulUi = makeWordEl('마을의');
+    const wJipEseo = makeWordEl('집에서');
+    const allWords = [wHakgyoEseo, wHakgyoReul, wMaeulUi, wJipEseo];
+
+    const prose = {
+      isConnected: true,
+      querySelectorAll(sel) {
+        if (sel === '.w') return allWords;
+        return [];
+      },
+    };
+
+    globalThis.document = {
+      querySelector: (sel) => (sel === '#prose' ? prose : null),
+      querySelectorAll: () => [],
+    };
+
+    try {
+      setLanguagePair(JA_KO_PAIR);
+      assert.equal(minSourceLength(JA_KO_PAIR), 1);
+      assert.equal(minSourceLength(EN_ES_PAIR), 4);
+
+      const wordIndex = buildProseWordIndex(prose, JA_KO_PAIR);
+      const state = {
+        article: { slug: 'ja-ko-test' },
+        pair: JA_KO_PAIR,
+        saved: new Set(),
+        knownStages: { lemmas: {}, stems: {}, dueLemmas: new Set(), dueStems: new Set() },
+        wordIndex,
+      };
+
+      // Saving '학교' immediately highlights '학교에서' and '학교를'
+      applySavedWordToProse({ term: '학교', lemma: '학교', word: '학교', stage: 'new' }, { state });
+      assert.equal(wHakgyoEseo.dataset.stage, 'new');
+      assert.equal(wHakgyoEseo.classList.contains('saved'), true);
+      assert.equal(wHakgyoReul.dataset.stage, 'new');
+      assert.equal(wHakgyoReul.classList.contains('saved'), true);
+      assert.equal(wMaeulUi.dataset.stage, undefined);
+
+      // Saving '마을' (whose bare form over-stems to '마') immediately highlights '마을의' (stem '마을')
+      applySavedWordToProse({ term: '마을', lemma: '마을', word: '마을', stage: 'learning' }, { state });
+      assert.equal(wMaeulUi.dataset.stage, 'learning');
+      assert.equal(wMaeulUi.classList.contains('saved'), true);
+      assert.equal(wordMastery('마을의', state.knownStages, state.saved, JA_KO_PAIR).stage, 'learning');
+      assert.equal(findWordInProse('마을', JA_KO_PAIR), wMaeulUi);
+
+      // Saving 1-char noun '집' immediately highlights '집에서'
+      applySavedWordToProse({ term: '집', lemma: '집', word: '집', stage: 'young' }, { state });
+      assert.equal(wJipEseo.dataset.stage, 'young');
+      assert.equal(wordMastery('집에서', state.knownStages, state.saved, JA_KO_PAIR).stage, 'young');
     } finally {
       globalThis.document = prevDoc;
       setLanguagePair(originalPair);

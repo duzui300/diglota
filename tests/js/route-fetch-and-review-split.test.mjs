@@ -326,6 +326,36 @@ describe('views/review/produce-grading.js (pure, zero DOM stubs)', () => {
     assert.deepEqual(evaluateProduceAnswer('shi4chang3', zhCard, ZH_PAIR), { kind: 'reading' });
     assert.equal(foldProduceForCompare('市 场', ZH_PAIR), '市场');
   });
+
+  it('accepts exact and accent-folded matches against expectedSurface while keeping term, lemma, and reading valid', () => {
+    const verbCard = { term: 'hablar', lemma: 'hablar', reading: '' };
+    assert.deepEqual(
+      evaluateProduceAnswer('habló', verbCard, ES_PAIR, { expectedSurface: 'habló' }),
+      { kind: 'exact' },
+    );
+    assert.deepEqual(
+      evaluateProduceAnswer('hablo', verbCard, ES_PAIR, { expectedSurface: 'habló' }),
+      { kind: 'close' },
+    );
+    assert.deepEqual(
+      evaluateProduceAnswer('hablar', verbCard, ES_PAIR, { expectedSurface: 'habló' }),
+      { kind: 'exact' },
+    );
+    assert.deepEqual(
+      evaluateProduceAnswer('comió', verbCard, ES_PAIR, { expectedSurface: 'habló' }),
+      { kind: 'diff' },
+    );
+
+    const irregCard = { term: 'volver', lemma: 'volver', reading: '' };
+    assert.deepEqual(
+      evaluateProduceAnswer('vuelve', irregCard, ES_PAIR, { expectedSurface: 'vuelve' }),
+      { kind: 'exact' },
+    );
+    assert.deepEqual(
+      evaluateProduceAnswer('vuelve', irregCard, ES_PAIR, 'vuelve'),
+      { kind: 'exact' },
+    );
+  });
 });
 
 describe('views/review/session-state.js (pure, zero DOM stubs)', () => {
@@ -425,6 +455,58 @@ describe('views/review/session-state.js (pure, zero DOM stubs)', () => {
     applyUndoTransition(practice, practice.lastAction);
     assert.equal(practice.index, 0);
     assert.equal(practice.reviewedCount, 0);
+  });
+
+  it('preserves hydrated context and context_runs from action.card when restored omits them on undo', () => {
+    const runs = [
+      { role: 'base', text: 'We visited' },
+      { role: 'target', text: 'el mercado.' },
+    ];
+    const s = createSession([
+      {
+        card_id: 42,
+        term: 'el mercado',
+        context: 'We visited el mercado.',
+        context_runs: runs,
+      },
+    ], { startedAt: 3000 });
+
+    applyGradeTransition(s, 'good', { review_id: 901 });
+    assert.equal(s.index, 1);
+
+    // Server returns raw card without context or context_runs -> keep hydrated fields from action.card.
+    const undone = applyUndoTransition(s, s.lastAction, {
+      card_id: 42,
+      term: 'el mercado',
+      context: null,
+      context_runs: null,
+    });
+    assert.equal(undone, true);
+    assert.equal(s.queue[0].context, 'We visited el mercado.');
+    assert.deepEqual(s.queue[0].context_runs, runs);
+
+    // When server returns explicit restored context & runs, prefer server values.
+    applyGradeTransition(s, 'good', { review_id: 902 });
+    const serverRuns = [{ role: 'target', text: 'El mercado abre pronto.' }];
+    applyUndoTransition(s, s.lastAction, {
+      card_id: 42,
+      term: 'el mercado',
+      context: 'El mercado abre pronto.',
+      context_runs: serverRuns,
+    });
+    assert.equal(s.queue[0].context, 'El mercado abre pronto.');
+    assert.deepEqual(s.queue[0].context_runs, serverRuns);
+
+    // When server returns a different edited context with null runs, do NOT copy stale action runs.
+    applyGradeTransition(s, 'good', { review_id: 903 });
+    applyUndoTransition(s, s.lastAction, {
+      card_id: 42,
+      term: 'el mercado',
+      context: 'Mi propia frase editada.',
+      context_runs: null,
+    });
+    assert.equal(s.queue[0].context, 'Mi propia frase editada.');
+    assert.equal(s.queue[0].context_runs, null);
   });
 });
 

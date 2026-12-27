@@ -21,13 +21,29 @@ const ESPEAK_DIST_URL = new URL('../../vendor/espeak-phonemizer', import.meta.ur
 // bundled multilingual eSpeak WebAssembly build and passed straight to the
 // tokenizer/model methods on the KokoroTTS instance.
 const ESPEAK_VOICE_BY_LANG_PREFIX = Object.freeze({
+  es: 'es',
+  fr: 'fr',
+  hi: 'hi',
+  it: 'it',
+  pt: 'pt-br',
+});
+const LANG_BY_VOICE_PREFIX_CHAR = Object.freeze({
+  a: 'en',
+  b: 'en',
   e: 'es',
   f: 'fr',
   h: 'hi',
   i: 'it',
-  p: 'pt-br',
+  p: 'pt',
 });
-const ENGLISH_VOICE_PREFIXES = new Set(['af', 'am', 'bf', 'bm']);
+const DEFAULT_VOICE_BY_LANG = Object.freeze({
+  en: 'af_heart',
+  es: 'ef_dora',
+  fr: 'ff_siwis',
+  hi: 'hf_alpha',
+  it: 'if_sara',
+  pt: 'pf_dora',
+});
 const SUPPORTED_VOICE_PREFIXES = new Set([
   'af', 'am', 'bf', 'bm',
   'ef', 'em', 'ff', 'fm', 'hf', 'hm', 'if', 'im', 'pf', 'pm',
@@ -36,6 +52,7 @@ const KOKORO_PHONEME_DISALLOWED = /[^AIOQSTWYabcdefghijklmnopqrstuvwxyzæçðø�
 const MAX_KOKORO_TOKENS = 450;
 const MAX_ENGLISH_CHARS = 250;
 const CHUNK_SILENCE_MS = 90;
+const SYNTHESIS_CANCELED_ERROR = 'SynthesisCanceledError';
 
 installGlobalErrorHandlers('kokoro-worker', self);
 
@@ -48,6 +65,31 @@ let runtimeLoaderOverride = null;
 let phonemizerLoaderOverride = null;
 let phonemizerPromise = null;
 let activeEspeakVoice = '';
+const activeSynthesisIds = new Set();
+const canceledSynthesisIds = new Set();
+
+function createSynthesisCanceledError() {
+  const err = new Error('Synthesis canceled.');
+  err.name = SYNTHESIS_CANCELED_ERROR;
+  return err;
+}
+
+function isSynthesisCanceled(id) {
+  return id !== undefined && id !== null && canceledSynthesisIds.has(id);
+}
+
+function assertNotCanceled(id, gen) {
+  if (isSynthesisCanceled(id)) {
+    throw createSynthesisCanceledError();
+  }
+  if (gen !== undefined && gen !== loadGeneration) {
+    throw new Error('Model download canceled.');
+  }
+}
+
+function yieldToEventLoop() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 /**
  * Test-only dependency injection hook so unit tests can mock the Kokoro
@@ -67,8 +109,47 @@ function voicePrefix(voice) {
   return String(voice || '').trim().slice(0, 2).toLowerCase();
 }
 
-function voiceLanguageForEspeak(voice) {
-  return ESPEAK_VOICE_BY_LANG_PREFIX[String(voice || '').trim().charAt(0).toLowerCase()] || '';
+function normalizeLangCode(lang) {
+  return String(lang || '').trim().toLowerCase().replace('_', '-').split('-')[0];
+}
+
+function langForVoice(voice) {
+  if (!SUPPORTED_VOICE_PREFIXES.has(voicePrefix(voice))) return '';
+  return LANG_BY_VOICE_PREFIX_CHAR[String(voice || '').trim().charAt(0).toLowerCase()] || '';
+}
+
+function espeakVoiceForLang(langCode) {
+  const code = normalizeLangCode(langCode);
+  return (code && ESPEAK_VOICE_BY_LANG_PREFIX[code]) || '';
+}
+
+function resolveVoiceAndLang(rawVoice, rawLang) {
+  const requestedVoice = String(rawVoice || '').trim();
+  const requestedLang = normalizeLangCode(rawLang);
+  if (requestedLang && !DEFAULT_VOICE_BY_LANG[requestedLang]) {
+    throw new Error(
+      `Browser Neural (Kokoro) does not support "${requestedLang}" offline. `
+      + 'Use English, Spanish, French, Hindi, Italian, or Portuguese voices, '
+      + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
+    );
+  }
+  if (!requestedVoice) {
+    const voice = DEFAULT_VOICE_BY_LANG[requestedLang] || 'af_heart';
+    return { voice, lang: requestedLang || langForVoice(voice) };
+  }
+  const prefix = voicePrefix(requestedVoice);
+  if (!SUPPORTED_VOICE_PREFIXES.has(prefix)) {
+    throw new Error(
+      `Browser Neural (Kokoro) does not support voice "${requestedVoice}" offline. `
+      + 'Use English, Spanish, French, Hindi, Italian, or Portuguese voices, '
+      + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
+    );
+  }
+  const voiceLang = langForVoice(requestedVoice);
+  if (requestedLang && voiceLang !== requestedLang) {
+    return { voice: DEFAULT_VOICE_BY_LANG[requestedLang], lang: requestedLang };
+  }
+  return { voice: requestedVoice, lang: requestedLang || voiceLang };
 }
 
 function sanitizeKokoroPhonemes(raw) {
@@ -105,10 +186,10 @@ async function ensureEspeakPhonemizer() {
   return phonemizerPromise;
 }
 
-async function phonemizeClausesWithEspeak(text, voice) {
-  const language = voiceLanguageForEspeak(voice);
+async function phonemizeClausesWithEspeak(text, langCode) {
+  const language = espeakVoiceForLang(langCode);
   if (!language) {
-    throw new Error(`Browser Neural (Kokoro) does not support voice "${voice}" offline.`);
+    throw new Error(`Browser Neural (Kokoro) does not support language "${langCode}" offline.`);
   }
   const espeak = await ensureEspeakPhonemizer();
   if (activeEspeakVoice !== language) {
@@ -286,40 +367,46 @@ function stitchAudioChunks(chunkResults) {
   return { audio: stitched, sampling_rate: sampleRate };
 }
 
-async function generateWithKokoro(instance, text, voice, gen = loadGeneration) {
-  const prefix = voicePrefix(voice);
-  if (!SUPPORTED_VOICE_PREFIXES.has(prefix)) {
-    throw new Error(
-      `Browser Neural (Kokoro) does not support voice "${voice}" offline. `
-      + 'Use English, Spanish, French, Hindi, Italian, or Portuguese voices, '
-      + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
-    );
-  }
-  if (ENGLISH_VOICE_PREFIXES.has(prefix)) {
+async function generateWithKokoro(instance, text, voice, gen = loadGeneration, reqId = null, lang = '') {
+  const resolved = resolveVoiceAndLang(voice, lang);
+  const effVoice = resolved.voice;
+  const effLang = resolved.lang;
+  assertNotCanceled(reqId, gen);
+  if (effLang === 'en') {
     const segments = splitLongStringByWords(text, MAX_ENGLISH_CHARS);
     if (segments.length <= 1) {
-      return instance.generate(text, { voice });
+      const generated = await instance.generate(text, { voice: effVoice });
+      assertNotCanceled(reqId, gen);
+      return generated;
     }
     const results = [];
-    for (const seg of segments) {
-      if (gen !== loadGeneration) throw new Error('Model download canceled.');
-      results.push(await instance.generate(seg, { voice }));
+    for (let i = 0; i < segments.length; i += 1) {
+      if (i > 0) await yieldToEventLoop();
+      assertNotCanceled(reqId, gen);
+      results.push(await instance.generate(segments[i], { voice: effVoice }));
     }
+    assertNotCanceled(reqId, gen);
     return stitchAudioChunks(results);
   }
   if (typeof instance?.tokenizer === 'function' && typeof instance?.generate_from_ids === 'function') {
-    const clauses = await phonemizeClausesWithEspeak(text, voice);
+    assertNotCanceled(reqId, gen);
+    const clauses = await phonemizeClausesWithEspeak(text, effLang);
+    assertNotCanceled(reqId, gen);
     const chunks = buildTokenSafePhonemeChunks(clauses, (ph, opts) => instance.tokenizer(ph, opts));
     const results = [];
-    for (const chunk of chunks) {
-      if (gen !== loadGeneration) throw new Error('Model download canceled.');
-      results.push(await instance.generate_from_ids(chunk.inputIds, { voice }));
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (i > 0) await yieldToEventLoop();
+      assertNotCanceled(reqId, gen);
+      results.push(await instance.generate_from_ids(chunks[i].inputIds, { voice: effVoice }));
     }
+    assertNotCanceled(reqId, gen);
     return stitchAudioChunks(results);
   }
   // Lightweight test doubles only implement generate(); real kokoro-js
   // instances expose tokenizer() and generate_from_ids().
-  return instance.generate(text, { voice });
+  const generated = await instance.generate(text, { voice: effVoice });
+  assertNotCanceled(reqId, gen);
+  return generated;
 }
 
 function assertNoCustomModuleUrl(msg) {
@@ -490,6 +577,13 @@ self.addEventListener('message', async (event) => {
     return;
   }
 
+  if (type === 'cancel_synthesize') {
+    if (id !== undefined && id !== null && activeSynthesisIds.has(id)) {
+      canceledSynthesisIds.add(id);
+    }
+    return;
+  }
+
   if (type === 'load') {
     try {
       assertNoCustomModuleUrl(msg);
@@ -515,28 +609,26 @@ self.addEventListener('message', async (event) => {
   }
 
   if (type === 'synthesize') {
+    if (id !== undefined && id !== null) {
+      activeSynthesisIds.add(id);
+    }
     try {
       assertNoCustomModuleUrl(msg);
-      const voice = String(msg.voice || 'af_heart').trim() || 'af_heart';
       const text = String(msg.text || '').trim();
       if (!text) {
         throw new Error('Text to synthesize must not be empty.');
       }
-      const prefix = voicePrefix(voice);
-      if (!SUPPORTED_VOICE_PREFIXES.has(prefix)) {
-        throw new Error(
-          `Browser Neural (Kokoro) does not support voice "${voice}" offline. `
-          + 'Use English, Spanish, French, Hindi, Italian, or Portuguese voices, '
-          + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
-        );
-      }
+      const { voice, lang } = resolveVoiceAndLang(msg.voice, msg.lang);
       const reqGen = loadGeneration;
       const modelTask = ensureModelLoaded(msg.model);
-      if (voiceLanguageForEspeak(voice)) {
+      if (espeakVoiceForLang(lang)) {
         startSpeculativeEspeak();
       }
       const instance = await modelTask;
-      const generated = await generateWithKokoro(instance, text, voice, ttsInstance ? loadGeneration : reqGen);
+      const activeGen = ttsInstance ? loadGeneration : reqGen;
+      assertNotCanceled(id, activeGen);
+      const generated = await generateWithKokoro(instance, text, voice, activeGen, id, lang);
+      assertNotCanceled(id, activeGen);
       const samples = toFloat32Samples(generated);
       const sampleRate = Number(generated?.sampling_rate) || 24000;
       const wavBuffer = encodePcmToWav(samples, sampleRate);
@@ -552,11 +644,20 @@ self.addEventListener('message', async (event) => {
         [wavBuffer],
       );
     } catch (err) {
-      self.postMessage({
-        type: 'error',
-        id,
-        ...formatWorkerError(err, 'Browser neural synthesis failed.'),
-      });
+      if (err?.name === SYNTHESIS_CANCELED_ERROR || isSynthesisCanceled(id)) {
+        self.postMessage({ type: 'canceled', id });
+      } else {
+        self.postMessage({
+          type: 'error',
+          id,
+          ...formatWorkerError(err, 'Browser neural synthesis failed.'),
+        });
+      }
+    } finally {
+      if (id !== undefined && id !== null) {
+        activeSynthesisIds.delete(id);
+        canceledSynthesisIds.delete(id);
+      }
     }
   }
 });

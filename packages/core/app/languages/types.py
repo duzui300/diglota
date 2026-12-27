@@ -33,6 +33,7 @@ from .stemmer import apply_stem_rules
 from .text import (
     _KANJI_CHAR_RE,
     _build_abbrev_re,
+    _compile_sentence_boundary_re,
     _split_sentences_impl,
     default_content_word,
     default_head_word,
@@ -162,6 +163,7 @@ class LanguageProfile:
     # Compiled regexes & pre-folded sets cached at construction.
     _word_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _sentence_end_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
+    _sentence_boundary_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _abbrev_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
     _folded_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
     _folded_function_words: frozenset[str] = field(init=False, repr=False, compare=False)
@@ -169,15 +171,10 @@ class LanguageProfile:
     def __post_init__(self) -> None:
         object.__setattr__(self, "_word_re", re.compile(self.word_pattern))
         object.__setattr__(self, "_sentence_end_re", re.compile(self.sentence_end_pattern))
+        object.__setattr__(self, "_sentence_boundary_re", _compile_sentence_boundary_re((self.sentence_end_pattern,)))
         object.__setattr__(self, "_abbrev_re", _build_abbrev_re(self.abbreviations))
-        object.__setattr__(
-            self, "_folded_stopwords", frozenset(self.fold(w) for w in self.stopwords if w)
-        )
-        object.__setattr__(
-            self,
-            "_folded_function_words",
-            frozenset(self.fold(w) for w in self.function_words if w),
-        )
+        object.__setattr__(self, "_folded_stopwords", frozenset(self.fold(w) for w in self.stopwords if w))
+        object.__setattr__(self, "_folded_function_words", frozenset(self.fold(w) for w in self.function_words if w))
 
     @property
     def word_re(self) -> re.Pattern[str]:
@@ -228,9 +225,13 @@ class LanguageProfile:
             cursor = end
         return matches
 
+    def token_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return canonical ``(start, end)`` character offsets for tokens in ``text``."""
+        return [match.span() for match in self.word_matches(text)]
+
     def split_sentences(self, text: str) -> list[str]:
         """Split ``text`` into sentences using this profile's punctuation and abbreviations."""
-        return _split_sentences_impl(text, self._abbrev_re)
+        return _split_sentences_impl(text, self._abbrev_re, self._sentence_boundary_re)
 
     def head_word(self, term: str) -> str:
         if not self.word_spaced:
@@ -265,19 +266,29 @@ class LanguageProfile:
             return False
         return word[:1].isupper() and not at_sentence_start
 
+    def _has_derived_suffix(self, word: str, suffix: str) -> bool:
+        cands: list[str] = [suffix]
+        if self.script == "latin":
+            cands.extend(suffix + e for e in (("e", "en", "er", "es", "em", "s") if self.code == "de" else ("s", "es")))
+            if self.code in ("es", "fr", "it", "pt") and suffix[-1] in ("o", "a"):
+                alt = suffix[:-1] + ("a" if suffix[-1] == "o" else "o")
+                cands.extend((alt, alt + "s"))
+            elif self.code == "es" and suffix == "ador":
+                cands.extend((suffix + "a", suffix + "as"))
+        return any(word.endswith(c) and len(word) - len(c) >= self.min_stem_length for c in cands)
+
     def is_inflection(self, form: str, term: str) -> bool:
         """Whether ``form`` is likely an inflection of ``term`` rather than a derivation."""
-        f, t = self.fold(form).strip(), self.fold(term).strip()
+        raw_f, raw_t = (form or "").strip(), (term or "").strip()
+        f, t = self.fold(raw_f).strip(), self.fold(raw_t).strip()
         if not f or not t or f == t:
             return f == t
-        if t.startswith(f) or f.startswith(t):
+        if self.nouns_capitalized and raw_f[:1].islower() and raw_t[:1].isupper():
+            return False
+        irregulars = (self.stem_rules or {}).get("irregulars")
+        if isinstance(irregulars, dict) and irregulars.get(f) == self.stem(raw_t):
             return True
-        if f.endswith(t):
-            return True
-        for suffix in self.derived_suffixes:
-            if f.endswith(suffix) and not t.endswith(suffix):
-                return False
-        return True
+        return not any(self._has_derived_suffix(f, s) != self._has_derived_suffix(t, s) for s in self.derived_suffixes)
 
     def count_units(self, text: str) -> int:
         """Count lexical units (words for spaced scripts, tokens or 2-char chunks for CJK)."""
@@ -290,7 +301,7 @@ class LanguageProfile:
         return {
             "code": self.code, "name": self.name, "native_name": self.native_name,
             "script": self.script, "direction": self.direction, "word_spaced": self.word_spaced,
-            "min_word_length": self.min_word_length, "min_stem_length": self.min_stem_length,
+            "min_word_length": self.min_word_length, "min_stem_length": self.min_stem_length, "min_source_length": self.min_source_length,
             "tts_locales": list(self.tts_locales), "tts_rate": self.tts_rate,
             "reading_aids": [aid.to_summary_dict() for aid in self.reading_aids],
         }
@@ -305,6 +316,8 @@ class LanguageProfile:
             "min_word_length": self.min_word_length, "min_stem_length": self.min_stem_length,
             "min_source_length": self.min_source_length,
             "derived_suffixes": list(self.derived_suffixes),
+            "sentence_end_pattern": self.sentence_end_pattern,
+            "sentence_punct": self.sentence_punct,
             "abbreviations": list(self.abbreviations),
             "stem_rules": dict(self.stem_rules),
             "tts_locales": list(self.tts_locales), "tts_rate": self.tts_rate,
@@ -337,24 +350,14 @@ class LanguagePair:
 
     _combined_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
     _combined_abbrev_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
+    _sentence_boundary_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _same_script_word_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "_combined_stopwords",
-            self.base.folded_stopwords | self.target.folded_stopwords,
-        )
-        object.__setattr__(
-            self,
-            "_combined_abbrev_re",
-            _build_abbrev_re((*self.base.abbreviations, *self.target.abbreviations)),
-        )
-        same_script_re = (
-            union_word_patterns(self.base.word_pattern, self.target.word_pattern)
-            if self.base.script == self.target.script
-            else None
-        )
+        object.__setattr__(self, "_combined_stopwords", self.base.folded_stopwords | self.target.folded_stopwords)
+        object.__setattr__(self, "_combined_abbrev_re", _build_abbrev_re((*self.base.abbreviations, *self.target.abbreviations)))
+        object.__setattr__(self, "_sentence_boundary_re", _compile_sentence_boundary_re((self.base.sentence_end_pattern, self.target.sentence_end_pattern)))
+        same_script_re = union_word_patterns(self.base.word_pattern, self.target.word_pattern) if self.base.script == self.target.script else None
         object.__setattr__(self, "_same_script_word_re", same_script_re)
 
     @property
@@ -367,7 +370,7 @@ class LanguagePair:
 
     def split_sentences(self, text: str) -> list[str]:
         """Split mixed base/target prose into sentences."""
-        return _split_sentences_impl(text, self._combined_abbrev_re)
+        return _split_sentences_impl(text, self._combined_abbrev_re, self._sentence_boundary_re)
 
     def is_target_span(self, lang: str) -> bool:
         return lang == self.target.code

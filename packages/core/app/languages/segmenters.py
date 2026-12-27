@@ -29,6 +29,9 @@ class DiglotSegmenter(Protocol):
         scores: Sequence[float],
         weights: Sequence[float] | None = None,
         soft_break: Sequence[bool] | None = None,
+        *,
+        base_return: Sequence[bool] | None = None,
+        target_enter: Sequence[bool] | None = None,
     ) -> list[int]:
         """Return 0 (base language) or 1 (target language) for each token."""
         ...
@@ -45,6 +48,8 @@ def viterbi_decode(
     switch_penalty: float = 1.8,
     soft_break: Sequence[bool] | None = None,
     punctuated_switch: float = 1.0,
+    base_return: Sequence[bool] | None = None,
+    target_enter: Sequence[bool] | None = None,
 ) -> list[int]:
     """Decode per-token scores into 0 (base) / 1 (target) labels via 2-state Viterbi."""
     if not scores:
@@ -64,14 +69,18 @@ def viterbi_decode(
     else:
         penalties = [0.0] + [switch_penalty] * (len(emit) - 1)
 
+    br_list = list(base_return) if base_return is not None else None
+    te_list = list(target_enter) if target_enter is not None else None
     cost = [emit[0], -emit[0]]
     back: list[tuple[int, int]] = [(0, 0)]
 
     for i in range(1, len(emit)):
         value = emit[i]
         switch = penalties[i]
-        stay_base, from_target = cost[0], cost[1] + switch
-        stay_target, from_base = cost[1], cost[0] + switch
+        return_cost = 0.0 if (br_list is not None and i < len(br_list) and br_list[i]) else switch
+        enter_cost = 0.0 if (te_list is not None and i < len(te_list) and te_list[i]) else switch
+        stay_base, from_target = cost[0], cost[1] + return_cost
+        stay_target, from_base = cost[1], cost[0] + enter_cost
         back.append((0 if stay_base <= from_target else 1, 0 if from_base <= stay_target else 1))
         cost = [min(stay_base, from_target) + value, min(stay_target, from_base) - value]
 
@@ -204,6 +213,9 @@ class SameScriptHMMSegmenter:
         scores: Sequence[float],
         weights: Sequence[float] | None = None,
         soft_break: Sequence[bool] | None = None,
+        *,
+        base_return: Sequence[bool] | None = None,
+        target_enter: Sequence[bool] | None = None,
     ) -> list[int]:
         return viterbi_decode(
             scores,
@@ -211,6 +223,8 @@ class SameScriptHMMSegmenter:
             switch_penalty=self.switch_penalty,
             soft_break=soft_break,
             punctuated_switch=self.punctuated_switch,
+            base_return=base_return,
+            target_enter=target_enter,
         )
 
     def has_target_language(self, text: str) -> bool:
@@ -251,6 +265,9 @@ class CrossScriptSegmenter:
         scores: Sequence[float],
         weights: Sequence[float] | None = None,
         soft_break: Sequence[bool] | None = None,
+        *,
+        base_return: Sequence[bool] | None = None,
+        target_enter: Sequence[bool] | None = None,
     ) -> list[int]:
         return viterbi_decode(
             scores,
@@ -271,7 +288,10 @@ class CrossScriptSegmenter:
         return False
 
 
-_ZH_EXCLUSIVE_FUNCTION_CHARS = frozenset("这那没给让从对过呢吗吧啊很我她它还们")
+_ZH_EXCLUSIVE_FUNCTION_CHARS = frozenset(
+    "这那没给让从对过呢吗吧啊很我她它还们什么为虽经个哪你觉开说时样现进长见听读买卖车门问间关头风电飞气欢乐爱书饭馆园场铁"
+)
+_SHARED_SINO_JA_WORDS = frozenset({"非常", "自己", "大家", "所以"})
 
 
 @dataclass(frozen=True)
@@ -292,7 +312,13 @@ class HanOverlapSegmenter:
 
     def __post_init__(self) -> None:
         singles = frozenset(w for w in self.zh_words if len(w) == 1)
-        multis = tuple(sorted((w for w in self.zh_words if len(w) >= 2), key=len, reverse=True))
+        multis = tuple(
+            sorted(
+                (w for w in self.zh_words if len(w) >= 2 and w not in _SHARED_SINO_JA_WORDS),
+                key=len,
+                reverse=True,
+            )
+        )
         exclusive = (singles & _ZH_EXCLUSIVE_FUNCTION_CHARS) | _ZH_EXCLUSIVE_FUNCTION_CHARS
         object.__setattr__(self, "_zh_single_chars", singles)
         object.__setattr__(self, "_zh_multi_words", multis)
@@ -317,16 +343,17 @@ class HanOverlapSegmenter:
             return 1.8 * zh_sign
         zh_hits = sum(1 for ch in word if ch in self._zh_single_chars)
         if zh_hits >= 2 and han_count >= 3:
-            return 1.8 * zh_sign
-        if zh_hits == 1 and han_count == 1:
-            return 1.5 * zh_sign
-        return 0.5 * zh_sign
+            return 0.8 * zh_sign
+        return 0.0
 
     def decode(
         self,
         scores: Sequence[float],
         weights: Sequence[float] | None = None,
         soft_break: Sequence[bool] | None = None,
+        *,
+        base_return: Sequence[bool] | None = None,
+        target_enter: Sequence[bool] | None = None,
     ) -> list[int]:
         return viterbi_decode(
             scores,
@@ -334,6 +361,8 @@ class HanOverlapSegmenter:
             switch_penalty=self.switch_penalty,
             soft_break=soft_break,
             punctuated_switch=self.punctuated_switch,
+            base_return=base_return,
+            target_enter=target_enter,
         )
 
     def has_target_language(self, text: str) -> bool:

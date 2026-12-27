@@ -71,7 +71,7 @@ def test_lazy_pair_composition_unlocks_all_42_pairs_and_rejects_invalid() -> Non
                 assert reg.get_or_default(pair_id) is pair
                 composed_count += 1
 
-    assert composed_count == 42
+    assert composed_count == 110
     # Built-in overrides and aliases are preserved.
     assert reg.get("jp-kr") is reg.get("ja-ko")
     assert reg.get("ja-ko").aliases == ("jp-kr",)
@@ -156,19 +156,90 @@ def test_zh_ja_han_disambiguation_does_not_tag_pure_chinese_as_japanese() -> Non
 def test_japanese_korean_french_spanish_morphological_probes() -> None:
     # Japanese: kanji+okurigana tokenizer, de-conjugation stemmer, kanji-preferring content_word.
     assert JA_PROFILE.tokenize("猫を食べました") == ["猫", "を", "食べました"]
+    assert JA_PROFILE.tokenize("電車で行く") == ["電車", "で", "行く"]
+    assert JA_PROFILE.tokenize("公園で歩く") == ["公園", "で", "歩く"]
+    assert JA_PROFILE.tokenize("読んで") == ["読んで"]
+    assert JA_PROFILE.tokenize("泳いで") == ["泳いで"]
+    assert JA_PROFILE.tokenize("飲んでいる") == ["飲んでいる"]
+    assert JA_PROFILE.tokenize("静かです") == ["静かです"]
+    assert JA_PROFILE.tokenize("書きませんでした") == ["書きませんでした"]
+    assert JA_PROFILE.tokenize("飲んでいました") == ["飲んでいました"]
     assert japanese_stem("食べました") == japanese_stem("食べる")
+    assert japanese_stem("食べない") == japanese_stem("食べる")
+    assert japanese_stem("起きます") == japanese_stem("起きる")
+    assert japanese_stem("起きない") == japanese_stem("起きる")
+    assert japanese_stem("起きた") == japanese_stem("起きる")
+    assert japanese_stem("書きます") == japanese_stem("書く")
+    assert japanese_stem("書かない") == japanese_stem("書く")
+    assert japanese_stem("書きませんでした") == japanese_stem("書く")
+    assert japanese_stem("話します") == japanese_stem("話す")
+    assert japanese_stem("話さない") == japanese_stem("話す")
+    assert japanese_stem("読みます") == japanese_stem("読む")
+    assert japanese_stem("読まない") == japanese_stem("読む")
+    assert japanese_stem("読んで") == japanese_stem("読む")
+    assert japanese_stem("飲んでいる") == japanese_stem("飲む")
+    assert japanese_stem("飲んでいました") == japanese_stem("飲む")
+    assert japanese_stem("泳いで") == japanese_stem("泳ぐ")
+    assert japanese_stem("注目する") == "注目"
+    assert japanese_stem("注目します") == "注目"
+    assert japanese_stem("注目しない") == "注目"
+    assert japanese_stem("注目した") == "注目"
+    assert japanese_stem("新しくて") == japanese_stem("新しい") == "新し"
     assert japanese_stem("歩いた") == japanese_stem("歩く")
     assert japanese_stem("静かだった") == japanese_stem("静か")
+    assert japanese_stem("静かです") == japanese_stem("静か")
     assert japanese_stem("猫") == "猫"
     assert JA_PROFILE.content_word("を猫") == "猫"
 
-    # Korean: verbs, irregulars, 1-char noun particles, guard against mis-stemming 바라보다 / 바다.
+    # Korean: verbs, irregulars, 1-char noun particles, -하다 verbs, compound particles, plural -들, guard against mis-stemming 바라보다 / 바다.
+    assert KO_PROFILE.min_stem_length == 1
+    assert KO_PROFILE.min_source_length == 1
     assert korean_stem("걸었다") == korean_stem("걷다") == "걷"
     assert korean_stem("마셨다") == korean_stem("마시다") == "마시"
     assert korean_stem("집에") == "집"
+    assert korean_stem("집에서") == "집"
     assert korean_stem("바라보다") == "바라보"
     assert korean_stem("바라보다") != "바라"
     assert korean_stem("바다") == "바다"
+    assert (
+        korean_stem("파악하다")
+        == korean_stem("파악했다")
+        == korean_stem("파악해요")
+        == korean_stem("파악해서")
+        == korean_stem("파악합니다")
+        == "파악"
+    )
+    assert korean_stem("학생들이") == "학생"
+    assert korean_stem("상인들은") == "상인"
+    assert korean_stem("책들") == "책"
+    assert korean_stem("평범한") == korean_stem("평범하다") == "평범"
+    assert korean_stem("아름다웠다") == korean_stem("아름다운") == "아름답"
+    assert korean_stem("올랐다") == korean_stem("오르다") == "오르"
+    assert korean_stem("빨간") == korean_stem("빨갛다") == "빨갛"
+    assert korean_stem("지은") == korean_stem("짓다") == "짓"
+
+    # Korean 1-char stems accepted by Glossary.keys_for, vocab._word_forms_and_stems, and PairLexicon.
+    from app.glossary import Glossary
+    from app.lexicon import LexiconManager
+
+    ko_glossary = Glossary(pair=JA_KO_PAIR)
+    assert "s:집" in ko_glossary.keys_for("집에서", pair=JA_KO_PAIR)
+    assert "s:걷" in ko_glossary.keys_for("걸었다", pair=JA_KO_PAIR)
+    _, _, ko_stems = vocab._word_forms_and_stems("집에서", KO_PROFILE)
+    assert "집" in ko_stems
+
+    ko_lex_mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        maeul = ko_lex_mgr.lookup("마을의", pair=JA_KO_PAIR)
+        assert maeul is not None and maeul.term == "마을"
+        jip = ko_lex_mgr.lookup("집에서", pair=JA_KO_PAIR)
+        assert jip is not None and jip.term == "집"
+        batch_ko = ko_lex_mgr.lookup_many(["마을의", "집에서", "도로를"], pair=JA_KO_PAIR)
+        assert "w:마을의" in batch_ko and batch_ko["w:마을의"].term == "마을"
+        assert "w:집에서" in batch_ko and batch_ko["w:집에서"].term == "집"
+        assert "w:도로를" in batch_ko and batch_ko["w:도로를"].term == "도로"
+    finally:
+        ko_lex_mgr.close()
 
     # French: internal apostrophes preserved, proclitics stripped, irregulars & feminine participles.
     assert FR_PROFILE.tokenize("aujourd'hui l'eau") == ["aujourd'hui", "l'eau"]
@@ -430,7 +501,7 @@ lang.hydrateLanguage({
   language: { id: 'en-ja', base: byCode.en, target: byCode.ja },
 });
 syncLanguageLabels();
-assert.equal(lang.getAvailableProfiles().length, 7);
+assert.equal(lang.getAvailableProfiles().length, 11);
 assert.equal(elements.get('pair-base').value, 'en');
 assert.equal(elements.get('pair-target').value, 'ja');
 assert.equal(lang.minWordLength(), 1);
@@ -442,9 +513,14 @@ assert.equal(lang.stemWord('歩いた'), '歩');
 // 2. Korean declarative stem_rules.
 lang.setLanguagePair({ id: 'ja-ko', base: byCode.ja, target: byCode.ko });
 assert.equal(lang.minWordLength(), 2);
-assert.equal(lang.minStemLength(), 2);
+assert.equal(lang.minStemLength(), 1);
+assert.equal(lang.minSourceLength(), 1);
 assert.equal(lang.stemWord('걸었다'), '걷');
 assert.equal(lang.stemWord('집에'), '집');
+assert.equal(lang.stemWord('집에서'), '집');
+assert.equal(lang.stemWord('파악하다'), '파악');
+assert.equal(lang.stemWord('파악했다'), '파악');
+assert.equal(lang.stemWord('학생들이'), '학생');
 assert.equal(lang.stemWord('바라보다'), '바라보');
 assert.equal(lang.stemWord('바다'), '바다');
 
@@ -529,9 +605,9 @@ def test_wave11c_de_zh_profiles_cross_script_and_latin_extended() -> None:
     assert any(a.id == "pinyin" and a.kind == "ruby" for a in ZH_PROFILE.reading_aids)
     assert chinese_stem("时间") == "时间"
 
-    # CrossScriptSegmenter ja-zh vs zh-ja disambiguation
+    # HanOverlapSegmenter ja-zh vs zh-ja disambiguation
     ja_zh = get_pair("ja-zh")
-    assert ja_zh.segmenter.word_score("你好") == 0.5
+    assert ja_zh.segmenter.word_score("你好") > 0.0
     assert ja_zh.segmenter.has_target_language("今天天气很好") is True
     assert ja_zh.segmenter.has_target_language("食べました") is False
 

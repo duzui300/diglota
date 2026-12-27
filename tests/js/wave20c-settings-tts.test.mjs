@@ -712,4 +712,61 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       resetBrowserNeuralForTests();
     }
   });
+
+  it('groups Browser Neural and remote TTS voices by matching language first in Settings', async () => {
+    hydrateLanguage({ active: 'en-es', pairs: [DEFAULT_PAIR] });
+    setVoiceOverrides({}, { persist: false });
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const fake = createFakeTtsDom({ provider: 'browser_neural' });
+    globalThis.document = fake.doc;
+    globalThis.window = new EventTarget();
+
+    try {
+      await populateVoiceSelects('browser_neural', {
+        tts: { provider: 'browser_neural', ready: true, voices: {} },
+        activePair: DEFAULT_PAIR,
+        remoteVoices: [],
+        waitForVoices: false,
+      });
+
+      const targetHtml = fake.targetSel.innerHTML;
+      const baseHtml = fake.baseSel.innerHTML;
+      assert.ok(targetHtml.includes('<optgroup label="Spanish voices">'));
+      assert.ok(targetHtml.includes('<optgroup label="Other languages">'));
+      assert.ok(
+        targetHtml.indexOf('<optgroup label="Spanish voices">') < targetHtml.indexOf('<optgroup label="Other languages">'),
+        'matching target language optgroup must appear before Other languages',
+      );
+      assert.ok(baseHtml.includes('<optgroup label="English voices">'));
+      assert.ok(baseHtml.includes('<optgroup label="Other languages">'));
+      assert.ok(
+        baseHtml.indexOf('<optgroup label="English voices">') < baseHtml.indexOf('<optgroup label="Other languages">'),
+        'matching base language optgroup must appear before Other languages',
+      );
+
+      // Remote Kokoro server voices (even without explicit lang field) are also grouped by language
+      await populateVoiceSelects('kokoro', {
+        tts: { provider: 'kokoro', ready: true, voices: {} },
+        activePair: DEFAULT_PAIR,
+        remoteVoices: [
+          { id: 'af_heart', name: 'af_heart', lang: '' },
+          { id: 'ef_dora', name: 'ef_dora', lang: '' },
+          { id: 'ff_siwis', name: 'ff_siwis', lang: '' },
+        ],
+        waitForVoices: false,
+      });
+      const remoteTargetHtml = fake.targetSel.innerHTML;
+      assert.ok(remoteTargetHtml.includes('<optgroup label="Spanish voices">'));
+      assert.ok(remoteTargetHtml.includes('ef_dora (es)'));
+      assert.ok(remoteTargetHtml.includes('<optgroup label="Other languages">'));
+      assert.ok(
+        remoteTargetHtml.indexOf('<optgroup label="Spanish voices">') < remoteTargetHtml.indexOf('<optgroup label="Other languages">'),
+      );
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      setVoiceOverrides({}, { persist: false });
+    }
+  });
 });

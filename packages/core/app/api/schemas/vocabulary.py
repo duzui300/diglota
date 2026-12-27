@@ -280,6 +280,7 @@ class UndoReviewResponse(BaseModel):
 
 class ReviewClozeResponse(BaseModel):
     sentence: str | None = None
+    surface: str | None = None
     cached: bool
 
 

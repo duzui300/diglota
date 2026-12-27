@@ -10,6 +10,7 @@ from ..languages import (
     DEFAULT_PAIR_ID,
     EN_ES_PAIR,
     LanguagePair,
+    LanguageProfile,
     get_pair_or_default,
 )
 
@@ -48,6 +49,55 @@ def _reading_from_span(span: Span) -> str | None:
     return reading if reading and reading != text.strip() else None
 
 
+def _sentence_runs_for_slice(
+    spans: list[Span],
+    start: int,
+    end: int,
+    *,
+    target_lang: str,
+) -> tuple[tuple[str, str], ...]:
+    """Build merged ``(role, text)`` runs for ``block.plain[start:end]`` from parsed spans."""
+    merged: list[list[str]] = []
+    leading = ""
+    cursor = 0
+    for span in spans:
+        span_end = cursor + len(span.text)
+        if span_end > start and cursor < end:
+            ov_start = max(cursor, start)
+            ov_end = min(span_end, end)
+            piece = span.text[ov_start - cursor : ov_end - cursor]
+            if piece:
+                if not any(ch.isalnum() for ch in piece):
+                    if merged:
+                        merged[-1][1] += piece
+                    else:
+                        leading += piece
+                else:
+                    role = "target" if span.lang == target_lang else "base"
+                    if leading:
+                        piece = leading + piece
+                        leading = ""
+                    if merged and merged[-1][0] == role:
+                        merged[-1][1] += piece
+                    else:
+                        merged.append([role, piece])
+        cursor = span_end
+        if cursor >= end:
+            break
+    out: list[tuple[str, str]] = []
+    for role, raw in merged:
+        text = raw.strip()
+        if text:
+            out.append((role, text))
+    return tuple(out)
+
+
+def _normalize_compare_sentence(text: str, *, pair: LanguagePair) -> str:
+    """Fold and strip punctuation/whitespace for resilient sentence matching."""
+    folded = pair.target.fold(text)
+    return "".join(ch for ch in folded if ch.isalnum())
+
+
 def _legacy_stats_aliases(
     *, target_words: int, base_words: int, target_ratio: float
 ) -> dict[str, Any]:
@@ -71,8 +121,9 @@ class Span:
     # the lesson rather than incidental target-language prose.
     target: bool = False
     annotations: list[dict[str, Any]] | None = None
+    tokens: list[tuple[int, int]] | None = None
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, token_profile: LanguageProfile | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"lang": self.lang, "text": self.text}
         if self.gloss:
             out["gloss"] = self.gloss
@@ -82,6 +133,11 @@ class Span:
             out["target"] = True
         if self.annotations:
             out["annotations"] = [dict(a) for a in self.annotations]
+        resolved_tokens = self.tokens
+        if resolved_tokens is None and token_profile is not None and not token_profile.word_spaced:
+            resolved_tokens = token_profile.token_spans(self.text)
+        if resolved_tokens is not None:
+            out["tokens"] = [[int(start), int(end)] for start, end in resolved_tokens]
         return out
 
 
@@ -93,8 +149,20 @@ class Block:
     spans: list[Span] = field(default_factory=list)
     level: int = 0
 
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"kind": self.kind, "spans": [s.to_dict() for s in self.spans]}
+    def to_dict(
+        self,
+        *,
+        target_lang: str | None = None,
+        token_profile: LanguageProfile | None = None,
+    ) -> dict[str, Any]:
+        emit_tokens = token_profile is not None and not token_profile.word_spaced and bool(target_lang)
+        out: dict[str, Any] = {
+            "kind": self.kind,
+            "spans": [
+                s.to_dict(token_profile=token_profile if (emit_tokens and s.lang == target_lang) else None)
+                for s in self.spans
+            ],
+        }
         if self.kind == "h":
             out["level"] = self.level
         return out
@@ -183,8 +251,8 @@ class Article:
     _content_fingerprint_cache: str | None = field(
         default=None, init=False, compare=False, repr=False
     )
-    _context_sentences_cache: tuple[tuple[str, str], ...] | None = field(
-        default=None, init=False, compare=False, repr=False
+    _context_sentences_cache: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] | None = (
+        field(default=None, init=False, compare=False, repr=False)
     )
 
     def to_dict(self, *, with_blocks: bool = True) -> dict[str, Any]:
@@ -206,9 +274,14 @@ class Article:
             "stats": self.stats(),
         }
         if with_blocks:
+            pair = get_pair_or_default(self.language_pair)
+            token_profile = pair.target if not pair.target.word_spaced else None
             data["vocab"] = [v.to_dict() for v in self.vocab]
             data["grammar"] = [g.to_dict() for g in self.grammar]
-            data["blocks"] = [b.to_dict() for b in self.blocks]
+            data["blocks"] = [
+                b.to_dict(target_lang=self.target_lang, token_profile=token_profile)
+                for b in self.blocks
+            ]
         return data
 
     def focus_pairs(self) -> list[VocabPair]:
@@ -276,21 +349,75 @@ class Article:
         }
         return dict(self._stats_cache)
 
-    def context_for(self, term: str) -> str | None:
-        """The sentence a term appears in -- shown on the back of its card."""
+    def _context_sentences(
+        self, pair: LanguagePair
+    ) -> tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...]:
+        sentences = self._context_sentences_cache
+        if sentences is not None:
+            return sentences
+        built: list[tuple[str, str, tuple[tuple[str, str], ...]]] = []
+        for block in self.blocks:
+            if block.kind != "p":
+                continue
+            plain = block.plain
+            cursor = 0
+            for sentence in pair.split_sentences(plain):
+                stripped = sentence.strip()
+                if not stripped:
+                    continue
+                sent_start = plain.find(stripped, cursor)
+                if sent_start < 0:
+                    sent_start = plain.find(stripped)
+                if sent_start >= 0:
+                    sent_end = sent_start + len(stripped)
+                    cursor = sent_end
+                    runs = _sentence_runs_for_slice(
+                        block.spans,
+                        sent_start,
+                        sent_end,
+                        target_lang=self.target_lang,
+                    )
+                else:
+                    runs = ()
+                built.append((pair.target.fold(sentence), stripped, runs))
+        sentences = tuple(built)
+        self._context_sentences_cache = sentences
+        return sentences
+
+    def context_with_runs_for(
+        self, term: str
+    ) -> tuple[str | None, list[dict[str, str]] | None]:
+        """Return ``(sentence, context_runs)`` for the first sentence containing ``term``."""
         pair = get_pair_or_default(self.language_pair)
         needle = pair.target.fold(term)
-        sentences = self._context_sentences_cache
-        if sentences is None:
-            built: list[tuple[str, str]] = []
-            for block in self.blocks:
-                if block.kind != "p":
-                    continue
-                for sentence in pair.split_sentences(block.plain):
-                    built.append((pair.target.fold(sentence), sentence.strip()))
-            sentences = tuple(built)
-            self._context_sentences_cache = sentences
-        for folded, stripped in sentences:
+        if not needle:
+            return None, None
+        for folded, stripped, runs in self._context_sentences(pair):
             if needle in folded:
-                return stripped
+                run_dicts = [{"role": role, "text": text} for role, text in runs] or None
+                return stripped, run_dicts
+        return None, None
+
+    def context_runs_for(self, sentence: str) -> list[dict[str, str]] | None:
+        """Return bilingual ``context_runs`` if ``sentence`` matches a paragraph sentence."""
+        cleaned = (sentence or "").strip()
+        if not cleaned:
+            return None
+        pair = get_pair_or_default(self.language_pair)
+        target_folded = pair.target.fold(cleaned)
+        sentences = self._context_sentences(pair)
+        for folded, _stripped, runs in sentences:
+            if folded.strip() == target_folded:
+                return [{"role": role, "text": text} for role, text in runs] or None
+        target_norm = _normalize_compare_sentence(cleaned, pair=pair)
+        if not target_norm:
+            return None
+        for _folded, stripped, runs in sentences:
+            if _normalize_compare_sentence(stripped, pair=pair) == target_norm:
+                return [{"role": role, "text": text} for role, text in runs] or None
         return None
+
+    def context_for(self, term: str) -> str | None:
+        """The sentence a term appears in -- shown on the back of its card."""
+        context, _runs = self.context_with_runs_for(term)
+        return context

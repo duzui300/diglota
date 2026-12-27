@@ -59,6 +59,7 @@ def status() -> dict[str, Any]:
     describe["active_pair"] = pair_id
     describe["languages"] = [p.to_summary_dict() for p in list_pairs()]
     describe["profiles"] = [p.to_summary_dict() for p in list_profiles()]
+    describe["starter_pairs"] = application.library.starter_pair_ids()
     return describe
 
 

@@ -219,35 +219,61 @@ def test_python_and_node_language_parity_across_multilingual_fixtures() -> None:
         },
         "en-ko": {
             "words": [
-                # Irregulars
+                # Irregulars (ㄷ/ㅂ/르/ㅎ/ㅅ/-ㅂ니다)
                 "걸었다",
                 "들었어요",
+                "들으면서",
                 "마셨다",
                 "추웠다",
+                "추운",
+                "아름다웠다",
+                "아름다운",
                 "갔다",
+                "갑니다",
                 "했다",
                 "몰랐다",
+                "올랐다",
+                "빨간",
+                "하얘요",
+                "지었다",
+                "지은",
                 "어려웠어요",
-                # Verb endings & dictionary -다
+                # Verb endings, -하다 verbs & dictionary -다
                 "먹었다",
                 "먹었어요",
                 "바라보다",
                 "이야기하다",
+                "파악하다",
+                "파악했다",
+                "파악해요",
+                "파악해서",
+                "파악합니다",
+                "도착합니다",
+                "평범한",
                 "먹다",
                 "가셨다",
                 "읽고",
                 "읽지만",
+                "견디려면",
                 # Preserved 2-char noun ending in 다
                 "바다",
-                # Compound particles
+                # Compound particles (incl. 1-char stems & stacked plural -들)
                 "학교에서",
                 "친구에게",
+                "집에서",
                 "집으로",
+                "밖에서는",
+                "안으로",
                 "아침부터",
+                "학생들이",
+                "상인들은",
+                "주민들에게",
+                "책들",
                 # Single-char particles
                 "집에",
                 "책이",
                 "물을",
+                "마을의",
                 # Multi-word phrases
                 "물을 마셨다",
                 "한국어를 공부하다",
@@ -471,6 +497,81 @@ def test_python_and_node_edge_case_stemming_parity() -> None:
             # Punctuation-adjacent Japanese tokens
             "「食べる」",
             "本を読む。",
+            # Godan polite, negative, passive, causative, desiderative, and 6-to-8-char okurigana
+            "書く",
+            "書きます",
+            "書かない",
+            "書かれ",
+            "書かれる",
+            "書かれた",
+            "書かせる",
+            "書かせた",
+            "書きたい",
+            "書きませんでした",
+            "話す",
+            "話します",
+            "話さない",
+            "読む",
+            "読みます",
+            "読まない",
+            "読んで",
+            "飲む",
+            "飲んでいる",
+            "飲んでいて",
+            "飲んでいます",
+            "飲んでいました",
+            "泳ぐ",
+            "泳いで",
+            "泳いでいる",
+            "泳いでいて",
+            "泳いでいます",
+            "泳いでいました",
+            # 〜する compound verbs
+            "注目する",
+            "注目します",
+            "注目しない",
+            "注目した",
+            "注目している",
+            "注目していた",
+            "注目しています",
+            "注目していました",
+            "注目される",
+            "注目された",
+            "注目されて",
+            "注目されます",
+            "注目されない",
+            "注目せず",
+            "注目せば",
+            # i-adjectives
+            "新しい",
+            "新しくて",
+            "新しくない",
+            "新しくなかった",
+            "新しくありません",
+            # Ichidan e-row & i-row verbs (plus れる/せる Ichidan roots)
+            "食べる",
+            "食べます",
+            "食べない",
+            "食べた",
+            "食べませんでした",
+            "起きる",
+            "起きます",
+            "起きない",
+            "起きた",
+            "忘れる",
+            "忘れます",
+            "忘れない",
+            "忘れた",
+            "見せる",
+            "見せます",
+            "見せた",
+            # Copula and standalone で particle
+            "静かです",
+            "静かでした",
+            "電車で行く",
+            # Kana-only short-word guard
+            "いる",
+            "猫",
         ],
         "en-ko": [
             # Fullwidth & ASCII loanwords and punctuation-adjacent tokens (NFKC + lowercase)
@@ -577,11 +678,11 @@ def test_declarative_only_profile_python_and_node_parity() -> None:
 
 
 def test_builtin_profiles_use_declarative_stemmer_and_explicit_ko_schema() -> None:
-    """All 7 built-in profiles set stemmer=None and Korean uses explicit structured stem_rules."""
+    """All 11 built-in profiles set stemmer=None and Korean uses explicit structured stem_rules."""
     from app.api.schemas.common import StemRulesInfo
     from app.languages.profiles import BUILTIN_PROFILES
 
-    assert len(BUILTIN_PROFILES) == 7
+    assert len(BUILTIN_PROFILES) == 11
     for profile in BUILTIN_PROFILES:
         assert profile.stemmer is None, f"Expected {profile.code} profile to set stemmer=None"
         assert profile.stem_rules, f"Expected {profile.code} profile to define stem_rules"
@@ -598,13 +699,311 @@ def test_builtin_profiles_use_declarative_stemmer_and_explicit_ko_schema() -> No
     validated = StemRulesInfo.model_validate(ko_rules).model_dump(exclude_none=True)
     assert validated["dictionary_ending"] == "다"
     assert validated["contracted_endings"] == {"셨다": "시", "셨어요": "시", "셨습니다": "시"}
+    assert validated["min_compound_particle_stem"] == 1
     assert "에서" in validated["compound_particles"]
     assert "었어요" in validated["verb_endings"]
 
-    # Verify language-stemmer.js has no hardcoded KO_CONTRACTED_ENDINGS constant.
+    # Verify language-stemmer.js has no hardcoded KO_CONTRACTED_ENDINGS or JA_TOKEN_RE constants,
+    # and stemmer.py has no hardcoded _JA_TOKEN_RE constant.
     stemmer_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "language-stemmer.js").read_text(
         encoding="utf-8"
     )
     assert "KO_CONTRACTED_ENDINGS" not in stemmer_js
+    assert "JA_TOKEN_RE" not in stemmer_js
+
+    stemmer_py = (ROOT / "packages" / "core" / "app" / "languages" / "stemmer.py").read_text(
+        encoding="utf-8"
+    )
+    assert "_JA_TOKEN_RE" not in stemmer_py
+
+    # Verify API response schema preserves the explicit Japanese declarative fields.
+    ja_rules = get_profile("ja").stem_rules
+    validated_ja = StemRulesInfo.model_validate(ja_rules).model_dump(exclude_none=True)
+    assert validated_ja["token_pattern"] == get_profile("ja").word_pattern
+    assert validated_ja["godan_i_row"] == "いきぎしちりびみに"
+    assert validated_ja["godan_a_row"] == "わかがさたらばまな"
+    assert "ます" in validated_ja["godan_i_suffixes"]
+    assert "ない" in validated_ja["godan_a_suffixes"]
+    assert "れる" in validated_ja["godan_a_required_suffixes"]
+
+
+def test_japanese_lexicon_conjugation_match_rates_and_node_parity() -> None:
+    """Godan -ます/-ない and 〜する verb match rates exceed 95% on lexicons/en-ja.db with 100% JS parity."""
+    import sqlite3
+
+    ja = get_profile("ja")
+    db_path = ROOT / "lexicons" / "en-ja.db"
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute("SELECT term, pos FROM entries").fetchall()
+    finally:
+        conn.close()
+
+    godan_map = {
+        "う": ("い", "わ"),
+        "く": ("き", "か"),
+        "ぐ": ("ぎ", "が"),
+        "す": ("し", "さ"),
+        "つ": ("ち", "た"),
+        "ぬ": ("に", "な"),
+        "ぶ": ("び", "ば"),
+        "む": ("み", "ま"),
+    }
+    godan_verbs = [
+        term
+        for term, pos in rows
+        if pos == "verb" and term and term[-1] in godan_map and term != "います"
+    ]
+    assert len(godan_verbs) >= 50
+
+    masu_matches = sum(
+        1
+        for verb in godan_verbs
+        if ja.stem(verb[:-1] + godan_map[verb[-1]][0] + "ます") == ja.stem(verb)
+    )
+    nai_matches = sum(
+        1
+        for verb in godan_verbs
+        if ja.stem(verb[:-1] + godan_map[verb[-1]][1] + "ない") == ja.stem(verb)
+    )
+    assert masu_matches / len(godan_verbs) > 0.95
+    assert nai_matches / len(godan_verbs) > 0.95
+
+    suru_verbs = [
+        term for term, pos in rows if pos == "verb" and term.endswith("する") and term != "する"
+    ]
+    assert len(suru_verbs) >= 20
+    suru_matches = sum(
+        1
+        for verb in suru_verbs
+        if len(
+            {
+                ja.stem(verb),
+                ja.stem(verb[:-2] + "します"),
+                ja.stem(verb[:-2] + "しない"),
+                ja.stem(verb[:-2] + "した"),
+            }
+        )
+        == 1
+    )
+    assert suru_matches / len(suru_verbs) > 0.95
+
+    # Verify all key conjugation invariants match identically in Python and Node.
+    canonical_groups = [
+        ("書く", ["書きます", "書かない", "書かれる", "書かれた", "書かせる", "書かせた", "書きませんでした"]),
+        ("話す", ["話します", "話さない", "話した", "話している"]),
+        ("読む", ["読みます", "読まない", "読んで"]),
+        ("飲む", ["飲みます", "飲まない", "飲んでいる", "飲んでいて", "飲んでいます", "飲んでいました"]),
+        ("泳ぐ", ["泳ぎます", "泳がない", "泳いで", "泳いでいる", "泳いでいて", "泳いでいます", "泳いでいました"]),
+        ("注目する", ["注目します", "注目しない", "注目した", "注目している", "注目される", "注目せず", "注目せば"]),
+        ("新しい", ["新しくて", "新しくない", "新しくなかった", "新しくありません"]),
+        ("食べる", ["食べます", "食べない", "食べた", "食べませんでした"]),
+        ("起きる", ["起きます", "起きない", "起きた"]),
+        ("静か", ["静かです", "静かでした", "静かだった"]),
+    ]
+    all_words = [w for base, forms in canonical_groups for w in (base, *forms)]
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": "en-ja",
+                    "pairDict": get_pair("en-ja").to_dict(),
+                    "words": all_words,
+                    "sentences": [],
+                }
+            ]
+        }
+    )
+    js_by_word = dict(zip(all_words, node_out["pairs"]["en-ja"]["stems"], strict=True))
+    for base, forms in canonical_groups:
+        expected = ja.stem(base)
+        assert js_by_word[base] == expected
+        for form in forms:
+            assert ja.stem(form) == expected, f"Expected {form!r} -> {expected!r}, got {ja.stem(form)!r}"
+            assert js_by_word[form] == expected, f"JS mismatch for {form!r}: {js_by_word[form]!r} != {expected!r}"
+
+
+def test_korean_lexicon_hada_verbs_one_char_stems_and_node_parity() -> None:
+    """All single-word -하다 verbs in en-ko.db match conjugated forms and resolve, with 100% Python/JS parity."""
+    import sqlite3
+
+    from app.lexicon import LexiconManager
+
+    ko = get_profile("ko")
+    en_ko = get_pair("en-ko")
+    assert ko.min_stem_length == 1
+    assert ko.min_source_length == 1
+
+    # Zero *-ko.db rows blocked by KO_PROFILE.min_stem_length.
+    for db_path in sorted((ROOT / "lexicons").glob("*-ko.db")):
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            blocked = conn.execute(
+                "SELECT COUNT(*) FROM entries WHERE LENGTH(stem) < ?", (ko.min_stem_length,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        assert blocked == 0, f"{db_path.name} has {blocked} rows blocked by min_stem_length"
+
+    db_path = ROOT / "lexicons" / "en-ko.db"
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        hada_verbs = [
+            row[0]
+            for row in conn.execute(
+                "SELECT term FROM entries WHERE term LIKE '%하다' AND term != '하다' AND term NOT LIKE '% %'"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+    assert len(hada_verbs) >= 51
+
+    all_words: list[str] = []
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        for verb in hada_verbs:
+            root = verb[:-2]
+            forms = [root + "했다", root + "해요", root + "해서", root + "합니다"]
+            expected = ko.stem(verb)
+            assert expected == root
+            all_words.append(verb)
+            for form in forms:
+                assert ko.stem(form) == expected, f"{form!r} stemmed to {ko.stem(form)!r} != {expected!r}"
+                assert mgr.lookup(form, pair=en_ko) is not None, f"en-ko lookup missed {form!r}"
+                all_words.append(form)
+    finally:
+        mgr.close()
+
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": "en-ko",
+                    "pairDict": en_ko.to_dict(),
+                    "words": all_words,
+                    "sentences": [],
+                }
+            ]
+        }
+    )
+    for word, js_stem in zip(all_words, node_out["pairs"]["en-ko"]["stems"], strict=True):
+        assert js_stem == ko.stem(word), f"JS mismatch for {word!r}: {js_stem!r} != {ko.stem(word)!r}"
+
+
+def test_hangul_stage_edge_cases_python_and_node_parity() -> None:
+    """Hangul stage helpers preserve tier priority, coda guards, length guards, and suffixes fallback across runtimes."""
+    from app.languages.types import LanguageProfile
+
+    ko_expected: list[tuple[str, str]] = [
+        # 1-char words are never stripped
+        ("집", "집"),
+        ("다", "다"),
+        ("에", "에"),
+        ("가", "가"),
+        # 1-char stems with jongseong before -다 strip; without jongseong do not
+        ("먹다", "먹"),
+        ("걷다", "걷"),
+        ("읽다", "읽"),
+        ("가다", "가다"),
+        ("보다", "보다"),
+        ("자다", "자다"),
+        # Multi-char verb root before -다 runs before compound particle 보다
+        ("바라보다", "바라보"),
+        # Contracted endings without a coda restore 시; with a coda do not
+        ("가셨다", "가시"),
+        ("가셨어요", "가시"),
+        ("가셨습니다", "가시"),
+        ("보셨어요", "보시"),
+        ("먹셨다", "먹"),
+        ("받셨어요", "받"),
+        ("읽셨습니다", "읽"),
+        # 2-char words skip compound particles (len < 3)
+        ("에서", "에서"),
+        ("부터", "부터"),
+        ("책들", "책"),
+    ]
+
+    # Synthetic Hangul profile exercising verb_endings fallback to suffixes.
+    fallback_profile = LanguageProfile(
+        code="ko-fallback",
+        name="Korean Fallback",
+        native_name="한국어",
+        script="hangul",
+        min_stem_length=1,
+        stemmer=None,
+        stem_rules={
+            "normalize": "nfkc",
+            "suffixes": ["었어요", "었다"],
+            "single_char_suffixes": ["에"],
+            "min_stem": 1,
+            "max_len": 0,
+        },
+    )
+    fallback_expected: list[tuple[str, str]] = [
+        ("먹었어요", "먹"),
+        ("먹었다", "먹"),
+        ("집에", "집"),
+        ("집", "집"),
+    ]
+
+    # Synthetic Hangul profile verifying 2-char words skip compound_particles even with min_compound_particle_stem=1.
+    compound_guard_profile = LanguageProfile(
+        code="ko-compound",
+        name="Korean Compound Guard",
+        native_name="한국어",
+        script="hangul",
+        min_stem_length=1,
+        stemmer=None,
+        stem_rules={
+            "normalize": "nfkc",
+            "compound_particles": ["들"],
+            "min_compound_particle_stem": 1,
+            "min_stem": 1,
+            "max_len": 0,
+        },
+    )
+    compound_guard_expected: list[tuple[str, str]] = [
+        ("집들", "집들"),
+        ("학생들", "학생"),
+    ]
+
+    base_en = get_profile("en").to_dict()
+    en_ko = get_pair("en-ko")
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": "en-ko",
+                    "pairDict": en_ko.to_dict(),
+                    "words": [w for w, _ in ko_expected],
+                    "sentences": [],
+                },
+                {
+                    "pairId": "en-ko-fallback",
+                    "pairDict": {"id": "en-ko-fallback", "base": base_en, "target": fallback_profile.to_dict()},
+                    "words": [w for w, _ in fallback_expected],
+                    "sentences": [],
+                },
+                {
+                    "pairId": "en-ko-compound",
+                    "pairDict": {"id": "en-ko-compound", "base": base_en, "target": compound_guard_profile.to_dict()},
+                    "words": [w for w, _ in compound_guard_expected],
+                    "sentences": [],
+                },
+            ]
+        }
+    )
+
+    for pair_id, profile, cases in (
+        ("en-ko", en_ko.target, ko_expected),
+        ("en-ko-fallback", fallback_profile, fallback_expected),
+        ("en-ko-compound", compound_guard_profile, compound_guard_expected),
+    ):
+        for (word, expected), js_stem in zip(cases, node_out["pairs"][pair_id]["stems"], strict=True):
+            py_stem = profile.stem(word)
+            assert py_stem == expected, f"[{pair_id}] PY stem mismatch for {word!r}: {py_stem!r} != {expected!r}"
+            assert js_stem == expected, f"[{pair_id}] JS stem mismatch for {word!r}: {js_stem!r} != {expected!r}"
+
+
 
 

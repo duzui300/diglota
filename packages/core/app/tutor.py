@@ -225,7 +225,11 @@ Return JSON: {{"surface": "the exact substring of the sentence to replace with a
             return ClozeOutcome(sentence=None, error=True)
         surface = str(_as_dict(data).get("surface") or "").strip()
         if surface and surface in sentence:
-            return ClozeOutcome(sentence=sentence.replace(surface, "_____", 1), error=False)
+            return ClozeOutcome(
+                sentence=sentence.replace(surface, "_____", 1),
+                error=False,
+                surface=surface,
+            )
         return ClozeOutcome(sentence=None, error=False)
 
     def cloze_candidates(self, *, word: str, sentence: str) -> str | None:
@@ -267,6 +271,7 @@ class ClozeOutcome:
 
     sentence: str | None
     error: bool = False
+    surface: str | None = None
 
 
 def _as_dict(data: Any) -> dict[str, Any]:

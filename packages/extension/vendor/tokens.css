@@ -16,6 +16,7 @@
   --es-wash:     oklch(42% 0.055 175 / 0.09);
   --focus-wash:  oklch(70% 0.12 80 / 0.18);
   --focus-line:  oklch(46% 0.13 80);
+  --focus-line-inv: oklch(82% 0.12 80);
 
   --accent:      oklch(42% 0.07 245);
   --accent-ink:  oklch(32% 0.06 245);
@@ -84,6 +85,7 @@
   --es-wash:     oklch(39% 0.05 175 / 0.09);
   --focus-wash:  oklch(65% 0.12 80 / 0.18);
   --focus-line:  oklch(44% 0.13 80);
+  --focus-line-inv: oklch(82% 0.12 80);
   --accent:      oklch(38% 0.07 245);
   --accent-ink:  oklch(30% 0.06 245);
   --accent-on:   oklch(96% 0.012 80);
@@ -125,6 +127,7 @@
   --es-wash:     oklch(79% 0.06 175 / 0.10);
   --focus-wash:  oklch(78% 0.12 80 / 0.18);
   --focus-line:  oklch(78% 0.12 80);
+  --focus-line-inv: oklch(42% 0.13 80);
   --accent:      oklch(78% 0.07 235);
   --accent-ink:  oklch(86% 0.06 235);
   --accent-on:   oklch(17% 0.012 150);

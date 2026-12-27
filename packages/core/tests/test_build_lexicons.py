@@ -363,7 +363,7 @@ def test_compile_lexicon_db_deduplicates_ranks_and_writes_atomically(tmp_path: P
         ).fetchall()
         assert rows == [
             ("libro", "book", 2, "ˈliβɾo", "note"),
-            ("Casa", "house (best rank)", 5, rows[1][3], ""),
+            ("Casa", "house (best rank)", 5, rows[1][3], "Penultimate-syllable stress"),
         ]
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         assert meta["schema_version"] == build_lexicons.SCHEMA_VERSION
@@ -462,3 +462,67 @@ def test_main_cli_builds_pair_and_rejects_multi_pair_input(
             ]
         )
     assert exc.value.code == 2
+
+
+def test_extract_gloss_keys_strips_fullwidth_parens_and_splits_fullwidth_semicolon() -> None:
+    assert build_lexicons._extract_gloss_keys("少なくて；書いて", english=False) == ["少なくて", "書いて"]
+    assert build_lexicons._extract_gloss_keys("時；詩", english=False) == ["時", "詩"]
+    assert build_lexicons._extract_gloss_keys("ミンス（人名）", english=False) == ["ミンス"]
+    assert build_lexicons._extract_gloss_keys("閉じて；巻いて（注）", english=False) == ["閉じて", "巻いて"]
+
+
+def test_synthesize_english_pivot_matches_synonyms_and_inflected_lemma_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    synthetic = {
+        "en-es": [
+            ("plaza", "plaza", "noun", "plaza"),
+            ("empezar", "empezar", "verb", "to start"),
+            ("leer", "leer", "verb", "to read"),
+        ],
+        "en-fr": [
+            ("place", "place", "noun", "square"),
+            ("commencer", "commencer", "verb", "to begin"),
+            ("lire", "lire", "verb", "to read"),
+            ("lisaient", "lire", "verb", "they were reading"),
+            ("début", "début", "noun", "start"),  # wrong POS vs empezar (verb)
+        ],
+    }
+    monkeypatch.setattr(build_lexicons, "SEED_LEXICONS", synthetic)
+
+    rows = build_lexicons._synthesize_english_pivot_entries("es", "fr")
+    by_term = {row[0]: row for row in rows}
+    assert by_term["place"][3] == "plaza"
+    assert by_term["commencer"][3] == "empezar"
+    assert by_term["lisaient"][3] == "leer"
+    assert "début" not in by_term
+
+
+def test_resolve_reading_aids_pos_aware_zh_and_korean_hada_root_stripping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        build_lexicons,
+        "TERM_READING_AIDS",
+        {
+            "zh": {"地": "dì"},
+            "ko": {"도착": "到着", "시작": "始作"},
+        },
+    )
+    monkeypatch.setattr(
+        build_lexicons,
+        "TERM_READING_AIDS_BY_POS",
+        {"zh": {("地", "part"): "de", ("地", "noun"): "dì"}},
+    )
+    monkeypatch.setattr(build_lexicons, "deterministic_ipa", lambda _term, _code: "")
+    monkeypatch.setattr(build_lexicons, "deterministic_pronunciation_note", lambda _term, _code: "")
+
+    assert build_lexicons._resolve_reading_aids("zh", "地", "地", "", "", "", "", pos="part")[0] == "de"
+    assert build_lexicons._resolve_reading_aids("zh", "地", "地", "", "", "", "", pos="noun")[0] == "dì"
+
+    # Korean -하다 verb and conjugated 하- form resolve Hanja from noun root
+    assert build_lexicons._resolve_reading_aids("ko", "도착하다", "도착하다", "", "", "", "")[1] == "到着"
+    assert build_lexicons._resolve_reading_aids("ko", "시작했다", "시작하다", "", "", "", "")[1] == "始作"
+    # Native Korean terms never receive derived Hanja
+    assert build_lexicons._resolve_reading_aids("ko", "사랑하다", "사랑하다", "", "", "", "")[1] == ""
+

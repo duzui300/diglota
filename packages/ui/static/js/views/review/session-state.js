@@ -121,9 +121,21 @@ export function applyUndoTransition(session, action, restored = null) {
       session.queue.splice(action.requeuedAt, 1);
     }
   }
-  session.queue[action.queueIndex] = restored
-    ? { ...restored, _relearning: Boolean(action.card._relearning) }
-    : { ...action.card };
+  if (restored) {
+    const restoredCard = { ...restored, _relearning: Boolean(action.card._relearning) };
+    const hadRestoredContext = Boolean(restoredCard.context);
+    if (!hadRestoredContext && action.card.context) {
+      restoredCard.context = action.card.context;
+    }
+    const restoredRunsMissing = !Array.isArray(restoredCard.context_runs) || !restoredCard.context_runs.length;
+    const canKeepActionRuns = !hadRestoredContext || restoredCard.context === action.card.context;
+    if (restoredRunsMissing && canKeepActionRuns && Array.isArray(action.card.context_runs) && action.card.context_runs.length) {
+      restoredCard.context_runs = action.card.context_runs;
+    }
+    session.queue[action.queueIndex] = restoredCard;
+  } else {
+    session.queue[action.queueIndex] = { ...action.card };
+  }
   session.index = action.queueIndex;
   session.reviewedCount = Math.max(0, session.reviewedCount - 1);
   if (action.rating === 'again') {

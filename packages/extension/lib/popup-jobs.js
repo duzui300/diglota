@@ -3,10 +3,10 @@
  * announcements, click actions (open/cancel/dismiss), and background poller.
  */
 
-import { $, $$, announce } from '../vendor/dom.js';
+import { $, $$ } from '../vendor/dom.js';
 import { runFocusPreservingAction } from '../vendor/busy-action.js';
 import { logError, logWarn } from '../vendor/diag.js';
-import { patchActiveJobCard, renderJobCardHtml } from '../vendor/job-card.js';
+import { canRetryJob, cleanJobTitle, patchActiveJobCard, renderJobCardHtml } from '../vendor/job-card.js';
 import {
   captureFocusedJobControl,
   clearJobCardCache,
@@ -19,14 +19,23 @@ import {
 } from '../vendor/job-status.js';
 import { createPoller } from '../vendor/poller.js';
 import { ACTIONS, targetLabelFromStatus } from './contracts.js';
+import { submitImportAndTrack } from './import-pipeline.js';
+import { ensurePopupStore, POPUP_EVENTS } from './popup-store.js';
+import { ensurePopupFeedback } from './popup-feedback.js';
 
 export function createPopupJobsController({
-  state,
+  store: rawStore = null,
+  feedback: rawFeedback = null,
+  state = null,
   doc,
   sendBg,
   moveFocusIfLost,
+  onSwitchToPaste = null,
+  submitImportAndTrackImpl = submitImportAndTrack,
   createPollerImpl = createPoller,
 }) {
+  const store = ensurePopupStore(rawStore, state);
+  const feedback = ensurePopupFeedback(rawFeedback, { doc, store });
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   const queryAll = (sel, root = doc) => (root ? $$(sel, root) : []);
 
@@ -34,11 +43,12 @@ export function createPopupJobsController({
   let lastJobsListHtml = '';
 
   function targetLabelForJob(job) {
+    const status = store.getStatus();
     return resolveTargetLabelForJob(job, {
-      pairs: state.status?.languages,
-      activePair: state.status?.language,
-      profiles: state.status?.profiles,
-      fallback: targetLabelFromStatus(state.status),
+      pairs: status?.languages,
+      activePair: status?.language,
+      profiles: status?.profiles,
+      fallback: targetLabelFromStatus(status),
     });
   }
 
@@ -46,7 +56,7 @@ export function createPopupJobsController({
     async () => {
       const res = await sendBg({ action: ACTIONS.POLL_NOW });
       if (popupPoller.isActive() && res && Array.isArray(res.jobs)) {
-        state.jobs = res.jobs;
+        store.setJobs(res.jobs);
         renderJobs();
       }
     },
@@ -72,28 +82,24 @@ export function createPopupJobsController({
     const focusInfo = captureFocusedJobControl(list, { doc });
     const card = typeof btn.closest === 'function' ? btn.closest('[data-job-id]') : null;
     const jobId = btn.dataset.jobCancel;
-    const job = state.jobs.find((item) => item.id === (card?.dataset.jobId || jobId));
-    const errEl = query('#jobs-error') || query('#submit-error');
+    const job = store.findJob(card?.dataset.jobId || jobId);
     await runFocusPreservingAction(btn, async () => {
-      if (errEl) errEl.hidden = true;
+      feedback.clearJobsError();
       try {
         const res = await sendBg({
           action: ACTIONS.CANCEL_JOB,
           jobId,
-          baseUrl: job?.baseUrl || state.baseUrl,
+          baseUrl: job?.baseUrl || store.getBaseUrl(),
         });
         if (!res || !res.ok) {
           throw new Error(res?.error || 'Could not cancel job.');
         }
         if (Array.isArray(res.jobs)) {
-          state.jobs = res.jobs;
+          store.setJobs(res.jobs);
           renderJobs({ focusInfo });
         }
       } catch (err) {
-        if (errEl) {
-          errEl.textContent = err?.message || 'Could not cancel job.';
-          errEl.hidden = false;
-        }
+        feedback.showJobsError(err?.message || 'Could not cancel job.');
       }
     });
   }
@@ -104,10 +110,87 @@ export function createPopupJobsController({
     await runFocusPreservingAction(btn, async () => {
       const res = await sendBg({ action: ACTIONS.DISMISS_JOB, jobId: btn.dataset.jobDismiss });
       if (res && Array.isArray(res.jobs)) {
-        state.jobs = res.jobs;
+        store.setJobs(res.jobs);
         renderJobs({ focusInfo });
       }
     });
+  }
+
+  async function triggerRetryJob(btn) {
+    const list = query('#jobs-list');
+    const focusInfo = captureFocusedJobControl(list, { doc });
+    const card = typeof btn.closest === 'function' ? btn.closest('[data-job-id]') : null;
+    const jobId = btn.dataset?.jobRetry || card?.dataset?.jobId;
+    const job = store.findJob(card?.dataset?.jobId || jobId);
+    await runFocusPreservingAction(btn, async () => {
+      feedback.clearJobsError();
+      try {
+        const api = store.getApi();
+        if (!api) {
+          throw new Error('Diglota is offline. Reconnect before retrying.');
+        }
+        if (!canRetryJob(job)) {
+          throw new Error('This job cannot be retried automatically. Switch to Paste instead.');
+        }
+        const rp = job.retry_params;
+        const retryPair = rp.language_pair || job.language_pair || null;
+        const status = store.getStatus();
+        const body = {
+          url: rp.url || null,
+          html: rp.html || null,
+          text: rp.text || null,
+          source_url: rp.source_url || null,
+          title_hint: rp.title_hint || null,
+          level: rp.level || null,
+          ratio: rp.ratio ?? null,
+          weave: rp.weave || null,
+          language_pair: retryPair,
+        };
+        await submitImportAndTrackImpl({
+          apiClient: api,
+          body,
+          titleFallback: cleanJobTitle(job.title || '') || 'Current page',
+          activePair: retryPair || status?.active_pair || status?.language_pair || null,
+          baseUrl: job?.baseUrl || store.getBaseUrl(),
+          targetLabel: targetLabelForJob(retryPair ? { ...job, language_pair: retryPair } : job),
+          logScope: 'popup',
+          trackJob: async (trackedJob, opts) => {
+            const trackRes = await sendBg({
+              action: ACTIONS.TRACK_JOB,
+              job: trackedJob,
+              baseUrl: opts.baseUrl,
+              targetLabel: opts.targetLabel,
+            });
+            return trackRes && Array.isArray(trackRes.jobs) ? trackRes.jobs : null;
+          },
+          onJobsUpdate: (jobs) => {
+            store.setJobs(jobs);
+            renderJobs({ focusInfo });
+          },
+        });
+      } catch (err) {
+        feedback.showJobsError(err?.message || 'Could not retry job.');
+      }
+    });
+  }
+
+  async function triggerSwitchToPaste(btn) {
+    const card = typeof btn.closest === 'function' ? btn.closest('[data-job-id]') : null;
+    const jobId = btn.dataset?.jobPaste || card?.dataset?.jobId;
+    const job = store.findJob(card?.dataset?.jobId || jobId);
+    const rp = job?.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
+    feedback.clearJobsError({ includeFallback: false });
+    const payload = {
+      jobId,
+      job,
+      title: rp?.title_hint || cleanJobTitle(job?.title || ''),
+      text: rp?.text || '',
+      url: rp?.url || rp?.source_url || '',
+    };
+    store.emit(POPUP_EVENTS.SWITCH_TO_PASTE, payload);
+    if (typeof onSwitchToPaste === 'function') {
+      await onSwitchToPaste(payload);
+    }
   }
 
   async function handleJobsListClick(event) {
@@ -117,11 +200,11 @@ export function createPopupJobsController({
     const openBtn = target.closest('[data-job-open]');
     if (openBtn) {
       const card = openBtn.closest('[data-job-id]');
-      const job = state.jobs.find((item) => item.id === card?.dataset.jobId);
+      const job = store.findJob(card?.dataset.jobId);
       sendBg({
         action: ACTIONS.OPEN_LESSON,
         slug: openBtn.dataset.jobOpen,
-        baseUrl: job?.baseUrl || state.baseUrl,
+        baseUrl: job?.baseUrl || store.getBaseUrl(),
       });
       return;
     }
@@ -135,43 +218,55 @@ export function createPopupJobsController({
     const dismissBtn = target.closest('[data-job-dismiss]');
     if (dismissBtn) {
       await triggerDismissJob(dismissBtn);
+      return;
+    }
+
+    const retryBtn = target.closest('[data-job-retry]');
+    if (retryBtn) {
+      await triggerRetryJob(retryBtn);
+      return;
+    }
+
+    const pasteBtn = target.closest('[data-job-paste]');
+    if (pasteBtn) {
+      await triggerSwitchToPaste(pasteBtn);
     }
   }
 
   function announceJobStatusTransitions(jobs) {
     const { nextStatuses, transitions } = collectJobStatusTransitions(
-      state.lastJobStatuses,
+      store.getLastJobStatuses(),
       jobs,
-      { initialized: state.jobStatusesInitialized },
+      { initialized: store.isJobStatusesInitialized() },
     );
-    state.lastJobStatuses = nextStatuses;
-    state.jobStatusesInitialized = true;
+    store.setJobStatusTracking(nextStatuses, true);
 
     for (const { job, kind } of transitions) {
       const title = String(job.title || '').trim() || 'Diglota lesson';
       if (kind === 'done') {
-        announce(`Weaving complete: ${title}`, { politeness: 'polite' });
+        feedback.announceNow(`Weaving complete: ${title}`, { politeness: 'polite' });
       } else if (kind === 'failed') {
         const detail = String(job.error || '').trim();
-        announce(
+        feedback.announceNow(
           detail ? `Weaving failed: ${title} — ${detail}` : `Weaving failed: ${title}`,
           { politeness: 'assertive' },
         );
       } else if (kind === 'cancelled') {
-        announce(`Weaving cancelled: ${title}`, { politeness: 'polite' });
+        feedback.announceNow(`Weaving cancelled: ${title}`, { politeness: 'polite' });
       } else if (kind === 'started') {
-        announce(`Weaving started: ${title}`, { politeness: 'polite' });
+        feedback.announceNow(`Weaving started: ${title}`, { politeness: 'polite' });
       }
     }
   }
 
   function renderJobs({ focusInfo = null } = {}) {
-    announceJobStatusTransitions(state.jobs);
+    const jobs = store.getJobs();
+    announceJobStatusTransitions(jobs);
     const section = query('#jobs-section');
     const list = query('#jobs-list');
     if (!section || !list) return;
 
-    if (!state.jobs.length) {
+    if (!jobs.length) {
       moveFocusIfLost(section, [
         () => query('#btn-submit'),
         () => query('#clip-title'),
@@ -191,14 +286,14 @@ export function createPopupJobsController({
     }
     section.hidden = false;
 
-    const renderedEntries = state.jobs.map((job) => ({
+    const renderedEntries = jobs.map((job) => ({
       id: String(job.id || ''),
       job,
       html: renderJobCardHtml(job, {
         targetLabel: targetLabelForJob(job),
         openLabel: 'Read it',
         showDismiss: true,
-        showRecovery: false,
+        showRecovery: true,
       }),
     }));
 
@@ -225,19 +320,21 @@ export function createPopupJobsController({
         list.innerHTML = joined;
         queryAll('[data-job-open]', list).forEach((btn) => btn.addEventListener('click', () => {
           const card = typeof btn.closest === 'function' ? btn.closest('[data-job-id]') : null;
-          const job = state.jobs.find((item) => item.id === card?.dataset.jobId);
+          const job = store.findJob(card?.dataset.jobId);
           sendBg({
             action: ACTIONS.OPEN_LESSON,
             slug: btn.dataset.jobOpen,
-            baseUrl: job?.baseUrl || state.baseUrl,
+            baseUrl: job?.baseUrl || store.getBaseUrl(),
           });
         }));
         queryAll('[data-job-cancel]', list).forEach((btn) => btn.addEventListener('click', () => triggerCancelJob(btn)));
         queryAll('[data-job-dismiss]', list).forEach((btn) => btn.addEventListener('click', () => triggerDismissJob(btn)));
+        queryAll('[data-job-retry]', list).forEach((btn) => btn.addEventListener('click', () => triggerRetryJob(btn)));
+        queryAll('[data-job-paste]', list).forEach((btn) => btn.addEventListener('click', () => triggerSwitchToPaste(btn)));
       }
     }
 
-    const hasActive = state.jobs.some((job) => isActiveJobStatus(job.status));
+    const hasActive = jobs.some((job) => isActiveJobStatus(job.status));
     if (hasActive) {
       startPopupPolling();
     } else {
@@ -251,5 +348,7 @@ export function createPopupJobsController({
     stopPopupPolling,
     triggerCancelJob,
     triggerDismissJob,
+    triggerRetryJob,
+    triggerSwitchToPaste,
   };
 }

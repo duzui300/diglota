@@ -6,6 +6,7 @@ import functools
 import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 from ..types import LanguageProfile, ReadingAid
@@ -35,16 +36,33 @@ _ZH_CORE_WORDS: frozenset[str] = frozenset(
 )
 
 
-def _resolve_zh_lexicons_dir() -> str:
+_ZH_LEXICONS_DIR: str | None = None
+
+
+def set_zh_lexicons_dir(lexicons_dir: str | Path | None) -> None:
+    """Register the Chinese lexicon directory configured by the runtime."""
+    global _ZH_LEXICONS_DIR
+    if lexicons_dir is None:
+        _ZH_LEXICONS_DIR = None
+        return
+    normalized = str(lexicons_dir).strip()
+    _ZH_LEXICONS_DIR = normalized or None
+
+
+def _resolve_zh_lexicons_dir(lexicons_dir: str | Path | None = None) -> str:
     env_dir = os.environ.get("DIGLOT_LEXICONS", "").strip()
     if env_dir:
         return env_dir
-    try:
-        from ... import config
-
-        return str(config.LEXICONS_DIR)
-    except Exception:
-        return str(Path(__file__).resolve().parents[4] / "lexicons")
+    if lexicons_dir is not None:
+        explicit = str(lexicons_dir).strip()
+        if explicit:
+            return explicit
+    if _ZH_LEXICONS_DIR:
+        return _ZH_LEXICONS_DIR
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return str(Path(meipass) / "lexicons")
+    return str(Path(__file__).resolve().parents[5] / "lexicons")
 
 
 @functools.lru_cache(maxsize=8)
@@ -127,14 +145,14 @@ def _segment_zh_run(run: str, vocab: frozenset[str], max_len: int) -> list[str]:
     return bwd
 
 
-def chinese_tokenize(text: str) -> list[str]:
+def chinese_tokenize(text: str, lexicons_dir: str | Path | None = None) -> list[str]:
     """Dictionary-guided bidirectional maximum-matching Chinese tokenizer."""
     if not text:
         return []
     runs = _ZH_RUN_RE.findall(text)
     if not runs:
         return []
-    vocab, max_len = _load_zh_vocab(_resolve_zh_lexicons_dir())
+    vocab, max_len = _load_zh_vocab(_resolve_zh_lexicons_dir(lexicons_dir))
     tokens: list[str] = []
     for run in runs:
         tokens.extend(_segment_zh_run(run, vocab, max_len))

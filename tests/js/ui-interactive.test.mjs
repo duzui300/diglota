@@ -766,7 +766,7 @@ describe('views/review.js interactive produce, hint, diacritic, and summary flow
         });
       }
       if (String(url) === '/api/review/cloze') {
-        return jsonResp({ sentence: 'Un _____ viejo crece aquí.' });
+        return jsonResp({ sentence: 'Un _____ viejo crece aquí.', surface: 'roble', cached: false });
       }
       if (String(url) === '/api/review/10') {
         return jsonResp({ ok: true, review_id: 99, state: { due: 0, new_ready: 0 } });
@@ -790,16 +790,22 @@ describe('views/review.js interactive produce, hint, diacritic, and summary flow
       autoAudio.checked = true;
       autoAudio.dispatch('change', { target: autoAudio });
 
-      // Switch to produce mode -> triggers tutor cloze upgrade
+      // Switch to produce mode -> triggers tutor cloze upgrade and keeps context audio hidden pre-reveal
+      contextHear.hidden = true;
       modeProduce.dispatch('click');
       await new Promise((r) => setTimeout(r, 20));
       assert.ok(apiCalls.some((c) => c.url === '/api/review/cloze'));
+      assert.match(stage.innerHTML, /id="card-context-hear"[^>]*hidden/);
+      assert.equal(contextHear.hidden, true);
 
-      // Insert diacritic at cursor and submit with Enter
+      // Insert diacritic at cursor, then submit inflected tutor surface form with Enter
       diacriticBtn.dispatch('click', { shiftKey: false });
       assert.equal(clozeInput.value, 'á');
-      clozeInput.value = 'árbol';
+      clozeInput.value = 'roble';
       clozeInput.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+      assert.match(byId.get('#card-answer').innerHTML, /Exact match/);
+      assert.match(producePrompt.innerHTML, /Un <span class="blank is-filled">roble<\/span> viejo crece aquí\./);
+      assert.equal(contextHear.hidden, false);
 
       // Rate Good -> transitions to summary screen
       await rateGood.dispatch('click');
@@ -1585,9 +1591,6 @@ describe('modals/import-preflight.js renderPreflightResult and renderPreflightEr
     const switchBtn = makeEl('switch-btn', { dataset: { preflightSwitchPair: 'fr-es' } });
     const dupLink = makeEl('dup-link');
     const pasteBtn = makeEl('import-preflight-paste');
-    const pairSelect = makeEl('import-pair-select');
-    let changeDispatched = false;
-    pairSelect.dispatchEvent = () => { changeDispatched = true; };
     const srcInput = makeEl('import-source-url');
     const textInput = makeEl('import-text');
     const srLive = makeEl('sr-live');
@@ -1601,7 +1604,6 @@ describe('modals/import-preflight.js renderPreflightResult and renderPreflightEr
 
     const byId = new Map([
       ['#import-link-preflight', linkHost],
-      ['#import-pair-select', pairSelect],
       ['#import-source-url', srcInput],
       ['#import-text', textInput],
       ['#sr-live', srLive],
@@ -1618,6 +1620,7 @@ describe('modals/import-preflight.js renderPreflightResult and renderPreflightEr
       renderPreflightResult('link', null);
       assert.equal(linkHost.innerHTML, '');
 
+      const switchedPairs = [];
       renderPreflightResult('link', {
         title: 'French Article',
         words: 300,
@@ -1626,12 +1629,13 @@ describe('modals/import-preflight.js renderPreflightResult and renderPreflightEr
         excerpt: 'Bonjour tout le monde',
         warnings: ['Paywall trimmed'],
         duplicate: { slug: 'old-slug', title: 'Old Copy' },
+      }, {
+        onSwitchPair: (pairId) => switchedPairs.push(pairId),
       });
       assert.match(linkHost.innerHTML, /French Article/);
       assert.match(linkHost.innerHTML, /Already in your library/);
       switchBtn.dispatch('click');
-      assert.equal(pairSelect.value, 'fr-es');
-      assert.equal(changeDispatched, true);
+      assert.deepEqual(switchedPairs, ['fr-es']);
       dupLink.dispatch('click');
 
       let appliedMode = '';
@@ -1718,8 +1722,9 @@ describe('lib/language-stemmer.js multilingual stemming rules', () => {
     assert.equal(stemWord('食べました', jaPair), '食べ');
   });
 
-  it('covers language-tokenize.js selectionTarget and blankOut across script pairs, accents, stopwords, and CJK/Hangul', async () => {
-    const { blankOut, selectionTarget, tokenizeWords } = await import('../../packages/ui/static/js/lib/language-tokenize.js');
+  it('covers language-tokenize.js selectionTarget and study-text.js blankOut across script pairs, accents, stopwords, and CJK/Hangul', async () => {
+    const { selectionTarget, tokenizeWords } = await import('../../packages/ui/static/js/lib/language-tokenize.js');
+    const { blankOut } = await import('../../packages/ui/static/js/lib/study-text.js');
     const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
 
     const enJa = {
@@ -1750,9 +1755,36 @@ describe('lib/language-stemmer.js multilingual stemming rules', () => {
 
     hydrateLanguage({ active: 'en-es', pairs: [enEs, enJa] });
     assert.deepEqual(tokenizeWords('hello, world!', 'base'), ['hello', 'world']);
-    assert.equal(blankOut('El libro rojo es grande.', 'libros grandes')?.kind, 'phrase');
-    assert.equal(blankOut('私は毎日学校へ行きます。', '学校')?.kind, 'word');
-    assert.equal(blankOut('私は毎日学校へ行きます。', '毎日 駅')?.kind, 'word');
+    assert.deepEqual(blankOut('El libro rojo es grande.', 'libros grandes'), {
+      sentence: 'El _____.',
+      kind: 'phrase',
+      surface: 'libro rojo es grande',
+    });
+    assert.deepEqual(blankOut('Ella hablaba rápido.', 'hablar'), {
+      sentence: 'Ella _____ rápido.',
+      kind: 'word',
+      surface: 'hablaba',
+    });
+    assert.deepEqual(blankOut('El Café está listo.', 'café'), {
+      sentence: 'El _____ está listo.',
+      kind: 'word',
+      surface: 'Café',
+    });
+    assert.deepEqual(blankOut('私は毎日学校へ行きます。', '学校'), {
+      sentence: '私は毎日_____へ行きます。',
+      kind: 'word',
+      surface: '学校',
+    });
+    assert.deepEqual(blankOut('私は毎日学校へ行きます。', '毎日 駅'), {
+      sentence: '私は_____学校へ行きます。',
+      kind: 'word',
+      surface: '毎日',
+    });
+    assert.deepEqual(blankOut('私は毎日学校へ行きます。', '毎日 学校'), {
+      sentence: '私は_____へ行きます。',
+      kind: 'phrase',
+      surface: '毎日学校',
+    });
     assert.equal(blankOut('私は毎日学校へ行きます。', '存在しない語'), null);
   });
 });

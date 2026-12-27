@@ -67,6 +67,7 @@ class SpanItem(BaseModel):
     bold: bool | None = None
     target: bool | None = None
     annotations: list[SpanAnnotation] | None = None
+    tokens: list[tuple[int, int]] | None = None
 
 
 class ArticleBlock(BaseModel):

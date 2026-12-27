@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
@@ -27,6 +28,39 @@ from ..schemas.tts import (
 )
 
 router = APIRouter(tags=["tts"])
+log = logging.getLogger("diglot.tts")
+
+_AUTO_VOICE_PROBE_TIMEOUT = 2.0
+_STATIC_VOICE_PROVIDERS = frozenset({"openai", "browser", "browser_neural"})
+
+
+def _load_auto_remote_voices(
+    application: Any,
+    *,
+    base_url: str,
+    api_key: str,
+    provider: str,
+) -> list[dict[str, str]] | None:
+    """Lazily probe cached remote voices for auto-mode voice selection (non-fatal)."""
+    norm_provider = (provider or "").strip().lower()
+    if norm_provider in _STATIC_VOICE_PROVIDERS or not (base_url or "").strip():
+        return None
+    try:
+        probe = probe_remote_voices(
+            base_url=base_url,
+            api_key=api_key,
+            provider=norm_provider,
+            proxy=application.settings.proxy or None,
+            timeout=_AUTO_VOICE_PROBE_TIMEOUT,
+            refresh=False,
+            voice_cache=application.tts_voices_cache,
+        )
+    except Exception as exc:
+        log.warning("TTS auto voice discovery failed unexpectedly (%s): %s", norm_provider, type(exc).__name__)
+        return None
+    if probe.reachable and not probe.fallback_used and probe.voices:
+        return probe.voices
+    return None
 
 
 def _build_tts_voices_response(
@@ -179,6 +213,12 @@ def tts_speak(body: TTSSpeakBody) -> Response:
         lang=body.lang,
         provider=endpoint.provider,
         default_provider=endpoint.provider,
+        remote_voices_loader=lambda: _load_auto_remote_voices(
+            application,
+            base_url=endpoint.base_url,
+            api_key=endpoint.api_key,
+            provider=endpoint.provider,
+        ),
     )
     cache = application.tts_cache
     result = synthesize_speech(
@@ -248,6 +288,12 @@ def tts_test(body: TTSTestBody) -> Response:
         lang=lang,
         provider=provider,
         default_provider=saved.provider,
+        remote_voices_loader=lambda: _load_auto_remote_voices(
+            application,
+            base_url=base_url,
+            api_key=api_key,
+            provider=provider,
+        ),
     )
     text = (body.text or "").strip() or sample_sentence_for(lang)
 

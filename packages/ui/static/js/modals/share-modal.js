@@ -1,17 +1,21 @@
 import { $, announce, clearFieldError, escapeHtml, safeHttpUrl, setFieldError } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
 import {
+  findPairById,
   getLanguagePair,
   pairLabel,
   resolveLanguagePair,
   targetName,
   targetTextAttrs,
 } from '../lib/language.js';
+import { buildShareWarnings } from '../lib/share-warnings.js';
 import { closeModal, openModal } from '../components/overlays.js';
-import { findPairById } from './import-preflight.js';
+
+export { buildShareWarnings };
 
 function extractDispositionFilename(header, fallback) {
   const raw = String(header || '');
@@ -117,14 +121,20 @@ async function lookAtShared() {
     announce(title ? `Shared lesson preview ready: ${title}.` : 'Shared lesson preview ready.', { politeness: 'polite' });
     const acceptSwitch = $('#share-accept-switch');
     if (acceptSwitch) {
-      acceptSwitch.addEventListener('click', () => acceptShared(text, {
-        button: acceptSwitch,
-        switchToPair: report.language_pair || null,
-      }));
+      acceptSwitch.addEventListener('click', () => {
+        if (isAriaDisabled(acceptSwitch)) return;
+        acceptShared(text, {
+          button: acceptSwitch,
+          switchToPair: report.language_pair || null,
+        });
+      });
     }
     const accept = $('#share-accept');
     if (accept) {
-      accept.addEventListener('click', () => acceptShared(text, { button: accept }));
+      accept.addEventListener('click', () => {
+        if (isAriaDisabled(accept)) return;
+        acceptShared(text, { button: accept });
+      });
     }
   } catch (err) {
     const message = err.message || 'This file could not be read as a lesson.';
@@ -141,23 +151,6 @@ function buildShareProvenance(share) {
   if (share.created) parts.push(`on ${escapeHtml(share.created)}`);
   if (share.origin) parts.push(escapeHtml(share.origin));
   return parts.length ? `${parts.join(' ')}.` : 'Ready to add to your library.';
-}
-
-export function buildShareWarnings(report, { isCrossPair, lessonPairName, activePair }) {
-  const warnings = [];
-  if (isCrossPair) {
-    warnings.push(`<div class="import-lang-mismatch"><span>This lesson is for <strong>${escapeHtml(lessonPairName)}</strong>, while your active pair is <strong>${escapeHtml(pairLabel(activePair))}</strong>. Import &amp; switch so it appears in your library immediately.</span></div>`);
-  }
-  if (report.intact === false) {
-    warnings.push('<div class="share-warning">This lesson was edited after export. You can still read and import it normally.</div>');
-  }
-  if (report.duplicate) {
-    warnings.push(`<div class="panel duplicate">
-      <h3>Already in your library</h3>
-      <p class="panel-sub">Matches <a href="#/read/${encodeURIComponent(report.duplicate.slug)}">${escapeHtml(report.duplicate.title)}</a>.
-      Importing will add a second copy.</p></div>`);
-  }
-  return warnings.join('');
 }
 
 export function buildShareTeachesHtml(teaches, lessonPair = null) {
@@ -230,6 +223,7 @@ export function shareReport(report) {
 
 export async function acceptShared(text, { button = null, switchToPair = null, siblingButtons = null } = {}) {
   const btn = button || $('#share-accept');
+  if (isAriaDisabled(btn)) return;
   const containerButtons = btn?.closest?.('.share-actions')?.querySelectorAll?.('button');
   const buttons = Array.from(new Set([
     ...(Array.isArray(siblingButtons) ? siblingButtons : []),
@@ -238,7 +232,8 @@ export async function acceptShared(text, { button = null, switchToPair = null, s
     $('#share-accept'),
     $('#share-accept-switch'),
   ].filter(Boolean)));
-  for (const item of buttons) item.disabled = true;
+  if (buttons.some((item) => isAriaDisabled(item))) return;
+  for (const item of buttons) setAriaDisabled(item, true, { busy: true });
   try {
     const result = await api('/api/transfer/import', { method: 'POST', body: { text } });
     if (switchToPair) await switchLanguagePair(switchToPair);
@@ -247,7 +242,7 @@ export async function acceptShared(text, { button = null, switchToPair = null, s
     toast(`Added “${result.title}” to your library`, 'ok');
     location.hash = `#/read/${encodeURIComponent(result.slug)}`;
   } catch (err) {
-    for (const item of buttons) item.disabled = false;
+    for (const item of buttons) setAriaDisabled(item, false, { busy: false });
     toast(err.message, 'err');
   }
 }

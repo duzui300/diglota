@@ -233,6 +233,7 @@ def test_summary_schemas_forbid_extra_nlp_fields() -> None:
             "word_spaced": True,
             "min_word_length": 3,
             "min_stem_length": 3,
+            "min_source_length": 4,
             "tts_locales": ["en-US"],
             "tts_rate": 1.0,
             "reading_aids": [],
@@ -264,8 +265,8 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
         raw_before = resp.content
         data = resp.json()
 
-        # Payload size under 16 KiB at startup.
-        assert len(raw_before) < 16_384
+        # Payload size under 20 KiB at startup (11 built-in profile summaries).
+        assert len(raw_before) < 20_480
 
         # Slim pair summaries omit heavy NLP fields.
         assert len(data["languages"]) == initial_pair_count
@@ -291,6 +292,7 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
             "word_spaced",
             "min_word_length",
             "min_stem_length",
+            "min_source_length",
             "tts_locales",
             "tts_rate",
             "reading_aids",
@@ -309,6 +311,10 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
         assert profiles_by_code["ja"]["word_spaced"] is False
         assert profiles_by_code["ja"]["min_word_length"] == 1
         assert profiles_by_code["ja"]["min_stem_length"] == 1
+        assert profiles_by_code["ja"]["min_source_length"] == 1
+        assert profiles_by_code["ko"]["min_word_length"] == 2
+        assert profiles_by_code["ko"]["min_stem_length"] == 1
+        assert profiles_by_code["ko"]["min_source_length"] == 1
         assert profiles_by_code["ja"]["tts_locales"] == ["ja-JP", "ja"]
 
         # Active language pair preserves full metadata (including stem_rules & stopwords).
@@ -327,14 +333,14 @@ def test_status_payload_is_slim_and_bounded_after_composing_pairs(
                 if base.code != target.code:
                     assert get_pair(f"{base.code}-{target.code}").id == f"{base.code}-{target.code}"
 
-        # list_pairs() and /api/status must stay bounded and under 16 KiB.
+        # list_pairs() and /api/status must stay bounded and under 20 KiB.
         assert len(list_pairs()) == initial_pair_count
         resp_after = client.get("/api/status")
         assert resp_after.status_code == 200
         data_after = resp_after.json()
         assert len(data_after["languages"]) == initial_pair_count
-        assert len(resp_after.content) < 16_384
-        assert len(json.dumps(data_after, separators=(",", ":")).encode("utf-8")) < 16_384
+        assert len(resp_after.content) < 20_480
+        assert len(json.dumps(data_after, separators=(",", ":")).encode("utf-8")) < 20_480
 
         # GET /api/languages continues to expose full metadata.
         langs_resp = client.get("/api/languages")
@@ -432,7 +438,7 @@ def test_real_status_payload_lazily_hydrates_full_cross_pair_nlp_metadata(
     try:
         status_resp = client.get("/api/status")
         assert status_resp.status_code == 200
-        assert len(status_resp.content) < 16_384
+        assert len(status_resp.content) < 20_480
         status_json = status_resp.text
 
         langs_resp = client.get("/api/languages")

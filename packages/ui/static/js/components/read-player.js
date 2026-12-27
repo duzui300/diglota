@@ -15,16 +15,19 @@ import {
 } from '../lib/browser-neural-tts.js';
 import {
   DEFAULT_REMOTE_VOICES,
+  buildNeuralVoiceSelectOptions,
   engineLabelFor,
   fillGroupedSelect,
 } from '../lib/voice-picker.js';
 import {
+  baseCode,
   baseName,
   buildBrowserVoiceGroups,
   getVoiceOverride,
   isOnlineBrowserVoice,
   partitionVoicesFor,
   setVoiceOverride,
+  targetCode,
   targetName,
 } from '../lib/language.js';
 import {
@@ -140,20 +143,20 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
 
   if (provider !== 'browser') {
     const engineLabel = engineLabelFor(provider);
+    const langCode = isBase ? baseCode(pair) : targetCode(pair);
     const list = ttsConfig.remoteVoices.length
       ? ttsConfig.remoteVoices
       : (provider === 'browser_neural' ? KOKORO_BROWSER_VOICES : DEFAULT_REMOTE_VOICES);
-    const flatOptions = list
-      .map((v) => {
-        const id = String(v.id || v.name || '').trim();
-        return id ? { value: id, label: `${engineLabel}: ${v.name || id}` } : null;
-      })
-      .filter(Boolean);
     fillGroupedSelect(
       select,
       {
         autoLabel: `${engineLabel}: Auto`,
-        flatOptions,
+        ...buildNeuralVoiceSelectOptions(list, {
+          langCode,
+          langLabel,
+          provider,
+          labelPrefix: `${engineLabel}: `,
+        }),
         allowUnknown: false,
       },
       savedVoice,
@@ -241,8 +244,10 @@ function syncHeaderReadButton({ open, loading, playing }) {
   if (loading) {
     const pct = getDownloadingPercent();
     headerBtn.textContent = pct !== null ? `Loading ${pct}%` : 'Loading…';
+    headerBtn.setAttribute?.('aria-busy', 'true');
   } else {
     headerBtn.textContent = playing ? 'Pause' : (reader.state === 'paused' ? 'Resume' : 'Read aloud');
+    headerBtn.removeAttribute?.('aria-busy');
   }
   headerBtn.classList.toggle('active', open);
   headerBtn.setAttribute('aria-pressed', String(playing || loading));
@@ -250,12 +255,19 @@ function syncHeaderReadButton({ open, loading, playing }) {
 
 function syncPlayerBarVisibility({ open, loading }) {
   const bar = $('#read-player');
+  const active = document.activeElement;
+  const hadFocusInBar = Boolean(
+    !open && bar && !bar.hidden && active && (active === bar || bar.contains?.(active)),
+  );
   if (bar) {
     bar.hidden = !open;
     bar.classList?.toggle('is-loading', loading);
   }
   document.body.classList.toggle('read-player-open', open);
-  if (!open) closeVoicesPopover();
+  if (!open) {
+    closeVoicesPopover();
+    if (hadFocusInBar) restoreFocus($('#btn-read-aloud'));
+  }
 }
 
 function syncPlayerToggleButton({ loading, playing }) {
@@ -264,8 +276,10 @@ function syncPlayerToggleButton({ loading, playing }) {
   if (loading) {
     toggleBtn.textContent = 'Loading…';
     toggleBtn.setAttribute('aria-label', PLAYER_TOGGLE_ARIA_LABELS.cancelLoading);
+    toggleBtn.setAttribute?.('aria-busy', 'true');
     return;
   }
+  toggleBtn.removeAttribute?.('aria-busy');
   toggleBtn.textContent = playing ? 'Pause' : 'Play';
   toggleBtn.setAttribute(
     'aria-label',

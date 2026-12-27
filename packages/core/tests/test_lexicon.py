@@ -423,12 +423,14 @@ def test_all_42_compiled_lexicons_open_with_entries() -> None:
     from app.languages import BUILTIN_PROFILES, get_pair
 
     lexicons_dir = ROOT / "lexicons"
+    compiled_codes = {"en", "es", "fr", "ja", "ko", "de", "zh"}
+    compiled_profiles = [p for p in BUILTIN_PROFILES if p.code in compiled_codes]
     mgr = LexiconManager(lexicons_dir)
     try:
         expected_pairs = [
             f"{b.code}-{t.code}"
-            for b in BUILTIN_PROFILES
-            for t in BUILTIN_PROFILES
+            for b in compiled_profiles
+            for t in compiled_profiles
             if b.code != t.code
         ]
         assert len(expected_pairs) == 42
@@ -534,5 +536,175 @@ def test_lexicon_v2_reading_aids_and_v1_backward_compatibility(tmp_path: Path) -
         assert zh_hit is not None and zh_hit.reading == "shíjiān"
     finally:
         mgr.close()
+
+
+def test_exact_surface_preference_beats_accent_folded_homographs_single_and_batch(
+    tmp_path: Path,
+) -> None:
+    from app.languages import BUILTIN_PROFILES, get_pair
+
+    # 1. Synthetic DB: accent-folded fallback still works when exact surface is absent
+    db_path = _make_mini_lexicon(
+        tmp_path / "en-fr.db",
+        EN_FR_PAIR,
+        [
+            ("là", "là", "adv", "there", 1),
+            ("la", "le", "det", "the (fem.)", 50),
+            ("été", "été", "noun", "summer", 10),
+        ],
+    )
+    lex = PairLexicon(db_path)
+    try:
+        hit_la = lex.lookup("la", pair=EN_FR_PAIR)
+        assert hit_la is not None and hit_la.term == "la" and hit_la.pos == "det"
+        hit_cap = lex.lookup("La", pair=EN_FR_PAIR)
+        assert hit_cap is not None and hit_cap.term == "la" and hit_cap.pos == "det"
+        hit_grave = lex.lookup("là", pair=EN_FR_PAIR)
+        assert hit_grave is not None and hit_grave.term == "là" and hit_grave.pos == "adv"
+        # Unaccented fallback when only accented form exists
+        hit_ete = lex.lookup("ete", pair=EN_FR_PAIR)
+        assert hit_ete is not None and hit_ete.term == "été"
+
+        # Batch lookup_many preserves exact surface preference
+        batch_la = lex.lookup_many(["la"], pair=EN_FR_PAIR)
+        assert batch_la["w:la"].term == "la" and batch_la["w:la"].pos == "det"
+        batch_grave = lex.lookup_many(["là"], pair=EN_FR_PAIR)
+        assert batch_grave["w:la"].term == "là" and batch_grave["w:la"].pos == "adv"
+    finally:
+        lex.close()
+
+    # 2. All 6 *-fr.db and 6 *-es.db bundled databases resolve homographs accurately
+    compiled_codes = {"en", "es", "fr", "ja", "ko", "de", "zh"}
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        for base in BUILTIN_PROFILES:
+            if base.code not in compiled_codes:
+                continue
+            if base.code != "fr":
+                pair = get_pair(f"{base.code}-fr")
+                la = mgr.lookup("la", pair=pair)
+                grave = mgr.lookup("là", pair=pair)
+                assert la is not None and la.term == "la" and la.pos == "det", pair.id
+                assert grave is not None and grave.term == "là" and grave.pos == "adv", pair.id
+                batch_la = mgr.lookup_many(["la"], pair=pair)
+                batch_grave = mgr.lookup_many(["là"], pair=pair)
+                assert batch_la["w:la"].term == "la" and batch_la["w:la"].pos == "det", pair.id
+                assert batch_grave["w:la"].term == "là" and batch_grave["w:la"].pos == "adv", pair.id
+
+            if base.code != "es":
+                pair = get_pair(f"{base.code}-es")
+                te = mgr.lookup("te", pair=pair)
+                tea = mgr.lookup("té", pair=pair)
+                bajo = mgr.lookup("bajo", pair=pair)
+                assert te is not None and te.term == "te" and te.pos == "pron", pair.id
+                assert tea is not None and tea.term == "té" and tea.pos == "noun", pair.id
+                assert bajo is not None and bajo.term == "bajo" and bajo.pos == "adj", pair.id
+                batch_te = mgr.lookup_many(["te"], pair=pair)
+                batch_tea = mgr.lookup_many(["té"], pair=pair)
+                batch_bajo = mgr.lookup_many(["bajo"], pair=pair)
+                assert batch_te["w:te"].term == "te" and batch_te["w:te"].pos == "pron", pair.id
+                assert batch_tea["w:te"].term == "té" and batch_tea["w:te"].pos == "noun", pair.id
+                assert batch_bajo["w:bajo"].term == "bajo" and batch_bajo["w:bajo"].pos == "adj", pair.id
+
+        # en-es also distinguishes bajó (verb) from bajo (adj)
+        bajo_verb = mgr.lookup("bajó", pair=EN_ES_PAIR)
+        assert bajo_verb is not None and bajo_verb.term == "bajó" and bajo_verb.pos == "verb"
+        batch_bajo_verb = mgr.lookup_many(["bajó"], pair=EN_ES_PAIR)
+        assert batch_bajo_verb["w:bajo"].term == "bajó" and batch_bajo_verb["w:bajo"].pos == "verb"
+    finally:
+        mgr.close()
+
+
+def test_regular_plurals_and_morphological_stem_ranking_single_and_batch() -> None:
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        es_cases = {
+            "libros": "libro",
+            "manos": "mano",
+            "suelos": "suelo",
+            "veranos": "verano",
+            "puertos": "puerto",
+            "hermanas": "hermana",
+            "hombros": "hombro",
+            "sueños": "sueño",
+            "miedos": "miedo",
+            "luces": "luz",
+            "voces": "voz",
+            "finales": "final",
+            "hospitales": "hospital",
+            "trabajadores": "trabajador",
+            "informaciones": "información",
+            "sales": "sal",
+        }
+        for plural, expected in es_cases.items():
+            hit = mgr.lookup(plural, pair=EN_ES_PAIR)
+            assert hit is not None and hit.term == expected, f"es {plural} -> {hit}"
+
+        es_batch = mgr.lookup_many(list(es_cases.keys()), pair=EN_ES_PAIR)
+        for plural, expected in es_cases.items():
+            key = f"w:{EN_ES_PAIR.target.fold(plural)}"
+            assert key in es_batch and es_batch[key].term == expected, f"es batch {plural}"
+
+        fr_cases = {
+            "ports": "port",
+            "mères": "mère",
+            "verres": "verre",
+            "étés": "été",
+            "fins": "fin",
+            "entrées": "entrée",
+            "marchés": "marché",
+            "boulangeries": "boulangerie",
+            "cartes": "carte",
+            "animaux": "animal",
+            "eaux": "eau",
+            "lieux": "lieu",
+            "livres": "livre",
+            "maisons": "maison",
+        }
+        for plural, expected in fr_cases.items():
+            hit = mgr.lookup(plural, pair=EN_FR_PAIR)
+            assert hit is not None and hit.term == expected, f"fr {plural} -> {hit}"
+
+        fr_batch = mgr.lookup_many(list(fr_cases.keys()), pair=EN_FR_PAIR)
+        for plural, expected in fr_cases.items():
+            key = f"w:{EN_FR_PAIR.target.fold(plural)}"
+            assert key in fr_batch and fr_batch[key].term == expected, f"fr batch {plural}"
+    finally:
+        mgr.close()
+
+
+def test_bidirectional_is_inflection_german_case_and_false_positive_stem_rejection() -> None:
+    from app.languages import DE_PROFILE, EN_DE_PAIR, ES_PROFILE, FR_PROFILE
+
+    # Bidirectional derivational suffix rejection
+    assert ES_PROFILE.is_inflection("libros", "librería") is False
+    assert ES_PROFILE.is_inflection("librería", "libros") is False
+    assert ES_PROFILE.is_inflection("hospitales", "hospitalidad") is False
+    assert ES_PROFILE.is_inflection("hospitalidad", "hospital") is False
+    assert FR_PROFILE.is_inflection("profondeur", "profond") is False
+    # Regular inflections of derived headwords and irregular participles stay valid
+    assert ES_PROFILE.is_inflection("librerías", "librería") is True
+    assert ES_PROFILE.is_inflection("universidades", "universidad") is True
+    assert ES_PROFILE.is_inflection("sencillas", "sencillo") is True
+    assert ES_PROFILE.is_inflection("escritas", "escribir") is True
+    assert FR_PROFILE.is_inflection("sûre", "sûr") is True
+
+    # German case compatibility: lowercase verb forms must not match capitalized nouns
+    assert DE_PROFILE.is_inflection("bildet", "Bild") is False
+    assert DE_PROFILE.is_inflection("vertraute", "Vertrauen") is False
+    assert DE_PROFILE.is_inflection("Hauses", "Haus") is True
+    assert DE_PROFILE.is_inflection("Guten", "gut") is True
+
+    # Rejected false-positive stems in bundled lexicons (single and batch)
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        assert mgr.lookup("sala", pair=EN_ES_PAIR) is None
+        assert mgr.lookup("distingue", pair=EN_ES_PAIR) is None
+        assert mgr.lookup("bildet", pair=EN_DE_PAIR) is None
+        assert mgr.lookup_many(["sala", "distingue"], pair=EN_ES_PAIR) == {}
+        assert mgr.lookup_many(["bildet"], pair=EN_DE_PAIR) == {}
+    finally:
+        mgr.close()
+
 
 

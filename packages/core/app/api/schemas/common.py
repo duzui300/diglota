@@ -23,8 +23,14 @@ class ReadingAidInfo(BaseModel):
 
 class StemRulesInfo(BaseModel):
     normalize: str = "fold"
+    token_pattern: str | None = None
     irregulars: dict[str, str] | None = None
     suffixes: list[str] = Field(default_factory=list)
+    godan_i_row: str | None = None
+    godan_a_row: str | None = None
+    godan_i_suffixes: list[str] | None = None
+    godan_a_suffixes: list[str] | None = None
+    godan_a_required_suffixes: list[str] | None = None
     verb_endings: list[str] | None = None
     dictionary_ending: str | None = None
     compound_particles: list[str] | None = None
@@ -39,6 +45,7 @@ class StemRulesInfo(BaseModel):
     strip_proclitics: list[str] | None = None
     min_stem: int = 1
     min_word_len_for_suffix: int | None = None
+    min_compound_particle_stem: int | None = None
     min_single_char_stem: int | None = None
     max_len: int = 0
 
@@ -61,6 +68,8 @@ class LanguageProfileInfo(BaseModel):
     tts_rate: float
     reading_aids: list[ReadingAidInfo] = Field(default_factory=list)
     accent_chars: str
+    sentence_end_pattern: str = r"[.!?…]+[\"”'’)\]]*"
+    sentence_punct: str = ".!?…\"'“‘-–—("
     abbreviations: list[str] = Field(default_factory=list)
     derived_suffixes: list[str] = Field(default_factory=list)
     stem_rules: StemRulesInfo = Field(default_factory=StemRulesInfo)

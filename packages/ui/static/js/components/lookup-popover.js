@@ -1,12 +1,13 @@
 import { $, $$, announce, escapeHtml } from '../lib/dom.js';
-import { mdBlock } from '../lib/markdown.js';
+import { mdBlock, resolveReadingAidKind } from '../lib/markdown.js';
 import { toast } from '../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
-import { api, localEntry } from '../lib/api.js';
+import { api } from '../lib/api.js';
+import { localEntry } from '../lib/glossary-cache.js';
 import { emitWordSaved } from '../lib/events.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { getLanguagePair, setTargetLang, targetTextAttrs } from '../lib/language.js';
+import { setTargetLang, targetTextAttrs } from '../lib/language.js';
 import { bindOverlayFocus, restoreFocus, saveFocus } from '../lib/focus.js';
 import { createFrameScheduler, streamSse } from '../lib/sse.js';
 
@@ -39,12 +40,22 @@ function rectOfAnchor(anchor) {
 }
 
 export function currentHeaderHeight() {
-  if (typeof document !== 'undefined' && document.body.classList.contains('is-reading')) {
-    const readerBar = $('#reader-bar');
-    return (readerBar && !readerBar.hidden) ? (readerBar.getBoundingClientRect().height || 52) : 0;
+  if (typeof document === 'undefined') return 64;
+  const isReading = Boolean(document.body?.classList?.contains('is-reading'));
+  const headerEl = isReading ? $('#reader-bar') : $('.topbar');
+  if (!headerEl) return isReading ? 0 : 64;
+  if (headerEl.hidden) return 0;
+  const rect = headerEl.getBoundingClientRect();
+  const rawHeight = rect.height || (isReading ? 52 : 64);
+  if (
+    typeof window !== 'undefined'
+    && typeof window.getComputedStyle === 'function'
+    && window.getComputedStyle(headerEl).position === 'static'
+    && typeof rect.bottom === 'number'
+  ) {
+    return Math.max(0, Math.min(rawHeight, rect.bottom));
   }
-  const topbar = $('.topbar');
-  return topbar ? (topbar.getBoundingClientRect().height || 64) : 64;
+  return rawHeight;
 }
 
 export function placePopover(elOrAnchor, maybeAnchor) {
@@ -213,15 +224,9 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   const controller = startStreamController();
   const pop = openLookupLoading(word, anchor, deep, pair);
 
-  const activePairId = getLanguagePair().id;
-  const isCrossPair = Boolean(pair && pair.id && pair.id !== activePairId);
   const local = (deep || fresh)
     ? null
-    : localEntry(word, slug, {
-      pair: pair?.id,
-      activePair: activePairId,
-      skipGlobalGlossary: isCrossPair,
-    });
+    : localEntry(word, slug, pair ? { pair } : null);
   if (local) {
     paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: true, onSaved, pair, contextRuns });
     placePopover(pop, anchor);
@@ -369,10 +374,11 @@ function buildEntryBodyHtml(data, provisional, pair = null) {
     bits.push(`<div class="nudge">You have looked this up ${data.looked_up_before} times.
       It is probably worth saving.</div>`);
   }
+  const readingKind = data.reading ? resolveReadingAidKind(data.reading, p) : '';
   const aidBits = [
-    data.reading ? `<span class="popover-aid popover-reading" ${langDir}>${escapeHtml(data.reading)}</span>` : '',
-    data.hanja ? `<span class="popover-aid popover-hanja" lang="zh-Hant">${escapeHtml(data.hanja)}</span>` : '',
-    data.ipa ? `<span class="popover-aid popover-ipa">${escapeHtml(data.ipa)}</span>` : '',
+    data.reading ? `<span class="popover-aid popover-reading aid-${escapeHtml(readingKind)}" ${langDir}>${escapeHtml(data.reading)}</span>` : '',
+    data.hanja ? `<span class="popover-aid popover-hanja aid-hanja" lang="zh-Hant">${escapeHtml(data.hanja)}</span>` : '',
+    data.ipa ? `<span class="popover-aid popover-ipa aid-ipa">${escapeHtml(data.ipa)}</span>` : '',
   ].filter(Boolean);
   if (aidBits.length) bits.push(`<div class="popover-aids">${aidBits.join('')}</div>`);
   if (data.pronunciation_note) bits.push(`<div class="popover-pron-note">${escapeHtml(data.pronunciation_note)}</div>`);
@@ -519,15 +525,16 @@ export async function explainPassage(text, sentence, anchor, options = {}) {
   if (slug) reqBody.slug = slug;
   if (pairId) reqBody.pair = pairId;
 
+  const mdPair = options?.pair || null;
   await runPopoverStream({
     url: '/api/explain/stream',
     body: reqBody,
     anchor,
-    onFrame(acc) { const out = $('#pop-explain-out'); if (out) out.innerHTML = mdBlock(acc); },
+    onFrame(acc) { const out = $('#pop-explain-out'); if (out) out.innerHTML = mdBlock(acc, mdPair); },
     onFinish(payload, acc) {
       const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
       const out = $('#pop-explain-out');
-      if (out) out.innerHTML = mdBlock(finalText);
+      if (out) out.innerHTML = mdBlock(finalText, mdPair);
       setPopoverBusy(false);
       placePopover($('#popover'), anchor);
       announce('Grammar explanation ready.');

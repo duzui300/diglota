@@ -9,6 +9,7 @@ import { applyThemeToDocument } from '../lib/theme.js';
 import {
   baseCode,
   baseName,
+  getAllSupportedPairs,
   getAvailablePairs,
   getAvailableProfiles,
   getLanguagePair,
@@ -152,6 +153,52 @@ function glossWordLabelOf(glossEl) {
   return '';
 }
 
+export const ADAPTIVE_GLOSS_TITLE = 'Known word — hover or tap to peek';
+
+export function adaptiveGlossTriggerAttrs(wordLabel = '', expanded = false) {
+  const cleanLabel = String(wordLabel || '').trim();
+  return {
+    tabindex: '0',
+    role: 'button',
+    'aria-expanded': String(Boolean(expanded)),
+    'aria-label': cleanLabel ? `Toggle gloss for ${cleanLabel}` : 'Toggle gloss',
+    title: ADAPTIVE_GLOSS_TITLE,
+  };
+}
+
+export function adaptiveGlossTriggerAttrString(wordLabel = '', expanded = false) {
+  const attrs = adaptiveGlossTriggerAttrs(wordLabel, expanded);
+  return Object.entries(attrs)
+    .map(([name, value]) => ` ${name}="${escapeHtml(value)}"`)
+    .join('');
+}
+
+export function applyAdaptiveGlossTrigger(glossEl, active, wordLabel = '') {
+  if (!glossEl) return;
+  if (active) {
+    const resolvedLabel = String(wordLabel || '').trim() || glossWordLabelOf(glossEl);
+    const expanded = Boolean(
+      glossEl.classList?.contains?.('gloss-peek') || glossEl.classList?.contains?.('aid-peek'),
+    );
+    const attrs = adaptiveGlossTriggerAttrs(resolvedLabel, expanded);
+    for (const [name, value] of Object.entries(attrs)) {
+      setAttrIfChanged(glossEl, name, value);
+    }
+    return;
+  }
+  removeAttrIfPresent(glossEl, 'tabindex');
+  removeAttrIfPresent(glossEl, 'role');
+  removeAttrIfPresent(glossEl, 'aria-expanded');
+  removeAttrIfPresent(glossEl, 'aria-label');
+  removeAttrIfPresent(glossEl, 'title');
+  if (glossEl.classList?.contains?.('gloss-peek')) {
+    glossEl.classList.remove('gloss-peek');
+  }
+  if (glossEl.classList?.contains?.('aid-peek')) {
+    glossEl.classList.remove('aid-peek');
+  }
+}
+
 export function syncAdaptiveGlossTriggers(root = typeof document !== 'undefined' ? document : null) {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : null;
@@ -159,28 +206,7 @@ export function syncAdaptiveGlossTriggers(root = typeof document !== 'undefined'
   const selector = root.id === 'prose' ? '.gloss.gloss-known' : '#prose .gloss.gloss-known';
 
   root.querySelectorAll(selector).forEach((glossEl) => {
-    if (adaptive) {
-      const wordLabel = glossWordLabelOf(glossEl);
-      const expanded = String(Boolean(glossEl.classList?.contains?.('gloss-peek') || glossEl.classList?.contains?.('aid-peek')));
-      const label = wordLabel ? `Toggle gloss for ${wordLabel}` : 'Toggle gloss';
-      setAttrIfChanged(glossEl, 'tabindex', '0');
-      setAttrIfChanged(glossEl, 'role', 'button');
-      setAttrIfChanged(glossEl, 'aria-expanded', expanded);
-      setAttrIfChanged(glossEl, 'aria-label', label);
-      setAttrIfChanged(glossEl, 'title', 'Known word — hover or tap to peek');
-    } else {
-      removeAttrIfPresent(glossEl, 'tabindex');
-      removeAttrIfPresent(glossEl, 'role');
-      removeAttrIfPresent(glossEl, 'aria-expanded');
-      removeAttrIfPresent(glossEl, 'aria-label');
-      removeAttrIfPresent(glossEl, 'title');
-      if (glossEl.classList?.contains?.('gloss-peek')) {
-        glossEl.classList.remove('gloss-peek');
-      }
-      if (glossEl.classList?.contains?.('aid-peek')) {
-        glossEl.classList.remove('aid-peek');
-      }
-    }
+    applyAdaptiveGlossTrigger(glossEl, adaptive);
   });
 
   const proseEl = root.id === 'prose'
@@ -365,19 +391,35 @@ function syncProfileSelects(availableProfiles, availablePairs, activePair) {
   targetSelect.dataset.current = targetCode();
 }
 
-function syncPairSwitcher(availablePairs, activePair) {
+function renderPairSwitcherOptions(pairs) {
+  const groups = new Map();
+  for (const pair of pairs) {
+    if (!pair?.id) continue;
+    const baseKey = String(pair.base?.code || '').toLowerCase() || pair.id;
+    const baseLabel = pair.base?.name ? String(pair.base.name).trim() : baseKey.toUpperCase();
+    if (!groups.has(baseKey)) groups.set(baseKey, { label: baseLabel, items: [] });
+    groups.get(baseKey).items.push(pair);
+  }
+  const renderOpt = (p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`;
+  if (groups.size <= 1) {
+    return pairs.map(renderOpt).join('');
+  }
+  return [...groups.values()]
+    .map((group) => `<optgroup label="From ${escapeHtml(group.label)}">${group.items.map(renderOpt).join('')}</optgroup>`)
+    .join('');
+}
+
+function syncPairSwitcher(supportedPairs, activePair) {
   const switcher = document.getElementById('pair-switcher');
   if (!switcher) return;
 
-  const pairs = availablePairs.length ? [...availablePairs] : [activePair];
+  const pairs = supportedPairs.length ? [...supportedPairs] : [activePair];
   if (activePair?.id && !pairs.some((p) => p && p.id === activePair.id)) {
     pairs.push(activePair);
   }
   const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
   if (switcher.dataset.pairs !== desired) {
-    switcher.innerHTML = pairs
-      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`)
-      .join('');
+    switcher.innerHTML = renderPairSwitcherOptions(pairs);
     switcher.dataset.pairs = desired;
   }
   switcher.value = activePair.id;
@@ -388,6 +430,7 @@ export function syncLanguageLabels() {
   const activePair = getLanguagePair();
   const readerPair = getEffectiveReadingAidPair() || activePair;
   const availablePairs = getAvailablePairs();
+  const supportedPairs = getAllSupportedPairs();
   const availableProfiles = getAvailableProfiles();
 
   if (document.documentElement) {
@@ -401,7 +444,7 @@ export function syncLanguageLabels() {
 
   syncModeButtonLabels(bName, tName);
   syncProfileSelects(availableProfiles, availablePairs, activePair);
-  syncPairSwitcher(availablePairs, activePair);
+  syncPairSwitcher(supportedPairs, activePair);
 }
 
 registerShellHooks({

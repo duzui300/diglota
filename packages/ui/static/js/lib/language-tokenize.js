@@ -1,9 +1,8 @@
-import { escapeHtml, escapeRegExp, fold } from './dom.js';
+import { escapeRegExp, fold } from './dom.js';
 import {
   getLanguagePair,
   onLanguagePairChange,
   targetCode,
-  targetTextAttrs,
   ttsProfile,
 } from './language-state.js';
 
@@ -21,21 +20,27 @@ const SCRIPT_PATTERNS = {
 };
 
 const NON_SPACED_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const HANGUL_CHAR_RE = /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/;
-const MIXED_SCRIPT_TOKEN_RE = /([\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf\u3005\u30fc]+|[\p{Script=Latin}\p{N}]+(?:['’-][\p{Script=Latin}\p{N}]+)*|\s+|[^\s\p{L}\p{N}]+|[\p{L}\p{N}]+)/gu;
-export const TRIM_PUNCT_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+export const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/;
+const MIXED_SCRIPT_TOKEN_RE = /([\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf\u3005\u30fc]+|[\p{Script=Latin}\p{N}\p{M}]+(?:['’-][\p{Script=Latin}\p{N}\p{M}]+)*|\s+|[^\s\p{L}\p{N}\p{M}]+|[\p{L}\p{N}\p{M}]+)/gu;
+export const TRIM_PUNCT_RE = /^[^\p{L}\p{N}\p{M}]+|[^\p{L}\p{N}\p{M}]+$/gu;
 
-export const SENTENCE_END = /(?:[.!?…]["'”’)\]]*|[。！？][」』”’"')】）\]]*)\s*$/;
-const SENTENCE_BOUNDARY_RE = /(?<cjk>[。！？]+[」』"”'’)\]]*)|(?<latin>[.!?…]+["”'’)\]]*)(?=\s+|$)/gu;
+export const SENTENCE_END = /(?:[.!?…؟؛।॥]["'”’)\]]*|[。！？][」』”’"')】）\]]*)\s*$/;
+const DEFAULT_SPACED_SENTENCE_END = '[.!?…؟؛।॥]+["”\'’)\\]]*';
+const SENTENCE_BOUNDARY_RE = /(?<cjk>[。！？]+[」』"”'’)\]]*)|(?<latin>[.!?…؟؛।॥]+["”'’)\]]*)(?=\s+|$)/gu;
 const INITIAL_ABBREV_RE = /(?:^|[^\p{L}\p{N}_])[A-Z]\.$/u;
 
 let cachedAbbrevMatcher = undefined;
+let cachedSentenceBoundaryRe = undefined;
 let cachedTargetStopwords = null;
+let cachedSelectionMatcher = undefined;
+const selectionMatcherByPair = new WeakMap();
 const segmenterCache = new Map();
 
 onLanguagePairChange(() => {
   cachedAbbrevMatcher = undefined;
+  cachedSentenceBoundaryRe = undefined;
   cachedTargetStopwords = null;
+  cachedSelectionMatcher = undefined;
 });
 
 function getWordSegmenter(locale) {
@@ -110,16 +115,47 @@ function getAbbrevMatcher(pair = getLanguagePair()) {
   ]);
 }
 
+function buildSentenceBoundaryRe(pair) {
+  const patterns = [];
+  const seen = new Set();
+  for (const profile of [pair?.base, pair?.target]) {
+    const raw = typeof profile?.sentence_end_pattern === 'string' ? profile.sentence_end_pattern.trim() : '';
+    if (!raw || seen.has(raw) || raw.includes('。')) continue;
+    seen.add(raw);
+    patterns.push(raw);
+  }
+  if (!patterns.length) return SENTENCE_BOUNDARY_RE;
+  const spaced = [DEFAULT_SPACED_SENTENCE_END, ...patterns].map((p) => `(?:${p})`).join('|');
+  try {
+    return new RegExp(`(?<cjk>[。！？]+[」』"”'’)\\]]*)|(?<latin>${spaced})(?=\\s+|$)`, 'gu');
+  } catch {
+    return SENTENCE_BOUNDARY_RE;
+  }
+}
+
+function getSentenceBoundaryRe(pair = getLanguagePair()) {
+  const active = getLanguagePair();
+  const p = pair || active;
+  if (p === active) {
+    if (cachedSentenceBoundaryRe === undefined) {
+      cachedSentenceBoundaryRe = buildSentenceBoundaryRe(active);
+    }
+    return cachedSentenceBoundaryRe;
+  }
+  return buildSentenceBoundaryRe(p);
+}
+
 export function splitSentencePieces(text, pair = getLanguagePair()) {
   const source = String(text ?? '');
   if (!source) return [];
   if (!source.trim()) return [source];
 
   const isAbbrev = getAbbrevMatcher(pair);
+  const boundaryRe = getSentenceBoundaryRe(pair);
   const sentences = [];
   let start = 0;
-  SENTENCE_BOUNDARY_RE.lastIndex = 0;
-  for (const match of source.matchAll(SENTENCE_BOUNDARY_RE)) {
+  boundaryRe.lastIndex = 0;
+  for (const match of source.matchAll(boundaryRe)) {
     const end = match.index + match[0].length;
     if (match.groups?.latin !== undefined && isAbbrev) {
       const candidate = source.slice(start, end).trimEnd();
@@ -145,6 +181,13 @@ export function isNonSpacedProfile(profile, text = '') {
 
 export function isNonSpacedRole(role = 'target', text = '', pair = getLanguagePair()) {
   return isNonSpacedProfile(ttsProfile(role, pair), text);
+}
+
+export function hasNonSpacedOrHangul(profile, text = '') {
+  return isNonSpacedProfile(profile, text)
+    || profile?.script === 'hangul'
+    || SCRIPT_PATTERNS.hangul.test(text)
+    || NON_SPACED_CHAR_RE.test(text);
 }
 
 function mapRawTokens(parts) {
@@ -179,11 +222,58 @@ export function splitTargetTokens(text, pair = getLanguagePair()) {
     return mapRawTokens(raw.match(MIXED_SCRIPT_TOKEN_RE) || [raw]);
   }
 
-  if (p.target.script === 'hangul' || HANGUL_CHAR_RE.test(raw) || NON_SPACED_CHAR_RE.test(raw)) {
+  if (hasNonSpacedOrHangul(p.target, raw)) {
     return mapRawTokens(raw.match(MIXED_SCRIPT_TOKEN_RE) || [raw]);
   }
 
   return mapRawTokens(raw.split(/(\s+)/));
+}
+
+export function tokensFromOffsets(text, offsets, runOffset = 0, runLength = null) {
+  if (!Array.isArray(offsets)) return null;
+  const raw = String(text ?? '');
+  if (
+    runOffset === 0
+    && offsets.length > 0
+    && typeof offsets[0] === 'object'
+    && offsets[0] !== null
+    && !Array.isArray(offsets[0])
+    && 'text' in offsets[0]
+    && 'isWord' in offsets[0]
+  ) {
+    return offsets;
+  }
+  const len = Number.isFinite(runLength) ? Math.max(0, Math.trunc(runLength)) : raw.length;
+  const valid = [];
+  for (const entry of offsets) {
+    const rawStart = Array.isArray(entry) ? Number(entry[0]) : Number(entry?.start);
+    const rawEnd = Array.isArray(entry) ? Number(entry[1]) : Number(entry?.end);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue;
+    const relStart = Math.trunc(rawStart) - runOffset;
+    const relEnd = Math.trunc(rawEnd) - runOffset;
+    if (relEnd <= 0 || relStart >= len) continue;
+    const start = Math.max(0, relStart);
+    const end = Math.min(len, relEnd);
+    if (end > start) valid.push([start, end]);
+  }
+  valid.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  const out = [];
+  let cursor = 0;
+  for (const [start, end] of valid) {
+    if (start < cursor) continue;
+    if (start > cursor) {
+      out.push({ text: raw.slice(cursor, start), isWord: false, word: '' });
+    }
+    const slice = raw.slice(start, end);
+    const clean = slice.replace(TRIM_PUNCT_RE, '');
+    out.push({ text: slice, isWord: Boolean(clean), word: clean });
+    cursor = end;
+  }
+  if (cursor < raw.length) {
+    out.push({ text: raw.slice(cursor), isWord: false, word: '' });
+  }
+  return out;
 }
 
 export function tokenizeWords(text, role = 'target', pair = getLanguagePair()) {
@@ -205,145 +295,126 @@ export function tokenizeWords(text, role = 'target', pair = getLanguagePair()) {
       .map((part) => part.replace(TRIM_PUNCT_RE, ''))
       .filter(Boolean);
   }
-  return raw.split(/[\s/,(]+/)
+  if (hasNonSpacedOrHangul(profile, raw)) {
+    return (raw.match(MIXED_SCRIPT_TOKEN_RE) || [])
+      .map((part) => part.replace(TRIM_PUNCT_RE, ''))
+      .filter(Boolean);
+  }
+  return raw.split(/[\s/,(。、！？؟؛،।॥]+/)
     .map((w) => w.replace(TRIM_PUNCT_RE, ''))
     .filter(Boolean);
 }
 
-export function selectionTarget(text, pair = getLanguagePair()) {
-  const sample = String(text || '');
-  const p = pair || getLanguagePair();
-  const { target, base } = p;
+function buildSelectionMatcher(pair) {
+  const { target = {}, base = {} } = pair || {};
+  const hasDistinctScripts = Boolean(target.script && base.script && target.script !== base.script);
+  const hanOverlap = hasDistinctScripts
+    && ((target.script === 'cjk' && base.script === 'kana')
+      || (target.script === 'kana' && base.script === 'cjk'));
 
-  if (target.script && base.script && target.script !== base.script) {
-    const hanOverlap = (target.script === 'cjk' && base.script === 'kana')
-      || (target.script === 'kana' && base.script === 'cjk');
-    const targetRe = hanOverlap && target.script === 'kana'
-      ? SCRIPT_PATTERNS.kana_only
-      : SCRIPT_PATTERNS[target.script];
-    const baseRe = hanOverlap && base.script === 'kana'
-      ? SCRIPT_PATTERNS.kana_only
-      : SCRIPT_PATTERNS[base.script];
-    const hasTarget = Boolean(targetRe && targetRe.test(sample));
-    const hasBase = Boolean(baseRe && baseRe.test(sample));
-    if (hanOverlap) {
-      const hasKana = SCRIPT_PATTERNS.kana_only.test(sample);
-      if (hasKana) return target.script === 'kana' ? base.name : target.name;
-      return target.script === 'cjk' ? base.name : target.name;
-    }
-    if (hasTarget && !hasBase) return base.name;
-    if (hasBase && !hasTarget) return target.name;
-    if (hasTarget && hasBase) {
-      const targetCount = (sample.match(new RegExp(targetRe.source, 'g')) || []).length;
-      const baseCount = (sample.match(new RegExp(baseRe.source, 'g')) || []).length;
-      return targetCount >= baseCount ? base.name : target.name;
-    }
-    return target.name;
+  if (hanOverlap) {
+    return {
+      mode: 'hanOverlap',
+      targetName: target.name,
+      baseName: base.name,
+      targetScript: target.script,
+    };
+  }
+
+  if (hasDistinctScripts) {
+    const targetRe = SCRIPT_PATTERNS[target.script] || null;
+    const baseRe = SCRIPT_PATTERNS[base.script] || null;
+    return {
+      mode: 'script',
+      targetName: target.name,
+      baseName: base.name,
+      targetRe,
+      baseRe,
+      targetCountRe: targetRe ? new RegExp(targetRe.source, 'g') : null,
+      baseCountRe: baseRe ? new RegExp(baseRe.source, 'g') : null,
+    };
   }
 
   const targetAccentSet = new Set([...String(target.accent_chars || '')]);
   const baseAccentSet = new Set([...String(base.accent_chars || '')]);
   const targetOnlyAccents = [...targetAccentSet].filter((ch) => !baseAccentSet.has(ch)).join('');
   const baseOnlyAccents = [...baseAccentSet].filter((ch) => !targetAccentSet.has(ch)).join('');
-
-  const hasTargetOnlyAccent = Boolean(targetOnlyAccents && new RegExp(`[${escapeRegExp(targetOnlyAccents)}]`).test(sample));
-  const hasBaseOnlyAccent = Boolean(baseOnlyAccents && new RegExp(`[${escapeRegExp(baseOnlyAccents)}]`).test(sample));
-  if (hasTargetOnlyAccent && !hasBaseOnlyAccent) return base.name;
-  if (hasBaseOnlyAccent && !hasTargetOnlyAccent) return target.name;
+  const targetAccentRe = targetOnlyAccents ? new RegExp(`[${escapeRegExp(targetOnlyAccents)}]`) : null;
+  const baseAccentRe = baseOnlyAccents ? new RegExp(`[${escapeRegExp(baseOnlyAccents)}]`) : null;
 
   const baseSet = new Set((base.stopwords || []).map((w) => fold(w)));
   const cues = (Array.isArray(target.stopwords) ? target.stopwords : []).filter((w) => w && !baseSet.has(fold(w)));
-  if (cues.length) {
-    const cuePattern = cues.map((w) => escapeRegExp(w)).join('|');
-    const cueRe = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?:${cuePattern})(?![\\p{L}\\p{N}\\p{M}])`, 'iu');
-    if (cueRe.test(sample)) return base.name;
-  }
-  return target.name;
+  const cueRe = cues.length
+    ? new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?:${cues.map((w) => escapeRegExp(w)).join('|')})(?![\\p{L}\\p{N}\\p{M}])`, 'iu')
+    : null;
+
+  return {
+    mode: 'sameScript',
+    targetName: target.name,
+    baseName: base.name,
+    targetAccentRe,
+    baseAccentRe,
+    cueRe,
+  };
 }
 
-export function blankOut(sentence, term) {
+function getSelectionMatcher(pair = getLanguagePair()) {
   const active = getLanguagePair();
-  const text = String(sentence ?? '');
-  const targetTerm = String(term ?? '').trim();
-  if (!text || !targetTerm) return null;
-
-  if (isNonSpacedProfile(active.target, targetTerm) || HANGUL_CHAR_RE.test(targetTerm) || NON_SPACED_CHAR_RE.test(targetTerm)) {
-    const cleanTerm = targetTerm.replace(TRIM_PUNCT_RE, '');
-    if (cleanTerm && text.includes(cleanTerm)) {
-      return { sentence: text.replace(cleanTerm, '_____'), kind: cleanTerm.includes(' ') ? 'phrase' : 'word' };
+  const p = pair || active;
+  if (p === active) {
+    if (cachedSelectionMatcher === undefined) {
+      cachedSelectionMatcher = buildSelectionMatcher(active);
     }
-    const tokens = tokenizeWords(targetTerm, 'target');
-    if (tokens.length >= 2) {
-      const pattern = new RegExp(`(${escapeRegExp(tokens[0])}[^。！？.!?]{0,24}?${escapeRegExp(tokens[tokens.length - 1])})`, 'u');
-      if (pattern.test(text)) return { sentence: text.replace(pattern, '_____'), kind: 'phrase' };
+    return cachedSelectionMatcher;
+  }
+  if (p && typeof p === 'object') {
+    let matcher = selectionMatcherByPair.get(p);
+    if (!matcher) {
+      matcher = buildSelectionMatcher(p);
+      selectionMatcherByPair.set(p, matcher);
     }
-    for (const candidate of tokens) {
-      if (text.includes(candidate)) return { sentence: text.replace(candidate, '_____'), kind: 'word' };
-    }
-    return null;
+    return matcher;
   }
+  return buildSelectionMatcher(p);
+}
 
-  const clean = (word) => word.replace(/[.,;:!?¡¿"“”]/g, '');
-  const trimmedTerm = clean(targetTerm).trim();
-  const exactTermPattern = trimmedTerm
-    ? new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${trimmedTerm.split(/\s+/).map(escapeRegExp).join('\\s+')})(?![\\p{L}\\p{N}\\p{M}])`, 'iu')
-    : null;
-  if (exactTermPattern && exactTermPattern.test(text)) {
-    return { sentence: text.replace(exactTermPattern, '_____'), kind: trimmedTerm.includes(' ') ? 'phrase' : 'word' };
+function matchSelectionByScript(sample, matcher) {
+  if (matcher.mode === 'hanOverlap') {
+    const hasKana = SCRIPT_PATTERNS.kana_only.test(sample);
+    if (hasKana) return matcher.targetScript === 'kana' ? matcher.baseName : matcher.targetName;
+    return matcher.targetScript === 'cjk' ? matcher.baseName : matcher.targetName;
   }
-
-  const words = targetTerm.split(/[\s/,(]+/).map(clean).filter(Boolean);
-  const stopwords = getTargetStopwordSet(active);
-  const content = words.filter((w) => w.length >= 2 && !stopwords.has(fold(w)));
-
-  if (content.length >= 2) {
-    const first = content[0];
-    const last = content[content.length - 1];
-    const firstPart = first.length >= 4
-      ? `${escapeRegExp(first.slice(0, Math.max(4, first.length - 2)))}[^\\s.,;:!?。！？]*`
-      : escapeRegExp(first);
-    const lastPart = last.length >= 4
-      ? `${escapeRegExp(last.slice(0, Math.max(4, last.length - 2)))}[^\\s.,;:!?。！？]*`
-      : `${escapeRegExp(last)}(?![\\p{L}\\p{N}\\p{M}])`;
-    const pattern = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${firstPart}[^.!?。！？]{0,42}?${lastPart})`, 'iu');
-    if (pattern.test(text)) return { sentence: text.replace(pattern, '_____'), kind: 'phrase' };
+  const hasTarget = Boolean(matcher.targetRe && matcher.targetRe.test(sample));
+  const hasBase = Boolean(matcher.baseRe && matcher.baseRe.test(sample));
+  if (hasTarget && !hasBase) return matcher.baseName;
+  if (hasBase && !hasTarget) return matcher.targetName;
+  if (hasTarget && hasBase) {
+    const targetCount = (sample.match(matcher.targetCountRe) || []).length;
+    const baseCount = (sample.match(matcher.baseCountRe) || []).length;
+    return targetCount >= baseCount ? matcher.baseName : matcher.targetName;
   }
+  return matcher.targetName;
+}
 
-  const candidates = content.length ? content : [...words].sort((a, b) => b.length - a.length);
-  for (const candidate of candidates) {
-    const exactRe = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(candidate)})(?![\\p{L}\\p{N}\\p{M}])`, 'iu');
-    if (exactRe.test(text)) return { sentence: text.replace(exactRe, '_____'), kind: 'word' };
-    if (candidate.length < 4) continue;
-    const head = candidate.slice(0, Math.max(4, candidate.length - 2));
-    const stemRe = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapeRegExp(head)}[^\\s.,;:!?。！？]*)`, 'iu');
-    if (stemRe.test(text)) return { sentence: text.replace(stemRe, '_____'), kind: 'word' };
-  }
+function matchSelectionByAccent(sample, matcher) {
+  const hasTargetOnlyAccent = Boolean(matcher.targetAccentRe && matcher.targetAccentRe.test(sample));
+  const hasBaseOnlyAccent = Boolean(matcher.baseAccentRe && matcher.baseAccentRe.test(sample));
+  if (hasTargetOnlyAccent && !hasBaseOnlyAccent) return matcher.baseName;
+  if (hasBaseOnlyAccent && !hasTargetOnlyAccent) return matcher.targetName;
   return null;
 }
 
-export function dictionaryForm(card) {
-  const lemma = String((card && card.lemma) || '').trim();
-  const term = String((card && card.term) || '').trim();
-  if (!lemma || !term || foldForCompare(lemma) === foldForCompare(term)) return '';
-  const label = String((card && card.pos) || '').toLowerCase() === 'verb' ? 'infinitive' : 'dictionary form';
-  return `<div class="form-of">${escapeHtml(label)} <b ${targetTextAttrs()}>${escapeHtml(lemma)}</b></div>`;
+function matchSelectionByStopword(sample, matcher) {
+  return matcher.cueRe && matcher.cueRe.test(sample) ? matcher.baseName : null;
 }
 
-export function highlightIn(sentence, term) {
-  const active = getLanguagePair();
-  const raw = String(sentence ?? '');
-  const head = String(term ?? '').trim().split(/\s+/)[0] || '';
-  const stem = head.replace(TRIM_PUNCT_RE, '');
-  if (!stem) return escapeHtml(raw);
-
-  const escapedStem = escapeRegExp(stem);
-  const pattern = isNonSpacedProfile(active.target, stem) || HANGUL_CHAR_RE.test(stem) || NON_SPACED_CHAR_RE.test(stem)
-    ? new RegExp(`(${escapedStem})`, 'iu')
-    : new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${escapedStem}[\\p{L}\\p{M}]*)`, 'iu');
-
-  const match = pattern.exec(raw);
-  if (!match) return escapeHtml(raw);
-  const start = match.index;
-  const end = start + match[0].length;
-  return `${escapeHtml(raw.slice(0, start))}<b>${escapeHtml(match[0])}</b>${escapeHtml(raw.slice(end))}`;
+export function selectionTarget(text, pair = getLanguagePair()) {
+  const sample = String(text || '');
+  const matcher = getSelectionMatcher(pair);
+  if (matcher.mode === 'hanOverlap' || matcher.mode === 'script') {
+    return matchSelectionByScript(sample, matcher);
+  }
+  return matchSelectionByAccent(sample, matcher)
+    || matchSelectionByStopword(sample, matcher)
+    || matcher.targetName;
 }

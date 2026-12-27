@@ -1,4 +1,4 @@
-import { $, clearFieldError, escapeHtml, setFieldError } from './vendor/dom.js';
+import { $, clearFieldError, setFieldError } from './vendor/dom.js';
 import { runFocusPreservingAction } from './vendor/busy-action.js';
 import {
   clearRecentErrors,
@@ -6,11 +6,13 @@ import {
   installGlobalErrorHandlers,
   logError,
   logWarn,
+  renderDiagnosticsListHtml,
 } from './vendor/diag.js';
 import { THEME_STORAGE_KEY, applyThemeToDocument, resolveTheme } from './vendor/theme.js';
+import { STORAGE_KEYS } from './lib/contracts.js';
 import { discoverServer, normalizeServerUrl, probeServer } from './lib/server.js';
 
-export const STORAGE_SERVER_KEY = 'diglota.serverUrl';
+export const STORAGE_SERVER_KEY = STORAGE_KEYS.serverUrl;
 export const STORAGE_THEME_KEY = THEME_STORAGE_KEY;
 
 export function resolveExtensionId(chromeApi) {
@@ -77,30 +79,7 @@ export function createOptionsController({
     }
     const listEl = query('#diag-list');
     if (!listEl) return;
-    if (!entries.length) {
-      listEl.innerHTML = '<p class="small muted" style="margin:0">No recent errors recorded.</p>';
-      return;
-    }
-    const itemsHtml = [...entries].reverse().map((entry) => {
-      let time = '';
-      try { time = new Date(entry.ts).toISOString().slice(11, 19); } catch { time = ''; }
-      const level = entry.level === 'error' ? 'error' : 'warn';
-      const scope = entry.scope || 'extension';
-      const message = entry.message || '';
-      const errMsg = entry.error?.message && entry.error.message !== message ? entry.error.message : '';
-      const reqId = entry.error?.requestId || '';
-      return `
-        <li class="diag-item">
-          <div class="diag-meta">
-            <span class="diag-badge ${level === 'error' ? 'err' : ''}">${escapeHtml(level)}</span>
-            <strong>${escapeHtml(scope)}</strong>
-            ${time ? `<span class="small muted">${escapeHtml(time)}</span>` : ''}
-            ${reqId ? `<code>req:${escapeHtml(reqId)}</code>` : ''}
-          </div>
-          <div>${escapeHtml(message)}${errMsg ? ` — <span class="muted">${escapeHtml(errMsg)}</span>` : ''}</div>
-        </li>`;
-    }).join('');
-    listEl.innerHTML = `<ul class="diag-items">${itemsHtml}</ul>`;
+    listEl.innerHTML = renderDiagnosticsListHtml(entries, { defaultScope: 'extension' });
   }
 
   async function handleSave() {

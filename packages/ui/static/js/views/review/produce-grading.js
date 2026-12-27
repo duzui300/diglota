@@ -52,15 +52,23 @@ export function foldProduceForCompare(text, pair = null, { isReading = false } =
   return foldForCompare(text, pair);
 }
 
-export function evaluateProduceAnswer(answer, card, pair = null) {
+export function evaluateProduceAnswer(answer, card, pair = null, options = null) {
   const activePair = pair || getLanguagePair();
+  const expectedSurface = typeof options === 'string'
+    ? options
+    : (options?.expectedSurface ?? options?.surface ?? card?.expectedSurface ?? card?.surface ?? null);
   const normAnswer = normalizeProduceAnswer(answer);
   if (!normAnswer) return { kind: 'empty' };
   const normTerm = normalizeProduceAnswer(card?.term);
   const normLemma = normalizeProduceAnswer(card?.lemma);
+  const normSurface = normalizeProduceAnswer(expectedSurface);
   const normReading = normalizeProduceAnswer(card?.reading);
 
-  if (normAnswer === normTerm || (Boolean(normLemma) && normAnswer === normLemma)) {
+  if (
+    normAnswer === normTerm
+    || (Boolean(normLemma) && normAnswer === normLemma)
+    || (Boolean(normSurface) && normAnswer === normSurface)
+  ) {
     return { kind: 'exact' };
   }
   if (Boolean(normReading)) {
@@ -73,7 +81,8 @@ export function evaluateProduceAnswer(answer, card, pair = null) {
   }
   const foldedAnswer = foldProduceForCompare(normAnswer, activePair);
   const foldedMatch = foldedAnswer === foldProduceForCompare(normTerm, activePair)
-    || (Boolean(normLemma) && foldedAnswer === foldProduceForCompare(normLemma, activePair));
+    || (Boolean(normLemma) && foldedAnswer === foldProduceForCompare(normLemma, activePair))
+    || (Boolean(normSurface) && foldedAnswer === foldProduceForCompare(normSurface, activePair));
   if (foldedMatch) {
     return { kind: 'close' };
   }

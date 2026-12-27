@@ -1,6 +1,7 @@
 /**
  * Compatibility facade re-exporting language-pair state, morphological
- * stemming, browser voice preferences/scoring, and text tokenization helpers.
+ * stemming, browser voice preferences/scoring, text tokenization, and
+ * study-text helpers.
  */
 
 export {
@@ -12,6 +13,8 @@ export {
   baseName,
   baseTextAttrs,
   ensureLanguagePairDetails,
+  findPairById,
+  getAllSupportedPairs,
   getAvailablePairs,
   getAvailableProfiles,
   getLanguagePair,
@@ -20,8 +23,10 @@ export {
   isTargetLang,
   isWordSpaced,
   loadLanguagePair,
+  minSourceLength,
   minStemLength,
   minWordLength,
+  onLanguagePairChange,
   pairLabel,
   proseDirection,
   resetFullProfileCache,
@@ -65,15 +70,21 @@ export {
 } from './speech-voices.js';
 
 export {
+  KANJI_CHAR_RE,
   SENTENCE_END,
-  blankOut,
-  dictionaryForm,
+  TRIM_PUNCT_RE,
   foldForCompare,
-  highlightIn,
   isNonSpacedProfile,
   isNonSpacedRole,
   selectionTarget,
   splitSentencePieces,
   splitTargetTokens,
   tokenizeWords,
+  tokensFromOffsets,
 } from './language-tokenize.js';
+
+export {
+  blankOut,
+  dictionaryForm,
+  highlightIn,
+} from './study-text.js';

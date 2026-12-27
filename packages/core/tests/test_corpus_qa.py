@@ -291,4 +291,66 @@ This article is written almost entirely in English so that its parsed target rat
     assert any("declared target ratio" in e for e in report.errors), report.errors
 
 
+PRIORITIZED_COMPOSED_STARTER_PAIRS = (
+    "es-en",
+    "fr-en",
+    "de-en",
+    "ja-en",
+    "ko-en",
+    "zh-en",
+    "ko-ja",
+    "ja-zh",
+    "zh-ja",
+    "ko-zh",
+    "zh-ko",
+)
+
+
+def test_library_catalogue_covers_prioritized_composed_starter_pairs(tmp_path):
+    lib = Library(corpus_dir(), tmp_path)
+    starter_ids = set(lib.starter_pair_ids())
+    for pair_id in PRIORITIZED_COMPOSED_STARTER_PAIRS:
+        assert pair_id in starter_ids, f"{pair_id} missing from Library.starter_pair_ids()"
+        cat = lib.catalogue([], {}, pair_id=pair_id)
+        assert len(cat) >= 3, f"{pair_id} expected at least 3 starter lessons, got {len(cat)}"
+        levels = {item["level"] for item in cat}
+        assert {"A1", "A2", "B1"}.issubset(levels), f"{pair_id} missing CEFR levels: {levels}"
+
+
+def test_offline_lexicon_and_status_starter_pairs_for_composed_pairs(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.lexicon import LexiconManager
+    from app.server import app
+
+    lex = LexiconManager(ROOT / "lexicons")
+    sample_probes = {
+        "es-en": "coffee",
+        "fr-en": "morning",
+        "de-en": "house",
+        "ja-en": "book",
+        "ko-en": "water",
+        "zh-en": "time",
+        "ko-ja": "駅",
+        "ja-zh": "咖啡",
+        "zh-ja": "本",
+        "ko-zh": "时间",
+        "zh-ko": "커피",
+    }
+    for pair_id, probe in sample_probes.items():
+        pair = get_pair(pair_id)
+        entry = lex.lookup(probe, pair=pair)
+        assert entry is not None, f"Offline lexicon lookup returned None for {pair_id} ({probe})"
+
+    monkeypatch.setenv("DIGLOT_DATA", str(tmp_path))
+    with TestClient(app) as client:
+        resp = client.get("/api/status")
+    assert resp.status_code == 200
+    payload = resp.json()
+    starter_pairs = set(payload.get("starter_pairs") or [])
+    for pair_id in PRIORITIZED_COMPOSED_STARTER_PAIRS:
+        assert pair_id in starter_pairs, f"{pair_id} missing from /api/status starter_pairs"
+
+
+
 

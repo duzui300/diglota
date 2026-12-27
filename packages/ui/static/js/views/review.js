@@ -1,4 +1,5 @@
 import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
@@ -40,6 +41,22 @@ let renderGeneration = 0;
 const reviewFetch = createRouteFetchGuard();
 let session = createSession([]);
 let requeueTimer = null;
+let activeProduceCloze = null;
+
+function inferBlankSurface(context, blankedSentence) {
+  const full = String(context ?? '');
+  const blanked = String(blankedSentence ?? '');
+  const marker = '_____';
+  const idx = blanked.indexOf(marker);
+  if (!full || idx === -1) return null;
+  const prefix = blanked.slice(0, idx);
+  const suffix = blanked.slice(idx + marker.length);
+  if (full.startsWith(prefix) && full.endsWith(suffix) && full.length >= prefix.length + suffix.length) {
+    const extracted = full.slice(prefix.length, full.length - suffix.length).trim();
+    if (extracted) return extracted;
+  }
+  return null;
+}
 
 function clearRequeueTimer() {
   if (requeueTimer !== null) {
@@ -118,11 +135,13 @@ function onReviewKeydown(event) {
 }
 
 function updateHeaderControls() {
+  const submitting = session.phase === 'submitting';
   const undoBtn = $('#review-undo');
   if (undoBtn) {
     undoBtn.hidden = !session.lastAction;
-    undoBtn.disabled = session.phase === 'submitting';
+    setAriaDisabled(undoBtn, submitting, { busy: submitting });
   }
+  $$('#card-grades button').forEach((btn) => setAriaDisabled(btn, submitting, { busy: submitting }));
   const practiceBadge = $('#review-practice-badge');
   if (practiceBadge) practiceBadge.hidden = !session.practice;
   const countEl = $('#review-count');
@@ -147,6 +166,7 @@ export async function viewReview() {
       onCleanup: () => {
         document.removeEventListener?.('keydown', onReviewKeydown);
         renderGeneration += 1;
+        activeProduceCloze = null;
         clearRequeueTimer();
         cancelSpeech();
       },
@@ -187,7 +207,11 @@ export async function viewReview() {
     reviewAutoAudio = event.target.checked;
     store.set('reviewAutoAudio', reviewAutoAudio);
   });
-  $('#review-undo').addEventListener('click', () => undoLastReview());
+  const undoBtn = $('#review-undo');
+  undoBtn.addEventListener('click', () => {
+    if (isAriaDisabled(undoBtn)) return;
+    undoLastReview();
+  });
 
   document.addEventListener?.('keydown', onReviewKeydown);
   renderCard({ passiveAutoAudio: true });
@@ -260,6 +284,10 @@ function upgradeClozeFromTutor(card, generation) {
     if (!res?.sentence?.includes('_____')) return;
     const host = $('#produce-prompt');
     if (!host) return;
+    const surface = typeof res.surface === 'string' && res.surface.trim()
+      ? res.surface.trim()
+      : inferBlankSurface(card.context, res.sentence);
+    activeProduceCloze = { sentence: res.sentence, surface };
     host.className = 'cloze-sentence';
     setTargetLang(host);
     host.innerHTML = escapeHtml(res.sentence).replace('_____', '<span class="blank">_____</span>');
@@ -336,6 +364,7 @@ function renderCard({ focusPrimary = false, passiveAutoAudio = false } = {}) {
   if (!stage) return;
   renderGeneration += 1;
   const generation = renderGeneration;
+  activeProduceCloze = null;
 
   if (isSessionComplete(session)) {
     session.revealed = false;
@@ -350,6 +379,9 @@ function renderCard({ focusPrimary = false, passiveAutoAudio = false } = {}) {
 
   const isProduce = reviewMode === 'produce';
   const blank = isProduce && card.context ? blankOut(card.context, card.term) : null;
+  if (blank) {
+    activeProduceCloze = { sentence: blank.sentence, surface: blank.surface || null };
+  }
   stage.innerHTML = buildCardStageHtml(card, {
     isProduce, blank, langLabel: targetName(), index: session.index, total: session.queue.length, reviewAidMode,
   });
@@ -366,6 +398,23 @@ function lockProduceControls() {
 
 function renderProduceAnswer(card, { matchHtml = '', typedAnswer = '' } = {}) {
   session.revealed = true;
+  const promptHost = $('#produce-prompt');
+  if (promptHost && activeProduceCloze?.sentence?.includes('_____')) {
+    const filled = activeProduceCloze.surface
+      || inferBlankSurface(card.context, activeProduceCloze.sentence)
+      || card.term
+      || '';
+    if (filled) {
+      promptHost.innerHTML = escapeHtml(activeProduceCloze.sentence).replace(
+        '_____',
+        () => `<span class="blank is-filled">${escapeHtml(filled)}</span>`,
+      );
+    }
+  }
+  const contextHearBtn = $('#card-context-hear');
+  if (contextHearBtn && card.context) {
+    contextHearBtn.hidden = false;
+  }
   const typedHtml = typedAnswer
     ? `<div class="review-typed small muted">You typed: <strong ${targetTextAttrs()}>${escapeHtml(typedAnswer)}</strong></div>`
     : '';
@@ -389,7 +438,9 @@ function checkCloze(card) {
   const input = $('#cloze-answer');
   if (!input || input.disabled) return;
   const answer = input.value.trim();
-  const verdict = evaluateProduceAnswer(answer, card);
+  const expectedSurface = activeProduceCloze?.surface
+    || (activeProduceCloze?.sentence ? inferBlankSurface(card.context, activeProduceCloze.sentence) : null);
+  const verdict = evaluateProduceAnswer(answer, card, null, { expectedSurface });
   if (verdict.kind === 'empty') { toast('Write something first'); return; }
   lockProduceControls();
 
@@ -406,7 +457,10 @@ function checkCloze(card) {
 function renderGrades(card) {
   $('#card-grades').innerHTML = reviewGradesHtml(card, session.practice);
   $$('#card-grades button').forEach((button) =>
-    button.addEventListener('click', () => gradeCard(button.dataset.rating)));
+    button.addEventListener('click', () => {
+      if (isAriaDisabled(button)) return;
+      gradeCard(button.dataset.rating);
+    }));
   const answerEl = $('#card-answer');
   if (answerEl && typeof answerEl.focus === 'function') {
     try {
@@ -464,7 +518,6 @@ export async function gradeCard(rating) {
   if (!card) return;
 
   session.phase = 'submitting';
-  $$('#card-grades button').forEach((btn) => { btn.disabled = true; });
   updateHeaderControls();
 
   let response = null;
@@ -476,7 +529,6 @@ export async function gradeCard(rating) {
       });
     } catch (err) {
       session.phase = 'idle';
-      $$('#card-grades button').forEach((btn) => { btn.disabled = false; });
       updateHeaderControls();
       toast(err.message, 'err');
       return;

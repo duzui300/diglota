@@ -101,6 +101,7 @@ _ES_DERIVED_SUFFIXES = (
     "isimo", "isima",
     "ito", "ita", "illo", "illa",
     "ador", "adora", "edor", "ente", "ante",
+    "eria",
 )
 
 ES_HMM_WORDS = frozenset(
@@ -117,7 +118,8 @@ ES_HMM_WORDS = frozenset(
     nada nadie algo alguien tal tales pues sea sean fuera fuese siendo sido esta
     éste ésta aquello cuyo cuya cuyos cuyas ambos ambas cualquiera quienes quiera
     debía debia podría podria debería deberia había habia siendo hemos habéis
-    nuestros nuestras vuestro vuestra ellos ellas nosotros vosotros usted ustedes
+    nuestros nuestras nuestro nuestra vuestro vuestra vuestros vuestras yo ella
+    ello ellos ellas nosotros nosotras vosotros vosotras usted ustedes conmigo contigo
     te os nos me les consiste resultan resulta existen existe hace hacía hacia
     arte artista artistas obra obras mundo humano humanos humanidad vida tiempo
     años año siglo siglos historia cultura lenguaje lengua lenguas idioma palabra

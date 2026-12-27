@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import re
+import textwrap
 import urllib.parse
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from .. import levels
 from ..config import Settings
+from ..fetch import blocks_from_text, extract_article, fetch_url
 from ..ingest import HtmlSource, ImportSource, TextSource, UrlSource, import_article
+from ..ingest.pipeline import extract_import_source
 from ..jobs import Job, JobManager
 from ..languages import LanguagePair, get_pair
 from ..levels import clamp_ratio, resolve_level, resolve_weave
@@ -17,6 +21,10 @@ from ..library import Library
 from ..llm import LLMError
 from ..store import Store
 from ..tutor import Tutor
+
+
+class ImportValidationError(ValueError):
+    """Raised when user-supplied import parameters fail validation."""
 
 DEFAULT_DECK_PAGE_LIMIT = 2000
 _MAX_RETRY_TEXT_CHARS = 50_000
@@ -54,6 +62,200 @@ def paste_title(text: str) -> str:
     if len(first) > 56:
         first = first[:55].rstrip() + "…"
     return f"{first}, pasted text" if first else "Pasted text"
+
+
+def validate_source_url(raw: str | None) -> str | None:
+    """Validate an optional HTTP(S) source URL, raising ``ImportValidationError`` on invalid input."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    if any(ch in cleaned for ch in ("\r", "\n")):
+        raise ImportValidationError("invalid source_url")
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+        port = parsed.port
+    except ValueError:
+        raise ImportValidationError("invalid source_url") from None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ImportValidationError("source_url must use http:// or https://")
+    if port is not None and not (1 <= port <= 65535):
+        raise ImportValidationError("invalid source_url")
+    return cleaned
+
+
+def resolve_import_body(
+    *,
+    url: str | None,
+    html: str | None,
+    text: str | None,
+    source_url: str | None,
+    title_hint: str | None,
+) -> ImportSource:
+    """Validate mutually exclusive import payload fields and construct an ``ImportSource``."""
+    clean_url = (url or "").strip()
+    clean_html = (html or "").strip()
+    clean_text = (text or "").strip()
+    provided = sum(bool(v) for v in (clean_url, clean_html, clean_text))
+    if provided == 0:
+        raise ImportValidationError("give a link, captured html, or pasted article text")
+    if provided > 1:
+        raise ImportValidationError("give only one of url, html, or text")
+    validated_source_url = validate_source_url(source_url)
+    clean_hint = (title_hint or "").strip() or None
+    if clean_url:
+        return UrlSource(url=clean_url, title_hint=clean_hint)
+    if clean_html:
+        return HtmlSource(
+            html=html or "",
+            source_url=validated_source_url or "",
+            title_hint=clean_hint,
+        )
+    return TextSource(
+        text=text or "",
+        source_url=validated_source_url,
+        title_hint=clean_hint,
+    )
+
+
+def make_excerpt(paragraphs: list[str], limit: int = 280) -> str:
+    """Build a compact plain-text excerpt from extracted paragraphs."""
+    prose = " ".join(" ".join(paragraphs).split())
+    if len(prose) <= limit:
+        return prose
+    shortened = textwrap.shorten(prose, width=limit, placeholder="…")
+    if shortened == "…":
+        return prose[: limit - 1].rstrip() + "…"
+    return shortened
+
+
+def normalize_match_url(raw: str | None) -> str:
+    """Normalize a URL for duplicate comparison (case-insensitive scheme/host, no fragment/trailing slash)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError:
+        return cleaned
+    if not parsed.scheme or not parsed.netloc:
+        return cleaned
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/") or "/"
+    return urllib.parse.urlunsplit((scheme, netloc, path, parsed.query, ""))
+
+
+def find_url_duplicate(
+    library: Library,
+    *,
+    pair_id: str,
+    source_urls: tuple[str | None, ...],
+    canonical_url: str | None = None,
+) -> dict[str, str] | None:
+    """Check whether ``library`` already holds a lesson matching any source or canonical URL."""
+    source_candidates = {
+        norm for raw in source_urls if (norm := normalize_match_url(raw))
+    }
+    canonical_norm = normalize_match_url(canonical_url)
+    if not source_candidates and not canonical_norm:
+        return None
+    for entry in library.all(pair_id=pair_id):
+        other = entry.article
+        other_norm = normalize_match_url(other.url)
+        if not other_norm:
+            continue
+        if other_norm in source_candidates:
+            return {"slug": other.slug, "title": other.title, "match": "same source"}
+        if canonical_norm and other_norm == canonical_norm:
+            return {"slug": other.slug, "title": other.title, "match": "same canonical url"}
+    return None
+
+
+def build_import_preview(
+    pair: LanguagePair,
+    *,
+    level: str | None,
+    ratio: float | None,
+    weave: str | None,
+    subject: str | None,
+) -> dict[str, Any]:
+    """Resolve level/ratio/weave settings and describe the resulting lesson preview."""
+    chosen = resolve_level(level, pair=pair)
+    grain = resolve_weave(weave)
+    amount = clamp_ratio(ratio, chosen)
+    return {
+        "level": chosen.code,
+        "ratio": amount,
+        "weave": grain.code,
+        "weave_name": grain.name,
+        "description": levels.describe(
+            chosen,
+            amount,
+            grain,
+            what=(subject or "article").strip(),
+            pair=pair,
+        ),
+    }
+
+
+def inspect_import_source(
+    source: ImportSource,
+    *,
+    library: Library,
+    pair: LanguagePair,
+    proxy: str,
+    source_urls: tuple[str | None, ...],
+    fetch_fn: Any = fetch_url,
+    extract_fn: Any = extract_article,
+    blocks_fn: Any = blocks_from_text,
+) -> dict[str, Any]:
+    """Run dry-run extraction for ``source`` and assemble the inspection payload."""
+    payload = extract_import_source(
+        source,
+        pair=pair,
+        proxy=proxy,
+        title_hint=source.title_hint,
+        fetch_fn=fetch_fn,
+        extract_fn=extract_fn,
+        blocks_fn=blocks_fn,
+    )
+    extracted = payload.extracted
+    final_url = payload.final_url or None
+    blocks = extracted["blocks"]
+    paragraphs = [b["text"] for b in blocks if b["kind"] == "p"]
+    headings = [b["text"] for b in blocks if b["kind"] == "h"]
+    plain_parts = [
+        f"## {b['text']}" if b["kind"] == "h" else b["text"]
+        for b in blocks
+        if b["kind"] in ("h", "p")
+    ]
+    plain_text = "\n\n".join(plain_parts)
+    excerpt = make_excerpt(paragraphs, limit=280)
+    title = (source.title_hint or extracted.get("title") or final_url or "Untitled").strip()
+
+    canonical_url = extracted.get("canonical_url")
+    duplicate = find_url_duplicate(
+        library,
+        pair_id=pair.id,
+        source_urls=(*source_urls, final_url),
+        canonical_url=canonical_url,
+    )
+    return {
+        "ok": True,
+        "title": title,
+        "byline": extracted.get("byline"),
+        "lang": extracted.get("lang"),
+        "canonical_url": canonical_url,
+        "source_url": final_url,
+        "words": extracted["words"],
+        "paragraphs": len(paragraphs),
+        "headings": len(headings),
+        "excerpt": excerpt,
+        "plain_text": plain_text,
+        "warnings": extracted.get("warnings", []),
+        "dropped_citations": extracted.get("dropped_citations", 0),
+        "duplicate": duplicate,
+    }
 
 
 def _is_card_due(row: dict[str, Any], now: datetime) -> bool:
@@ -263,11 +465,11 @@ class ImportService:
     ) -> Job:
         if self._get_weave_tutor() is None:
             raise LLMError("the weave model is not configured")
-        chosen = resolve_level(level)
-        grain = resolve_weave(weave)
-        amount = clamp_ratio(ratio, chosen)
         clean_pair = (language_pair or "").strip()
         pair = get_pair(clean_pair) if clean_pair else self._get_active_pair()
+        chosen = resolve_level(level, pair=pair)
+        grain = resolve_weave(weave)
+        amount = clamp_ratio(ratio, chosen)
 
         def work(progress: Any) -> Any:
             tutor = self._get_weave_tutor()

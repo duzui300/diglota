@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { openShortcutsModal } from '../../packages/ui/static/js/components/palette.js';
+import { openShortcutsModal } from '../../packages/ui/static/js/modals/shortcuts-modal.js';
 import { prefs } from '../../packages/ui/static/js/lib/state.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

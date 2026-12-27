@@ -483,6 +483,9 @@ def _resolve_voice_pair_id(
     return None
 
 
+_STATIC_VOICE_PROVIDERS = frozenset({"openai", "browser", "browser_neural"})
+
+
 def resolve_voice(
     *,
     role: str,
@@ -494,6 +497,7 @@ def resolve_voice(
     pair: str | None = None,
     lang: str | None = None,
     remote_voices: list[dict[str, str]] | None = None,
+    remote_voices_loader: Callable[[], list[dict[str, str]] | None] | None = None,
 ) -> str:
     """Resolve the effective TTS voice for a request using overrides, saved mappings, and defaults."""
     if requested_voice and requested_voice.strip():
@@ -518,4 +522,6 @@ def resolve_voice(
         if lang and lang.strip()
         else (active_pair.base.code if role_key == "base" else active_pair.target.code)
     )
+    if remote_voices is None and remote_voices_loader is not None and eff_provider not in _STATIC_VOICE_PROVIDERS:
+        remote_voices = remote_voices_loader()
     return default_voice_for_lang(eff_provider, eff_lang, remote_voices=remote_voices)

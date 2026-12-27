@@ -1326,11 +1326,23 @@ const popupHtml = renderJobCardHtml({
   status: 'done',
   title: 'Le Monde',
   result: { slug: 'le-monde', words: 450, target_ratio: 0.25 },
-}, { openLabel: 'Read it', targetLabel: 'French', showDismiss: true, showRecovery: false });
+}, { openLabel: 'Read it', targetLabel: 'French', showDismiss: true, showRecovery: true });
 assert.match(popupHtml, /aria-label="Read it: Le Monde"/);
 assert.match(popupHtml, /aria-label="Dismiss Le Monde"/);
 assert.match(popupHtml, /25% French/);
 assert.doesNotMatch(popupHtml, /data-job-retry/);
+assert.doesNotMatch(popupHtml, /data-job-paste/);
+
+const popupFailedHtml = renderJobCardHtml({
+  id: 'j3-fail',
+  status: 'failed',
+  title: 'Le Monde',
+  error: 'Upstream timeout',
+  retryable: true,
+  retry_params: { url: 'https://example.com/le-monde', text: 'Bonjour le monde' },
+}, { openLabel: 'Read it', targetLabel: 'French', showDismiss: true, showRecovery: true });
+assert.match(popupFailedHtml, /data-job-retry="j3-fail"/);
+assert.match(popupFailedHtml, /data-job-paste="j3-fail"/);
 
 // 2. probeServer + discoverServer propagate HTTP 403 extension origin refused
 const fakeFetch = async (url) => {
@@ -2041,7 +2053,7 @@ const {
   preloadArticleGlossary,
   invalidateGlossary,
   localEntry,
-} = await importLocal('packages/ui/static/js/lib/api.js');
+} = await importLocal('packages/ui/static/js/lib/glossary-cache.js');
 
 const warnLogs = [];
 const errorLogs = [];
@@ -2333,14 +2345,14 @@ const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
   const { mdInline } = await importLocal('packages/ui/static/js/lib/markdown.js');
   assert.equal(
     mdInline('{食|た}べる and **{経済|けいざい}**'),
-    '<ruby>食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる and <strong><ruby>経済<rp>(</rp><rt class="reading-aid">けいざい</rt><rp>)</rp></ruby></strong>',
+    '<ruby class="aid-furigana">食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる and <strong><ruby class="aid-furigana">経済<rp>(</rp><rt class="reading-aid">けいざい</rt><rp>)</rp></ruby></strong>',
   );
   const xss = mdInline('{<img src=x onerror=1>|<script>alert(1)</script>}');
   assert.ok(!xss.includes('<script>'));
   assert.ok(!xss.includes('<img'));
   assert.ok(xss.includes('&lt;img src=x onerror=1&gt;'));
   assert.ok(xss.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
-  assert.ok(xss.includes('<ruby>') && xss.includes('<rt class="reading-aid">'));
+  assert.ok(xss.includes('<ruby class="aid-ruby">') && xss.includes('<rt class="reading-aid">'));
 }
 
 // 2. prose-renderer.js and reader.js wire f.hanja, data-save-hanja, and post hanja to /api/word/save

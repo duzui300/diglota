@@ -209,12 +209,15 @@ function renderDiacriticBar() {
 }
 
 function buildProducePromptHtml(card, blank, langLabel) {
+  const contextHearBtn = card.context
+    ? '<button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" hidden aria-label="Hear context sentence" title="Hear context sentence">Hear sentence</button>'
+    : '';
   if (blank) {
     const wanted = blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`;
-    return `<div class="cloze-sentence" id="produce-prompt" ${targetTextAttrs()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>
+    return `<div class="context-row produce-context-row"><div class="cloze-sentence" id="produce-prompt" ${targetTextAttrs()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>${contextHearBtn}</div>
       <div class="small muted" style="margin-top:10px">Type ${escapeHtml(wanted)}</div>`;
   }
-  return `<div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')}${card.gloss ? '' : ' for <strong>this card</strong>'}</div>
+  return `<div class="context-row produce-context-row"><div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')}${card.gloss ? '' : ' for <strong>this card</strong>'}</div>${contextHearBtn}</div>
     ${card.note ? '<div class="small muted" style="margin-top:6px">Hint available after checking</div>' : ''}`;
 }
 

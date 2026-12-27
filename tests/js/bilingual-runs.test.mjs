@@ -228,6 +228,15 @@ describe('bilingual-runs.js unified run extraction', () => {
     assert.equal(joinRunText('「', '東京', 'target', EN_JA_PAIR), '「東京');
     assert.equal(joinRunText('「東京', '」', 'target', EN_JA_PAIR), '「東京」');
     assert.equal(joinRunText('今天', '去公园', 'target', EN_ZH_PAIR), '今天去公园');
+
+    // Arabic and Indic closing punctuation attach without a leading space
+    assert.equal(CLOSING_PUNCT_RE.test('؟'), true);
+    assert.equal(CLOSING_PUNCT_RE.test('،'), true);
+    assert.equal(CLOSING_PUNCT_RE.test('؛'), true);
+    assert.equal(CLOSING_PUNCT_RE.test('।'), true);
+    assert.equal(joinRunText('مرحبا', '؟', 'target', EN_ES_PAIR), 'مرحبا؟');
+    assert.equal(joinRunText('مرحبا', '،', 'target', EN_ES_PAIR), 'مرحبا،');
+    assert.equal(joinRunText('नमस्ते', '।', 'target', EN_ES_PAIR), 'नमस्ते।');
   });
 
   it('extractSelectionBilingual handles CJK, opening/closing punctuation, and STRIP_AID_SELECTOR stripping', () => {
@@ -443,11 +452,104 @@ describe('bilingual-runs.js unified run extraction', () => {
 
     assert.equal(
       mdInline('{食|た}べる **será** *volverse* `code`'),
-      '<ruby>食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる <strong>será</strong> <em>volverse</em> <code>code</code>',
+      '<ruby class="aid-furigana">食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる <strong>será</strong> <em>volverse</em> <code>code</code>',
     );
     assert.equal(
       mdBlock('- **Note:** hello\nPlain line'),
       '<div class="li"><strong>Note:</strong> hello</div><div>Plain line</div>',
     );
+  });
+
+  it('extractSelectionBilingual handles single-text-node slicing, fallback inBounds, throwing intersectsNode, and getRangeAt fallback', () => {
+    setLanguagePair(EN_ES_PAIR);
+
+    // Single text node range with clamped offsets
+    const singleText = makeText('hola mundo');
+    makeNode({ classList: ['es'], tagName: 'BDI', children: [singleText] });
+    const singleSel = {
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        collapsed: false,
+        commonAncestorContainer: singleText,
+        startContainer: singleText,
+        startOffset: 0,
+        endContainer: singleText,
+        endOffset: 4,
+      }),
+    };
+    assert.deepEqual(extractSelectionBilingual(singleSel, { pair: EN_ES_PAIR }), {
+      text: 'hola',
+      runs: [{ role: 'target', text: 'hola' }],
+    });
+
+    // Multi-node range without intersectsNode uses inBounds fallback and clamps start/end offsets
+    const beforeText = makeText('ignored ');
+    const startText = makeText('say hola ');
+    const aidText = makeText('gloss-text');
+    const endText = makeText('mundo trailing');
+    const afterText = makeText(' never-reached');
+    const container = makeNode({
+      classList: ['sent'],
+      children: [
+        makeNode({ classList: ['en'], tagName: 'BDI', children: [beforeText] }),
+        makeNode({ classList: ['es'], tagName: 'BDI', children: [startText] }),
+        makeNode({ classList: ['gloss'], children: [aidText] }),
+        makeNode({ classList: ['es'], tagName: 'BDI', children: [endText] }),
+        makeNode({ classList: ['en'], tagName: 'BDI', children: [afterText] }),
+      ],
+    });
+    const fallbackBoundsSel = {
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        collapsed: false,
+        commonAncestorContainer: container,
+        startContainer: startText,
+        startOffset: 4,
+        endContainer: endText,
+        endOffset: 5,
+      }),
+    };
+    assert.deepEqual(extractSelectionBilingual(fallbackBoundsSel, { pair: EN_ES_PAIR }), {
+      text: 'hola mundo',
+      runs: [{ role: 'target', text: 'hola mundo' }],
+    });
+
+    // Throwing intersectsNode skips failing nodes without aborting the range
+    const throwingIntersectsSel = {
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        collapsed: false,
+        commonAncestorContainer: container,
+        startContainer: container,
+        startOffset: 0,
+        endContainer: container,
+        endOffset: container.childNodes.length,
+        intersectsNode(node) {
+          if (node === beforeText) throw new Error('detached node');
+          return node === startText;
+        },
+      }),
+    };
+    assert.deepEqual(extractSelectionBilingual(throwingIntersectsSel, { pair: EN_ES_PAIR }), {
+      text: 'say hola',
+      runs: [{ role: 'target', text: 'say hola' }],
+    });
+
+    // Throwing getRangeAt falls back to extractSelectionPlainText(selection)
+    const throwingRangeSel = {
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt() {
+        throw new Error('range unavailable');
+      },
+      toString: () => '  fallback   text  ',
+    };
+    assert.deepEqual(extractSelectionBilingual(throwingRangeSel, { pair: EN_ES_PAIR }), {
+      text: 'fallback text',
+      runs: [],
+    });
   });
 });
