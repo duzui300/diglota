@@ -1,4 +1,5 @@
 import { $, $$, escapeHtml } from './lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from './lib/busy-action.js';
 import { toast } from './lib/toast.js';
 import { api, invalidateGlossary } from './lib/api.js';
 import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
@@ -317,9 +318,16 @@ const pairBase = $('#pair-base');
 const pairTarget = $('#pair-target');
 const pairSwap = $('#pair-swap');
 
+let inFlightPairValues = null;
+
 async function performPairSwitch(nextPair) {
   const controls = [pairBase, pairTarget, pairSwap].filter(Boolean);
-  controls.forEach((el) => { el.disabled = true; });
+  if (controls.some((el) => isAriaDisabled(el))) return;
+  inFlightPairValues = {
+    base: pairBase?.value ?? null,
+    target: pairTarget?.value ?? null,
+  };
+  controls.forEach((el) => setAriaDisabled(el, true, { busy: true }));
   try {
     invalidateImportOptions();
     await switchLanguagePair(nextPair);
@@ -328,12 +336,17 @@ async function performPairSwitch(nextPair) {
     toast(err.message, 'err');
     syncLanguageLabels();
   } finally {
-    controls.forEach((el) => { el.disabled = false; });
+    inFlightPairValues = null;
+    controls.forEach((el) => setAriaDisabled(el, false, { busy: false }));
   }
 }
 
 if (pairBase && pairTarget) {
   pairBase.addEventListener('change', () => {
+    if (isAriaDisabled(pairBase) || isAriaDisabled(pairTarget)) {
+      pairBase.value = inFlightPairValues?.base ?? pairBase.dataset.current ?? baseCode();
+      return;
+    }
     const prevBase = pairBase.dataset.current || baseCode();
     const nextBase = pairBase.value;
     let nextTarget = pairTarget.value;
@@ -346,6 +359,10 @@ if (pairBase && pairTarget) {
     }
   });
   pairTarget.addEventListener('change', () => {
+    if (isAriaDisabled(pairTarget) || isAriaDisabled(pairBase)) {
+      pairTarget.value = inFlightPairValues?.target ?? pairTarget.dataset.current ?? targetCode();
+      return;
+    }
     const prevTarget = pairTarget.dataset.current || targetCode();
     const nextTarget = pairTarget.value;
     let nextBase = pairBase.value;
@@ -361,6 +378,7 @@ if (pairBase && pairTarget) {
 
 if (pairSwap) {
   pairSwap.addEventListener('click', () => {
+    if (isAriaDisabled(pairSwap)) return;
     const curBase = pairBase ? pairBase.value : baseCode();
     const curTarget = pairTarget ? pairTarget.value : targetCode();
     if (curBase && curTarget && curBase !== curTarget) {

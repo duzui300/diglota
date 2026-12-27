@@ -1,4 +1,5 @@
 import { $, announce, clearFieldError, escapeHtml, safeHttpUrl, setFieldError } from '../lib/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
@@ -117,14 +118,20 @@ async function lookAtShared() {
     announce(title ? `Shared lesson preview ready: ${title}.` : 'Shared lesson preview ready.', { politeness: 'polite' });
     const acceptSwitch = $('#share-accept-switch');
     if (acceptSwitch) {
-      acceptSwitch.addEventListener('click', () => acceptShared(text, {
-        button: acceptSwitch,
-        switchToPair: report.language_pair || null,
-      }));
+      acceptSwitch.addEventListener('click', () => {
+        if (isAriaDisabled(acceptSwitch)) return;
+        acceptShared(text, {
+          button: acceptSwitch,
+          switchToPair: report.language_pair || null,
+        });
+      });
     }
     const accept = $('#share-accept');
     if (accept) {
-      accept.addEventListener('click', () => acceptShared(text, { button: accept }));
+      accept.addEventListener('click', () => {
+        if (isAriaDisabled(accept)) return;
+        acceptShared(text, { button: accept });
+      });
     }
   } catch (err) {
     const message = err.message || 'This file could not be read as a lesson.';
@@ -230,6 +237,7 @@ export function shareReport(report) {
 
 export async function acceptShared(text, { button = null, switchToPair = null, siblingButtons = null } = {}) {
   const btn = button || $('#share-accept');
+  if (isAriaDisabled(btn)) return;
   const containerButtons = btn?.closest?.('.share-actions')?.querySelectorAll?.('button');
   const buttons = Array.from(new Set([
     ...(Array.isArray(siblingButtons) ? siblingButtons : []),
@@ -238,7 +246,8 @@ export async function acceptShared(text, { button = null, switchToPair = null, s
     $('#share-accept'),
     $('#share-accept-switch'),
   ].filter(Boolean)));
-  for (const item of buttons) item.disabled = true;
+  if (buttons.some((item) => isAriaDisabled(item))) return;
+  for (const item of buttons) setAriaDisabled(item, true, { busy: true });
   try {
     const result = await api('/api/transfer/import', { method: 'POST', body: { text } });
     if (switchToPair) await switchLanguagePair(switchToPair);
@@ -247,7 +256,7 @@ export async function acceptShared(text, { button = null, switchToPair = null, s
     toast(`Added “${result.title}” to your library`, 'ok');
     location.hash = `#/read/${encodeURIComponent(result.slug)}`;
   } catch (err) {
-    for (const item of buttons) item.disabled = false;
+    for (const item of buttons) setAriaDisabled(item, false, { busy: false });
     toast(err.message, 'err');
   }
 }

@@ -241,8 +241,10 @@ function syncHeaderReadButton({ open, loading, playing }) {
   if (loading) {
     const pct = getDownloadingPercent();
     headerBtn.textContent = pct !== null ? `Loading ${pct}%` : 'Loading…';
+    headerBtn.setAttribute?.('aria-busy', 'true');
   } else {
     headerBtn.textContent = playing ? 'Pause' : (reader.state === 'paused' ? 'Resume' : 'Read aloud');
+    headerBtn.removeAttribute?.('aria-busy');
   }
   headerBtn.classList.toggle('active', open);
   headerBtn.setAttribute('aria-pressed', String(playing || loading));
@@ -250,12 +252,19 @@ function syncHeaderReadButton({ open, loading, playing }) {
 
 function syncPlayerBarVisibility({ open, loading }) {
   const bar = $('#read-player');
+  const active = document.activeElement;
+  const hadFocusInBar = Boolean(
+    !open && bar && !bar.hidden && active && (active === bar || bar.contains?.(active)),
+  );
   if (bar) {
     bar.hidden = !open;
     bar.classList?.toggle('is-loading', loading);
   }
   document.body.classList.toggle('read-player-open', open);
-  if (!open) closeVoicesPopover();
+  if (!open) {
+    closeVoicesPopover();
+    if (hadFocusInBar) restoreFocus($('#btn-read-aloud'));
+  }
 }
 
 function syncPlayerToggleButton({ loading, playing }) {
@@ -264,8 +273,10 @@ function syncPlayerToggleButton({ loading, playing }) {
   if (loading) {
     toggleBtn.textContent = 'Loading…';
     toggleBtn.setAttribute('aria-label', PLAYER_TOGGLE_ARIA_LABELS.cancelLoading);
+    toggleBtn.setAttribute?.('aria-busy', 'true');
     return;
   }
+  toggleBtn.removeAttribute?.('aria-busy');
   toggleBtn.textContent = playing ? 'Pause' : 'Play';
   toggleBtn.setAttribute(
     'aria-label',
