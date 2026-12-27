@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .. import vocab
@@ -16,6 +19,113 @@ from ..store import Store
 
 _VALID_SORT_MODES = frozenset({"recent", "alpha", "due", "stuck"})
 _CLOZE_MISS_TTL_SECONDS = 86_400
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
+
+
+def csv_safe(value: Any) -> str:
+    """Neutralize spreadsheet formula prefixes (CSV injection defense)."""
+    text = str(value or "")
+    if text and (
+        text[0] in _CSV_FORMULA_PREFIXES
+        or text.lstrip().startswith(_CSV_FORMULA_TRIGGERS)
+    ):
+        return "'" + text
+    return text
+
+
+def format_vocabulary_csv(
+    rows: Iterable[Any],
+    *,
+    target_name: str,
+    base_name: str,
+) -> str:
+    """Serialize exported vocabulary rows into a formula-safe CSV string."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        target_name, base_name, "Part of speech",
+        "Context", "Article", "Interval (days)", "Stability", "Difficulty",
+        "IPA", "Pronunciation note", "Reading", "Hanja",
+    ])
+    for row in rows:
+        writer.writerow([
+            csv_safe(row["term"]),
+            csv_safe(row["gloss"] or ""),
+            csv_safe(row["pos"] or ""),
+            csv_safe(row["context"] or ""),
+            csv_safe(row["article_slug"] or ""),
+            f"{row['interval_days'] or 0:.1f}",
+            f"{row['stability'] or 0:.2f}",
+            f"{row['difficulty'] or 0:.2f}",
+            csv_safe(row["ipa"] or ""),
+            csv_safe(row["pronunciation_note"] or ""),
+            csv_safe(row["reading"] or ""),
+            csv_safe(row["hanja"] or ""),
+        ])
+    return buffer.getvalue()
+
+
+def build_vocabulary_index(
+    library_index: Mapping[str, Mapping[str, Any]],
+    known_terms: set[str] | frozenset[str],
+) -> dict[str, list[dict[str, str]]]:
+    """Join library vocabulary index against saved known terms, grouped by article slug."""
+    out: dict[str, list[dict[str, str]]] = {}
+    for key, record in library_index.items():
+        if key not in known_terms:
+            continue
+        for article_ref in record["articles"]:
+            out.setdefault(article_ref["slug"], []).append(
+                {"term": record["term"], "gloss": record.get("gloss") or ""}
+            )
+    return out
+
+
+def hydrate_context_and_runs(
+    library: Any,
+    *,
+    article_slug: str | None,
+    term: str,
+    context: str | None,
+    context_runs: list[dict[str, str]] | None,
+) -> tuple[str | None, list[dict[str, str]] | None]:
+    """Hydrate missing context and/or bilingual ``context_runs`` from the source article."""
+    slug = (article_slug or "").strip()
+    has_context = bool((context or "").strip())
+    runs = context_runs if context_runs else None
+    if not slug or (has_context and runs):
+        return context, runs
+    entry = library.get(slug)
+    if entry is None:
+        return context, runs
+    if not has_context:
+        derived_context, derived_runs = entry.article.context_with_runs_for(term)
+        return derived_context or context, runs or derived_runs
+    derived_runs = entry.article.context_runs_for(context or "")
+    return context, derived_runs or runs
+
+
+def hydrate_card_context(card: dict[str, Any], library: Any) -> None:
+    """In-place backfill of missing ``context`` / ``context_runs`` on a review card."""
+    hydrated_context, hydrated_runs = hydrate_context_and_runs(
+        library,
+        article_slug=card.get("article_slug"),
+        term=str(card.get("term") or ""),
+        context=card.get("context"),
+        context_runs=card.get("context_runs"),
+    )
+    if hydrated_context and not (card.get("context") or "").strip():
+        card["context"] = hydrated_context
+    if hydrated_runs and not card.get("context_runs"):
+        card["context_runs"] = hydrated_runs
+
+
+def enrich_review_cards(cards: list[dict[str, Any]], library: Any) -> list[dict[str, Any]]:
+    """Backfill missing context and bilingual runs across a list of review cards."""
+    for card in cards:
+        hydrate_card_context(card, library)
+    return cards
 
 
 def _collect_uncovered_article_tokens(

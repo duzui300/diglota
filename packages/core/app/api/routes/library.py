@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from ...languages import get_pair_or_default
 from ...runtime import DECK_PAGE_LIMIT
-from ...services import LibraryFileError
+from ...services import LibraryFileError, build_reading_stats, pick_next_lesson
 from ..deps import get_app, require_article
 from ..schemas.library import (
     ArticleDetailResponse,
@@ -49,24 +49,6 @@ def library() -> dict[str, Any]:
     }
 
 
-def _pick_next_lesson(
-    entries: list[Any],
-    progress_map: dict[str, dict[str, Any]],
-    current_slug: str,
-) -> dict[str, str] | None:
-    """Choose the next lesson using the exact precedence of reader.js pickNextLesson()."""
-    others = [entry for entry in entries if entry.article.slug != current_slug]
-    for entry in others:
-        state = progress_map.get(entry.article.slug) or {}
-        if float(state.get("position") or 0.0) > 0.02 and not state.get("completed_at"):
-            return {"slug": entry.article.slug, "title": entry.article.title}
-    for entry in others:
-        state = progress_map.get(entry.article.slug) or {}
-        if not state.get("completed_at"):
-            return {"slug": entry.article.slug, "title": entry.article.title}
-    return None
-
-
 @router.get("/api/article/{slug}", response_model=ArticleDetailResponse)
 def article(slug: str) -> dict[str, Any]:
     application = get_app()
@@ -100,7 +82,7 @@ def article(slug: str) -> dict[str, Any]:
     data["known_stages"] = known_stages
     entries = application.library.all(pair_id=art_pair_id)
     progress_map = application.store.all_progress(language_pair=art_pair_id)
-    data["next_lesson"] = _pick_next_lesson(entries, progress_map, entry.article.slug)
+    data["next_lesson"] = pick_next_lesson(entries, progress_map, entry.article.slug)
     return data
 
 
@@ -148,64 +130,11 @@ def stats() -> dict[str, Any]:
     application = get_app()
     pair = application.active_pair
     pair_id = pair.id
-    base = application.store.stats(language_pair=pair_id)
-    entries = application.library.all(pair_id=pair_id)
-    progress_map = application.store.all_progress(language_pair=pair_id)
-
-    articles_total = len(entries)
-    articles_finished = 0
-    articles_started = 0
-    target_words_read = 0
-    articles_list: list[dict[str, Any]] = []
-
-    for entry in entries:
-        art = entry.article
-        state = progress_map.get(art.slug)
-        if not state:
-            continue
-        scroll_pct = min(max(float(state.get("position") or 0.0), 0.0), 1.0)
-        completed = bool(state.get("completed_at"))
-        started = completed or scroll_pct > 0.0 or int(state.get("seconds_spent") or 0) > 0
-        if not started:
-            continue
-        art_stats = art.stats()
-        target_words = int(art_stats.get("target_words", art_stats.get("es_words", 0)) or 0)
-        if completed:
-            articles_finished += 1
-            target_words_read += target_words
-        else:
-            articles_started += 1
-            target_words_read += round(target_words * scroll_pct)
-        articles_list.append({
-            "slug": art.slug,
-            "title": art.title,
-            "completed": completed,
-            "scroll_pct": 1.0 if completed else round(scroll_pct, 3),
-            "target_words": target_words,
-            "updated_at": state.get("completed_at") or state.get("last_opened_at"),
-        })
-
-    articles_list.sort(
-        key=lambda item: (item["completed"], item["updated_at"] or ""),
-        reverse=True,
+    return build_reading_stats(
+        base_stats=application.store.stats(language_pair=pair_id),
+        entries=application.library.all(pair_id=pair_id),
+        progress_map=application.store.all_progress(language_pair=pair_id),
+        frequent_lookups=application.store.frequent_lookups(
+            minimum=2, limit=12, skip=pair.combined_stopwords, language_pair=pair_id
+        ),
     )
-    activity_30d = [
-        {"day": row["day"], "reads": int(row["reads"]), "reviews": int(row["reviews"])}
-        for row in base["activity"]
-    ]
-    frequent_lookups = application.store.frequent_lookups(
-        minimum=2, limit=12, skip=pair.combined_stopwords, language_pair=pair_id
-    )
-    return {
-        **base,
-        "articles_total": articles_total,
-        "articles_finished": articles_finished,
-        "articles_started": articles_started,
-        "target_words_read": target_words_read,
-        "words_saved": base["words"],
-        "due_today": base["due"],
-        "streak_days": int(base["streak"].get("current", 0)),
-        "activity_30d": activity_30d,
-        "frequent_lookups": frequent_lookups,
-        "articles": articles_list,
-    }
