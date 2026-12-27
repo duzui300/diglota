@@ -7,8 +7,10 @@ import { switchLanguagePair } from '../lib/state.js';
 import { getLanguagePair, pairLabel } from '../lib/language.js';
 import { closeModal } from '../components/overlays.js';
 import { buildShareWarnings } from './share-modal.js';
+import { MAX_TEXT_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS } from './import-preflight.js';
 
 export const MIN_SOURCE_WORDS = 120;
+export { MAX_TEXT_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS };
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -160,8 +162,11 @@ function populateChapterOptions(chapterSelect, chapterField, chapters) {
   if (chapters.length > 1 && chapterSelect && chapterField) {
     chapterSelect.innerHTML = chapters.map((ch, i) => {
       const w = Number(ch.words || 0);
-      const shortTag = w < MIN_SOURCE_WORDS ? ' — too short' : '';
-      return `<option value="${i}">Chapter ${i + 1}: ${escapeHtml(ch.title)} (${w.toLocaleString()} words${shortTag})</option>`;
+      const charCount = String(ch.text || '').length;
+      const statusTag = charCount > MAX_TEXT_CHARS
+        ? ' — too long'
+        : (w < MIN_SOURCE_WORDS ? ' — too short' : '');
+      return `<option value="${i}">Chapter ${i + 1}: ${escapeHtml(ch.title)} (${w.toLocaleString()} words${statusTag})</option>`;
     }).join('');
     chapterField.hidden = false;
   } else if (chapterField) {
@@ -208,16 +213,23 @@ function selectChapterFromState(state, idx, { dropzone = null, chapterSelect, ch
   const isMultiChapter = chapters.length > 1;
   state.selectedChapterText = chapter.text || '';
   const words = Number(chapter.words || 0);
-  state.chapterTooShort = words < MIN_SOURCE_WORDS;
+  const charCount = state.selectedChapterText.length;
+  state.chapterTooLong = charCount > MAX_TEXT_CHARS;
+  state.chapterTooShort = !state.chapterTooLong && words < MIN_SOURCE_WORDS;
   const titleInput = $('#import-title');
   if (titleInput) {
-    titleInput.value = isMultiChapter
+    const rawTitle = isMultiChapter
       ? `${state.extractedDoc.title}: ${chapter.title}`
       : (chapter.title || state.extractedDoc.title || '');
+    titleInput.value = rawTitle.slice(0, MAX_TITLE_CHARS);
   }
-  if (state.chapterTooShort) {
-    const actionHint = isMultiChapter ? 'Pick another chapter.' : 'Choose a longer file.';
-    const warningText = `Too short to weave (${words.toLocaleString()} words — minimum ${MIN_SOURCE_WORDS} words required). ${actionHint}`;
+  if (state.chapterTooLong || state.chapterTooShort) {
+    const actionHint = state.chapterTooLong
+      ? (isMultiChapter ? 'Pick another chapter.' : 'Split the file into smaller parts.')
+      : (isMultiChapter ? 'Pick another chapter.' : 'Choose a longer file.');
+    const warningText = state.chapterTooLong
+      ? `Too long to weave (${charCount.toLocaleString()} characters — maximum ${MAX_TEXT_CHARS.toLocaleString()} characters allowed). ${actionHint}`
+      : `Too short to weave (${words.toLocaleString()} words — minimum ${MIN_SOURCE_WORDS} words required). ${actionHint}`;
     if (chapterPreview) {
       chapterPreview.hidden = false;
       chapterPreview.innerHTML = `<span class="import-chapter-warn">${escapeHtml(warningText)}</span>`;
@@ -273,6 +285,7 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
   state.extractedDoc = null;
   state.selectedChapterText = '';
   state.chapterTooShort = false;
+  state.chapterTooLong = false;
   state.inspectedShare = null;
   state.inspectedShareText = '';
   resetSubmitButton();
@@ -340,6 +353,7 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     extractedDoc: null,
     selectedChapterText: '',
     chapterTooShort: false,
+    chapterTooLong: false,
     inspectedShare: null,
     inspectedShareText: '',
     fileSeq: 0,
@@ -377,6 +391,7 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     dropzone: els.dropzone,
     getSelectedText: () => state.selectedChapterText,
     isChapterTooShort: () => state.chapterTooShort,
+    isChapterTooLong: () => state.chapterTooLong,
     refreshPairState: () => {
       if (state.inspectedShare && state.inspectedShareText && els.diglotCallout) {
         paintDiglotCallout(els.diglotCallout, state.inspectedShare, state.inspectedShareText, findPairById, { silent: true });

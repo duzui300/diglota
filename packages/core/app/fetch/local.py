@@ -24,6 +24,7 @@ from .http import FetchError
 MAX_LOCAL_FILE_BYTES = 10 * 1024 * 1024
 MAX_EPUB_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
 MAX_EPUB_CHAPTERS = 200
+MAX_CHAPTER_CHARS = 450_000
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 _DIGLOT_MARKER_RE = re.compile(
@@ -249,6 +250,85 @@ def _read_epub_chapter_bytes(read_entry: Callable[[str], bytes], href: str) -> b
         return None
 
 
+def _find_split_point(text: str, max_chars: int) -> int:
+    floor = max_chars // 2
+    best = -1
+    for marker in (". ", "! ", "? ", "。", "！", "？"):
+        pos = text.rfind(marker, floor, max_chars)
+        if pos != -1:
+            best = max(best, pos + len(marker))
+    if best > floor:
+        return best
+    for ws in (" ", "\t"):
+        pos = text.rfind(ws, floor, max_chars)
+        if pos != -1:
+            best = max(best, pos + 1)
+    return best if best > floor else max_chars
+
+
+def _split_oversized_segment(segment: str, max_chars: int) -> list[str]:
+    parts: list[str] = []
+    remaining = segment.strip()
+    while len(remaining) > max_chars:
+        cut = _find_split_point(remaining, max_chars)
+        head = remaining[:cut].strip()
+        if head:
+            parts.append(head)
+        remaining = remaining[cut:].lstrip()
+    if remaining:
+        parts.append(remaining)
+    return parts
+
+
+def _pack_units(units: list[str], sep: str, max_chars: int) -> list[str]:
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    sep_len = len(sep)
+    for raw_unit in units:
+        unit = raw_unit.strip()
+        if not unit:
+            continue
+        added = len(unit) if not current else current_len + sep_len + len(unit)
+        if current and added > max_chars:
+            chunks.append(sep.join(current))
+            current = [unit]
+            current_len = len(unit)
+        else:
+            current.append(unit)
+            current_len = added
+    if current:
+        chunks.append(sep.join(current))
+    return chunks
+
+
+def _split_oversized_paragraph(paragraph: str, max_chars: int) -> list[str]:
+    if len(paragraph) <= max_chars:
+        return [paragraph]
+    if "\n" not in paragraph:
+        return _split_oversized_segment(paragraph, max_chars)
+    line_units: list[str] = []
+    for line in paragraph.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if len(stripped) > max_chars:
+            line_units.extend(_split_oversized_segment(stripped, max_chars))
+        else:
+            line_units.append(stripped)
+    return _pack_units(line_units, "\n", max_chars)
+
+
+def _split_chapter_text(text: str, max_chars: int = MAX_CHAPTER_CHARS) -> list[str]:
+    if len(text) <= max_chars:
+        return [text]
+    paragraphs = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
+    units: list[str] = []
+    for para in paragraphs:
+        units.extend(_split_oversized_paragraph(para, max_chars))
+    return _pack_units(units, "\n\n", max_chars)
+
+
 def _build_epub_chapter_record(
     index: int, ch_heading: str | None, ch_text: str, words: int
 ) -> dict[str, Any]:
@@ -264,6 +344,30 @@ def _build_epub_chapter_record(
     }
 
 
+def _build_epub_chapter_records(
+    start_index: int,
+    ch_heading: str | None,
+    ch_text: str,
+    words: int,
+    *,
+    pair: LanguagePair | None,
+    max_records: int,
+) -> list[dict[str, Any]]:
+    if len(ch_text) <= MAX_CHAPTER_CHARS:
+        return [_build_epub_chapter_record(start_index, ch_heading, ch_text, words)]
+    parts = _split_chapter_text(ch_text, MAX_CHAPTER_CHARS)[:max_records]
+    base_title = ch_heading or f"Chapter {start_index + 1}"
+    return [
+        _build_epub_chapter_record(
+            start_index + offset,
+            f"{base_title} (Part {offset + 1})",
+            part_text,
+            _count_source_units(part_text, pair=pair),
+        )
+        for offset, part_text in enumerate(parts)
+    ]
+
+
 def _extract_epub_chapters(
     read_entry: Callable[[str], bytes],
     manifest: dict[str, tuple[str, str]],
@@ -276,7 +380,8 @@ def _extract_epub_chapters(
     fallback_chapters: list[dict[str, Any]] = []
 
     for idref in spine_ids:
-        if len(chapters) >= MAX_EPUB_CHAPTERS:
+        remaining = MAX_EPUB_CHAPTERS - len(chapters)
+        if remaining <= 0:
             break
         entry = manifest.get(idref)
         if not entry or not _is_html_manifest_entry(entry[0], entry[1]):
@@ -287,11 +392,13 @@ def _extract_epub_chapters(
         ch_heading, ch_text, words = _extract_epub_xhtml(_decode_text_bytes(chapter_bytes), pair=pair)
         if words == 0:
             continue
-        record = _build_epub_chapter_record(len(chapters), ch_heading, ch_text, words)
+        records = _build_epub_chapter_records(
+            len(chapters), ch_heading, ch_text, words, pair=pair, max_records=remaining
+        )
         if words >= 20:
-            chapters.append(record)
+            chapters.extend(records)
         else:
-            fallback_chapters.append(record)
+            fallback_chapters.extend(records)
 
     if not chapters and fallback_chapters:
         chapters = [
@@ -357,22 +464,23 @@ def _extract_plain_text_document(
     if not text:
         raise FetchError("the file contains no readable text", code="too_short")
     title = _find_markdown_title(text) or _title_from_filename(filename)
-    words = _count_source_units(text, pair=pair)
-    preview = textwrap.shorten(" ".join(text.split()), width=180, placeholder=" ...")
     is_diglot = ext in (".md", ".markdown") and bool(_DIGLOT_MARKER_RE.search(text))
+    parts = [text] if is_diglot else _split_chapter_text(text, MAX_CHAPTER_CHARS)[:MAX_EPUB_CHAPTERS]
+    chapters = [
+        {
+            "index": idx,
+            "title": title if len(parts) == 1 else f"Part {idx + 1}",
+            "words": _count_source_units(part, pair=pair),
+            "preview": textwrap.shorten(" ".join(part.split()), width=180, placeholder=" ..."),
+            "text": part,
+        }
+        for idx, part in enumerate(parts)
+    ]
     return {
         "title": title,
         "kind": "md" if ext in (".md", ".markdown") else "txt",
         "is_diglot": is_diglot,
-        "chapters": [
-            {
-                "index": 0,
-                "title": title,
-                "words": words,
-                "preview": preview,
-                "text": text,
-            }
-        ],
+        "chapters": chapters,
     }
 
 
