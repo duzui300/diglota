@@ -66,6 +66,7 @@ class App:
         self.glossary_cache = GlossaryCache(
             store=self.store,
             library=self.library,
+            lexicons=self.lexicons,
             get_active_pair=lambda: self.active_pair,
             resolve_pair=lambda pair: (
                 self.pair_for_slug(pair=pair) if pair is not None else self.active_pair

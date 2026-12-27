@@ -18,6 +18,28 @@ import {
 } from '../../lib/language.js';
 
 const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf々]/;
+const KANA_CHAR_RE = /^[\u3040-\u309f\u30a0-\u30ffー]$/;
+
+export function splitTrailingOkurigana(baseText, aidText) {
+  const base = String(baseText ?? '');
+  const aid = String(aidText ?? '');
+  let baseEnd = base.length;
+  let aidEnd = aid.length;
+  while (
+    baseEnd > 1
+    && aidEnd > 1
+    && base[baseEnd - 1] === aid[aidEnd - 1]
+    && KANA_CHAR_RE.test(base[baseEnd - 1])
+  ) {
+    baseEnd -= 1;
+    aidEnd -= 1;
+  }
+  return {
+    rubyBase: base.slice(0, baseEnd),
+    rubyAid: aid.slice(0, aidEnd),
+    trailingKana: base.slice(baseEnd),
+  };
+}
 
 export const STAGE_RANK = { new: 0, learning: 1, young: 2, mature: 3 };
 
@@ -563,13 +585,31 @@ export function hydrateInlineRubyAidsForState(slug, readerState, options = {}) {
       activePair: activePairId,
       skipGlobalGlossary: isCrossPair,
     });
+    if (!entry) return;
+    const entrySurface = entry.display || entry.term || '';
+    const sameSurface = !entrySurface || fold(entrySurface) === fold(word);
+    if (!sameSurface) return;
     const aidText = String((rubyAid.id === 'hanja' ? entry?.hanja : entry?.reading) || '').trim();
     if (!aidText || aidText === String(word).trim()) return;
     const baseText = String(el.textContent || word);
-    const rubyEl = buildRuby(baseText, aidText, rubyAid.id, el.ownerDocument || doc);
+    let rubyBase = baseText;
+    let rubyAidText = aidText;
+    let trailingKana = '';
+    if (rubyAid.id === 'furigana') {
+      ({ rubyBase, rubyAid: rubyAidText, trailingKana } = splitTrailingOkurigana(baseText, aidText));
+    }
+    const targetDoc = el.ownerDocument || doc;
+    const rubyEl = buildRuby(rubyBase, rubyAidText, rubyAid.id, targetDoc);
     if (!rubyEl) return;
     el.textContent = '';
     el.appendChild?.(rubyEl);
+    if (trailingKana) {
+      if (targetDoc && typeof targetDoc.createTextNode === 'function') {
+        el.appendChild?.(targetDoc.createTextNode(trailingKana));
+      } else {
+        el.insertAdjacentText?.('beforeend', trailingKana);
+      }
+    }
     hydrated += 1;
   });
 

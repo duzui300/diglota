@@ -8,7 +8,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from ..glossary import Glossary
+from ..glossary import SURFACE_AID_FIELDS, Glossary, is_exact_surface
 from ..languages import (
     LanguagePair,
     deterministic_pronunciation_note,
@@ -265,20 +265,34 @@ class LookupService:
         if cached is not None:
             return cached
 
-        entry = self._glossary_for(resolved_pair).lookup(term, article=slug, pair=resolved_pair)
+        glossary = self._glossary_for(resolved_pair)
+        entry = glossary.lookup(term, article=slug, pair=resolved_pair)
         if entry is not None:
             out = {"term": term, **entry.to_dict(), "instant": True, "model": False}
-            entry_lower, _ = self._normalize_term(entry.term, pair=resolved_pair)
-            is_exact = entry_lower == lower
+            is_exact = is_exact_surface(term, entry.term)
             if not is_exact:
-                out.pop("ipa", None)
-                out.pop("pronunciation_note", None)
+                for field_name in SURFACE_AID_FIELDS:
+                    out.pop(field_name, None)
+            elif not getattr(glossary, "_lexicon_enriched", False) and any(
+                not out.get(field_name) for field_name in SURFACE_AID_FIELDS
+            ):
+                lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
+                if lex_donor is not None and is_exact_surface(term, lex_donor.term):
+                    for field_name in SURFACE_AID_FIELDS:
+                        if not out.get(field_name):
+                            donor_val = getattr(lex_donor, field_name, None)
+                            if donor_val:
+                                out[field_name] = donor_val
             return self._apply_surface_ipa(out, term=term, pair=resolved_pair, exact_surface=is_exact)
 
         lex_entry = self._lexicons.lookup(term, pair=resolved_pair)
         if lex_entry is not None:
             out = {"term": term, **lex_entry.to_dict(), "instant": True, "model": False}
-            return self._apply_surface_ipa(out, term=term, pair=resolved_pair)
+            is_exact = is_exact_surface(term, lex_entry.term)
+            if not is_exact:
+                for field_name in SURFACE_AID_FIELDS:
+                    out.pop(field_name, None)
+            return self._apply_surface_ipa(out, term=term, pair=resolved_pair, exact_surface=is_exact)
 
         return self._lookup_cached_stem(term, resolved_pair=resolved_pair, allow_failed=allow_failed)
 

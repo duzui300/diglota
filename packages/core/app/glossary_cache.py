@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from .glossary import Glossary, LayeredGlossary
 from .languages import LanguagePair, get_pair_or_default
+from .lexicon import LexiconManager
 from .library import Library
 from .store import Store
 
@@ -50,11 +51,13 @@ class GlossaryCache:
         store: Store,
         library: Library,
         get_active_pair: Callable[[], LanguagePair],
+        lexicons: LexiconManager | None = None,
         resolve_pair: Callable[[LanguagePair | str | None], LanguagePair] | None = None,
         on_build: _BuildHook | None = None,
     ) -> None:
         self._store = store
         self._library = library
+        self._lexicons = lexicons
         self._get_active_pair = get_active_pair
         self._resolve_pair_fn = resolve_pair
         self._on_build = on_build
@@ -183,7 +186,7 @@ class GlossaryCache:
                 snapshot_vocab_rev = self._store.vocab_revision(pair_id)
                 articles = [entry.article for entry in self._library.all(pair_id=pair_id)]
                 deck = self._store.list_glossary_words(limit=5000, language_pair=pair_id)
-                layered = LayeredGlossary(pair=pair)
+                layered = LayeredGlossary(pair=pair, lexicons=self._lexicons)
                 layered.sync_corpus(articles)
                 layered.rebuild_deck(deck)
                 return snapshot_lib_rev, snapshot_vocab_rev, layered
