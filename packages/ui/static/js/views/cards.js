@@ -13,8 +13,9 @@ import {
   statusInfo,
 } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { activeReadingAids, baseName, foldForCompare, targetName, targetTextAttrs } from '../lib/language.js';
-import { aidChipsHtml, cardsShellHtml, dueText, leechBadgeHtml } from './study-tabs.js';
+import { activeReadingAids, baseName, foldForCompare, getLanguagePair, targetName, targetTextAttrs } from '../lib/language.js';
+import { resolveReadingAidKind } from '../lib/markdown.js';
+import { cardsShellHtml, dueText, leechBadgeHtml } from './study-tabs.js';
 
 const DECK_PAGE_SIZE = 100;
 let cardsState = {
@@ -139,6 +140,16 @@ export function cardEditRowHtml(card, aids = activeReadingAids()) {
   </div>`;
 }
 
+export function deckAidChipsHtml(card, pair = null) {
+  const p = pair || getLanguagePair();
+  const readingKind = card?.reading ? resolveReadingAidKind(card.reading, p) : '';
+  return [
+    card?.reading ? `<span class="deck-aid aid-${escapeHtml(readingKind)}" ${targetTextAttrs(p)}>${escapeHtml(card.reading)}</span>` : '',
+    card?.hanja ? `<span class="deck-aid aid-hanja" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
+    card?.ipa ? `<span class="deck-aid deck-aid-ipa aid-ipa">${escapeHtml(card.ipa)}</span>` : '',
+  ].filter(Boolean).join('');
+}
+
 export function cardRowHtml(card) {
   if (cardsState.editingId !== null && String(cardsState.editingId) === String(card.id)) {
     return cardEditRowHtml(card);
@@ -153,7 +164,7 @@ export function cardRowHtml(card) {
       <div class="deck-word-head">
         <button type="button" class="btn-link es" ${targetTextAttrs()} data-hear="${escapeHtml(card.term)}"
                 title="Hear it">${escapeHtml(card.term)}</button>
-        ${aidChipsHtml(card, 'deck-aid', 'deck-aid-ipa')}
+        ${deckAidChipsHtml(card)}
         ${leechBadgeHtml(card)}
       </div>
       ${card.pronunciation_note ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>` : ''}

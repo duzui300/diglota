@@ -443,7 +443,7 @@ describe('bilingual-runs.js unified run extraction', () => {
 
     assert.equal(
       mdInline('{食|た}べる **será** *volverse* `code`'),
-      '<ruby>食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる <strong>será</strong> <em>volverse</em> <code>code</code>',
+      '<ruby class="aid-furigana">食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる <strong>será</strong> <em>volverse</em> <code>code</code>',
     );
     assert.equal(
       mdBlock('- **Note:** hello\nPlain line'),

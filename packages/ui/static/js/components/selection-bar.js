@@ -77,11 +77,11 @@ export async function streamSelectionExplain(text, anchor, options = {}) {
         $('#pop-body').innerHTML = '<div class="explanation" id="pop-stream-out"></div>';
       }
       const out = $('#pop-stream-out');
-      if (out) out.innerHTML = mdBlock(acc);
+      if (out) out.innerHTML = mdBlock(acc, optPair);
     },
     onFinish(payload, acc) {
       const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
-      setLookupPanel(text, 'grammar', `<div class="explanation">${mdBlock(finalText)}</div>`);
+      setLookupPanel(text, 'grammar', `<div class="explanation">${mdBlock(finalText, optPair)}</div>`);
       announce('Grammar explanation ready.');
     },
     onFail(err) {

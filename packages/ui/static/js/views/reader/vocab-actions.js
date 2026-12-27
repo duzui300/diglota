@@ -570,62 +570,193 @@ function defaultCreateRubyElement(baseText, aidText, aidKind, doc = typeof docum
   return ruby;
 }
 
+function collectUnannotatedTextNodes(node, out = []) {
+  if (!node) return out;
+  const tag = String(node.tagName || '').toUpperCase();
+  if (tag === 'RUBY' || tag === 'RT' || tag === 'RP') return out;
+  if (node.nodeType === 3) {
+    if (node.textContent && node.textContent.trim()) out.push(node);
+    return out;
+  }
+  const children = node.childNodes;
+  if (children && typeof children[Symbol.iterator] === 'function') {
+    for (const child of [...children]) {
+      collectUnannotatedTextNodes(child, out);
+    }
+  }
+  return out;
+}
+
+function replaceTextNodeWithNodes(textNode, nodes) {
+  if (!textNode || !nodes.length) return;
+  if (typeof textNode.replaceWith === 'function') {
+    textNode.replaceWith(...nodes);
+    return;
+  }
+  const parent = textNode.parentNode;
+  if (!parent || typeof parent.insertBefore !== 'function') return;
+  for (const node of nodes) {
+    parent.insertBefore(node, textNode);
+  }
+  parent.removeChild?.(textNode);
+}
+
+function lookupHydrationAid(word, aidId, slug, { pairId, activePairId, isCrossPair }) {
+  if (!word) return null;
+  if (aidId === 'furigana' && !KANJI_CHAR_RE.test(word)) return null;
+  const entry = localEntry(word, slug, {
+    pair: pairId,
+    activePair: activePairId,
+    skipGlobalGlossary: isCrossPair,
+  });
+  if (!entry) return null;
+  const entrySurface = entry.display || entry.term || '';
+  const sameSurface = !entrySurface || fold(entrySurface) === fold(word);
+  if (!sameSurface) return null;
+  const aidText = String((aidId === 'hanja' ? entry?.hanja : entry?.reading) || '').trim();
+  if (!aidText || aidText === String(word).trim()) return null;
+  return aidText;
+}
+
+function hydrateBaseTextNode(textNode, baseRubyAid, basePair, slug, ctx) {
+  const raw = String(textNode.textContent || '');
+  if (!raw.trim()) return 0;
+  const tokens = splitTargetTokens(raw, basePair);
+  if (!tokens.length) return 0;
+
+  const targetDoc = textNode.ownerDocument || ctx.doc;
+  const pieces = [];
+  let matched = 0;
+
+  for (const seg of tokens) {
+    if (!seg.isWord || !seg.word) {
+      pieces.push(seg.text);
+      continue;
+    }
+    const aidText = lookupHydrationAid(seg.word, baseRubyAid.id, slug, ctx);
+    if (!aidText) {
+      pieces.push(seg.text);
+      continue;
+    }
+    const wordIdx = seg.text.indexOf(seg.word);
+    const prefix = wordIdx > 0 ? seg.text.slice(0, wordIdx) : '';
+    const suffix = wordIdx >= 0 ? seg.text.slice(wordIdx + seg.word.length) : '';
+    let rubyBase = seg.word;
+    let rubyAidText = aidText;
+    let trailingKana = '';
+    if (baseRubyAid.id === 'furigana') {
+      ({ rubyBase, rubyAid: rubyAidText, trailingKana } = splitTrailingOkurigana(seg.word, aidText));
+    }
+    const rubyEl = ctx.buildRuby(rubyBase, rubyAidText, baseRubyAid.id, targetDoc);
+    if (!rubyEl) {
+      pieces.push(seg.text);
+      continue;
+    }
+    if (rubyEl.dataset) rubyEl.dataset.aidBase = rubyBase;
+    else rubyEl.setAttribute?.('data-aid-base', rubyBase);
+    if (prefix) pieces.push(prefix);
+    pieces.push(rubyEl);
+    if (trailingKana || suffix) pieces.push(`${trailingKana}${suffix}`);
+    matched += 1;
+  }
+
+  if (matched === 0) return 0;
+  const nodes = [];
+  let pendingText = '';
+  const flushText = () => {
+    if (!pendingText) return;
+    if (targetDoc && typeof targetDoc.createTextNode === 'function') {
+      nodes.push(targetDoc.createTextNode(pendingText));
+    }
+    pendingText = '';
+  };
+  for (const piece of pieces) {
+    if (typeof piece === 'string') {
+      pendingText += piece;
+    } else {
+      flushText();
+      nodes.push(piece);
+    }
+  }
+  flushText();
+  if (!nodes.length) return 0;
+  replaceTextNodeWithNodes(textNode, nodes);
+  return matched;
+}
+
 export function hydrateInlineRubyAidsForState(slug, readerState, options = {}) {
   const pair = options.pair || readerState?.pair || null;
   if (!pair) return 0;
+  const rubyAids = activeReadingAids(pair).filter((aid) => aid.kind === 'ruby');
+  if (!rubyAids.length) return 0;
   const targetLang = pair?.target?.code || '';
-  const rubyAid = activeReadingAids(pair).find(
-    (aid) => aid.kind === 'ruby' && (!targetLang || aid.lang === targetLang),
+  const baseLang = pair?.base?.code || '';
+  const targetRubyAid = rubyAids.find(
+    (aid) => aid.role === 'target' || (targetLang && aid.lang === targetLang),
   );
-  if (!rubyAid) return 0;
+  const baseRubyAid = rubyAids.find(
+    (aid) => (aid.role === 'base' || (baseLang && aid.lang === baseLang && aid.lang !== targetLang))
+      && (aid.applies_to === 'both' || aid.applies_to === 'base'),
+  );
+  if (!targetRubyAid && !baseRubyAid) return 0;
+
   const prose = options.prose || $('#prose');
   if (!prose || (!options.prose && (!readerState || readerState.article?.slug !== slug))) return 0;
   const activePairId = getLanguagePair().id;
   const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
-  const wordNodes = Array.isArray(options.nodes) ? options.nodes : $$('.w', prose);
   const doc = prose.ownerDocument || (typeof document !== 'undefined' ? document : null);
   const buildRuby = typeof options.createRubyElement === 'function'
     ? options.createRubyElement
     : defaultCreateRubyElement;
+  const lookupCtx = {
+    pairId: pair?.id,
+    activePairId,
+    isCrossPair,
+    doc,
+    buildRuby,
+  };
   let hydrated = 0;
 
-  wordNodes.forEach((el) => {
-    if (hasExistingRubyChild(el)) return;
-    const word = el.dataset?.word;
-    if (!word) return;
-    if (rubyAid.id === 'furigana' && !KANJI_CHAR_RE.test(word)) return;
-    const entry = localEntry(word, slug, {
-      pair: pair?.id,
-      activePair: activePairId,
-      skipGlobalGlossary: isCrossPair,
-    });
-    if (!entry) return;
-    const entrySurface = entry.display || entry.term || '';
-    const sameSurface = !entrySurface || fold(entrySurface) === fold(word);
-    if (!sameSurface) return;
-    const aidText = String((rubyAid.id === 'hanja' ? entry?.hanja : entry?.reading) || '').trim();
-    if (!aidText || aidText === String(word).trim()) return;
-    const baseText = String(el.textContent || word);
-    let rubyBase = baseText;
-    let rubyAidText = aidText;
-    let trailingKana = '';
-    if (rubyAid.id === 'furigana') {
-      ({ rubyBase, rubyAid: rubyAidText, trailingKana } = splitTrailingOkurigana(baseText, aidText));
-    }
-    const targetDoc = el.ownerDocument || doc;
-    const rubyEl = buildRuby(rubyBase, rubyAidText, rubyAid.id, targetDoc);
-    if (!rubyEl) return;
-    el.textContent = '';
-    el.appendChild?.(rubyEl);
-    if (trailingKana) {
-      if (targetDoc && typeof targetDoc.createTextNode === 'function') {
-        el.appendChild?.(targetDoc.createTextNode(trailingKana));
-      } else {
-        el.insertAdjacentText?.('beforeend', trailingKana);
+  if (targetRubyAid) {
+    const wordNodes = Array.isArray(options.nodes) ? options.nodes : $$('.w', prose);
+    wordNodes.forEach((el) => {
+      if (hasExistingRubyChild(el)) return;
+      const word = el.dataset?.word;
+      const aidText = lookupHydrationAid(word, targetRubyAid.id, slug, lookupCtx);
+      if (!aidText) return;
+      const baseText = String(el.textContent || word);
+      let rubyBase = baseText;
+      let rubyAidText = aidText;
+      let trailingKana = '';
+      if (targetRubyAid.id === 'furigana') {
+        ({ rubyBase, rubyAid: rubyAidText, trailingKana } = splitTrailingOkurigana(baseText, aidText));
       }
-    }
-    hydrated += 1;
-  });
+      const targetDoc = el.ownerDocument || doc;
+      const rubyEl = buildRuby(rubyBase, rubyAidText, targetRubyAid.id, targetDoc);
+      if (!rubyEl) return;
+      el.textContent = '';
+      el.appendChild?.(rubyEl);
+      if (trailingKana) {
+        if (targetDoc && typeof targetDoc.createTextNode === 'function') {
+          el.appendChild?.(targetDoc.createTextNode(trailingKana));
+        } else {
+          el.insertAdjacentText?.('beforeend', trailingKana);
+        }
+      }
+      hydrated += 1;
+    });
+  }
+
+  if (baseRubyAid && pair.base) {
+    const baseNodes = Array.isArray(options.baseNodes) ? options.baseNodes : $$('.en', prose);
+    const basePair = { ...pair, target: pair.base };
+    baseNodes.forEach((baseEl) => {
+      const textNodes = collectUnannotatedTextNodes(baseEl);
+      for (const textNode of textNodes) {
+        hydrated += hydrateBaseTextNode(textNode, baseRubyAid, basePair, slug, lookupCtx);
+      }
+    });
+  }
 
   if (hydrated > 0) {
     options.onSyncAdaptiveRuby?.(prose);

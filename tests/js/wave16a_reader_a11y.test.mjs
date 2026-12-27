@@ -595,20 +595,20 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
     );
 
     assert.ok(
-      railHtml.includes('<span class="reading-aid vocab-reading" lang="ja" dir="ltr">(とうきょう)</span>'),
-      'Focus rail .vocab-reading must carry target lang attribute',
+      railHtml.includes('<span class="reading-aid vocab-reading aid-furigana" lang="ja" dir="ltr">(とうきょう)</span>'),
+      'Focus rail .vocab-reading must carry target lang attribute and aid class',
     );
     assert.ok(
-      railHtml.includes('<span class="reading-aid vocab-hanja" lang="zh-Hant">(東京)</span>'),
-      'Focus rail .vocab-hanja must carry lang="zh-Hant"',
+      railHtml.includes('<span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(東京)</span>'),
+      'Focus rail .vocab-hanja must carry lang="zh-Hant" and aid-hanja class',
     );
     assert.ok(
-      railHtml.includes('<span class="reading-aid vocab-reading" lang="ja" dir="ltr">(いちば)</span>'),
-      'Recycled rail .vocab-reading must carry target lang attribute',
+      railHtml.includes('<span class="reading-aid vocab-reading aid-furigana" lang="ja" dir="ltr">(いちば)</span>'),
+      'Recycled rail .vocab-reading must carry target lang attribute and aid class',
     );
     assert.ok(
-      railHtml.includes('<span class="reading-aid vocab-hanja" lang="zh-Hant">(市場)</span>'),
-      'Recycled rail .vocab-hanja must carry lang="zh-Hant"',
+      railHtml.includes('<span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(市場)</span>'),
+      'Recycled rail .vocab-hanja must carry lang="zh-Hant" and aid-hanja class',
     );
   });
 });

@@ -3051,7 +3051,10 @@ body.is-reading .activity-scrim, body.is-reading .activity { top: 0; }
   -webkit-user-select: none;
 }
 body.has-ruby-active .prose { line-height: 2.15; }
-body.aid-furigana-off ruby.aid-furigana rt { display: none; }
+body.aid-furigana-off ruby.aid-furigana rt,
+body.aid-furigana-off .reading-aid.aid-furigana,
+body.aid-furigana-off .popover-aid.aid-furigana,
+body.aid-furigana-off .deck-aid.aid-furigana { display: none; }
 body.aid-furigana-adaptive .w.stage-mature ruby.aid-furigana rt { opacity: 0; transition: opacity .15s ease; }
 body.aid-furigana-adaptive .w.stage-mature:hover ruby.aid-furigana rt,
 body.aid-furigana-adaptive .w.stage-mature:focus-visible ruby.aid-furigana rt,
@@ -3064,7 +3067,10 @@ body.aid-furigana-adaptive .en ruby.aid-furigana:focus-visible rt,
 body.aid-furigana-adaptive .en ruby.aid-furigana.aid-peek rt {
   opacity: 1;
 }
-body.aid-pinyin-off ruby.aid-pinyin rt { display: none; }
+body.aid-pinyin-off ruby.aid-pinyin rt,
+body.aid-pinyin-off .reading-aid.aid-pinyin,
+body.aid-pinyin-off .popover-aid.aid-pinyin,
+body.aid-pinyin-off .deck-aid.aid-pinyin { display: none; }
 body.aid-pinyin-adaptive .w.stage-mature ruby.aid-pinyin rt { opacity: 0; transition: opacity .15s ease; }
 body.aid-pinyin-adaptive .w.stage-mature:hover ruby.aid-pinyin rt,
 body.aid-pinyin-adaptive .w.stage-mature:focus-visible ruby.aid-pinyin rt,
@@ -3077,7 +3083,10 @@ body.aid-pinyin-adaptive .en ruby.aid-pinyin:focus-visible rt,
 body.aid-pinyin-adaptive .en ruby.aid-pinyin.aid-peek rt {
   opacity: 1;
 }
-body.aid-hanja-off ruby.aid-hanja rt { display: none; }
+body.aid-hanja-off ruby.aid-hanja rt,
+body.aid-hanja-off .reading-aid.aid-hanja,
+body.aid-hanja-off .popover-aid.aid-hanja,
+body.aid-hanja-off .deck-aid.aid-hanja { display: none; }
 body.aid-hanja-adaptive .w.stage-mature ruby.aid-hanja rt { opacity: 0; transition: opacity .15s ease; }
 body.aid-hanja-adaptive .w.stage-mature:hover ruby.aid-hanja rt,
 body.aid-hanja-adaptive .w.stage-mature:focus-visible ruby.aid-hanja rt,
@@ -3100,7 +3109,9 @@ body.aid-hanja-adaptive .en ruby.aid-hanja.aid-peek rt {
   user-select: none;
   -webkit-user-select: none;
 }
-body.aid-ipa-on .ipa-cue { display: inline; }
+body.aid-ipa-on .ipa-cue,
+body.aid-ipa-on .deck-aid.aid-ipa { display: inline; }
+body.aid-ipa-on .popover-aid.aid-ipa { display: inline-block; }
 .vocab-reading {
   font-family: var(--sans);
   font-size: 12.5px;
@@ -3125,6 +3136,7 @@ body.aid-ipa-on .ipa-cue { display: inline; }
   padding: 1px 7px;
 }
 .popover-aid.popover-ipa {
+  display: none;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
   color: var(--ink-2);
@@ -3189,6 +3201,7 @@ body.aid-ipa-on .ipa-cue { display: inline; }
   padding: 1px 6px;
 }
 .deck-aid.deck-aid-ipa {
+  display: none;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 11.5px;
 }

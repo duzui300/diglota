@@ -1,5 +1,5 @@
 import { $, $$, announce, escapeHtml } from '../lib/dom.js';
-import { mdBlock } from '../lib/markdown.js';
+import { mdBlock, resolveReadingAidKind } from '../lib/markdown.js';
 import { toast } from '../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api, localEntry } from '../lib/api.js';
@@ -379,10 +379,11 @@ function buildEntryBodyHtml(data, provisional, pair = null) {
     bits.push(`<div class="nudge">You have looked this up ${data.looked_up_before} times.
       It is probably worth saving.</div>`);
   }
+  const readingKind = data.reading ? resolveReadingAidKind(data.reading, p) : '';
   const aidBits = [
-    data.reading ? `<span class="popover-aid popover-reading" ${langDir}>${escapeHtml(data.reading)}</span>` : '',
-    data.hanja ? `<span class="popover-aid popover-hanja" lang="zh-Hant">${escapeHtml(data.hanja)}</span>` : '',
-    data.ipa ? `<span class="popover-aid popover-ipa">${escapeHtml(data.ipa)}</span>` : '',
+    data.reading ? `<span class="popover-aid popover-reading aid-${escapeHtml(readingKind)}" ${langDir}>${escapeHtml(data.reading)}</span>` : '',
+    data.hanja ? `<span class="popover-aid popover-hanja aid-hanja" lang="zh-Hant">${escapeHtml(data.hanja)}</span>` : '',
+    data.ipa ? `<span class="popover-aid popover-ipa aid-ipa">${escapeHtml(data.ipa)}</span>` : '',
   ].filter(Boolean);
   if (aidBits.length) bits.push(`<div class="popover-aids">${aidBits.join('')}</div>`);
   if (data.pronunciation_note) bits.push(`<div class="popover-pron-note">${escapeHtml(data.pronunciation_note)}</div>`);
@@ -529,15 +530,16 @@ export async function explainPassage(text, sentence, anchor, options = {}) {
   if (slug) reqBody.slug = slug;
   if (pairId) reqBody.pair = pairId;
 
+  const mdPair = options?.pair || null;
   await runPopoverStream({
     url: '/api/explain/stream',
     body: reqBody,
     anchor,
-    onFrame(acc) { const out = $('#pop-explain-out'); if (out) out.innerHTML = mdBlock(acc); },
+    onFrame(acc) { const out = $('#pop-explain-out'); if (out) out.innerHTML = mdBlock(acc, mdPair); },
     onFinish(payload, acc) {
       const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
       const out = $('#pop-explain-out');
-      if (out) out.innerHTML = mdBlock(finalText);
+      if (out) out.innerHTML = mdBlock(finalText, mdPair);
       setPopoverBusy(false);
       placePopover($('#popover'), anchor);
       announce('Grammar explanation ready.');
