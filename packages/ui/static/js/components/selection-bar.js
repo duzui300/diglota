@@ -183,17 +183,7 @@ function hideIfUnfocused(bar) {
 }
 
 function effectiveHeaderBottom() {
-  const rawH = currentHeaderHeight();
-  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
-    return rawH;
-  }
-  const headerEl = document.body?.classList?.contains('is-reading') ? $('#reader-bar') : $('.topbar');
-  if (!headerEl || headerEl.hidden) return 0;
-  if (window.getComputedStyle(headerEl).position === 'static') {
-    const rect = headerEl.getBoundingClientRect();
-    return Math.max(0, Math.min(rawH, rect.bottom));
-  }
-  return rawH;
+  return currentHeaderHeight();
 }
 
 function positionSelectionBar(bar, rect) {
@@ -218,7 +208,7 @@ function showSelectionBar() {
   if (!bar) return;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed) { hideIfUnfocused(bar); return; }
-  const extracted = extractSelectionBilingual(selection);
+  const extracted = extractSelectionBilingual(selection, { pair: selectionPair || undefined });
   const text = extracted.text;
   const prose = $('#prose');
   const inProse = Boolean(
@@ -341,7 +331,7 @@ export function wireSelectionBar(slug = null, pair = null) {
     button.addEventListener('touchstart', beginBarInteraction, { passive: true });
     button.addEventListener('click', async () => {
       const activeSelection = window.getSelection();
-      const extracted = extractSelectionBilingual(activeSelection);
+      const extracted = extractSelectionBilingual(activeSelection, { pair: selectionPair || undefined });
       const text = extracted.text || cachedSelectionText;
       const runs = extracted.text ? extracted.runs : cachedSelectionRuns;
       const sentence = captureSelectionSentence(activeSelection) || cachedSelectionSentence || text;

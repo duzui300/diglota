@@ -51,7 +51,7 @@ export const READER_SHORTCUTS = Object.freeze({
   s: (_event, ctx) => {
     const selection = typeof window !== 'undefined' ? window.getSelection?.() : null;
     const extracted = typeof ctx.extractSelectionBilingual === 'function'
-      ? ctx.extractSelectionBilingual(selection)
+      ? ctx.extractSelectionBilingual(selection, { pair: ctx.pair || undefined })
       : { text: ctx.extractSelectionPlainText(selection), runs: [] };
     const plain = extracted.text || ctx.extractSelectionPlainText(selection);
     if (!plain) return;
