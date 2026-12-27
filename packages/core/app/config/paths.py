@@ -1,11 +1,10 @@
-"""Workspace/bundle root path resolution, ``.env`` loading, and corpus path helper."""
+"""Workspace/bundle root path resolution and ``.env`` loading."""
 
 from __future__ import annotations
 
 import os
 import sys
 from pathlib import Path
-from typing import Any
 
 
 def _workspace_root() -> Path:
@@ -70,23 +69,3 @@ def load_env() -> Path | None:
             return path
     load_dotenv(override=False)
     return None
-
-
-def _config_package() -> Any:
-    return sys.modules.get(__package__ or "")
-
-
-def corpus_dir() -> Path:
-    """The corpus this machine is configured with.
-
-    For the test suite and the corpus tools, which run against whatever corpus the
-    developer has rather than a path written into the code. The tests that need a
-    real corpus skip when there is not one, so a fresh clone runs green.
-    """
-    pkg = _config_package()
-    settings_cls: Any = getattr(pkg, "Settings", None) if pkg is not None else None
-    if settings_cls is None:
-        from .settings import Settings
-
-        settings_cls = Settings
-    return Path(settings_cls.load().corpus_dir)
