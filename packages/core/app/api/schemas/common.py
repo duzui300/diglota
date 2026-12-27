@@ -23,8 +23,14 @@ class ReadingAidInfo(BaseModel):
 
 class StemRulesInfo(BaseModel):
     normalize: str = "fold"
+    token_pattern: str | None = None
     irregulars: dict[str, str] | None = None
     suffixes: list[str] = Field(default_factory=list)
+    godan_i_row: str | None = None
+    godan_a_row: str | None = None
+    godan_i_suffixes: list[str] | None = None
+    godan_a_suffixes: list[str] | None = None
+    godan_a_required_suffixes: list[str] | None = None
     verb_endings: list[str] | None = None
     dictionary_ending: str | None = None
     compound_particles: list[str] | None = None

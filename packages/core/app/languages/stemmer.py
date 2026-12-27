@@ -10,15 +10,15 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any
 
 from .text import _CONTENT_WORD_SPLIT_RE, _KANJI_CHAR_RE, fold_text
 
-_JA_TOKEN_RE = re.compile(
-    r"[\u4e00-\u9fff\u3400-\u4dbf\u3005]+(?:(?![はをにへのもやでとが])[\u3040-\u309f]){0,5}"
-    r"|[\u30a0-\u30ff\u30fc]+"
-    r"|[\u3040-\u309f\u30fc]{1,3}"
-)
+
+@lru_cache(maxsize=16)
+def _compile_token_pattern(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern)
 
 
 def _is_letter_or_number(ch: str) -> bool:
@@ -36,13 +36,28 @@ def _trim_punct(text: str) -> str:
     return text[start:end]
 
 
-def _extract_content_word(word: str, script: str) -> str:
+def _extract_content_word(
+    word: str,
+    script: str,
+    rules: Mapping[str, Any] | None = None,
+    profile: Any = None,
+) -> str:
     raw = (word or "").strip()
     if not raw:
         return ""
     if script == "kana":
         normalized = unicodedata.normalize("NFKC", raw)
-        tokens: list[str] = _JA_TOKEN_RE.findall(normalized)
+        raw_pattern = rules.get("token_pattern") if isinstance(rules, Mapping) else None
+        pattern = (
+            raw_pattern
+            if isinstance(raw_pattern, str) and raw_pattern
+            else (
+                wp
+                if isinstance((wp := getattr(profile, "word_pattern", None)), str) and wp
+                else ""
+            )
+        )
+        tokens: list[str] = _compile_token_pattern(pattern).findall(normalized) if pattern else []
         if not tokens:
             return _trim_punct(normalized)
         kanji_tokens = [tok for tok in tokens if _KANJI_CHAR_RE.search(tok)]
@@ -182,12 +197,38 @@ def _strip_kana_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bool
     if len(text) <= 1:
         return text, False
     suffixes = rules.get("suffixes")
-    if isinstance(suffixes, (list, tuple)):
-        for suffix in suffixes:
-            if isinstance(suffix, str) and suffix and text.endswith(suffix):
-                candidate = text[: -len(suffix)]
-                if candidate and (_KANJI_CHAR_RE.search(candidate) or len(candidate) >= 2):
-                    return candidate, True
+    if not isinstance(suffixes, (list, tuple)):
+        return text, False
+
+    raw_i_row = rules.get("godan_i_row")
+    godan_i_row = raw_i_row if isinstance(raw_i_row, str) else ""
+    raw_a_row = rules.get("godan_a_row")
+    godan_a_row = raw_a_row if isinstance(raw_a_row, str) else ""
+
+    raw_i_sufs = rules.get("godan_i_suffixes")
+    godan_i_suffixes = set(raw_i_sufs) if isinstance(raw_i_sufs, (list, tuple)) else set()
+    raw_a_sufs = rules.get("godan_a_suffixes")
+    godan_a_suffixes = set(raw_a_sufs) if isinstance(raw_a_sufs, (list, tuple)) else set()
+    raw_a_req = rules.get("godan_a_required_suffixes")
+    godan_a_required = set(raw_a_req) if isinstance(raw_a_req, (list, tuple)) else set()
+
+    for suffix in suffixes:
+        if isinstance(suffix, str) and suffix and text.endswith(suffix):
+            candidate = text[: -len(suffix)]
+            if not (candidate and (_KANJI_CHAR_RE.search(candidate) or len(candidate) >= 2)):
+                continue
+            rows = ""
+            if suffix in godan_i_suffixes:
+                rows += godan_i_row
+            if suffix in godan_a_suffixes:
+                rows += godan_a_row
+            if rows and len(candidate) >= 2 and candidate[-1] in rows:
+                trimmed = candidate[:-1]
+                if _KANJI_CHAR_RE.search(trimmed):
+                    return trimmed, True
+            if suffix in godan_a_required:
+                continue
+            return candidate, True
     return text, False
 
 
@@ -248,7 +289,7 @@ def apply_stem_rules(
     r: Mapping[str, Any] = rules if isinstance(rules, Mapping) else {}
     script = str(getattr(profile, "script", "latin") or "latin")
 
-    cleaned = _extract_content_word(raw_word, script)
+    cleaned = _extract_content_word(raw_word, script, r, profile)
     if not cleaned:
         return ""
 
