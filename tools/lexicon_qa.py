@@ -33,7 +33,7 @@ from lexicon_seed_data import SEED_LEXICONS  # noqa: E402
 
 from app import diglot  # noqa: E402
 from app.config import corpus_dir  # noqa: E402
-from app.languages import BUILTIN_PAIRS  # noqa: E402
+from app.languages import BUILTIN_PAIRS, get_pair  # noqa: E402
 from app.lexicon import LexiconManager  # noqa: E402
 
 DEFAULT_LEXICONS_DIR = ROOT / "lexicons"
@@ -146,6 +146,79 @@ def _expected_seed_snapshot(pair_id: str) -> dict[tuple[str, str], tuple[str, st
         if existing is None or freq_rank < existing[0]:
             deduped[key] = (int(freq_rank), build_lexicons.normalize_pos(pos or ""), clean_gloss)
     return {k: (v[1], v[2]) for k, v in deduped.items()}
+
+
+def _audit_lookup_regressions(
+    mgr: LexiconManager,
+    report: LexiconQAReport,
+    *,
+    min_entries: int,
+) -> None:
+    """Verify accent-minimal homographs, regular plurals, and rejected false-positive stems."""
+    for pair_id, count in report.entry_counts.items():
+        if count < min_entries:
+            continue
+        if pair_id.endswith("-fr"):
+            pair = get_pair(pair_id)
+            for query, expected_term, expected_pos in (("la", "la", "det"), ("là", "là", "adv")):
+                hit = mgr.lookup(query, pair=pair)
+                if hit is None or hit.term != expected_term or hit.pos != expected_pos:
+                    got = f"{hit.term}({hit.pos})" if hit else "None"
+                    report.errors.append(
+                        f"{pair_id}: homograph {query!r} expected {expected_term}({expected_pos}), got {got}"
+                    )
+        elif pair_id.endswith("-es"):
+            pair = get_pair(pair_id)
+            checks = [("te", "te", "pron"), ("té", "té", "noun"), ("bajo", "bajo", "adj")]
+            if pair_id == "en-es":
+                checks.append(("bajó", "bajó", "verb"))
+            for query, expected_term, expected_pos in checks:
+                hit = mgr.lookup(query, pair=pair)
+                if hit is None or hit.term != expected_term or hit.pos != expected_pos:
+                    got = f"{hit.term}({hit.pos})" if hit else "None"
+                    report.errors.append(
+                        f"{pair_id}: homograph {query!r} expected {expected_term}({expected_pos}), got {got}"
+                    )
+
+    plural_checks: dict[str, tuple[tuple[str, str], ...]] = {
+        "en-es": (
+            ("libros", "libro"),
+            ("manos", "mano"),
+            ("suelos", "suelo"),
+            ("veranos", "verano"),
+        ),
+        "en-fr": (
+            ("ports", "port"),
+            ("mères", "mère"),
+            ("verres", "verre"),
+        ),
+    }
+    for pair_id, cases in plural_checks.items():
+        if report.entry_counts.get(pair_id, 0) < min_entries:
+            continue
+        pair = get_pair(pair_id)
+        for plural, expected_term in cases:
+            hit = mgr.lookup(plural, pair=pair)
+            if hit is None or hit.term != expected_term:
+                got = hit.term if hit else "None"
+                report.errors.append(
+                    f"{pair_id}: plural {plural!r} expected {expected_term!r}, got {got!r}"
+                )
+
+    rejected_stems: dict[str, tuple[str, ...]] = {
+        "en-es": ("sala", "distingue"),
+        "en-de": ("bildet",),
+    }
+    for pair_id, words in rejected_stems.items():
+        if report.entry_counts.get(pair_id, 0) < min_entries:
+            continue
+        pair = get_pair(pair_id)
+        for word in words:
+            hit = mgr.lookup(word, pair=pair)
+            if hit is not None:
+                report.errors.append(
+                    f"{pair_id}: false-positive stem {word!r} expected None, got {hit.term!r}"
+                )
 
 
 def run_lexicon_qa(
@@ -277,6 +350,7 @@ def run_lexicon_qa(
                     f"{pair.id}: standalone LexiconManager hit rate {hits}/{total} "
                     f"({rate:.1%}) is below {min_hit_rate:.0%}"
                 )
+        _audit_lookup_regressions(mgr, report, min_entries=min_entries)
     finally:
         mgr.close()
 

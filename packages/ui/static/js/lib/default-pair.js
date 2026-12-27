@@ -611,7 +611,8 @@ export const DEFAULT_PAIR = {
       "adora",
       "edor",
       "ente",
-      "ante"
+      "ante",
+      "eria"
     ],
     "abbreviations": [
       "Sr",

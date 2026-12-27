@@ -265,19 +265,29 @@ class LanguageProfile:
             return False
         return word[:1].isupper() and not at_sentence_start
 
+    def _has_derived_suffix(self, word: str, suffix: str) -> bool:
+        cands: list[str] = [suffix]
+        if self.script == "latin":
+            cands.extend(suffix + e for e in (("e", "en", "er", "es", "em", "s") if self.code == "de" else ("s", "es")))
+            if self.code in ("es", "fr") and suffix[-1] in ("o", "a"):
+                alt = suffix[:-1] + ("a" if suffix[-1] == "o" else "o")
+                cands.extend((alt, alt + "s"))
+            elif self.code == "es" and suffix == "ador":
+                cands.extend((suffix + "a", suffix + "as"))
+        return any(word.endswith(c) and len(word) - len(c) >= self.min_stem_length for c in cands)
+
     def is_inflection(self, form: str, term: str) -> bool:
         """Whether ``form`` is likely an inflection of ``term`` rather than a derivation."""
-        f, t = self.fold(form).strip(), self.fold(term).strip()
+        raw_f, raw_t = (form or "").strip(), (term or "").strip()
+        f, t = self.fold(raw_f).strip(), self.fold(raw_t).strip()
         if not f or not t or f == t:
             return f == t
-        if t.startswith(f) or f.startswith(t):
+        if self.nouns_capitalized and raw_f[:1].islower() and raw_t[:1].isupper():
+            return False
+        irregulars = (self.stem_rules or {}).get("irregulars")
+        if isinstance(irregulars, dict) and irregulars.get(f) == self.stem(raw_t):
             return True
-        if f.endswith(t):
-            return True
-        for suffix in self.derived_suffixes:
-            if f.endswith(suffix) and not t.endswith(suffix):
-                return False
-        return True
+        return not any(self._has_derived_suffix(f, s) != self._has_derived_suffix(t, s) for s in self.derived_suffixes)
 
     def count_units(self, text: str) -> int:
         """Count lexical units (words for spaced scripts, tokens or 2-char chunks for CJK)."""
