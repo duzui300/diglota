@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -138,59 +138,88 @@ def _has_hangul_jongseong(ch: str) -> bool:
     return 0xAC00 <= code <= 0xD7A3 and ((code - 0xAC00) % 28) != 0
 
 
+def _match_suffix(
+    text: str,
+    suffixes: Any,
+    predicate: Callable[[str, str], bool],
+) -> tuple[str, str] | None:
+    if not isinstance(suffixes, (list, tuple)):
+        return None
+    for suffix in suffixes:
+        if isinstance(suffix, str) and suffix and text.endswith(suffix):
+            candidate = text[: -len(suffix)]
+            if predicate(candidate, suffix):
+                return candidate, suffix
+    return None
+
+
+def _strip_hangul_verb_ending(text: str, rules: Mapping[str, Any]) -> str | None:
+    raw_verb_endings = rules.get("verb_endings")
+    verb_endings = raw_verb_endings if isinstance(raw_verb_endings, (list, tuple)) else rules.get("suffixes")
+    matched = _match_suffix(
+        text,
+        verb_endings,
+        lambda candidate, ending: len(candidate) >= 1 and (len(ending) >= 2 or len(candidate) >= 2),
+    )
+    if matched is None:
+        return None
+    candidate, ending = matched
+    contracted_endings = rules.get("contracted_endings")
+    if (
+        isinstance(contracted_endings, Mapping)
+        and ending in contracted_endings
+        and not _has_hangul_jongseong(candidate[-1])
+    ):
+        return f"{candidate}{contracted_endings[ending]}"
+    return candidate
+
+
+def _strip_hangul_dictionary_ending(text: str, rules: Mapping[str, Any]) -> str | None:
+    dict_ending = rules.get("dictionary_ending")
+    if not isinstance(dict_ending, str) or not dict_ending or not text.endswith(dict_ending):
+        return None
+    candidate = text[: -len(dict_ending)]
+    if len(candidate) >= 2 or (len(candidate) == 1 and _has_hangul_jongseong(candidate[0])):
+        return candidate
+    return None
+
+
+def _strip_hangul_compound_particle(text: str, rules: Mapping[str, Any]) -> str | None:
+    if len(text) < 3:
+        return None
+    min_compound_stem = _int_rule(rules.get("min_compound_particle_stem"), 2)
+    matched = _match_suffix(
+        text,
+        rules.get("compound_particles"),
+        lambda candidate, _particle: len(candidate) >= min_compound_stem,
+    )
+    return matched[0] if matched is not None else None
+
+
+def _strip_hangul_single_particle(text: str, rules: Mapping[str, Any]) -> str | None:
+    matched = _match_suffix(
+        text,
+        rules.get("single_char_suffixes"),
+        lambda candidate, _particle: len(candidate) >= 1,
+    )
+    return matched[0] if matched is not None else None
+
+
+_HANGUL_SUFFIX_STAGES: tuple[Callable[[str, Mapping[str, Any]], str | None], ...] = (
+    _strip_hangul_verb_ending,
+    _strip_hangul_dictionary_ending,
+    _strip_hangul_compound_particle,
+    _strip_hangul_single_particle,
+)
+
+
 def _strip_hangul_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bool]:
     if len(text) <= 1:
         return text, False
-
-    raw_verb_endings = rules.get("verb_endings")
-    if isinstance(raw_verb_endings, (list, tuple)):
-        verb_endings = raw_verb_endings
-    else:
-        raw_suffixes = rules.get("suffixes")
-        verb_endings = raw_suffixes if isinstance(raw_suffixes, (list, tuple)) else ()
-
-    raw_dict_ending = rules.get("dictionary_ending")
-    dict_ending = raw_dict_ending if isinstance(raw_dict_ending, str) and raw_dict_ending else ""
-
-    raw_compound = rules.get("compound_particles")
-    compound_particles = raw_compound if isinstance(raw_compound, (list, tuple)) else ()
-
-    raw_contracted = rules.get("contracted_endings")
-    contracted_endings = raw_contracted if isinstance(raw_contracted, Mapping) else None
-
-    for ending in verb_endings:
-        if isinstance(ending, str) and ending and text.endswith(ending):
-            candidate = text[: -len(ending)]
-            if len(candidate) >= 1 and (len(ending) >= 2 or len(candidate) >= 2):
-                if (
-                    contracted_endings is not None
-                    and ending in contracted_endings
-                    and not _has_hangul_jongseong(candidate[-1])
-                ):
-                    return f"{candidate}{contracted_endings[ending]}", True
-                return candidate, True
-
-    if dict_ending and text.endswith(dict_ending):
-        candidate = text[: -len(dict_ending)]
-        if len(candidate) >= 2 or (len(candidate) == 1 and _has_hangul_jongseong(candidate[0])):
-            return candidate, True
-
-    min_compound_stem = _int_rule(rules.get("min_compound_particle_stem"), 2)
-    if len(text) >= 3:
-        for particle in compound_particles:
-            if isinstance(particle, str) and particle and text.endswith(particle):
-                candidate = text[: -len(particle)]
-                if len(candidate) >= min_compound_stem:
-                    return candidate, True
-
-    single_particles = rules.get("single_char_suffixes")
-    if isinstance(single_particles, (list, tuple)):
-        for particle in single_particles:
-            if isinstance(particle, str) and particle and text.endswith(particle):
-                candidate = text[: -len(particle)]
-                if len(candidate) >= 1:
-                    return candidate, True
-
+    for stage in _HANGUL_SUFFIX_STAGES:
+        trimmed = stage(text, rules)
+        if trimmed is not None:
+            return trimmed, True
     return text, False
 
 
@@ -233,6 +262,39 @@ def _strip_kana_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bool
     return text, False
 
 
+_SCRIPT_SUFFIX_STRIPPERS: dict[str, Callable[[str, Mapping[str, Any]], tuple[str, bool]]] = {
+    "hangul": _strip_hangul_suffixes,
+    "kana": _strip_kana_suffixes,
+}
+
+
+def _strip_generic_suffixes(
+    text: str,
+    rules: Mapping[str, Any],
+    min_stem: int,
+    min_word_for_suffix: int,
+) -> tuple[str, bool]:
+    if len(text) >= min_word_for_suffix:
+        matched = _match_suffix(
+            text,
+            rules.get("suffixes"),
+            lambda candidate, _suffix: len(candidate) >= min_stem,
+        )
+        if matched is not None:
+            return matched[0], True
+
+    min_single = _int_rule(rules.get("min_single_char_stem"), 1)
+    matched = _match_suffix(
+        text,
+        rules.get("single_char_suffixes"),
+        lambda candidate, _suffix: len(candidate) >= min_single,
+    )
+    if matched is not None:
+        return matched[0], True
+
+    return text, False
+
+
 def _strip_suffixes(
     text: str,
     rules: Mapping[str, Any],
@@ -240,29 +302,10 @@ def _strip_suffixes(
     min_stem: int,
     min_word_for_suffix: int,
 ) -> tuple[str, bool]:
-    if script == "hangul":
-        return _strip_hangul_suffixes(text, rules)
-    if script == "kana":
-        return _strip_kana_suffixes(text, rules)
-
-    suffixes = rules.get("suffixes")
-    if isinstance(suffixes, (list, tuple)) and suffixes and len(text) >= min_word_for_suffix:
-        for suffix in suffixes:
-            if isinstance(suffix, str) and suffix and text.endswith(suffix):
-                candidate = text[: -len(suffix)]
-                if len(candidate) >= min_stem:
-                    return candidate, True
-
-    single_suffixes = rules.get("single_char_suffixes")
-    if isinstance(single_suffixes, (list, tuple)) and single_suffixes:
-        min_single = _int_rule(rules.get("min_single_char_stem"), 1)
-        for suffix in single_suffixes:
-            if isinstance(suffix, str) and suffix and text.endswith(suffix):
-                candidate = text[: -len(suffix)]
-                if len(candidate) >= min_single:
-                    return candidate, True
-
-    return text, False
+    stripper = _SCRIPT_SUFFIX_STRIPPERS.get(script)
+    if stripper is not None:
+        return stripper(text, rules)
+    return _strip_generic_suffixes(text, rules, min_stem, min_word_for_suffix)
 
 
 def _apply_post_suffix_replacements(

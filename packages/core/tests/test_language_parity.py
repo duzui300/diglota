@@ -890,4 +890,120 @@ def test_korean_lexicon_hada_verbs_one_char_stems_and_node_parity() -> None:
         assert js_stem == ko.stem(word), f"JS mismatch for {word!r}: {js_stem!r} != {ko.stem(word)!r}"
 
 
+def test_hangul_stage_edge_cases_python_and_node_parity() -> None:
+    """Hangul stage helpers preserve tier priority, coda guards, length guards, and suffixes fallback across runtimes."""
+    from app.languages.types import LanguageProfile
+
+    ko_expected: list[tuple[str, str]] = [
+        # 1-char words are never stripped
+        ("집", "집"),
+        ("다", "다"),
+        ("에", "에"),
+        ("가", "가"),
+        # 1-char stems with jongseong before -다 strip; without jongseong do not
+        ("먹다", "먹"),
+        ("걷다", "걷"),
+        ("읽다", "읽"),
+        ("가다", "가다"),
+        ("보다", "보다"),
+        ("자다", "자다"),
+        # Multi-char verb root before -다 runs before compound particle 보다
+        ("바라보다", "바라보"),
+        # Contracted endings without a coda restore 시; with a coda do not
+        ("가셨다", "가시"),
+        ("가셨어요", "가시"),
+        ("가셨습니다", "가시"),
+        ("보셨어요", "보시"),
+        ("먹셨다", "먹"),
+        ("받셨어요", "받"),
+        ("읽셨습니다", "읽"),
+        # 2-char words skip compound particles (len < 3)
+        ("에서", "에서"),
+        ("부터", "부터"),
+        ("책들", "책"),
+    ]
+
+    # Synthetic Hangul profile exercising verb_endings fallback to suffixes.
+    fallback_profile = LanguageProfile(
+        code="ko-fallback",
+        name="Korean Fallback",
+        native_name="한국어",
+        script="hangul",
+        min_stem_length=1,
+        stemmer=None,
+        stem_rules={
+            "normalize": "nfkc",
+            "suffixes": ["었어요", "었다"],
+            "single_char_suffixes": ["에"],
+            "min_stem": 1,
+            "max_len": 0,
+        },
+    )
+    fallback_expected: list[tuple[str, str]] = [
+        ("먹었어요", "먹"),
+        ("먹었다", "먹"),
+        ("집에", "집"),
+        ("집", "집"),
+    ]
+
+    # Synthetic Hangul profile verifying 2-char words skip compound_particles even with min_compound_particle_stem=1.
+    compound_guard_profile = LanguageProfile(
+        code="ko-compound",
+        name="Korean Compound Guard",
+        native_name="한국어",
+        script="hangul",
+        min_stem_length=1,
+        stemmer=None,
+        stem_rules={
+            "normalize": "nfkc",
+            "compound_particles": ["들"],
+            "min_compound_particle_stem": 1,
+            "min_stem": 1,
+            "max_len": 0,
+        },
+    )
+    compound_guard_expected: list[tuple[str, str]] = [
+        ("집들", "집들"),
+        ("학생들", "학생"),
+    ]
+
+    base_en = get_profile("en").to_dict()
+    en_ko = get_pair("en-ko")
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": "en-ko",
+                    "pairDict": en_ko.to_dict(),
+                    "words": [w for w, _ in ko_expected],
+                    "sentences": [],
+                },
+                {
+                    "pairId": "en-ko-fallback",
+                    "pairDict": {"id": "en-ko-fallback", "base": base_en, "target": fallback_profile.to_dict()},
+                    "words": [w for w, _ in fallback_expected],
+                    "sentences": [],
+                },
+                {
+                    "pairId": "en-ko-compound",
+                    "pairDict": {"id": "en-ko-compound", "base": base_en, "target": compound_guard_profile.to_dict()},
+                    "words": [w for w, _ in compound_guard_expected],
+                    "sentences": [],
+                },
+            ]
+        }
+    )
+
+    for pair_id, profile, cases in (
+        ("en-ko", en_ko.target, ko_expected),
+        ("en-ko-fallback", fallback_profile, fallback_expected),
+        ("en-ko-compound", compound_guard_profile, compound_guard_expected),
+    ):
+        for (word, expected), js_stem in zip(cases, node_out["pairs"][pair_id]["stems"], strict=True):
+            py_stem = profile.stem(word)
+            assert py_stem == expected, f"[{pair_id}] PY stem mismatch for {word!r}: {py_stem!r} != {expected!r}"
+            assert js_stem == expected, f"[{pair_id}] JS stem mismatch for {word!r}: {js_stem!r} != {expected!r}"
+
+
+
 
