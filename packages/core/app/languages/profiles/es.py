@@ -101,6 +101,7 @@ _ES_DERIVED_SUFFIXES = (
     "isimo", "isima",
     "ito", "ita", "illo", "illa",
     "ador", "adora", "edor", "ente", "ante",
+    "eria",
 )
 
 ES_HMM_WORDS = frozenset(
