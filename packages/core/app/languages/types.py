@@ -33,6 +33,7 @@ from .stemmer import apply_stem_rules
 from .text import (
     _KANJI_CHAR_RE,
     _build_abbrev_re,
+    _compile_sentence_boundary_re,
     _split_sentences_impl,
     default_content_word,
     default_head_word,
@@ -162,6 +163,7 @@ class LanguageProfile:
     # Compiled regexes & pre-folded sets cached at construction.
     _word_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _sentence_end_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
+    _sentence_boundary_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _abbrev_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
     _folded_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
     _folded_function_words: frozenset[str] = field(init=False, repr=False, compare=False)
@@ -169,6 +171,7 @@ class LanguageProfile:
     def __post_init__(self) -> None:
         object.__setattr__(self, "_word_re", re.compile(self.word_pattern))
         object.__setattr__(self, "_sentence_end_re", re.compile(self.sentence_end_pattern))
+        object.__setattr__(self, "_sentence_boundary_re", _compile_sentence_boundary_re((self.sentence_end_pattern,)))
         object.__setattr__(self, "_abbrev_re", _build_abbrev_re(self.abbreviations))
         object.__setattr__(self, "_folded_stopwords", frozenset(self.fold(w) for w in self.stopwords if w))
         object.__setattr__(self, "_folded_function_words", frozenset(self.fold(w) for w in self.function_words if w))
@@ -228,7 +231,7 @@ class LanguageProfile:
 
     def split_sentences(self, text: str) -> list[str]:
         """Split ``text`` into sentences using this profile's punctuation and abbreviations."""
-        return _split_sentences_impl(text, self._abbrev_re)
+        return _split_sentences_impl(text, self._abbrev_re, self._sentence_boundary_re)
 
     def head_word(self, term: str) -> str:
         if not self.word_spaced:
@@ -267,7 +270,7 @@ class LanguageProfile:
         cands: list[str] = [suffix]
         if self.script == "latin":
             cands.extend(suffix + e for e in (("e", "en", "er", "es", "em", "s") if self.code == "de" else ("s", "es")))
-            if self.code in ("es", "fr") and suffix[-1] in ("o", "a"):
+            if self.code in ("es", "fr", "it", "pt") and suffix[-1] in ("o", "a"):
                 alt = suffix[:-1] + ("a" if suffix[-1] == "o" else "o")
                 cands.extend((alt, alt + "s"))
             elif self.code == "es" and suffix == "ador":
@@ -313,6 +316,8 @@ class LanguageProfile:
             "min_word_length": self.min_word_length, "min_stem_length": self.min_stem_length,
             "min_source_length": self.min_source_length,
             "derived_suffixes": list(self.derived_suffixes),
+            "sentence_end_pattern": self.sentence_end_pattern,
+            "sentence_punct": self.sentence_punct,
             "abbreviations": list(self.abbreviations),
             "stem_rules": dict(self.stem_rules),
             "tts_locales": list(self.tts_locales), "tts_rate": self.tts_rate,
@@ -345,24 +350,14 @@ class LanguagePair:
 
     _combined_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
     _combined_abbrev_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
+    _sentence_boundary_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _same_script_word_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "_combined_stopwords",
-            self.base.folded_stopwords | self.target.folded_stopwords,
-        )
-        object.__setattr__(
-            self,
-            "_combined_abbrev_re",
-            _build_abbrev_re((*self.base.abbreviations, *self.target.abbreviations)),
-        )
-        same_script_re = (
-            union_word_patterns(self.base.word_pattern, self.target.word_pattern)
-            if self.base.script == self.target.script
-            else None
-        )
+        object.__setattr__(self, "_combined_stopwords", self.base.folded_stopwords | self.target.folded_stopwords)
+        object.__setattr__(self, "_combined_abbrev_re", _build_abbrev_re((*self.base.abbreviations, *self.target.abbreviations)))
+        object.__setattr__(self, "_sentence_boundary_re", _compile_sentence_boundary_re((self.base.sentence_end_pattern, self.target.sentence_end_pattern)))
+        same_script_re = union_word_patterns(self.base.word_pattern, self.target.word_pattern) if self.base.script == self.target.script else None
         object.__setattr__(self, "_same_script_word_re", same_script_re)
 
     @property
@@ -375,7 +370,7 @@ class LanguagePair:
 
     def split_sentences(self, text: str) -> list[str]:
         """Split mixed base/target prose into sentences."""
-        return _split_sentences_impl(text, self._combined_abbrev_re)
+        return _split_sentences_impl(text, self._combined_abbrev_re, self._sentence_boundary_re)
 
     def is_target_span(self, lang: str) -> bool:
         return lang == self.target.code

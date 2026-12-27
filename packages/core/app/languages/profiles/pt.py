@@ -1,0 +1,196 @@
+"""Portuguese language profile (``pt``)."""
+
+from __future__ import annotations
+
+from ..types import LanguageProfile, ReadingAid
+
+PT_ACCENTS = frozenset("áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ")
+PT_WORD_PATTERN = r"[A-Za-zÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç]+"
+
+_PT_IRREGULARS: dict[str, str] = {
+    "ser": "ser", "sou": "ser", "es": "ser", "somos": "ser", "sao": "ser", "era": "ser", "eram": "ser", "foi": "ser", "fui": "ser", "foram": "ser", "fomos": "ser", "seja": "ser", "sejam": "ser", "sido": "ser",
+    "estar": "est", "estou": "est", "esta": "est", "estao": "est", "estava": "est", "esteve": "est", "estive": "est", "estiveram": "est", "esteja": "est",
+    "ter": "ter", "tenho": "ter", "tem": "ter", "temos": "ter", "tinhamos": "ter", "tinha": "ter", "tinham": "ter", "teve": "ter", "tive": "ter", "tiveram": "ter", "tenha": "ter", "tido": "ter",
+    "fazer": "faz", "faco": "faz", "faz": "faz", "fazem": "faz", "fez": "faz", "fiz": "faz", "fizeram": "faz", "feito": "faz", "feita": "faz", "fara": "faz",
+    "ir": "ir", "vou": "ir", "vai": "ir", "vamos": "ir", "vao": "ir", "ia": "ir", "iam": "ir",
+    "vir": "vir", "venho": "vir", "vem": "vir", "vimos": "vir", "veio": "vir", "vieram": "vir", "vindo": "vir",
+    "dizer": "diz", "digo": "diz", "diz": "diz", "dizem": "diz", "disse": "diz", "disseram": "diz", "dito": "diz", "dita": "diz",
+    "poder": "pod", "posso": "pod", "pode": "pod", "podem": "pod", "podeu": "pod", "pude": "pod", "puderam": "pod", "possa": "pod",
+    "querer": "quer", "quero": "quer", "quer": "quer", "querem": "quer", "quis": "quer", "quiseram": "quer", "queira": "quer",
+    "saber": "sab", "sei": "sab", "sabe": "sab", "sabem": "sab", "soube": "sab", "souberam": "sab", "saiba": "sab",
+    "ver": "ver", "vejo": "ver", "ve": "ver", "veem": "ver", "viu": "ver", "viram": "ver", "visto": "ver", "vista": "ver",
+    "dar": "dar", "dou": "dar", "da": "dar", "dao": "dar", "deu": "dar", "deram": "dar", "dado": "dar", "dada": "dar",
+    "por": "por", "ponho": "por", "poe": "por", "poem": "por", "pus": "por", "pos": "por", "puseram": "por", "posto": "por", "posta": "por",
+    "trazer": "traz", "trago": "traz", "traz": "traz", "trouxe": "traz", "trouxeram": "traz",
+    "escrever": "escrev", "escrito": "escrev", "escrita": "escrev",
+    "abrir": "abr", "aberto": "abr", "aberta": "abr",
+    "cobrir": "cobr", "coberto": "cobr", "coberta": "cobr",
+}
+
+_PT_SUFFIXES = (
+    "ariamos", "eriamos", "iriamos", "avamos", "iamos", "ariam", "eriam", "iriam",
+    "arias", "erias", "irias", "aremos", "eremos", "iremos", "assem", "essem", "issem",
+    "aria", "eria", "iria", "aram", "eram", "iram", "avao", "avam", "ando", "endo", "indo",
+    "amos", "emos", "imos", "aste", "este", "iste", "ados", "adas", "idos", "idas",
+    "ava", "iam", "ias", "ado", "ada", "ido", "ida", "ara", "era", "ira",
+    "oes", "aes", "aos", "ais", "eis", "ois",
+    "ar", "er", "ir", "es", "os", "as", "am", "em", "o", "a", "e", "s",
+)
+
+_PT_STEM_RULES = {
+    "normalize": "fold",
+    "irregulars": dict(_PT_IRREGULARS),
+    "suffixes": list(_PT_SUFFIXES),
+    "post_suffix_replacements": [["qu", "c"], ["gu", "g"]],
+    "min_stem": 3,
+    "max_len": 6,
+}
+
+
+def portuguese_stem(word: str) -> str:
+    """Portuguese inflectional stemmer backed by declarative ``_PT_STEM_RULES``."""
+    return PT_PROFILE.stem(word)
+
+
+_PT_CORE_STOP = frozenset(
+    """o a os as um uma uns umas de do da dos das em no na nos nas por pelo pela
+    pelos pelas para com sem sobre entre até ate desde a ao aos à às e ou mas
+    porém porem que quem qual quais cujo cuja onde quando como porque pois se
+    não nao sim já ja mais menos muito pouco bem mal eu tu você voce ele ela nós
+    nos vós vos eles elas me te se lhe lhes nos vos meu minha meus minhas teu
+    tua seu sua seus suas nosso nossa nossos nossas este esta isto estes estas
+    esse essa isso esses essas aquele aquela aquilo aqueles aquelas""".split()
+)
+
+_PT_FUNCTION_WORDS = _PT_CORE_STOP | frozenset(
+    """ser sou é somos são era eram foi fui foram estar estou está estão estava
+    ter tenho tem temos tinham teve fazer faz fazem fez ir vou vai vamos vão vir
+    vem poder pode podem querer quer saber sabe dizer diz ver dar também tambem
+    ainda sempre nunca agora antes depois logo aqui ali lá la assim tão tao todo
+    toda todos todas outro outra outros outras mesmo mesma cada algum alguma
+    nenhum nenhuma nada ninguém ninguem algo alguém alguem só so apenas porém
+    todavia embora enquanto portanto então entao quase talvez""".split()
+)
+
+_PT_DERIVED_SUFFIXES = (
+    "mente",
+    "idade", "dade",
+    "cao", "sao", "coes", "soes",
+    "mento", "mentos",
+    "oso", "osa", "osos", "osas",
+    "ivo", "iva", "ivos", "ivas",
+    "avel", "ivel",
+    "ancia", "encia",
+    "eza", "ura",
+    "ismo", "ista",
+    "issimo", "issima",
+    "inho", "inha",
+    "ador", "adora", "edor", "ante", "ente",
+    "aria",
+)
+
+PT_HMM_WORDS = _PT_FUNCTION_WORDS | frozenset(
+    """
+    cidade rua casa casas janela porta mesa cadeira livro livros tempo ano anos
+    dia dias noite semana mês mes manhã manha tarde primavera verão verao outono
+    inverno água agua café cafe pão pao mercado estação estacao trem ponte praça
+    praca jardim árvore arvore trabalho escola universidade língua lingua idioma
+    palavra palavras texto história historia cultura arte música musica mundo
+    pessoa pessoas gente família familia amigo amigos criança crianca vida mente
+    pensamento ideia ideias pergunta resposta forma maneira modo parte coisa
+    coisas caso exemplo mudança mudanca processo sistema modelo dados informação
+    informacao tecnologia máquina maquina ferramenta desenvolvimento futuro
+    passado presente realidade verdade sentido significado valor força forca
+    razão razao efeito causa resultado problema solução solucao tema ponto lugar
+    grupo sociedade nome número numero novo nova velho velha grande pequeno
+    melhor pior primeiro último ultimo próprio proprio possível possivel
+    impossível impossivel importante diferente geral comum simples complexo
+    difícil dificil fácil facil claro escuro entender compreender aprender
+    ensinar mostrar falar escrever ler pensar acreditar criar produzir mudar
+    seguir conseguir parecer ficar
+    """.split()
+)
+
+PT_HMM_SUFFIXES = (
+    "ção", "ções", "dade", "dades", "mente", "íssimo", "íssima", "avam", "iam", "nho", "nha", "lh",
+)
+
+_PT_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
+    "A1": {
+        "grammar": "present indicative, ser vs estar, contracted prepositions (no, na, do, da, ao), basic connectors.",
+        "vocabulary": "everyday nouns, greetings, food, family, places, and core verbs (ser, estar, ter, fazer, ir).",
+        "gloss_rate": "almost every {target} phrase",
+    },
+    "A2": {
+        "grammar": "pretérito perfeito and imperfeito, ir + infinitive future, possessive pronouns, reflexives.",
+        "vocabulary": "daily activities, travel, work, weather, and common expressions.",
+        "gloss_rate": "most {target} phrases",
+    },
+    "B1": {
+        "grammar": "present and imperfect subjunctive, personal infinitive, object pronouns, conditional.",
+        "vocabulary": "discourse connectors (embora, portanto, enquanto), abstract nouns, and phrasal verbs.",
+        "gloss_rate": "about a third of them",
+    },
+    "B2": {
+        "grammar": "future subjunctive (quando for, se puder), passive voice, complex relative clauses.",
+        "vocabulary": "journalistic, cultural, and academic vocabulary; idiomatic collocations.",
+        "gloss_rate": "only where the meaning is not obvious",
+    },
+    "C1": {
+        "grammar": "full literary and formal register, compound subjunctives, nuanced aspectual distinctions.",
+        "vocabulary": "idiomatic, technical, and figurative expressions.",
+        "gloss_rate": "rarely, and only for true idioms",
+    },
+}
+
+_PT_WEAVE_EXAMPLES: dict[str, str] = {
+    "chunk": (
+        "  Weave natural {target} phrases or clauses into {base} sentences, adding concise "
+        "{base} glosses in (*...*) right after phrases whose meaning is not obvious "
+        "(e.g. **dar-se conta** or **no entanto**)."
+    ),
+    "sentence": (
+        "  Alternate whole {target} sentences with untouched {base} sentences so every "
+        "sentence stays cleanly in a single language."
+    ),
+}
+
+PT_PROFILE = LanguageProfile(
+    code="pt",
+    name="Portuguese",
+    native_name="Português",
+    script="latin",
+    direction="ltr",
+    word_spaced=True,
+    cased=True,
+    proficiency_scale="CEFR",
+    cefr_guidance=_PT_CEFR_GUIDANCE,
+    weave_examples=_PT_WEAVE_EXAMPLES,
+    word_pattern=PT_WORD_PATTERN,
+    accent_chars=PT_ACCENTS,
+    stopwords=_PT_FUNCTION_WORDS,
+    function_words=_PT_FUNCTION_WORDS,
+    derived_suffixes=_PT_DERIVED_SUFFIXES,
+    hmm_words=PT_HMM_WORDS,
+    hmm_suffixes=PT_HMM_SUFFIXES,
+    sentence_punct=".!?…\"'“‘«»-–—(",
+    abbreviations=("Sr", "Sra", "Dr", "Dra", "Prof", "etc", "p. ex", "aprox", "núm", "pág"),
+    tts_locales=("pt-BR", "pt-PT", "pt"),
+    tts_rate=0.94,
+    reading_aids=(
+        ReadingAid(
+            id="ipa",
+            label="IPA",
+            kind="phonetic",
+            default_mode="off",
+            applies_to="target",
+            modes=("off", "on"),
+            prompt_hint="Portuguese broad IPA in slashes; mark stressed syllable, nasal vowels (ã/õ/ão), and lh/nh/rr",
+        ),
+    ),
+    stemmer=None,
+    stem_rules=_PT_STEM_RULES,
+    explain_headings=("Significado", "Gramática", "Atenção"),
+    byline_prefix="Por ",
+    fallback_vocab_example="Procure **{term}** na lição e leia no contexto.",
+)

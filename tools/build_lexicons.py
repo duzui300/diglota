@@ -132,11 +132,16 @@ def normalize_pos(pos: str) -> str:
     return _POS_ALIASES.get(head, "")
 
 
+SEED_PROFILE_CODES: frozenset[str] = frozenset(
+    code for pair_id in SEED_LEXICONS for code in pair_id.split("-", 1)
+)
 DEFAULT_PAIRS: tuple[str, ...] = tuple(
     f"{base.code}-{target.code}"
     for base in BUILTIN_PROFILES
     for target in BUILTIN_PROFILES
     if base.code != target.code
+    and base.code in SEED_PROFILE_CODES
+    and target.code in SEED_PROFILE_CODES
 )
 
 RawEntry = (

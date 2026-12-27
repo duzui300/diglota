@@ -22,19 +22,22 @@ const SCRIPT_PATTERNS = {
 
 const NON_SPACED_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const HANGUL_CHAR_RE = /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/;
-const MIXED_SCRIPT_TOKEN_RE = /([\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf\u3005\u30fc]+|[\p{Script=Latin}\p{N}]+(?:['’-][\p{Script=Latin}\p{N}]+)*|\s+|[^\s\p{L}\p{N}]+|[\p{L}\p{N}]+)/gu;
-export const TRIM_PUNCT_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+const MIXED_SCRIPT_TOKEN_RE = /([\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf\u3005\u30fc]+|[\p{Script=Latin}\p{N}\p{M}]+(?:['’-][\p{Script=Latin}\p{N}\p{M}]+)*|\s+|[^\s\p{L}\p{N}\p{M}]+|[\p{L}\p{N}\p{M}]+)/gu;
+export const TRIM_PUNCT_RE = /^[^\p{L}\p{N}\p{M}]+|[^\p{L}\p{N}\p{M}]+$/gu;
 
-export const SENTENCE_END = /(?:[.!?…]["'”’)\]]*|[。！？][」』”’"')】）\]]*)\s*$/;
-const SENTENCE_BOUNDARY_RE = /(?<cjk>[。！？]+[」』"”'’)\]]*)|(?<latin>[.!?…]+["”'’)\]]*)(?=\s+|$)/gu;
+export const SENTENCE_END = /(?:[.!?…؟؛।॥]["'”’)\]]*|[。！？][」』”’"')】）\]]*)\s*$/;
+const DEFAULT_SPACED_SENTENCE_END = '[.!?…؟؛।॥]+["”\'’)\\]]*';
+const SENTENCE_BOUNDARY_RE = /(?<cjk>[。！？]+[」』"”'’)\]]*)|(?<latin>[.!?…؟؛।॥]+["”'’)\]]*)(?=\s+|$)/gu;
 const INITIAL_ABBREV_RE = /(?:^|[^\p{L}\p{N}_])[A-Z]\.$/u;
 
 let cachedAbbrevMatcher = undefined;
+let cachedSentenceBoundaryRe = undefined;
 let cachedTargetStopwords = null;
 const segmenterCache = new Map();
 
 onLanguagePairChange(() => {
   cachedAbbrevMatcher = undefined;
+  cachedSentenceBoundaryRe = undefined;
   cachedTargetStopwords = null;
 });
 
@@ -110,16 +113,47 @@ function getAbbrevMatcher(pair = getLanguagePair()) {
   ]);
 }
 
+function buildSentenceBoundaryRe(pair) {
+  const patterns = [];
+  const seen = new Set();
+  for (const profile of [pair?.base, pair?.target]) {
+    const raw = typeof profile?.sentence_end_pattern === 'string' ? profile.sentence_end_pattern.trim() : '';
+    if (!raw || seen.has(raw) || raw.includes('。')) continue;
+    seen.add(raw);
+    patterns.push(raw);
+  }
+  if (!patterns.length) return SENTENCE_BOUNDARY_RE;
+  const spaced = [DEFAULT_SPACED_SENTENCE_END, ...patterns].map((p) => `(?:${p})`).join('|');
+  try {
+    return new RegExp(`(?<cjk>[。！？]+[」』"”'’)\\]]*)|(?<latin>${spaced})(?=\\s+|$)`, 'gu');
+  } catch {
+    return SENTENCE_BOUNDARY_RE;
+  }
+}
+
+function getSentenceBoundaryRe(pair = getLanguagePair()) {
+  const active = getLanguagePair();
+  const p = pair || active;
+  if (p === active) {
+    if (cachedSentenceBoundaryRe === undefined) {
+      cachedSentenceBoundaryRe = buildSentenceBoundaryRe(active);
+    }
+    return cachedSentenceBoundaryRe;
+  }
+  return buildSentenceBoundaryRe(p);
+}
+
 export function splitSentencePieces(text, pair = getLanguagePair()) {
   const source = String(text ?? '');
   if (!source) return [];
   if (!source.trim()) return [source];
 
   const isAbbrev = getAbbrevMatcher(pair);
+  const boundaryRe = getSentenceBoundaryRe(pair);
   const sentences = [];
   let start = 0;
-  SENTENCE_BOUNDARY_RE.lastIndex = 0;
-  for (const match of source.matchAll(SENTENCE_BOUNDARY_RE)) {
+  boundaryRe.lastIndex = 0;
+  for (const match of source.matchAll(boundaryRe)) {
     const end = match.index + match[0].length;
     if (match.groups?.latin !== undefined && isAbbrev) {
       const candidate = source.slice(start, end).trimEnd();
@@ -257,7 +291,7 @@ export function tokenizeWords(text, role = 'target', pair = getLanguagePair()) {
       .map((part) => part.replace(TRIM_PUNCT_RE, ''))
       .filter(Boolean);
   }
-  return raw.split(/[\s/,(。、！？]+/)
+  return raw.split(/[\s/,(。、！？؟؛،।॥]+/)
     .map((w) => w.replace(TRIM_PUNCT_RE, ''))
     .filter(Boolean);
 }
@@ -342,7 +376,7 @@ export function blankOut(sentence, term) {
     return null;
   }
 
-  const clean = (word) => word.replace(/[.,;:!?¡¿"“”]/g, '');
+  const clean = (word) => word.replace(/[.,;:!?¡¿؟؛،।॥"“”]/g, '');
   const trimmedTerm = clean(targetTerm).trim();
   const exactTermPattern = trimmedTerm
     ? new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(${trimmedTerm.split(/\s+/).map(escapeRegExp).join('\\s+')})(?![\\p{L}\\p{N}\\p{M}])`, 'iu')

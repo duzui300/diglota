@@ -74,7 +74,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   align-items: flex-start;
   gap: 1px;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
   line-height: 1.25;
   transition: border-color .12s ease, background .12s ease;
   background: transparent;
@@ -112,7 +112,7 @@ fieldset.field {
 }
 .field label .muted, fieldset.field > legend .muted { display: block; margin-top: 2px; font-weight: 400; }
 .field label .ratio-value {
-  float: right;
+  float: inline-end;
   font-variant-numeric: tabular-nums;
   font-weight: 650;
   color: var(--accent-ink);
@@ -274,8 +274,8 @@ fieldset.field {
 .job-details summary:hover { color: var(--ink); }
 .job-details-body {
   margin-top: 6px;
-  padding-left: 10px;
-  border-left: 1px solid var(--line-soft);
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--line-soft);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -329,6 +329,15 @@ fieldset.field {
   border-color: var(--bad);
 }
 
+bdi,
+[dir="rtl"],
+[dir="ltr"] {
+  unicode-bidi: isolate;
+}
+[dir="rtl"] .choice {
+  text-align: start;
+}
+
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (forced-colors: active) {
@@ -361,10 +370,10 @@ fieldset.field {
     border: 1px solid CanvasText;
   }
   .job.running {
-    border-left: 3px solid Highlight;
+    border-inline-start: 3px solid Highlight;
   }
   .job.failed {
-    border-left: 3px solid Mark;
+    border-inline-start: 3px solid Mark;
   }
   .diag-item {
     border-color: CanvasText;

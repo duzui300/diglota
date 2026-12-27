@@ -423,12 +423,14 @@ def test_all_42_compiled_lexicons_open_with_entries() -> None:
     from app.languages import BUILTIN_PROFILES, get_pair
 
     lexicons_dir = ROOT / "lexicons"
+    compiled_codes = {"en", "es", "fr", "ja", "ko", "de", "zh"}
+    compiled_profiles = [p for p in BUILTIN_PROFILES if p.code in compiled_codes]
     mgr = LexiconManager(lexicons_dir)
     try:
         expected_pairs = [
             f"{b.code}-{t.code}"
-            for b in BUILTIN_PROFILES
-            for t in BUILTIN_PROFILES
+            for b in compiled_profiles
+            for t in compiled_profiles
             if b.code != t.code
         ]
         assert len(expected_pairs) == 42
@@ -572,9 +574,12 @@ def test_exact_surface_preference_beats_accent_folded_homographs_single_and_batc
         lex.close()
 
     # 2. All 6 *-fr.db and 6 *-es.db bundled databases resolve homographs accurately
+    compiled_codes = {"en", "es", "fr", "ja", "ko", "de", "zh"}
     mgr = LexiconManager(ROOT / "lexicons")
     try:
         for base in BUILTIN_PROFILES:
+            if base.code not in compiled_codes:
+                continue
             if base.code != "fr":
                 pair = get_pair(f"{base.code}-fr")
                 la = mgr.lookup("la", pair=pair)

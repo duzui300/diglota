@@ -68,6 +68,8 @@ class LanguageProfileInfo(BaseModel):
     tts_rate: float
     reading_aids: list[ReadingAidInfo] = Field(default_factory=list)
     accent_chars: str
+    sentence_end_pattern: str = r"[.!?…]+[\"”'’)\]]*"
+    sentence_punct: str = ".!?…\"'“‘-–—("
     abbreviations: list[str] = Field(default_factory=list)
     derived_suffixes: list[str] = Field(default_factory=list)
     stem_rules: StemRulesInfo = Field(default_factory=StemRulesInfo)

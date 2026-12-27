@@ -22,7 +22,7 @@ def _compile_token_pattern(pattern: str) -> re.Pattern[str]:
 
 
 def _is_letter_or_number(ch: str) -> bool:
-    return unicodedata.category(ch)[0] in ("L", "N")
+    return unicodedata.category(ch)[0] in ("L", "N", "M")
 
 
 def _trim_punct(text: str) -> str:

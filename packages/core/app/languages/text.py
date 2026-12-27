@@ -12,9 +12,10 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _HEAD_WORD_SPLIT_RE = re.compile(r"[\s/,(]")
 _CONTENT_WORD_SPLIT_RE = re.compile(r"[\s/,(]+")
 
+_DEFAULT_SPACED_SENTENCE_END = r"[.!?…؟؛।॥]+[\"”'’)\]]*"
+_CJK_SENTENCE_END_GROUP = r"(?P<cjk>[。！？]+[」』\"”'’)\]]*)"
 _SENTENCE_BOUNDARY_RE = re.compile(
-    r"(?P<cjk>[。！？]+[」』\"”'’)\]]*)"
-    r"|(?P<latin>[.!?…]+[\"”'’)\]]*)(?=\s+|$)"
+    rf"{_CJK_SENTENCE_END_GROUP}|(?P<latin>{_DEFAULT_SPACED_SENTENCE_END})(?=\s+|$)"
 )
 
 _KANJI_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3005]")
@@ -88,15 +89,41 @@ def _build_abbrev_re(abbreviations: Sequence[str]) -> re.Pattern[str] | None:
     return re.compile(rf"(?:\b[A-Z]\.|(?i:\b(?:{joined})\.))$")
 
 
-def _split_sentences_impl(text: str, abbrev_re: re.Pattern[str] | None) -> list[str]:
-    """Split prose into sentences across both spaced Latin and unspaced CJK scripts."""
+def _compile_sentence_boundary_re(
+    sentence_end_patterns: Sequence[str] = (),
+) -> re.Pattern[str]:
+    """Compile a sentence-boundary regex incorporating profile-specific ``sentence_end_pattern`` values."""
+    extras: list[str] = []
+    seen: set[str] = set()
+    for raw in sentence_end_patterns:
+        pattern = (raw or "").strip()
+        if not pattern or pattern in seen or "。" in pattern:
+            continue
+        seen.add(pattern)
+        extras.append(pattern)
+    if not extras:
+        return _SENTENCE_BOUNDARY_RE
+    spaced = "|".join(f"(?:{p})" for p in (_DEFAULT_SPACED_SENTENCE_END, *extras))
+    try:
+        return re.compile(rf"{_CJK_SENTENCE_END_GROUP}|(?P<latin>{spaced})(?=\s+|$)")
+    except re.error:
+        return _SENTENCE_BOUNDARY_RE
+
+
+def _split_sentences_impl(
+    text: str,
+    abbrev_re: re.Pattern[str] | None,
+    sentence_boundary_re: re.Pattern[str] | None = None,
+) -> list[str]:
+    """Split prose into sentences across spaced (Latin/Arabic/Indic/Cyrillic) and unspaced CJK scripts."""
     source = (text or "").strip()
     if not source:
         return []
 
+    boundary_re = sentence_boundary_re or _SENTENCE_BOUNDARY_RE
     sentences: list[str] = []
     start = 0
-    for match in _SENTENCE_BOUNDARY_RE.finditer(source):
+    for match in boundary_re.finditer(source):
         end = match.end()
         if match.group("latin") is not None and abbrev_re is not None:
             candidate = source[start:end].rstrip()
