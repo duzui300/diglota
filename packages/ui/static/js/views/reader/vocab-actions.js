@@ -10,6 +10,7 @@ import {
   foldForCompare,
   getLanguagePair,
   isTargetStopword,
+  minSourceLength,
   minStemLength,
   minWordLength,
   splitTargetTokens,
@@ -35,16 +36,19 @@ export function wordMastery(word, knownStages, savedSet, pair = null) {
   const folded = foldForCompare(word, p);
   if (!folded) return { stage: null, due: false };
   const minStem = minStemLength(p);
-  const s = folded.length >= (minStem + 1) ? stemWord(word, p) : '';
+  const minSource = minSourceLength(p);
+  const s = folded.length >= minSource ? stemWord(word, p) : '';
   const validStem = s.length >= minStem ? s : '';
 
   if (knownStages) {
     const exactStage = knownStages.lemmas[folded] || knownStages.lemmas[fold(word)] || null;
-    const stemStage = !exactStage && validStem ? (knownStages.stems[validStem] || null) : null;
+    const stemStage = !exactStage && validStem
+      ? (knownStages.lemmas[validStem] || knownStages.stems[validStem] || null)
+      : null;
     const stage = exactStage || stemStage;
     const due = knownStages.dueLemmas.has(folded)
       || knownStages.dueLemmas.has(fold(word))
-      || (Boolean(validStem) && knownStages.dueStems.has(validStem));
+      || (Boolean(validStem) && (knownStages.dueLemmas.has(validStem) || knownStages.dueStems.has(validStem)));
     if (stage) return { stage, due };
   }
   if (savedSet && savedSet.has(String(word).toLowerCase())) {
@@ -89,6 +93,7 @@ export function buildProseWordIndex(prose, pair = null) {
   if (!prose) return { prose: null, byLower, byFolded, byStem };
   const p = pair || undefined;
   const minStem = minStemLength(p);
+  const minSource = minSourceLength(p);
   $$('.w', prose).forEach((el) => {
     const w = el.dataset?.word;
     if (!w) return;
@@ -97,7 +102,7 @@ export function buildProseWordIndex(prose, pair = null) {
     const simpleFolded = fold(w);
     if (folded) pushIndexNode(byFolded, folded, el);
     if (simpleFolded && simpleFolded !== folded) pushIndexNode(byFolded, simpleFolded, el);
-    if (folded && folded.length >= (minStem + 1)) {
+    if (folded && folded.length >= minSource) {
       const s = stemWord(w, p);
       if (s.length >= minStem) pushIndexNode(byStem, s, el);
     }
@@ -266,7 +271,9 @@ function cacheSavedEntryForms({ term, lemma, word, entryMeta, slug, pair, active
 
 function collectAffectedKeys(forms, activeState, stage, pair) {
   const stages = activeState.knownStages;
-  const minStem = minStemLength(pair || undefined);
+  const p = pair || undefined;
+  const minStem = minStemLength(p);
+  const minSource = minSourceLength(p);
   const affectedLower = new Set();
   const affectedFolded = new Set();
   const affectedStems = new Set();
@@ -276,15 +283,15 @@ function collectAffectedKeys(forms, activeState, stage, pair) {
     const prevStage = wordMastery(rawForm, stages, activeState.saved, pair).stage;
     const lower = String(rawForm).toLowerCase();
     if (lower) affectedLower.add(lower);
-    const folded = foldForCompare(rawForm, pair || undefined);
+    const folded = foldForCompare(rawForm, p);
     const simpleFolded = fold(rawForm);
     if (folded) {
       affectedFolded.add(folded);
       if (promoteStage(stages.lemmas, folded, stage).crossedMature) crossedMature = true;
     }
     if (simpleFolded && simpleFolded !== folded) affectedFolded.add(simpleFolded);
-    if (folded && folded.length >= (minStem + 1)) {
-      const s = stemWord(rawForm, pair || undefined);
+    if (folded && folded.length >= minSource) {
+      const s = stemWord(rawForm, p);
       if (s.length >= minStem) {
         affectedStems.add(s);
         if (promoteStage(stages.stems, s, stage).crossedMature) crossedMature = true;
@@ -317,6 +324,7 @@ function collectMatchedNodes(wordIndex, affectedLower, affectedFolded, affectedS
   addFrom(wordIndex.byLower, affectedLower);
   addFrom(wordIndex.byFolded, affectedFolded);
   addFrom(wordIndex.byStem, affectedStems);
+  addFrom(wordIndex.byStem, affectedFolded);
   return [...matched];
 }
 
@@ -443,14 +451,18 @@ export function findWordInProse(word, pair = null) {
   const p = pair || undefined;
   const targetFolded = foldForCompare(word, p);
   const minStem = minStemLength(p);
-  const targetStem = targetFolded.length >= (minStem + 1) ? stemWord(word, p) : '';
+  const minSource = minSourceLength(p);
+  const targetStem = targetFolded.length >= minSource ? stemWord(word, p) : '';
   const words = $$('.w', prose);
   const exact = words.find((el) => foldForCompare(el.dataset.word, p) === targetFolded);
   if (exact) return exact;
-  if (targetStem.length >= minStem) {
+  if (targetStem.length >= minStem || targetFolded.length >= minStem) {
     return words.find((el) => {
       const f = foldForCompare(el.dataset.word, p);
-      return f.length >= (minStem + 1) && stemWord(el.dataset.word, p) === targetStem;
+      if (f.length < minSource) return false;
+      const s = stemWord(el.dataset.word, p);
+      return (targetStem.length >= minStem && s === targetStem)
+        || (targetFolded.length >= minStem && s === targetFolded);
     }) || null;
   }
   return null;

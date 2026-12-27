@@ -219,35 +219,61 @@ def test_python_and_node_language_parity_across_multilingual_fixtures() -> None:
         },
         "en-ko": {
             "words": [
-                # Irregulars
+                # Irregulars (ㄷ/ㅂ/르/ㅎ/ㅅ/-ㅂ니다)
                 "걸었다",
                 "들었어요",
+                "들으면서",
                 "마셨다",
                 "추웠다",
+                "추운",
+                "아름다웠다",
+                "아름다운",
                 "갔다",
+                "갑니다",
                 "했다",
                 "몰랐다",
+                "올랐다",
+                "빨간",
+                "하얘요",
+                "지었다",
+                "지은",
                 "어려웠어요",
-                # Verb endings & dictionary -다
+                # Verb endings, -하다 verbs & dictionary -다
                 "먹었다",
                 "먹었어요",
                 "바라보다",
                 "이야기하다",
+                "파악하다",
+                "파악했다",
+                "파악해요",
+                "파악해서",
+                "파악합니다",
+                "도착합니다",
+                "평범한",
                 "먹다",
                 "가셨다",
                 "읽고",
                 "읽지만",
+                "견디려면",
                 # Preserved 2-char noun ending in 다
                 "바다",
-                # Compound particles
+                # Compound particles (incl. 1-char stems & stacked plural -들)
                 "학교에서",
                 "친구에게",
+                "집에서",
                 "집으로",
+                "밖에서는",
+                "안으로",
                 "아침부터",
+                "학생들이",
+                "상인들은",
+                "주민들에게",
+                "책들",
                 # Single-char particles
                 "집에",
                 "책이",
                 "물을",
+                "마을의",
                 # Multi-word phrases
                 "물을 마셨다",
                 "한국어를 공부하다",
@@ -673,6 +699,7 @@ def test_builtin_profiles_use_declarative_stemmer_and_explicit_ko_schema() -> No
     validated = StemRulesInfo.model_validate(ko_rules).model_dump(exclude_none=True)
     assert validated["dictionary_ending"] == "다"
     assert validated["contracted_endings"] == {"셨다": "시", "셨어요": "시", "셨습니다": "시"}
+    assert validated["min_compound_particle_stem"] == 1
     assert "에서" in validated["compound_particles"]
     assert "었어요" in validated["verb_endings"]
 
@@ -794,5 +821,73 @@ def test_japanese_lexicon_conjugation_match_rates_and_node_parity() -> None:
         for form in forms:
             assert ja.stem(form) == expected, f"Expected {form!r} -> {expected!r}, got {ja.stem(form)!r}"
             assert js_by_word[form] == expected, f"JS mismatch for {form!r}: {js_by_word[form]!r} != {expected!r}"
+
+
+def test_korean_lexicon_hada_verbs_one_char_stems_and_node_parity() -> None:
+    """All single-word -하다 verbs in en-ko.db match conjugated forms and resolve, with 100% Python/JS parity."""
+    import sqlite3
+
+    from app.lexicon import LexiconManager
+
+    ko = get_profile("ko")
+    en_ko = get_pair("en-ko")
+    assert ko.min_stem_length == 1
+    assert ko.min_source_length == 1
+
+    # Zero *-ko.db rows blocked by KO_PROFILE.min_stem_length.
+    for db_path in sorted((ROOT / "lexicons").glob("*-ko.db")):
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            blocked = conn.execute(
+                "SELECT COUNT(*) FROM entries WHERE LENGTH(stem) < ?", (ko.min_stem_length,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        assert blocked == 0, f"{db_path.name} has {blocked} rows blocked by min_stem_length"
+
+    db_path = ROOT / "lexicons" / "en-ko.db"
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        hada_verbs = [
+            row[0]
+            for row in conn.execute(
+                "SELECT term FROM entries WHERE term LIKE '%하다' AND term != '하다' AND term NOT LIKE '% %'"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+    assert len(hada_verbs) >= 51
+
+    all_words: list[str] = []
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        for verb in hada_verbs:
+            root = verb[:-2]
+            forms = [root + "했다", root + "해요", root + "해서", root + "합니다"]
+            expected = ko.stem(verb)
+            assert expected == root
+            all_words.append(verb)
+            for form in forms:
+                assert ko.stem(form) == expected, f"{form!r} stemmed to {ko.stem(form)!r} != {expected!r}"
+                assert mgr.lookup(form, pair=en_ko) is not None, f"en-ko lookup missed {form!r}"
+                all_words.append(form)
+    finally:
+        mgr.close()
+
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": "en-ko",
+                    "pairDict": en_ko.to_dict(),
+                    "words": all_words,
+                    "sentences": [],
+                }
+            ]
+        }
+    )
+    for word, js_stem in zip(all_words, node_out["pairs"]["en-ko"]["stems"], strict=True):
+        assert js_stem == ko.stem(word), f"JS mismatch for {word!r}: {js_stem!r} != {ko.stem(word)!r}"
+
 
 

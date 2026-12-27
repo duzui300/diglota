@@ -99,6 +99,7 @@ class LanguageProfileSummary(BaseModel):
     word_spaced: bool
     min_word_length: int
     min_stem_length: int
+    min_source_length: int
     tts_locales: list[str] = Field(default_factory=list)
     tts_rate: float
     reading_aids: list[ReadingAidSummary] = Field(default_factory=list)

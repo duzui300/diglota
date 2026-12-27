@@ -175,11 +175,12 @@ def _strip_hangul_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bo
         if len(candidate) >= 2 or (len(candidate) == 1 and _has_hangul_jongseong(candidate[0])):
             return candidate, True
 
+    min_compound_stem = _int_rule(rules.get("min_compound_particle_stem"), 2)
     if len(text) >= 3:
         for particle in compound_particles:
             if isinstance(particle, str) and particle and text.endswith(particle):
                 candidate = text[: -len(particle)]
-                if len(candidate) >= 2:
+                if len(candidate) >= min_compound_stem:
                     return candidate, True
 
     single_particles = rules.get("single_char_suffixes")

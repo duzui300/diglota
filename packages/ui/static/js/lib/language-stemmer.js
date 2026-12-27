@@ -127,11 +127,14 @@ function stripHangulSuffixes(text, rules) {
     }
   }
 
+  const minCompoundStem = Number.isFinite(Number(rules.min_compound_particle_stem))
+    ? Number(rules.min_compound_particle_stem)
+    : 2;
   if (text.length >= 3) {
     for (const particle of compoundParticles) {
       if (particle && text.endsWith(particle)) {
         const candidate = text.slice(0, -particle.length);
-        if (candidate.length >= 2) {
+        if (candidate.length >= minCompoundStem) {
           return { trimmed: candidate, stripped: true };
         }
       }

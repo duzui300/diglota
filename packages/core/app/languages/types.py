@@ -300,7 +300,7 @@ class LanguageProfile:
         return {
             "code": self.code, "name": self.name, "native_name": self.native_name,
             "script": self.script, "direction": self.direction, "word_spaced": self.word_spaced,
-            "min_word_length": self.min_word_length, "min_stem_length": self.min_stem_length,
+            "min_word_length": self.min_word_length, "min_stem_length": self.min_stem_length, "min_source_length": self.min_source_length,
             "tts_locales": list(self.tts_locales), "tts_rate": self.tts_rate,
             "reading_aids": [aid.to_summary_dict() for aid in self.reading_aids],
         }
