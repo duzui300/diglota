@@ -1,6 +1,7 @@
 import { $, $$, announce, escapeHtml, hostOf, safeHttpUrl } from '../lib/dom.js';
 import { toast } from '../lib/toast.js';
-import { api, ensureGlossary } from '../lib/api.js';
+import { api } from '../lib/api.js';
+import { ensureGlossary } from '../lib/glossary-cache.js';
 import { runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js';
 import { logWarn } from '../lib/diag.js';
 import { emitLibraryChanged, onReadingModeChanged } from '../lib/events.js';

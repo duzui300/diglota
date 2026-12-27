@@ -1,7 +1,8 @@
 import { $, $$, extractPlainText, fold } from '../../lib/dom.js';
 import { toast } from '../../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../../lib/busy-action.js';
-import { api, cacheLocalEntry, localEntry, localIpa } from '../../lib/api.js';
+import { api } from '../../lib/api.js';
+import { cacheLocalEntry, localEntry, localIpa } from '../../lib/glossary-cache.js';
 import { logWarn } from '../../lib/diag.js';
 import { emitWordSaved } from '../../lib/events.js';
 import { refreshDuePill } from '../../lib/state.js';
@@ -9,7 +10,6 @@ import {
   KANJI_CHAR_RE,
   activeReadingAids,
   foldForCompare,
-  getLanguagePair,
   isTargetStopword,
   minSourceLength,
   minStemLength,
@@ -179,32 +179,9 @@ function buildEntryMeta(payload) {
   };
 }
 
-function buildLemmaCacheMeta(lemma, lemmaKey, entryMeta, existingLemma, pair) {
-  const existingMatches = Boolean(
-    existingLemma
-    && (!existingLemma.term || foldForCompare(existingLemma.term, pair || undefined) === lemmaKey),
-  );
-  const posVal = entryMeta.pos || (existingMatches && existingLemma.pos);
-  return {
-    term: lemma,
-    lemma,
-    gloss: entryMeta.gloss || (existingMatches ? existingLemma.gloss : '') || '',
-    ...(posVal ? { pos: posVal } : {}),
-    source: entryMeta.source || 'your deck',
-    ...(existingMatches && existingLemma.reading ? { reading: existingLemma.reading } : {}),
-    ...(existingMatches && existingLemma.hanja ? { hanja: existingLemma.hanja } : {}),
-    ...(existingMatches && existingLemma.ipa ? { ipa: existingLemma.ipa } : {}),
-    ...(existingMatches && existingLemma.pronunciation_note ? { pronunciation_note: existingLemma.pronunciation_note } : {}),
-  };
-}
-
-function cacheSavedEntryForms({ term, lemma, word, entryMeta, slug, pair, activePairId }) {
+function cacheSavedEntryForms({ term, lemma, word, entryMeta, slug, pair }) {
   if (!entryMeta) return;
-  const cacheOpts = {
-    pair: pair?.id,
-    activePair: activePairId,
-    skipGlobalGlossary: Boolean(pair?.id && pair.id !== activePairId),
-  };
+  const cacheOpts = pair ? { pair } : null;
   const surfaceRef = entryMeta.display || entryMeta.term || term || word || lemma;
   const surfaceKey = surfaceRef ? foldForCompare(surfaceRef, pair || undefined) : '';
   const cachedKeys = new Set();
@@ -219,12 +196,7 @@ function cacheSavedEntryForms({ term, lemma, word, entryMeta, slug, pair, active
   if (!lemma) return;
   const lemmaKey = foldForCompare(lemma, pair || undefined);
   if (!lemmaKey || cachedKeys.has(lemmaKey)) return;
-  if (surfaceKey && lemmaKey === surfaceKey) {
-    cacheLocalEntry(lemma, entryMeta, slug, cacheOpts);
-  } else {
-    const existing = localEntry(lemma, slug, cacheOpts);
-    cacheLocalEntry(lemma, buildLemmaCacheMeta(lemma, lemmaKey, entryMeta, existing, pair), slug, cacheOpts);
-  }
+  cacheLocalEntry(lemma, entryMeta, slug, cacheOpts);
 }
 
 function collectAffectedKeys(forms, activeState, stage, pair) {
@@ -310,11 +282,10 @@ export function applySavedWordToProseState(payload = {}, options = {}) {
   const { term, lemma, word, stage = 'new' } = payload;
   const pair = activeState.pair || null;
   const slug = activeState.article?.slug || null;
-  const activePairId = getLanguagePair().id;
   const entryMeta = buildEntryMeta(payload);
   const forms = [term, lemma, word].filter(Boolean);
 
-  cacheSavedEntryForms({ term, lemma, word, entryMeta, slug, pair, activePairId });
+  cacheSavedEntryForms({ term, lemma, word, entryMeta, slug, pair });
 
   const affected = collectAffectedKeys(forms, activeState, stage, pair);
   const prose = options.prose || $('#prose');
@@ -390,13 +361,8 @@ export async function saveWordToDeck(body, options = {}) {
   }
 }
 
-async function resolveQuickSaveEntry(word, sentence, slug, pair, activePairId) {
-  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
-  const local = localEntry(word, slug, {
-    pair: pair?.id,
-    activePair: activePairId,
-    skipGlobalGlossary: isCrossPair,
-  });
+async function resolveQuickSaveEntry(word, sentence, slug, pair) {
+  const local = localEntry(word, slug, pair ? { pair } : null);
   if (local) return local;
   try {
     const lookupBody = { term: word, sentence: sentence || '', slug: slug || null };
@@ -417,7 +383,7 @@ export async function quickSaveWordAction(wordEl, slug, options = {}) {
     : sentenceContextAround;
   const { text: sentence, runs: contextRuns } = getContext(wordEl);
   const pair = options.pair || options.state?.pair || null;
-  const entry = await resolveQuickSaveEntry(word, sentence, slug, pair, getLanguagePair().id);
+  const entry = await resolveQuickSaveEntry(word, sentence, slug, pair);
   const termToSave = (entry && (entry.display || entry.term)) || word;
   const lemmaToSave = (entry && (entry.lemma || entry.term)) || word.toLowerCase();
   const note = entry ? ([entry.sense, entry.note].filter(Boolean).join('. ') || null) : null;
@@ -472,20 +438,15 @@ export function hydrateInlineIpaCuesForState(slug, readerState, options = {}) {
   if (!pair || !activeReadingAids(pair).some((aid) => aid.id === 'ipa')) return;
   const prose = options.prose || $('#prose');
   if (!prose || (!options.prose && (!readerState || readerState.article?.slug !== slug))) return;
-  const activePairId = getLanguagePair().id;
-  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
+  const cacheOpts = { pair };
   const wordNodes = Array.isArray(options.nodes) ? options.nodes : $$('.w', prose);
   let inserted = 0;
   wordNodes.forEach((el) => {
     if (el.nextElementSibling && el.nextElementSibling.classList.contains('ipa-cue')) return;
     const word = el.dataset.word;
     if (!word) return;
-    const entry = localEntry(word, slug, {
-      pair: pair?.id,
-      activePair: activePairId,
-      skipGlobalGlossary: isCrossPair,
-    });
-    const ipa = (entry && entry.ipa) || localIpa(word, slug);
+    const entry = localEntry(word, slug, cacheOpts);
+    const ipa = (entry && entry.ipa) || localIpa(word, slug, cacheOpts);
     if (!ipa) return;
     const cue = document.createElement('span');
     cue.className = 'ipa-cue';
@@ -534,17 +495,14 @@ function replaceTextNodeWithNodes(textNode, nodes) {
   parent.removeChild?.(textNode);
 }
 
-function lookupHydrationAid(word, aidId, slug, { pairId, activePairId, isCrossPair }) {
+function lookupHydrationAid(word, aidId, slug, { pair }) {
   if (!word) return null;
   if (aidId === 'furigana' && !KANJI_CHAR_RE.test(word)) return null;
-  const entry = localEntry(word, slug, {
-    pair: pairId,
-    activePair: activePairId,
-    skipGlobalGlossary: isCrossPair,
-  });
+  const entry = localEntry(word, slug, pair ? { pair } : null);
   if (!entry) return null;
   const entrySurface = entry.display || entry.term || '';
-  const sameSurface = !entrySurface || fold(entrySurface) === fold(word);
+  const sameSurface = !entrySurface
+    || foldForCompare(entrySurface, pair || undefined) === foldForCompare(word, pair || undefined);
   if (!sameSurface) return null;
   const aidText = String((aidId === 'hanja' ? entry?.hanja : entry?.reading) || '').trim();
   if (!aidText || aidText === String(word).trim()) return null;
@@ -635,16 +593,12 @@ export function hydrateInlineRubyAidsForState(slug, readerState, options = {}) {
 
   const prose = options.prose || $('#prose');
   if (!prose || (!options.prose && (!readerState || readerState.article?.slug !== slug))) return 0;
-  const activePairId = getLanguagePair().id;
-  const isCrossPair = Boolean(pair?.id && pair.id !== activePairId);
   const doc = prose.ownerDocument || (typeof document !== 'undefined' ? document : null);
   const buildRuby = typeof options.createRubyElement === 'function'
     ? options.createRubyElement
     : createRubyElement;
   const lookupCtx = {
-    pairId: pair?.id,
-    activePairId,
-    isCrossPair,
+    pair,
     doc,
     buildRuby,
   };

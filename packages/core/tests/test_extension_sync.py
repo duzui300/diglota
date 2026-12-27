@@ -2053,7 +2053,7 @@ const {
   preloadArticleGlossary,
   invalidateGlossary,
   localEntry,
-} = await importLocal('packages/ui/static/js/lib/api.js');
+} = await importLocal('packages/ui/static/js/lib/glossary-cache.js');
 
 const warnLogs = [];
 const errorLogs = [];

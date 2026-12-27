@@ -162,6 +162,11 @@ describe('packages/ui/static/js static ES module graph', () => {
     );
   });
 
+  it('keeps lib/api.js as pure HTTP transport with zero relative imports', () => {
+    const apiSrc = fs.readFileSync(path.join(UI_JS_ROOT, 'lib/api.js'), 'utf8');
+    assert.deepEqual(extractRelativeImports(apiSrc), []);
+  });
+
   it('keeps lib/language.js as a pure compatibility facade with zero components imports', () => {
     const facadeSrc = fs.readFileSync(path.join(UI_JS_ROOT, 'lib/language.js'), 'utf8');
     const imports = extractRelativeImports(facadeSrc).sort();

@@ -2,7 +2,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
-import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/api.js';
+import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/glossary-cache.js';
 import {
   buildRubyHtml,
   createRubyElement,

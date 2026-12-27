@@ -20,7 +20,7 @@ import {
   normalizeKnownStages,
   syncSavedFocusButtons,
 } from '../../packages/ui/static/js/views/reader/vocab-actions.js';
-import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/api.js';
+import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/glossary-cache.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');

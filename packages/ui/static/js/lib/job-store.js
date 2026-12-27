@@ -7,7 +7,8 @@
 
 import { announce } from './dom.js';
 import { toast } from './toast.js';
-import { api, invalidateGlossary } from './api.js';
+import { api } from './api.js';
+import { invalidateGlossary } from './glossary-cache.js';
 import { logError, logWarn } from './diag.js';
 import { getAllSupportedPairs, getAvailableProfiles, getLanguagePair, targetName } from './language.js';
 import { cleanJobTitle } from './job-card.js';

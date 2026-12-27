@@ -1,7 +1,8 @@
 import { $, $$, escapeHtml } from './lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from './lib/busy-action.js';
 import { toast } from './lib/toast.js';
-import { api, invalidateGlossary } from './lib/api.js';
+import { api } from './lib/api.js';
+import { invalidateGlossary } from './lib/glossary-cache.js';
 import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
 import { onLibraryChanged, onPairChanged, onReaderPairChanged, onVocabChanged } from './lib/events.js';
 import { hasOpenOverlay } from './lib/focus.js';

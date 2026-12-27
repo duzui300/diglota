@@ -1,12 +1,11 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
-import { fold } from '../../packages/ui/static/js/lib/dom.js';
+import { foldForCompare, hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
 import {
   ensureGlossary,
   invalidateGlossary,
-} from '../../packages/ui/static/js/lib/api.js';
+} from '../../packages/ui/static/js/lib/glossary-cache.js';
 import { createRubyElement } from '../../packages/ui/static/js/views/reader/prose-renderer.js';
 import {
   hydrateInlineRubyAidsForState,
@@ -164,9 +163,9 @@ describe('Surface-guarded inline ruby hydration and Japanese okurigana trimming'
         return mockJsonResponse({
           language_pair: 'en-ja',
           entries: {
-            [`w:${fold('食べた')}`]: [{ term: '食べ物', gloss: 'food', reading: 'たべもの', source: 'lexicon' }],
-            [`w:${fold('食べる')}`]: [{ term: '食べる', gloss: 'to eat', reading: 'たべる', source: 'lexicon' }],
-            [`w:${fold('図書館')}`]: [{ term: '図書館', gloss: 'library', reading: 'としょかん', source: 'lexicon' }],
+            [`w:${foldForCompare('食べた', EN_JA)}`]: [{ term: '食べ物', gloss: 'food', reading: 'たべもの', source: 'lexicon' }],
+            [`w:${foldForCompare('食べる', EN_JA)}`]: [{ term: '食べる', gloss: 'to eat', reading: 'たべる', source: 'lexicon' }],
+            [`w:${foldForCompare('図書館', EN_JA)}`]: [{ term: '図書館', gloss: 'library', reading: 'としょかん', source: 'lexicon' }],
           },
         });
       }
@@ -229,8 +228,8 @@ describe('Surface-guarded inline ruby hydration and Japanese okurigana trimming'
         return mockJsonResponse({
           language_pair: 'en-ko',
           entries: {
-            [`w:${fold('시간이')}`]: [{ term: '시간', gloss: 'time', hanja: '時間', source: 'lexicon' }],
-            [`w:${fold('시간')}`]: [{ term: '시간', gloss: 'time', hanja: '時間', source: 'lexicon' }],
+            [`w:${foldForCompare('시간이', EN_KO)}`]: [{ term: '시간', gloss: 'time', hanja: '時間', source: 'lexicon' }],
+            [`w:${foldForCompare('시간', EN_KO)}`]: [{ term: '시간', gloss: 'time', hanja: '時間', source: 'lexicon' }],
           },
         });
       }

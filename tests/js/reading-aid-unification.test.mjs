@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { cacheLocalEntry } from '../../packages/ui/static/js/lib/api.js';
+import { cacheLocalEntry } from '../../packages/ui/static/js/lib/glossary-cache.js';
 import { setLanguagePair } from '../../packages/ui/static/js/lib/language.js';
 import { mdBlock, mdInline, resolveReadingAidKind, resolveRubyAidKind } from '../../packages/ui/static/js/lib/markdown.js';
 import { cardRowHtml, deckAidChipsHtml } from '../../packages/ui/static/js/views/cards.js';
