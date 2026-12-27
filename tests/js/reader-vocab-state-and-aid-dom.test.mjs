@@ -315,7 +315,7 @@ describe('views/reader/vocab-actions.js consolidated saveWordToDeck', () => {
 });
 
 describe('Reader layer architecture invariants', () => {
-  it('breaks prose-renderer.js -> vocab-actions.js and removes defaultCreateRubyElement and renderPhraseBdi', () => {
+  it('breaks prose-renderer.js -> vocab-actions.js and removes defaultCreateRubyElement', () => {
     const proseRendererSrc = fs.readFileSync(
       path.join(ROOT, 'packages/ui/static/js/views/reader/prose-renderer.js'),
       'utf8',
@@ -343,7 +343,7 @@ describe('Reader layer architecture invariants', () => {
     assert.equal(proseImports.includes('./aid-dom.js'), true);
 
     assert.equal(vocabActionsSrc.includes('defaultCreateRubyElement'), false);
-    assert.equal(readerSrc.includes('renderPhraseBdi'), false);
+    assert.equal(readerSrc.includes('export function renderPhraseBdi'), true);
 
     const shellImports = extractRelativeImports(shellSrc);
     assert.equal(

@@ -29,6 +29,7 @@ import {
 } from '../lib/speech.js';
 import {
   baseName,
+  baseTextAttrs,
   ensureLanguagePairDetails,
   getLanguagePair,
   pairLabel,
@@ -70,6 +71,12 @@ import {
   wireToc,
 } from './reader/scroll-toc.js';
 import { createReaderKeydownHandler } from './reader/shortcuts.js';
+
+export function renderPhraseBdi(isTarget, classes, body, p) {
+  return isTarget
+    ? `<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>`
+    : `<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>`;
+}
 
 export { buildProseWordIndex, renderSentence };
 
