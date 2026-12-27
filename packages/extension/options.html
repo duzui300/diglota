@@ -51,6 +51,7 @@
     font-size: 12.5px;
     font-weight: 600;
     color: var(--ink-2);
+    margin-top: 0;
     margin-bottom: 5px;
   }
   .field input {
@@ -102,6 +103,10 @@
   }
   .status.ok { color: var(--good); }
   .status.err { color: var(--bad); }
+  code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
   code.id-box {
     display: inline-block;
     max-width: 100%;
@@ -155,6 +160,28 @@
     color: var(--bad);
     border-color: var(--bad);
   }
+  @media (forced-colors: active) {
+    .btn.primary {
+      background: Highlight;
+      color: HighlightText;
+      border-color: Highlight;
+      forced-color-adjust: none;
+    }
+    .card,
+    code.id-box,
+    .diag-item {
+      border-color: CanvasText;
+    }
+    .field input[aria-invalid="true"] {
+      border-color: Mark;
+    }
+    .diag-badge.err {
+      background: Mark;
+      color: MarkText;
+      border-color: Mark;
+      forced-color-adjust: none;
+    }
+  }
 </style>
 </head>
 <body>
@@ -185,9 +212,9 @@
         </form>
       </section>
 
-      <section class="card">
+      <section class="card" aria-labelledby="ext-id-label">
         <div class="field" style="margin-bottom:8px">
-          <div class="field-label" id="ext-id-label">Extension ID</div>
+          <h2 class="field-label" id="ext-id-label">Extension ID</h2>
           <div class="row">
             <code class="id-box" id="ext-id">Loading…</code>
             <button type="button" class="btn" id="btn-copy-id">Copy extension ID</button>
@@ -202,7 +229,7 @@
 
       <section class="card" aria-labelledby="diag-heading">
         <div class="field" style="margin-bottom:8px">
-          <div class="field-label" id="diag-heading">Diagnostics <span class="muted" id="diag-count">(0 events)</span></div>
+          <h2 class="field-label" id="diag-heading">Diagnostics <span class="muted" id="diag-count">(0 events)</span></h2>
           <p class="small muted" style="margin:0 0 8px">
             Recent local extension warnings and errors kept in memory on this device. Nothing is sent externally.
           </p>

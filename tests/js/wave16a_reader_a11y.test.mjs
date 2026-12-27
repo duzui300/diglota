@@ -572,8 +572,8 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
     assert.doesNotMatch(styleCss, /\.topbar\s+\.tabs\s*\{[^}]*order:/s);
     assert.doesNotMatch(styleCss, /\.topbar-actions\s*\{[^}]*order:/s);
 
-    // Extension popup has scroll-padding-top for sticky .pop-head at normal and narrow widths
+    // Extension popup has scroll-padding-top for sticky .head at normal width and resets it when unstuck on narrow widths
     assert.match(popupCss, /html,\s*body\s*\{[^}]*scroll-padding-top:\s*60px;/s);
-    assert.match(popupCss, /@media\s*\(max-width:\s*376px\)\s*\{[\s\S]*html,\s*body\s*\{\s*scroll-padding-top:\s*92px;\s*\}/);
+    assert.match(popupCss, /@media\s*\(max-width:\s*376px\)\s*\{[\s\S]*html,\s*body\s*\{\s*scroll-padding-top:\s*12px;\s*\}/);
   });
 });

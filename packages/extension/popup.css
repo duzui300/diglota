@@ -131,6 +131,8 @@ body {
 
 @media (max-width: 376px) {
   .head {
+    position: static;
+    top: auto;
     flex-wrap: wrap;
     padding: 10px 10px;
     gap: 6px;
@@ -567,7 +569,17 @@ fieldset.field > legend {
 
 @media (max-width: 376px) {
   html, body {
-    scroll-padding-top: 92px;
+    scroll-padding-top: 12px;
+  }
+}
+
+@media (max-height: 500px) {
+  html, body {
+    scroll-padding-top: 12px;
+  }
+  .head {
+    position: static;
+    top: auto;
   }
 }
 
