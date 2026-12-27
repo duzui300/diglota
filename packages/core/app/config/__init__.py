@@ -6,6 +6,8 @@ submodules in ``app.config`` and shared URL helpers in ``app.net.urls``.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..net.urls import is_local_base_url, url_origin, validate_base_url
 from .endpoints import LLM_ROLES, LLMEndpoint, TTSEndpoint, key_hint_for
 from .panel import PANEL_KEYS, TTS_PROVIDERS, parse_tts_voices, parse_tts_voices_by_provider
@@ -19,12 +21,21 @@ from .paths import (
     UI_DIR,
     _env_candidates,
     _workspace_root,
-    corpus_dir,
     load_env,
 )
 from .persistence import _SETTINGS_LOCK, _write_private_text
 from .server_info import APP_VERSION, _client_url_host, remove_server_info, write_server_info
 from .settings import Settings, _parse_allowed_extension_ids
+
+
+def corpus_dir() -> Path:
+    """The corpus this machine is configured with.
+
+    For the test suite and the corpus tools, which run against whatever corpus the
+    developer has rather than a path written into the code. The tests that need a
+    real corpus skip when there is not one, so a fresh clone runs green.
+    """
+    return Path(Settings.load().corpus_dir)
 
 __all__ = [
     "APP_VERSION",

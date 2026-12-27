@@ -4,9 +4,9 @@ from .de import DE_ACCENTS, DE_HMM_SUFFIXES, DE_HMM_WORDS, DE_PROFILE, german_st
 from .en import EN_HMM_SUFFIXES, EN_HMM_WORDS, EN_PROFILE, english_stem
 from .es import ES_ACCENTS, ES_HMM_SUFFIXES, ES_HMM_WORDS, ES_PROFILE, spanish_stem
 from .fr import FR_ACCENTS, FR_HMM_SUFFIXES, FR_HMM_WORDS, FR_PROFILE, french_stem
-from .ja import JA_PROFILE, japanese_stem, japanese_tokenize
+from .ja import JA_PROFILE, japanese_stem, japanese_tokenize, set_ja_lexicons_dir
 from .ko import KO_PROFILE, korean_stem
-from .zh import ZH_PROFILE, chinese_stem, chinese_tokenize
+from .zh import ZH_PROFILE, chinese_stem, chinese_tokenize, set_zh_lexicons_dir
 
 BUILTIN_PROFILES = (
     EN_PROFILE,
@@ -46,5 +46,7 @@ __all__ = [
     "japanese_stem",
     "japanese_tokenize",
     "korean_stem",
+    "set_ja_lexicons_dir",
+    "set_zh_lexicons_dir",
     "spanish_stem",
 ]

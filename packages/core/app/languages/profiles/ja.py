@@ -6,6 +6,7 @@ import functools
 import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 from ..types import LanguageProfile, ReadingAid
@@ -60,16 +61,33 @@ _JA_CORE_WORDS: frozenset[str] = frozenset(
 )
 
 
-def _resolve_ja_lexicons_dir() -> str:
+_JA_LEXICONS_DIR: str | None = None
+
+
+def set_ja_lexicons_dir(lexicons_dir: str | Path | None) -> None:
+    """Register the Japanese lexicon directory configured by the runtime."""
+    global _JA_LEXICONS_DIR
+    if lexicons_dir is None:
+        _JA_LEXICONS_DIR = None
+        return
+    normalized = str(lexicons_dir).strip()
+    _JA_LEXICONS_DIR = normalized or None
+
+
+def _resolve_ja_lexicons_dir(lexicons_dir: str | Path | None = None) -> str:
     env_dir = os.environ.get("DIGLOT_LEXICONS", "").strip()
     if env_dir:
         return env_dir
-    try:
-        from ... import config
-
-        return str(config.LEXICONS_DIR)
-    except Exception:
-        return str(Path(__file__).resolve().parents[4] / "lexicons")
+    if lexicons_dir is not None:
+        explicit = str(lexicons_dir).strip()
+        if explicit:
+            return explicit
+    if _JA_LEXICONS_DIR:
+        return _JA_LEXICONS_DIR
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return str(Path(meipass) / "lexicons")
+    return str(Path(__file__).resolve().parents[5] / "lexicons")
 
 
 @functools.lru_cache(maxsize=8)
@@ -204,7 +222,7 @@ _JA_GODAN_A_SUFFIXES = (
 _JA_GODAN_A_REQUIRED_SUFFIXES = ("れる", "れた", "せる", "せた")
 
 
-def japanese_tokenize(text: str) -> list[str]:
+def japanese_tokenize(text: str, lexicons_dir: str | Path | None = None) -> list[str]:
     """Dependency-free dictionary-guided Japanese tokenizer for unspaced prose."""
     if not text:
         return []
@@ -217,7 +235,7 @@ def japanese_tokenize(text: str) -> list[str]:
     for run in runs:
         if len(run) > 1 and _JA_HIRA_RUN_RE.match(run):
             if vocab is None:
-                vocab, max_len = _load_ja_vocab(_resolve_ja_lexicons_dir())
+                vocab, max_len = _load_ja_vocab(_resolve_ja_lexicons_dir(lexicons_dir))
             tokens.extend(_segment_ja_hiragana_run(run, vocab, max_len))
         else:
             tokens.append(run)

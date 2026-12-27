@@ -40,6 +40,8 @@ from .profiles import (
     japanese_stem,
     japanese_tokenize,
     korean_stem,
+    set_ja_lexicons_dir,
+    set_zh_lexicons_dir,
     spanish_stem,
 )
 from .registry import (
@@ -138,6 +140,8 @@ __all__ = [
     "resolve_language_name",
     "resolve_surface_ipa",
     "script_predicate",
+    "set_ja_lexicons_dir",
+    "set_zh_lexicons_dir",
     "shorten_preview",
     "slugify_text",
     "spanish_stem",

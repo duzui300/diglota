@@ -13,7 +13,12 @@ from .glossary import Glossary
 from .glossary_cache import GlossaryCache
 from .ingest import ImportSource
 from .jobs import Job, JobManager
-from .languages import LanguagePair, get_pair_or_default
+from .languages import (
+    LanguagePair,
+    get_pair_or_default,
+    set_ja_lexicons_dir,
+    set_zh_lexicons_dir,
+)
 from .lexicon import LexiconManager
 from .library import Library
 from .llm import LLMClient
@@ -60,6 +65,11 @@ class App:
             settings.corpus_dir, settings.library_dir, pair_id=self.active_pair.id
         )
         self.jobs = JobManager(store=self.store)
+        if settings.lexicons_dir.is_dir():
+            if any(settings.lexicons_dir.glob("*-zh.db")):
+                set_zh_lexicons_dir(settings.lexicons_dir)
+            if any(settings.lexicons_dir.glob("*-ja.db")):
+                set_ja_lexicons_dir(settings.lexicons_dir)
         self.lexicons = LexiconManager(settings.lexicons_dir, settings.user_lexicons_dir)
         self.weave_cache = _WeaveCache(self.store)
 
