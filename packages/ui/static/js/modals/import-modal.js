@@ -15,7 +15,13 @@ import {
   wireImportControls,
 } from '../components/import-controls.js';
 import { openSettings } from './settings-modal.js';
-import { createFileImportController, MIN_SOURCE_WORDS } from './import-file.js';
+import {
+  createFileImportController,
+  MAX_TEXT_CHARS,
+  MAX_TITLE_CHARS,
+  MAX_URL_CHARS,
+  MIN_SOURCE_WORDS,
+} from './import-file.js';
 import {
   createPreflightRunner,
   findPairById,
@@ -58,7 +64,7 @@ function linkFieldsHtml(prefill, visible) {
   return `<div class="field" id="import-link-fields" ${visible ? '' : 'hidden'}>
     <label for="import-url">Article URL</label>
     <div class="import-url-row">
-      <input type="url" id="import-url" placeholder="https://…" value="${escapeHtml(prefill)}">
+      <input type="url" id="import-url" maxlength="${MAX_URL_CHARS}" placeholder="https://…" value="${escapeHtml(prefill)}">
       <button type="button" class="btn sm" id="import-preview-btn">Preview</button>
     </div>
     <p class="field-error" id="import-url-error" role="alert" hidden></p>
@@ -128,11 +134,13 @@ function importSourceHtml(prefill, titleHint, sourceUrl = '') {
     ${pasteFieldsHtml(paste)}
     <div class="field">
       <label for="import-title">Title <span class="muted" id="import-title-note"></span></label>
-      <input type="text" id="import-title" value="${escapeHtml(titleHint)}">
+      <input type="text" id="import-title" maxlength="${MAX_TITLE_CHARS}" value="${escapeHtml(titleHint)}">
+      <p class="field-error" id="import-title-error" role="alert" hidden></p>
     </div>
     <div class="field" id="import-source-field" ${paste ? '' : 'hidden'}>
       <label for="import-source-url">Original URL (optional)</label>
-      <input type="url" id="import-source-url" placeholder="https://…, kept with the lesson for reference" value="${escapeHtml(sourceUrl)}">
+      <input type="url" id="import-source-url" maxlength="${MAX_URL_CHARS}" placeholder="https://…, kept with the lesson for reference" value="${escapeHtml(sourceUrl)}">
+      <p class="field-error" id="import-source-url-error" role="alert" hidden></p>
     </div>`;
 }
 
@@ -155,6 +163,8 @@ function applyImportMode(mode) {
   clearFieldError($('#import-dropzone'), $('#import-file-error'));
   clearFieldError($('#import-chapter'), $('#import-file-error'));
   clearFieldError($('#import-text'), $('#import-text-error'));
+  clearFieldError($('#import-title'), $('#import-title-error'));
+  clearFieldError($('#import-source-url'), $('#import-source-url-error'));
   const link = valid === 'link';
   const file = valid === 'file';
   const paste = valid === 'paste';
@@ -231,14 +241,34 @@ function validateImportInput(fileCtrl) {
   const file = importMode === 'file';
   const urlInput = $('#import-url');
   const textInput = $('#import-text');
-  const url = link ? urlInput.value.trim() : '';
-  const text = link ? '' : (file ? fileCtrl.getSelectedText().trim() : textInput.value.trim());
+  const titleInput = $('#import-title');
+  const sourceUrlInput = $('#import-source-url');
+  const url = link ? (urlInput?.value.trim() || '') : '';
+  const text = link ? '' : (file ? fileCtrl.getSelectedText().trim() : (textInput?.value.trim() || ''));
+  const title = titleInput?.value.trim() || '';
+  const sourceUrl = (!link && !file) ? (sourceUrlInput?.value.trim() || '') : '';
   if (link && !url) {
     setFieldError(urlInput, $('#import-url-error'), 'Paste a URL first, or switch to a file or pasted text.');
     return null;
   }
+  if (link && url.length > MAX_URL_CHARS) {
+    setFieldError(
+      urlInput,
+      $('#import-url-error'),
+      `URL is too long (${url.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
+    );
+    return null;
+  }
   if (file && !text) {
     setFieldError(fileCtrl.dropzone, $('#import-file-error'), 'Drop or choose an .epub, .txt, or .md file first.');
+    return null;
+  }
+  if (file && (fileCtrl.isChapterTooLong?.() || text.length > MAX_TEXT_CHARS)) {
+    const chapterField = $('#import-chapter-field');
+    const hasChapterPicker = Boolean(chapterField && !chapterField.hidden && $('#import-chapter'));
+    const chapterTarget = hasChapterPicker ? $('#import-chapter') : fileCtrl.dropzone;
+    const longMsg = `Selected text is too long (${text.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Split the file into smaller parts or pick another chapter.`;
+    setFieldError(chapterTarget, $('#import-file-error'), longMsg);
     return null;
   }
   if (file && fileCtrl.isChapterTooShort()) {
@@ -253,6 +283,30 @@ function validateImportInput(fileCtrl) {
   }
   if (!link && !file && !text) {
     setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
+    return null;
+  }
+  if (!link && !file && text.length > MAX_TEXT_CHARS) {
+    setFieldError(
+      textInput,
+      $('#import-text-error'),
+      `Pasted text is too long (${text.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Paste a shorter excerpt or split it into parts.`,
+    );
+    return null;
+  }
+  if (title.length > MAX_TITLE_CHARS) {
+    setFieldError(
+      titleInput,
+      $('#import-title-error'),
+      `Title is too long (${title.length.toLocaleString()} characters — maximum is ${MAX_TITLE_CHARS.toLocaleString()}).`,
+    );
+    return null;
+  }
+  if (sourceUrl.length > MAX_URL_CHARS) {
+    setFieldError(
+      sourceUrlInput,
+      $('#import-source-url-error'),
+      `Original URL is too long (${sourceUrl.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
+    );
     return null;
   }
   return { link, url, text };
@@ -344,7 +398,8 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   applyImportMode(importMode);
 
   let fileCtrl = null;
-  const isFileBlocked = () => importMode === 'file' && Boolean(fileCtrl?.isChapterTooShort());
+  const isFileBlocked = () => importMode === 'file'
+    && Boolean(fileCtrl?.isChapterTooShort() || fileCtrl?.isChapterTooLong?.());
   const resetSubmitButton = () => {
     const button = $('#import-go');
     if (!button) return;
@@ -381,7 +436,14 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   };
   $('#import-url')?.addEventListener('input', () => clearPreflight('#import-url', '#import-url-error', '#import-link-preflight'));
   $('#import-text')?.addEventListener('input', () => clearPreflight('#import-text', '#import-text-error', '#import-paste-preflight'));
-  $('#import-title')?.addEventListener('input', () => resetSubmitButton());
+  $('#import-title')?.addEventListener('input', () => {
+    clearFieldError($('#import-title'), $('#import-title-error'));
+    resetSubmitButton();
+  });
+  $('#import-source-url')?.addEventListener('input', () => {
+    clearFieldError($('#import-source-url'), $('#import-source-url-error'));
+    resetSubmitButton();
+  });
   $('#import-go').addEventListener('click', () =>
     submitImport({ preflightState, fileCtrl, runPreflight, resetSubmitButton }));
 }

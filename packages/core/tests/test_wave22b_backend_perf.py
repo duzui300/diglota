@@ -95,7 +95,7 @@ def test_layered_glossary_equivalence_and_donor_enrichment(tmp_path: Path, monke
         def fresh_build() -> Glossary:
             articles = [e.article for e in application.library.all(pair_id=pair.id)]
             deck = application.store.list_glossary_words(limit=5000, language_pair=pair.id)
-            return Glossary(pair=pair).build(articles, deck)
+            return Glossary(pair=pair).build(articles, deck, lexicons=application.lexicons)
 
         probes = ["anales", "estrellas", "brilla", "genoma", "planetas", "océano", "corrientes"]
 

@@ -5,6 +5,10 @@ import { closeModal } from '../components/overlays.js';
 import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel, targetCode } from '../lib/language.js';
 import { findMatchingLanguagePair, primaryLangSubtag } from '../lib/text-utils.js';
 
+export const MAX_TEXT_CHARS = 500_000;
+export const MAX_TITLE_CHARS = 400;
+export const MAX_URL_CHARS = 2048;
+
 export { primaryLangSubtag };
 
 export function findPairById(pairId) {
@@ -129,18 +133,56 @@ function readPreflightInputs(mode) {
   const isLink = mode === 'link';
   const urlInput = $('#import-url');
   const textInput = $('#import-text');
+  const titleInput = $('#import-title');
+  const sourceUrlInput = $('#import-source-url');
   const url = isLink ? (urlInput?.value.trim() || '') : '';
   const text = isLink ? '' : (textInput?.value.trim() || '');
+  const title = titleInput?.value.trim() || '';
+  const sourceUrl = isLink ? '' : (sourceUrlInput?.value.trim() || '');
   if (isLink && !url) {
     setFieldError(urlInput, $('#import-url-error'), 'Paste a URL first, or switch to a file or pasted text.');
+    return null;
+  }
+  if (isLink && url.length > MAX_URL_CHARS) {
+    setFieldError(
+      urlInput,
+      $('#import-url-error'),
+      `URL is too long (${url.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
+    );
     return null;
   }
   if (!isLink && !text) {
     setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
     return null;
   }
+  if (!isLink && text.length > MAX_TEXT_CHARS) {
+    setFieldError(
+      textInput,
+      $('#import-text-error'),
+      `Pasted text is too long (${text.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Paste a shorter excerpt or split it into parts.`,
+    );
+    return null;
+  }
+  if (title.length > MAX_TITLE_CHARS) {
+    setFieldError(
+      titleInput,
+      $('#import-title-error'),
+      `Title is too long (${title.length.toLocaleString()} characters — maximum is ${MAX_TITLE_CHARS.toLocaleString()}).`,
+    );
+    return null;
+  }
+  if (sourceUrl.length > MAX_URL_CHARS) {
+    setFieldError(
+      sourceUrlInput,
+      $('#import-source-url-error'),
+      `Original URL is too long (${sourceUrl.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
+    );
+    return null;
+  }
   clearFieldError(urlInput, $('#import-url-error'));
   clearFieldError(textInput, $('#import-text-error'));
+  clearFieldError(titleInput, $('#import-title-error'));
+  clearFieldError(sourceUrlInput, $('#import-source-url-error'));
   return { isLink, url, text };
 }
 

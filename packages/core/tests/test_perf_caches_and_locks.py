@@ -499,7 +499,9 @@ def test_ensure_glossary_uses_list_glossary_words_and_article_glossary_avoids_to
         # Exact equivalence with Glossary built from list_words(include_preview=False).
         articles = [e.article for e in application.library.all(pair_id=application.active_pair.id)]
         ref_deck = orig_list_words(limit=5000, include_preview=False, language_pair=application.active_pair.id)
-        reference = Glossary(pair=application.active_pair).build(articles, ref_deck)
+        reference = Glossary(pair=application.active_pair).build(
+            articles, ref_deck, lexicons=application.lexicons
+        )
         assert built.compact() == reference.compact()
         assert len(built) == len(reference)
 
