@@ -11,6 +11,12 @@ from .ipa import normalize_ipa
 _EN_WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?'?")
 _EN_NON_LATIN_RE = re.compile(r"[^\x00-\x7f'’“”\"—–…·-]")
 
+# Proper nouns missing from CMUdict whose English pronunciation is non-obvious under generic G2P.
+_EN_PROPER_NOUN_IPA: dict[str, str] = {
+    "busan": "buˈsɑn",
+    "hangzhou": "hɑŋˈdʒoʊ",
+}
+
 _SIBILANT_FINALS = ("tʃ", "dʒ", "s", "z", "ʃ", "ʒ")
 _VOICELESS_OBSTRUENTS = ("p", "t", "k", "f", "θ")
 _VOICELESS_ED = ("p", "k", "f", "θ", "s", "ʃ", "tʃ")
@@ -270,6 +276,8 @@ def _lookup_english_word(
     normalized = word.replace("’", "'")
     if normalized in table:
         return table[normalized]
+    if normalized in _EN_PROPER_NOUN_IPA:
+        return _EN_PROPER_NOUN_IPA[normalized]
 
     # Possessive forms: residents' -> residents, friend's -> friend + s-allomorph
     if normalized.endswith("'") and len(normalized) > 1:
