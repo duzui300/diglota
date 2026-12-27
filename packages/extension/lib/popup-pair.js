@@ -7,6 +7,8 @@ import { $, escapeHtml } from '../vendor/dom.js';
 import { logWarn } from '../vendor/diag.js';
 import { findMatchingLanguagePair, primaryLangSubtag } from '../vendor/text-utils.js';
 import { isFocusWithin } from './contracts.js';
+import { ensurePopupStore, POPUP_EVENTS } from './popup-store.js';
+import { ensurePopupFeedback } from './popup-feedback.js';
 
 export function collectAvailableProfiles(status) {
   const profileMap = new Map();
@@ -44,21 +46,26 @@ export function resolveActiveCodes(status) {
 }
 
 export function createPopupPairController({
-  state,
+  store: rawStore = null,
+  feedback: rawFeedback = null,
+  state = null,
   doc,
-  announceOnce = () => {},
+  announceOnce = null,
   moveFocusIfLost = () => false,
-  onStatusRefreshed = () => {},
-  onInspectNeeded = () => {},
+  onStatusRefreshed = null,
+  onInspectNeeded = null,
 } = {}) {
+  const store = ensurePopupStore(rawStore, state);
+  const feedback = ensurePopupFeedback(rawFeedback, { doc, store, announceOnce });
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
 
   function resolveMismatchTargetPair(detectedLang) {
+    const status = store.getStatus();
     const detected = primaryLangSubtag(detectedLang);
-    const { activeBase, activeTarget } = resolveActiveCodes(state.status);
+    const { activeBase, activeTarget } = resolveActiveCodes(status);
     if (!detected || !activeBase || detected === activeBase) return null;
 
-    const pairs = Array.isArray(state.status?.languages) ? state.status.languages : [];
+    const pairs = Array.isArray(status?.languages) ? status.languages : [];
     const preferredTarget = activeTarget && activeTarget !== detected ? activeTarget : activeBase;
 
     if (preferredTarget && preferredTarget !== detected) {
@@ -69,7 +76,7 @@ export function createPopupPairController({
       );
       if (exactPair) return exactPair;
 
-      const profiles = collectAvailableProfiles(state.status);
+      const profiles = collectAvailableProfiles(status);
       const detectedProfile = profiles.find((p) => p.code === detected);
       const targetProfile = profiles.find((p) => p.code === preferredTarget);
       if (detectedProfile && targetProfile) {
@@ -88,22 +95,23 @@ export function createPopupPairController({
   function renderLangMismatch(inspect) {
     const box = query('#clip-lang-mismatch');
     if (!box) return;
+    const status = store.getStatus();
     const detected = primaryLangSubtag(inspect?.lang);
-    const { activeBase: baseCode } = resolveActiveCodes(state.status);
-    if (!detected || !baseCode || detected === baseCode || state.mode === 'edit') {
+    const { activeBase: baseCode } = resolveActiveCodes(status);
+    if (!detected || !baseCode || detected === baseCode || store.getMode() === 'edit') {
       box.hidden = true;
       box.innerHTML = '';
-      state.lastAnnouncements?.delete('lang-mismatch');
+      feedback.clearAnnouncement('lang-mismatch');
       return;
     }
-    const baseName = state.status?.language?.base?.name || baseCode.toUpperCase();
+    const baseName = status?.language?.base?.name || baseCode.toUpperCase();
     const matchingPair = resolveMismatchTargetPair(inspect?.lang);
     const switchBtn = matchingPair
       ? `<div class="lang-mismatch-actions"><button type="button" class="btn sm" data-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(matchingPair.label || matchingPair.id)}</button></div>`
       : '';
     box.innerHTML = `<div>Detected source language <strong>${escapeHtml(inspect.lang)}</strong>, but active pair expects <strong>${escapeHtml(baseName)}</strong>. You can still weave as-is.</div>${switchBtn}`;
     box.hidden = false;
-    announceOnce(
+    feedback.announceOnce(
       'lang-mismatch',
       `Detected source language ${inspect.lang}, but active pair expects ${baseName}. You can still weave as-is.`,
       { politeness: 'polite' },
@@ -119,12 +127,13 @@ export function createPopupPairController({
     const baseSelect = query('#clip-pair-base');
     const targetSelect = query('#clip-pair-target');
     if (!row || !baseSelect || !targetSelect) return;
-    const profiles = collectAvailableProfiles(state.status);
+    const status = store.getStatus();
+    const profiles = collectAvailableProfiles(status);
     if (profiles.length < 2) {
       row.hidden = true;
       return;
     }
-    const { activeBase, activeTarget } = resolveActiveCodes(state.status);
+    const { activeBase, activeTarget } = resolveActiveCodes(status);
     const desired = profiles.map((p) => `${p.code}:${p.name}`).join('|');
     if (baseSelect.dataset?.profiles !== desired || targetSelect.dataset?.profiles !== desired) {
       const optionsHtml = profiles
@@ -150,7 +159,7 @@ export function createPopupPairController({
     const isBase = role === 'base';
     const primaryEl = isBase ? baseSelect : targetSelect;
     const otherEl = isBase ? targetSelect : baseSelect;
-    const { activeBase, activeTarget } = resolveActiveCodes(state.status);
+    const { activeBase, activeTarget } = resolveActiveCodes(store.getStatus());
     const prevPrimary = primaryLangSubtag(primaryEl.dataset?.current || (isBase ? activeBase : activeTarget));
     const nextPrimary = primaryLangSubtag(primaryEl.value);
     let nextOther = primaryLangSubtag(otherEl.value);
@@ -179,7 +188,7 @@ export function createPopupPairController({
   function handleSwapPair() {
     const baseSelect = query('#clip-pair-base');
     const targetSelect = query('#clip-pair-target');
-    const { activeBase, activeTarget } = resolveActiveCodes(state.status);
+    const { activeBase, activeTarget } = resolveActiveCodes(store.getStatus());
     const curBase = primaryLangSubtag(baseSelect?.value || activeBase);
     const curTarget = primaryLangSubtag(targetSelect?.value || activeTarget);
     if (curBase && curTarget && curBase !== curTarget) {
@@ -231,59 +240,54 @@ export function createPopupPairController({
   }
 
   async function commitPairSwitch(pairId) {
-    const choice = state.choice || {};
+    const api = store.getApi();
+    const choice = store.getChoice();
     const pairBody = {
       active_pair: pairId,
       level: choice.level ?? null,
       ratio: choice.ratio ?? null,
       weave: choice.weave ?? null,
     };
-    const res = await state.api('/api/import/pair', {
+    const res = await api('/api/import/pair', {
       method: 'POST',
       body: pairBody,
     });
 
     if (res && res.active_pair && res.language) {
       const mergedStatus = {
-        ...(state.status || {}),
+        ...(store.getStatus() || {}),
         active_pair: res.active_pair,
         language: res.language,
       };
       if (typeof res.weave_ready === 'boolean') {
         mergedStatus.weave_ready = res.weave_ready;
       }
-      state.status = mergedStatus;
+      store.setStatus(mergedStatus);
     } else {
-      state.status = await state.api('/api/status');
+      store.setStatus(await api('/api/status'));
     }
 
     if (res && res.options) {
-      state.options = res.options;
+      store.setOptions(res.options);
     } else {
-      const freshOptions = await state.api('/api/import/options').catch((err) => {
+      const freshOptions = await api('/api/import/options').catch((err) => {
         logWarn('popup', 'Failed to refresh import options after pair switch', err);
         return null;
       });
-      if (freshOptions) state.options = freshOptions;
+      if (freshOptions) store.setOptions(freshOptions);
     }
 
     return { initialPreview: res?.preview || null };
   }
 
   function showPairError(err) {
-    const errEl = query('#submit-error');
-    if (errEl) {
-      errEl.textContent = err?.message || 'Could not switch language pair.';
-      errEl.hidden = false;
-    }
+    feedback.showSubmitError(err?.message || 'Could not switch language pair.');
     renderPairSelector();
   }
 
   function clearStaleDuplicateNotice() {
-    if (state.inspect && typeof state.inspect === 'object' && state.inspect.duplicate) {
-      state.inspect = { ...state.inspect, duplicate: null };
-    }
-    state.lastAnnouncements?.delete('clip-duplicate');
+    store.clearInspectDuplicate();
+    feedback.clearAnnouncement('clip-duplicate');
     const warningsEl = query('#clip-warnings');
     if (!warningsEl) return;
     const dupEl = query('.clip-duplicate-notice', warningsEl);
@@ -304,21 +308,25 @@ export function createPopupPairController({
   }
 
   async function handlePairChange(pairId, { source = 'base' } = {}) {
-    if (!state.api || !pairId) return;
+    if (!store.getApi() || !pairId) return;
     const baseSelect = query('#clip-pair-base');
     const targetSelect = query('#clip-pair-target');
     const swapBtn = query('#clip-pair-swap');
     const pairControls = [baseSelect, targetSelect, swapBtn].filter(Boolean);
     const focusIntent = captureFocusIntent(source, { baseSelect, targetSelect, swapBtn });
 
+    feedback.clearSubmitError();
     for (const ctrl of pairControls) ctrl.disabled = true;
     let shouldInspect = false;
     try {
       const { initialPreview } = await commitPairSwitch(pairId);
       renderPairSelector();
-      onStatusRefreshed({ initialPreview });
+      store.emit(POPUP_EVENTS.STATUS_REFRESHED, { initialPreview });
+      if (typeof onStatusRefreshed === 'function') {
+        onStatusRefreshed({ initialPreview });
+      }
 
-      if (state.mode === 'edit') {
+      if (store.getMode() === 'edit') {
         renderLangMismatch(null);
       } else {
         clearStaleDuplicateNotice();
@@ -332,7 +340,10 @@ export function createPopupPairController({
     }
 
     if (shouldInspect) {
-      onInspectNeeded();
+      store.emit(POPUP_EVENTS.INSPECT_NEEDED);
+      if (typeof onInspectNeeded === 'function') {
+        onInspectNeeded();
+      }
     }
   }
 

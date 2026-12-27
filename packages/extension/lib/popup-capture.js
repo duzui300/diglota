@@ -3,7 +3,7 @@
  * edit-mode metadata formatting, truncation warnings, and mode management.
  */
 
-import { $, $$, clearFieldError, escapeHtml, hostOf, syncToggleGroup } from '../vendor/dom.js';
+import { $, $$, escapeHtml, hostOf, syncToggleGroup } from '../vendor/dom.js';
 import { logWarn } from '../vendor/diag.js';
 import { countSelectionWords, primaryLangSubtag } from '../vendor/text-utils.js';
 import {
@@ -19,17 +19,30 @@ import {
   MIN_SELECTION_WORDS,
 } from './contracts.js';
 import { CAPTURE_MODES, runCaptureBridge } from './capture-bridge.js';
+import { ensurePopupStore, POPUP_EVENTS } from './popup-store.js';
+import { ensurePopupFeedback } from './popup-feedback.js';
 
 export function createPopupCaptureController({
-  state,
+  store: rawStore = null,
+  feedback: rawFeedback = null,
+  state = null,
   doc,
   chromeApi,
-  announceOnce = () => {},
+  announceOnce = null,
   moveFocusIfLost = () => false,
-  onStateChange = () => {},
+  onStateChange = null,
 } = {}) {
+  const store = ensurePopupStore(rawStore, state);
+  const feedback = ensurePopupFeedback(rawFeedback, { doc, store, announceOnce });
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   const queryAll = (sel, root = doc) => (root ? $$(sel, root) : []);
+
+  function notifyCaptureStateChange(payload) {
+    store.emit(POPUP_EVENTS.CAPTURE_STATE_CHANGED, payload);
+    if (typeof onStateChange === 'function') {
+      onStateChange(payload);
+    }
+  }
 
   function renderWarnings(warnings = [], duplicate = null) {
     const warningsEl = query('#clip-warnings');
@@ -39,24 +52,24 @@ export function createPopupCaptureController({
     let duplicateHtml = '';
     let duplicateUrl = '';
     if (hasDuplicate) {
-      const base = String(state.baseUrl || '').replace(/\/+$/, '');
+      const base = String(store.getBaseUrl() || '').replace(/\/+$/, '');
       duplicateUrl = base
         ? `${base}/#/read/${encodeURIComponent(duplicate.slug)}`
         : `#/read/${encodeURIComponent(duplicate.slug)}`;
       const dupTitle = duplicate.title || duplicate.slug;
       duplicateHtml = `<div class="clip-duplicate-notice">Already in your library: <a href="${escapeHtml(duplicateUrl)}" target="_blank" rel="noopener" data-open-duplicate-lesson="${escapeHtml(duplicate.slug)}">${escapeHtml(dupTitle)}</a>. You can still weave a new copy.</div>`;
-      announceOnce(
+      feedback.announceOnce(
         'clip-duplicate',
         `Already in your library: matches ${dupTitle}. You can still weave a new copy.`,
         { politeness: 'polite' },
       );
     } else {
-      state.lastAnnouncements?.delete('clip-duplicate');
+      feedback.clearAnnouncement('clip-duplicate');
     }
     if (list.length) {
-      announceOnce('clip-warnings', list.join(' '), { politeness: 'assertive' });
+      feedback.announceOnce('clip-warnings', list.join(' '), { politeness: 'assertive' });
     } else {
-      state.lastAnnouncements?.delete('clip-warnings');
+      feedback.clearAnnouncement('clip-warnings');
     }
     if (list.length || hasDuplicate) {
       warningsEl.hidden = false;
@@ -88,8 +101,8 @@ export function createPopupCaptureController({
     if (ready) ready.hidden = true;
     if (errorBox) errorBox.hidden = false;
     if (errorText) errorText.textContent = message;
-    announceOnce('capture-error', message, { politeness: 'assertive' });
-    onStateChange({ updateMismatch: false });
+    feedback.announceOnce('capture-error', message, { politeness: 'assertive' });
+    notifyCaptureStateChange({ updateMismatch: false });
   }
 
   function showCaptureReady() {
@@ -99,13 +112,14 @@ export function createPopupCaptureController({
     if (loading) loading.hidden = true;
     if (errorBox) errorBox.hidden = true;
     if (ready) ready.hidden = false;
-    state.lastAnnouncements?.delete('capture-error');
-    onStateChange({ updateMismatch: false });
+    feedback.clearAnnouncement('capture-error');
+    notifyCaptureStateChange({ updateMismatch: false });
   }
 
   function updateEditModeMeta(rawText) {
     const words = countSelectionWords(rawText);
-    const host = state.capture?.url ? ` · ${hostOf(state.capture.url)}` : '';
+    const capture = store.getCapture();
+    const host = capture?.url ? ` · ${hostOf(capture.url)}` : '';
     const metaEl = query('#clip-meta');
     if (metaEl) {
       metaEl.textContent = `${words.toLocaleString()} words (edited)${host}`;
@@ -129,7 +143,7 @@ export function createPopupCaptureController({
     const excerptBox = query('#excerpt-box');
     const excerptText = query('#clip-excerpt');
     if (excerptBox && excerptText) {
-      if (inspect?.excerpt && state.mode !== 'edit') {
+      if (inspect?.excerpt && store.getMode() !== 'edit') {
         excerptBox.hidden = false;
         excerptText.textContent = inspect.excerpt;
         const langSubtag = primaryLangSubtag(inspect?.lang);
@@ -147,17 +161,18 @@ export function createPopupCaptureController({
       }
     }
 
-    onStateChange({ inspect, updateMismatch: true });
+    notifyCaptureStateChange({ inspect, updateMismatch: true });
   }
 
   function abortPendingInspect() {
-    if (!state.inspectController) return;
+    const pendingController = store.getInspectController();
+    if (!pendingController) return;
     try {
-      state.inspectController.abort();
+      pendingController.abort();
     } catch (err) {
       logWarn('popup', 'Failed to abort previous inspect request', err);
     }
-    state.inspectController = null;
+    store.setInspectController(null);
   }
 
   function renderEditMode() {
@@ -172,52 +187,55 @@ export function createPopupCaptureController({
       excerptText.removeAttribute?.('dir');
     }
     const textarea = query('#clip-text');
+    const inspect = store.getInspect();
+    const capture = store.getCapture();
     if (textarea && !textarea.value.trim()) {
-      textarea.value = state.inspect?.plain_text || state.capture?.selectionText || state.capture?.fallbackText || '';
+      textarea.value = inspect?.plain_text || capture?.selectionText || capture?.fallbackText || '';
     }
     showCaptureReady();
     updateEditModeMeta(textarea?.value || '');
-    onStateChange({ inspect: null, updateMismatch: true });
+    notifyCaptureStateChange({ inspect: null, updateMismatch: true });
   }
 
   function buildInspectRequest() {
+    const capture = store.getCapture();
     const titleInput = query('#clip-title');
     const titleEdited = Boolean(titleInput?.dataset?.edited);
-    const sourceUrl = capSourceUrl(state.capture.url);
+    const sourceUrl = capSourceUrl(capture.url);
     const extraWarnings = [];
 
-    if (state.mode === 'selection') {
-      const selectionWords = countSelectionWords(state.capture.selectionText);
-      if (!state.capture.selectionText || selectionWords < MIN_SELECTION_WORDS) {
+    if (store.getMode() === 'selection') {
+      const selectionWords = countSelectionWords(capture.selectionText);
+      if (!capture.selectionText || selectionWords < MIN_SELECTION_WORDS) {
         return { error: `Select at least ${MIN_SELECTION_WORDS} words on the page to weave a selection.` };
       }
-      const capped = capTextWithMeta(state.capture.selectionText);
+      const capped = capTextWithMeta(capture.selectionText);
       if (capped.truncated) extraWarnings.push(TRUNCATION_WARNINGS.text);
       return {
         body: {
           text: capped.text,
           source_url: sourceUrl,
-          title_hint: capTitleHint(titleInput?.value || state.capture.title),
+          title_hint: capTitleHint(titleInput?.value || capture.title),
         },
         extraWarnings,
       };
     }
 
-    if (state.capture.truncated) {
+    if (capture.truncated) {
       extraWarnings.push(TRUNCATION_WARNINGS.page);
     }
-    if (state.capture.html) {
+    if (capture.html) {
       return {
         body: {
-          html: state.capture.html,
+          html: capture.html,
           source_url: sourceUrl,
           title_hint: titleEdited ? capTitleHint(titleInput?.value) : null,
         },
         extraWarnings,
       };
     }
-    if (state.capture.fallbackText) {
-      const capped = capTextWithMeta(state.capture.fallbackText);
+    if (capture.fallbackText) {
+      const capped = capTextWithMeta(capture.fallbackText);
       if (capped.truncated) extraWarnings.push(TRUNCATION_WARNINGS.text);
       return {
         body: {
@@ -232,16 +250,17 @@ export function createPopupCaptureController({
   }
 
   function applyInspectSuccess(inspected, extraWarnings) {
-    state.inspect = inspected;
+    store.setInspect(inspected);
+    const capture = store.getCapture();
     const titleInput = query('#clip-title');
     if (titleInput && !titleInput.dataset?.edited) {
-      titleInput.value = inspected.title || state.capture.title || '';
+      titleInput.value = inspected.title || capture.title || '';
     }
     const textarea = query('#clip-text');
     if (textarea && inspected.plain_text && !textarea.dataset?.edited) {
       textarea.value = inspected.plain_text;
     }
-    renderInspectMeta(inspected, state.capture.url, extraWarnings);
+    renderInspectMeta(inspected, capture.url, extraWarnings);
     showCaptureReady();
   }
 
@@ -271,9 +290,9 @@ export function createPopupCaptureController({
   }
 
   async function ensureLazyPageCapture() {
-    const cap = state.capture;
+    const cap = store.getCapture();
     const needsFullCapture = Boolean(
-      state.mode === 'page'
+      store.getMode() === 'page'
       && cap?.ok
       && !cap.html
       && !cap.fallbackText
@@ -285,65 +304,65 @@ export function createPopupCaptureController({
     setCaptureLoading();
     const full = await captureFullPage(cap.tabId);
     if (!full.ok) {
-      state.capture = full;
+      store.setCapture(full);
       return false;
     }
-    state.capture = {
+    store.setCapture({
       ...cap,
       ...full,
       selectionText: full.selectionText || cap.selectionText || '',
       selectionCharCount: full.selectionCharCount || cap.selectionCharCount || 0,
       fullCaptured: true,
-    };
+    });
     return true;
   }
 
   async function runInspectRequest(seq, req) {
     setCaptureLoading();
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    state.inspectController = controller;
+    store.setInspectController(controller);
     try {
-      const inspected = await state.api('/api/import/inspect', {
+      const inspected = await store.getApi()('/api/import/inspect', {
         method: 'POST',
         body: req.body,
         signal: controller ? controller.signal : undefined,
       });
-      if (seq !== state.inspectSeq) return;
+      if (seq !== store.getInspectSeq()) return;
       applyInspectSuccess(inspected, req.extraWarnings);
     } catch (err) {
-      if (seq !== state.inspectSeq) return;
-      state.inspect = null;
+      if (seq !== store.getInspectSeq()) return;
+      store.setInspect(null);
       showCaptureError(err?.message || 'Could not extract readable text from this page.');
     } finally {
-      if (state.inspectController === controller) {
-        state.inspectController = null;
+      if (store.getInspectController() === controller) {
+        store.setInspectController(null);
       }
     }
   }
 
   async function inspectCurrentMode() {
-    if (!state.api) return;
-    const seq = ++state.inspectSeq;
+    if (!store.getApi()) return;
+    const seq = store.nextInspectSeq();
     abortPendingInspect();
-    const submitErr = query('#submit-error');
-    if (submitErr) submitErr.hidden = true;
+    feedback.clearSubmitError();
 
-    if (state.mode === 'edit') {
+    if (store.getMode() === 'edit') {
       renderEditMode();
       return;
     }
 
     const editField = query('#edit-text-field');
     if (editField) editField.hidden = true;
-    if (!state.capture?.ok) {
-      showCaptureError(state.capture?.reason || 'Cannot capture this page.');
+    const capture = store.getCapture();
+    if (!capture?.ok) {
+      showCaptureError(capture?.reason || 'Cannot capture this page.');
       return;
     }
 
     const capturedOk = await ensureLazyPageCapture();
-    if (seq !== state.inspectSeq) return;
+    if (seq !== store.getInspectSeq()) return;
     if (!capturedOk) {
-      showCaptureError(state.capture?.reason || 'Cannot capture this page.');
+      showCaptureError(store.getCapture()?.reason || 'Cannot capture this page.');
       return;
     }
 
@@ -358,13 +377,10 @@ export function createPopupCaptureController({
   function setMode(mode) {
     const captureError = query('#capture-error');
     const captureErrorHadFocus = Boolean(captureError && !captureError.hidden && isFocusWithin(doc, captureError));
-    state.mode = mode;
+    store.setMode(mode);
     syncToggleGroup(queryAll('[data-mode]', query('#mode-chips')), (btn) => btn.dataset.mode === mode);
-    clearFieldError(query('#clip-text'), query('#submit-error'));
-    const submitBtn = query('#btn-submit');
-    if (submitBtn && !state.submitting) {
-      submitBtn.textContent = DEFAULT_SUBMIT_LABEL;
-    }
+    feedback.clearSubmitError({ fieldEl: query('#clip-text') });
+    feedback.resetSubmitLabelIfIdle(store.isSubmitting(), DEFAULT_SUBMIT_LABEL);
     inspectCurrentMode();
     if (mode === 'edit' && captureErrorHadFocus) {
       moveFocusIfLost(captureError, [() => query('#clip-text'), () => query('#clip-title')], { force: true });

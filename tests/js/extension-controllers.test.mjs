@@ -683,7 +683,7 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     const notifications = [];
     const chromeApi = createChromeMock();
     chromeApi.scripting = {
-      executeScript: async ({ files }) => {
+      executeScript: async ({ files, args }) => {
         if (files) {
           return [{
             result: {
@@ -695,6 +695,9 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
               truncated: true,
             },
           }];
+        }
+        if (args?.[0] === CAPTURE_MODES.CAPTURE) {
+          return [{ result: { __diglotaBridge: true, loaded: false } }];
         }
         throw new Error('blocked');
       },
