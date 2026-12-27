@@ -2165,13 +2165,16 @@ describe('Wave 15B: Kokoro local bundling, moduleUrl rejection, single-flight qu
         await assert.rejects(p, (err) => err?.name === 'AbortError');
       }
 
-      // Single-flight: worker still only received Sentence 0
-      assert.deepEqual(posted.map((m) => m.text), ['Sentence 0']);
+      // Single-flight: worker still only received Sentence 0 plus its cancel_synthesize
+      const synthMsgsBefore = posted.filter((m) => m.type === 'synthesize');
+      const cancelMsgs = posted.filter((m) => m.type === 'cancel_synthesize');
+      assert.deepEqual(synthMsgsBefore.map((m) => m.text), ['Sentence 0']);
+      assert.deepEqual(cancelMsgs, [{ type: 'cancel_synthesize', id: synthMsgsBefore[0].id }]);
 
       // Complete Sentence 0 in worker -> abandoned reply discarded, Sentence final dispatches next
       inflight.shift().finish();
       assert.deepEqual(
-        posted.map((m) => m.text),
+        posted.filter((m) => m.type === 'synthesize').map((m) => m.text),
         ['Sentence 0', 'Sentence final'],
         'aborted queued entries must never be posted to worker',
       );
@@ -3188,6 +3191,520 @@ describe('Wave 19E: voices popover bindOverlayFocus, Tab trap, and Escape stack'
       globalThis.setInterval = prevSetInterval;
       globalThis.EventSource = prevEventSource;
       globalThis.ResizeObserver = prevResizeObserver;
+    }
+  });
+});
+
+describe('Wave 26E: Kokoro per-request cancellation and Web Speech fallback rate changes', () => {
+  it('cancels an in-flight multi-chunk English Kokoro prefetch without reloading model and dispatches queued active request', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+    const workerListeners = new Map();
+    const clientListeners = new Map();
+    const postedToWorker = [];
+    const postedToClient = [];
+
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!workerListeners.has(type)) workerListeners.set(type, []);
+        workerListeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      postMessage(msg) {
+        postedToClient.push(msg);
+        for (const fn of clientListeners.get('message') || []) fn({ data: msg });
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+
+    let loadCount = 0;
+    const generateCalls = [];
+    let abortPrefetchOnFirstChunk = null;
+
+    const workerMod = await import(`../../packages/ui/static/js/lib/kokoro-worker.js?wave26e_en=${Date.now()}`);
+    workerMod.setKokoroRuntimeLoaderForTests(async () => ({
+      env: { wasmPaths: '' },
+      KokoroTTS: {
+        async from_pretrained() {
+          loadCount += 1;
+          return {
+            async generate(text, opts) {
+              generateCalls.push({ text, voice: opts.voice });
+              if (abortPrefetchOnFirstChunk) {
+                const trigger = abortPrefetchOnFirstChunk;
+                abortPrefetchOnFirstChunk = null;
+                trigger();
+              }
+              return { audio: new Float32Array([0.1, -0.1, 0.2]), sampling_rate: 24000 };
+            },
+          };
+        },
+      },
+    }));
+
+    const onWorkerMessage = workerListeners.get('message')?.[0];
+    assert.equal(typeof onWorkerMessage, 'function');
+
+    neural.setBrowserNeuralWorkerFactory(() => ({
+      addEventListener(type, fn) {
+        if (!clientListeners.has(type)) clientListeners.set(type, []);
+        clientListeners.get(type).push(fn);
+      },
+      postMessage(msg) {
+        postedToWorker.push(msg);
+        setTimeout(() => { onWorkerMessage({ data: msg }); }, 0);
+      },
+      terminate() {},
+    }));
+
+    try {
+      await neural.preloadBrowserNeuralModel();
+      assert.equal(loadCount, 1);
+      assert.equal(neural.getBrowserNeuralState().status, 'ready');
+
+      const longPrefetchText = Array.from(
+        { length: 24 },
+        (_, i) => `Prefetch sentence number ${i} with several words to force multiple chunks.`,
+      ).join(' ');
+
+      const prefetchCtrl = new AbortController();
+      abortPrefetchOnFirstChunk = () => prefetchCtrl.abort();
+
+      const prefetchPromise = neural.synthesizeBrowserNeural(longPrefetchText, {
+        lang: 'en',
+        signal: prefetchCtrl.signal,
+        priority: 'prefetch',
+      });
+      const activePromise = neural.synthesizeBrowserNeural('Quick active word.', {
+        lang: 'en',
+        priority: 'active',
+      });
+
+      await assert.rejects(prefetchPromise, (err) => err?.name === 'AbortError');
+      const activeBlob = await activePromise;
+      assert.equal(activeBlob.type, 'audio/wav');
+
+      const prefetchSynthMsg = postedToWorker.find((m) => m.type === 'synthesize' && m.text === longPrefetchText);
+      const cancelMsg = postedToWorker.find((m) => m.type === 'cancel_synthesize');
+      assert.ok(prefetchSynthMsg, 'prefetch synthesize message must be posted');
+      assert.deepEqual(cancelMsg, { type: 'cancel_synthesize', id: prefetchSynthMsg.id });
+
+      const canceledReply = postedToClient.find((m) => m.type === 'canceled' && m.id === prefetchSynthMsg.id);
+      assert.ok(canceledReply, 'worker must reply with { type: "canceled", id } for early exit');
+      assert.equal(
+        postedToClient.some((m) => m.type === 'audio' && m.id === prefetchSynthMsg.id),
+        false,
+        'canceled prefetch must not emit WAV audio',
+      );
+
+      // Only 1 chunk of the multi-chunk prefetch + 1 chunk for the active word should have run
+      assert.equal(generateCalls.length, 2, `expected 1 prefetch chunk + 1 active chunk, got ${generateCalls.length}`);
+      assert.equal(generateCalls[1].text, 'Quick active word.');
+      assert.equal(loadCount, 1, 'canceling synthesis must never reload the ONNX model');
+      assert.equal(neural.getBrowserNeuralState().status, 'ready');
+    } finally {
+      neural.resetBrowserNeuralForTests();
+      workerMod.setKokoroRuntimeLoaderForTests(null);
+      workerMod.setKokoroPhonemizerLoaderForTests(null);
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+
+  it('cancels multi-chunk non-English Kokoro synthesis between phoneme chunks and after eSpeak phonemization', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const origSelf = globalThis.self;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+    const workerListeners = new Map();
+    const clientListeners = new Map();
+    const postedToClient = [];
+
+    globalThis.self = {
+      addEventListener(type, fn) {
+        if (!workerListeners.has(type)) workerListeners.set(type, []);
+        workerListeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      postMessage(msg) {
+        postedToClient.push(msg);
+        for (const fn of clientListeners.get('message') || []) fn({ data: msg });
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+
+    let loadCount = 0;
+    const genIdsCalls = [];
+    let abortOnFirstChunk = null;
+    let abortDuringPhonemize = null;
+
+    const workerMod = await import(`../../packages/ui/static/js/lib/kokoro-worker.js?wave26e_es=${Date.now()}`);
+    workerMod.setKokoroRuntimeLoaderForTests(async () => ({
+      env: { wasmPaths: '' },
+      KokoroTTS: {
+        async from_pretrained() {
+          loadCount += 1;
+          return {
+            tokenizer(ph) {
+              return { input_ids: { dims: [1, ph.length * 12] } };
+            },
+            async generate_from_ids(ids, opts) {
+              genIdsCalls.push({ ids, voice: opts.voice });
+              if (abortOnFirstChunk) {
+                const trigger = abortOnFirstChunk;
+                abortOnFirstChunk = null;
+                trigger();
+              }
+              return { audio: new Float32Array([0.1, -0.1]), sampling_rate: 24000 };
+            },
+          };
+        },
+      },
+    }));
+    workerMod.setKokoroPhonemizerLoaderForTests(async () => ({
+      async initialize() {},
+      async setVoice() {
+        if (abortDuringPhonemize) {
+          const trigger = abortDuringPhonemize;
+          abortDuringPhonemize = null;
+          trigger();
+          await new Promise((r) => setTimeout(r, 5));
+        }
+      },
+      getPhonemes(text) {
+        if (text === 'MULTI_ES') {
+          return [
+            { phonemes: 'uno dos tres cuatro cinco seis siete ocho nueve diez', terminator: '.', isSentenceEnd: true },
+            { phonemes: 'once doce trece catorce quince dieciseis diecisiete', terminator: '.', isSentenceEnd: true },
+          ];
+        }
+        return [{ phonemes: 'ˈola', terminator: '.', isSentenceEnd: true }];
+      },
+    }));
+
+    const onWorkerMessage = workerListeners.get('message')?.[0];
+    neural.setBrowserNeuralWorkerFactory(() => ({
+      addEventListener(type, fn) {
+        if (!clientListeners.has(type)) clientListeners.set(type, []);
+        clientListeners.get(type).push(fn);
+      },
+      postMessage(msg) {
+        setTimeout(() => { onWorkerMessage({ data: msg }); }, 0);
+      },
+      terminate() {},
+    }));
+
+    try {
+      await neural.preloadBrowserNeuralModel();
+
+      // 1. Cancel during eSpeak phonemization (before any generate_from_ids runs)
+      const cPhon = new AbortController();
+      abortDuringPhonemize = () => cPhon.abort();
+      const pPhon = neural.synthesizeBrowserNeural('MULTI_ES', {
+        lang: 'es',
+        signal: cPhon.signal,
+        priority: 'prefetch',
+      });
+      await assert.rejects(pPhon, (err) => err?.name === 'AbortError');
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(genIdsCalls.length, 0, 'cancellation during eSpeak phonemization must skip inference');
+
+      // 2. Cancel between Spanish phoneme chunks -> unblocks queued active request
+      const cMulti = new AbortController();
+      abortOnFirstChunk = () => cMulti.abort();
+      const pMulti = neural.synthesizeBrowserNeural('MULTI_ES', {
+        lang: 'es',
+        signal: cMulti.signal,
+        priority: 'prefetch',
+      });
+      const pActive = neural.synthesizeBrowserNeural('Hola', { lang: 'es', priority: 'active' });
+
+      await assert.rejects(pMulti, (err) => err?.name === 'AbortError');
+      const activeBlob = await pActive;
+      assert.equal(activeBlob.type, 'audio/wav');
+      assert.equal(genIdsCalls.length, 2, 'expected 1 canceled Spanish chunk + 1 active Spanish chunk');
+      assert.equal(loadCount, 1, 'model must stay loaded across synthesis cancellations');
+      assert.equal(neural.getBrowserNeuralState().status, 'ready');
+
+      // 3. Stale cancel_synthesize for an already-finished ID is a no-op
+      const msgCountBefore = postedToClient.length;
+      await onWorkerMessage({ data: { type: 'cancel_synthesize', id: 999999 } });
+      assert.equal(postedToClient.length, msgCountBefore);
+    } finally {
+      neural.resetBrowserNeuralForTests();
+      workerMod.setKokoroRuntimeLoaderForTests(null);
+      workerMod.setKokoroPhonemizerLoaderForTests(null);
+      if (origSelf === undefined) delete globalThis.self;
+      else globalThis.self = origSelf;
+      if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+      else delete globalThis.navigator;
+    }
+  });
+
+  it('restarts Web Speech fallback on stepReadRate and cycleReadRate for unsupported Browser Neural languages without clearing prefetch cache', async () => {
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+
+    const origAudio = globalThis.Audio;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const origSynth = window.speechSynthesis;
+
+    const EN_DE_PAIR = {
+      id: 'en-de',
+      label: 'English → German',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true, tts_locales: ['en-US'] },
+      target: { code: 'de', name: 'German', script: 'latin', word_spaced: true, tts_locales: ['de-DE'] },
+    };
+
+    const mock = createMockSynth([
+      { name: 'Anna', lang: 'de-DE', voiceURI: 'de-anna', localService: true },
+      { name: 'Samantha', lang: 'en-US', voiceURI: 'en-samantha', localService: true },
+    ]);
+    mock.state.onSpeak = (u) => {
+      u.onstart?.();
+    };
+    window.speechSynthesis = mock.synth;
+
+    let urlSeq = 0;
+    globalThis.Audio = class FakeAudio {
+      constructor(src) { this.src = src; this.playbackRate = 1.0; }
+      play() { return Promise.resolve(); }
+      pause() {}
+    };
+    URL.createObjectURL = () => `blob:de-fallback-${++urlSeq}`;
+    URL.revokeObjectURL = () => {};
+
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          if (msg.type === 'synthesize') {
+            emit('message', {
+              type: 'audio',
+              id: msg.id,
+              wavBuffer: new ArrayBuffer(48),
+              sampleRate: 24000,
+              duration: 0.2,
+            });
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    try {
+      setLanguagePair(EN_DE_PAIR);
+      engine.setSpeechPair(EN_DE_PAIR);
+      readerMod.syncTtsConfig({ provider: 'browser_neural', ready: true });
+      readerMod.reader.rate = 1.0;
+
+      // Cache an English base run to verify prefetch cache survives speed changes
+      await engine.fetchTtsAudioUrl('Hello world', 'base', 1.0, { slot: 'prefetch' });
+      assert.equal(engine.hasCachedTtsAudio('Hello world', 'base', 1.0), true);
+
+      const sent = new FakeEl('span', ['sent'], '', [
+        new FakeEl('span', ['es', 'w'], 'Guten'),
+        new FakeEl('span', ['es', 'w'], 'Tag'),
+      ]);
+      proseSentences = [sent];
+
+      const readPromise = readerMod.readAloud(sent);
+      await new Promise((r) => setTimeout(r, 60));
+
+      assert.equal(readerMod.reader.state, 'playing');
+      assert.equal(mock.state.spoken.length, 1);
+      const initialRate = mock.state.spoken[0].rate;
+
+      // stepReadRate(1) should restart Web Speech fallback at higher rate without clearing neural cache
+      readerMod.stepReadRate(1);
+      await new Promise((r) => setTimeout(r, 70));
+      assert.equal(mock.state.spoken.length, 2, 'stepReadRate must restart active Web Speech fallback');
+      assert.ok(mock.state.spoken[1].rate > initialRate, 'restarted utterance must use faster rate');
+      assert.equal(engine.hasCachedTtsAudio('Hello world', 'base', 1.0), true, 'neural prefetch cache must remain intact');
+
+      // cycleReadRate() should also restart Web Speech fallback at the next rate step
+      const rateBeforeCycle = mock.state.spoken[1].rate;
+      readerMod.cycleReadRate();
+      await new Promise((r) => setTimeout(r, 70));
+      assert.equal(mock.state.spoken.length, 3, 'cycleReadRate must restart active Web Speech fallback');
+      assert.notEqual(mock.state.spoken[2].rate, rateBeforeCycle);
+
+      // Paused during Web Speech fallback: stepReadRate updates reader.rate without restarting playback
+      readerMod.pauseReading({ announceStatus: false });
+      assert.equal(readerMod.reader.state, 'paused');
+      const spokenWhenPaused = mock.state.spoken.length;
+      readerMod.stepReadRate(-1);
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(mock.state.spoken.length, spokenWhenPaused, 'speed change while paused must not restart speech');
+
+      readerMod.stopReading({ announceStatus: false });
+      await readPromise;
+    } finally {
+      readerMod.stopReading({ announceStatus: false });
+      readerMod.reader.rate = 1.0;
+      readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      setLanguagePair(EN_ES_PAIR);
+      engine.setSpeechPair(EN_ES_PAIR);
+      neural.resetBrowserNeuralForTests();
+      window.speechSynthesis = origSynth;
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+  });
+
+  it('restarts Web Speech fallback on stepReadRate after neural error fallback, and does not restart during loading or in-flight remote fetch', async () => {
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+
+    const origAudio = globalThis.Audio;
+    const origFetch = globalThis.fetch;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const origSynth = window.speechSynthesis;
+
+    const mock = createMockSynth([
+      { name: 'Monica', lang: 'es-ES', voiceURI: 'es-monica', localService: true },
+    ]);
+    mock.state.onSpeak = (u) => { u.onstart?.(); };
+    window.speechSynthesis = mock.synth;
+
+    let urlSeq = 0;
+    globalThis.Audio = class FakeAudio {
+      constructor(src) { this.src = src; this.playbackRate = 1.0; }
+      play() { return Promise.resolve(); }
+      pause() {}
+    };
+    URL.createObjectURL = () => `blob:err-fallback-${++urlSeq}`;
+    URL.revokeObjectURL = () => {};
+
+    let workerMode = 'error';
+    const workerPosted = [];
+    neural.setBrowserNeuralWorkerFactory(() => {
+      const listeners = new Map();
+      const emit = (type, data) => {
+        for (const fn of listeners.get(type) || []) fn({ data });
+      };
+      return {
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        postMessage(msg) {
+          workerPosted.push(msg);
+          if (msg.type === 'synthesize' && workerMode === 'error') {
+            setTimeout(() => emit('message', { type: 'error', id: msg.id, error: 'ONNX failure' }), 0);
+          }
+        },
+        terminate() {},
+      };
+    });
+
+    try {
+      engine.setSpeechPair(EN_ES_PAIR);
+      readerMod.syncTtsConfig({ provider: 'browser_neural', ready: true });
+      readerMod.reader.rate = 1.0;
+
+      const sent = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es', 'w'], 'Hola')]);
+      proseSentences = [sent];
+
+      // 1. Neural error fallback -> Web Speech speaks, stepReadRate restarts Web Speech at new rate
+      const readErrPromise = readerMod.readAloud(sent);
+      await new Promise((r) => setTimeout(r, 70));
+      assert.equal(readerMod.reader.state, 'playing');
+      assert.equal(mock.state.spoken.length, 1);
+      const firstFallbackRate = mock.state.spoken[0].rate;
+
+      readerMod.stepReadRate(1);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(mock.state.spoken.length, 2, 'stepReadRate must restart Web Speech after neural error fallback');
+      assert.ok(mock.state.spoken[1].rate > firstFallbackRate);
+
+      readerMod.stopReading({ announceStatus: false });
+      await readErrPromise;
+
+      // 2. Browser Neural loading state -> stepReadRate updates reader.rate without restarting synthesis
+      workerMode = 'pending';
+      workerPosted.length = 0;
+      const readLoadPromise = readerMod.readAloud(sent);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(readerMod.reader.state, 'loading');
+      assert.equal(workerPosted.filter((m) => m.type === 'synthesize').length, 1);
+
+      readerMod.stepReadRate(1);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(readerMod.reader.state, 'loading');
+      assert.equal(
+        workerPosted.filter((m) => m.type === 'synthesize').length,
+        1,
+        'speed change during Browser Neural loading must not restart synthesis',
+      );
+      readerMod.stopReading({ announceStatus: false });
+      await readLoadPromise;
+
+      // 3. In-flight remote neural fetch (reader.active === true, activeAudio === null) -> must NOT cancel fetch
+      let fetchCount = 0;
+      let fetchAborted = false;
+      globalThis.fetch = (_url, opts) => {
+        fetchCount += 1;
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => {
+            fetchAborted = true;
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          }, { once: true });
+        });
+      };
+      readerMod.syncTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        model: 'kokoro',
+        base_url: 'http://localhost:8880/v1',
+        voices: [{ id: 'ef_dora', name: 'Dora', lang: 'es' }],
+      });
+      const readRemotePromise = readerMod.readAloud(sent);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(readerMod.reader.state, 'playing');
+      assert.equal(fetchCount, 1);
+
+      readerMod.stepReadRate(1);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(fetchCount, 1, 'speed change during in-flight remote neural fetch must not restart fetch');
+      assert.equal(fetchAborted, false, 'speed change during in-flight remote neural fetch must not abort fetch');
+
+      readerMod.stopReading({ announceStatus: false });
+      await readRemotePromise;
+    } finally {
+      readerMod.stopReading({ announceStatus: false });
+      readerMod.reader.rate = 1.0;
+      readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      neural.resetBrowserNeuralForTests();
+      window.speechSynthesis = origSynth;
+      globalThis.fetch = origFetch;
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
     }
   });
 });

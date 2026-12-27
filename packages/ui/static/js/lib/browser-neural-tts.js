@@ -260,7 +260,10 @@ function settleWorkerRequest(entry, msg) {
       duration: Number(msg.duration) || 0,
     });
   } else if (msg.type === 'canceled') {
-    entry.reject(createAbortError('Model download canceled.'));
+    const cancelMsg = entry.payload?.type === 'synthesize'
+      ? 'Synthesis canceled.'
+      : 'Model download canceled.';
+    entry.reject(createAbortError(cancelMsg));
   } else if (msg.type === 'error') {
     const err = buildWorkerError(msg);
     if (state.status !== 'ready') {
@@ -561,6 +564,9 @@ function enqueueSynthesisRequest(payload, { signal, priority = 'active' } = {}) 
       }
       if (activeSynthesis === entry && !entry.abandoned) {
         entry.abandoned = true;
+        if (worker && entry.id) {
+          try { worker.postMessage({ type: 'cancel_synthesize', id: entry.id }); } catch {}
+        }
         reject(createAbortError());
       }
     };
