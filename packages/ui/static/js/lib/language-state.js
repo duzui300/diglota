@@ -433,7 +433,28 @@ function isObjectRecord(value) {
 }
 
 function findAvailablePairById(id) {
-  return typeof id === 'string' ? (availablePairs.find((p) => p.id === id) || null) : null;
+  if (typeof id !== 'string') return null;
+  const normalized = normalizeCode(id);
+  if (!normalized) return null;
+  const known = availablePairs.find((p) => (
+    normalizeCode(p?.id) === normalized
+    || (Array.isArray(p?.aliases) && p.aliases.some((alias) => normalizeCode(alias) === normalized))
+  ));
+  if (known) return known;
+  const parts = normalized.split('-');
+  if (parts.length === 2 && parts[0] && parts[1] && parts[0] !== parts[1]) {
+    const baseProfile = findAvailableProfile(parts[0]);
+    const targetProfile = findAvailableProfile(parts[1]);
+    if (baseProfile && targetProfile) {
+      return {
+        id: `${baseProfile.code}-${targetProfile.code}`,
+        label: `${baseProfile.name} → ${targetProfile.name}`,
+        base: cloneProfile(baseProfile),
+        target: cloneProfile(targetProfile),
+      };
+    }
+  }
+  return null;
 }
 
 function resolveHydratedPairCandidate(payload) {
