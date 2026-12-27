@@ -10,16 +10,23 @@ from typing import Any
 
 from ..languages import DEFAULT_PAIR_ID
 from ..net.policy import redact_secret
-from . import endpoints
+from .endpoints import (
+    LLMEndpoint,
+    TTSEndpoint,
+    build_role_settings,
+    build_status_description,
+    build_tts_settings,
+    key_hint_for,
+    resolve_llm,
+    resolve_tts,
+)
 from .panel import PANEL_KEYS, origin_mismatch, prepare_panel_changes
 from .paths import DEFAULT_CORPUS, DEFAULT_DATA, LEXICONS_DIR, load_env
 from .persistence import read_saved_settings, update_saved_settings
 
 _URL_KEY_PAIRS = (
-    ("llm_base_url", "llm_api_key"),
-    ("lookup_llm_base_url", "lookup_llm_api_key"),
-    ("weave_llm_base_url", "weave_llm_api_key"),
-    ("tts_base_url", "tts_api_key"),
+    ("llm_base_url", "llm_api_key"), ("lookup_llm_base_url", "lookup_llm_api_key"),
+    ("weave_llm_base_url", "weave_llm_api_key"), ("tts_base_url", "tts_api_key"),
 )
 
 
@@ -67,9 +74,7 @@ class Settings:
 
     def __post_init__(self) -> None:
         self._env = {key: getattr(self, key) for key in PANEL_KEYS}
-        self.allowed_extension_ids = tuple(
-            str(item).strip().lower() for item in self.allowed_extension_ids if str(item).strip()
-        )
+        self.allowed_extension_ids = tuple(str(item).strip().lower() for item in self.allowed_extension_ids if str(item).strip())
 
     @classmethod
     def load(cls) -> Settings:
@@ -114,7 +119,7 @@ class Settings:
 
     def key_hint(self, role: str = "default") -> str:
         """Enough of the key for the reader to recognise which one is set, never the secret."""
-        return endpoints.key_hint_for(self.llm_api_key if role == "default" else getattr(self, f"{role}_llm_api_key", ""))
+        return key_hint_for(self.llm_api_key if role == "default" else getattr(self, f"{role}_llm_api_key", ""))
 
     @property
     def llm_from(self) -> str | None:
@@ -123,11 +128,11 @@ class Settings:
             return "app"
         return "env" if (self.llm_api_key or self.llm_base_url or self.llm_model) else None
 
-    def resolve_llm(self, role: str = "default") -> endpoints.LLMEndpoint:
-        return endpoints.resolve_llm(self, role)
+    def resolve_llm(self, role: str = "default") -> LLMEndpoint:
+        return resolve_llm(self, role)
 
     def role_settings(self, role: str) -> dict[str, object]:
-        return endpoints.build_role_settings(self, role)
+        return build_role_settings(self, role)
 
     @property
     def db_path(self) -> Path:
@@ -157,11 +162,11 @@ class Settings:
             return "env"
         return None
 
-    def resolve_tts(self) -> endpoints.TTSEndpoint:
-        return endpoints.resolve_tts(self)
+    def resolve_tts(self) -> TTSEndpoint:
+        return resolve_tts(self)
 
     def tts_settings(self) -> dict[str, object]:
-        return endpoints.build_tts_settings(self)
+        return build_tts_settings(self)
 
     @property
     def llm_ready(self) -> bool:
@@ -179,8 +184,7 @@ class Settings:
         """Return all non-empty public ``repr=False`` string secret values."""
         return tuple(dict.fromkeys(
             val for f in fields(self)
-            if not f.repr and not f.name.startswith("_")
-            and isinstance(val := getattr(self, f.name, ""), str) and val
+            if not f.repr and not f.name.startswith("_") and isinstance(val := getattr(self, f.name, ""), str) and val
         ))
 
     def redact_secrets(self, text: str, *, default: str = "", max_len: int | None = None) -> str:
@@ -192,4 +196,4 @@ class Settings:
         return safe[:limit] if max_len is not None else safe
 
     def describe(self) -> dict[str, object]:
-        return endpoints.build_status_description(self)
+        return build_status_description(self)
