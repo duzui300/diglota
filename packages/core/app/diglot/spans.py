@@ -17,13 +17,11 @@ from ..languages import (
     script_predicate,
 )
 from ..languages.pairs import EN_ES_AMBIGUOUS
+from .inline import _BOLD_RE as _BOLD_RE
 from .inline import (
-    _BOLD_PLACEHOLDER_RE,
-    _GLOSS_PLACEHOLDER_RE,
     _HAN_PUNCT_SPLIT_RE,
     _HAS_WORD_CHAR_RE,
     _PLACEHOLDER_RE,
-    _RUBY_PLACEHOLDER_RE,
     _UNIT_SPLIT,
     _extract_annotations,
     _extract_inline_placeholders,
@@ -32,7 +30,6 @@ from .inline import (
     _score_reading_aid,
     _shift_annotations,
 )
-from .inline import _BOLD_RE as _BOLD_RE
 from .inline import _ITALIC_GLOSS_RE as _ITALIC_GLOSS_RE
 from .inline import _ITALIC_RE as _ITALIC_RE
 from .inline import _clean as _clean
@@ -55,6 +52,10 @@ _PUNCTUATED_SWITCH = 0.40
 _BREAK_CHARS = ".!?;:,…\"”’)]—–。！？；：、，」』"
 _MAX_SPAN_EVIDENCE = 3.5
 _SWITCH_PUNCT_RE = re.compile(rf"[{re.escape(_BREAK_CHARS)}]\s*$")
+_JA_PARTICLE_CHARS = frozenset("はをにへのもやとがで")
+_ZH_BOUNDARY_CHARS = frozenset(
+    "的了是在和与也都就而被把给让向从到对于着过呢吗吧啊很更最不没会能要这那我你他她它还又再只才们什么为虽经个哪"
+)
 
 
 def _fold(word: str) -> str:
@@ -83,27 +84,68 @@ def _has_target_language(text: str, *, pair: LanguagePair = EN_ES_PAIR) -> bool:
     return pair.segmenter.has_target_language(text)
 
 
+def _placeholder_kind(unit: str) -> str:
+    match = _PLACEHOLDER_RE.fullmatch(unit)
+    return match.group(1) if match else ""
+
+
+def _is_inline_end(unit: str, han_overlap: bool) -> bool:
+    kind = _placeholder_kind(unit)
+    return kind in ("B", "G") or (han_overlap and kind == "A")
+
+
 def _soft_breaks(units: Sequence[str], *, han_overlap: bool = False) -> list[bool]:
     """Mark token positions where a language switch is expected to be cheap."""
     flags: list[bool] = []
     previous = ""
     for unit in units:
-        is_bound = bool(_BOLD_PLACEHOLDER_RE.fullmatch(unit)) or (
-            han_overlap and bool(_RUBY_PLACEHOLDER_RE.fullmatch(unit))
-        )
+        kind = _placeholder_kind(unit)
+        is_bound = kind == "B" or (han_overlap and kind == "A")
         is_soft = is_bound or (
-            bool(previous)
-            and (
-                bool(_SWITCH_PUNCT_RE.search(previous))
-                or bool(_GLOSS_PLACEHOLDER_RE.fullmatch(previous))
-                or bool(_BOLD_PLACEHOLDER_RE.fullmatch(previous))
-                or (han_overlap and bool(_RUBY_PLACEHOLDER_RE.fullmatch(previous)))
-            )
+            bool(previous) and (bool(_SWITCH_PUNCT_RE.search(previous)) or _is_inline_end(previous, han_overlap))
         )
         flags.append(is_soft)
         if not unit.isspace():
             previous = unit
     return flags
+
+
+def _target_enters(units: Sequence[str], *, han_overlap: bool = False) -> list[bool]:
+    return [(k := _placeholder_kind(u)) == "B" or (han_overlap and k == "A") for u in units]
+
+
+def _base_returns(units: Sequence[str], *, han_overlap: bool = False) -> list[bool]:
+    """Mark positions immediately after bold/gloss (and Han-overlap ruby) placeholders."""
+    flags: list[bool] = []
+    previous = ""
+    for unit in units:
+        flags.append(bool(previous) and _is_inline_end(previous, han_overlap))
+        if not unit.isspace():
+            previous = unit
+    return flags
+
+
+def _merge_kanji_okurigana(parts: list[str], is_cjk: Callable[[str], bool]) -> list[str]:
+    """Preserve Japanese kanji-stem + okurigana boundaries when splitting Han-overlap runs."""
+    out: list[str] = []
+    i = 0
+    while i < len(parts):
+        cur = parts[i]
+        nxt = parts[i + 1] if i + 1 < len(parts) else ""
+        if cur and nxt and all(is_cjk(ch) for ch in cur) and "\u3040" <= nxt[0] <= "\u309f" and nxt[0] not in _JA_PARTICLE_CHARS:
+            zh_idx = max((j for j, ch in enumerate(cur[:-1]) if ch in _ZH_BOUNDARY_CHARS), default=-1)
+            if zh_idx >= 0:
+                cut = max(zh_idx + 1, len(cur) - 2)
+                out.extend((cur[:cut], cur[cut:] + nxt))
+                i += 2
+                continue
+            if len(cur) <= 2:
+                out.append(cur + nxt)
+                i += 2
+                continue
+        out.append(cur)
+        i += 1
+    return out
 
 
 def _split_han_overlap_runs(unit: str) -> list[str]:
@@ -114,7 +156,7 @@ def _split_han_overlap_runs(unit: str) -> list[str]:
     for i in range(0, len(raw_parts), 2):
         chunk = raw_parts[i] + (raw_parts[i + 1] if i + 1 < len(raw_parts) else "")
         if chunk:
-            runs.extend(_split_script_runs(chunk, is_pure_kana, is_cjk))
+            runs.extend(_merge_kanji_okurigana(_split_script_runs(chunk, is_pure_kana, is_cjk), is_cjk))
     return runs
 
 
@@ -264,18 +306,8 @@ def _score_units(
 
 def _attach_gloss(spans: list[Span], gloss: str, *, pair: LanguagePair) -> bool:
     """Attach an inline gloss to the immediately preceding unglossed target span."""
-    host: Span | None = None
-    for candidate in reversed(spans):
-        if not candidate.text.strip():
-            continue
-        host = candidate
-        break
-    if (
-        host is not None
-        and host.lang == pair.target.code
-        and host.gloss is None
-        and _HAS_WORD_CHAR_RE.search(host.text)
-    ):
+    host = next((c for c in reversed(spans) if c.text.strip()), None)
+    if host is not None and host.lang == pair.target.code and host.gloss is None and _HAS_WORD_CHAR_RE.search(host.text):
         host.gloss = gloss
         host.text = host.text.rstrip() + (" " if pair.base.word_spaced else "")
         return True
@@ -283,15 +315,15 @@ def _attach_gloss(spans: list[Span], gloss: str, *, pair: LanguagePair) -> bool:
     return False
 
 
+def _can_extend_plain(spans: list[Span], lang: str, pending_break: bool) -> bool:
+    return bool(
+        spans and spans[-1].lang == lang and not spans[-1].target and not spans[-1].bold
+        and spans[-1].gloss is None and not pending_break
+    )
+
+
 def _append_plain_unit(spans: list[Span], lang: str, unit: str, *, pending_break: bool) -> None:
-    if (
-        spans
-        and spans[-1].lang == lang
-        and not spans[-1].target
-        and not spans[-1].bold
-        and spans[-1].gloss is None
-        and not pending_break
-    ):
+    if _can_extend_plain(spans, lang, pending_break):
         spans[-1].text += unit
     else:
         spans.append(Span(lang=lang, text=unit))
@@ -322,26 +354,11 @@ def _assemble_spans(
             pending_break = False
         elif kind == "A" and idx is not None:
             base_text, aid_text = extracted.ruby_spans[idx]
-            if (
-                spans
-                and spans[-1].lang == lang
-                and not spans[-1].target
-                and not spans[-1].bold
-                and spans[-1].gloss is None
-                and not pending_break
-            ):
+            if _can_extend_plain(spans, lang, pending_break):
                 offset = len(spans[-1].text)
                 spans[-1].text += base_text
-                ann_entry = {
-                    "base": base_text,
-                    "aid": aid_text,
-                    "start": offset,
-                    "end": offset + len(base_text),
-                }
-                if spans[-1].annotations is None:
-                    spans[-1].annotations = [ann_entry]
-                else:
-                    spans[-1].annotations.append(ann_entry)
+                ann_entry = {"base": base_text, "aid": aid_text, "start": offset, "end": offset + len(base_text)}
+                spans[-1].annotations = [*(spans[-1].annotations or []), ann_entry]
             else:
                 ann = [{"base": base_text, "aid": aid_text, "start": 0, "end": len(base_text)}]
                 spans.append(Span(lang=lang, text=base_text, annotations=ann))
@@ -362,47 +379,36 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
     extracted = _extract_inline_placeholders(raw, pair=resolved)
     units = _split_units(extracted.text, resolved)
     scores, weights, meta = _score_units(units, extracted, resolved)
+    han_overlap = _is_han_overlap_pair(resolved)
     labels = resolved.segmenter.decode(
-        scores, weights, _soft_breaks(units, han_overlap=_is_han_overlap_pair(resolved))
+        scores, weights, _soft_breaks(units, han_overlap=han_overlap),
+        base_return=_base_returns(units, han_overlap=han_overlap),
+        target_enter=_target_enters(units, han_overlap=True) if han_overlap else None,
     )
     spans = _assemble_spans(units, labels, meta, extracted, resolved)
-    spans = _absorb_plain_glosses(spans, pair=resolved)
-    return _tidy(spans)
+    return _tidy(_absorb_plain_glosses(spans, pair=resolved))
 
 
 def _absorb_plain_glosses(spans: list[Span], *, pair: LanguagePair = EN_ES_PAIR) -> list[Span]:
     """Fold ``**phrase** (gloss)`` glosses into the phrase they follow."""
     base_code = pair.base.code
     out: list[Span] = []
-    i = 0
-    while i < len(spans):
-        span = spans[i]
+    for span in spans:
         stripped = span.text.strip()
         if (
-            span.lang == base_code
-            and stripped.startswith("(")
-            and stripped.endswith(")")
-            and out
-            and out[-1].target
-            and out[-1].gloss is None
+            span.lang == base_code and stripped.startswith("(") and stripped.endswith(")")
+            and out and out[-1].target and out[-1].gloss is None
         ):
             inner = stripped[1:-1].strip()
             if not pair.segmenter.has_target_language(inner):
                 out[-1].gloss = inner
-                i += 1
                 continue
         out.append(span)
-        i += 1
     return out
 
 
 def _can_merge_spans(prev: Span, nxt: Span) -> bool:
-    return (
-        prev.lang == nxt.lang
-        and prev.bold == nxt.bold
-        and prev.target == nxt.target
-        and prev.gloss is None
-    )
+    return prev.lang == nxt.lang and prev.bold == nxt.bold and prev.target == nxt.target and prev.gloss is None
 
 
 def _tidy(spans: list[Span]) -> list[Span]:
