@@ -75,11 +75,7 @@ async function buildSelectionBody({ chromeApi, info, tab, choice, notify, logWar
 async function buildPageBody({ chromeApi, tab, choice, notify }) {
   let captured;
   try {
-    const injected = await chromeApi.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ['capture.js'],
-    });
-    captured = injected && injected[0] ? injected[0].result : null;
+    captured = await runCaptureBridge(chromeApi, { tabId: tab.id }, CAPTURE_MODES.CAPTURE);
   } catch (err) {
     await notify(
       `diglota-capture-err:${Date.now()}`,

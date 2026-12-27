@@ -9,9 +9,10 @@ import {
   renderDiagnosticsListHtml,
 } from './vendor/diag.js';
 import { THEME_STORAGE_KEY, applyThemeToDocument, resolveTheme } from './vendor/theme.js';
+import { STORAGE_KEYS } from './lib/contracts.js';
 import { discoverServer, normalizeServerUrl, probeServer } from './lib/server.js';
 
-export const STORAGE_SERVER_KEY = 'diglota.serverUrl';
+export const STORAGE_SERVER_KEY = STORAGE_KEYS.serverUrl;
 export const STORAGE_THEME_KEY = THEME_STORAGE_KEY;
 
 export function resolveExtensionId(chromeApi) {

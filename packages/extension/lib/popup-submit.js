@@ -1,0 +1,224 @@
+/**
+ * Popup weave controls rendering, options retry handling,
+ * submit payload building, and submit tracking.
+ */
+
+import { $ } from '../vendor/dom.js';
+import { runFocusPreservingAction } from '../vendor/busy-action.js';
+import { logWarn } from '../vendor/diag.js';
+import { bindWeaveControls, renderWeaveControlsHtml } from '../vendor/weave-controls.js';
+import { capSourceUrl, capText, capTitleHint } from './payload.js';
+import {
+  ACTIONS,
+  DEFAULT_SUBMIT_LABEL,
+  isWeaveReady,
+  targetLabelFromStatus,
+} from './contracts.js';
+import { submitImportAndTrack } from './import-pipeline.js';
+import { ensurePopupStore } from './popup-store.js';
+import { ensurePopupFeedback } from './popup-feedback.js';
+
+export function createPopupSubmitController({
+  store: rawStore = null,
+  feedback: rawFeedback = null,
+  state = null,
+  doc = null,
+  win = null,
+  sendBg,
+  moveFocusIfLost = () => false,
+  submitImportAndTrackImpl = submitImportAndTrack,
+  onJobsUpdated = () => {},
+} = {}) {
+  const store = ensurePopupStore(rawStore, state);
+  const feedback = ensurePopupFeedback(rawFeedback, { doc, store });
+  const query = (sel, root = doc) => (root ? $(sel, root) : null);
+
+  function updateSubmitEnabled() {
+    if (store.isSubmitting()) {
+      feedback.syncSubmitButton({ submitting: true });
+      return;
+    }
+    const status = store.getStatus();
+    const capture = store.getCapture();
+    const inspect = store.getInspect();
+    const mode = store.getMode();
+    const ready = Boolean(store.getBaseUrl() && isWeaveReady(status));
+    let hasContent = false;
+    if (mode === 'page') {
+      hasContent = Boolean(inspect?.ok && (capture?.html || capture?.fallbackText));
+    } else if (mode === 'selection') {
+      hasContent = Boolean(inspect?.ok && capture?.selectionText);
+    } else {
+      hasContent = Boolean((query('#clip-text')?.value || '').trim().length > 0);
+    }
+    feedback.syncSubmitButton({
+      submitting: false,
+      disabled: !(ready && hasContent),
+      label: DEFAULT_SUBMIT_LABEL,
+    });
+  }
+
+  function renderWeaveSection({ initialPreview = null } = {}) {
+    const host = query('#weave-controls-host');
+    const options = store.getOptions();
+    if (!host || !options) return;
+    const status = store.getStatus();
+    const choice = store.getChoice();
+    const targetLabel = targetLabelFromStatus(status);
+    const targetLang = status?.language?.target?.code || '';
+    host.innerHTML = renderWeaveControlsHtml(options, choice, { targetLabel, targetLang });
+    bindWeaveControls(host, options, choice, {
+      targetLang,
+      initialPreview,
+      fetchPreview: (body) => store.getApi()('/api/import/preview', { method: 'POST', body }),
+      onChange: (nextChoice) => {
+        store.setChoice(nextChoice);
+        updateSubmitEnabled();
+        sendBg({ action: ACTIONS.SAVE_CHOICE, choice: { ...nextChoice } }).catch((err) => {
+          logWarn('popup', 'Failed to persist weave choice', err);
+        });
+      },
+    });
+  }
+
+  function renderWeaveOptionsError(seq) {
+    const host = query('#weave-controls-host');
+    if (!host) return;
+    host.innerHTML = `<div class="error-box">
+      <p role="alert">Could not load weave options from Diglota.</p>
+      <div class="row" style="margin-top:8px">
+        <button type="button" class="btn sm" id="btn-retry-options">Retry</button>
+      </div>
+    </div>`;
+    const retryBtn = query('#btn-retry-options', host);
+    if (!retryBtn) return;
+    retryBtn.addEventListener('click', () => {
+      const api = store.getApi();
+      if (!api) return;
+      const retryHadFocus = Boolean(doc && doc.activeElement === retryBtn);
+      runFocusPreservingAction(retryBtn, async () => {
+        try {
+          const options = await api('/api/import/options');
+          if (seq !== store.getBootSeq()) return;
+          store.setOptions(options);
+          if (options) {
+            renderWeaveSection();
+            if (retryHadFocus) {
+              const firstInteractive = query(
+                'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                host,
+              );
+              firstInteractive?.focus?.();
+            }
+          } else {
+            renderWeaveOptionsError(seq);
+            if (retryHadFocus) query('#btn-retry-options', host)?.focus?.();
+          }
+        } catch (err) {
+          logWarn('popup', 'Retry loading import options failed', err);
+          if (seq !== store.getBootSeq()) return;
+          renderWeaveOptionsError(seq);
+          if (retryHadFocus) query('#btn-retry-options', host)?.focus?.();
+        }
+      });
+    });
+  }
+
+  function buildSubmitBody() {
+    const capture = store.getCapture();
+    const choice = store.getChoice();
+    const mode = store.getMode();
+    const baseFields = {
+      source_url: capSourceUrl(capture?.url),
+      title_hint: capTitleHint(query('#clip-title')?.value),
+      level: choice.level,
+      ratio: choice.ratio,
+      weave: choice.weave,
+    };
+    if (mode === 'page' && capture?.html) return { html: capture.html, ...baseFields };
+    if (mode === 'page' && capture?.fallbackText) {
+      return { text: capText(capture.fallbackText), ...baseFields };
+    }
+    if (mode === 'selection') return { text: capText(capture?.selectionText) || '', ...baseFields };
+    const clipText = query('#clip-text');
+    const edited = capText(clipText?.value);
+    if (!edited) {
+      feedback.showSubmitFieldError(clipText, 'Enter or paste article text before weaving.');
+      return null;
+    }
+    feedback.clearSubmitError({ fieldEl: clipText });
+    return { text: edited, ...baseFields };
+  }
+
+  async function handleSubmit() {
+    const api = store.getApi();
+    if (!api) return;
+    if (store.isSubmitting() || feedback.isSubmitBusy()) return;
+    feedback.clearSubmitError();
+    const body = buildSubmitBody();
+    if (!body) return;
+
+    const submitHadFocus = feedback.isSubmitFocused();
+    store.setSubmitting(true);
+    feedback.setSubmitBusy();
+
+    const status = store.getStatus();
+    const inspect = store.getInspect();
+    let result;
+    try {
+      result = await submitImportAndTrackImpl({
+        apiClient: api,
+        body,
+        titleFallback: inspect?.title || 'Current page',
+        activePair: status?.active_pair || status?.language_pair || null,
+        baseUrl: store.getBaseUrl(),
+        targetLabel: targetLabelFromStatus(status),
+        logScope: 'popup',
+        trackJob: async (job, opts) => {
+          const trackRes = await sendBg({
+            action: ACTIONS.TRACK_JOB,
+            job,
+            baseUrl: opts.baseUrl,
+            targetLabel: opts.targetLabel,
+          });
+          return trackRes && Array.isArray(trackRes.jobs) ? trackRes.jobs : null;
+        },
+        onJobsUpdate: (jobs) => {
+          store.setJobs(jobs);
+          onJobsUpdated(jobs);
+        },
+      });
+    } catch (err) {
+      store.setSubmitting(false);
+      feedback.resetSubmitAfterError({ label: DEFAULT_SUBMIT_LABEL });
+      feedback.showSubmitError(err?.message || 'Failed to start weave.');
+      updateSubmitEnabled();
+      if (submitHadFocus) {
+        feedback.focusSubmitIfEnabled();
+      }
+      return;
+    }
+
+    store.setSubmitting(false);
+    feedback.setSubmitQueued();
+    moveFocusIfLost(
+      feedback.getSubmitButton(),
+      [
+        () => query(`[data-job-id="${result.queued.job_id}"] [data-job-cancel]`),
+        () => query('[data-job-cancel]'),
+        () => query('#btn-open-library'),
+      ],
+      { force: submitHadFocus },
+    );
+    const reduced = Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    query('#jobs-section')?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+  }
+
+  return {
+    updateSubmitEnabled,
+    renderWeaveSection,
+    renderWeaveOptionsError,
+    buildSubmitBody,
+    handleSubmit,
+  };
+}
