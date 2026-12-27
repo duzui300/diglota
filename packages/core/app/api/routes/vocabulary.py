@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import io
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query
@@ -18,6 +16,12 @@ from ...services.vocabulary import (
     article_glossary_entries,
     article_ipa_map,
     article_lexicon_entries,
+    build_vocabulary_index,
+    csv_safe,
+    enrich_review_cards,
+    format_vocabulary_csv,
+    hydrate_card_context,
+    hydrate_context_and_runs,
     list_deck_words,
     resolve_review_cloze,
 )
@@ -47,19 +51,8 @@ from ..schemas.vocabulary import (
 
 router = APIRouter(tags=["vocabulary"])
 
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
-_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
-
-
-def _csv_safe(value: Any) -> str:
-    """Neutralize spreadsheet formula prefixes (CSV injection defense)."""
-    text = str(value or "")
-    if text and (
-        text[0] in _CSV_FORMULA_PREFIXES
-        or text.lstrip().startswith(_CSV_FORMULA_TRIGGERS)
-    ):
-        return "'" + text
-    return text
+# Compatibility alias for tests importing _csv_safe from this route module.
+_csv_safe = csv_safe
 
 
 @router.post("/api/word/lookup", response_model=WordLookupResponse)
@@ -93,45 +86,6 @@ def glossary(slug: Annotated[str | None, Query(max_length=200)] = None) -> dict[
         entries.update(lex_entries)
         return {"entries": entries, "count": len(index), "lexicon_count": len(lex_entries)}
     return {"entries": entries, "count": len(index)}
-
-
-def _hydrate_context_and_runs(
-    library: Any,
-    *,
-    article_slug: str | None,
-    term: str,
-    context: str | None,
-    context_runs: list[dict[str, str]] | None,
-) -> tuple[str | None, list[dict[str, str]] | None]:
-    """Hydrate missing context and/or bilingual ``context_runs`` from the source article."""
-    slug = (article_slug or "").strip()
-    has_context = bool((context or "").strip())
-    runs = context_runs if context_runs else None
-    if not slug or (has_context and runs):
-        return context, runs
-    entry = library.get(slug)
-    if entry is None:
-        return context, runs
-    if not has_context:
-        derived_context, derived_runs = entry.article.context_with_runs_for(term)
-        return derived_context or context, runs or derived_runs
-    derived_runs = entry.article.context_runs_for(context or "")
-    return context, derived_runs or runs
-
-
-def _hydrate_card_context(card: dict[str, Any], library: Any) -> None:
-    """In-place backfill of missing ``context`` / ``context_runs`` on a review card."""
-    hydrated_context, hydrated_runs = _hydrate_context_and_runs(
-        library,
-        article_slug=card.get("article_slug"),
-        term=str(card.get("term") or ""),
-        context=card.get("context"),
-        context_runs=card.get("context_runs"),
-    )
-    if hydrated_context and not (card.get("context") or "").strip():
-        card["context"] = hydrated_context
-    if hydrated_runs and not card.get("context_runs"):
-        card["context_runs"] = hydrated_runs
 
 
 @router.get("/api/glossary/article/{slug}", response_model=ArticleGlossaryResponse)
@@ -197,7 +151,7 @@ def save_word(body: SaveWordBody) -> dict[str, Any]:
         allow_fallback=True,
     )
     raw_runs = [run.model_dump() for run in body.context_runs] if body.context_runs else None
-    hydrated_context, hydrated_runs = _hydrate_context_and_runs(
+    hydrated_context, hydrated_runs = hydrate_context_and_runs(
         application.library,
         article_slug=body.article_slug,
         term=body.term,
@@ -291,31 +245,13 @@ def export_csv() -> StreamingResponse:
     application = get_app()
     pair = application.active_pair
     rows = application.store.export_rows(language_pair=pair.id)
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow([
-        pair.target.name, pair.base.name, "Part of speech",
-        "Context", "Article", "Interval (days)", "Stability", "Difficulty",
-        "IPA", "Pronunciation note", "Reading", "Hanja",
-    ])
-    for row in rows:
-        writer.writerow([
-            _csv_safe(row["term"]),
-            _csv_safe(row["gloss"] or ""),
-            _csv_safe(row["pos"] or ""),
-            _csv_safe(row["context"] or ""),
-            _csv_safe(row["article_slug"] or ""),
-            f"{row['interval_days'] or 0:.1f}",
-            f"{row['stability'] or 0:.2f}",
-            f"{row['difficulty'] or 0:.2f}",
-            _csv_safe(row["ipa"] or ""),
-            _csv_safe(row["pronunciation_note"] or ""),
-            _csv_safe(row["reading"] or ""),
-            _csv_safe(row["hanja"] or ""),
-        ])
-    buffer.seek(0)
+    content = format_vocabulary_csv(
+        rows,
+        target_name=pair.target.name,
+        base_name=pair.base.name,
+    )
     return StreamingResponse(
-        iter([buffer.getvalue()]),
+        iter([content]),
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="diglot-vocabulary.csv"'},
     )
@@ -327,15 +263,7 @@ def vocabulary_index() -> dict[str, Any]:
     pair_id = application.active_pair.id
     index = application.library.vocabulary_index(pair_id=pair_id)
     known = application.store.known_terms(language_pair=pair_id)
-    out: dict[str, list[dict[str, str]]] = {}
-    for key, record in index.items():
-        if key not in known:
-            continue
-        for article_ref in record["articles"]:
-            out.setdefault(article_ref["slug"], []).append(
-                {"term": record["term"], "gloss": record.get("gloss") or ""}
-            )
-    return {"by_article": out}
+    return {"by_article": build_vocabulary_index(index, known)}
 
 
 @router.get("/api/review", response_model=ReviewQueueResponse)
@@ -345,9 +273,10 @@ def review_queue(
 ) -> dict[str, Any]:
     application = get_app()
     pair_id = application.active_pair.id
-    cards = application.store.due_cards(limit=limit, include_new=new, language_pair=pair_id)
-    for card in cards:
-        _hydrate_card_context(card, application.library)
+    cards = enrich_review_cards(
+        application.store.due_cards(limit=limit, include_new=new, language_pair=pair_id),
+        application.library,
+    )
     return {
         "cards": cards,
         "due": application.store.due_count(language_pair=pair_id),
@@ -364,7 +293,7 @@ def undo_review(body: UndoReviewBody) -> dict[str, Any]:
         raise HTTPException(409, "only the latest review for a card can be undone")
     if result.status is UndoReviewStatus.NOT_FOUND or result.card is None:
         raise HTTPException(404, f"no review {body.review_id}")
-    _hydrate_card_context(result.card, application.library)
+    hydrate_card_context(result.card, application.library)
     return {
         "ok": True,
         "card": result.card,

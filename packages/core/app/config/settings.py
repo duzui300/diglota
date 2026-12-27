@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 from ..languages import DEFAULT_PAIR_ID
+from ..net.policy import redact_secret
 from .endpoints import (
     LLMEndpoint,
     TTSEndpoint,
@@ -24,10 +25,8 @@ from .paths import DEFAULT_CORPUS, DEFAULT_DATA, LEXICONS_DIR, load_env
 from .persistence import read_saved_settings, update_saved_settings
 
 _URL_KEY_PAIRS = (
-    ("llm_base_url", "llm_api_key"),
-    ("lookup_llm_base_url", "lookup_llm_api_key"),
-    ("weave_llm_base_url", "weave_llm_api_key"),
-    ("tts_base_url", "tts_api_key"),
+    ("llm_base_url", "llm_api_key"), ("lookup_llm_base_url", "lookup_llm_api_key"),
+    ("weave_llm_base_url", "weave_llm_api_key"), ("tts_base_url", "tts_api_key"),
 )
 
 
@@ -67,11 +66,7 @@ class Settings:
     tts_api_key: str = field(default_factory=lambda: os.environ.get("TTS_API_KEY", ""), repr=False)
     tts_model: str = field(default_factory=lambda: os.environ.get("TTS_MODEL", ""))
     tts_voices: str = field(default_factory=lambda: os.environ.get("TTS_VOICES", ""))
-    allowed_extension_ids: tuple[str, ...] = field(
-        default_factory=lambda: _parse_allowed_extension_ids(
-            os.environ.get("DIGLOT_ALLOWED_EXTENSION_IDS", "")
-        )
-    )
+    allowed_extension_ids: tuple[str, ...] = field(default_factory=lambda: _parse_allowed_extension_ids(os.environ.get("DIGLOT_ALLOWED_EXTENSION_IDS", "")))
     env_path: Path | None = None
     # The values the environment gave, kept so clearing a panel setting can put
     # them back: the file is an overlay, and an overlay needs something to sit on.
@@ -79,9 +74,7 @@ class Settings:
 
     def __post_init__(self) -> None:
         self._env = {key: getattr(self, key) for key in PANEL_KEYS}
-        self.allowed_extension_ids = tuple(
-            str(item).strip().lower() for item in self.allowed_extension_ids if str(item).strip()
-        )
+        self.allowed_extension_ids = tuple(str(item).strip().lower() for item in self.allowed_extension_ids if str(item).strip())
 
     @classmethod
     def load(cls) -> Settings:
@@ -122,15 +115,11 @@ class Settings:
 
     def update_saved(self, changes: dict[str, str]) -> dict[str, str]:
         """Set or clear panel values, write ``settings.json`` atomically, and re-apply."""
-        return update_saved_settings(
-            self.settings_file, changes, PANEL_KEYS, on_saved=self.apply_saved
-        )
+        return update_saved_settings(self.settings_file, changes, PANEL_KEYS, on_saved=self.apply_saved)
 
     def key_hint(self, role: str = "default") -> str:
         """Enough of the key for the reader to recognise which one is set, never the secret."""
-        if role == "default":
-            return key_hint_for(self.llm_api_key)
-        return key_hint_for(getattr(self, f"{role}_llm_api_key", ""))
+        return key_hint_for(self.llm_api_key if role == "default" else getattr(self, f"{role}_llm_api_key", ""))
 
     @property
     def llm_from(self) -> str | None:
@@ -190,6 +179,21 @@ class Settings:
     @property
     def weave_llm_ready(self) -> bool:
         return self.resolve_llm("weave").ready
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Return all non-empty public ``repr=False`` string secret values."""
+        return tuple(dict.fromkeys(
+            val for f in fields(self)
+            if not f.repr and not f.name.startswith("_") and isinstance(val := getattr(self, f.name, ""), str) and val
+        ))
+
+    def redact_secrets(self, text: str, *, default: str = "", max_len: int | None = None) -> str:
+        """Redact all configured secret values from ``text``."""
+        safe = str(text or default)
+        limit = max(len(safe), 240) if max_len is None else max_len
+        for secret in self.secret_values():
+            safe = redact_secret(safe, secret, default=default, max_len=limit)
+        return safe[:limit] if max_len is not None else safe
 
     def describe(self) -> dict[str, object]:
         return build_status_description(self)

@@ -231,7 +231,7 @@ def test_validate_language_pair_direct_and_route_parity(tmp_path: Path) -> None:
 def test_inspect_and_import_share_use_consistent_fallback_error(tmp_path: Path) -> None:
     application, client = _make_app_client(tmp_path)
     try:
-        with mock.patch("app.api.routes.imports.transfer.inspect", return_value={"ok": False, "error": ""}):
+        with mock.patch("app.api.routes.transfer.transfer.inspect", return_value={"ok": False, "error": ""}):
             r_inspect = client.post("/api/share/inspect", json={"text": "not a lesson"})
             r_import = client.post("/api/share/import", json={"text": "not a lesson"})
 

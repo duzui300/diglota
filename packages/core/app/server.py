@@ -13,16 +13,11 @@ from .api.deps import (
 from .api.deps import require_tutor as _require_tutor
 from .api.routes.exercises import explain, explain_stream, translate, translate_stream
 from .api.routes.imports import (
-    _free_slug,
-    _origin,
-    export_passage,
     import_extract,
     import_inspect,
     import_options,
     import_preview,
-    import_share,
     import_url,
-    inspect_share,
     switch_import_pair,
 )
 from .api.routes.jobs import (
@@ -48,6 +43,13 @@ from .api.routes.system import (
     save_settings,
     status,
     test_settings,
+)
+from .api.routes.transfer import (
+    _free_slug,
+    _origin,
+    export_passage,
+    import_share,
+    inspect_share,
 )
 from .api.routes.tts import (
     tts_cache_clear,
