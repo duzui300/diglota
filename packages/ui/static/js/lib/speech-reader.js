@@ -283,7 +283,7 @@ function initReadSession(sentences, fromNode, startRun, neural, synth) {
   reader.state = initialNeedsLoad ? 'loading' : 'playing';
   notifyPlayerUi();
   if (initialNeedsLoad) announce('Loading neural voice.');
-  if (!neural) engine.scheduleMissingVoiceWarning(engine.getSpeechPair(), synth);
+  if (!neural) engine.scheduleMissingVoiceWarning(engine.getSpeechPair(), synth, { onMissingVoice: (msg) => toast(msg) });
 
   return {
     start, token: reader.token, sentences, isBrowserNeural,
