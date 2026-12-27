@@ -233,7 +233,6 @@ function handleRunPlaybackOutcome(result, sentence) {
   if (result.status === 'autoplay-blocked') {
     const msg = engine.formatSpeechErrorMessage('not-allowed');
     toast(msg, 'err');
-    announce(msg);
   } else {
     const detail = result.status === 'timeout' ? (result.error || 'startup-timeout') : (result.error || 'synthesis-failed');
     toast(`${engine.formatSpeechErrorMessage(detail)} Playback paused.`, 'err');

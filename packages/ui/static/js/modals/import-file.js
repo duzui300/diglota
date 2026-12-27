@@ -291,7 +291,10 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
   resetSubmitButton();
   if (els.chapterField) els.chapterField.hidden = true;
   if (els.diglotCallout) { els.diglotCallout.hidden = true; els.diglotCallout.innerHTML = ''; }
-  if (els.fileStatus) els.fileStatus.innerHTML = `<span class="spinner" aria-hidden="true"></span> reading ${escapeHtml(chosen.name)}…`;
+  if (els.fileStatus) {
+    els.fileStatus.setAttribute?.('aria-live', 'polite');
+    els.fileStatus.innerHTML = `<span class="spinner" aria-hidden="true"></span> reading ${escapeHtml(chosen.name)}…`;
+  }
 
   try {
     const content_base64 = arrayBufferToBase64(await chosen.arrayBuffer());
@@ -331,8 +334,10 @@ async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubm
     }
   } catch (err) {
     if (err?.name === 'AbortError' || !isCurrent()) return;
-    if (els.fileStatus) els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
-    announce(err.message, { politeness: 'assertive' });
+    if (els.fileStatus) {
+      els.fileStatus.setAttribute?.('aria-live', 'off');
+      els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
+    }
     toast(err.message, 'err');
   } finally {
     if (state.abortController === controller) state.abortController = null;

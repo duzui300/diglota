@@ -285,6 +285,50 @@ fieldset.field {
 .job-error-detail { white-space: pre-wrap; word-break: break-word; }
 .job-recovery-actions { gap: 8px; }
 
+.diag-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.diag-items:focus-visible {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+}
+.diag-item {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--page);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.diag-meta {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 2px;
+}
+.diag-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.diag-badge.err {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (forced-colors: active) {
@@ -321,5 +365,14 @@ fieldset.field {
   }
   .job.failed {
     border-left: 3px solid Mark;
+  }
+  .diag-item {
+    border-color: CanvasText;
+  }
+  .diag-badge.err {
+    background: Mark;
+    color: MarkText;
+    border-color: Mark;
+    forced-color-adjust: none;
   }
 }

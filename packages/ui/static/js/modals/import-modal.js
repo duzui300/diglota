@@ -360,7 +360,10 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
 
 export async function openImport(prefill = '', titleHint = '', opts = {}) {
   bindSwitchToPasteEvent();
-  openModal('Weave a lesson', '<div id="import-form"><div class="empty"><span class="spinner" aria-hidden="true"></span></div></div>');
+  openModal(
+    'Weave a lesson',
+    '<div id="import-form"><div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading import options…</span></div></div>',
+  );
   let options;
   try {
     options = await loadImportOptions();
