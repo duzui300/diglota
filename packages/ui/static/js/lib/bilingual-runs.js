@@ -138,6 +138,70 @@ function createRunAccumulator({ pair = null, trackNodes = false } = {}) {
   };
 }
 
+function clampedTextOffsets(raw, range, { isStart, isEnd }) {
+  const start = isStart ? Math.max(0, Number(range.startOffset) || 0) : 0;
+  const end = isEnd
+    ? Math.min(raw.length, typeof range.endOffset === 'number' ? range.endOffset : raw.length)
+    : raw.length;
+  return { start, end };
+}
+
+function pushRangeTextSlice(textNode, range, bounds, textParts, acc) {
+  if (isStrippedAidNode(textNode)) return;
+  const raw = String(textNode.textContent || '');
+  const { start, end } = clampedTextOffsets(raw, range, bounds);
+  if (end <= start) return;
+  const piece = raw.slice(start, end);
+  textParts.push(piece);
+  acc.push(explicitBilingualRole(textNode), piece);
+}
+
+function rangeIntersectsNode(range, node) {
+  try {
+    return Boolean(range.intersectsNode(node));
+  } catch {
+    return false;
+  }
+}
+
+function appendMultiNodeRange(range, ancestor, textParts, acc) {
+  const textNodes = collectTextNodes(ancestor);
+  const hasIntersects = typeof range.intersectsNode === 'function';
+  let inBounds = !range.startContainer || range.startContainer.nodeType !== 3;
+
+  for (const textNode of textNodes) {
+    if (hasIntersects) {
+      if (!rangeIntersectsNode(range, textNode)) continue;
+    } else {
+      if (textNode === range.startContainer) inBounds = true;
+      if (!inBounds) continue;
+    }
+
+    pushRangeTextSlice(
+      textNode,
+      range,
+      { isStart: textNode === range.startContainer, isEnd: textNode === range.endContainer },
+      textParts,
+      acc,
+    );
+
+    if (!hasIntersects && textNode === range.endContainer) {
+      break;
+    }
+  }
+}
+
+function getLiveRange(selection, index) {
+  let range;
+  try {
+    range = selection.getRangeAt(index);
+  } catch {
+    return null;
+  }
+  if (!range || range.collapsed || !range.commonAncestorContainer) return null;
+  return range;
+}
+
 /**
  * Extract readable plain text and ordered `{ role: 'target' | 'base', text }` runs
  * from a live browser Selection by inspecting explicit `.es`/`.en` DOM ancestry
@@ -154,61 +218,15 @@ export function extractSelectionBilingual(selection, { pair = null } = {}) {
   let sawLiveRange = false;
 
   for (let i = 0; i < selection.rangeCount; i += 1) {
-    let range;
-    try {
-      range = selection.getRangeAt(i);
-    } catch {
-      continue;
-    }
-    if (!range || range.collapsed) continue;
-    const ancestor = range.commonAncestorContainer;
-    if (!ancestor) continue;
+    const range = getLiveRange(selection, i);
+    if (!range) continue;
     sawLiveRange = true;
 
+    const ancestor = range.commonAncestorContainer;
     if (ancestor.nodeType === 3) {
-      if (isStrippedAidNode(ancestor)) continue;
-      const raw = String(ancestor.textContent || '');
-      const start = Math.max(0, Number(range.startOffset) || 0);
-      const end = Math.min(raw.length, typeof range.endOffset === 'number' ? range.endOffset : raw.length);
-      if (end <= start) continue;
-      const piece = raw.slice(start, end);
-      textParts.push(piece);
-      acc.push(explicitBilingualRole(ancestor), piece);
-      continue;
-    }
-
-    const textNodes = collectTextNodes(ancestor);
-    const hasIntersects = typeof range.intersectsNode === 'function';
-    let inBounds = !range.startContainer || range.startContainer.nodeType !== 3;
-    for (const textNode of textNodes) {
-      if (hasIntersects) {
-        let intersects = false;
-        try {
-          intersects = Boolean(range.intersectsNode(textNode));
-        } catch {
-          intersects = false;
-        }
-        if (!intersects) continue;
-      } else {
-        if (textNode === range.startContainer) inBounds = true;
-        if (!inBounds) continue;
-      }
-
-      const raw = String(textNode.textContent || '');
-      const start = textNode === range.startContainer ? Math.max(0, Number(range.startOffset) || 0) : 0;
-      const end = textNode === range.endContainer
-        ? Math.min(raw.length, typeof range.endOffset === 'number' ? range.endOffset : raw.length)
-        : raw.length;
-      if (end > start && !isStrippedAidNode(textNode)) {
-        const piece = raw.slice(start, end);
-        textParts.push(piece);
-        acc.push(explicitBilingualRole(textNode), piece);
-      }
-
-      if (!hasIntersects && textNode === range.endContainer) {
-        inBounds = false;
-        break;
-      }
+      pushRangeTextSlice(ancestor, range, { isStart: true, isEnd: true }, textParts, acc);
+    } else {
+      appendMultiNodeRange(range, ancestor, textParts, acc);
     }
   }
 

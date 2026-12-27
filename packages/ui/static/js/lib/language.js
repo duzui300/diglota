@@ -69,11 +69,10 @@ export {
 } from './speech-voices.js';
 
 export {
+  KANJI_CHAR_RE,
   SENTENCE_END,
-  blankOut,
-  dictionaryForm,
+  TRIM_PUNCT_RE,
   foldForCompare,
-  highlightIn,
   isNonSpacedProfile,
   isNonSpacedRole,
   selectionTarget,
@@ -82,3 +81,9 @@ export {
   tokenizeWords,
   tokensFromOffsets,
 } from './language-tokenize.js';
+
+export {
+  blankOut,
+  dictionaryForm,
+  highlightIn,
+} from './study-text.js';

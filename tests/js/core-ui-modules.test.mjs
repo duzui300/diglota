@@ -53,12 +53,17 @@ import {
 } from '../../packages/ui/static/js/lib/language-state.js';
 import { isTargetStopword, stemWord } from '../../packages/ui/static/js/lib/language-stemmer.js';
 import {
-  blankOut,
-  dictionaryForm,
+  KANJI_CHAR_RE,
+  TRIM_PUNCT_RE,
   foldForCompare,
-  highlightIn,
+  selectionTarget,
   splitSentencePieces,
 } from '../../packages/ui/static/js/lib/language-tokenize.js';
+import {
+  blankOut,
+  dictionaryForm,
+  highlightIn,
+} from '../../packages/ui/static/js/lib/study-text.js';
 import {
   isAbortError,
   prefetchKey,
@@ -537,9 +542,86 @@ describe('modularized language, speech, and library helpers', () => {
 
     assert.equal(foldForCompare('Café'), 'cafe');
     assert.ok(splitSentencePieces('Hola mundo. ¿Qué tal?').length >= 2);
+    assert.equal(KANJI_CHAR_RE.test('東京'), true);
+    assert.equal(KANJI_CHAR_RE.test('かな'), false);
+    assert.equal('«hola!»'.replace(TRIM_PUNCT_RE, ''), 'hola');
     assert.match(blankOut('El café está caliente.', 'café').sentence, /____/);
     assert.ok(dictionaryForm({ term: 'casas', lemma: 'casa' }).includes('casa'));
     assert.ok(highlightIn('El café está caliente.', 'café').includes('café'));
+  });
+
+  it('invalidates selectionTarget cache on pair switches, isolates explicit pairs, and short-circuits hanOverlap', () => {
+    const enEs = {
+      id: 'en-es',
+      base: { code: 'en', name: 'English', script: 'latin', accent_chars: '', stopwords: ['the'] },
+      target: { code: 'es', name: 'Spanish', script: 'latin', accent_chars: 'ñá', stopwords: ['para'] },
+    };
+    const enFr = {
+      id: 'en-fr',
+      base: { code: 'en', name: 'English', script: 'latin', accent_chars: '', stopwords: ['the'] },
+      target: { code: 'fr', name: 'French', script: 'latin', accent_chars: 'çœ', stopwords: ['avec'] },
+    };
+    const zhJa = {
+      id: 'zh-ja',
+      base: { code: 'zh', name: 'Chinese', script: 'cjk' },
+      target: { code: 'ja', name: 'Japanese', script: 'kana' },
+    };
+    const jaZh = {
+      id: 'ja-zh',
+      base: { code: 'ja', name: 'Japanese', script: 'kana' },
+      target: { code: 'zh', name: 'Chinese', script: 'cjk' },
+    };
+    const koJa = {
+      id: 'ko-ja',
+      base: { code: 'ko', name: 'Korean', script: 'hangul' },
+      target: { code: 'ja', name: 'Japanese', script: 'kana' },
+    };
+
+    hydrateLanguage({ active: 'en-es', pairs: [enEs, enFr, zhJa, jaZh, koJa] });
+    assert.equal(selectionTarget('mañana'), 'English');
+    assert.equal(selectionTarget('para todos'), 'English');
+    assert.equal(selectionTarget('ça marche'), 'Spanish');
+
+    // Explicit ad-hoc pair does not read stale active-pair cache or overwrite active cache
+    assert.equal(selectionTarget('ça marche', enFr), 'English');
+    assert.equal(selectionTarget('avec toi', enFr), 'English');
+    assert.equal(selectionTarget('ça marche'), 'Spanish');
+
+    // Switching active pair invalidates active cache
+    hydrateLanguage({ active: 'en-fr', pairs: [enEs, enFr] });
+    assert.equal(selectionTarget('ça marche'), 'English');
+    assert.equal(selectionTarget('mañana'), 'French');
+    assert.equal(selectionTarget('avec toi'), 'English');
+    assert.equal(selectionTarget('para todos'), 'French');
+
+    // hanOverlap short-circuit in both directions
+    assert.equal(selectionTarget('ひらがな', zhJa), 'Chinese');
+    assert.equal(selectionTarget('漢字', zhJa), 'Japanese');
+    assert.equal(selectionTarget('ひらがな', jaZh), 'Chinese');
+    assert.equal(selectionTarget('漢字', jaZh), 'Japanese');
+
+    // Distinct non-overlap scripts count characters cleanly across repeated calls
+    assert.equal(selectionTarget('한국어 日本語かな', koJa), 'Korean');
+    assert.equal(selectionTarget('한국어문장 日', koJa), 'Japanese');
+
+    hydrateLanguage({ active: 'en-es', pairs: [DEFAULT_PAIR] });
+  });
+
+  it('exercises study-text.js helpers across spaced, non-spaced, and edge inputs', () => {
+    hydrateLanguage({ active: 'en-es', pairs: [DEFAULT_PAIR] });
+    assert.equal(blankOut('', 'hola'), null);
+    assert.equal(blankOut('Hola mundo.', ''), null);
+    assert.deepEqual(blankOut('El gato negro duerme.', 'gato negro'), {
+      sentence: 'El _____ duerme.',
+      kind: 'phrase',
+      surface: 'gato negro',
+    });
+    assert.equal(dictionaryForm({ term: 'casa', lemma: 'casa' }), '');
+    assert.match(dictionaryForm({ term: 'hablaba', lemma: 'hablar', pos: 'verb' }), /infinitive.*hablar/);
+    assert.match(dictionaryForm({ term: 'casas', lemma: 'casa', pos: 'noun' }), /dictionary form.*casa/);
+    assert.equal(highlightIn('A < B & C', '!!!'), 'A &lt; B &amp; C');
+    assert.equal(highlightIn('El café está listo.', 'noexiste'), 'El café está listo.');
+    assert.equal(highlightIn('私は学校へ行きます。', '学校'), '私は<b>学校</b>へ行きます。');
   });
 
   it('exercises speech-neural and speech-voices helpers directly', () => {

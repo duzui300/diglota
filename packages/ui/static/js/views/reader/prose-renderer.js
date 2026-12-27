@@ -3,6 +3,7 @@ import { STRIP_AID_SELECTOR, escapeHtml } from '../../lib/dom.js';
 import { mdInline, resolveReadingAidKind } from '../../lib/markdown.js';
 import {
   SENTENCE_END,
+  TRIM_PUNCT_RE,
   activeReadingAids,
   baseTextAttrs,
   isTargetLang,
@@ -193,7 +194,7 @@ function renderAnnotatedTargetText(text, validAnns, {
     const innerHtml = projectUnitRubyHtml(unitText, uStart, unitAnns, aidKind);
     const hasAnns = unitAnns.length > 0;
     const cleanWord = hasAnns
-      ? (unitText.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || unitText.trim())
+      ? (unitText.replace(TRIM_PUNCT_RE, '') || unitText.trim())
       : tokenWord;
 
     if ((isWord || hasAnns) && cleanWord) {

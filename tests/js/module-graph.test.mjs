@@ -170,6 +170,7 @@ describe('packages/ui/static/js static ES module graph', () => {
       './language-stemmer.js',
       './language-tokenize.js',
       './speech-voices.js',
+      './study-text.js',
     ]);
   });
 
