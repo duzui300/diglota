@@ -1722,8 +1722,9 @@ describe('lib/language-stemmer.js multilingual stemming rules', () => {
     assert.equal(stemWord('食べました', jaPair), '食べ');
   });
 
-  it('covers language-tokenize.js selectionTarget and blankOut across script pairs, accents, stopwords, and CJK/Hangul', async () => {
-    const { blankOut, selectionTarget, tokenizeWords } = await import('../../packages/ui/static/js/lib/language-tokenize.js');
+  it('covers language-tokenize.js selectionTarget and study-text.js blankOut across script pairs, accents, stopwords, and CJK/Hangul', async () => {
+    const { selectionTarget, tokenizeWords } = await import('../../packages/ui/static/js/lib/language-tokenize.js');
+    const { blankOut } = await import('../../packages/ui/static/js/lib/study-text.js');
     const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
 
     const enJa = {

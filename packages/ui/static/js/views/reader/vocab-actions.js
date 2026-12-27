@@ -6,6 +6,7 @@ import { logWarn } from '../../lib/diag.js';
 import { emitWordSaved } from '../../lib/events.js';
 import { refreshDuePill } from '../../lib/state.js';
 import {
+  KANJI_CHAR_RE,
   activeReadingAids,
   foldForCompare,
   getLanguagePair,
@@ -43,7 +44,6 @@ export {
   wordMastery,
 };
 
-const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf々]/;
 const KANA_CHAR_RE = /^[\u3040-\u309f\u30a0-\u30ffー]$/;
 
 export function splitTrailingOkurigana(baseText, aidText) {

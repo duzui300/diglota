@@ -1,9 +1,13 @@
 import { fold } from './dom.js';
 import { getLanguagePair, minStemLength } from './language-state.js';
-import { TRIM_PUNCT_RE, foldForCompare, getTargetStopwordSet } from './language-tokenize.js';
+import {
+  KANJI_CHAR_RE,
+  TRIM_PUNCT_RE,
+  foldForCompare,
+  getTargetStopwordSet,
+} from './language-tokenize.js';
 
 const CONTENT_WORD_SPLIT_RE = /[\s/,(]+/;
-const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/;
 const TOKEN_PATTERN_CACHE = new Map();
 
 function compileTokenPattern(pattern) {
