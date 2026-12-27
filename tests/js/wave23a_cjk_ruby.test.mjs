@@ -161,8 +161,8 @@ describe('Wave 23A CJK ruby builder, rail rendering, and client hydration', () =
       },
       EN_JA,
     );
-    assert.match(html, /class="reading-aid vocab-reading" lang="ja" dir="ltr">\(としょかん\)<\/span>/);
-    assert.match(html, /class="reading-aid vocab-hanja" lang="zh-Hant">\(時間\)<\/span>/);
+    assert.match(html, /class="reading-aid vocab-reading aid-furigana" lang="ja" dir="ltr">\(としょかん\)<\/span>/);
+    assert.match(html, /class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">\(時間\)<\/span>/);
   });
 
   it('hydrates furigana onto unannotated JA kanji words, skips kana-only and existing ruby, and syncs callbacks', () => {

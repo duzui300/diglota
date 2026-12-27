@@ -1,6 +1,6 @@
 import { extractContextRuns } from '../../lib/bilingual-runs.js';
 import { STRIP_AID_SELECTOR, escapeHtml } from '../../lib/dom.js';
-import { mdInline } from '../../lib/markdown.js';
+import { mdInline, resolveReadingAidKind } from '../../lib/markdown.js';
 import {
   SENTENCE_END,
   activeReadingAids,
@@ -315,16 +315,38 @@ export function renderParagraph(block, knownStages, savedSet, pair = null) {
   return sentences.map((runs) => renderSentence(runs, knownStages, savedSet, pair)).join('');
 }
 
+function renderInlineSpans(spans, knownStages, savedSet, pair = null) {
+  const p = pair || undefined;
+  return (spans || []).map((span) => {
+    if (!isTargetLang(span.lang, p)) {
+      const body = renderAnnotatedText(span.text, span.annotations, {
+        isTarget: false, lang: span.lang, knownStages, savedSet, pair: p,
+      });
+      return `<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>`;
+    }
+    const classes = `es${span.target ? ' target' : ''}${span.bold ? ' bold' : ''}`;
+    const serverTokens = sliceRunTokens(span, 0, span.text.length, span.text);
+    const precomputedTokens = serverTokens || (span.gloss ? splitTargetTokens(span.text, p) : null);
+    const gloss = span.gloss
+      ? renderSpanGloss(span, knownStages, savedSet, p, precomputedTokens)
+      : '';
+    const body = renderAnnotatedText(span.text, span.annotations, {
+      isTarget: true, lang: span.lang, knownStages, savedSet, pair: p, precomputedTokens,
+    });
+    return `<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>${gloss}`;
+  }).join('');
+}
+
 export function renderBlock(block, index, knownStages, savedSet, pair = null) {
   if (block.kind === 'h') {
     const tag = block.level <= 2 ? 'h2' : 'h3';
-    return `<${tag} id="sec-${index}" data-block="${index}" tabindex="-1">${escapeHtml(block.spans.map((s) => s.text).join(''))}</${tag}>`;
+    return `<${tag} id="sec-${index}" data-block="${index}" tabindex="-1">${renderInlineSpans(block.spans, knownStages, savedSet, pair)}</${tag}>`;
   }
   if (block.kind === 'byline' || block.kind === 'date') {
-    return `<p class="byline-line" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
+    return `<p class="byline-line" data-block="${index}">${renderInlineSpans(block.spans, knownStages, savedSet, pair)}</p>`;
   }
   if (block.kind === 'ref') {
-    return `<p class="ref" data-block="${index}">${escapeHtml(block.spans.map((s) => s.text).join(''))}</p>`;
+    return `<p class="ref" data-block="${index}">${renderInlineSpans(block.spans, knownStages, savedSet, pair)}</p>`;
   }
   return `<p data-block="${index}">${renderParagraph(block, knownStages, savedSet, pair)}</p>`;
 }
@@ -354,12 +376,13 @@ export function renderToc(article) {
     </nav></section>`;
 }
 
-export function defaultFocusItemHtml(f, langDir, alreadySaved) {
+export function defaultFocusItemHtml(f, langDir, alreadySaved, pair = null) {
   const btn = focusSaveButtonState(f.es, alreadySaved);
+  const readingKind = f.reading ? resolveReadingAidKind(f.reading, pair) : '';
   return `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading" ${langDir}>(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja" lang="zh-Hant">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading aid-${escapeHtml(readingKind)}" ${langDir}>(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(${escapeHtml(f.hanja)})</span>` : ''}${f.ipa ? ` <span class="ipa-cue vocab-ipa aid-ipa">${escapeHtml(f.ipa)}</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
         <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' aria-disabled="true"' : ''}>${escapeHtml(btn.text)}</button>
       </div>`;
@@ -378,18 +401,21 @@ export function renderRail(article, pair = null, knownStages = null, savedSet = 
     : defaultFocusItemHtml;
   return `<aside class="rail">
     ${toc}
-    ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => focusRenderer(f, langDir, isFocusTermSaved(f.es, knownStages, savedSet, p))).join('')}</section>` : ''}
-    ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => `
+    ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => focusRenderer(f, langDir, isFocusTermSaved(f.es, knownStages, savedSet, p), p)).join('')}</section>` : ''}
+    ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => {
+      const readingKind = v.reading ? resolveReadingAidKind(v.reading, p) : '';
+      return `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span>${v.reading ? ` <span class="reading-aid vocab-reading" ${langDir}>(${escapeHtml(v.reading)})</span>` : ''}${v.hanja ? ` <span class="reading-aid vocab-hanja" lang="zh-Hant">(${escapeHtml(v.hanja)})</span>` : ''} <span class="g">${escapeHtml(v.gloss || '')}</span></div>
-          ${(v.examples || []).length ? `<div class="g vocab-example" ${langDir}>${mdInline(v.examples[0])}</div>` : ''}
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span>${v.reading ? ` <span class="reading-aid vocab-reading aid-${escapeHtml(readingKind)}" ${langDir}>(${escapeHtml(v.reading)})</span>` : ''}${v.hanja ? ` <span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(${escapeHtml(v.hanja)})</span>` : ''}${v.ipa ? ` <span class="ipa-cue vocab-ipa aid-ipa">${escapeHtml(v.ipa)}</span>` : ''} <span class="g">${escapeHtml(v.gloss || '')}</span></div>
+          ${(v.examples || []).length ? `<div class="g vocab-example" ${langDir}>${mdInline(v.examples[0], p)}</div>` : ''}
         </div>
-      </div>`).join('')}</section>` : ''}
+      </div>`;
+    }).join('')}</section>` : ''}
     ${grammar.length ? `<section><h2>Grammar</h2>${grammar.map((g) => `
-      <div class="grammar-note"><strong>${mdInline(g.title)}</strong>
-        ${g.example ? `<p ${langDir} style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example)}</p>` : ''}
-        ${g.explanation ? `<p>${mdInline(g.explanation)}</p>` : ''}
+      <div class="grammar-note"><strong>${mdInline(g.title, p)}</strong>
+        ${g.example ? `<p ${langDir} style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example, p)}</p>` : ''}
+        ${g.explanation ? `<p>${mdInline(g.explanation, p)}</p>` : ''}
       </div>`).join('')}</section>` : ''}
   </aside>`;
 }
@@ -408,7 +434,7 @@ export function textOffsetWithin(root, node) {
 export { extractContextRuns };
 
 export function sentenceContextAround(node) {
-  const paragraph = node.closest('.sent') || node.closest('p, li, blockquote') || node.parentElement;
+  const paragraph = node.closest('.sent') || node.closest('p, h2, h3, li, blockquote') || node.parentElement;
   if (!paragraph) return { text: node.textContent || '', runs: [] };
   const marker = 'data-diglot-ctx-target';
   node.setAttribute(marker, '1');

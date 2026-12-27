@@ -2345,14 +2345,14 @@ const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
   const { mdInline } = await importLocal('packages/ui/static/js/lib/markdown.js');
   assert.equal(
     mdInline('{食|た}べる and **{経済|けいざい}**'),
-    '<ruby>食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる and <strong><ruby>経済<rp>(</rp><rt class="reading-aid">けいざい</rt><rp>)</rp></ruby></strong>',
+    '<ruby class="aid-furigana">食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる and <strong><ruby class="aid-furigana">経済<rp>(</rp><rt class="reading-aid">けいざい</rt><rp>)</rp></ruby></strong>',
   );
   const xss = mdInline('{<img src=x onerror=1>|<script>alert(1)</script>}');
   assert.ok(!xss.includes('<script>'));
   assert.ok(!xss.includes('<img'));
   assert.ok(xss.includes('&lt;img src=x onerror=1&gt;'));
   assert.ok(xss.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
-  assert.ok(xss.includes('<ruby>') && xss.includes('<rt class="reading-aid">'));
+  assert.ok(xss.includes('<ruby class="aid-ruby">') && xss.includes('<rt class="reading-aid">'));
 }
 
 // 2. prose-renderer.js and reader.js wire f.hanja, data-save-hanja, and post hanja to /api/word/save

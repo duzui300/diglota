@@ -348,6 +348,12 @@ pick the grammar this passage actually exercises that is not on this list.
 {listed}
 """
     sample = _sample_text(woven, 6000)
+    aid_rules_block = _reading_aid_rules(resolved)
+    aid_section = (
+        f"\nReading aid rules (apply to vocab headwords, examples, and grammar quotes):{aid_rules_block}\n"
+        if aid_rules_block
+        else ""
+    )
     prompt = f"""Produce the post-reading anchors for this diglot lesson ({base_name} prose with {target_name} woven into it).
 
 1. "vocab": for each focus item, the headword, its {base_name} gloss, and 2-3 examples
@@ -357,7 +363,7 @@ pick the grammar this passage actually exercises that is not on this list.
    Each note names a construction, quotes a real sentence from the lesson, and
    explains in 2-4 sentences of {base_name} why it works that way and what a learner
    gets wrong about it. The sentence quoted must be in the lesson text below.
-{avoid_block}
+{aid_section}{avoid_block}
 Return JSON:
 {{
   "vocab": [
