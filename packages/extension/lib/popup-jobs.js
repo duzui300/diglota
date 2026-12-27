@@ -6,7 +6,7 @@
 import { $, $$, announce } from '../vendor/dom.js';
 import { runFocusPreservingAction } from '../vendor/busy-action.js';
 import { logError, logWarn } from '../vendor/diag.js';
-import { patchActiveJobCard, renderJobCardHtml } from '../vendor/job-card.js';
+import { canRetryJob, cleanJobTitle, patchActiveJobCard, renderJobCardHtml } from '../vendor/job-card.js';
 import {
   captureFocusedJobControl,
   clearJobCardCache,
@@ -19,12 +19,15 @@ import {
 } from '../vendor/job-status.js';
 import { createPoller } from '../vendor/poller.js';
 import { ACTIONS, targetLabelFromStatus } from './contracts.js';
+import { submitImportAndTrack } from './import-pipeline.js';
 
 export function createPopupJobsController({
   state,
   doc,
   sendBg,
   moveFocusIfLost,
+  onSwitchToPaste = null,
+  submitImportAndTrackImpl = submitImportAndTrack,
   createPollerImpl = createPoller,
 }) {
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
@@ -110,6 +113,84 @@ export function createPopupJobsController({
     });
   }
 
+  async function triggerRetryJob(btn) {
+    const list = query('#jobs-list');
+    const focusInfo = captureFocusedJobControl(list, { doc });
+    const card = typeof btn.closest === 'function' ? btn.closest('[data-job-id]') : null;
+    const jobId = btn.dataset?.jobRetry || card?.dataset?.jobId;
+    const job = state.jobs.find((item) => item.id === (card?.dataset?.jobId || jobId));
+    const errEl = query('#jobs-error') || query('#submit-error');
+    await runFocusPreservingAction(btn, async () => {
+      if (errEl) errEl.hidden = true;
+      try {
+        if (!state.api) {
+          throw new Error('Diglota is offline. Reconnect before retrying.');
+        }
+        if (!canRetryJob(job)) {
+          throw new Error('This job cannot be retried automatically. Switch to Paste instead.');
+        }
+        const rp = job.retry_params;
+        const retryPair = rp.language_pair || job.language_pair || null;
+        const body = {
+          url: rp.url || null,
+          html: rp.html || null,
+          text: rp.text || null,
+          source_url: rp.source_url || null,
+          title_hint: rp.title_hint || null,
+          level: rp.level || null,
+          ratio: rp.ratio ?? null,
+          weave: rp.weave || null,
+          language_pair: retryPair,
+        };
+        await submitImportAndTrackImpl({
+          apiClient: state.api,
+          body,
+          titleFallback: cleanJobTitle(job.title || '') || 'Current page',
+          activePair: retryPair || state.status?.active_pair || state.status?.language_pair || null,
+          baseUrl: job?.baseUrl || state.baseUrl,
+          targetLabel: targetLabelForJob(retryPair ? { ...job, language_pair: retryPair } : job),
+          logScope: 'popup',
+          trackJob: async (trackedJob, opts) => {
+            const trackRes = await sendBg({
+              action: ACTIONS.TRACK_JOB,
+              job: trackedJob,
+              baseUrl: opts.baseUrl,
+              targetLabel: opts.targetLabel,
+            });
+            return trackRes && Array.isArray(trackRes.jobs) ? trackRes.jobs : null;
+          },
+          onJobsUpdate: (jobs) => {
+            state.jobs = jobs;
+            renderJobs({ focusInfo });
+          },
+        });
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err?.message || 'Could not retry job.';
+          errEl.hidden = false;
+        }
+      }
+    });
+  }
+
+  async function triggerSwitchToPaste(btn) {
+    const card = typeof btn.closest === 'function' ? btn.closest('[data-job-id]') : null;
+    const jobId = btn.dataset?.jobPaste || card?.dataset?.jobId;
+    const job = state.jobs.find((item) => item.id === (card?.dataset?.jobId || jobId)) || null;
+    const rp = job?.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
+    const errEl = query('#jobs-error');
+    if (errEl) errEl.hidden = true;
+    if (typeof onSwitchToPaste === 'function') {
+      await onSwitchToPaste({
+        jobId,
+        job,
+        title: rp?.title_hint || cleanJobTitle(job?.title || ''),
+        text: rp?.text || '',
+        url: rp?.url || rp?.source_url || '',
+      });
+    }
+  }
+
   async function handleJobsListClick(event) {
     const target = event?.target;
     if (!target || typeof target.closest !== 'function') return;
@@ -135,6 +216,18 @@ export function createPopupJobsController({
     const dismissBtn = target.closest('[data-job-dismiss]');
     if (dismissBtn) {
       await triggerDismissJob(dismissBtn);
+      return;
+    }
+
+    const retryBtn = target.closest('[data-job-retry]');
+    if (retryBtn) {
+      await triggerRetryJob(retryBtn);
+      return;
+    }
+
+    const pasteBtn = target.closest('[data-job-paste]');
+    if (pasteBtn) {
+      await triggerSwitchToPaste(pasteBtn);
     }
   }
 
@@ -198,7 +291,7 @@ export function createPopupJobsController({
         targetLabel: targetLabelForJob(job),
         openLabel: 'Read it',
         showDismiss: true,
-        showRecovery: false,
+        showRecovery: true,
       }),
     }));
 
@@ -234,6 +327,8 @@ export function createPopupJobsController({
         }));
         queryAll('[data-job-cancel]', list).forEach((btn) => btn.addEventListener('click', () => triggerCancelJob(btn)));
         queryAll('[data-job-dismiss]', list).forEach((btn) => btn.addEventListener('click', () => triggerDismissJob(btn)));
+        queryAll('[data-job-retry]', list).forEach((btn) => btn.addEventListener('click', () => triggerRetryJob(btn)));
+        queryAll('[data-job-paste]', list).forEach((btn) => btn.addEventListener('click', () => triggerSwitchToPaste(btn)));
       }
     }
 
@@ -251,5 +346,7 @@ export function createPopupJobsController({
     stopPopupPolling,
     triggerCancelJob,
     triggerDismissJob,
+    triggerRetryJob,
+    triggerSwitchToPaste,
   };
 }
