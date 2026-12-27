@@ -153,6 +153,52 @@ function glossWordLabelOf(glossEl) {
   return '';
 }
 
+export const ADAPTIVE_GLOSS_TITLE = 'Known word — hover or tap to peek';
+
+export function adaptiveGlossTriggerAttrs(wordLabel = '', expanded = false) {
+  const cleanLabel = String(wordLabel || '').trim();
+  return {
+    tabindex: '0',
+    role: 'button',
+    'aria-expanded': String(Boolean(expanded)),
+    'aria-label': cleanLabel ? `Toggle gloss for ${cleanLabel}` : 'Toggle gloss',
+    title: ADAPTIVE_GLOSS_TITLE,
+  };
+}
+
+export function adaptiveGlossTriggerAttrString(wordLabel = '', expanded = false) {
+  const attrs = adaptiveGlossTriggerAttrs(wordLabel, expanded);
+  return Object.entries(attrs)
+    .map(([name, value]) => ` ${name}="${escapeHtml(value)}"`)
+    .join('');
+}
+
+export function applyAdaptiveGlossTrigger(glossEl, active, wordLabel = '') {
+  if (!glossEl) return;
+  if (active) {
+    const resolvedLabel = String(wordLabel || '').trim() || glossWordLabelOf(glossEl);
+    const expanded = Boolean(
+      glossEl.classList?.contains?.('gloss-peek') || glossEl.classList?.contains?.('aid-peek'),
+    );
+    const attrs = adaptiveGlossTriggerAttrs(resolvedLabel, expanded);
+    for (const [name, value] of Object.entries(attrs)) {
+      setAttrIfChanged(glossEl, name, value);
+    }
+    return;
+  }
+  removeAttrIfPresent(glossEl, 'tabindex');
+  removeAttrIfPresent(glossEl, 'role');
+  removeAttrIfPresent(glossEl, 'aria-expanded');
+  removeAttrIfPresent(glossEl, 'aria-label');
+  removeAttrIfPresent(glossEl, 'title');
+  if (glossEl.classList?.contains?.('gloss-peek')) {
+    glossEl.classList.remove('gloss-peek');
+  }
+  if (glossEl.classList?.contains?.('aid-peek')) {
+    glossEl.classList.remove('aid-peek');
+  }
+}
+
 export function syncAdaptiveGlossTriggers(root = typeof document !== 'undefined' ? document : null) {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : null;
@@ -160,28 +206,7 @@ export function syncAdaptiveGlossTriggers(root = typeof document !== 'undefined'
   const selector = root.id === 'prose' ? '.gloss.gloss-known' : '#prose .gloss.gloss-known';
 
   root.querySelectorAll(selector).forEach((glossEl) => {
-    if (adaptive) {
-      const wordLabel = glossWordLabelOf(glossEl);
-      const expanded = String(Boolean(glossEl.classList?.contains?.('gloss-peek') || glossEl.classList?.contains?.('aid-peek')));
-      const label = wordLabel ? `Toggle gloss for ${wordLabel}` : 'Toggle gloss';
-      setAttrIfChanged(glossEl, 'tabindex', '0');
-      setAttrIfChanged(glossEl, 'role', 'button');
-      setAttrIfChanged(glossEl, 'aria-expanded', expanded);
-      setAttrIfChanged(glossEl, 'aria-label', label);
-      setAttrIfChanged(glossEl, 'title', 'Known word — hover or tap to peek');
-    } else {
-      removeAttrIfPresent(glossEl, 'tabindex');
-      removeAttrIfPresent(glossEl, 'role');
-      removeAttrIfPresent(glossEl, 'aria-expanded');
-      removeAttrIfPresent(glossEl, 'aria-label');
-      removeAttrIfPresent(glossEl, 'title');
-      if (glossEl.classList?.contains?.('gloss-peek')) {
-        glossEl.classList.remove('gloss-peek');
-      }
-      if (glossEl.classList?.contains?.('aid-peek')) {
-        glossEl.classList.remove('aid-peek');
-      }
-    }
+    applyAdaptiveGlossTrigger(glossEl, adaptive);
   });
 
   const proseEl = root.id === 'prose'
