@@ -346,7 +346,7 @@ export function defaultFocusItemHtml(f, langDir, alreadySaved) {
   return `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading" ${langDir}>(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja" lang="zh-Hant">(${escapeHtml(f.hanja)})</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
         </div>
         <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' aria-disabled="true"' : ''}>${escapeHtml(btn.text)}</button>
       </div>`;
@@ -369,7 +369,7 @@ export function renderRail(article, pair = null, knownStages = null, savedSet = 
     ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span>${v.reading ? ` <span class="reading-aid vocab-reading">(${escapeHtml(v.reading)})</span>` : ''}${v.hanja ? ` <span class="reading-aid vocab-hanja">(${escapeHtml(v.hanja)})</span>` : ''} <span class="g">${escapeHtml(v.gloss || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span>${v.reading ? ` <span class="reading-aid vocab-reading" ${langDir}>(${escapeHtml(v.reading)})</span>` : ''}${v.hanja ? ` <span class="reading-aid vocab-hanja" lang="zh-Hant">(${escapeHtml(v.hanja)})</span>` : ''} <span class="g">${escapeHtml(v.gloss || '')}</span></div>
           ${(v.examples || []).length ? `<div class="g vocab-example" ${langDir}>${mdInline(v.examples[0])}</div>` : ''}
         </div>
       </div>`).join('')}</section>` : ''}

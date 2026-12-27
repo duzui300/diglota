@@ -816,6 +816,10 @@ h4[tabindex="-1"]:focus {
   font-size: 12.5px;
 }
 .selection-bar button:hover { background: color-mix(in oklab, var(--page) 16%, transparent); }
+.selection-bar button:focus-visible {
+  outline: 2px solid var(--focus-line-inv);
+  outline-offset: -2px;
+}
 .review-stage { max-width: 700px; margin: 0 auto; }
 .card-face {
   text-align: center;
@@ -3588,6 +3592,13 @@ body.aid-ipa-on .ipa-cue { display: inline; }
     width: calc(100% - 16px);
     max-width: 740px;
     margin: 8px auto 12px;
+    padding: 4px 6px;
+  }
+  .read-player-inner {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px;
+    gap: 4px;
   }
   .player-voices-popover {
     position: static;
@@ -3595,8 +3606,28 @@ body.aid-ipa-on .ipa-cue { display: inline; }
     right: auto;
     bottom: auto;
     width: 100%;
-    margin-top: 8px;
+    max-height: min(140px, 50dvh);
+    overflow-y: auto;
+    margin-top: 6px;
+    padding: 8px 10px;
+    gap: 6px;
     box-shadow: none;
+  }
+  .toasts,
+  body.read-player-open .toasts,
+  body.voices-popover-open .toasts,
+  body.is-reading.voices-popover-open .toasts {
+    top: auto;
+    bottom: 8px;
+    gap: 4px;
+    max-height: 35dvh;
+    overflow: hidden;
+    justify-content: flex-end;
+  }
+  .toast {
+    flex-shrink: 0;
+    padding: 6px 12px;
+    font-size: 12.5px;
   }
 }
 
@@ -3614,6 +3645,9 @@ body.aid-ipa-on .ipa-cue { display: inline; }
 }
 
 @media (forced-colors: active) {
+  .selection-bar {
+    border: 1px solid CanvasText;
+  }
   .theme-switch button.active,
   .reader-seg button.active,
   .filter-row .choice.active {

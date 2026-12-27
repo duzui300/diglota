@@ -292,3 +292,195 @@ def test_mobile_chrome_reflow_focus_and_compact_player() -> None:
                 server_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 server_proc.kill()
+
+
+def test_reader_overlay_focus_contrast_and_short_viewport_reflow() -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome_path = shutil.which("google-chrome") or shutil.which("chromium") or "/usr/bin/google-chrome"
+    if not Path(chrome_path).exists():
+        pytest.skip("Headless Chrome binary not available")
+
+    port = _find_free_port()
+    base_url = f"http://127.0.0.1:{port}"
+
+    with tempfile.TemporaryDirectory(prefix="diglota-overlay-a11y-") as tmpdir:
+        env = os.environ.copy()
+        env["DIGLOT_DATA"] = tmpdir
+        env["DIGLOT_CORPUS"] = str(ROOT / "corpus")
+        env["DIGLOT_PAIR"] = "en-es"
+        env["DIGLOT_NO_BROWSER"] = "1"
+        server_proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.server:app", "--host", "127.0.0.1", "--port", str(port)],
+            cwd=ROOT / "packages" / "core",
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            _wait_for_server(base_url)
+
+            with playwright.sync_playwright() as p:
+                browser = p.chromium.launch(
+                    executable_path=chrome_path,
+                    headless=True,
+                    args=["--no-sandbox", "--disable-dev-shm-usage"],
+                )
+
+                # 1. Selection-bar button :focus-visible contrast >= 3:1 across Paper, Sepia, Night
+                ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+                page = ctx.new_page()
+                _open_route(page, base_url, "#/read/es-morning-market-conversation", open_player=False)
+
+                for theme in ("paper", "sepia", "night"):
+                    page.evaluate(
+                        """(t) => {
+                            if (t === 'paper') document.documentElement.removeAttribute('data-theme');
+                            else document.documentElement.setAttribute('data-theme', t);
+                            const bar = document.getElementById('selection-bar');
+                            bar.hidden = false;
+                            bar.style.top = '120px';
+                            bar.style.left = '120px';
+                        }""",
+                        theme,
+                    )
+                    # Trigger keyboard modality so :focus-visible matches
+                    page.locator("#selection-bar button").first.focus()
+                    page.keyboard.press("Tab")
+                    metrics = page.evaluate("""() => {
+                        const bar = document.getElementById('selection-bar');
+                        const btn = document.activeElement;
+                        const canvas = document.createElement('canvas');
+                        canvas.width = 1;
+                        canvas.height = 1;
+                        const ctx2d = canvas.getContext('2d');
+                        const toRgb = (cssColor) => {
+                            ctx2d.clearRect(0, 0, 1, 1);
+                            ctx2d.fillStyle = cssColor;
+                            ctx2d.fillRect(0, 0, 1, 1);
+                            return Array.from(ctx2d.getImageData(0, 0, 1, 1).data.slice(0, 3));
+                        };
+                        const relLum = ([r, g, b]) => {
+                            const lin = [r, g, b].map((c) => {
+                                const s = c / 255;
+                                return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+                            });
+                            return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+                        };
+                        const bgStyle = getComputedStyle(bar).backgroundColor;
+                        const btnStyle = getComputedStyle(btn);
+                        const l1 = relLum(toRgb(bgStyle));
+                        const l2 = relLum(toRgb(btnStyle.outlineColor));
+                        const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                        return {
+                            inBar: bar.contains(btn),
+                            focusVisible: btn.matches(':focus-visible'),
+                            outlineStyle: btnStyle.outlineStyle,
+                            outlineWidth: btnStyle.outlineWidth,
+                            outlineOffset: btnStyle.outlineOffset,
+                            ratio,
+                        };
+                    }""")
+                    assert metrics["inBar"] is True
+                    assert metrics["focusVisible"] is True, f"{theme}: expected :focus-visible on selection-bar button"
+                    assert metrics["outlineStyle"] == "solid"
+                    assert metrics["outlineOffset"] == "-2px"
+                    assert metrics["ratio"] >= 3.0, (
+                        f"{theme}: selection-bar focus contrast {metrics['ratio']:.2f}:1 < 3.0:1"
+                    )
+                ctx.close()
+
+                # 2. 320x256 short-viewport reflow: player row, voices popover cap, and toast stack cap
+                ctx_320 = browser.new_context(viewport={"width": 320, "height": 256})
+                page_320 = ctx_320.new_page()
+                _open_route(page_320, base_url, "#/read/es-morning-market-conversation", open_player=True)
+
+                player_closed = page_320.evaluate("""() => {
+                    const player = document.getElementById('read-player');
+                    const inner = player.querySelector('.read-player-inner');
+                    const innerStyle = getComputedStyle(inner);
+                    return {
+                        playerHeight: player.getBoundingClientRect().height,
+                        flexWrap: innerStyle.flexWrap,
+                        overflowX: innerStyle.overflowX,
+                        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+                    };
+                }""")
+                assert player_closed["playerHeight"] <= 56, f"320x256 player too tall: {player_closed}"
+                assert player_closed["flexWrap"] == "nowrap"
+                assert player_closed["overflowX"] == "auto"
+                assert player_closed["pageOverflow"] is False
+
+                # Open voices popover and verify height cap + keyboard scrollability
+                page_320.locator("#player-voices-btn").click()
+                page_320.wait_for_selector("#player-voices-popover:not([hidden])", timeout=5000)
+                popover_metrics = page_320.evaluate("""() => {
+                    const player = document.getElementById('read-player');
+                    const pop = document.getElementById('player-voices-popover');
+                    const popStyle = getComputedStyle(pop);
+                    return {
+                        playerHeight: player.getBoundingClientRect().height,
+                        popHeight: pop.getBoundingClientRect().height,
+                        overflowY: popStyle.overflowY,
+                        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+                    };
+                }""")
+                assert popover_metrics["popHeight"] <= 128.5, (
+                    f"320x256 #player-voices-popover exceeded 50dvh (128px): {popover_metrics}"
+                )
+                assert popover_metrics["playerHeight"] < 210, (
+                    f"320x256 #read-player with popover should stay well under 256px: {popover_metrics}"
+                )
+                assert popover_metrics["overflowY"] == "auto"
+                assert popover_metrics["pageOverflow"] is False
+
+                # Tab through popover controls and ensure each is reachable
+                seen_ids: set[str] = set()
+                page_320.locator("#player-voice").focus()
+                for _ in range(5):
+                    active_id = page_320.evaluate("() => document.activeElement?.id || ''")
+                    seen_ids.add(active_id)
+                    page_320.keyboard.press("Tab")
+                assert {"player-voice", "player-base-voice", "player-rate", "player-target-only"} <= seen_ids
+
+                # Fire 4 simultaneous toasts and verify <= 35% height cap with newest toast visible
+                page_320.evaluate("""() => {
+                    const host = document.getElementById('toasts');
+                    host.innerHTML = '';
+                    for (let i = 1; i <= 4; i++) {
+                        const t = document.createElement('div');
+                        t.className = 'toast';
+                        t.textContent = `Toast notification message number ${i} for reflow check`;
+                        host.append(t);
+                    }
+                }""")
+                page_320.wait_for_timeout(250)
+                toast_metrics = page_320.evaluate("""() => {
+                    const host = document.getElementById('toasts');
+                    const hostRect = host.getBoundingClientRect();
+                    const newestRect = host.lastElementChild.getBoundingClientRect();
+                    const hostStyle = getComputedStyle(host);
+                    return {
+                        hostHeight: hostRect.height,
+                        maxAllowed: window.innerHeight * 0.35 + 1,
+                        overflow: hostStyle.overflow,
+                        newestTop: newestRect.top,
+                        newestBottom: newestRect.bottom,
+                        hostTop: hostRect.top,
+                        hostBottom: hostRect.bottom,
+                    };
+                }""")
+                assert toast_metrics["hostHeight"] <= toast_metrics["maxAllowed"], (
+                    f"320x256 #toasts exceeded 35dvh cap: {toast_metrics}"
+                )
+                assert toast_metrics["overflow"] == "hidden"
+                assert toast_metrics["newestTop"] >= toast_metrics["hostTop"] - 1
+                assert toast_metrics["newestBottom"] <= toast_metrics["hostBottom"] + 1
+
+                ctx_320.close()
+                browser.close()
+        finally:
+            server_proc.terminate()
+            try:
+                server_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server_proc.kill()
