@@ -7,10 +7,12 @@ import re
 from ..types import LanguageProfile, ReadingAid
 
 # Kanji stem + okurigana (breaking at standalone particles so nouns and particles
-# stay separate), Katakana runs, and short Hiragana runs for unspaced prose.
-_JA_PARTICLE_BREAK = r"はをにへのもやでとが"
+# stay separate, while keeping で attached inside voiced te-forms, progressive
+# forms, and copula forms), Katakana runs, and short Hiragana runs for unspaced prose.
+_JA_PARTICLE_BREAK = r"はをにへのもやとが"
 JA_WORD_PATTERN = (
-    rf"[\u4e00-\u9fff\u3400-\u4dbf\u3005]+(?:(?![{_JA_PARTICLE_BREAK}])[\u3040-\u309f]){{0,5}}"
+    rf"[\u4e00-\u9fff\u3400-\u4dbf\u3005]+"
+    rf"(?:[んい]で|で(?=す|した|い(?:る|て|た|ます|ました))|(?![{_JA_PARTICLE_BREAK}で])[\u3040-\u309f]){{0,8}}"
     r"|[\u30a0-\u30ff\u30fc]+"
     r"|[\u3040-\u309f\u30fc]{1,3}"
 )
@@ -19,18 +21,46 @@ _JA_TOKEN_RE = re.compile(JA_WORD_PATTERN)
 # Ordered longest-first so compound auxiliary endings strip before shorter suffixes.
 _JA_CONJUGATION_SUFFIXES = (
     "ませんでした",
+    "していました",
+    "くありません",
+    "んでいました",
+    "いでいました",
+    "っていました",
+    "いていました",
     "ていました",
     "でいました",
     "なかったら",
+    "しています",
+    "くなかった",
+    "んでいます",
+    "いでいます",
+    "っています",
+    "いています",
     "ています",
     "でいます",
     "なかった",
     "んでいる",
     "んでいて",
+    "んでいた",
+    "いでいる",
+    "いでいて",
+    "いでいた",
+    "っている",
+    "っていて",
+    "っていた",
+    "いている",
+    "いていて",
+    "いていた",
+    "している",
+    "していた",
+    "されます",
+    "されない",
     "ました",
     "ません",
     "ている",
     "でいる",
+    "ていた",
+    "でいた",
     "ていて",
     "でいて",
     "だった",
@@ -41,6 +71,9 @@ _JA_CONJUGATION_SUFFIXES = (
     "させる",
     "られた",
     "させた",
+    "される",
+    "された",
+    "されて",
     "しない",
     "します",
     "くない",
@@ -59,7 +92,13 @@ _JA_CONJUGATION_SUFFIXES = (
     "んで",
     "した",
     "して",
+    "する",
+    "せず",
+    "せば",
+    "くて",
+    "れる",
     "れた",
+    "せる",
     "せた",
     "だっ",
     "です",
@@ -67,6 +106,58 @@ _JA_CONJUGATION_SUFFIXES = (
 
 _JA_SHORT_ENDINGS = (
     "だ", "た", "て", "る", "く", "ぐ", "す", "つ", "ぬ", "ぶ", "む", "う", "い",
+)
+
+# Godan i-row (ren'youkei) and a-row (mizenkei) kana stripped when a kanji stem remains.
+_JA_GODAN_I_ROW = "いきぎしちりびみに"
+_JA_GODAN_A_ROW = "わかがさたらばまな"
+
+# Suffixes that strip a preceding i-row kana when a kanji stem remains
+# (polite/desiderative auxiliaries and i-row Ichidan alignment).
+_JA_GODAN_I_SUFFIXES = (
+    "ませんでした",
+    "ていました",
+    "ています",
+    "なかったら",
+    "なかった",
+    "ました",
+    "ません",
+    "ている",
+    "ていた",
+    "ていて",
+    "られる",
+    "られた",
+    "させる",
+    "させた",
+    "ます",
+    "ない",
+    "なく",
+    "たい",
+    "たく",
+    "る",
+    "た",
+    "て",
+)
+
+# Suffixes that strip a preceding a-row kana when a kanji stem remains.
+_JA_GODAN_A_SUFFIXES = (
+    "なかったら",
+    "なかった",
+    "ない",
+    "なく",
+    "れる",
+    "れた",
+    "せる",
+    "せた",
+)
+
+# Passive/causative suffixes that only strip when preceded by an a-row kana
+# (so Ichidan verbs like 忘れる/見せる fall through to る/た -> 忘れ/見せ).
+_JA_GODAN_A_REQUIRED_SUFFIXES = (
+    "れる",
+    "れた",
+    "せる",
+    "せた",
 )
 
 
@@ -82,7 +173,13 @@ def japanese_stem(word: str) -> str:
 
 _JA_STEM_RULES = {
     "normalize": "nfkc",
+    "token_pattern": JA_WORD_PATTERN,
     "suffixes": list(_JA_CONJUGATION_SUFFIXES) + list(_JA_SHORT_ENDINGS),
+    "godan_i_row": _JA_GODAN_I_ROW,
+    "godan_a_row": _JA_GODAN_A_ROW,
+    "godan_i_suffixes": list(_JA_GODAN_I_SUFFIXES),
+    "godan_a_suffixes": list(_JA_GODAN_A_SUFFIXES),
+    "godan_a_required_suffixes": list(_JA_GODAN_A_REQUIRED_SUFFIXES),
     "min_stem": 1,
     "min_word_len_for_suffix": 2,
     "max_len": 0,

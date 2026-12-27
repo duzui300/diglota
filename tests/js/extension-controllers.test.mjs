@@ -925,11 +925,11 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     assert.equal(byId.get('clip-warnings').hidden, false);
     assert.match(byId.get('clip-warnings').innerHTML, /very large/i);
 
-    // 3. Target-only pair switch (en-es -> en-ja): 1 HTTP request, zero /api/status, /options, /preview, /inspect
+    // 3. Target-only pair switch (en-es -> en-ja): consolidated pair switch (zero /api/status, /options, /preview) plus /api/import/inspect for per-pair duplicate state
     apiCalls.length = 0;
     byId.get('clip-pair-target').value = 'ja';
     await byId.get('clip-pair-target').trigger('change');
-    assert.deepEqual(apiCalls.map((c) => c.endpoint), ['/api/import/pair']);
+    assert.deepEqual(apiCalls.map((c) => c.endpoint), ['/api/import/pair', '/api/import/inspect']);
     assert.equal(byId.get('status-text').textContent, 'EN → JA · web');
 
     // 4. Base-language pair switch (en-ja -> ja-en): unlocks pair controls immediately while inspect is in-flight

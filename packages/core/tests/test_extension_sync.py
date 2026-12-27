@@ -1326,11 +1326,23 @@ const popupHtml = renderJobCardHtml({
   status: 'done',
   title: 'Le Monde',
   result: { slug: 'le-monde', words: 450, target_ratio: 0.25 },
-}, { openLabel: 'Read it', targetLabel: 'French', showDismiss: true, showRecovery: false });
+}, { openLabel: 'Read it', targetLabel: 'French', showDismiss: true, showRecovery: true });
 assert.match(popupHtml, /aria-label="Read it: Le Monde"/);
 assert.match(popupHtml, /aria-label="Dismiss Le Monde"/);
 assert.match(popupHtml, /25% French/);
 assert.doesNotMatch(popupHtml, /data-job-retry/);
+assert.doesNotMatch(popupHtml, /data-job-paste/);
+
+const popupFailedHtml = renderJobCardHtml({
+  id: 'j3-fail',
+  status: 'failed',
+  title: 'Le Monde',
+  error: 'Upstream timeout',
+  retryable: true,
+  retry_params: { url: 'https://example.com/le-monde', text: 'Bonjour le monde' },
+}, { openLabel: 'Read it', targetLabel: 'French', showDismiss: true, showRecovery: true });
+assert.match(popupFailedHtml, /data-job-retry="j3-fail"/);
+assert.match(popupFailedHtml, /data-job-paste="j3-fail"/);
 
 // 2. probeServer + discoverServer propagate HTTP 403 extension origin refused
 const fakeFetch = async (url) => {

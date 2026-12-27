@@ -471,6 +471,81 @@ def test_python_and_node_edge_case_stemming_parity() -> None:
             # Punctuation-adjacent Japanese tokens
             "「食べる」",
             "本を読む。",
+            # Godan polite, negative, passive, causative, desiderative, and 6-to-8-char okurigana
+            "書く",
+            "書きます",
+            "書かない",
+            "書かれ",
+            "書かれる",
+            "書かれた",
+            "書かせる",
+            "書かせた",
+            "書きたい",
+            "書きませんでした",
+            "話す",
+            "話します",
+            "話さない",
+            "読む",
+            "読みます",
+            "読まない",
+            "読んで",
+            "飲む",
+            "飲んでいる",
+            "飲んでいて",
+            "飲んでいます",
+            "飲んでいました",
+            "泳ぐ",
+            "泳いで",
+            "泳いでいる",
+            "泳いでいて",
+            "泳いでいます",
+            "泳いでいました",
+            # 〜する compound verbs
+            "注目する",
+            "注目します",
+            "注目しない",
+            "注目した",
+            "注目している",
+            "注目していた",
+            "注目しています",
+            "注目していました",
+            "注目される",
+            "注目された",
+            "注目されて",
+            "注目されます",
+            "注目されない",
+            "注目せず",
+            "注目せば",
+            # i-adjectives
+            "新しい",
+            "新しくて",
+            "新しくない",
+            "新しくなかった",
+            "新しくありません",
+            # Ichidan e-row & i-row verbs (plus れる/せる Ichidan roots)
+            "食べる",
+            "食べます",
+            "食べない",
+            "食べた",
+            "食べませんでした",
+            "起きる",
+            "起きます",
+            "起きない",
+            "起きた",
+            "忘れる",
+            "忘れます",
+            "忘れない",
+            "忘れた",
+            "見せる",
+            "見せます",
+            "見せた",
+            # Copula and standalone で particle
+            "静かです",
+            "静かでした",
+            "電車で行く",
+            # Kana-only short-word guard
+            "いる",
+            "猫",
         ],
         "en-ko": [
             # Fullwidth & ASCII loanwords and punctuation-adjacent tokens (NFKC + lowercase)
@@ -601,10 +676,123 @@ def test_builtin_profiles_use_declarative_stemmer_and_explicit_ko_schema() -> No
     assert "에서" in validated["compound_particles"]
     assert "었어요" in validated["verb_endings"]
 
-    # Verify language-stemmer.js has no hardcoded KO_CONTRACTED_ENDINGS constant.
+    # Verify language-stemmer.js has no hardcoded KO_CONTRACTED_ENDINGS or JA_TOKEN_RE constants,
+    # and stemmer.py has no hardcoded _JA_TOKEN_RE constant.
     stemmer_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "language-stemmer.js").read_text(
         encoding="utf-8"
     )
     assert "KO_CONTRACTED_ENDINGS" not in stemmer_js
+    assert "JA_TOKEN_RE" not in stemmer_js
+
+    stemmer_py = (ROOT / "packages" / "core" / "app" / "languages" / "stemmer.py").read_text(
+        encoding="utf-8"
+    )
+    assert "_JA_TOKEN_RE" not in stemmer_py
+
+    # Verify API response schema preserves the explicit Japanese declarative fields.
+    ja_rules = get_profile("ja").stem_rules
+    validated_ja = StemRulesInfo.model_validate(ja_rules).model_dump(exclude_none=True)
+    assert validated_ja["token_pattern"] == get_profile("ja").word_pattern
+    assert validated_ja["godan_i_row"] == "いきぎしちりびみに"
+    assert validated_ja["godan_a_row"] == "わかがさたらばまな"
+    assert "ます" in validated_ja["godan_i_suffixes"]
+    assert "ない" in validated_ja["godan_a_suffixes"]
+    assert "れる" in validated_ja["godan_a_required_suffixes"]
+
+
+def test_japanese_lexicon_conjugation_match_rates_and_node_parity() -> None:
+    """Godan -ます/-ない and 〜する verb match rates exceed 95% on lexicons/en-ja.db with 100% JS parity."""
+    import sqlite3
+
+    ja = get_profile("ja")
+    db_path = ROOT / "lexicons" / "en-ja.db"
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute("SELECT term, pos FROM entries").fetchall()
+    finally:
+        conn.close()
+
+    godan_map = {
+        "う": ("い", "わ"),
+        "く": ("き", "か"),
+        "ぐ": ("ぎ", "が"),
+        "す": ("し", "さ"),
+        "つ": ("ち", "た"),
+        "ぬ": ("に", "な"),
+        "ぶ": ("び", "ば"),
+        "む": ("み", "ま"),
+    }
+    godan_verbs = [
+        term
+        for term, pos in rows
+        if pos == "verb" and term and term[-1] in godan_map and term != "います"
+    ]
+    assert len(godan_verbs) >= 50
+
+    masu_matches = sum(
+        1
+        for verb in godan_verbs
+        if ja.stem(verb[:-1] + godan_map[verb[-1]][0] + "ます") == ja.stem(verb)
+    )
+    nai_matches = sum(
+        1
+        for verb in godan_verbs
+        if ja.stem(verb[:-1] + godan_map[verb[-1]][1] + "ない") == ja.stem(verb)
+    )
+    assert masu_matches / len(godan_verbs) > 0.95
+    assert nai_matches / len(godan_verbs) > 0.95
+
+    suru_verbs = [
+        term for term, pos in rows if pos == "verb" and term.endswith("する") and term != "する"
+    ]
+    assert len(suru_verbs) >= 20
+    suru_matches = sum(
+        1
+        for verb in suru_verbs
+        if len(
+            {
+                ja.stem(verb),
+                ja.stem(verb[:-2] + "します"),
+                ja.stem(verb[:-2] + "しない"),
+                ja.stem(verb[:-2] + "した"),
+            }
+        )
+        == 1
+    )
+    assert suru_matches / len(suru_verbs) > 0.95
+
+    # Verify all key conjugation invariants match identically in Python and Node.
+    canonical_groups = [
+        ("書く", ["書きます", "書かない", "書かれる", "書かれた", "書かせる", "書かせた", "書きませんでした"]),
+        ("話す", ["話します", "話さない", "話した", "話している"]),
+        ("読む", ["読みます", "読まない", "読んで"]),
+        ("飲む", ["飲みます", "飲まない", "飲んでいる", "飲んでいて", "飲んでいます", "飲んでいました"]),
+        ("泳ぐ", ["泳ぎます", "泳がない", "泳いで", "泳いでいる", "泳いでいて", "泳いでいます", "泳いでいました"]),
+        ("注目する", ["注目します", "注目しない", "注目した", "注目している", "注目される", "注目せず", "注目せば"]),
+        ("新しい", ["新しくて", "新しくない", "新しくなかった", "新しくありません"]),
+        ("食べる", ["食べます", "食べない", "食べた", "食べませんでした"]),
+        ("起きる", ["起きます", "起きない", "起きた"]),
+        ("静か", ["静かです", "静かでした", "静かだった"]),
+    ]
+    all_words = [w for base, forms in canonical_groups for w in (base, *forms)]
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": "en-ja",
+                    "pairDict": get_pair("en-ja").to_dict(),
+                    "words": all_words,
+                    "sentences": [],
+                }
+            ]
+        }
+    )
+    js_by_word = dict(zip(all_words, node_out["pairs"]["en-ja"]["stems"], strict=True))
+    for base, forms in canonical_groups:
+        expected = ja.stem(base)
+        assert js_by_word[base] == expected
+        for form in forms:
+            assert ja.stem(form) == expected, f"Expected {form!r} -> {expected!r}, got {ja.stem(form)!r}"
+            assert js_by_word[form] == expected, f"JS mismatch for {form!r}: {js_by_word[form]!r} != {expected!r}"
 
 

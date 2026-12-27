@@ -450,3 +450,126 @@ def test_think_stream_filter_boundary_cases_and_strip_thinking_unclosed() -> Non
     assert _strip_thinking("<think mode='fast'>only reasoning") == ""
 
 
+def test_lookup_popover_clamps_scrolled_static_headers() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node executable not available on PATH")
+
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+let isReading = true;
+let headerPosition = 'static';
+const readerBar = {
+  id: 'reader-bar',
+  hidden: false,
+  rect: { top: -136, bottom: -40, height: 96 },
+  getBoundingClientRect() { return this.rect; },
+};
+const topbar = {
+  id: 'topbar',
+  hidden: false,
+  rect: { top: -100, bottom: -36, height: 64 },
+  getBoundingClientRect() { return this.rect; },
+};
+const pop = {
+  id: 'popover',
+  hidden: false,
+  offsetWidth: 300,
+  offsetHeight: 200,
+  style: {},
+};
+
+globalThis.window = {
+  scrollX: 0,
+  scrollY: 300,
+  innerWidth: 390,
+  innerHeight: 420,
+  getComputedStyle: () => ({ position: headerPosition }),
+  addEventListener() {},
+  dispatchEvent() {},
+};
+globalThis.document = {
+  body: { classList: { contains: (cls) => cls === 'is-reading' && isReading } },
+  documentElement: { lang: 'en' },
+  querySelector(sel) {
+    if (sel === '#reader-bar') return readerBar;
+    if (sel === '.topbar') return topbar;
+    if (sel === '#popover') return pop;
+    return null;
+  },
+  querySelectorAll: () => [],
+};
+
+const { currentHeaderHeight, placePopover } = await importLocal('packages/ui/static/js/components/lookup-popover.js');
+
+// 1. Scrolled off-screen static .reader-bar -> height clamps to 0, enabling upward flip on short mobile viewport.
+assert.equal(currentHeaderHeight(), 0);
+const lowAnchor = {
+  getBoundingClientRect: () => ({ left: 40, top: 230, bottom: 254, right: 120, width: 80, height: 24 }),
+};
+placePopover(pop, lowAnchor);
+// 230 - 200 - 8 = 22 > 0 + 10, so popover flips cleanly above the word at scrollY + 22 = 322.
+assert.equal(pop.style.top, '322px');
+
+// 2. Partially visible static .reader-bar -> clamps to visible bottom (28px) and respects minTop.
+readerBar.rect = { top: -68, bottom: 28, height: 96 };
+assert.equal(currentHeaderHeight(), 28);
+const highAnchor = {
+  getBoundingClientRect: () => ({ left: 40, top: 220, bottom: 244, right: 120, width: 80, height: 24 }),
+};
+placePopover(pop, highAnchor);
+// 220 - 200 - 8 = 12 <= 28 + 10, so upward flip is blocked; maxTop = 300 + 420 - 200 - 12 = 508.
+assert.equal(pop.style.top, '508px');
+// And an anchor near the top clamps minTop to scrollY + 28 + 10 = 338 (below visible header edge).
+const topAnchor = {
+  getBoundingClientRect: () => ({ left: 40, top: 10, bottom: 24, right: 120, width: 80, height: 14 }),
+};
+placePopover(pop, topAnchor);
+assert.equal(pop.style.top, '338px');
+
+// 3. Static .topbar outside reading mode -> clamps off-screen and partially visible heights.
+isReading = false;
+topbar.rect = { top: -100, bottom: -36, height: 64 };
+assert.equal(currentHeaderHeight(), 0);
+topbar.rect = { top: -40, bottom: 24, height: 64 };
+assert.equal(currentHeaderHeight(), 24);
+
+// 4. Sticky and fixed desktop headers -> always return full height even if rect.bottom is small.
+headerPosition = 'sticky';
+isReading = true;
+readerBar.rect = { top: 0, bottom: 96, height: 96 };
+assert.equal(currentHeaderHeight(), 96);
+placePopover(pop, lowAnchor);
+// 230 - 200 - 8 = 22 <= 96 + 10, so sticky header blocks upward flip and clamps to maxTop (508px).
+assert.equal(pop.style.top, '508px');
+
+headerPosition = 'fixed';
+isReading = false;
+topbar.rect = { top: 0, bottom: 64, height: 64 };
+assert.equal(currentHeaderHeight(), 64);
+
+// 5. Missing window.getComputedStyle -> safely falls back to raw header height.
+delete globalThis.window.getComputedStyle;
+isReading = true;
+readerBar.rect = { top: -136, bottom: -40, height: 96 };
+assert.equal(currentHeaderHeight(), 96);
+
+process.exit(0);
+"""
+    res = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert res.returncode == 0, f"Node static-header popover test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+
+

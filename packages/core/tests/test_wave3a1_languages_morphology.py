@@ -156,9 +156,38 @@ def test_zh_ja_han_disambiguation_does_not_tag_pure_chinese_as_japanese() -> Non
 def test_japanese_korean_french_spanish_morphological_probes() -> None:
     # Japanese: kanji+okurigana tokenizer, de-conjugation stemmer, kanji-preferring content_word.
     assert JA_PROFILE.tokenize("猫を食べました") == ["猫", "を", "食べました"]
+    assert JA_PROFILE.tokenize("電車で行く") == ["電車", "で", "行く"]
+    assert JA_PROFILE.tokenize("公園で歩く") == ["公園", "で", "歩く"]
+    assert JA_PROFILE.tokenize("読んで") == ["読んで"]
+    assert JA_PROFILE.tokenize("泳いで") == ["泳いで"]
+    assert JA_PROFILE.tokenize("飲んでいる") == ["飲んでいる"]
+    assert JA_PROFILE.tokenize("静かです") == ["静かです"]
+    assert JA_PROFILE.tokenize("書きませんでした") == ["書きませんでした"]
+    assert JA_PROFILE.tokenize("飲んでいました") == ["飲んでいました"]
     assert japanese_stem("食べました") == japanese_stem("食べる")
+    assert japanese_stem("食べない") == japanese_stem("食べる")
+    assert japanese_stem("起きます") == japanese_stem("起きる")
+    assert japanese_stem("起きない") == japanese_stem("起きる")
+    assert japanese_stem("起きた") == japanese_stem("起きる")
+    assert japanese_stem("書きます") == japanese_stem("書く")
+    assert japanese_stem("書かない") == japanese_stem("書く")
+    assert japanese_stem("書きませんでした") == japanese_stem("書く")
+    assert japanese_stem("話します") == japanese_stem("話す")
+    assert japanese_stem("話さない") == japanese_stem("話す")
+    assert japanese_stem("読みます") == japanese_stem("読む")
+    assert japanese_stem("読まない") == japanese_stem("読む")
+    assert japanese_stem("読んで") == japanese_stem("読む")
+    assert japanese_stem("飲んでいる") == japanese_stem("飲む")
+    assert japanese_stem("飲んでいました") == japanese_stem("飲む")
+    assert japanese_stem("泳いで") == japanese_stem("泳ぐ")
+    assert japanese_stem("注目する") == "注目"
+    assert japanese_stem("注目します") == "注目"
+    assert japanese_stem("注目しない") == "注目"
+    assert japanese_stem("注目した") == "注目"
+    assert japanese_stem("新しくて") == japanese_stem("新しい") == "新し"
     assert japanese_stem("歩いた") == japanese_stem("歩く")
     assert japanese_stem("静かだった") == japanese_stem("静か")
+    assert japanese_stem("静かです") == japanese_stem("静か")
     assert japanese_stem("猫") == "猫"
     assert JA_PROFILE.content_word("を猫") == "猫"
 

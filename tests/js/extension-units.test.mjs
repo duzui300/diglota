@@ -23,9 +23,11 @@ import {
   MENU_SELECTION,
   registerContextMenus,
 } from '../../packages/extension/lib/sw-context-menu.js';
+import { ACTIONS } from '../../packages/extension/lib/contracts.js';
 import { createPopupCaptureController } from '../../packages/extension/lib/popup-capture.js';
 import { createPopupPairController } from '../../packages/extension/lib/popup-pair.js';
 import { createPopupJobsController } from '../../packages/extension/lib/popup-jobs.js';
+import { createPopupController } from '../../packages/extension/popup.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CAPTURE_JS_PATH = path.join(REPO_ROOT, 'packages/extension/capture.js');
@@ -252,6 +254,407 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
       moveFocusIfLost: () => false,
     });
     assert.equal(typeof popupJobs.renderJobs, 'function');
+  });
+
+  it('renders failed job recovery actions, retries with original retry_params, and handles offline/non-retryable errors', async () => {
+    const jobsSection = { hidden: true };
+    const jobsError = { hidden: true, textContent: '' };
+    const jobsList = {
+      innerHTML: '',
+      listeners: {},
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+      querySelectorAll() { return []; },
+    };
+    const doc = {
+      activeElement: null,
+      querySelector(sel) {
+        if (sel === '#jobs-section') return jobsSection;
+        if (sel === '#jobs-list') return jobsList;
+        if (sel === '#jobs-error') return jobsError;
+        return null;
+      },
+      querySelectorAll() { return []; },
+    };
+
+    const apiCalls = [];
+    const trackedCalls = [];
+    const state = {
+      baseUrl: 'http://127.0.0.1:8787',
+      api: async (url, opts = {}) => {
+        apiCalls.push({ url, opts });
+        if (url === '/api/import') {
+          return { job_id: 'job-retry-2', status: 'queued' };
+        }
+        if (url === '/api/jobs/job-retry-2') {
+          return { id: 'job-retry-2', status: 'running', title: 'Le Monde', language_pair: 'en-fr' };
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+      status: {
+        active_pair: 'en-es',
+        language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+        profiles: [
+          { code: 'en', name: 'English' },
+          { code: 'es', name: 'Spanish' },
+          { code: 'fr', name: 'French' },
+        ],
+      },
+      jobs: [
+        {
+          id: 'job-fail-1',
+          status: 'failed',
+          title: 'Le Monde',
+          error: 'Upstream timeout',
+          retryable: true,
+          language_pair: 'en-fr',
+          retry_params: {
+            url: 'https://example.com/fr-article',
+            text: 'Bonjour tout le monde',
+            title_hint: 'Le Monde',
+            level: 'B1',
+            ratio: 0.25,
+            weave: 'balanced',
+            language_pair: 'en-fr',
+          },
+        },
+        {
+          id: 'job-fail-blocked',
+          status: 'failed',
+          title: 'Blocked Post',
+          error: 'HTTP 403',
+          error_code: 'http_403',
+          retryable: false,
+          retry_params: { url: 'https://example.com/blocked' },
+        },
+        {
+          id: 'job-done-1',
+          status: 'done',
+          title: 'Finished Post',
+          result: { slug: 'finished-post', words: 300, target_ratio: 0.2 },
+        },
+      ],
+      lastJobStatuses: new Map(),
+      jobStatusesInitialized: false,
+    };
+
+    const jobsCtrl = createPopupJobsController({
+      state,
+      doc,
+      sendBg: async (msg) => {
+        trackedCalls.push(msg);
+        if (msg.action === ACTIONS.TRACK_JOB) {
+          const existing = state.jobs.filter((j) => j.id !== msg.job.id);
+          return { ok: true, jobs: [msg.job, ...existing] };
+        }
+        return { ok: true };
+      },
+      moveFocusIfLost: () => false,
+    });
+
+    try {
+      jobsCtrl.renderJobs();
+      assert.equal(jobsSection.hidden, false);
+      assert.match(jobsList.innerHTML, /data-job-retry="job-fail-1"/);
+      assert.match(jobsList.innerHTML, /data-job-paste="job-fail-1"/);
+      assert.doesNotMatch(jobsList.innerHTML, /data-job-retry="job-fail-blocked"/);
+      assert.match(jobsList.innerHTML, /data-job-paste="job-fail-blocked"/);
+      assert.doesNotMatch(jobsList.innerHTML, /data-job-retry="job-done-1"/);
+
+      // 1. Retry submits original retry_params including original language_pair (en-fr, not active en-es)
+      const attrs = new Map();
+      let focusedCount = 0;
+      const retryBtn = {
+        dataset: { jobRetry: 'job-fail-1' },
+        closest: (sel) => (sel === '[data-job-id]' ? { dataset: { jobId: 'job-fail-1' } } : null),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        removeAttribute: (k) => attrs.delete(k),
+        focus: () => { focusedCount += 1; doc.activeElement = retryBtn; },
+      };
+      doc.activeElement = retryBtn;
+      await jobsCtrl.triggerRetryJob(retryBtn);
+
+      assert.equal(jobsError.hidden, true);
+      assert.equal(apiCalls[0].url, '/api/import');
+      assert.equal(apiCalls[0].opts.body.language_pair, 'en-fr');
+      assert.equal(apiCalls[0].opts.body.url, 'https://example.com/fr-article');
+      assert.equal(apiCalls[0].opts.body.text, 'Bonjour tout le monde');
+      assert.equal(apiCalls[0].opts.body.level, 'B1');
+      assert.ok(trackedCalls.some((c) => c.action === ACTIONS.TRACK_JOB && c.job.id === 'job-retry-2'));
+      assert.ok(state.jobs.some((j) => j.id === 'job-retry-2'));
+
+      // 2. Non-retryable job shows inline error and preserves focus
+      const blockedBtn = {
+        dataset: { jobRetry: 'job-fail-blocked' },
+        closest: (sel) => (sel === '[data-job-id]' ? { dataset: { jobId: 'job-fail-blocked' } } : null),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        removeAttribute: (k) => attrs.delete(k),
+        focus: () => { focusedCount += 1; doc.activeElement = blockedBtn; },
+      };
+      doc.activeElement = blockedBtn;
+      await jobsCtrl.triggerRetryJob(blockedBtn);
+      assert.equal(jobsError.hidden, false);
+      assert.match(jobsError.textContent, /cannot be retried/i);
+      assert.equal(doc.activeElement, blockedBtn);
+
+      // 3. Offline (state.api === null) shows inline error and preserves focus
+      state.api = null;
+      jobsError.hidden = true;
+      jobsError.textContent = '';
+      doc.activeElement = retryBtn;
+      await jobsCtrl.triggerRetryJob(retryBtn);
+      assert.equal(jobsError.hidden, false);
+      assert.match(jobsError.textContent, /offline/i);
+      assert.equal(doc.activeElement, retryBtn);
+      assert.ok(focusedCount >= 0);
+    } finally {
+      jobsCtrl.stopPopupPolling();
+    }
+  });
+
+  it('switches to edit mode, prefills title and text, and focuses #clip-text on Switch to Paste', async () => {
+    const stub = createChromeStub();
+    let clipTextFocused = false;
+    const makeEl = (extra = {}) => ({
+      hidden: false,
+      disabled: false,
+      value: '',
+      textContent: '',
+      innerHTML: '',
+      dataset: {},
+      classList: {
+        classes: new Set(),
+        toggle(cls, force) { if (force) this.classes.add(cls); else this.classes.delete(cls); },
+      },
+      attrs: new Map(),
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      getAttribute(k) { return this.attrs.get(k) ?? null; },
+      removeAttribute(k) { this.attrs.delete(k); },
+      addEventListener() {},
+      closest() { return null; },
+      ...extra,
+    });
+
+    const elements = {
+      '#clip-title': makeEl(),
+      '#clip-text': makeEl({ focus() { clipTextFocused = true; doc.activeElement = this; } }),
+      '#clip-meta': makeEl(),
+      '#clip-warnings': makeEl({ hidden: true }),
+      '#clip-lang-mismatch': makeEl({ hidden: true }),
+      '#excerpt-box': makeEl({ hidden: false }),
+      '#clip-excerpt': makeEl(),
+      '#edit-text-field': makeEl({ hidden: true }),
+      '#capture-loading': makeEl({ hidden: true }),
+      '#capture-error': makeEl({ hidden: true }),
+      '#capture-ready': makeEl({ hidden: false }),
+      '#capture-section': makeEl({ scrollIntoView() {} }),
+      '#submit-error': makeEl({ hidden: true }),
+      '#jobs-error': makeEl({ hidden: false }),
+      '#btn-submit': makeEl({ textContent: 'Weave & save to Diglota' }),
+      '#mode-chips': makeEl({ querySelectorAll: (sel) => (sel === '[data-mode]' ? modeBtns : []) }),
+    };
+    const modeBtns = [
+      makeEl({ dataset: { mode: 'page' } }),
+      makeEl({ dataset: { mode: 'selection' } }),
+      makeEl({ dataset: { mode: 'edit' } }),
+    ];
+    const doc = {
+      activeElement: null,
+      querySelector: (sel) => elements[sel] || null,
+      querySelectorAll: (sel) => (sel === '[data-mode]' ? modeBtns : []),
+    };
+
+    const popup = createPopupController({
+      doc,
+      win: { matchMedia: () => ({ matches: true }) },
+      chromeApi: { ...stub.chromeApi, runtime: { ...stub.chromeApi.runtime, sendMessage: async () => ({ ok: true }) } },
+    });
+    popup.state.baseUrl = 'http://127.0.0.1:8787';
+    popup.state.api = async () => ({ ok: true });
+    popup.state.status = { ok: true, llm_configured: true };
+    popup.state.mode = 'page';
+    popup.state.jobs = [
+      {
+        id: 'job-paste-1',
+        status: 'failed',
+        title: 'Blocked Article',
+        retry_params: {
+          title_hint: 'Blocked Article Title',
+          text: 'Recovered article paragraph text.',
+          url: 'https://example.com/blocked',
+        },
+      },
+    ];
+
+    const pasteBtn = {
+      dataset: { jobPaste: 'job-paste-1' },
+      closest: (sel) => (sel === '[data-job-id]' ? { dataset: { jobId: 'job-paste-1' } } : null),
+    };
+    await popup.triggerSwitchToPaste(pasteBtn);
+
+    assert.equal(popup.state.mode, 'edit');
+    assert.equal(elements['#edit-text-field'].hidden, false);
+    assert.equal(elements['#clip-title'].value, 'Blocked Article Title');
+    assert.equal(elements['#clip-title'].dataset.edited, '1');
+    assert.equal(elements['#clip-text'].value, 'Recovered article paragraph text.');
+    assert.equal(elements['#clip-text'].dataset.edited, '1');
+    assert.equal(clipTextFocused, true);
+    assert.equal(elements['#jobs-error'].hidden, true);
+  });
+
+  it('re-runs preflight inspection on same-base pair switches, clears stale duplicates, and preserves edit mode', async () => {
+    const stub = createChromeStub();
+    const warningsEl = {
+      hidden: false,
+      innerHTML: '<div class="clip-duplicate-notice">Already in your library: <a href="http://127.0.0.1:8787/#/read/es-dup" data-open-duplicate-lesson="es-dup">Spanish Copy</a>. You can still weave a new copy.</div>',
+      querySelector: () => null,
+    };
+    const metaEl = { textContent: '' };
+    const mismatchEl = { hidden: true, innerHTML: '' };
+    const captureLoading = { hidden: true };
+    const captureError = { hidden: true };
+    const captureErrorText = { textContent: '' };
+    const captureReady = { hidden: false };
+    const submitError = { hidden: true, textContent: '' };
+    const baseSelect = { value: 'en', disabled: false, dataset: { profiles: '', current: 'en' }, innerHTML: '' };
+    const targetSelect = { value: 'es', disabled: false, dataset: { profiles: '', current: 'es' }, innerHTML: '' };
+    const swapBtn = { disabled: false };
+    const pairRow = { hidden: false };
+
+    const doc = {
+      activeElement: targetSelect,
+      querySelector(sel) {
+        const map = {
+          '#clip-warnings': warningsEl,
+          '#clip-meta': metaEl,
+          '#clip-lang-mismatch': mismatchEl,
+          '#capture-loading': captureLoading,
+          '#capture-error': captureError,
+          '#capture-error-text': captureErrorText,
+          '#capture-ready': captureReady,
+          '#submit-error': submitError,
+          '#clip-pair-base': baseSelect,
+          '#clip-pair-target': targetSelect,
+          '#clip-pair-swap': swapBtn,
+          '#clip-pair-row': pairRow,
+        };
+        return map[sel] || null;
+      },
+      querySelectorAll: () => [],
+    };
+
+    let inspectCalls = 0;
+    let nextInspectResponse = null;
+    const state = {
+      baseUrl: 'http://127.0.0.1:8787',
+      mode: 'page',
+      choice: { level: 'B1', ratio: 0.2, weave: 'balanced' },
+      capture: {
+        ok: true,
+        url: 'https://example.com/story',
+        title: 'Story',
+        html: '<article><p>Hello world article content here.</p></article>',
+        fullCaptured: true,
+      },
+      inspect: {
+        ok: true,
+        title: 'Story',
+        lang: 'en',
+        words: 120,
+        paragraphs: 2,
+        duplicate: { slug: 'es-dup', title: 'Spanish Copy' },
+      },
+      inspectSeq: 0,
+      inspectController: null,
+      lastAnnouncements: new Map([['clip-duplicate', 'Already in your library: matches Spanish Copy.']]),
+      status: {
+        active_pair: 'en-es',
+        language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+        profiles: [
+          { code: 'en', name: 'English' },
+          { code: 'es', name: 'Spanish' },
+          { code: 'fr', name: 'French' },
+        ],
+      },
+      api: async (url, opts = {}) => {
+        if (url === '/api/import/pair') {
+          const targetCode = opts.body.active_pair.split('-')[1];
+          const targetName = targetCode === 'fr' ? 'French' : 'Spanish';
+          return {
+            active_pair: opts.body.active_pair,
+            language: { base: { code: 'en', name: 'English' }, target: { code: targetCode, name: targetName } },
+            options: { levels: ['B1'] },
+          };
+        }
+        if (url === '/api/import/inspect') {
+          inspectCalls += 1;
+          if (nextInspectResponse instanceof Error) throw nextInspectResponse;
+          return nextInspectResponse;
+        }
+        throw new Error(`Unexpected API call: ${url}`);
+      },
+    };
+
+    const captureCtrl = createPopupCaptureController({
+      state,
+      doc,
+      chromeApi: stub.chromeApi,
+      announceOnce: () => {},
+      moveFocusIfLost: () => false,
+      onStateChange: () => {},
+    });
+
+    let inspectPromise = null;
+    let duplicateClearedBeforeInspect = false;
+    const pairCtrl = createPopupPairController({
+      state,
+      doc,
+      announceOnce: () => {},
+      moveFocusIfLost: () => false,
+      onStatusRefreshed: () => {},
+      onInspectNeeded: () => {
+        duplicateClearedBeforeInspect = state.inspect?.duplicate == null
+          && !warningsEl.innerHTML.includes('es-dup')
+          && warningsEl.hidden === true;
+        inspectPromise = captureCtrl.inspectCurrentMode();
+      },
+    });
+
+    // 1. Same-base target switch en-es -> en-fr clears stale duplicate and renders new en-fr duplicate
+    nextInspectResponse = {
+      ok: true,
+      title: 'Story',
+      lang: 'en',
+      words: 120,
+      paragraphs: 2,
+      duplicate: { slug: 'fr-dup', title: 'French Copy' },
+    };
+    await pairCtrl.handlePairChange('en-fr', { source: 'target' });
+    await inspectPromise;
+
+    assert.equal(duplicateClearedBeforeInspect, true, 'stale duplicate banner must clear before re-inspection');
+    assert.equal(inspectCalls, 1, 'same-base target switch must re-run preflight inspection');
+    assert.equal(warningsEl.hidden, false);
+    assert.match(warningsEl.innerHTML, /fr-dup/);
+    assert.doesNotMatch(warningsEl.innerHTML, /es-dup/);
+
+    // 2. Switching back to en-es when offline/inspect fails shows capture error instead of stale fr-dup banner
+    nextInspectResponse = new Error('Network offline');
+    await pairCtrl.handlePairChange('en-es', { source: 'target' });
+    await inspectPromise;
+
+    assert.equal(inspectCalls, 2);
+    assert.equal(captureError.hidden, false);
+    assert.match(captureErrorText.textContent, /Network offline/);
+    assert.equal(state.inspect, null);
+    assert.doesNotMatch(warningsEl.innerHTML, /fr-dup/);
+
+    // 3. Edit-mode pair switch must NOT trigger /api/import/inspect
+    state.mode = 'edit';
+    await pairCtrl.handlePairChange('en-fr', { source: 'target' });
+    assert.equal(inspectCalls, 2, 'edit-mode pair switch must not call inspect');
+    assert.equal(mismatchEl.hidden, true);
   });
 });
 

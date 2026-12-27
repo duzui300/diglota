@@ -1143,3 +1143,253 @@ describe('share-modal.js preview chips, export hardening, and sibling button dis
     }
   });
 });
+
+describe('cross-pair selection extraction in selection-bar and reader s shortcut', () => {
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const origFetch = globalThis.fetch;
+  const origUtterance = globalThis.SpeechSynthesisUtterance;
+
+  const JA_PROFILE = {
+    code: 'ja',
+    name: 'Japanese',
+    script: 'kana',
+    direction: 'ltr',
+    word_spaced: false,
+    min_word_length: 1,
+    min_stem_length: 1,
+    tts_locales: ['ja-JP'],
+    tts_rate: 0.92,
+    stopwords: [],
+  };
+  const EN_JA = { id: 'en-ja', base: EN_PROFILE, target: JA_PROFILE };
+
+  function makeSelectionForTargetWords(words, separator = ' ') {
+    const esSpan = {
+      nodeType: 1,
+      tagName: 'SPAN',
+      classList: { contains: (cls) => cls === 'es' },
+      closest(sel) {
+        if (sel.includes('.es')) return esSpan;
+        return null;
+      },
+      childNodes: [],
+    };
+    const textNodes = [];
+    words.forEach((word, idx) => {
+      const wordSpan = {
+        nodeType: 1,
+        tagName: 'SPAN',
+        classList: { contains: (cls) => cls === 'w' },
+        closest(sel) {
+          if (sel.includes('.es')) return esSpan;
+          return null;
+        },
+        childNodes: [],
+      };
+      const textNode = {
+        nodeType: 3,
+        textContent: word,
+        parentElement: wordSpan,
+        parentNode: wordSpan,
+      };
+      wordSpan.childNodes.push(textNode);
+      esSpan.childNodes.push(wordSpan);
+      textNodes.push(textNode);
+      if (separator && idx < words.length - 1) {
+        const sepNode = {
+          nodeType: 3,
+          textContent: separator,
+          parentElement: esSpan,
+          parentNode: esSpan,
+        };
+        esSpan.childNodes.push(sepNode);
+        textNodes.push(sepNode);
+      }
+    });
+    const range = {
+      collapsed: false,
+      commonAncestorContainer: esSpan,
+      startContainer: textNodes[0],
+      startOffset: 0,
+      endContainer: textNodes[textNodes.length - 1],
+      endOffset: textNodes[textNodes.length - 1].textContent.length,
+      intersectsNode: () => true,
+      getBoundingClientRect: () => ({ left: 40, top: 120, right: 160, bottom: 140, width: 120, height: 20 }),
+    };
+    return {
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: textNodes[0],
+      focusNode: textNodes[textNodes.length - 1],
+      getRangeAt: () => range,
+      toString: () => words.join(separator),
+    };
+  }
+
+  afterEach(() => {
+    setSpeechPair(null);
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+    if (origDocument === undefined) delete globalThis.document;
+    else globalThis.document = origDocument;
+    if (origFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = origFetch;
+    if (origUtterance === undefined) delete globalThis.SpeechSynthesisUtterance;
+    else globalThis.SpeechSynthesisUtterance = origUtterance;
+  });
+
+  it('preserves spaces for spaced-script cross-pair articles when a non-spaced pair is active, and keeps non-spaced cross-pair tokens joined', async () => {
+    const { createReaderKeydownHandler } = await import('../../packages/ui/static/js/views/reader/shortcuts.js');
+    const { wireSelectionBar } = await import('../../packages/ui/static/js/components/selection-bar.js?cross-pair-selection');
+
+    hydrateLanguage({
+      active: 'en-ja',
+      pairs: [EN_JA, EN_FR, EN_ES],
+      profiles: [EN_PROFILE, JA_PROFILE, FR_PROFILE, ES_PROFILE],
+    });
+
+    // 1. Reader 's' shortcut: reading en-fr while en-ja is active must preserve spaces in target runs.
+    const spokenShortcutCalls = [];
+    globalThis.window = {
+      getSelection: () => makeSelectionForTargetWords(['plus', 'personnel'], ' '),
+    };
+    const frHandler = createReaderKeydownHandler({
+      pair: EN_FR,
+      prefs: { shortcutsEnabled: true },
+      hasOpenOverlay: () => false,
+      speakBilingualText: (text, opts) => spokenShortcutCalls.push({ text, opts }),
+      speak: () => {},
+    });
+    frHandler({ key: 's', target: null, ctrlKey: false, metaKey: false, altKey: false });
+    assert.equal(spokenShortcutCalls.length, 1);
+    assert.equal(spokenShortcutCalls[0].text, 'plus personnel');
+    assert.deepEqual(spokenShortcutCalls[0].opts.runs, [{ role: 'target', text: 'plus personnel' }]);
+    assert.equal(spokenShortcutCalls[0].opts.pair, EN_FR);
+
+    // 2. Reader 's' shortcut: null pair falls back to active en-ja (non-spaced).
+    const fallbackCalls = [];
+    const fallbackHandler = createReaderKeydownHandler({
+      pair: null,
+      prefs: { shortcutsEnabled: true },
+      hasOpenOverlay: () => false,
+      speakBilingualText: (text, opts) => fallbackCalls.push({ text, opts }),
+      speak: () => {},
+    });
+    fallbackHandler({ key: 's', target: null, ctrlKey: false, metaKey: false, altKey: false });
+    assert.equal(fallbackCalls.length, 1);
+    assert.deepEqual(fallbackCalls[0].opts.runs, [{ role: 'target', text: 'pluspersonnel' }]);
+
+    // 3. Reader 's' shortcut: reading en-ja while en-es is active must omit spaces between Japanese tokens.
+    hydrateLanguage({
+      active: 'en-es',
+      pairs: [EN_ES, EN_JA, EN_FR],
+      profiles: [EN_PROFILE, ES_PROFILE, JA_PROFILE, FR_PROFILE],
+    });
+    globalThis.window = {
+      getSelection: () => makeSelectionForTargetWords(['東京', '駅'], ''),
+    };
+    const jaShortcutCalls = [];
+    const jaHandler = createReaderKeydownHandler({
+      pair: EN_JA,
+      prefs: { shortcutsEnabled: true },
+      hasOpenOverlay: () => false,
+      speakBilingualText: (text, opts) => jaShortcutCalls.push({ text, opts }),
+      speak: () => {},
+    });
+    jaHandler({ key: 's', target: null, ctrlKey: false, metaKey: false, altKey: false });
+    assert.equal(jaShortcutCalls.length, 1);
+    assert.deepEqual(jaShortcutCalls[0].opts.runs, [{ role: 'target', text: '東京駅' }]);
+    assert.equal(jaShortcutCalls[0].opts.pair, EN_JA);
+
+    // 4. Selection bar: showSelectionBar (cached runs) and click handler (live runs) both pass selectionPair.
+    hydrateLanguage({
+      active: 'en-ja',
+      pairs: [EN_JA, EN_FR, EN_ES],
+      profiles: [EN_PROFILE, JA_PROFILE, FR_PROFILE, ES_PROFILE],
+    });
+
+    const docListeners = new Map();
+    const speakBtnListeners = new Map();
+    const speakBtn = {
+      dataset: { sel: 'speak' },
+      addEventListener(type, fn) { speakBtnListeners.set(type, fn); },
+      focus() {},
+    };
+    const bar = {
+      hidden: true,
+      offsetWidth: 200,
+      offsetHeight: 36,
+      style: {},
+      contains: () => false,
+      addEventListener() {},
+      querySelector: () => speakBtn,
+      querySelectorAll: () => [speakBtn],
+    };
+    const prose = { contains: () => true };
+
+    let currentSelection = makeSelectionForTargetWords(['plus', 'personnel'], ' ');
+    const spokenUtterances = [];
+    globalThis.SpeechSynthesisUtterance = class MockUtterance {
+      constructor(text) {
+        this.text = text;
+        this.lang = '';
+        this.voice = null;
+        this.rate = 1;
+      }
+    };
+    globalThis.window = {
+      scrollX: 0,
+      scrollY: 0,
+      innerWidth: 1024,
+      innerHeight: 768,
+      getSelection: () => currentSelection,
+      speechSynthesis: {
+        getVoices: () => [{ name: 'French Local', voiceURI: 'fr-local', lang: 'fr-FR', localService: true }],
+        cancel() {},
+        speak(utt) {
+          spokenUtterances.push({ text: utt.text, lang: utt.lang });
+          utt.onstart?.();
+          utt.onend?.();
+        },
+      },
+    };
+    globalThis.document = {
+      body: { classList: { contains: () => false } },
+      activeElement: null,
+      querySelector(sel) {
+        if (sel === '#selection-bar') return bar;
+        if (sel === '#prose') return prose;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '#selection-bar button') return [speakBtn];
+        return [];
+      },
+      addEventListener(type, fn) { docListeners.set(type, fn); },
+    };
+
+    wireSelectionBar('fr-article', EN_FR);
+
+    // Trigger showSelectionBar via mouseup -> setTimeout(..., 0) to populate cachedSelectionRuns.
+    docListeners.get('mouseup')();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(bar.hidden, false);
+
+    // Click speak with live selection -> uses live extractSelectionBilingual(activeSelection, { pair: EN_FR }).
+    await speakBtnListeners.get('click')();
+    assert.equal(spokenUtterances.length, 1);
+    assert.equal(spokenUtterances[0].text, 'plus personnel');
+    assert.equal(spokenUtterances[0].lang, 'fr-FR');
+
+    // Re-show bar to cache runs, then collapse live selection before clicking speak -> uses cachedSelectionRuns.
+    docListeners.get('mouseup')();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(bar.hidden, false);
+    currentSelection = { isCollapsed: true, rangeCount: 0 };
+    await speakBtnListeners.get('click')();
+    assert.equal(spokenUtterances.length, 2);
+    assert.equal(spokenUtterances[1].text, 'plus personnel');
+    assert.equal(spokenUtterances[1].lang, 'fr-FR');
+  });
+});
