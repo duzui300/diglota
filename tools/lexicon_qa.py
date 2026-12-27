@@ -376,6 +376,7 @@ def run_lexicon_qa(
     # Standalone LexiconManager.lookup hit rate across starter lessons for all 42 pairs
     articles_by_pair: dict[str, list[diglot.Article]] = {p.id: [] for p in BUILTIN_PAIRS}
     starter_words_by_lang: dict[str, dict[str, str]] = {}
+    fallback_base_words_by_lang: dict[str, dict[str, str]] = {}
     for md_path in sorted(corp_dir.glob("*.md")):
         for art in diglot.parse_file(md_path):
             articles_by_pair.setdefault(art.language_pair, []).append(art)
@@ -384,19 +385,22 @@ def run_lexicon_qa(
                 continue
             for blk in art.blocks:
                 for span in blk.spans:
-                    prof = (
-                        art_pair.target
-                        if span.lang == art_pair.target.code
-                        else (art_pair.base if span.lang == art_pair.base.code else None)
-                    )
-                    if prof is None:
+                    if span.lang == art_pair.target.code:
+                        prof = art_pair.target
+                        bucket = starter_words_by_lang.setdefault(prof.code, {})
+                    elif span.lang == art_pair.base.code:
+                        prof = art_pair.base
+                        bucket = fallback_base_words_by_lang.setdefault(prof.code, {})
+                    else:
                         continue
-                    bucket = starter_words_by_lang.setdefault(prof.code, {})
                     for tok in prof.tokenize(span.text):
                         folded = prof.fold(tok)
                         if len(folded) < prof.min_word_length or folded in prof.stopwords:
                             continue
                         bucket.setdefault(folded, tok)
+    for lang_code, base_words in fallback_base_words_by_lang.items():
+        if not starter_words_by_lang.get(lang_code):
+            starter_words_by_lang[lang_code] = base_words
 
     mgr = LexiconManager(lex_dir)
     try:

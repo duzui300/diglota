@@ -9,7 +9,7 @@ import { announce } from './dom.js';
 import { toast } from './toast.js';
 import { api, invalidateGlossary } from './api.js';
 import { logError, logWarn } from './diag.js';
-import { getAvailablePairs, getLanguagePair, targetName } from './language.js';
+import { getAllSupportedPairs, getAvailableProfiles, getLanguagePair, targetName } from './language.js';
 import { cleanJobTitle } from './job-card.js';
 import {
   classifyJobTransition,
@@ -56,8 +56,9 @@ export function onJobUpdate(fn) {
 
 export function targetLabelForJob(job) {
   return resolveTargetLabelForJob(job, {
-    pairs: getAvailablePairs(),
+    pairs: getAllSupportedPairs(),
     activePair: getLanguagePair(),
+    profiles: getAvailableProfiles(),
     fallback: targetName(),
   });
 }

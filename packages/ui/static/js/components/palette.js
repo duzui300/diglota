@@ -2,12 +2,27 @@ import { $, $$, announce, escapeHtml } from '../lib/dom.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
-import { getAvailablePairs, getLanguagePair, pairLabel, targetName, targetTextAttrs } from '../lib/language.js';
-import { switchLanguagePair } from '../lib/state.js';
+import {
+  getAllSupportedPairs,
+  getAvailablePairs,
+  getLanguagePair,
+  onLanguagePairChange,
+  pairLabel,
+  targetName,
+  targetTextAttrs,
+} from '../lib/language.js';
+import { store, switchLanguagePair } from '../lib/state.js';
 import { restoreFocus, saveFocus, setBackgroundInert, trapTab } from '../lib/focus.js';
 import { closePopover } from './overlays.js';
 import { cycleReadRate, reader, toggleReadTargetOnly, toggleReading } from '../lib/speech.js';
-import { buildActionItems, mapLessons, mapWords, rankPaletteSections, scoreMatch } from './palette-data.js';
+import {
+  buildActionItems,
+  mapLessons,
+  mapWords,
+  prepareSearchItem,
+  rankPaletteSections,
+  scoreMatch,
+} from './palette-data.js';
 
 export { scoreMatch };
 
@@ -63,24 +78,97 @@ function ensurePaletteEl() {
   return el;
 }
 
-async function cycleLanguagePair() {
-  const pairs = getAvailablePairs();
-  if (pairs.length < 2) { toast(`Only ${pairLabel()} is configured`); return; }
-  const next = pairs[(pairs.findIndex((p) => p.id === getLanguagePair().id) + 1) % pairs.length];
+const MAX_RECENT_PAIRS = 6;
+
+function getRecentPairIds() {
+  const saved = store.get('recentPairs', []);
+  return Array.isArray(saved) ? saved.filter((id) => typeof id === 'string' && id.trim()) : [];
+}
+
+function recordRecentPair(pairId) {
+  const id = String(pairId || '').trim().toLowerCase();
+  if (!id) return;
+  const next = [id, ...getRecentPairIds().filter((existing) => existing.toLowerCase() !== id)].slice(0, MAX_RECENT_PAIRS);
+  store.set('recentPairs', next);
+}
+
+onLanguagePairChange((pair) => {
+  if (pair?.id) recordRecentPair(pair.id);
+});
+
+function getCyclePairs() {
+  const allSupported = getAllSupportedPairs();
+  const byId = new Map(allSupported.map((p) => [String(p.id || '').toLowerCase(), p]));
+  const seen = new Set();
+  const cycle = [];
+  const addPair = (pair) => {
+    const id = String(pair?.id || '').toLowerCase();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    cycle.push(pair);
+  };
+  const active = getLanguagePair();
+  if (active?.id) addPair(byId.get(String(active.id).toLowerCase()) || active);
+  for (const id of getRecentPairIds()) {
+    const found = byId.get(id.toLowerCase());
+    if (found) addPair(found);
+  }
+  for (const pair of getAvailablePairs()) {
+    addPair(byId.get(String(pair?.id || '').toLowerCase()) || pair);
+  }
+  if (cycle.length < 2) {
+    for (const pair of allSupported) addPair(pair);
+  }
+  return cycle;
+}
+
+async function switchToLanguagePair(pairId) {
   try {
-    await switchLanguagePair(next.id);
+    await switchLanguagePair(pairId);
+    recordRecentPair(getLanguagePair()?.id || pairId);
     toast(`Switched to ${pairLabel()}`);
   } catch (err) {
     toast(err.message, 'err');
   }
 }
 
-function getPalettePools() {
+async function cycleLanguagePair() {
+  const pairs = getCyclePairs();
+  if (pairs.length < 2) { toast(`Only ${pairLabel()} is configured`); return; }
+  const currentId = String(getLanguagePair()?.id || '').toLowerCase();
+  const currentIdx = pairs.findIndex((p) => String(p.id || '').toLowerCase() === currentId);
+  const next = pairs[(currentIdx + 1) % pairs.length];
+  await switchToLanguagePair(next.id);
+}
+
+function buildPairSwitchItems(allPairs, currentPair) {
+  const activeId = String(currentPair?.id || '').toLowerCase();
+  return allPairs
+    .filter((p) => p?.id && String(p.id).toLowerCase() !== activeId)
+    .map((p) => {
+      const label = pairLabel(p);
+      const baseNative = p.base?.native_name || '';
+      const targetNative = p.target?.native_name || '';
+      return prepareSearchItem({
+        id: `act-pair:${p.id}`,
+        category: 'actions',
+        title: `Switch to ${label}`,
+        sub: `Language pair (${p.id})`,
+        meta: p.id,
+        keywords: `switch language pair ${p.id} ${p.base?.code || ''} ${p.target?.code || ''} ${p.base?.name || ''} ${p.target?.name || ''} ${baseNative} ${targetNative}`,
+        run: () => switchToLanguagePair(p.id),
+      });
+    });
+}
+
+function getPalettePools(query = '') {
+  const currentPair = getLanguagePair();
+  const cyclePairs = getCyclePairs();
   const actions = buildActionItems({
     routeHash: typeof location !== 'undefined' ? location.hash : '',
     readerState: reader,
-    pairs: getAvailablePairs(),
-    currentPair: getLanguagePair(),
+    pairs: cyclePairs,
+    currentPair,
     formatPairLabel: pairLabel,
     targetLangName: targetName(),
     callbacks: {
@@ -97,6 +185,9 @@ function getPalettePools() {
       cycleLanguagePair: () => cycleLanguagePair(),
     },
   });
+  if (String(query || '').trim()) {
+    actions.push(...buildPairSwitchItems(getAllSupportedPairs(), currentPair));
+  }
   return { actions, lessons: cache.lessons || [], words: cache.words || [] };
 }
 
@@ -163,7 +254,8 @@ function renderResults() {
   const input = $('#palette-input');
   const host = $('#palette-results');
   if (!host) return;
-  const { query, sections, flat } = rankPaletteSections(getPalettePools(), input?.value || '');
+  const rawQuery = input?.value || '';
+  const { query, sections, flat } = rankPaletteSections(getPalettePools(rawQuery), rawQuery);
   const paletteOpen = isPaletteOpen();
   currentItems = flat;
   if (!flat.length) {

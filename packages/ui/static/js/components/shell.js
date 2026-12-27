@@ -9,6 +9,7 @@ import { applyThemeToDocument } from '../lib/theme.js';
 import {
   baseCode,
   baseName,
+  getAllSupportedPairs,
   getAvailablePairs,
   getAvailableProfiles,
   getLanguagePair,
@@ -365,19 +366,35 @@ function syncProfileSelects(availableProfiles, availablePairs, activePair) {
   targetSelect.dataset.current = targetCode();
 }
 
-function syncPairSwitcher(availablePairs, activePair) {
+function renderPairSwitcherOptions(pairs) {
+  const groups = new Map();
+  for (const pair of pairs) {
+    if (!pair?.id) continue;
+    const baseKey = String(pair.base?.code || '').toLowerCase() || pair.id;
+    const baseLabel = pair.base?.name ? String(pair.base.name).trim() : baseKey.toUpperCase();
+    if (!groups.has(baseKey)) groups.set(baseKey, { label: baseLabel, items: [] });
+    groups.get(baseKey).items.push(pair);
+  }
+  const renderOpt = (p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`;
+  if (groups.size <= 1) {
+    return pairs.map(renderOpt).join('');
+  }
+  return [...groups.values()]
+    .map((group) => `<optgroup label="From ${escapeHtml(group.label)}">${group.items.map(renderOpt).join('')}</optgroup>`)
+    .join('');
+}
+
+function syncPairSwitcher(supportedPairs, activePair) {
   const switcher = document.getElementById('pair-switcher');
   if (!switcher) return;
 
-  const pairs = availablePairs.length ? [...availablePairs] : [activePair];
+  const pairs = supportedPairs.length ? [...supportedPairs] : [activePair];
   if (activePair?.id && !pairs.some((p) => p && p.id === activePair.id)) {
     pairs.push(activePair);
   }
   const desired = pairs.map((p) => `${p.id}:${pairLabel(p)}`).join('|');
   if (switcher.dataset.pairs !== desired) {
-    switcher.innerHTML = pairs
-      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(pairLabel(p))}</option>`)
-      .join('');
+    switcher.innerHTML = renderPairSwitcherOptions(pairs);
     switcher.dataset.pairs = desired;
   }
   switcher.value = activePair.id;
@@ -388,6 +405,7 @@ export function syncLanguageLabels() {
   const activePair = getLanguagePair();
   const readerPair = getEffectiveReadingAidPair() || activePair;
   const availablePairs = getAvailablePairs();
+  const supportedPairs = getAllSupportedPairs();
   const availableProfiles = getAvailableProfiles();
 
   if (document.documentElement) {
@@ -401,7 +419,7 @@ export function syncLanguageLabels() {
 
   syncModeButtonLabels(bName, tName);
   syncProfileSelects(availableProfiles, availablePairs, activePair);
-  syncPairSwitcher(availablePairs, activePair);
+  syncPairSwitcher(supportedPairs, activePair);
 }
 
 registerShellHooks({

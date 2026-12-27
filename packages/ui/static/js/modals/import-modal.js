@@ -4,7 +4,7 @@ import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { onSwitchToPaste } from '../lib/events.js';
 import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
-import { baseName, getAvailablePairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
+import { baseName, getAllSupportedPairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
 import { openModal } from '../components/overlays.js';
 import { updateJob } from '../components/jobs.js';
 import {
@@ -104,19 +104,35 @@ function pasteFieldsHtml(visible) {
   </div>`;
 }
 
+function groupedPairOptionsHtml(pairs, activeId) {
+  const groups = new Map();
+  for (const pair of pairs) {
+    if (!pair?.id) continue;
+    const baseKey = String(pair.base?.code || '').toLowerCase() || pair.id;
+    const baseLabel = pair.base?.name ? String(pair.base.name).trim() : baseKey.toUpperCase();
+    if (!groups.has(baseKey)) groups.set(baseKey, { label: baseLabel, items: [] });
+    groups.get(baseKey).items.push(pair);
+  }
+  const renderOption = (p) => `<option value="${escapeHtml(p.id)}" ${p.id === activeId ? 'selected' : ''}>${escapeHtml(pairLabel(p))}</option>`;
+  if (groups.size <= 1) {
+    return pairs.map(renderOption).join('');
+  }
+  return [...groups.values()]
+    .map((group) => `<optgroup label="From ${escapeHtml(group.label)}">${group.items.map(renderOption).join('')}</optgroup>`)
+    .join('');
+}
+
 function importSourceHtml(prefill, titleHint, sourceUrl = '') {
   const link = importMode === 'link';
   const file = importMode === 'file';
   const paste = importMode === 'paste';
   const active = getLanguagePair();
-  const pairs = getAvailablePairs();
+  const pairs = getAllSupportedPairs();
   const optionPairs = pairs.length ? [...pairs] : [active];
   if (active?.id && !optionPairs.some((p) => p && p.id === active.id)) {
     optionPairs.push(active);
   }
-  const pairOptions = optionPairs
-    .map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === active.id ? 'selected' : ''}>${escapeHtml(pairLabel(p))}</option>`)
-    .join('');
+  const pairOptions = groupedPairOptionsHtml(optionPairs, active.id);
 
   return `
     <div class="import-pair-bar">

@@ -2,7 +2,7 @@
 
 Diglota uses a modular profile-first language architecture in [`packages/core/app/languages/`](../packages/core/app/languages/) paired with a lightweight client helper in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
 
-Built-in pairs out of the box (40 starter lessons total):
+Built-in and composed starter pairs out of the box (73 starter lessons total — 40 across the 7 built-in pairs plus 33 A1–B1 lessons across 6 reverse-to-English and 5 cross-CJK pairs):
 
 - **`en-es`** (English to Spanish). Default same-script pair with 8 starter lessons.
 - **`en-fr`** (English to French). Same-script pair with 6 starter lessons.
