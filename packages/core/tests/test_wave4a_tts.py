@@ -2067,4 +2067,347 @@ def test_tts_disk_cache_retry_exhaustion_cleanup_generation_guard_and_clear_oser
     assert cache2.stats()["files"] == 2
 
 
+def test_wave26d_auto_voice_discovery_cold_warm_and_provider_matching(tmp_path: Path):
+    import json as _json
+
+    client, _app = _make_client(tmp_path)
+
+    # 1. Cold cache on OpenedAI Speech: discovers /audio/voices once with short timeout,
+    #    selects language-matched voices instead of static "alloy", and reuses cache.
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "openedai",
+            "tts_base_url": "http://localhost:8000/v1",
+            "tts_model": "tts-1",
+            "tts_voices": {},
+        },
+    )
+
+    voice_calls: list[tuple[str, float | None]] = []
+    speech_voices: list[str] = []
+
+    def fake_openedai_http(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        if url.endswith("/audio/voices"):
+            voice_calls.append((url, getattr(policy, "per_attempt_timeout", None)))
+            return HttpResponse(
+                url=url,
+                status=200,
+                headers={"content-type": "application/json"},
+                body=_json.dumps(
+                    {
+                        "voices": [
+                            {"id": "es_ES-davefx-medium", "name": "DaveFX", "lang": "es-ES"},
+                            {"id": "fr_FR-siwis-medium", "name": "Siwis", "lang": "fr-FR"},
+                        ]
+                    }
+                ).encode("utf-8"),
+                content_type="application/json",
+                charset_hint="utf-8",
+            )
+        payload = _json.loads((body or b"{}").decode("utf-8"))
+        speech_voices.append(payload.get("voice", ""))
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-openedai-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_openedai_http):
+        r1 = client.post(
+            "/api/tts/speak",
+            json={"text": "Hola mundo", "role": "target", "lang": "es", "speed": 1.0},
+        )
+        assert r1.status_code == 200
+        assert speech_voices[-1] == "es_ES-davefx-medium"
+        assert len(voice_calls) == 1
+        assert voice_calls[0][1] == 2.0
+
+        # Repeated auto-mode request for another language reuses application.tts_voices_cache
+        r2 = client.post(
+            "/api/tts/speak",
+            json={"text": "Bonjour", "role": "target", "lang": "fr", "speed": 1.0},
+        )
+        assert r2.status_code == 200
+        assert speech_voices[-1] == "fr_FR-siwis-medium"
+        assert len(voice_calls) == 1
+
+    # 2. Warm cache on custom Kokoro-FastAPI install: pre-warmed via GET /api/tts/voices
+    #    picks custom server-advertised Kokoro voice with zero extra /audio/voices calls.
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "kokoro",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+            "tts_voices": {},
+        },
+    )
+    kokoro_voice_calls = 0
+    kokoro_speech_voices: list[str] = []
+
+    def fake_kokoro_http(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        nonlocal kokoro_voice_calls
+        if url.endswith("/audio/voices"):
+            kokoro_voice_calls += 1
+            return HttpResponse(
+                url=url,
+                status=200,
+                headers={"content-type": "application/json"},
+                body=b'{"voices": ["ef_santa", "af_bella"]}',
+                content_type="application/json",
+                charset_hint="utf-8",
+            )
+        payload = _json.loads((body or b"{}").decode("utf-8"))
+        kokoro_speech_voices.append(payload.get("voice", ""))
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-kokoro-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_kokoro_http):
+        warm = client.get("/api/tts/voices")
+        assert warm.status_code == 200
+        assert kokoro_voice_calls == 1
+
+        speak_res = client.post(
+            "/api/tts/speak",
+            json={"text": "Buenos dias", "role": "target", "lang": "es", "speed": 1.0},
+        )
+        assert speak_res.status_code == 200
+        assert kokoro_speech_voices[-1] == "ef_santa"
+        assert kokoro_voice_calls == 1
+
+
+def test_wave26d_auto_voice_discovery_negative_cache_fallback_and_non_fatal_errors(tmp_path: Path):
+    import json as _json
+
+    client, _app = _make_client(tmp_path)
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "openedai",
+            "tts_base_url": "http://localhost:8000/v1",
+            "tts_model": "tts-1",
+            "tts_voices": {},
+        },
+    )
+
+    voice_hits = 0
+    speech_voices: list[str] = []
+
+    def fake_404_voices_http(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        nonlocal voice_hits
+        if url.endswith("/audio/voices"):
+            voice_hits += 1
+            return HttpResponse(
+                url=url,
+                status=404,
+                headers={"content-type": "application/json"},
+                body=b'{"error": "not found"}',
+                content_type="application/json",
+                charset_hint="utf-8",
+            )
+        payload = _json.loads((body or b"{}").decode("utf-8"))
+        speech_voices.append(payload.get("voice", ""))
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-fallback-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_404_voices_http):
+        r1 = client.post(
+            "/api/tts/speak",
+            json={"text": "Uno", "role": "target", "lang": "es", "speed": 1.0},
+        )
+        assert r1.status_code == 200
+        assert speech_voices[-1] == "alloy"
+        assert voice_hits == 1
+
+        # Negative cache prevents repeated /audio/voices probes on subsequent synthesis
+        r2 = client.post(
+            "/api/tts/speak",
+            json={"text": "Dos", "role": "target", "lang": "es", "speed": 1.0},
+        )
+        assert r2.status_code == 200
+        assert speech_voices[-1] == "alloy"
+        assert voice_hits == 1
+
+    # Unexpected exception inside probe_remote_voices is non-fatal and falls back cleanly
+    with (
+        mock.patch("app.api.routes.tts.probe_remote_voices", side_effect=RuntimeError("probe boom")),
+        mock.patch("app.tts.net.http_request", side_effect=fake_404_voices_http),
+    ):
+        r3 = client.post(
+            "/api/tts/speak",
+            json={"text": "Tres", "role": "target", "lang": "es", "speed": 1.0},
+        )
+        assert r3.status_code == 200
+        assert speech_voices[-1] == "alloy"
+
+
+def test_wave26d_auto_voice_discovery_bypass_and_tts_test_candidate_credentials(tmp_path: Path):
+    import json as _json
+
+    client, _app = _make_client(tmp_path)
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "openedai",
+            "tts_base_url": "http://localhost:8000/v1",
+            "tts_model": "tts-1",
+            "tts_voices": {"en-es": {"target": "saved_es_voice"}},
+        },
+    )
+
+    speech_voices: list[str] = []
+
+    def fake_speech_only_http(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        if url.endswith("/audio/voices"):
+            raise AssertionError(f"unexpected /audio/voices probe for {url}")
+        payload = _json.loads((body or b"{}").decode("utf-8"))
+        speech_voices.append(payload.get("voice", ""))
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-bypass-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    # 1. Explicit voice override and saved mapping must NOT call probe_remote_voices
+    with (
+        mock.patch("app.api.routes.tts.probe_remote_voices", side_effect=AssertionError("should not probe")),
+        mock.patch("app.tts.net.http_request", side_effect=fake_speech_only_http),
+    ):
+        r_override = client.post(
+            "/api/tts/speak",
+            json={"text": "Hola", "role": "target", "lang": "es", "voice": "explicit_voice"},
+        )
+        assert r_override.status_code == 200
+        assert speech_voices[-1] == "explicit_voice"
+
+        r_saved = client.post(
+            "/api/tts/speak",
+            json={"text": "Hola saved", "role": "target", "lang": "es"},
+        )
+        assert r_saved.status_code == 200
+        assert speech_voices[-1] == "saved_es_voice"
+
+        t_override = client.post(
+            "/api/tts/test",
+            json={"provider": "openedai", "base_url": "http://localhost:8000/v1", "voice": "test_explicit"},
+        )
+        assert t_override.status_code == 200
+        assert speech_voices[-1] == "test_explicit"
+
+    # 2. OpenAI provider in auto mode skips remote voice probing
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "openai",
+            "tts_base_url": "https://api.openai.com/v1",
+            "tts_api_key": "sk-test-openai-key",
+            "tts_model": "tts-1",
+            "tts_voices": {},
+        },
+    )
+    with (
+        mock.patch("app.api.routes.tts.probe_remote_voices", side_effect=AssertionError("should not probe openai")),
+        mock.patch("app.tts.net.http_request", side_effect=fake_speech_only_http),
+    ):
+        r_openai = client.post(
+            "/api/tts/speak",
+            json={"text": "Hello OpenAI", "role": "target", "lang": "es"},
+        )
+        assert r_openai.status_code == 200
+        assert speech_voices[-1] == "alloy"
+
+        t_openai = client.post(
+            "/api/tts/test",
+            json={"provider": "openai", "lang": "es"},
+        )
+        assert t_openai.status_code == 200
+        assert speech_voices[-1] == "alloy"
+
+    # 3. /api/tts/test in auto mode discovers voices for both saved and unsaved candidate credentials
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "openedai",
+            "tts_base_url": "http://localhost:8000/v1",
+            "tts_api_key": "",
+            "tts_model": "tts-1",
+            "tts_voices": {},
+        },
+    )
+    seen_voice_requests: list[tuple[str, str]] = []
+    test_speech_voices: list[tuple[str, str]] = []
+
+    def fake_candidate_http(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        auth = (headers or {}).get("Authorization", "")
+        if url.endswith("/audio/voices"):
+            seen_voice_requests.append((url, auth))
+            if "8000" in url:
+                voices_body = {"voices": [{"id": "saved_srv_es", "lang": "es-ES"}]}
+            else:
+                voices_body = {"voices": [{"id": "candidate_srv_de", "lang": "de-DE"}]}
+            return HttpResponse(
+                url=url,
+                status=200,
+                headers={"content-type": "application/json"},
+                body=_json.dumps(voices_body).encode("utf-8"),
+                content_type="application/json",
+                charset_hint="utf-8",
+            )
+        payload = _json.loads((body or b"{}").decode("utf-8"))
+        test_speech_voices.append((url, payload.get("voice", "")))
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-test-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_candidate_http):
+        # Saved credentials
+        t_saved = client.post("/api/tts/test", json={"role": "target", "lang": "es"})
+        assert t_saved.status_code == 200
+        assert test_speech_voices[-1] == ("http://localhost:8000/v1/audio/speech", "saved_srv_es")
+
+        # Unsaved candidate credentials (different custom URL + API key + provider)
+        t_cand = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "openai_compat",
+                "base_url": "http://localhost:9001/v1",
+                "api_key": "sk-candidate-secret",
+                "model": "tts-1",
+                "role": "target",
+                "lang": "de",
+            },
+        )
+        assert t_cand.status_code == 200
+        assert test_speech_voices[-1] == ("http://localhost:9001/v1/audio/speech", "candidate_srv_de")
+        assert seen_voice_requests == [
+            ("http://localhost:8000/v1/audio/voices", ""),
+            ("http://localhost:9001/v1/audio/voices", "Bearer sk-candidate-secret"),
+        ]
+
+
+
 
