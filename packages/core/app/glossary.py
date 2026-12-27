@@ -28,13 +28,34 @@ import re
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .diglot import Article
 from .diglot.models import Span, _reading_from_span
 from .languages import DEFAULT_PAIR, LanguagePair, deterministic_ipa, fold_text, get_pair_or_default
 
-_DONOR_FIELDS = ("reading", "hanja", "ipa", "pronunciation_note")
+if TYPE_CHECKING:
+    from .lexicon import LexiconManager
+
+SURFACE_AID_FIELDS = ("reading", "hanja", "ipa", "pronunciation_note")
+_DONOR_FIELDS = SURFACE_AID_FIELDS
+_SURFACE_PUNCT_STRIP = " \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-«»「」『』()。"
+
+
+def normalize_surface_term(term: str | None) -> str:
+    """Normalize a surface token for exact-surface reading-aid matching."""
+    stripped = (term or "").strip()
+    if not stripped:
+        return ""
+    cleaned = stripped.strip(_SURFACE_PUNCT_STRIP)
+    return (cleaned or stripped).replace("’", "'").lower()
+
+
+def is_exact_surface(surface: str | None, entry_term: str | None) -> bool:
+    """Return True when ``entry_term`` matches the requested ``surface`` form."""
+    norm_surface = normalize_surface_term(surface)
+    norm_entry = normalize_surface_term(entry_term)
+    return bool(norm_surface and norm_entry and norm_surface == norm_entry)
 
 # Words too common to be worth an entry: auto-folded in ``app.languages``.
 _STOP = DEFAULT_PAIR.target.folded_function_words
@@ -103,6 +124,7 @@ class Glossary:
     _compact_keys_cache: frozenset[str] | None = field(default=None, init=False, repr=False, compare=False)
     _entry_count_cache: int | None = field(default=None, init=False, repr=False, compare=False)
     _entry_refcounts: dict[int, int] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _lexicon_enriched: bool = field(default=False, init=False, repr=False, compare=False)
 
     # -- indexing --------------------------------------------------------- #
 
@@ -212,16 +234,24 @@ class Glossary:
             new_refcounts = dict(other._entry_refcounts)
             new_count = other._entry_count_cache
             new_compact = other._compact_keys_cache
+            new_lexicon_enriched = other._lexicon_enriched
         with self._lock:
             self.entries = new_entries
             self._entry_refcounts = new_refcounts
             self._entry_count_cache = new_count
             self._compact_keys_cache = new_compact
+            self._lexicon_enriched = new_lexicon_enriched
 
     # -- building --------------------------------------------------------- #
 
-    def build(self, articles: Iterable[Article], deck: Iterable[dict[str, Any]]) -> Glossary:
-        layered = LayeredGlossary(self.pair)
+    def build(
+        self,
+        articles: Iterable[Article],
+        deck: Iterable[dict[str, Any]],
+        *,
+        lexicons: LexiconManager | None = None,
+    ) -> Glossary:
+        layered = LayeredGlossary(self.pair, lexicons=lexicons)
         layered.sync_corpus(articles)
         layered.rebuild_deck(deck)
         self.replace_from(layered.glossary)
@@ -497,19 +527,31 @@ def _group_donor_fields(group: list[Entry]) -> dict[str, Any]:
     return donors
 
 
-def _compute_donor_overrides(bucket: list[Entry]) -> dict[int, Entry]:
+def _compute_donor_overrides(
+    bucket: list[Entry],
+    extra_donors: Iterable[Entry] | None = None,
+) -> dict[int, Entry]:
     """Compute non-mutating donor-enriched clones for same-surface entries in a ``w:`` bucket."""
     overrides: dict[int, Entry] = {}
     by_surface: dict[str, list[Entry]] = {}
+    real_by_surface: dict[str, list[Entry]] = {}
     for item in bucket:
-        by_surface.setdefault(item.term.strip().lower(), []).append(item)
-    for group in by_surface.values():
+        surface = normalize_surface_term(item.term)
+        by_surface.setdefault(surface, []).append(item)
+        real_by_surface.setdefault(surface, []).append(item)
+    if extra_donors:
+        for donor in extra_donors:
+            surface = normalize_surface_term(donor.term)
+            if surface in real_by_surface:
+                by_surface[surface].append(donor)
+    for surface, real_items in real_by_surface.items():
+        group = by_surface[surface]
         if len(group) <= 1:
             continue
         donors = _group_donor_fields(group)
         if not donors:
             continue
-        for item in group:
+        for item in real_items:
             missing = {
                 field_name: value
                 for field_name, value in donors.items()
@@ -667,11 +709,18 @@ class _DeckLayer:
 class LayeredGlossary:
     """Maintains separate corpus and deck layers and incrementally updates a unified Glossary."""
 
-    def __init__(self, pair: LanguagePair) -> None:
+    def __init__(
+        self,
+        pair: LanguagePair,
+        *,
+        lexicons: LexiconManager | None = None,
+    ) -> None:
         self.pair = pair
+        self._lexicons = lexicons
         self.corpus = _CorpusLayer(pair)
         self.deck = _DeckLayer(pair)
         self.glossary = Glossary(pair=pair)
+        self.glossary._lexicon_enriched = lexicons is not None
         self._donor_overrides: dict[int, Entry] = {}
         self._w_key_raw_ids: dict[str, set[int]] = {}
 
@@ -700,11 +749,64 @@ class LayeredGlossary:
             return keys
         return self.deck.keys_for_entry(raw_id) or []
 
-    def _update_w_key_overrides(self, w_key: str, raw_bucket: list[Entry]) -> set[str]:
+    def _lexicon_donors_by_surface(
+        self, raw_buckets: dict[str, list[Entry]]
+    ) -> dict[str, Entry]:
+        if self._lexicons is None:
+            return {}
+        terms_to_query: list[str] = []
+        seen_surfaces: set[str] = set()
+        for bucket in raw_buckets.values():
+            for item in bucket:
+                if not any(not getattr(item, field_name) for field_name in _DONOR_FIELDS):
+                    continue
+                surface = normalize_surface_term(item.term)
+                if surface and surface not in seen_surfaces:
+                    seen_surfaces.add(surface)
+                    terms_to_query.append(item.term)
+        if not terms_to_query:
+            return {}
+
+        donors_by_surface: dict[str, Entry] = {}
+        pending = terms_to_query
+        while pending:
+            wave: list[str] = []
+            overflow: list[str] = []
+            wave_folded: set[str] = set()
+            for term in pending:
+                folded = self.pair.target.fold(term)
+                if not folded:
+                    continue
+                if folded in wave_folded:
+                    overflow.append(term)
+                else:
+                    wave_folded.add(folded)
+                    wave.append(term)
+            if not wave:
+                break
+            hits = self._lexicons.lookup_many(wave, pair=self.pair)
+            for entry in hits.values():
+                surface = normalize_surface_term(entry.term)
+                if surface in seen_surfaces and surface not in donors_by_surface:
+                    donors_by_surface[surface] = entry
+            pending = overflow
+        return donors_by_surface
+
+    def _update_w_key_overrides(
+        self,
+        w_key: str,
+        raw_bucket: list[Entry],
+        *,
+        extra_donors: list[Entry] | None = None,
+    ) -> set[str]:
         extra_keys: set[str] = set()
         new_raw_ids = {id(item) for item in raw_bucket}
         old_raw_ids = self._w_key_raw_ids.get(w_key, set())
-        new_overrides = _compute_donor_overrides(raw_bucket) if len(raw_bucket) > 1 else {}
+        new_overrides = (
+            _compute_donor_overrides(raw_bucket, extra_donors=extra_donors)
+            if (len(raw_bucket) > 1 or extra_donors)
+            else {}
+        )
 
         for raw_id in old_raw_ids | new_raw_ids:
             prev_override = self._donor_overrides.get(raw_id)
@@ -731,9 +833,24 @@ class LayeredGlossary:
         for w_key in affected_keys:
             if not w_key.startswith("w:"):
                 continue
-            raw_bucket = self._raw_bucket(w_key)
-            raw_buckets_cache[w_key] = raw_bucket
-            extra_keys |= self._update_w_key_overrides(w_key, raw_bucket)
+            raw_buckets_cache[w_key] = self._raw_bucket(w_key)
+
+        donors_by_surface = self._lexicon_donors_by_surface(raw_buckets_cache)
+        for w_key, raw_bucket in raw_buckets_cache.items():
+            extra_donors: list[Entry] = []
+            if donors_by_surface and raw_bucket:
+                seen_donor_surfaces: set[str] = set()
+                for item in raw_bucket:
+                    surface = normalize_surface_term(item.term)
+                    if surface in seen_donor_surfaces:
+                        continue
+                    donor = donors_by_surface.get(surface)
+                    if donor is not None:
+                        seen_donor_surfaces.add(surface)
+                        extra_donors.append(donor)
+            extra_keys |= self._update_w_key_overrides(
+                w_key, raw_bucket, extra_donors=extra_donors or None
+            )
         return raw_buckets_cache, extra_keys
 
     def _assemble_buckets(

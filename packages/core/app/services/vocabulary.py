@@ -7,6 +7,7 @@ from typing import Any
 
 from .. import vocab
 from ..cache_keys import cache_key
+from ..glossary import SURFACE_AID_FIELDS, is_exact_surface
 from ..languages import deterministic_ipa, get_pair_or_default, has_deterministic_ipa
 from ..lexicon import LexiconManager
 from ..library import Library
@@ -73,8 +74,12 @@ def article_lexicon_entries(
     out: dict[str, list[dict[str, Any]]] = {}
     for key, entry in hits.items():
         payload = entry.to_dict()
+        surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
+        exact = is_exact_surface(surface, entry.term) if surface else True
+        if not exact:
+            for field_name in SURFACE_AID_FIELDS:
+                payload.pop(field_name, None)
         if not payload.get("ipa"):
-            surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
             det = deterministic_ipa(surface or entry.term, target.code)
             if det:
                 payload["ipa"] = det
