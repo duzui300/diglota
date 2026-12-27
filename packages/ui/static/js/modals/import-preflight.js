@@ -2,7 +2,7 @@ import { $, announce, clearFieldError, escapeHtml, setFieldError } from '../lib/
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { closeModal } from '../components/overlays.js';
-import { baseCode, baseName, getAvailablePairs, getLanguagePair, pairLabel, targetCode } from '../lib/language.js';
+import { baseCode, baseName, getAllSupportedPairs, getLanguagePair, pairLabel, targetCode } from '../lib/language.js';
 import { findMatchingLanguagePair, primaryLangSubtag } from '../lib/text-utils.js';
 
 export const MAX_TEXT_CHARS = 500_000;
@@ -14,7 +14,7 @@ export { primaryLangSubtag };
 export function findPairById(pairId) {
   const id = String(pairId || '').trim().toLowerCase();
   if (!id) return null;
-  const hit = getAvailablePairs().find((p) => String(p.id || '').toLowerCase() === id);
+  const hit = getAllSupportedPairs().find((p) => String(p.id || '').toLowerCase() === id);
   if (hit) return hit;
   const active = getLanguagePair();
   return active && String(active.id || '').toLowerCase() === id ? active : null;
@@ -28,7 +28,7 @@ function buildLangMismatchHtml(detectedLang) {
   const detectedSubtag = primaryLangSubtag(detectedLang);
   const activeBaseSubtag = primaryLangSubtag(baseCode());
   if (!detectedSubtag || !activeBaseSubtag || detectedSubtag === activeBaseSubtag) return '';
-  const matchingPair = findMatchingLanguagePair(detectedLang, baseCode(), targetCode(), getAvailablePairs());
+  const matchingPair = findMatchingLanguagePair(detectedLang, baseCode(), targetCode(), getAllSupportedPairs());
   const switchBtn = matchingPair
     ? `<button type="button" class="btn sm" data-preflight-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(pairLabel(matchingPair))}</button>`
     : '';

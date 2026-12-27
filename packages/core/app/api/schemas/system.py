@@ -135,6 +135,7 @@ class StatusResponse(BaseModel):
     active_pair: str
     languages: list[LanguagePairSummary]
     profiles: list[LanguageProfileSummary]
+    starter_pairs: list[str] = Field(default_factory=list)
 
 
 class LanguagesResponse(BaseModel):

@@ -2,7 +2,7 @@ import { escapeHtml, shortenText } from '../../lib/dom.js';
 import {
   baseCode,
   baseName,
-  getAvailablePairs,
+  getAllSupportedPairs,
   getLanguagePair,
   pairLabel,
   targetCode,
@@ -12,7 +12,7 @@ import {
 import { statusInfo, store } from '../../lib/state.js';
 import { SHELF_FILTERS, SORT_OPTIONS, sortArticles, sortLabelFor, targetRatioOf } from './query.js';
 
-const BUILT_IN_STARTER_PAIR_IDS = new Set([
+const FALLBACK_STARTER_PAIR_IDS = [
   'en-es',
   'en-fr',
   'en-ja',
@@ -20,7 +20,36 @@ const BUILT_IN_STARTER_PAIR_IDS = new Set([
   'en-de',
   'en-zh',
   'ja-ko',
-]);
+];
+
+function collectStarterPairIds({ starterPairs, articles, status } = {}) {
+  const ids = new Set();
+  const addId = (id) => {
+    const norm = String(id || '').trim().toLowerCase();
+    if (norm) ids.add(norm);
+  };
+  let hasExplicitSource = false;
+  if (Array.isArray(starterPairs)) {
+    starterPairs.forEach(addId);
+    hasExplicitSource = true;
+  } else {
+    const statusObj = status !== undefined ? status : statusInfo;
+    if (Array.isArray(statusObj?.starter_pairs)) {
+      statusObj.starter_pairs.forEach(addId);
+      hasExplicitSource = true;
+    }
+  }
+  if (Array.isArray(articles) && articles.length) {
+    for (const art of articles) {
+      if (art && !art.imported && art.language_pair) addId(art.language_pair);
+    }
+    hasExplicitSource = true;
+  }
+  if (!hasExplicitSource) {
+    FALLBACK_STARTER_PAIR_IDS.forEach(addId);
+  }
+  return ids;
+}
 
 const STARTER_PRESETS_BY_BASE = {
   es: [
@@ -163,20 +192,24 @@ const STARTER_PRESETS_BY_BASE = {
   ],
 };
 
-export function isZeroStarterPair(pair = getLanguagePair()) {
-  const id = String(pair?.id || '').toLowerCase();
-  return Boolean(id) && !BUILT_IN_STARTER_PAIR_IDS.has(id);
+export function isZeroStarterPair(pair = getLanguagePair(), opts = {}) {
+  const id = String(typeof pair === 'string' ? pair : (pair?.id || '')).trim().toLowerCase();
+  if (!id) return false;
+  const starterIds = collectStarterPairIds(opts);
+  return !starterIds.has(id);
 }
 
-export function recommendedStarterPairId(pair = getLanguagePair()) {
+export function recommendedStarterPairId(pair = getLanguagePair(), opts = {}) {
+  const starterIds = collectStarterPairIds(opts);
   const base = String(baseCode(pair) || '').toLowerCase();
   const target = String(targetCode(pair) || '').toLowerCase();
   const reverse = target && base ? `${target}-${base}` : '';
-  if (reverse && BUILT_IN_STARTER_PAIR_IDS.has(reverse)) return reverse;
-  const available = getAvailablePairs() || [];
-  const matching = available.find((p) => BUILT_IN_STARTER_PAIR_IDS.has(String(p?.id || '').toLowerCase())
+  if (reverse && starterIds.has(reverse)) return reverse;
+  const supported = getAllSupportedPairs() || [];
+  const matching = supported.find((p) => starterIds.has(String(p?.id || '').toLowerCase())
     && (p?.base?.code === base || p?.target?.code === target || p?.base?.code === target));
   if (matching?.id) return matching.id;
+  for (const id of starterIds) return id;
   return 'en-es';
 }
 
@@ -380,7 +413,7 @@ export function featuredLessonHtml(article, allRead) {
 }
 
 function starterPairDisplayName(pairId) {
-  const match = (getAvailablePairs() || []).find((p) => String(p?.id || '').toLowerCase() === String(pairId || '').toLowerCase());
+  const match = (getAllSupportedPairs() || []).find((p) => String(p?.id || '').toLowerCase() === String(pairId || '').toLowerCase());
   return match ? pairLabel(match) : pairId;
 }
 
@@ -388,10 +421,11 @@ export function emptyLibraryHtml(data) {
   const pair = getLanguagePair();
   const langLabel = targetName(pair);
   const bName = baseName(pair);
-  const zeroStarter = isZeroStarterPair(pair);
+  const starterOpts = { articles: data?.articles };
+  const zeroStarter = isZeroStarterPair(pair, starterOpts);
   const llmReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
   const presets = starterPresetsForPair(pair);
-  const starterPairId = recommendedStarterPairId(pair);
+  const starterPairId = recommendedStarterPairId(pair, starterOpts);
   const starterPairName = starterPairDisplayName(starterPairId);
 
   const introText = zeroStarter

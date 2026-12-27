@@ -175,6 +175,18 @@ class Library:
         with self._lock:
             return list(self._entries)
 
+    def starter_pair_ids(self) -> list[str]:
+        """Sorted language-pair IDs that have at least one bundled starter corpus lesson."""
+        self._ensure()
+        with self._lock:
+            return sorted(
+                {
+                    str(getattr(entry.article, "language_pair", "") or "").strip().lower()
+                    for entry in self._entries.values()
+                    if not entry.imported and getattr(entry.article, "language_pair", None)
+                }
+            )
+
     def __len__(self) -> int:
         self._ensure()
         with self._lock:
