@@ -71,6 +71,39 @@ describe('Wave 10E: popup.html ARIA & options.html markup invariants', () => {
     assert.match(html, /id="copy-status-msg"[^>]*role="status"/);
     assert.match(html, /per-profile UUID/i);
   });
+
+  it('wraps inline code, uses semantic h2 section headings, and defines forced-colors styles in options.html', () => {
+    const html = fs.readFileSync(path.resolve('packages/extension/options.html'), 'utf8');
+    assert.match(html, /\bcode\s*\{[^}]*overflow-wrap:\s*anywhere;[^}]*word-break:\s*break-word;/s);
+    assert.match(html, /\.field\s+\.field-label\s*\{[^}]*margin-top:\s*0;/s);
+    assert.match(html, /<section class="card" aria-labelledby="ext-id-label">/);
+    assert.match(html, /<h2 class="field-label" id="ext-id-label">Extension ID<\/h2>/);
+    assert.match(html, /<h2 class="field-label" id="diag-heading">Diagnostics\s*<span class="muted" id="diag-count">\(0 events\)<\/span><\/h2>/);
+
+    const fcIdx = html.indexOf('@media (forced-colors: active)');
+    assert.ok(fcIdx >= 0, 'options.html must define @media (forced-colors: active)');
+    const fcBlock = html.slice(fcIdx, html.indexOf('</style>', fcIdx));
+    assert.match(fcBlock, /\.btn\.primary\s*\{[^}]*background:\s*Highlight;[^}]*color:\s*HighlightText;[^}]*forced-color-adjust:\s*none;/s);
+    assert.match(fcBlock, /\.card,\s*code\.id-box,\s*\.diag-item\s*\{[^}]*border-color:\s*CanvasText;/s);
+    assert.match(fcBlock, /\.field input\[aria-invalid="true"\]\s*\{[^}]*border-color:\s*Mark;/s);
+    assert.match(fcBlock, /\.diag-badge\.err\s*\{[^}]*Mark/s);
+  });
+
+  it('unsticks header.head and resets scroll-padding-top on short or narrow viewports in popup.css', () => {
+    const css = fs.readFileSync(path.resolve('packages/extension/popup.css'), 'utf8');
+    assert.match(
+      css,
+      /@media\s*\(max-width:\s*376px\)\s*\{[^}]*\.head\s*\{[^}]*position:\s*static;[^}]*top:\s*auto;/s,
+    );
+    assert.match(
+      css,
+      /@media\s*\(max-width:\s*376px\)\s*\{\s*html,\s*body\s*\{\s*scroll-padding-top:\s*12px;\s*\}\s*\}/,
+    );
+    assert.match(
+      css,
+      /@media\s*\(max-height:\s*500px\)\s*\{[\s\S]*html,\s*body\s*\{\s*scroll-padding-top:\s*12px;\s*\}[\s\S]*\.head\s*\{[^}]*position:\s*static;[^}]*top:\s*auto;/,
+    );
+  });
 });
 
 describe('Wave 10E: vendor/job-card.js in-place patching', () => {
