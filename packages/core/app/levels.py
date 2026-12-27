@@ -9,7 +9,9 @@ naturally without string-replacement hacks.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
+from typing import Any
 
 from .languages import DEFAULT_PAIR, LanguagePair
 
@@ -95,6 +97,20 @@ _LEVEL_TEMPLATES: tuple[Level, ...] = (
         ),
         gloss_rate="rarely, and only for true idioms",
         suggested_ratio=0.60,
+    ),
+    Level(
+        code="C2",
+        name="Mastery",
+        grammar=(
+            "full native-like grammatical mastery, subtle register shifts, and "
+            "nuanced literary or rhetorical constructions."
+        ),
+        vocabulary=(
+            "domain-specific, literary, and culturally nuanced expressions, "
+            "idioms, and precise collocations."
+        ),
+        gloss_rate="almost never, only for obscure or culturally opaque idioms",
+        suggested_ratio=0.68,
     ),
 )
 
@@ -186,33 +202,139 @@ _LEVEL_TEMPLATE_BY_CODE: dict[str, Level] = {
 }
 
 
-def _resolve_level_template(level: Level | str | None) -> Level:
-    if isinstance(level, Level):
-        return _LEVEL_TEMPLATE_BY_CODE.get(level.code, _AUTO_LEVEL_TEMPLATE)
-    if not level:
-        return _AUTO_LEVEL_TEMPLATE
-    raw = str(level).strip()
-    return (
-        _LEVEL_TEMPLATE_BY_CODE.get(raw.lower())
-        or _LEVEL_TEMPLATE_BY_CODE.get(raw.upper())
+@dataclass(frozen=True)
+class ScaleLevel:
+    code: str
+    name: str
+    cefr_band: str
+    rank: int
+
+
+# Declarative proficiency scale registry mapping native codes to CEFR bands and ranks.
+SCALE_REGISTRY: dict[str, tuple[ScaleLevel, ...]] = {
+    "CEFR": (
+        ScaleLevel("A1", "Beginner", "A1", 1),
+        ScaleLevel("A2", "Elementary", "A2", 2),
+        ScaleLevel("B1", "Intermediate", "B1", 3),
+        ScaleLevel("B2", "Upper intermediate", "B2", 4),
+        ScaleLevel("C1", "Advanced", "C1", 5),
+        ScaleLevel("C2", "Mastery", "C2", 6),
+    ),
+    "JLPT": (
+        ScaleLevel("N5", "Beginner", "A1", 1),
+        ScaleLevel("N4", "Elementary", "A2", 2),
+        ScaleLevel("N3", "Intermediate", "B1", 3),
+        ScaleLevel("N2", "Upper intermediate", "B2", 4),
+        ScaleLevel("N1", "Advanced", "C1", 5),
+    ),
+    "TOPIK": (
+        ScaleLevel("TOPIK I-1", "Beginner", "A1", 1),
+        ScaleLevel("TOPIK I-2", "Elementary", "A2", 2),
+        ScaleLevel("TOPIK II-3", "Intermediate", "B1", 3),
+        ScaleLevel("TOPIK II-4", "Upper intermediate", "B2", 4),
+        ScaleLevel("TOPIK II-5", "Advanced", "C1", 5),
+        ScaleLevel("TOPIK II-6", "Mastery", "C2", 6),
+    ),
+    "HSK": (
+        ScaleLevel("HSK 1", "Beginner", "A1", 1),
+        ScaleLevel("HSK 2", "Elementary", "A2", 2),
+        ScaleLevel("HSK 3", "Intermediate", "B1", 3),
+        ScaleLevel("HSK 4", "Upper intermediate", "B2", 4),
+        ScaleLevel("HSK 5", "Advanced", "C1", 5),
+        ScaleLevel("HSK 6", "Mastery", "C2", 6),
+    ),
+}
+
+_COMPACT_RE = re.compile(r"[\s_-]+")
+
+
+def _normalize_level_key(raw: str) -> str:
+    return " ".join(raw.strip().upper().split())
+
+
+def _compact_level_key(raw: str) -> str:
+    return _COMPACT_RE.sub("", raw.strip().upper())
+
+
+def _build_scale_index(specs: tuple[ScaleLevel, ...]) -> tuple[dict[str, ScaleLevel], dict[str, ScaleLevel]]:
+    by_norm = {_normalize_level_key(s.code): s for s in specs}
+    by_compact = {_compact_level_key(s.code): s for s in specs}
+    return by_norm, by_compact
+
+
+_SCALE_INDEX: dict[str, tuple[dict[str, ScaleLevel], dict[str, ScaleLevel]]] = {
+    scale: _build_scale_index(specs) for scale, specs in SCALE_REGISTRY.items()
+}
+
+
+def _lookup_scale_spec(raw: str, pair: LanguagePair) -> ScaleLevel | None:
+    scale = (pair.target.proficiency_scale or "CEFR").strip().upper()
+    norm = _normalize_level_key(raw)
+    compact = _compact_level_key(raw)
+    if scale in _SCALE_INDEX:
+        by_norm, by_compact = _SCALE_INDEX[scale]
+        hit = by_norm.get(norm) or by_compact.get(compact)
+        if hit is not None:
+            return hit
+    profile_levels = pair.target.proficiency_levels or ()
+    for idx, code in enumerate(profile_levels):
+        if _normalize_level_key(code) == norm or _compact_level_key(code) == compact:
+            band = _LEVEL_TEMPLATES[min(idx, len(_LEVEL_TEMPLATES) - 1)]
+            return ScaleLevel(code=code, name=band.name, cefr_band=band.code, rank=idx + 1)
+    return None
+
+
+def validate_profile_level(raw: Any, *, pair: LanguagePair | None = None) -> str | None:
+    """Validate a candidate level code strictly against ``pair.target.proficiency_levels``."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    resolved = pair or DEFAULT_PAIR
+    profile_levels = resolved.target.proficiency_levels or ()
+    norm = _normalize_level_key(raw)
+    compact = _compact_level_key(raw)
+    for code in profile_levels:
+        if _normalize_level_key(code) == norm or _compact_level_key(code) == compact:
+            return code
+    return None
+
+
+def _resolve_level_template(
+    level: Level | str | None, *, pair: LanguagePair | None = None
+) -> tuple[Level, str, str]:
+    raw_code = level.code if isinstance(level, Level) else (str(level).strip() if level else "")
+    if not raw_code or raw_code.lower() == DEFAULT_LEVEL:
+        return _AUTO_LEVEL_TEMPLATE, _AUTO_LEVEL_TEMPLATE.code, _AUTO_LEVEL_TEMPLATE.name
+    if pair is not None:
+        spec = _lookup_scale_spec(raw_code, pair)
+        if spec is not None:
+            band = _LEVEL_TEMPLATE_BY_CODE.get(spec.cefr_band, _AUTO_LEVEL_TEMPLATE)
+            return band, spec.code, spec.name
+    template = (
+        _LEVEL_TEMPLATE_BY_CODE.get(raw_code.lower())
+        or _LEVEL_TEMPLATE_BY_CODE.get(raw_code.upper())
         or _AUTO_LEVEL_TEMPLATE
     )
+    return template, template.code, template.name
 
 
 def level_for(level: Level | str | None, *, pair: LanguagePair | None = None) -> Level:
-    """Return a level adapted to ``pair``'s CEFR guidance or clean language-neutral templates."""
+    """Return a level adapted to ``pair``'s native scale and CEFR guidance."""
     resolved = pair or DEFAULT_PAIR
-    template = _resolve_level_template(level)
+    template, code, name = _resolve_level_template(level, pair=resolved)
     guidance = (resolved.cefr_guidance or {}).get(template.code)
     if guidance:
         return replace(
             template,
+            code=code,
+            name=name,
             grammar=_format_template(guidance.get("grammar", template.grammar), resolved),
             vocabulary=_format_template(guidance.get("vocabulary", template.vocabulary), resolved),
             gloss_rate=_format_template(guidance.get("gloss_rate", template.gloss_rate), resolved),
         )
     return replace(
         template,
+        code=code,
+        name=name,
         grammar=_format_template(template.grammar, resolved),
         vocabulary=_format_template(template.vocabulary, resolved),
         gloss_rate=_format_template(template.gloss_rate, resolved),
@@ -265,11 +387,19 @@ WEAVES: tuple[Weave, ...] = tuple(
 BY_WEAVE: dict[str, Weave] = {weave.code: weave for weave in WEAVES}
 
 
-def resolve_level(code: str | None) -> Level:
-    """Look up a level, falling back to 'auto' for anything unrecognised."""
-    if not code:
-        return BY_CODE[DEFAULT_LEVEL]
-    return BY_CODE.get(code.strip().lower()) or BY_CODE.get(code.strip().upper()) or BY_CODE[DEFAULT_LEVEL]
+def resolve_level(code: str | None, *, pair: LanguagePair | None = None) -> Level:
+    """Look up a level for ``pair``'s proficiency scale, falling back to 'auto'."""
+    if pair is None:
+        if not code:
+            return BY_CODE[DEFAULT_LEVEL]
+        raw = code.strip()
+        return BY_CODE.get(raw.lower()) or BY_CODE.get(raw.upper()) or BY_CODE[DEFAULT_LEVEL]
+    if not code or code.strip().lower() == DEFAULT_LEVEL:
+        return level_for(DEFAULT_LEVEL, pair=pair)
+    spec = _lookup_scale_spec(code, pair)
+    if spec is None:
+        return level_for(DEFAULT_LEVEL, pair=pair)
+    return level_for(spec.code, pair=pair)
 
 
 def clamp_ratio(value: float | None, level: Level) -> float:
@@ -356,7 +486,9 @@ def describe(
 
 def options(*, pair: LanguagePair | None = None) -> dict:
     """The whole taxonomy, for the import dialog to render."""
-    localized_levels = [level_for(level, pair=pair) for level in (*LEVELS, BY_CODE["auto"])]
+    resolved = pair or DEFAULT_PAIR
+    profile_codes = resolved.target.proficiency_levels or tuple(lvl.code for lvl in _LEVEL_TEMPLATES)
+    localized_levels = [level_for(code, pair=resolved) for code in (*profile_codes, DEFAULT_LEVEL)]
     return {
         "levels": [
             {

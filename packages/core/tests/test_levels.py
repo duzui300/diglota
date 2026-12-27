@@ -263,3 +263,257 @@ def test_the_grain_does_not_change_the_amount():
     for _weave in levels.BY_WEAVE:
         assert levels.clamp_ratio(0.45, level) == 0.45
         assert levels.clamp_ratio(None, level) == level.suggested_ratio
+
+
+# ------------------------------------------- native proficiency scales --
+
+
+def test_c2_and_native_scale_resolution_and_normalization():
+    from app.languages import EN_ES_PAIR, EN_JA_PAIR, EN_KO_PAIR, EN_ZH_PAIR
+
+    # C2 works with and without pair
+    assert levels.resolve_level("C2").code == "C2"
+    assert levels.resolve_level("c2", pair=EN_ES_PAIR).code == "C2"
+    assert levels.resolve_level("C2", pair=EN_ES_PAIR).name == "Mastery"
+
+    # Native scales keep native codes, normalize case/spacing, and inherit CEFR band guidance
+    ja_n3 = levels.resolve_level("  n3  ", pair=EN_JA_PAIR)
+    assert ja_n3.code == "N3"
+    assert ja_n3.name == "Intermediate"
+    assert ja_n3.grammar == levels.level_for("B1", pair=EN_JA_PAIR).grammar
+    assert ja_n3.vocabulary == levels.level_for("B1", pair=EN_JA_PAIR).vocabulary
+    assert ja_n3.gloss_rate == levels.level_for("B1", pair=EN_JA_PAIR).gloss_rate
+    assert ja_n3.suggested_ratio == pytest.approx(levels.level_for("B1", pair=EN_JA_PAIR).suggested_ratio)
+
+    ko_t3 = levels.resolve_level("topik  ii-3", pair=EN_KO_PAIR)
+    assert ko_t3.code == "TOPIK II-3"
+    assert ko_t3.grammar == levels.level_for("B1", pair=EN_KO_PAIR).grammar
+    assert levels.resolve_level("TOPIK II 6", pair=EN_KO_PAIR).code == "TOPIK II-6"
+
+    zh_h4 = levels.resolve_level("hsk  4", pair=EN_ZH_PAIR)
+    assert zh_h4.code == "HSK 4"
+    assert zh_h4.grammar == levels.level_for("B2", pair=EN_ZH_PAIR).grammar
+    assert levels.resolve_level("HSK4", pair=EN_ZH_PAIR).code == "HSK 4"
+
+    # Cross-scale codes or missing pair fall back safely to auto
+    assert levels.resolve_level("N3").code == "auto"
+    assert levels.resolve_level("N3", pair=EN_ES_PAIR).code == "auto"
+    assert levels.resolve_level("N3", pair=EN_KO_PAIR).code == "auto"
+    assert levels.resolve_level("B1", pair=EN_JA_PAIR).code == "auto"
+
+    # Passing a native Level instance through describe/level_for preserves its native code
+    desc = levels.describe(ja_n3, ja_n3.suggested_ratio, pair=EN_JA_PAIR)
+    assert "Japanese" in desc
+    assert "Intermediate" in desc
+
+
+def test_options_emits_native_proficiency_scales_for_each_pair():
+    from app.languages import EN_ES_PAIR, EN_JA_PAIR, EN_KO_PAIR, EN_ZH_PAIR
+
+    assert [lvl["code"] for lvl in levels.options(pair=EN_JA_PAIR)["levels"]] == [
+        "N5", "N4", "N3", "N2", "N1", "auto",
+    ]
+    assert [lvl["code"] for lvl in levels.options(pair=EN_KO_PAIR)["levels"]] == [
+        "TOPIK I-1", "TOPIK I-2", "TOPIK II-3", "TOPIK II-4", "TOPIK II-5", "TOPIK II-6", "auto",
+    ]
+    assert [lvl["code"] for lvl in levels.options(pair=EN_ZH_PAIR)["levels"]] == [
+        "HSK 1", "HSK 2", "HSK 3", "HSK 4", "HSK 5", "HSK 6", "auto",
+    ]
+    assert [lvl["code"] for lvl in levels.options(pair=EN_ES_PAIR)["levels"]] == [
+        "A1", "A2", "B1", "B2", "C1", "auto",
+    ]
+
+
+def test_validate_profile_level_strictly_validates_against_target_profile():
+    from app.languages import EN_JA_PAIR, EN_KO_PAIR, EN_ZH_PAIR
+
+    assert levels.validate_profile_level("n3", pair=EN_JA_PAIR) == "N3"
+    assert levels.validate_profile_level("topik  ii-4", pair=EN_KO_PAIR) == "TOPIK II-4"
+    assert levels.validate_profile_level("hsk4", pair=EN_ZH_PAIR) == "HSK 4"
+
+    # Rejects cross-scale, unknown, empty, or non-string values
+    assert levels.validate_profile_level("B1", pair=EN_JA_PAIR) is None
+    assert levels.validate_profile_level("N9", pair=EN_JA_PAIR) is None
+    assert levels.validate_profile_level("intermediate", pair=EN_ZH_PAIR) is None
+    assert levels.validate_profile_level("", pair=EN_KO_PAIR) is None
+    assert levels.validate_profile_level(None, pair=EN_KO_PAIR) is None
+    assert levels.validate_profile_level(4, pair=EN_ZH_PAIR) is None
+
+
+def test_import_api_routes_and_service_handle_native_scales(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.api import create_app
+    from app.config import Settings
+    from app.runtime import App
+
+    settings = Settings(corpus_dir=tmp_path / "corpus", data_dir=tmp_path / "data")
+    app_state = App(settings)
+    client = TestClient(create_app(app_state))
+
+    for pair_id, expected_codes, sample_level in (
+        ("en-ja", ["N5", "N4", "N3", "N2", "N1", "auto"], "N3"),
+        ("en-ko", ["TOPIK I-1", "TOPIK I-2", "TOPIK II-3", "TOPIK II-4", "TOPIK II-5", "TOPIK II-6", "auto"], "TOPIK II-3"),
+        ("en-zh", ["HSK 1", "HSK 2", "HSK 3", "HSK 4", "HSK 5", "HSK 6", "auto"], "HSK 4"),
+        ("en-es", ["A1", "A2", "B1", "B2", "C1", "auto"], "B2"),
+    ):
+        switch_res = client.post(
+            "/api/import/pair",
+            json={"active_pair": pair_id, "level": sample_level},
+        )
+        assert switch_res.status_code == 200
+        body = switch_res.json()
+        assert [lvl["code"] for lvl in body["options"]["levels"]] == expected_codes
+        assert body["preview"]["level"] == sample_level
+
+        opts_res = client.get("/api/import/options")
+        assert opts_res.status_code == 200
+        assert [lvl["code"] for lvl in opts_res.json()["levels"]] == expected_codes
+
+        prev_res = client.post("/api/import/preview", json={"level": sample_level})
+        assert prev_res.status_code == 200
+        assert prev_res.json()["level"] == sample_level
+
+
+def test_import_service_start_import_resolves_native_level_with_pair(tmp_path):
+    from app.config import Settings
+    from app.runtime import App
+    from app.services.imports import ImportService
+
+    settings = Settings(corpus_dir=tmp_path / "corpus", data_dir=tmp_path / "data")
+    application = App(settings)
+
+    submitted: list[dict] = []
+
+    class FakeJobs:
+        active = 1
+
+        def submit(self, **kwargs):
+            submitted.append(kwargs)
+            return type("FakeJob", (), {"id": "j1", "status": "queued"})()
+
+    service = ImportService(
+        settings=settings,
+        store=application.store,
+        library=application.library,
+        jobs=FakeJobs(),  # type: ignore[arg-type]
+        weave_cache=application.weave_cache,
+        get_active_pair=lambda: application.active_pair,
+        get_weave_tutor=lambda: object(),  # type: ignore[return-value]
+    )
+    service.start_import(
+        None,
+        "Tokyo Walk",
+        level="n3",
+        ratio=None,
+        weave="chunk",
+        text="Walking through a quiet neighborhood in Tokyo at dusk.",
+        language_pair="en-ja",
+    )
+    assert len(submitted) == 1
+    assert submitted[0]["language_pair"] == "en-ja"
+    assert submitted[0]["retry_params"]["level"] == "N3"
+    assert "N3," in submitted[0]["title"]
+
+
+def test_choose_focus_vocabulary_and_pipeline_persist_inferred_native_level(tmp_path):
+    from app import ingest
+    from app.config import Settings
+    from app.languages import EN_JA_PAIR, EN_ZH_PAIR
+    from app.llm import LLMResult
+
+    class FakeClient:
+        model = "fake-model"
+        is_local = False
+
+        def __init__(self, returned_level: str, woven_text: str) -> None:
+            self.returned_level = returned_level
+            self.woven_text = woven_text
+
+        def complete_json(self, prompt: str, **kwargs):
+            if '"items"' in prompt:
+                return (
+                    {
+                        "items": [
+                            {"target": "茶馆", "gloss": "teahouse", "kind": "noun", "why": "central"},
+                            {"target": "市场", "gloss": "market", "kind": "noun", "why": "common"},
+                        ],
+                        "level": self.returned_level,
+                    },
+                    LLMResult(text="{}"),
+                )
+            return (
+                {
+                    "vocab": [{"term": "茶馆", "gloss": "teahouse", "examples": ["老茶馆 (old teahouse)"]}],
+                    "grammar": [{"title": "Measure words", "example": "茶馆", "explanation": "Basic usage."}],
+                },
+                LLMResult(text="{}"),
+            )
+
+        def complete(self, prompt: str, **kwargs):
+            return LLMResult(text=self.woven_text)
+
+    # Direct choose_focus_vocabulary validation
+    valid_focus = ingest.choose_focus_vocabulary(
+        FakeClient("hsk 4", ""), title="Tea", text="The quiet teahouse opens at dawn.", pair=EN_ZH_PAIR
+    )
+    assert isinstance(valid_focus, list)
+    assert valid_focus.inferred_level == "HSK 4"
+
+    invalid_focus = ingest.choose_focus_vocabulary(
+        FakeClient("B2", ""), title="Tea", text="The quiet teahouse opens at dawn.", pair=EN_ZH_PAIR
+    )
+    assert invalid_focus.inferred_level is None
+
+    # Full pipeline with level="auto" persists validated native level
+    source_text = (
+        "Morning Tea\n\n"
+        + ("Every morning the neighborhood wakes slowly around the quiet wooden teahouse near the river. " * 6)
+    )
+    woven_zh = (
+        "Every morning the neighborhood wakes slowly around the quiet **茶馆** (*teahouse*) near the **市场** (*market*). "
+        "在老茶馆里，人们喝茶聊天，享受安静的早晨时光。 "
+        "Neighbors gather with warm cups before the busy streets fill with bicycles and voices."
+    )
+    settings = Settings(corpus_dir=tmp_path / "c1", data_dir=tmp_path / "d1")
+    report_valid = ingest.import_article(
+        text=source_text,
+        settings=settings,
+        tutor=FakeClient("hsk 4", woven_zh),
+        level_code="auto",
+        pair=EN_ZH_PAIR,
+        min_words=10,
+    )
+    assert report_valid["level"] == "HSK 4"
+    assert report_valid["level_estimated"] is True
+
+    # Invalid LLM-inferred level falls back to None rather than storing unvalidated text
+    settings_invalid = Settings(corpus_dir=tmp_path / "c2", data_dir=tmp_path / "d2")
+    report_invalid = ingest.import_article(
+        text=source_text,
+        settings=settings_invalid,
+        tutor=FakeClient("NOT A REAL LEVEL", woven_zh),
+        level_code="auto",
+        pair=EN_ZH_PAIR,
+        min_words=10,
+    )
+    assert report_invalid["level"] is None
+
+    # Explicit native level on en-ja persists N3
+    woven_ja = (
+        "Every morning the neighborhood wakes slowly around the quiet **茶館** (*teahouse*) near the **市場** (*market*). "
+        "朝の静かな通りで人々が集まり、温かいお茶を飲みながら話します。 "
+        "Neighbors gather with warm cups before the busy streets fill with bicycles and voices."
+    )
+    settings_ja = Settings(corpus_dir=tmp_path / "c3", data_dir=tmp_path / "d3")
+    report_ja = ingest.import_article(
+        text=source_text,
+        settings=settings_ja,
+        tutor=FakeClient("N5", woven_ja),
+        level_code="N3",
+        pair=EN_JA_PAIR,
+        min_words=10,
+    )
+    assert report_ja["level"] == "N3"
+    assert report_ja["requested"]["level"] == "N3"
+    assert report_ja["level_estimated"] is False

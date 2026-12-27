@@ -263,11 +263,11 @@ class ImportService:
     ) -> Job:
         if self._get_weave_tutor() is None:
             raise LLMError("the weave model is not configured")
-        chosen = resolve_level(level)
-        grain = resolve_weave(weave)
-        amount = clamp_ratio(ratio, chosen)
         clean_pair = (language_pair or "").strip()
         pair = get_pair(clean_pair) if clean_pair else self._get_active_pair()
+        chosen = resolve_level(level, pair=pair)
+        grain = resolve_weave(weave)
+        amount = clamp_ratio(ratio, chosen)
 
         def work(progress: Any) -> Any:
             tutor = self._get_weave_tutor()
