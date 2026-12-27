@@ -32,6 +32,11 @@ _DE_NON_PREFIX_STARTS = (
     "berg", "bess", "bett", "gegen", "gestern", "geld", "gelb", "gern", "erde",
 )
 _DE_NON_PREFIX_EXACT = frozenset({"erste", "ersten", "erster", "erstes", "erstens", "erstmal"})
+_DE_VALID_CONSONANT_ONSETS = frozenset({
+    "bl", "br", "ch", "cl", "cr", "dr", "fl", "fr", "gl", "gn", "gr",
+    "kl", "kn", "kr", "pf", "ph", "pl", "pr", "ps", "sc", "sk", "sl",
+    "sm", "sn", "sp", "st", "sw", "sz", "th", "tr", "tw", "wr", "zw",
+})
 _DE_SCHEN_DIMINUTIVES = (
     "häuschen", "häuschens", "mäuschen", "mäuschens", "gläschen", "gläschens",
     "röschen", "röschens", "döschen", "döschens", "näschen", "näschens",
@@ -231,7 +236,7 @@ def _match_de_diminutive(word: str, i: int, rem: str) -> tuple[str, int] | None:
     """Match German ``-s+chen`` diminutives before unconditional ``sch`` -> ``ʃ``."""
     if i > 0 and rem in ("sschen", "sschens"):
         return ("sçən", 6) if rem == "sschen" else ("sçəns", 7)
-    if i >= 3 and rem in ("schen", "schens") and word.endswith(_DE_SCHEN_DIMINUTIVES):
+    if i >= 2 and rem in ("schen", "schens") and word.endswith(_DE_SCHEN_DIMINUTIVES):
         return ("sçən", 5) if rem == "schen" else ("sçəns", 6)
     return None
 
@@ -354,7 +359,7 @@ def _is_valid_de_prefix_split(word: str, rest: str) -> bool:
     if not any(c in _DE_VOWELS for c in rest):
         return False
     if len(rest) >= 2 and rest[0] not in _DE_VOWELS and rest[1] not in _DE_VOWELS:
-        if rest[0] == rest[1] or rest[0] == "r":
+        if rest[:2] not in _DE_VALID_CONSONANT_ONSETS:
             return False
     return True
 

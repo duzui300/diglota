@@ -1107,7 +1107,16 @@ def test_french_pronunciation_notes_and_lexicon_hygiene() -> None:
         # -s+chen diminutives & stressed e in bequem
         ("bisschen", ("ˈbɪsçən",)),
         ("Häuschen", ("ˈhɔʏsçən",)),
+        ("Röschen", ("sçən",)),
+        ("Döschen", ("sçən",)),
+        ("Näschen", ("sçən",)),
+        ("Höschen", ("sçən",)),
         ("bequem", ("bəˈkveːm",)),
+        # Non-prefix words with impossible 2-consonant remainder onsets (nt, ns, lt)
+        ("ernten", ("ˈɛɐntən",)),
+        ("Ernte", ("ˈɛɐntə",)),
+        ("ernsthaft", ("ˈɛɐnst",)),
+        ("gelten", ("ˈɡɛltən",)),
     ],
 )
 def test_german_to_ipa_audited_fixes(word: str, expected_substrings: tuple[str, ...]) -> None:
