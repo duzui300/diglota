@@ -5,12 +5,14 @@
 
 import { logWarn } from './diag.js';
 import {
-  DEFAULT_BROWSER_NEURAL_MODEL,
-  KOKORO_BROWSER_VOICES,
   isBrowserNeuralSupported,
-  isKokoroLangSupported,
   synthesizeBrowserNeural,
 } from './browser-neural-tts.js';
+import {
+  DEFAULT_BROWSER_NEURAL_MODEL,
+  KOKORO_BROWSER_VOICES,
+  isKokoroLangSupported,
+} from './kokoro-catalog.js';
 import {
   baseCode,
   getLanguagePair,
@@ -21,11 +23,12 @@ import {
   targetCode,
   ttsRateFor,
 } from './language.js';
-import { pickVoice, resolveSpeakRole } from './speech-web.js';
+import { resolveSpeakRole } from './speech-text.js';
 
 const MAX_PREFETCH_ENTRIES = 6;
 
 let speechPairGetter = () => getLanguagePair();
+let voiceRefreshHook = () => {};
 let fallbackWarned = false;
 
 let activeAudio = null;
@@ -55,6 +58,10 @@ let snippetTtsController = null;
 
 export function registerNeuralSpeechPairGetter(fn) {
   speechPairGetter = typeof fn === 'function' ? fn : () => getLanguagePair();
+}
+
+export function registerNeuralVoiceRefreshHook(fn) {
+  voiceRefreshHook = typeof fn === 'function' ? fn : () => {};
 }
 
 function currentPair(pair = null) {
@@ -185,7 +192,7 @@ export function updateTtsConfig(config) {
     fallbackWarned = false;
     clearPrefetchCache();
   }
-  pickVoice();
+  voiceRefreshHook();
   return { config: getTtsConfig(), providerChanged, configChanged };
 }
 

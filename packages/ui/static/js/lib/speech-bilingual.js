@@ -121,6 +121,8 @@ export function speak(text, roleOrOptions = 'target') {
     onStart: opts.onStart,
     onEnd: opts.onEnd,
     onError: opts.onError,
+    onNotifyError: (msg) => toast(msg, 'err'),
+    onMissingVoice: (msg) => toast(msg),
     startupTimeoutMs: opts.startupTimeoutMs,
     silentOnAutoplayBlock: Boolean(opts.silentOnAutoplayBlock),
   };

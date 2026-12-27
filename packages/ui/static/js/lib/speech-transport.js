@@ -144,7 +144,12 @@ export async function speakWithFallback({
   safeInvokeHook(onFallbackToWebSpeech, 'TTS fallback hook failed');
 
   if (!useChunkedWebSpeech) {
-    speakViaWebSpeech(text, role, rate, isValid, { ...(webSpeechOpts || {}), pair: effectivePair });
+    speakViaWebSpeech(text, role, rate, isValid, {
+      onNotifyError: (msg) => toast(msg, 'err'),
+      onMissingVoice: (msg) => toast(msg),
+      ...(webSpeechOpts || {}),
+      pair: effectivePair,
+    });
     return { status: 'ok' };
   }
 
