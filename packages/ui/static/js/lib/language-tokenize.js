@@ -186,6 +186,53 @@ export function splitTargetTokens(text, pair = getLanguagePair()) {
   return mapRawTokens(raw.split(/(\s+)/));
 }
 
+export function tokensFromOffsets(text, offsets, runOffset = 0, runLength = null) {
+  if (!Array.isArray(offsets)) return null;
+  const raw = String(text ?? '');
+  if (
+    runOffset === 0
+    && offsets.length > 0
+    && typeof offsets[0] === 'object'
+    && offsets[0] !== null
+    && !Array.isArray(offsets[0])
+    && 'text' in offsets[0]
+    && 'isWord' in offsets[0]
+  ) {
+    return offsets;
+  }
+  const len = Number.isFinite(runLength) ? Math.max(0, Math.trunc(runLength)) : raw.length;
+  const valid = [];
+  for (const entry of offsets) {
+    const rawStart = Array.isArray(entry) ? Number(entry[0]) : Number(entry?.start);
+    const rawEnd = Array.isArray(entry) ? Number(entry[1]) : Number(entry?.end);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue;
+    const relStart = Math.trunc(rawStart) - runOffset;
+    const relEnd = Math.trunc(rawEnd) - runOffset;
+    if (relEnd <= 0 || relStart >= len) continue;
+    const start = Math.max(0, relStart);
+    const end = Math.min(len, relEnd);
+    if (end > start) valid.push([start, end]);
+  }
+  valid.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  const out = [];
+  let cursor = 0;
+  for (const [start, end] of valid) {
+    if (start < cursor) continue;
+    if (start > cursor) {
+      out.push({ text: raw.slice(cursor, start), isWord: false, word: '' });
+    }
+    const slice = raw.slice(start, end);
+    const clean = slice.replace(TRIM_PUNCT_RE, '');
+    out.push({ text: slice, isWord: Boolean(clean), word: clean });
+    cursor = end;
+  }
+  if (cursor < raw.length) {
+    out.push({ text: raw.slice(cursor), isWord: false, word: '' });
+  }
+  return out;
+}
+
 export function tokenizeWords(text, role = 'target', pair = getLanguagePair()) {
   const profile = ttsProfile(role, pair);
   const raw = String(text ?? '');
@@ -205,7 +252,12 @@ export function tokenizeWords(text, role = 'target', pair = getLanguagePair()) {
       .map((part) => part.replace(TRIM_PUNCT_RE, ''))
       .filter(Boolean);
   }
-  return raw.split(/[\s/,(]+/)
+  if (profile?.script === 'hangul' || HANGUL_CHAR_RE.test(raw) || NON_SPACED_CHAR_RE.test(raw)) {
+    return (raw.match(MIXED_SCRIPT_TOKEN_RE) || [])
+      .map((part) => part.replace(TRIM_PUNCT_RE, ''))
+      .filter(Boolean);
+  }
+  return raw.split(/[\s/,(。、！？]+/)
     .map((w) => w.replace(TRIM_PUNCT_RE, ''))
     .filter(Boolean);
 }

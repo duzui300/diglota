@@ -176,7 +176,7 @@ function stripKanaSuffixes(text, rules) {
       if (godanASuffixes.has(suffix)) rows += godanARow;
       if (rows && candidate.length >= 2 && rows.includes(candidate[candidate.length - 1])) {
         const trimmed = candidate.slice(0, -1);
-        if (KANJI_CHAR_RE.test(trimmed)) {
+        if (KANJI_CHAR_RE.test(trimmed) || (suffix.length >= 2 && trimmed.length >= 2)) {
           return { trimmed, stripped: true };
         }
       }

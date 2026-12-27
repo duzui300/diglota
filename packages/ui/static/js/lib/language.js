@@ -77,4 +77,5 @@ export {
   splitSentencePieces,
   splitTargetTokens,
   tokenizeWords,
+  tokensFromOffsets,
 } from './language-tokenize.js';

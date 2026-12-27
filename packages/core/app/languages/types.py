@@ -170,14 +170,8 @@ class LanguageProfile:
         object.__setattr__(self, "_word_re", re.compile(self.word_pattern))
         object.__setattr__(self, "_sentence_end_re", re.compile(self.sentence_end_pattern))
         object.__setattr__(self, "_abbrev_re", _build_abbrev_re(self.abbreviations))
-        object.__setattr__(
-            self, "_folded_stopwords", frozenset(self.fold(w) for w in self.stopwords if w)
-        )
-        object.__setattr__(
-            self,
-            "_folded_function_words",
-            frozenset(self.fold(w) for w in self.function_words if w),
-        )
+        object.__setattr__(self, "_folded_stopwords", frozenset(self.fold(w) for w in self.stopwords if w))
+        object.__setattr__(self, "_folded_function_words", frozenset(self.fold(w) for w in self.function_words if w))
 
     @property
     def word_re(self) -> re.Pattern[str]:
@@ -227,6 +221,10 @@ class LanguageProfile:
             matches.append(TokenMatch(token, pos, end))
             cursor = end
         return matches
+
+    def token_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return canonical ``(start, end)`` character offsets for tokens in ``text``."""
+        return [match.span() for match in self.word_matches(text)]
 
     def split_sentences(self, text: str) -> list[str]:
         """Split ``text`` into sentences using this profile's punctuation and abbreviations."""
