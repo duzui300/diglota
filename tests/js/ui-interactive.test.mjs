@@ -1591,9 +1591,6 @@ describe('modals/import-preflight.js renderPreflightResult and renderPreflightEr
     const switchBtn = makeEl('switch-btn', { dataset: { preflightSwitchPair: 'fr-es' } });
     const dupLink = makeEl('dup-link');
     const pasteBtn = makeEl('import-preflight-paste');
-    const pairSelect = makeEl('import-pair-select');
-    let changeDispatched = false;
-    pairSelect.dispatchEvent = () => { changeDispatched = true; };
     const srcInput = makeEl('import-source-url');
     const textInput = makeEl('import-text');
     const srLive = makeEl('sr-live');
@@ -1607,7 +1604,6 @@ describe('modals/import-preflight.js renderPreflightResult and renderPreflightEr
 
     const byId = new Map([
       ['#import-link-preflight', linkHost],
-      ['#import-pair-select', pairSelect],
       ['#import-source-url', srcInput],
       ['#import-text', textInput],
       ['#sr-live', srLive],
@@ -1624,6 +1620,7 @@ describe('modals/import-preflight.js renderPreflightResult and renderPreflightEr
       renderPreflightResult('link', null);
       assert.equal(linkHost.innerHTML, '');
 
+      const switchedPairs = [];
       renderPreflightResult('link', {
         title: 'French Article',
         words: 300,
@@ -1632,12 +1629,13 @@ describe('modals/import-preflight.js renderPreflightResult and renderPreflightEr
         excerpt: 'Bonjour tout le monde',
         warnings: ['Paywall trimmed'],
         duplicate: { slug: 'old-slug', title: 'Old Copy' },
+      }, {
+        onSwitchPair: (pairId) => switchedPairs.push(pairId),
       });
       assert.match(linkHost.innerHTML, /French Article/);
       assert.match(linkHost.innerHTML, /Already in your library/);
       switchBtn.dispatch('click');
-      assert.equal(pairSelect.value, 'fr-es');
-      assert.equal(changeDispatched, true);
+      assert.deepEqual(switchedPairs, ['fr-es']);
       dupLink.dispatch('click');
 
       let appliedMode = '';

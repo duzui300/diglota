@@ -5,14 +5,17 @@ import { api } from '../lib/api.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
 import {
+  findPairById,
   getLanguagePair,
   pairLabel,
   resolveLanguagePair,
   targetName,
   targetTextAttrs,
 } from '../lib/language.js';
+import { buildShareWarnings } from '../lib/share-warnings.js';
 import { closeModal, openModal } from '../components/overlays.js';
-import { findPairById } from './import-preflight.js';
+
+export { buildShareWarnings };
 
 function extractDispositionFilename(header, fallback) {
   const raw = String(header || '');
@@ -148,23 +151,6 @@ function buildShareProvenance(share) {
   if (share.created) parts.push(`on ${escapeHtml(share.created)}`);
   if (share.origin) parts.push(escapeHtml(share.origin));
   return parts.length ? `${parts.join(' ')}.` : 'Ready to add to your library.';
-}
-
-export function buildShareWarnings(report, { isCrossPair, lessonPairName, activePair }) {
-  const warnings = [];
-  if (isCrossPair) {
-    warnings.push(`<div class="import-lang-mismatch"><span>This lesson is for <strong>${escapeHtml(lessonPairName)}</strong>, while your active pair is <strong>${escapeHtml(pairLabel(activePair))}</strong>. Import &amp; switch so it appears in your library immediately.</span></div>`);
-  }
-  if (report.intact === false) {
-    warnings.push('<div class="share-warning">This lesson was edited after export. You can still read and import it normally.</div>');
-  }
-  if (report.duplicate) {
-    warnings.push(`<div class="panel duplicate">
-      <h3>Already in your library</h3>
-      <p class="panel-sub">Matches <a href="#/read/${encodeURIComponent(report.duplicate.slug)}">${escapeHtml(report.duplicate.title)}</a>.
-      Importing will add a second copy.</p></div>`);
-  }
-  return warnings.join('');
 }
 
 export function buildShareTeachesHtml(teaches, lessonPair = null) {
