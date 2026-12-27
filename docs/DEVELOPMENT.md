@@ -38,9 +38,9 @@ Copy `.env.example` to `.env` for machine-level defaults. Every variable is opti
 | `WEAVE_LLM_MODEL` | *(empty)* | Optional model name for lesson weaving. |
 | `DIGLOT_CORPUS` | `./corpus` | Directory of curated Markdown lessons. |
 | `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `tts_cache/`, `backups/`, and logs. |
-| `DIGLOT_LEXICONS` | `./lexicons` | Directory of 42 prebuilt offline SQLite lexicons (`*.db` for all ordered combinations of the 7 language profiles). |
+| `DIGLOT_LEXICONS` | `./lexicons` | Directory of 42 prebuilt offline SQLite lexicons (`*.db` for all ordered combinations of the 7 starter-corpus language profiles). |
 | `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound URL fetching. Empty connects directly. |
-| `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, any of the 42 composed pairs, or aliases such as `jp-kr`). |
+| `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, any of the 110 composed pairs across the 11 profiles, or aliases such as `jp-kr`). |
 | `TTS_PROVIDER` | `browser` | Active TTS provider (`browser`, `browser_neural`, `kokoro`, `openedai`, `openai`, `openai_compat`). Configurable in **Settings**. |
 | `TTS_BASE_URL` | *(empty)* | Optional OpenAI-compatible TTS endpoint base URL (such as Kokoro or OpenedAI Speech). |
 | `TTS_API_KEY` | *(empty)* | Optional API key for the TTS endpoint (optional for localhost and private LAN endpoints). |

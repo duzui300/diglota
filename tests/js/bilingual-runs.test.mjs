@@ -228,6 +228,15 @@ describe('bilingual-runs.js unified run extraction', () => {
     assert.equal(joinRunText('「', '東京', 'target', EN_JA_PAIR), '「東京');
     assert.equal(joinRunText('「東京', '」', 'target', EN_JA_PAIR), '「東京」');
     assert.equal(joinRunText('今天', '去公园', 'target', EN_ZH_PAIR), '今天去公园');
+
+    // Arabic and Indic closing punctuation attach without a leading space
+    assert.equal(CLOSING_PUNCT_RE.test('؟'), true);
+    assert.equal(CLOSING_PUNCT_RE.test('،'), true);
+    assert.equal(CLOSING_PUNCT_RE.test('؛'), true);
+    assert.equal(CLOSING_PUNCT_RE.test('।'), true);
+    assert.equal(joinRunText('مرحبا', '؟', 'target', EN_ES_PAIR), 'مرحبا؟');
+    assert.equal(joinRunText('مرحبا', '،', 'target', EN_ES_PAIR), 'مرحبا،');
+    assert.equal(joinRunText('नमस्ते', '।', 'target', EN_ES_PAIR), 'नमस्ते।');
   });
 
   it('extractSelectionBilingual handles CJK, opening/closing punctuation, and STRIP_AID_SELECTOR stripping', () => {
