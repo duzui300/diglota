@@ -226,7 +226,34 @@ export function createPopupController({
     });
   }
 
-  const jobsCtrl = createPopupJobsController({ state, doc, sendBg, moveFocusIfLost });
+  function handleSwitchToPaste({ title = '', text = '' } = {}) {
+    const titleInput = query('#clip-title');
+    if (titleInput && title) {
+      titleInput.value = title;
+      if (titleInput.dataset) titleInput.dataset.edited = '1';
+    }
+    const clipText = query('#clip-text');
+    if (clipText && text) {
+      clipText.value = text;
+      if (clipText.dataset) clipText.dataset.edited = '1';
+    }
+    captureCtrl.setMode('edit');
+    updateSubmitEnabled();
+    if (clipText && typeof clipText.focus === 'function') {
+      clipText.focus();
+    }
+    const reduced = Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    query('#capture-section')?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+  }
+
+  const jobsCtrl = createPopupJobsController({
+    state,
+    doc,
+    sendBg,
+    moveFocusIfLost,
+    onSwitchToPaste: handleSwitchToPaste,
+    submitImportAndTrackImpl,
+  });
 
   function onStatusRefreshed({ initialPreview = null } = {}) {
     const modeTag = state.status?.mode || 'web';
@@ -554,6 +581,8 @@ export function createPopupController({
     handleSwapPair: pairCtrl.handleSwapPair,
     handlePairChange: pairCtrl.handlePairChange,
     renderJobs: jobsCtrl.renderJobs,
+    triggerRetryJob: jobsCtrl.triggerRetryJob,
+    triggerSwitchToPaste: jobsCtrl.triggerSwitchToPaste,
     stopPopupPolling: jobsCtrl.stopPopupPolling,
   };
 }

@@ -279,6 +279,30 @@ export function createPopupPairController({
     renderPairSelector();
   }
 
+  function clearStaleDuplicateNotice() {
+    if (state.inspect && typeof state.inspect === 'object' && state.inspect.duplicate) {
+      state.inspect = { ...state.inspect, duplicate: null };
+    }
+    state.lastAnnouncements?.delete('clip-duplicate');
+    const warningsEl = query('#clip-warnings');
+    if (!warningsEl) return;
+    const dupEl = query('.clip-duplicate-notice', warningsEl);
+    if (dupEl && typeof dupEl.remove === 'function') {
+      dupEl.remove();
+      if (!String(warningsEl.innerHTML || '').trim()) {
+        warningsEl.hidden = true;
+      }
+    } else if (typeof warningsEl.innerHTML === 'string' && warningsEl.innerHTML.includes('clip-duplicate-notice')) {
+      warningsEl.innerHTML = warningsEl.innerHTML.replace(
+        /<div class="clip-duplicate-notice">[\s\S]*?<\/div>/g,
+        '',
+      );
+      if (!warningsEl.innerHTML.trim()) {
+        warningsEl.hidden = true;
+      }
+    }
+  }
+
   async function handlePairChange(pairId, { source = 'base' } = {}) {
     if (!state.api || !pairId) return;
     const baseSelect = query('#clip-pair-base');
@@ -286,7 +310,6 @@ export function createPopupPairController({
     const swapBtn = query('#clip-pair-swap');
     const pairControls = [baseSelect, targetSelect, swapBtn].filter(Boolean);
     const focusIntent = captureFocusIntent(source, { baseSelect, targetSelect, swapBtn });
-    const prevBase = resolveActiveCodes(state.status).activeBase;
 
     for (const ctrl of pairControls) ctrl.disabled = true;
     let shouldInspect = false;
@@ -295,12 +318,10 @@ export function createPopupPairController({
       renderPairSelector();
       onStatusRefreshed({ initialPreview });
 
-      const nextBase = resolveActiveCodes(state.status).activeBase;
       if (state.mode === 'edit') {
         renderLangMismatch(null);
-      } else if (prevBase && nextBase && prevBase === nextBase && state.inspect?.ok) {
-        renderLangMismatch(state.inspect);
       } else {
+        clearStaleDuplicateNotice();
         shouldInspect = true;
       }
     } catch (err) {
