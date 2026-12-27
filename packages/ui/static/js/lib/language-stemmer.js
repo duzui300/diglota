@@ -4,18 +4,32 @@ import { TRIM_PUNCT_RE, foldForCompare, getTargetStopwordSet } from './language-
 
 const CONTENT_WORD_SPLIT_RE = /[\s/,(]+/;
 const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/;
-const JA_TOKEN_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]+(?:(?![はをにへのもやでとが])[\u3040-\u309f]){0,5}|[\u30a0-\u30ff\u30fc]+|[\u3040-\u309f\u30fc]{1,3}/g;
+const TOKEN_PATTERN_CACHE = new Map();
+
+function compileTokenPattern(pattern) {
+  if (typeof pattern !== 'string' || !pattern) return null;
+  let compiled = TOKEN_PATTERN_CACHE.get(pattern);
+  if (!compiled) {
+    compiled = new RegExp(pattern, 'g');
+    TOKEN_PATTERN_CACHE.set(pattern, compiled);
+  }
+  return compiled;
+}
 
 function longestToken(tokens) {
   return tokens.reduce((best, tok) => (tok.length > best.length ? tok : best), tokens[0]);
 }
 
-function extractContentWord(word, profile) {
+function extractContentWord(word, rules, profile) {
   const raw = String(word || '').trim();
   if (!raw) return '';
   if (profile && profile.script === 'kana') {
     const normalized = raw.normalize('NFKC');
-    const tokens = normalized.match(JA_TOKEN_RE);
+    const pattern = (typeof rules?.token_pattern === 'string' && rules.token_pattern)
+      || (typeof profile?.word_pattern === 'string' && profile.word_pattern)
+      || '';
+    const tokenRe = compileTokenPattern(pattern);
+    const tokens = tokenRe ? normalized.match(tokenRe) : null;
     if (!tokens || !tokens.length) return normalized.replace(TRIM_PUNCT_RE, '');
     const kanjiTokens = tokens.filter((tok) => KANJI_CHAR_RE.test(tok));
     return longestToken(kanjiTokens.length ? kanjiTokens : tokens);
@@ -140,12 +154,33 @@ function stripHangulSuffixes(text, rules) {
 function stripKanaSuffixes(text, rules) {
   if (text.length <= 1) return { trimmed: text, stripped: false };
   const suffixes = Array.isArray(rules.suffixes) ? rules.suffixes : [];
+  if (!suffixes.length) return { trimmed: text, stripped: false };
+
+  const godanIRow = typeof rules.godan_i_row === 'string' ? rules.godan_i_row : '';
+  const godanARow = typeof rules.godan_a_row === 'string' ? rules.godan_a_row : '';
+  const godanISuffixes = new Set(Array.isArray(rules.godan_i_suffixes) ? rules.godan_i_suffixes : []);
+  const godanASuffixes = new Set(Array.isArray(rules.godan_a_suffixes) ? rules.godan_a_suffixes : []);
+  const godanARequired = new Set(Array.isArray(rules.godan_a_required_suffixes) ? rules.godan_a_required_suffixes : []);
+
   for (const suffix of suffixes) {
     if (suffix && text.endsWith(suffix)) {
       const candidate = text.slice(0, -suffix.length);
-      if (candidate && (KANJI_CHAR_RE.test(candidate) || candidate.length >= 2)) {
-        return { trimmed: candidate, stripped: true };
+      if (!(candidate && (KANJI_CHAR_RE.test(candidate) || candidate.length >= 2))) {
+        continue;
       }
+      let rows = '';
+      if (godanISuffixes.has(suffix)) rows += godanIRow;
+      if (godanASuffixes.has(suffix)) rows += godanARow;
+      if (rows && candidate.length >= 2 && rows.includes(candidate[candidate.length - 1])) {
+        const trimmed = candidate.slice(0, -1);
+        if (KANJI_CHAR_RE.test(trimmed)) {
+          return { trimmed, stripped: true };
+        }
+      }
+      if (godanARequired.has(suffix)) {
+        continue;
+      }
+      return { trimmed: candidate, stripped: true };
     }
   }
   return { trimmed: text, stripped: false };
@@ -223,7 +258,7 @@ function applyPreReplacements(text, rules) {
 
 function applyStemRules(rawWord, rules, profile) {
   const r = rules && typeof rules === 'object' ? rules : {};
-  const cleaned = extractContentWord(rawWord, profile);
+  const cleaned = extractContentWord(rawWord, r, profile);
   if (!cleaned) return '';
 
   const { text: rawNormalized, useNfkc } = normalizeForStem(cleaned, r, profile);
