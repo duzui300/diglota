@@ -12,6 +12,8 @@ Built-in and composed starter pairs out of the box (73 starter lessons total —
 - **`en-de`** (English to German). Same-script pair with 5 starter lessons.
 - **`en-zh`** (English to Chinese). Cross-script pair with 5 starter lessons and inline `pinyin` ruby reading aid.
 
+Runtime profiles without bundled starter lessons: **Italian (`it`)**, **Portuguese (`pt`)**, **Russian (`ru`)**, and **Arabic (`ar`, `direction="rtl"`)**. They compose with any of the 11 profiles into 110 ordered pairs and work immediately with imported `.md` lessons or AI-woven lessons. Italian, Portuguese, and Russian declare an inline `ipa` phonetic reading aid (default off), while Arabic declares a `tashkeel` ruby reading aid (default `adaptive`, with `all` and `off` modes) and right-to-left prose support. The 42 prebuilt lexicons cover the 7 starter-corpus profiles. The CJK starter lessons (`en-zh`, `en-ja`, `en-ko`, `ja-ko`) already carry inline ruby markup for Pinyin, Furigana, and Hanja, and the reader toolbar exposes Auto / All / Off controls per active reading aid.
+
 ---
 
 ## 1. Architecture overview
@@ -55,6 +57,7 @@ create_pair("ko", "ja")
 
 1. **Create `packages/core/app/languages/profiles/<code >.py`** with one `LanguageProfile`:
    - Set `code`, `name`, `native_name`, `script` (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`, `devanagari`, `thai`, `hebrew`), `direction` (`"ltr"` or `"rtl"`), `word_spaced`, `cased`, `word_pattern`, `sentence_end_pattern`, `stopwords`, and `tts_locales`.
+   - For right-to-left scripts, set `direction="rtl"`; the UI marks RTL target spans, flips target-only prose direction, and keeps ruby transliteration aligned. Declare optional `reading_aids` (`ReadingAid`) — `kind="phonetic"` renders inline IPA cues (as in `it`, `pt`, `ru`), while `kind="ruby"` renders inline ruby annotations (as in `ar` tashkeel and `zh` pinyin). The API and reader pick these up automatically from the profile.
    - For same-script languages (such as Dutch `nl` or Polish `pl`), also supply `hmm_words`, `hmm_suffixes`, `accent_chars`, optional `nouns_capitalized`, and optional declarative `stem_rules`.
    - For unspaced scripts (such as Thai `th`, or built-in Chinese `zh` / Japanese `ja`), supply a `tokenizer` (or rely on the built-in 2-character chunk fallback in `count_units()`).
 2. **Export the profile** in `packages/core/app/languages/profiles/__init__.py` and add it to `BUILTIN_PROFILES`.

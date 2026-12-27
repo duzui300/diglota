@@ -13,7 +13,7 @@
 
 Diglota is a local-first bilingual reading app built around the **diglot weave**. It generates bilingual-interleaved articles that set target-language phrases with short inline glosses into base-language prose, and presents them in a distraction-free reader.
 
-Diglota ships with seven built-in language pairs, 11 additional composed starter pairs (6 reverse-to-English + 5 cross-CJK), and 73 starter lessons: English to Spanish (`en-es`, 8 lessons), English to French (`en-fr`, 6 lessons), Japanese to Korean (`ja-ko`, alias `jp-kr`, 6 lessons), English to Japanese (`en-ja`, 5 lessons), English to Korean (`en-ko`, 5 lessons), English to German (`en-de`, 5 lessons), and English to Chinese (`en-zh`, 5 lessons), plus 3 A1–B1 lessons each for `es-en`, `fr-en`, `de-en`, `ja-en`, `ko-en`, `zh-en`, `ko-ja`, `ja-zh`, `zh-ja`, `ko-zh`, and `zh-ko` (33 lessons), across 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar` — including right-to-left Arabic support) that compose into 110 ordered language pairs. Switching pairs isolates decks, reading progress, and shelves per pair.
+Diglota ships with seven built-in language pairs, 11 additional composed starter pairs (6 reverse-to-English + 5 cross-CJK), and 73 starter lessons: English to Spanish (`en-es`, 8 lessons), English to French (`en-fr`, 6 lessons), Japanese to Korean (`ja-ko`, alias `jp-kr`, 6 lessons), English to Japanese (`en-ja`, 5 lessons), English to Korean (`en-ko`, 5 lessons), English to German (`en-de`, 5 lessons), and English to Chinese (`en-zh`, 5 lessons), plus 3 A1–B1 lessons each for `es-en`, `fr-en`, `de-en`, `ja-en`, `ko-en`, `zh-en`, `ko-ja`, `ja-zh`, `zh-ja`, `ko-zh`, and `zh-ko` (33 lessons). The bundled starter lessons cover the seven starter-corpus profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`), while 11 built-in single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar` — including right-to-left Arabic support) compose into 110 ordered language pairs. Italian, Portuguese, Russian, and Arabic work with imported lessons or AI weaving. Switching pairs isolates decks, reading progress, and shelves per pair.
 
 Reading, offline morphological glossary and prebuilt SQLite lexicon lookups (`lexicons/*.db`), vocabulary coverage metrics, pure-Python FSRS-4.5 spaced repetition, Anki CSV export, and `.md` lesson sharing all run offline without an account or API key. Connect any OpenAI-compatible chat model in **Settings** to weave web URLs, `.epub`, `.txt`, or `.md` files, and pasted text into new diglot lessons, or to stream grammar explanations and sentence translations. You can also connect a separate local model (such as Ollama or LM Studio) for fast word lookups, and configure a pluggable OpenAI-compatible TTS endpoint (such as Kokoro or OpenedAI Speech) alongside the built-in browser Web Speech API.
 
@@ -41,7 +41,7 @@ Diglota runs as a Windows desktop app (one-file installer or portable folder) or
 
 Requires Windows 10 or 11 with the Edge WebView2 runtime (preinstalled on Windows 11).
 
-1. Download or build `Diglota-Setup-2.3.0.exe` by running `python packages/win/build.py --installer`.
+1. Download or build `Diglota-Setup-2.4.0.exe` by running `python packages/win/build.py --installer`.
 2. Place the setup executable in the folder where Diglota should live (for example, `D:\Apps\Diglota`).
 3. Run it. Setup installs beside itself without administrator rights, adds a Start menu shortcut, adds an optional desktop shortcut, and creates a Windows **Settings > Apps** entry.
 
@@ -62,7 +62,7 @@ python -m diglota_win
 # Build portable folder at packages/win/dist/Diglota/Diglota.exe
 python packages/win/build.py
 
-# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.3.0.exe
+# Build portable folder and one-file installer at packages/win/dist/Diglota-Setup-2.4.0.exe
 python packages/win/build.py --installer
 ```
 
@@ -86,7 +86,7 @@ pythonw run.py --log data/app.log
 
 Capture logged-in, JS-rendered, or crawler-blocked articles straight from Chrome, Edge, or Firefox into your running local Diglota instance:
 
-1. Download `diglota-extension-2.3.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
+1. Download `diglota-extension-2.4.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases) and extract it (or use `packages/extension/` directly from a git checkout).
 2. In Chrome or Edge, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and pick the extracted folder. In Firefox, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and choose `manifest.json`.
 3. Start Diglota (web server or Windows desktop app), open any webpage, and click the Diglota toolbar icon (or right-click -> **Weave this page in Diglota** / **Weave selection in Diglota**).
 
@@ -149,10 +149,10 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 
 | Feature | Offline (no keys) | With AI Model (Default + optional Local Lookup) |
 | :--- | :---: | :---: |
-| **Adaptive distraction-free reader, themes, and mastery cues** | Full | Full |
+| **Adaptive distraction-free reader, themes, mastery cues, and IPA/Tashkeel reading aids** | Full | Full |
 | **Offline glossary, SQLite lexicons, and morphological word lookup** | Full | + LLM fallback and deep dictionary entries |
 | **Bilingual read-aloud player (pause, resume, speed, voice switch)** | Web Speech API / local TTS | Web Speech API or OpenAI-compatible TTS (`data/tts_cache/`) |
-| **Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`) with isolated decks** | Full | Full |
+| **Modular language pairs (11 profiles, 110 ordered pairs incl. RTL Arabic) with isolated decks** | Full | Full |
 | **Unified Review and Saved Words (FSRS-4.5, undo, Anki CSV export)** | Full | + context-aware cloze blanking |
 | **Progress tiles, reading history, and 30-day activity** | Full | Full |
 | **Command palette (`Ctrl/Cmd+K`) and keyboard shortcuts (`?`)** | Full | Full |
@@ -168,6 +168,7 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 ![The reader interface](assets/reader.png)
 
 - **Reading and gloss modes.** Switch between **Diglot**, **Fade base** (dims base prose with hover peek), and **Target only**. Set inline glosses to **Adaptive** (fades glosses on mature words, with hover or tap to peek), **All**, or **Off**.
+- **Script-aware reading aids.** Italian, Portuguese, and Russian offer inline **IPA** pronunciation cues (toggle **IPA** on the reader toolbar), while Arabic adds a **Tashkeel** vocalization/transliteration ruby aid with **Adaptive**, **All**, and **Off** modes. Chinese **Pinyin**, Japanese **Furigana**, and Korean **Hanja** ruby aids use the same **Auto / All / Off** controls, and the Japanese-Korean (`ja-ko` / `jp-kr`) pair exposes Furigana and Hanja together. Arabic text renders right-to-left inside diglot prose, and target-only mode switches the reader to RTL.
 - **Mastery cues and instant save.** Target words reflect their FSRS stage on load (`new`, `learning`, `young`, `mature`, and `due`). Click any word for an instant offline glossary popover, or `Shift+Click` to quick-save without interrupting reading.
 - **Selection toolbar with streaming tutor.** Selecting a phrase opens a toolbar with **Hear**, **Translate**, and **Explain**. With a model configured, explanations and translations stream token by token over SSE, and translations support one-click direction swap.
 - **Interactive read-aloud player.** Pause and resume without losing your sentence, click the play handle beside any sentence (or `Alt+Click`) to start there, adjust playback rate (`0.8x`, `1.0x`, `1.2x`), toggle target-only audio, and switch TTS voices automatically across language pairs.
@@ -184,9 +185,25 @@ DIGLOT_ALLOWED_EXTENSION_IDS=
 
 ![Weaving a lesson from a link, local file, or pasted text](assets/weave.png)
 
-### 3. Modular language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`)
+### 3. Modular language pairs (11 profiles, 110 ordered pairs, RTL Arabic)
 
-Switch language pairs live from the top bar or **Settings**. Diglota separates single-language profiles from thin pair builders, supporting both same-script pairs (`en-es`, `en-fr`, `en-de`) and cross-script pairs (`ja-ko` alias `jp-kr`, `en-ja`, `en-ko`, `en-zh`), as well as any of the 110 ordered combinations of its 11 built-in profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar`, including RTL support for Arabic). Saved words, FSRS schedules, reading progress, lookup history, and library shelves stay isolated per language pair.
+Switch language pairs live from the top bar or **Settings**. Diglota separates 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar`) from thin pair builders, composing 110 ordered pairs: same-script pairs such as `en-es`, `en-fr`, `en-de`, `en-it`, and `en-pt`; cross-script pairs such as `ja-ko` (alias `jp-kr`), `en-ja`, `en-ko`, `en-zh`, `en-ru`, and `en-ar`; plus reverse-to-English and cross-CJK starter pairs (`es-en`, `fr-en`, `de-en`, `ja-en`, `ko-en`, `zh-en`, `ko-ja`, `ja-zh`, `zh-ja`, `ko-zh`, `zh-ko`). Arabic is the first right-to-left profile: target spans render RTL inside mixed prose, target-only mode flips the reader direction, and Tashkeel ruby transliteration stays aligned over Arabic words. Saved words, FSRS schedules, reading progress, lookup history, and library shelves stay isolated per language pair. The 73 bundled starter lessons and 42 offline lexicons cover the 7 starter-corpus profiles; Italian, Portuguese, Russian, and Arabic work with imported `.md` lessons or AI weaving.
+
+Sample reader views for the four newer profiles — Italian, Portuguese, and Russian with inline IPA cues, and Arabic with right-to-left prose and Tashkeel ruby transliteration (illustrative lessons are not bundled in `corpus/`):
+
+| Italian (`en-it`) | Portuguese (`en-pt`) |
+| :---: | :---: |
+| ![Reader view of an Italian lesson with inline IPA cues](assets/reader-italian.png) | ![Reader view of a Portuguese lesson with inline IPA cues](assets/reader-portuguese.png) |
+| **Russian (`en-ru`)** | **Arabic (`en-ar`) — RTL prose** |
+| ![Reader view of a Russian lesson with inline IPA cues](assets/reader-russian.png) | ![Reader view of an Arabic lesson with right-to-left prose and Tashkeel ruby transliteration](assets/reader-arabic.png) |
+
+CJK starter pairs with their ruby reading aids set to **All**: Pinyin on `en-zh`, Furigana on `en-ja`, Hanja on `en-ko`, and Furigana + Hanja together on `ja-ko` (alias `jp-kr`).
+
+| Chinese (`en-zh`) — Pinyin | Japanese (`en-ja`) — Furigana |
+| :---: | :---: |
+| ![Reader view of an English-Chinese lesson with Pinyin ruby reading aid](assets/reader-chinese.png) | ![Reader view of an English-Japanese lesson with Furigana ruby reading aid](assets/reader-japanese.png) |
+| **Korean (`en-ko`) — Hanja** | **Japanese → Korean (`ja-ko` / `jp-kr`) — Furigana + Hanja** |
+| ![Reader view of an English-Korean lesson with Hanja ruby reading aid](assets/reader-korean.png) | ![Reader view of a Japanese-Korean lesson with Furigana and Hanja ruby reading aids](assets/reader-japanese-korean.png) |
 
 ### 4. Unified Review and Saved Words
 
