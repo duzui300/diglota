@@ -39,12 +39,22 @@ function rectOfAnchor(anchor) {
 }
 
 export function currentHeaderHeight() {
-  if (typeof document !== 'undefined' && document.body.classList.contains('is-reading')) {
-    const readerBar = $('#reader-bar');
-    return (readerBar && !readerBar.hidden) ? (readerBar.getBoundingClientRect().height || 52) : 0;
+  if (typeof document === 'undefined') return 64;
+  const isReading = Boolean(document.body?.classList?.contains('is-reading'));
+  const headerEl = isReading ? $('#reader-bar') : $('.topbar');
+  if (!headerEl) return isReading ? 0 : 64;
+  if (headerEl.hidden) return 0;
+  const rect = headerEl.getBoundingClientRect();
+  const rawHeight = rect.height || (isReading ? 52 : 64);
+  if (
+    typeof window !== 'undefined'
+    && typeof window.getComputedStyle === 'function'
+    && window.getComputedStyle(headerEl).position === 'static'
+    && typeof rect.bottom === 'number'
+  ) {
+    return Math.max(0, Math.min(rawHeight, rect.bottom));
   }
-  const topbar = $('.topbar');
-  return topbar ? (topbar.getBoundingClientRect().height || 64) : 64;
+  return rawHeight;
 }
 
 export function placePopover(elOrAnchor, maybeAnchor) {
