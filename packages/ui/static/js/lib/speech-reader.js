@@ -14,9 +14,7 @@ import { registerSnippetHooks, speak, speakBilingualText } from './speech-biling
 
 export { sentenceRuns, speak, speakBilingualText };
 
-let readerPresenter = DEFAULT_READER_PRESENTER;
-let onPlayerUiSync = null;
-let onPlayerVoicesSync = null;
+let readerPresenter = DEFAULT_READER_PRESENTER, onPlayerUiSync = null, onPlayerVoicesSync = null, activeRunUsingWebSpeech = false;
 
 export const registerReaderPresenter = (presenter = null) => {
   readerPresenter = (presenter && typeof presenter === 'object')
@@ -94,10 +92,9 @@ function prefetchNextRun(sentences, sentIndex, runIndex, runs) {
 }
 
 function resetReaderState() {
+  activeRunUsingWebSpeech = false;
   Object.assign(reader, { state: 'idle', index: -1, runIndex: 0, total: 0 });
-  reader.token += 1;
-  engine.bumpSpeakSeq();
-  engine.cancelActiveSpeech();
+  reader.token += 1; engine.bumpSpeakSeq(); engine.cancelActiveSpeech();
 }
 
 export function handlePageUnload() { resetReaderState(); engine.clearPrefetchCache(); }
@@ -105,7 +102,7 @@ export function handlePageUnload() { resetReaderState(); engine.clearPrefetchCac
 export function pauseReading({ announceStatus = true } = {}) {
   if (!reader.engaged) return;
   const wasLoading = reader.state === 'loading';
-  reader.state = 'paused';
+  activeRunUsingWebSpeech = false; reader.state = 'paused';
   const pauseMessage = reader.total > 0 && reader.index >= 0
     ? `Read aloud paused at sentence ${reader.index + 1} of ${reader.total}.`
     : 'Read aloud paused.';
@@ -176,8 +173,9 @@ function applyReadRate(nextRate) {
   reader.rate = nextRate;
   store.set('readRate', reader.rate);
   if (engine.useNeuralTts()) {
-    engine.setActiveAudioRate(reader.rate);
+    const updated = engine.setActiveAudioRate(reader.rate);
     notifyPlayerUi();
+    if (!updated && activeRunUsingWebSpeech && reader.active && reader.node) readAloud(reader.node, { startRun: reader.runIndex });
     return reader.rate;
   }
   engine.clearPrefetchCache();
@@ -244,7 +242,7 @@ function handleRunPlaybackOutcome(result, sentence) {
 }
 
 async function playSingleRun(ctx, sentenceIndex, sentence, runs, runIdx) {
-  reader.runIndex = runIdx;
+  reader.runIndex = runIdx; activeRunUsingWebSpeech = false;
   const run = runs[runIdx];
   readerPresenter.highlightRun(run);
   ctx.spokeAnyRun = true;
@@ -254,30 +252,27 @@ async function playSingleRun(ctx, sentenceIndex, sentence, runs, runIdx) {
     if (reader.token === ctx.token && reader.state === 'loading') { reader.state = 'playing'; notifyPlayerUi(); }
   };
   const speakPromise = speakRunWithWordTracking({
-    run,
-    rate: reader.rate,
-    wordRanges: readerPresenter.getWordRanges(run),
+    run, rate: reader.rate, wordRanges: readerPresenter.getWordRanges(run),
     isValid: () => reader.token === ctx.token,
     isPlaying: () => reader.state === 'playing',
     needsCancel: ctx.needsCancel,
     onAudioReady: () => {
+      if (reader.token === ctx.token) activeRunUsingWebSpeech = false;
       transitionToPlaying();
-      if (ctx.isBrowserNeural && reader.token === ctx.token && reader.state === 'playing') {
-        prefetchNextRun(ctx.sentences, sentenceIndex, runIdx, runs);
-      }
+      if (ctx.isBrowserNeural && reader.token === ctx.token && reader.state === 'playing') prefetchNextRun(ctx.sentences, sentenceIndex, runIdx, runs);
     },
-    onFallbackToWebSpeech: transitionToPlaying,
+    onFallbackToWebSpeech: () => { if (reader.token === ctx.token) activeRunUsingWebSpeech = true; transitionToPlaying(); },
     onHighlightWord: (hit) => readerPresenter.highlightWord(hit),
   });
   if (!ctx.isBrowserNeural) prefetchNextRun(ctx.sentences, sentenceIndex, runIdx, runs);
   const result = await speakPromise;
+  if (reader.token === ctx.token) activeRunUsingWebSpeech = false;
   ctx.needsCancel = false;
   return reader.token === ctx.token && handleRunPlaybackOutcome(result, sentence);
 }
 
 function initReadSession(sentences, fromNode, startRun, neural, synth) {
-  reader.token += 1;
-  engine.bumpSpeakSeq();
+  activeRunUsingWebSpeech = false; reader.token += 1; engine.bumpSpeakSeq();
   const start = fromNode ? Math.max(sentences.indexOf(fromNode), 0) : 0;
   Object.assign(reader, { total: sentences.length, index: start, runIndex: Math.max(0, Number(startRun) || 0) });
   engine.cancelActiveSpeech({ synth: false, audio: true });
