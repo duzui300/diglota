@@ -114,8 +114,8 @@ flowchart LR
 │   │   │   ├── errors.py             # Shared domain exception hierarchy
 │   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
-│   │   │   ├── glossary.py           # Offline layered morphological glossary mined from corpus + deck
-│   │   │   ├── glossary_cache.py     # Thread-safe per-pair glossary cache manager
+│   │   │   ├── glossary/             # Offline layered morphological glossary package (index, extract, layered, cache)
+│   │   │   ├── glossary_cache.py     # Compatibility shim re-exporting app.glossary.cache
 │   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
 │   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
