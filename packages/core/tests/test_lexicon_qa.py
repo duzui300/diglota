@@ -14,6 +14,7 @@ if str(CORE) not in sys.path:
     sys.path.insert(0, str(CORE))
 
 from app.config import corpus_dir  # noqa: E402
+from app.languages import list_pairs  # noqa: E402
 
 
 def _load_lexicon_qa():
@@ -27,7 +28,9 @@ def _load_lexicon_qa():
 
 def test_repo_lexicons_pass_strict_lexicon_qa() -> None:
     qa = _load_lexicon_qa()
+    pairs_before = [p.id for p in list_pairs()]
     report = qa.run_lexicon_qa(ROOT / "lexicons", corpus_dir(), strict=True)
+    assert [p.id for p in list_pairs()] == pairs_before
     assert report.errors == [], "Strict lexicon QA failed:\n" + "\n".join(report.errors)
     assert report.db_count == 42
     assert len(report.all_pair_hit_rates) == 42

@@ -34,7 +34,7 @@ from lexicon_seed_data import SEED_LEXICONS  # noqa: E402
 
 from app import diglot  # noqa: E402
 from app.config import corpus_dir  # noqa: E402
-from app.languages import BUILTIN_PAIRS, create_pair, get_pair  # noqa: E402
+from app.languages import BUILTIN_PAIRS, get_pair  # noqa: E402
 from app.lexicon import LexiconManager  # noqa: E402
 
 DEFAULT_LEXICONS_DIR = ROOT / "lexicons"
@@ -234,7 +234,7 @@ def _audit_lookup_regressions(
                 )
 
     if report.entry_counts.get("fr-en", 0) >= min_entries:
-        fr_en = create_pair("fr", "en")
+        fr_en = get_pair("fr-en")
         hit = mgr.lookup("i follow", pair=fr_en)
         if hit is None or hit.gloss != "suivre":
             got = f"{hit.term}->{hit.gloss}" if hit else "None"
@@ -243,8 +243,7 @@ def _audit_lookup_regressions(
     for pair_id, proper_noun in (("ko-en", "busan"), ("zh-en", "hangzhou")):
         if report.entry_counts.get(pair_id, 0) < min_entries:
             continue
-        base_c, target_c = pair_id.split("-", 1)
-        hit = mgr.lookup(proper_noun, pair=create_pair(base_c, target_c))
+        hit = mgr.lookup(proper_noun, pair=get_pair(pair_id))
         if hit is None or not hit.ipa:
             got = f"{hit.term}(ipa={hit.ipa!r})" if hit else "None"
             report.errors.append(f"{pair_id}: proper noun {proper_noun!r} missing IPA, got {got}")
@@ -435,11 +434,11 @@ def run_lexicon_qa(
         for pair_id in expected_pairs:
             if pair_id in builtin_ids or report.entry_counts.get(pair_id, 0) < min_entries:
                 continue
-            base_c, target_c = pair_id.split("-", 1)
+            _base_c, target_c = pair_id.split("-", 1)
             lang_words = starter_words_by_lang.get(target_c, {})
             if not lang_words:
                 continue
-            pair = get_pair(pair_id) or create_pair(base_c, target_c)
+            pair = get_pair(pair_id)
             total = len(lang_words)
             hits = sum(1 for tok in lang_words.values() if mgr.lookup(tok, pair=pair) is not None)
             rate = hits / max(1, total)

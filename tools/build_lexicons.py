@@ -162,7 +162,7 @@ def _resolve_pair(pair_id: str) -> LanguagePair:
         return pair
     if "-" in canonical:
         base_code, target_code = canonical.split("-", 1)
-        return create_pair(base_code, target_code)
+        return create_pair(base_code, target_code, register=False)
     raise ValueError(f"unknown language pair: {pair_id!r}")
 
 
