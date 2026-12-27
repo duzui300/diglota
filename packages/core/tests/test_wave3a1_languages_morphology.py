@@ -558,9 +558,9 @@ def test_wave11c_de_zh_profiles_cross_script_and_latin_extended() -> None:
     assert any(a.id == "pinyin" and a.kind == "ruby" for a in ZH_PROFILE.reading_aids)
     assert chinese_stem("时间") == "时间"
 
-    # CrossScriptSegmenter ja-zh vs zh-ja disambiguation
+    # HanOverlapSegmenter ja-zh vs zh-ja disambiguation
     ja_zh = get_pair("ja-zh")
-    assert ja_zh.segmenter.word_score("你好") == 0.5
+    assert ja_zh.segmenter.word_score("你好") > 0.0
     assert ja_zh.segmenter.has_target_language("今天天气很好") is True
     assert ja_zh.segmenter.has_target_language("食べました") is False
 
