@@ -1471,6 +1471,46 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
       const unsupported = workerMessages.find((m) => m.type === 'error' && m.id === 8);
       assert.ok(unsupported, 'unsupported voice should produce an error message');
       assert.match(unsupported.error, /does not support voice "jf_alpha" offline/);
+
+      // Mismatched English voice with Spanish utterance language must use Spanish eSpeak phonemizer and Spanish voice
+      await onMessage({
+        data: {
+          type: 'synthesize',
+          id: 9,
+          text: 'Buenos días.',
+          voice: 'af_heart',
+          lang: 'es-ES',
+          model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+        },
+      });
+      assert.deepEqual(calls.generate, [], 'Spanish utterance with English voice must not use English generate()');
+      assert.equal(calls.genIds.length, 2);
+      assert.equal(calls.genIds[1][1].voice, 'ef_dora');
+      assert.ok(workerMessages.some((m) => m.type === 'audio' && m.id === 9));
+
+      // Mismatched Spanish voice with English utterance language must use English generate() and English voice
+      await onMessage({
+        data: {
+          type: 'synthesize',
+          id: 10,
+          text: 'Good morning.',
+          voice: 'ef_dora',
+          lang: 'en-US',
+          model: 'onnx-community/Kokoro-82M-v1.0-ONNX',
+        },
+      });
+      assert.equal(calls.generate.length, 1);
+      assert.equal(calls.generate[0][0], 'Good morning.');
+      assert.equal(calls.generate[0][1].voice, 'af_heart');
+      assert.ok(workerMessages.some((m) => m.type === 'audio' && m.id === 10));
+
+      // Unsupported utterance language with a supported Kokoro voice must return an error instead of mispronouncing
+      await onMessage({
+        data: { type: 'synthesize', id: 11, text: 'こんにちは', voice: 'af_heart', lang: 'ja' },
+      });
+      const unsupportedLang = workerMessages.find((m) => m.type === 'error' && m.id === 11);
+      assert.ok(unsupportedLang, 'unsupported utterance language must produce an error message');
+      assert.match(unsupportedLang.error, /does not support "ja" offline/);
     } finally {
       workerMod?.setKokoroRuntimeLoaderForTests(null);
       workerMod?.setKokoroPhonemizerLoaderForTests(null);
@@ -1501,9 +1541,115 @@ describe('Wave 12A: cold-load deferral, ephemeral preview, neural pause/speed/wo
         () => neural.synthesizeBrowserNeural('hola', { voice: 'jf_alpha' }),
         /does not support jf_alpha offline/,
       );
+      await assert.rejects(
+        () => neural.synthesizeBrowserNeural('こんにちは', { voice: 'af_heart', lang: 'ja' }),
+        /does not support ja offline/,
+      );
       assert.equal(posted.length, 0);
     } finally {
       neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('warns and falls back to language-matched Kokoro voice on mismatched voice/lang and passes lang to worker', async () => {
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+    const diag = await import('../../packages/ui/static/js/lib/diag.js');
+    diag.clearRecentErrors();
+    const posted = [];
+    let workerListeners = {};
+    neural.setBrowserNeuralWorkerFactory(() => ({
+      addEventListener(type, fn) { workerListeners[type] = fn; },
+      postMessage(msg) {
+        posted.push(msg);
+        if (msg.type === 'synthesize') {
+          queueMicrotask(() => {
+            workerListeners.message?.({
+              data: { type: 'audio', id: msg.id, wavBuffer: new ArrayBuffer(44), sampleRate: 24000, duration: 0.1 },
+            });
+          });
+        }
+      },
+      terminate() {},
+    }));
+    try {
+      assert.equal(neural.kokoroVoiceLang('af_heart'), 'en');
+      assert.equal(neural.kokoroVoiceLang('ef_dora'), 'es');
+      assert.equal(neural.kokoroVoiceLang('jf_alpha'), '');
+      assert.equal(neural.isKokoroVoiceCompatibleWithLang('ef_dora', 'es-MX'), true);
+      assert.equal(neural.isKokoroVoiceCompatibleWithLang('af_heart', 'es'), false);
+
+      await neural.synthesizeBrowserNeural('Hola mundo', { voice: 'af_heart', lang: 'es' });
+      assert.equal(posted.length, 1);
+      assert.equal(posted[0].voice, 'ef_dora');
+      assert.equal(posted[0].lang, 'es');
+      assert.ok(
+        diag.getRecentErrors().some((e) => e.scope === 'browser-neural-tts' && /language-mismatched/i.test(e.message)),
+        'must log warning when falling back from mismatched Kokoro voice',
+      );
+
+      await neural.synthesizeBrowserNeural('Hello world', { voice: 'ef_dora', lang: 'en-GB' });
+      assert.equal(posted.length, 2);
+      assert.equal(posted[1].voice, 'af_heart');
+      assert.equal(posted[1].lang, 'en');
+    } finally {
+      neural.resetBrowserNeuralForTests();
+    }
+  });
+
+  it('groups neural and remote voices by language and preserves language labels in Read Player', async () => {
+    const prevAudio = globalThis.Audio;
+    const prevCreate = URL.createObjectURL;
+    const prevWorker = globalThis.Worker;
+    globalThis.Audio = class FakeAudio {};
+    URL.createObjectURL = () => 'blob:fake';
+    globalThis.Worker = class FakeWorker {};
+
+    const targetSel = new FakeEl('select');
+    targetSel.value = '';
+    targetSel.innerHTML = '';
+    const baseSel = new FakeEl('select');
+    baseSel.value = '';
+    baseSel.innerHTML = '';
+    mockElements.set('#player-voice', targetSel);
+    mockElements.set('#player-base-voice', baseSel);
+
+    try {
+      speechBarrel.syncTtsConfig({ provider: 'browser_neural', ready: true });
+      readPlayer.syncPlayerVoiceOptions();
+
+      assert.ok(targetSel.innerHTML.includes('<optgroup label="Spanish voices">'));
+      assert.ok(targetSel.innerHTML.includes('<optgroup label="Other languages">'));
+      assert.ok(
+        targetSel.innerHTML.indexOf('<optgroup label="Spanish voices">') < targetSel.innerHTML.indexOf('<optgroup label="Other languages">'),
+      );
+      assert.ok(targetSel.innerHTML.includes('Kokoro ONNX: Dora (Spanish) (es)'));
+      assert.ok(targetSel.innerHTML.includes('Kokoro ONNX: Heart (US English) (en)'));
+
+      assert.ok(baseSel.innerHTML.includes('<optgroup label="English voices">'));
+      assert.ok(baseSel.innerHTML.includes('<optgroup label="Other languages">'));
+      assert.ok(
+        baseSel.innerHTML.indexOf('<optgroup label="English voices">') < baseSel.innerHTML.indexOf('<optgroup label="Other languages">'),
+      );
+
+      // Remote provider voices also group by language and include language labels
+      speechBarrel.syncTtsConfig({
+        provider: 'openedai',
+        ready: true,
+        voices: [
+          { id: 'es-elena', name: 'Elena', lang: 'es-ES' },
+          { id: 'en-sam', name: 'Sam', lang: 'en-US' },
+        ],
+      });
+      readPlayer.syncPlayerVoiceOptions();
+      assert.ok(targetSel.innerHTML.includes('<optgroup label="Spanish voices">'));
+      assert.ok(targetSel.innerHTML.includes('OpenedAI: Elena (es-ES)'));
+      assert.ok(targetSel.innerHTML.includes('<optgroup label="Other languages">'));
+      assert.ok(targetSel.innerHTML.includes('OpenedAI: Sam (en-US)'));
+    } finally {
+      speechBarrel.syncTtsConfig({ provider: 'browser', ready: true });
+      globalThis.Audio = prevAudio;
+      URL.createObjectURL = prevCreate;
+      globalThis.Worker = prevWorker;
     }
   });
 

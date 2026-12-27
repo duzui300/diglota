@@ -5,8 +5,107 @@
  */
 
 import { escapeHtml } from './dom.js';
-import { getPreferOnlineBrowserVoices } from './language.js';
+import { getPreferOnlineBrowserVoices, normalizeLocaleTag } from './language.js';
 export { effectiveProviderForRole } from './speech-neural.js';
+
+const KOKORO_PROVIDER_IDS = new Set(['browser_neural', 'kokoro', 'kokoro_local']);
+const KOKORO_PREFIX_LANG_MAP = Object.freeze({
+  a: 'en',
+  b: 'en',
+  e: 'es',
+  f: 'fr',
+  h: 'hi',
+  i: 'it',
+  j: 'ja',
+  p: 'pt',
+  z: 'zh',
+});
+const KOKORO_VOICE_ID_RE = /^([abefhijpz])[fm]_/i;
+
+function normalizePrimaryLang(tag) {
+  const norm = normalizeLocaleTag(tag).toLowerCase();
+  return norm ? norm.split('-')[0] : '';
+}
+
+export function inferNeuralVoiceLang(voice, provider = '') {
+  const rawLang = normalizeLocaleTag(voice?.lang);
+  if (rawLang) return rawLang;
+  const normProvider = String(provider || '').trim().toLowerCase();
+  if (!KOKORO_PROVIDER_IDS.has(normProvider)) return '';
+  const id = String(voice?.id || voice?.name || '').trim();
+  const match = KOKORO_VOICE_ID_RE.exec(id);
+  return match ? (KOKORO_PREFIX_LANG_MAP[match[1].toLowerCase()] || '') : '';
+}
+
+export function formatNeuralVoiceLabel(voice, { provider = '', labelPrefix = '' } = {}) {
+  const id = String(voice?.id || voice?.name || '').trim();
+  if (!id) return '';
+  const name = String(voice?.name || id).trim();
+  const displayLang = inferNeuralVoiceLang(voice, provider);
+  const baseLabel = displayLang ? `${name} (${displayLang})` : name;
+  return labelPrefix ? `${labelPrefix}${baseLabel}` : baseLabel;
+}
+
+export function buildNeuralVoiceSelectOptions(
+  voices,
+  { langCode = '', langLabel = '', provider = '', labelPrefix = '' } = {},
+) {
+  const list = Array.isArray(voices) ? voices : [];
+  const wantPrimary = normalizePrimaryLang(langCode);
+  const matching = [];
+  const otherTagged = [];
+  const otherUntagged = [];
+
+  for (let index = 0; index < list.length; index += 1) {
+    const raw = list[index];
+    const voice = typeof raw === 'string' ? { id: raw, name: raw, lang: '' } : raw;
+    const value = String(voice?.id || voice?.name || '').trim();
+    if (!value) continue;
+    const displayLang = inferNeuralVoiceLang(voice, provider);
+    const primaryLang = normalizePrimaryLang(displayLang);
+    const option = {
+      value,
+      label: formatNeuralVoiceLabel(voice, { provider, labelPrefix }),
+    };
+    if (wantPrimary && primaryLang === wantPrimary) {
+      matching.push(option);
+    } else if (displayLang) {
+      otherTagged.push({
+        option,
+        primaryLang,
+        displayLang: displayLang.toLowerCase(),
+        name: String(voice?.name || value).toLowerCase(),
+        index,
+      });
+    } else {
+      otherUntagged.push(option);
+    }
+  }
+
+  otherTagged.sort((a, b) => (
+    a.primaryLang.localeCompare(b.primaryLang)
+    || a.displayLang.localeCompare(b.displayLang)
+    || a.name.localeCompare(b.name)
+    || (a.index - b.index)
+  ));
+
+  if (!matching.length && !otherTagged.length) {
+    return { groups: [], flatOptions: otherUntagged };
+  }
+
+  const groups = [];
+  if (matching.length) {
+    const groupTitle = langLabel || wantPrimary || 'Matching';
+    groups.push({ label: `${groupTitle} voices`, options: matching });
+  }
+  if (otherTagged.length) {
+    groups.push({ label: 'Other languages', options: otherTagged.map((item) => item.option) });
+  }
+  if (otherUntagged.length) {
+    groups.push({ label: 'Other voices', options: otherUntagged });
+  }
+  return { groups, flatOptions: [] };
+}
 
 export const DEFAULT_REMOTE_VOICES = [
   { id: 'alloy', name: 'Alloy' },
