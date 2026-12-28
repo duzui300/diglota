@@ -352,5 +352,81 @@ def test_offline_lexicon_and_status_starter_pairs_for_composed_pairs(tmp_path, m
         assert pair_id in starter_pairs, f"{pair_id} missing from /api/status starter_pairs"
 
 
+def test_strict_segment_qa_rejects_noop_and_non_hanja_hangul_rubies(tmp_path):
+    qa = _load_segment_qa()
+    lesson = tmp_path / "ko-en-bad-hangul-ruby.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Bad Hangul Ruby
+- **Language Pair:** ko-en
+- **Register:** fiction
+- **Level:** A2
+- **Weave:** Mixed
+
+# Bad Hangul Ruby
+
+{저녁|저녁}에 {벤치|변치} 옆에서 **a cool breeze moved across the river** (*시원한 바람이 불어왔다*).
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("no-op ruby annotation {저녁|저녁}" in e for e in report.errors), report.errors
+    assert any("non-Hanja Hangul ruby annotation {벤치|변치}" in e for e in report.errors), report.errors
+
+
+def test_strict_segment_qa_enforces_100_percent_zh_pinyin_and_proficiency(tmp_path):
+    qa = _load_segment_qa()
+    lesson = tmp_path / "ja-zh-incomplete-pinyin.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Incomplete Pinyin
+- **Language Pair:** ja-zh
+- **Register:** essay
+- **Level:** B1
+- **Chinese:** about 75% (Immersion)
+- **Weave:** Mixed
+
+# Incomplete Pinyin
+
+{今日|きょう}は **{读者|dúzhě}在{图书馆|túshūguǎn}里{读|dú}书** (*読者は図書館で本を読む*)。
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("incomplete Pinyin coverage" in e for e in report.errors), report.errors
+    assert any("header shelf label (Immersion)" in e for e in report.errors), report.errors
+    assert any("missing or invalid CJK proficiency label" in e for e in report.errors), report.errors
+
+
+def test_composed_pairs_cover_b2_and_zh_ja_core_particles():
+    from app.lexicon import LexiconManager
+
+    qa = _load_segment_qa()
+    assert qa.DECLARED_RATIO_TOLERANCE == 0.10
+
+    lex = LexiconManager(ROOT / "lexicons")
+    try:
+        zh_ja = get_pair("zh-ja")
+        for particle in ("が", "を", "は", "で"):
+            entry = lex.lookup(particle, pair=zh_ja)
+            assert entry is not None and entry.gloss.strip(), (
+                f"zh-ja lexicon missing gloss for core particle {particle!r}"
+            )
+    finally:
+        lex.close()
+
+    by_pair_levels: dict[str, set[str]] = {}
+    for art in diglot.parse_corpus(corpus_dir()):
+        if art.level:
+            by_pair_levels.setdefault(art.language_pair, set()).add(art.level.strip().upper())
+    for pair_id in PRIORITIZED_COMPOSED_STARTER_PAIRS:
+        assert {"A1", "A2", "B1", "B2"}.issubset(by_pair_levels.get(pair_id, set())), (
+            f"{pair_id} missing B2 curriculum coverage: {by_pair_levels.get(pair_id)}"
+        )
+
+
+
 
 

@@ -7,6 +7,7 @@
 - **Language Pair:** zh-ko
 - **Register:** fiction
 - **Level:** A2
+- **Proficiency:** TOPIK I-2
 - **Korean:** about 34% (Gentle)
 - **Weave:** Mixed, as it reads best
 

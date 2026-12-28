@@ -7,7 +7,8 @@
 - **Language Pair:** ko-zh
 - **Register:** conversation
 - **Level:** A1
-- **Chinese:** about 32% (Gentle)
+- **Proficiency:** HSK 1
+- **Chinese:** about 20% (Gentle)
 - **Weave:** Mixed, as it reads best
 
 # 운하 옆 작은 찻집의 아침

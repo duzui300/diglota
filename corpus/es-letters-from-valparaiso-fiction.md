@@ -7,7 +7,7 @@
 - **Language Pair:** en-es
 - **Register:** fiction
 - **Level:** C1
-- **Spanish:** about 66% (Advanced Immersion)
+- **Spanish:** about 66% (Advanced Dense)
 - **Weave:** Mixed, as it reads best
 
 # Letters From the Upper Hills of Valparaíso

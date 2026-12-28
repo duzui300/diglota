@@ -7,6 +7,7 @@
 - **Language Pair:** zh-ko
 - **Register:** conversation
 - **Level:** A1
+- **Proficiency:** TOPIK I-1
 - **Korean:** about 24% (Gentle)
 - **Weave:** Mixed, as it reads best
 
