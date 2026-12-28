@@ -203,13 +203,13 @@ assert.equal(targetLangAttr(), 'lang="es&quot;&gt;&lt;script&gt;"');
 assert.equal(baseLangAttr(), 'lang="en&quot;x"');
 assert.equal(
   weaveExampleHtml('**hola** (*hello*)', 'es"><img src=x>'),
-  '<strong lang="es&quot;&gt;&lt;img src=x&gt;">hola</strong> (<em>hello</em>)',
+  '<bdi><strong lang="es&quot;&gt;&lt;img src=x&gt;">hola</strong></bdi> (<em>hello</em>)',
 );
 
 // Verify default weaveExampleHtml behavior when targetLang is omitted.
 assert.equal(
   weaveExampleHtml('**hola** (*hello*)'),
-  '<strong>hola</strong> (<em>hello</em>)',
+  '<bdi><strong>hola</strong></bdi> (<em>hello</em>)',
 );
 
 console.log('html lang a11y unit checks passed');

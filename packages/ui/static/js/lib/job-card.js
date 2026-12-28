@@ -172,7 +172,7 @@ export function renderJobCardHtml(
 
   return `<div class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}" data-job-status="${escapeHtml(job.status)}">
     <div class="job-head">
-      <span class="job-title" title="${escapeHtml(cleanedTitle)}">${escapeHtml(cleanedTitle.slice(0, 90))}</span>
+      <span class="job-title" dir="auto" title="${escapeHtml(cleanedTitle)}"><bdi>${escapeHtml(cleanedTitle.slice(0, 90))}</bdi></span>
       <span class="spacer"></span>
       <span class="job-kind ${escapeHtml(job.status)}">${escapeHtml(JOB_STATUS[job.status] || job.status)}</span>
       ${actionButton}

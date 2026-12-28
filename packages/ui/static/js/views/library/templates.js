@@ -254,9 +254,9 @@ export function articleCard(article) {
   const langLabel = targetName();
   return `<article class="card" data-slug="${escapeHtml(article.slug)}">
     <a class="card-open" href="#/read/${encodeURIComponent(article.slug)}">
-      <h3>${escapeHtml(article.title)}</h3>
-      ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
-      ${article.preview ? `<p class="preview">${escapeHtml(shortenText(article.preview, 90))}</p>` : ''}
+      <h3 dir="auto">${escapeHtml(article.title)}</h3>
+      ${article.author ? `<div class="byline" dir="auto">${escapeHtml(article.author)}</div>` : ''}
+      ${article.preview ? `<p class="preview" dir="auto">${escapeHtml(shortenText(article.preview, 90))}</p>` : ''}
       <div class="meta">
         <span class="chip">${ratio}% ${escapeHtml(langLabel)}</span>
         <span class="chip">${article.stats.words} words</span>
@@ -382,15 +382,15 @@ export function featuredLessonHtml(article, allRead) {
   return `<section class="library-feature" aria-labelledby="feature-title">
     <a class="cover" href="#/read/${encodeURIComponent(article.slug)}">
       <div>
-        <h2>${escapeHtml(article.title)}</h2>
-        ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
+        <h2 dir="auto">${escapeHtml(article.title)}</h2>
+        ${article.author ? `<div class="byline" dir="auto">${escapeHtml(article.author)}</div>` : ''}
         <div class="cover-meta">
           <span>${ratio}% ${escapeHtml(langLabel)}</span>
           <span>${article.stats.words} words</span>
           ${article.level ? `<span>${escapeHtml(article.level)}</span>` : ''}
         </div>
       </div>
-      ${article.preview ? `<p class="cover-quote">“${escapeHtml(shortenText(article.preview, 130))}”</p>` : '<span></span>'}
+      ${article.preview ? `<p class="cover-quote" dir="auto">“${escapeHtml(shortenText(article.preview, 130))}”</p>` : '<span></span>'}
       <div class="cover-foot">
         ${hasDeck ? `<span class="chip">${known}% of the ${escapeHtml(langLabel)} known</span>` : '<span></span>'}
         ${progress.completed
@@ -432,22 +432,22 @@ export function emptyLibraryHtml(data) {
     ? `${escapeHtml(pairLabel(pair))} does not include built-in starter lessons yet. Launch a curated ${escapeHtml(bName)} starter below to weave into ${escapeHtml(langLabel)}, or import any article, <code>.epub</code> chapter, or shared lesson file.`
     : `Weave any web article, <code>.epub</code> chapter, or pasted text into a bilingual lesson, or open a shared lesson file offline.`;
 
-  const presetsHtml = `<div class="panel empty-starter-presets" data-zero-starter-presets="${zeroStarter ? '1' : '0'}" style="margin:20px auto 0;max-width:760px;text-align:left">
+  const presetsHtml = `<div class="panel empty-starter-presets" data-zero-starter-presets="${zeroStarter ? '1' : '0'}" style="margin:20px auto 0;max-width:760px;text-align:start">
       <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:8px">
         <h2 style="margin:0;font-size:1rem">Starter presets for ${escapeHtml(pairLabel(pair))}</h2>
         <span class="small muted">A1–B1 · prefills the weave form</span>
       </div>
       <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
         ${presets.map((preset) => `
-          <button type="button" class="card" data-starter-preset="${escapeHtml(preset.id)}" data-starter-level="${escapeHtml(preset.level)}" style="text-align:left;cursor:pointer;padding:12px">
+          <button type="button" class="card" data-starter-preset="${escapeHtml(preset.id)}" data-starter-level="${escapeHtml(preset.level)}" style="text-align:start;cursor:pointer;padding:12px">
             <div class="meta" style="margin-bottom:6px"><span class="chip">${escapeHtml(preset.level)}</span></div>
-            <strong style="display:block;margin-bottom:4px">${escapeHtml(preset.title)}</strong>
-            <span class="small muted">${escapeHtml(preset.summary)}</span>
+            <strong dir="auto" style="display:block;margin-bottom:4px">${escapeHtml(preset.title)}</strong>
+            <span class="small muted" dir="auto">${escapeHtml(preset.summary)}</span>
           </button>`).join('')}
       </div>
     </div>`;
 
-  const noAiFallbackHtml = llmReady ? '' : `<div class="panel empty-no-ai-fallback" style="margin:14px auto 0;max-width:760px;text-align:left">
+  const noAiFallbackHtml = llmReady ? '' : `<div class="panel empty-no-ai-fallback" style="margin:14px auto 0;max-width:760px;text-align:start">
       <p class="small" style="margin:0 0 10px"><strong>No AI model connected yet.</strong> Connect a model to weave ${escapeHtml(pairLabel(pair))} lessons, open a shared <code>.md</code> lesson offline, or switch to a pair with built-in starter lessons.</p>
       <div class="row">
         <button type="button" class="btn primary sm" id="empty-connect-ai">Connect an AI model</button>

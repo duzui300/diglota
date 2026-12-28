@@ -1,5 +1,14 @@
 import { escapeHtml } from '../lib/dom.js';
-import { accentChars, baseName, highlightIn, targetName, targetTextAttrs } from '../lib/language.js';
+import {
+  accentChars,
+  baseName,
+  baseTextAttrs,
+  contextTextAttrs,
+  highlightIn,
+  readingTextAttrs,
+  targetName,
+  targetTextAttrs,
+} from '../lib/language.js';
 
 export function subTabsHtml(active, { dueCount, savedCount } = {}) {
   const dueNum = Number(dueCount || 0);
@@ -49,7 +58,7 @@ export function leechBadgeHtml(card) {
 
 export function aidChipsHtml(card, cls = 'card-aid-chip', ipaCls = 'card-aid-ipa') {
   return [
-    card.reading ? `<span class="${cls}" ${targetTextAttrs()}>${escapeHtml(card.reading)}</span>` : '',
+    card.reading ? `<span class="${cls}" ${readingTextAttrs(card.reading)}>${escapeHtml(card.reading)}</span>` : '',
     card.hanja ? `<span class="${cls}" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
     card.ipa ? `<span class="${cls} ${ipaCls}">${escapeHtml(card.ipa)}</span>` : '',
   ].filter(Boolean).join('');
@@ -150,7 +159,7 @@ export function reviewSummaryHtml({ reviewed, accuracy, elapsed, missed, practic
       <ul class="review-missed-list">
         ${missed.map((card) => `<li>
           <button type="button" class="btn-link es" ${targetTextAttrs()} data-hear="${escapeHtml(card.term)}">${escapeHtml(card.term)}</button>
-          <span class="muted">${escapeHtml(card.gloss || 'no gloss')}</span>
+          <span class="muted" ${baseTextAttrs()}>${escapeHtml(card.gloss || 'no gloss')}</span>
         </li>`).join('')}
       </ul>
     </div>` : '<p class="muted small">Clean sweep — no missed cards this session.</p>';
@@ -184,7 +193,7 @@ export function cardsShellHtml({ dueCount, savedCount, query }) {
     </div>
     <div class="cards-tools">
       <label class="sr-only" for="cards-search">Search saved words</label>
-      <input type="search" id="cards-search" placeholder="Search ${escapeHtml(targetName())}, ${escapeHtml(baseName())}, context sentence, or article"
+      <input type="search" id="cards-search" dir="auto" placeholder="Search ${escapeHtml(targetName())}, ${escapeHtml(baseName())}, context sentence, or article"
              value="${escapeHtml(query)}">
       <div class="chips" id="cards-stages" role="group" aria-label="Filter by stage"></div>
       <label class="cards-sort">Order
@@ -214,7 +223,7 @@ function buildProducePromptHtml(card, blank, langLabel) {
     : '';
   if (blank) {
     const wanted = blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`;
-    return `<div class="context-row produce-context-row"><div class="cloze-sentence" id="produce-prompt" ${targetTextAttrs()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>${contextHearBtn}</div>
+    return `<div class="context-row produce-context-row"><div class="cloze-sentence" id="produce-prompt" ${contextTextAttrs()}>${escapeHtml(blank.sentence).replace('_____', '<span class="blank">_____</span>')}</div>${contextHearBtn}</div>
       <div class="small muted" style="margin-top:10px">Type ${escapeHtml(wanted)}</div>`;
   }
   return `<div class="context-row produce-context-row"><div class="produce-prompt" id="produce-prompt">Type the ${escapeHtml(langLabel)} ${escapeHtml(card.pos || 'word')}${card.gloss ? '' : ' for <strong>this card</strong>'}</div>${contextHearBtn}</div>
@@ -239,7 +248,7 @@ function buildRecognisePromptHtml(card, reviewAidMode = 'hint') {
   return `<div class="prompt" ${targetTextAttrs()}>${escapeHtml(card.term)}</div>
     ${recogniseHintHtml(card, reviewAidMode)}
     ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}
-    ${context ? `<div class="context-row"><div class="context" ${targetTextAttrs()}>${context}</div>
+    ${context ? `<div class="context-row"><div class="context" ${contextTextAttrs()}>${context}</div>
       <button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" aria-label="Hear context sentence" title="Hear context sentence">Hear</button></div>` : ''}`;
 }
 
@@ -254,7 +263,7 @@ export function buildCardStageHtml(card, { isProduce, blank, langLabel, index, t
     ? `<a class="card-source" href="#/read/${encodeURIComponent(card.article_slug)}" title="Re-read in source article">From article ↗</a>`
     : '';
   const meaningHintHtml = isProduce && card.gloss
-    ? `<div class="produce-meaning-hint" id="produce-meaning-hint"><span class="produce-meaning-label">Meaning</span><span class="produce-meaning-text">${escapeHtml(card.gloss)}</span></div>`
+    ? `<div class="produce-meaning-hint" id="produce-meaning-hint"><span class="produce-meaning-label">Meaning</span><span class="produce-meaning-text" ${baseTextAttrs()}>${escapeHtml(card.gloss)}</span></div>`
     : '';
   const shortcutLineHtml = isProduce
     ? '<span><kbd class="kbd">Enter</kbd> check</span><span><kbd class="kbd">1</kbd>–<kbd class="kbd">4</kbd> rate</span><span><kbd class="kbd">Alt+S</kbd> hear</span><span><kbd class="kbd">Z</kbd> undo</span>'

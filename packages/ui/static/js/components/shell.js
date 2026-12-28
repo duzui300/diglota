@@ -14,6 +14,7 @@ import {
   getAvailableProfiles,
   getLanguagePair,
   pairLabel,
+  registeredReadingAidIds,
   targetCode,
   targetName,
 } from '../lib/language.js';
@@ -23,7 +24,10 @@ export function clearReadingModeClasses() {
   document.body.classList.remove('reading-mode-fade', 'reading-mode-target');
 }
 
-const RUBY_AID_KINDS = ['furigana', 'pinyin', 'hanja'];
+const AID_MODE_CLASS_RE = /^aid-([a-z0-9_-]+)-(adaptive|all|off|on)$/i;
+const AID_ADAPTIVE_CLASS_RE = /^aid-([a-z0-9_-]+)-adaptive$/i;
+const AID_CLASS_RE = /^aid-([a-z0-9_-]+)$/i;
+const NON_AID_ID_CLASSES = new Set(['peek', 'inline', 'inline-full', 'inline-bare']);
 const proseAdaptiveRubyState = new WeakMap();
 const proseAdaptiveGlossState = new WeakMap();
 
@@ -49,7 +53,24 @@ function recordAdaptiveGlossState(proseEl, key) {
 
 export function currentAdaptiveRubyKey(classList = typeof document !== 'undefined' ? document.body?.classList : null) {
   if (!classList || typeof classList.contains !== 'function') return '';
-  return RUBY_AID_KINDS.filter((kind) => Boolean(classList.contains(`aid-${kind}-adaptive`))).join(',');
+  const active = [];
+  const seen = new Set();
+  const addIfAdaptive = (kind) => {
+    const id = String(kind || '').trim().toLowerCase();
+    if (!id || seen.has(id)) return;
+    if (classList.contains(`aid-${id}-adaptive`)) {
+      seen.add(id);
+      active.push(id);
+    }
+  };
+  for (const kind of registeredReadingAidIds()) addIfAdaptive(kind);
+  if (typeof classList[Symbol.iterator] === 'function') {
+    for (const cls of classList) {
+      const match = String(cls || '').match(AID_ADAPTIVE_CLASS_RE);
+      if (match) addIfAdaptive(match[1]);
+    }
+  }
+  return active.join(',');
 }
 
 function getRecordedAdaptiveRubyKey(proseEl) {
@@ -86,8 +107,19 @@ function removeAttrIfPresent(el, name) {
 function rubyAidKindOf(rubyEl) {
   const fromData = rubyEl?.dataset?.aidKind;
   if (fromData) return fromData;
-  for (const kind of RUBY_AID_KINDS) {
-    if (rubyEl?.classList?.contains(`aid-${kind}`)) return kind;
+  const classList = rubyEl?.classList;
+  if (classList) {
+    if (typeof classList[Symbol.iterator] === 'function') {
+      for (const cls of classList) {
+        const match = String(cls || '').match(AID_CLASS_RE);
+        if (match && !NON_AID_ID_CLASSES.has(match[1].toLowerCase())) {
+          return match[1].toLowerCase();
+        }
+      }
+    }
+    for (const kind of registeredReadingAidIds()) {
+      if (classList.contains?.(`aid-${kind}`)) return kind;
+    }
   }
   return '';
 }
@@ -253,26 +285,51 @@ export function syncShellPrefs({
 
   // Reading aids (capability-driven per language)
   const prevAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
-  document.body.classList.remove(
-    'aid-furigana-adaptive', 'aid-furigana-all', 'aid-furigana-off',
-    'aid-pinyin-adaptive', 'aid-pinyin-all', 'aid-pinyin-off',
-    'aid-hanja-adaptive', 'aid-hanja-all', 'aid-hanja-off',
-    'aid-ipa-on', 'has-ruby-active',
-  );
+  const classesToRemove = new Set(['has-ruby-active', 'aid-ipa-on']);
+  if (typeof document.body.classList[Symbol.iterator] === 'function') {
+    for (const cls of document.body.classList) {
+      if (AID_MODE_CLASS_RE.test(String(cls || ''))) classesToRemove.add(cls);
+    }
+  }
+  for (const aidId of registeredReadingAidIds()) {
+    classesToRemove.add(`aid-${aidId}-adaptive`);
+    classesToRemove.add(`aid-${aidId}-all`);
+    classesToRemove.add(`aid-${aidId}-off`);
+  }
+  for (const aid of readingAids) {
+    const aidId = String(aid?.id || '').trim().toLowerCase();
+    if (!aidId) continue;
+    classesToRemove.add(`aid-${aidId}-adaptive`);
+    classesToRemove.add(`aid-${aidId}-all`);
+    classesToRemove.add(`aid-${aidId}-off`);
+    classesToRemove.add(`aid-${aidId}-on`);
+  }
+  document.body.classList.remove(...classesToRemove);
+
+  const activeDataAidAttrs = new Set();
+  if (document.body.attributes && typeof document.body.attributes[Symbol.iterator] === 'function') {
+    for (const attr of [...document.body.attributes]) {
+      if (attr?.name?.startsWith('data-aid-')) {
+        activeDataAidAttrs.add(attr.name);
+      }
+    }
+  }
+
   let rubyActive = false;
   for (const aid of readingAids) {
     const mode = getReadingAidMode(aid);
-    if (aid.id === 'furigana') {
-      document.body.classList.add(`aid-furigana-${mode}`);
-      if (mode !== 'off') rubyActive = true;
-    } else if (aid.id === 'pinyin') {
-      document.body.classList.add(`aid-pinyin-${mode}`);
-      if (mode !== 'off') rubyActive = true;
-    } else if (aid.id === 'hanja') {
-      document.body.classList.add(`aid-hanja-${mode}`);
-      if (mode !== 'off') rubyActive = true;
-    } else if (aid.id === 'ipa') {
-      document.body.classList.toggle('aid-ipa-on', mode === 'on');
+    const aidId = String(aid?.id || '').trim().toLowerCase();
+    const aidKind = String(aid?.kind || 'ruby').trim().toLowerCase();
+    if (aidId) {
+      const dataAttr = `data-aid-${aidId}`;
+      activeDataAidAttrs.delete(dataAttr);
+      setAttrIfChanged(document.body, dataAttr, mode);
+      if (aidKind === 'phonetic') {
+        document.body.classList.toggle(`aid-${aidId}-on`, mode === 'on');
+      } else if (aidKind === 'ruby' || aidKind === 'inline') {
+        document.body.classList.add(`aid-${aidId}-${mode}`);
+        if (aidKind === 'ruby' && mode !== 'off') rubyActive = true;
+      }
     }
     const segBtns = $$(`#reader-aids [data-aid-id="${aid.id}"][data-aid-lang="${aid.lang}"][data-aid-mode]`);
     if (segBtns.length) {
@@ -284,6 +341,9 @@ export function syncShellPrefs({
       toggleBtn.classList.toggle('active', on);
       toggleBtn.setAttribute('aria-pressed', String(on));
     }
+  }
+  for (const staleAttr of activeDataAidAttrs) {
+    removeAttrIfPresent(document.body, staleAttr);
   }
   document.body.classList.toggle('has-ruby-active', rubyActive);
   const nextAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);

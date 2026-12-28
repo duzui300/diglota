@@ -251,7 +251,7 @@ describe('lib/weave-controls.js', () => {
     clearRecentErrors();
     assert.equal(
       weaveExampleHtml('Hello **mundo** (*world*)', 'es'),
-      'Hello <strong lang="es">mundo</strong> (<em>world</em>)',
+      'Hello <bdi><strong lang="es">mundo</strong></bdi> (<em>world</em>)',
     );
 
     const options = {

@@ -304,7 +304,7 @@ fieldset.field > legend {
 .warnings-box {
   padding: 7px 9px;
   margin-bottom: 8px;
-  border-left: 2px solid var(--warn);
+  border-inline-start: 2px solid var(--warn);
   background: color-mix(in oklab, var(--warn) 8%, var(--page));
   font-size: 12px;
   color: var(--ink-2);

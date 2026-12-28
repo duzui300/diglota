@@ -2,7 +2,7 @@ import { extractSelectionBilingual } from '../lib/bilingual-runs.js';
 import { $, $$, announce, escapeHtml, extractPlainText } from '../lib/dom.js';
 import { mdBlock } from '../lib/markdown.js';
 import { speak, speakBilingualText } from '../lib/speech.js';
-import { baseName, minWordLength, selectionTarget, targetName } from '../lib/language.js';
+import { baseName, baseTextAttrs, minWordLength, selectionTarget, targetName, targetTextAttrs } from '../lib/language.js';
 import {
   currentHeaderHeight,
   placePopover,
@@ -65,6 +65,7 @@ export async function streamSelectionExplain(text, anchor, options = {}) {
   if (slug) reqBody.slug = slug;
   if (pairId) reqBody.pair = pairId;
   showLookupPanel(text, anchor, 'Explaining grammar…');
+  const explainAttrs = baseTextAttrs(optPair && typeof optPair === 'object' ? optPair : undefined);
   let rendered = false;
   await runPopoverStream({
     url: '/api/explain/stream',
@@ -74,14 +75,14 @@ export async function streamSelectionExplain(text, anchor, options = {}) {
       if (!rendered) {
         rendered = true;
         $('#pop-sub').textContent = 'grammar';
-        $('#pop-body').innerHTML = '<div class="explanation" id="pop-stream-out"></div>';
+        $('#pop-body').innerHTML = `<div class="explanation" id="pop-stream-out" ${explainAttrs}></div>`;
       }
       const out = $('#pop-stream-out');
       if (out) out.innerHTML = mdBlock(acc, optPair);
     },
     onFinish(payload, acc) {
       const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;
-      setLookupPanel(text, 'grammar', `<div class="explanation">${mdBlock(finalText, optPair)}</div>`);
+      setLookupPanel(text, 'grammar', `<div class="explanation" ${explainAttrs}>${mdBlock(finalText, optPair)}</div>`);
       announce('Grammar explanation ready.');
     },
     onFail(err) {
@@ -110,6 +111,8 @@ export async function streamSelectionTranslate(text, target, anchor, pair = null
   if (resolvedSlug) reqBody.slug = resolvedSlug;
   if (pairId) reqBody.pair = pairId;
 
+  const pairObj = p && typeof p === 'object' ? p : undefined;
+  const transAttrs = target.toLowerCase() === base.toLowerCase() ? baseTextAttrs(pairObj) : targetTextAttrs(pairObj);
   let rendered = false;
   await runPopoverStream({
     url: '/api/translate/stream',
@@ -118,7 +121,7 @@ export async function streamSelectionTranslate(text, target, anchor, pair = null
     onFrame(acc) {
       if (!rendered) {
         rendered = true;
-        $('#pop-body').innerHTML = `<div class="gloss-big" id="pop-trans-out"></div>
+        $('#pop-body').innerHTML = `<div class="gloss-big" id="pop-trans-out" ${transAttrs}></div>
           <div class="small muted" style="margin-top:6px">translated into ${escapeHtml(target)}</div>`;
       }
       const out = $('#pop-trans-out');
@@ -129,7 +132,7 @@ export async function streamSelectionTranslate(text, target, anchor, pair = null
       setLookupPanel(
         text,
         `into ${target}`,
-        `<div class="gloss-big">${escapeHtml(finalText)}</div>
+        `<div class="gloss-big" ${transAttrs}>${escapeHtml(finalText)}</div>
          <div class="small muted" style="margin-top:6px">translated into ${escapeHtml(target)}</div>`,
       );
       announce(`Translation into ${target} ready.`);

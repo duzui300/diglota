@@ -35,6 +35,7 @@ import {
   getLanguagePair,
   pairLabel,
   proseDirection,
+  registeredReadingAidIds,
   targetName,
   targetTextAttrs,
 } from '../lib/language.js';
@@ -144,7 +145,8 @@ export async function quickSaveWord(wordEl, slug, options = {}) {
   return quickSaveWordAction(wordEl, slug, { ...options, state: options.state || readerState });
 }
 
-const ADAPTIVE_RUBY_KINDS = ['furigana', 'pinyin', 'hanja'];
+const AID_CLASS_RE = /^aid-([a-z0-9_-]+)$/i;
+const NON_AID_ID_CLASSES = new Set(['peek', 'inline', 'inline-full', 'inline-bare']);
 
 function setAidPeek(el, expanded) {
   if (!el) return false;
@@ -177,11 +179,22 @@ function dismissAllAidPeeks(prose, { except = null } = {}) {
   return dismissed;
 }
 
-function rubyKindForElement(rubyEl) {
-  if (!rubyEl) return '';
-  if (rubyEl.dataset?.aidKind) return rubyEl.dataset.aidKind;
-  for (const kind of ADAPTIVE_RUBY_KINDS) {
-    if (rubyEl.classList?.contains?.(`aid-${kind}`)) return kind;
+function rubyKindForElement(el) {
+  if (!el) return '';
+  if (el.dataset?.aidKind) return el.dataset.aidKind;
+  const classList = el.classList;
+  if (classList) {
+    if (typeof classList[Symbol.iterator] === 'function') {
+      for (const cls of classList) {
+        const match = String(cls || '').match(AID_CLASS_RE);
+        if (match && !NON_AID_ID_CLASSES.has(match[1].toLowerCase())) {
+          return match[1].toLowerCase();
+        }
+      }
+    }
+    for (const kind of registeredReadingAidIds()) {
+      if (classList.contains?.(`aid-${kind}`)) return kind;
+    }
   }
   return '';
 }
@@ -189,6 +202,8 @@ function rubyKindForElement(rubyEl) {
 function hasHiddenAdaptiveRuby(wordEl) {
   if (!wordEl || !wordEl.classList?.contains?.('stage-mature')) return false;
   if (wordEl.classList?.contains?.('aid-peek')) return false;
+  const inlineKind = wordEl.dataset?.aidKind || '';
+  if (inlineKind && isAdaptiveRubyActive(inlineKind)) return true;
   const ruby = wordEl.querySelector?.('ruby');
   const kind = rubyKindForElement(ruby);
   return isAdaptiveRubyActive(kind);
@@ -501,8 +516,8 @@ function buildArticleHeaderHtml(article, articlePair, globalPair) {
     : '';
 
   return `<div class="article-head">
-          <h1>${escapeHtml(article.title)}</h1>
-          ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
+          <h1 dir="auto">${escapeHtml(article.title)}</h1>
+          ${article.author ? `<div class="byline" dir="auto">${escapeHtml(article.author)}</div>` : ''}
           <div class="source">
             ${crossPairBadge}
             ${safeArticleUrl ? `<a href="${escapeHtml(safeArticleUrl)}" target="_blank" rel="noopener">${escapeHtml(hostOf(safeArticleUrl))}</a>` : ''}

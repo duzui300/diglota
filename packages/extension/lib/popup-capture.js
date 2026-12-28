@@ -57,7 +57,7 @@ export function createPopupCaptureController({
         ? `${base}/#/read/${encodeURIComponent(duplicate.slug)}`
         : `#/read/${encodeURIComponent(duplicate.slug)}`;
       const dupTitle = duplicate.title || duplicate.slug;
-      duplicateHtml = `<div class="clip-duplicate-notice">Already in your library: <a href="${escapeHtml(duplicateUrl)}" target="_blank" rel="noopener" data-open-duplicate-lesson="${escapeHtml(duplicate.slug)}">${escapeHtml(dupTitle)}</a>. You can still weave a new copy.</div>`;
+      duplicateHtml = `<div class="clip-duplicate-notice">Already in your library: <a href="${escapeHtml(duplicateUrl)}" target="_blank" rel="noopener" dir="auto" data-open-duplicate-lesson="${escapeHtml(duplicate.slug)}"><bdi>${escapeHtml(dupTitle)}</bdi></a>. You can still weave a new copy.</div>`;
       feedback.announceOnce(
         'clip-duplicate',
         `Already in your library: matches ${dupTitle}. You can still weave a new copy.`,

@@ -25,7 +25,7 @@ export function safeHttpUrl(url) {
   }
 }
 
-export const STRIP_AID_SELECTOR = '.gloss, .sent-play, rt, rp, .reading-aid, .ipa-cue';
+export const STRIP_AID_SELECTOR = '.gloss, .sent-play, rt, rp, .reading-aid, .ipa-cue, .aid-inline-bare';
 
 /**
  * Extract plain readable text from a DOM node while stripping inline glosses,

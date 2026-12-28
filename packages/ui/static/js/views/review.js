@@ -7,7 +7,7 @@ import { createRouteFetchGuard } from '../lib/route-fetch.js';
 import { prefs, refreshDuePill, setActiveTab, statusInfo, store } from '../lib/state.js';
 import { cancelSpeech, speak, speakBilingualText } from '../lib/speech.js';
 import {
-  blankOut, dictionaryForm, setTargetLang, targetName, targetTextAttrs,
+  baseTextAttrs, blankOut, dictionaryForm, setContextTextAttrs, targetName, targetTextAttrs,
 } from '../lib/language.js';
 import { hasOpenOverlay } from '../lib/focus.js';
 import {
@@ -289,7 +289,7 @@ function upgradeClozeFromTutor(card, generation) {
       : inferBlankSurface(card.context, res.sentence);
     activeProduceCloze = { sentence: res.sentence, surface };
     host.className = 'cloze-sentence';
-    setTargetLang(host);
+    setContextTextAttrs(host);
     host.innerHTML = escapeHtml(res.sentence).replace('_____', '<span class="blank">_____</span>');
   }).catch((err) => {
     logWarn('review', 'Failed to upgrade cloze prompt from tutor', err);
@@ -422,7 +422,7 @@ function renderProduceAnswer(card, { matchHtml = '', typedAnswer = '' } = {}) {
     ${matchHtml}
     <div class="gloss" ${targetTextAttrs()}>${escapeHtml(card.term)}</div>
     ${cardAidsAnswerHtml(card)}${dictionaryForm(card)}${typedHtml}
-    <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
+    <div class="note" ${baseTextAttrs()}>${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
   </div>`;
   if (reviewAutoAudio) speak(card.term);
   renderGrades(card);
@@ -487,9 +487,9 @@ export function revealCard() {
   $('#card-face')?.classList.remove('is-clickable');
   $('.card-reveal-wrap')?.remove();
   $('#card-answer').innerHTML = `<div class="answer">
-    <div class="gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
+    <div class="gloss" ${baseTextAttrs()}>${escapeHtml(card.gloss || 'no gloss')}</div>
     ${cardAidsAnswerHtml(card)}${dictionaryForm(card)}
-    ${card.note ? `<div class="note">${escapeHtml(card.note)}</div>` : ''}
+    ${card.note ? `<div class="note" ${baseTextAttrs()}>${escapeHtml(card.note)}</div>` : ''}
   </div>`;
   renderGrades(card);
 }

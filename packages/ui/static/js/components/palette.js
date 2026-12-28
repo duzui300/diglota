@@ -3,6 +3,7 @@ import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
 import {
+  contextTextAttrs,
   getAllSupportedPairs,
   getAvailablePairs,
   getLanguagePair,
@@ -224,11 +225,11 @@ function renderEmptyResults(host, input, query, paletteOpen) {
 
 function renderItemHtml(item, idx, isWord, selected) {
   const titleClass = isWord ? ' is-term' : '';
-  const langAttrs = isWord ? ` ${targetTextAttrs()}` : '';
+  const langAttrs = isWord ? ` ${targetTextAttrs()}` : ` ${contextTextAttrs()}`;
   return `<button type="button" class="palette-item${selected ? ' is-active' : ''}" id="palette-opt-${idx}" role="option" aria-selected="${selected ? 'true' : 'false'}" data-palette-idx="${idx}">
           <span class="palette-item-main">
             <span class="palette-item-title${titleClass}"${langAttrs}>${escapeHtml(item.title)}</span>
-            ${item.sub ? `<span class="palette-item-sub">${escapeHtml(item.sub)}</span>` : ''}
+            ${item.sub ? `<span class="palette-item-sub" ${contextTextAttrs()}>${escapeHtml(item.sub)}</span>` : ''}
           </span>
           ${item.meta ? `<span class="palette-item-meta">${escapeHtml(item.meta)}</span>` : ''}
         </button>`;
