@@ -179,8 +179,9 @@ export function ttsEndpointFieldsHtml(tts, ttsIsRemote) {
 
 export function ttsSectionHtml(tts, ttsVoicesPayload, activePair = getLanguagePair()) {
   const ttsProvider = tts.provider || 'browser';
-  const targetProvider = effectiveProviderForRole('target', activePair, ttsProvider);
-  const baseProvider = effectiveProviderForRole('base', activePair, ttsProvider);
+  const providerCfg = { provider: ttsProvider, remoteVoices: ttsVoicesPayload?.voices || [] };
+  const targetProvider = effectiveProviderForRole('target', activePair, providerCfg);
+  const baseProvider = effectiveProviderForRole('base', activePair, providerCfg);
   const usesBrowserVoices = targetProvider === 'browser' || baseProvider === 'browser';
   const ttsIsRemote = isRemoteProvider(ttsProvider);
   const cacheStats = ttsVoicesPayload?.cache || { files: 0, bytes: 0, max_bytes: 250 * 1024 * 1024 };

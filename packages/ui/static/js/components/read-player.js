@@ -131,15 +131,23 @@ export function syncCompactPlayerLayout() {
 }
 
 function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices }) {
-  if (!select) return;
+  if (!select) return false;
   const isBase = role === 'base';
   const langLabel = isBase ? baseName(pair) : targetName(pair);
   const labelEl = isBase ? $('#player-base-voice-label') : $('#player-voice-label');
-  if (labelEl) labelEl.textContent = `${langLabel} voice`;
+  const provider = effectiveProviderForRole(role, pair);
+  const isFallback = Boolean(
+    ttsConfig.provider
+    && ttsConfig.provider !== 'browser'
+    && ttsConfig.ready !== false
+    && provider === 'browser',
+  );
+  if (labelEl) {
+    labelEl.textContent = isFallback ? `${langLabel} voice (Browser fallback)` : `${langLabel} voice`;
+  }
   select.setAttribute('aria-label', `${langLabel} voice`);
 
-  const provider = effectiveProviderForRole(role, pair);
-  const savedVoice = getVoiceOverride(role, pair.id, provider);
+  const savedVoice = getVoiceOverride(role, pair, provider);
 
   if (provider !== 'browser') {
     const engineLabel = engineLabelFor(provider);
@@ -161,14 +169,14 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
       },
       savedVoice,
     );
-    return;
+    return false;
   }
 
   const partitioned = partitionVoicesFor(allBrowserVoices, role, { pair });
   const pickedVoice = isBase ? getBaseVoice() : getTargetVoice();
   const autoLabel = pickedVoice
-    ? `Auto (${pickedVoice.name}${isOnlineBrowserVoice(pickedVoice) ? ' · Online' : ''})`
-    : 'Auto (Browser)';
+    ? `${isFallback ? 'Browser fallback' : 'Auto'} (${pickedVoice.name}${isOnlineBrowserVoice(pickedVoice) ? ' · Online' : ''})`
+    : (isFallback ? 'Auto (Browser fallback)' : 'Auto (Browser)');
   fillGroupedSelect(
     select,
     {
@@ -178,6 +186,7 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
     },
     savedVoice,
   );
+  return isFallback;
 }
 
 export function closeVoicesPopover({ restoreFocus: shouldRestoreFocus = false } = {}) {
@@ -223,8 +232,22 @@ export function syncPlayerVoiceOptions() {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   const allBrowserVoices = synth && typeof synth.getVoices === 'function' ? synth.getVoices() : [];
 
-  populateRoleSelect(targetSel, 'target', { ttsConfig, pair, allBrowserVoices });
-  populateRoleSelect(baseSel, 'base', { ttsConfig, pair, allBrowserVoices });
+  const targetFallback = populateRoleSelect(targetSel, 'target', { ttsConfig, pair, allBrowserVoices });
+  const baseFallback = populateRoleSelect(baseSel, 'base', { ttsConfig, pair, allBrowserVoices });
+  const noteEl = $('#player-voices-note');
+  if (noteEl) {
+    if (targetFallback || baseFallback) {
+      const engineLabel = engineLabelFor(ttsConfig.provider);
+      const names = [];
+      if (targetFallback) names.push(targetName(pair));
+      if (baseFallback) names.push(baseName(pair));
+      noteEl.hidden = false;
+      noteEl.textContent = `${engineLabel} does not support ${names.join(' or ')}; using Browser Web Speech.`;
+    } else {
+      noteEl.hidden = true;
+      noteEl.textContent = '';
+    }
+  }
 }
 
 function getDownloadingPercent() {
@@ -345,7 +368,7 @@ function handleOptimisticVoiceChange(role, selectEl) {
   const nextVoice = selectEl.value || '';
   const pair = getSpeechPair();
   const provider = effectiveProviderForRole(role, pair);
-  const updated = setVoiceOverride(role, nextVoice, pair.id, provider);
+  const updated = setVoiceOverride(role, nextVoice, pair, provider);
   pickVoice();
   syncPlayerVoiceOptions();
   clearPrefetchCache();

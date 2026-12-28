@@ -179,6 +179,22 @@ def _match_remote_voice(
     return None
 
 
+def is_kokoro_lang_supported(
+    lang: str | None,
+    *,
+    remote_voices: list[dict[str, str]] | None = None,
+) -> bool:
+    """Return True if remote Kokoro supports ``lang`` natively or via probed remote voices."""
+    lang_code = _norm_lang_code(lang)
+    if not lang_code:
+        return True
+    if lang_code in KOKORO_LANG_DEFAULT_VOICES:
+        return True
+    if remote_voices and _match_remote_voice(remote_voices, "kokoro", lang_code):
+        return True
+    return False
+
+
 def default_voice_for_lang(
     provider: str,
     lang: str | None = None,
@@ -194,7 +210,18 @@ def default_voice_for_lang(
         if matched:
             return matched
 
-    if norm_provider in ("kokoro", "browser_neural"):
+    if norm_provider == "kokoro":
+        if not lang_code:
+            return "af_heart"
+        if lang_code in KOKORO_LANG_DEFAULT_VOICES:
+            return KOKORO_LANG_DEFAULT_VOICES[lang_code]
+        raise TTSError(
+            f"Kokoro-FastAPI does not support language '{lang_code}' in Auto mode. "
+            "Use Browser Web Speech or choose a specific voice override.",
+            status_code=400,
+        )
+
+    if norm_provider == "browser_neural":
         if lang_code and lang_code in KOKORO_LANG_DEFAULT_VOICES:
             return KOKORO_LANG_DEFAULT_VOICES[lang_code]
         return "af_heart"

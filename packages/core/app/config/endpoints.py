@@ -152,7 +152,11 @@ def build_tts_settings(settings: Any) -> dict[str, object]:
         "local": endpoint.local,
         "key_set": bool(settings.tts_api_key),
         "key_hint": key_hint_for(settings.tts_api_key),
-        "voices": parse_tts_voices(settings.tts_voices),
+        "voices": parse_tts_voices(
+            settings.tts_voices,
+            default_provider=endpoint.provider,
+            active_pair=getattr(settings, "active_pair", None),
+        ),
         "from": endpoint.source,
     }
 
@@ -180,7 +184,11 @@ def build_status_description(settings: Any) -> dict[str, object]:
             "ready": tts.ready,
             "model": tts.model or None,
             "base_url": tts.base_url or None,
-            "voices": parse_tts_voices(settings.tts_voices),
+            "voices": parse_tts_voices(
+                settings.tts_voices,
+                default_provider=tts.provider,
+                active_pair=getattr(settings, "active_pair", None),
+            ),
         },
         "language_pair": settings.active_pair,
     }

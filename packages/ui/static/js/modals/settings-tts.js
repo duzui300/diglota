@@ -58,7 +58,7 @@ function refreshNeuralCacheStatus(state, onStatusChip) {
     });
 }
 
-function readTtsSectionValues(provider, pair) {
+function readTtsSectionValues(provider, pair, remoteVoices = []) {
   const remote = isRemoteProvider(provider);
   const result = {
     tts_provider: provider,
@@ -68,10 +68,11 @@ function readTtsSectionValues(provider, pair) {
   const ttsKey = $('#set-tts-key')?.value.trim();
   if (ttsKey) result.tts_api_key = ttsKey;
   else if (!remote && !result.tts_base_url) result.tts_api_key = '';
-  const targetProvider = effectiveProviderForRole('target', pair, provider);
-  const baseProvider = effectiveProviderForRole('base', pair, provider);
-  setVoiceOverride('target', $('#set-tts-target-voice')?.value || '', pair?.id, targetProvider);
-  setVoiceOverride('base', $('#set-tts-base-voice')?.value || '', pair?.id, baseProvider);
+  const providerCfg = { provider, remoteVoices };
+  const targetProvider = effectiveProviderForRole('target', pair, providerCfg);
+  const baseProvider = effectiveProviderForRole('base', pair, providerCfg);
+  setVoiceOverride('target', $('#set-tts-target-voice')?.value || '', pair, targetProvider);
+  setVoiceOverride('base', $('#set-tts-base-voice')?.value || '', pair, baseProvider);
   result.tts_voices = getVoiceOverrides();
   return result;
 }
@@ -140,6 +141,7 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
     targetSel: $('#set-tts-target-voice'),
     getSelectedProvider,
     getCurrentPair,
+    getRemoteVoices: prober.getRemoteVoices,
     onDisconnect: cleanup,
     onBrowserVoicesChanged: () => populateVoiceSelects(state.selectedProvider, {
       tts, activePair: state.currentPair, remoteVoices: prober.getRemoteVoices(), waitForVoices: false, preserveSelection: true,
@@ -155,12 +157,12 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
 
   wireNeuralModelControls({ selectPresetById, getCurrentPair });
   wireConnectionCheck({ getSelectedProvider, probeCandidateVoices: prober.probeCandidateVoices, ttsTestResult: state.ttsTestResult });
-  wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, ttsTestResult: state.ttsTestResult });
+  wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, getRemoteVoices: prober.getRemoteVoices, ttsTestResult: state.ttsTestResult });
   wireVoiceUtilityControls({ tts, getSelectedProvider, getCurrentPair, getRemoteVoices: prober.getRemoteVoices, ttsTestResult: state.ttsTestResult });
 
   return {
     getSelectedProvider,
-    readValues: (pair = state.currentPair) => readTtsSectionValues(state.selectedProvider, pair),
+    readValues: (pair = state.currentPair) => readTtsSectionValues(state.selectedProvider, pair, prober.getRemoteVoices()),
     onPairChanged: (nextPair) => {
       if (!nextPair) return;
       state.currentPair = nextPair;

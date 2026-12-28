@@ -30,6 +30,17 @@ const KOKORO_LANG_DEFAULTS = Object.freeze({
   hi: 'hf_alpha',
 });
 
+export const KOKORO_REMOTE_LANG_DEFAULTS = Object.freeze({
+  en: 'af_heart',
+  es: 'ef_dora',
+  fr: 'ff_siwis',
+  ja: 'jf_alpha',
+  zh: 'zf_xiaobei',
+  it: 'if_sara',
+  pt: 'pf_dora',
+  hi: 'hf_alpha',
+});
+
 const KOKORO_BROWSER_VOICE_PREFIXES = new Set([
   'af', 'am', 'bf', 'bm',
   'ef', 'em', 'ff', 'fm', 'hf', 'hm', 'if', 'im', 'pf', 'pm',
@@ -67,6 +78,22 @@ export function defaultKokoroVoiceForLang(lang) {
 
 export function isKokoroLangSupported(lang) {
   return Boolean(defaultKokoroVoiceForLang(lang));
+}
+
+export function isRemoteKokoroLangSupported(lang, remoteVoices = []) {
+  const code = normalizeKokoroLangCode(lang);
+  if (!code) return false;
+  if (KOKORO_REMOTE_LANG_DEFAULTS[code]) return true;
+  if (Array.isArray(remoteVoices) && remoteVoices.length) {
+    for (const voice of remoteVoices) {
+      if (!voice || typeof voice !== 'object') continue;
+      const vid = String(voice.id || voice.name || '').trim();
+      if (!vid) continue;
+      const vLang = normalizeKokoroLangCode(voice.lang || voice.language || voice.locale);
+      if (vLang && vLang === code) return true;
+    }
+  }
+  return false;
 }
 
 export function isKokoroVoiceCompatibleWithLang(voice, lang) {
