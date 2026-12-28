@@ -637,10 +637,11 @@ export function hydrateInlineRubyAidsForState(slug, readerState, options = {}) {
   if (baseRubyAid && pair.base) {
     const baseNodes = Array.isArray(options.baseNodes) ? options.baseNodes : $$('.en', prose);
     const basePair = { ...pair, target: pair.base };
+    const baseLookupCtx = { ...lookupCtx, pair: basePair };
     baseNodes.forEach((baseEl) => {
       const textNodes = collectUnannotatedTextNodes(baseEl);
       for (const textNode of textNodes) {
-        hydrated += hydrateBaseTextNode(textNode, baseRubyAid, basePair, slug, lookupCtx);
+        hydrated += hydrateBaseTextNode(textNode, baseRubyAid, basePair, slug, baseLookupCtx);
       }
     });
   }
