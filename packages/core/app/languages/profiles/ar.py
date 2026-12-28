@@ -12,6 +12,7 @@ AR_WORD_PATTERN = r"[\u0621-\u064a\u0671-\u06d3][\u0621-\u064a\u064b-\u065f\u067
 _AR_PROCLITICS = (
     "وبال", "فبال", "وكال", "ولل", "فلل",
     "وال", "بال", "كال", "فال", "لل", "ال",
+    "و", "ب", "ف", "ي",
 )
 
 # Short or invariant words that start with "ال" and should not lose their prefix.
@@ -22,7 +23,7 @@ _AR_PRESERVE_WORDS = (
 # Common Arabic inflectional/pronominal suffixes ordered longest-first.
 _AR_SUFFIXES = (
     "تما", "تكم", "تهم", "تهن", "كما", "هما", "ونا", "ينا", "اتك", "اته", "اتها",
-    "ون", "ين", "ان", "ات", "تم", "تن", "كم", "كن", "هم", "هن", "نا", "ها", "ني",
+    "ون", "ين", "ات", "تم", "تن", "كم", "كن", "هم", "هن", "نا", "ها", "ني",
     "ية", "يا", "وا", "تا", "ة", "ه", "ي", "ك", "ت",
 )
 
@@ -93,7 +94,7 @@ _AR_WEAVE_EXAMPLES: dict[str, str] = {
     "chunk": (
         "  Weave natural {target} phrases or clauses into {base} sentences, adding concise "
         "{base} glosses in (*...*) right after phrases whose meaning is not obvious "
-        "(include helpful vocalization/tashkeel or inline transliteration like {مَرْحَباً|marḥaban})."
+        "(include inline vocalization/harakat marks directly on Arabic words like مَرْحَباً without ruby brackets)."
     ),
     "sentence": (
         "  Alternate whole {target} sentences with untouched {base} sentences so every "
@@ -130,11 +131,11 @@ AR_PROFILE = LanguageProfile(
         ReadingAid(
             id="tashkeel",
             label="Tashkeel",
-            kind="ruby",
+            kind="inline",
             default_mode="adaptive",
             applies_to="target",
             modes=("adaptive", "all", "off"),
-            prompt_hint="Arabic vocalization (harakat/tashkeel) or Latin transliteration for learner clarity (e.g. {كِتَاب|kitāb})",
+            prompt_hint="Inline Arabic vocalization marks (harakat/tashkeel) directly on Arabic words (e.g. كِتَابٌ, مَرْحَباً)",
         ),
     ),
     stemmer=None,

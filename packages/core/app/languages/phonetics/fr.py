@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-from .ipa import normalize_ipa
+from ._g2p_common import make_ipa_transcriber, match_prefix_table, transcribe_phrase
 
 # Deterministic French broad IPA transcriber
-_FR_WORD_RE = re.compile(
+FR_WORD_RE = re.compile(
     r"[A-Za-zÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ]+(?:['’-][A-Za-zÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ]+)*"
 )
-_FR_NON_LATIN_RE = re.compile(r"[^\x00-\x7fÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ¿¡«»“”‘’—–…·]")
+FR_NON_LATIN_RE = re.compile(r"[^\x00-\x7fÀÂÄÆÇÉÈÊËÎÏÔÖŒÙÛÜŸàâäæçéèêëîïôöœùûüÿ¿¡«»“”‘’—–…·]")
 _FR_VOWELS = frozenset("aeiouyàâäæéèêëîïôöœùûüÿ")
 _FR_FRONT_VOWELS = frozenset("eiéèêëîïyÿ")
-_FR_SILENT_FINAL = frozenset("dgpstxz")
+FR_SILENT_FINAL = frozenset("dgpstxz")
 
 _FR_PROCLITICS: dict[str, str] = {
     "l'": "l", "d'": "d", "n'": "n", "s'": "s",
@@ -91,7 +90,7 @@ _FR_GREEK_CH_PREFIXES = (
     "archéo", "archeo", "chaos", "chaot", "chœur", "choeur", "cholér",
     "choral", "choré", "echo", "écho", "orchestr", "psych",
 )
-_FR_SILENT_PT_STEMS = ("compt", "prompt", "bapt", "sculpt")
+FR_SILENT_PT_STEMS = ("compt", "prompt", "bapt", "sculpt")
 
 # (suffix, min_index, min_word_len, ipa)
 _FR_FIXED_ENDINGS: tuple[tuple[str, int, int, str], ...] = (
@@ -154,24 +153,25 @@ def _match_fr_ent_ending(word: str, i: int, rem: str) -> tuple[str | None, bool]
     """Match final ``-ment``, ``-ient``, and verbal/nominal ``-ent`` endings."""
     if rem == "ment" and word not in _FR_SILENT_MENT_VERBS:
         return "mɑ̃", True
-    if rem == "ent" and word.endswith("mment") and word not in _FR_SILENT_MENT_VERBS:
-        return "ɑ̃", True
     if rem == "ient" and not word.endswith(("tient", "vient")):
         return ("jɑ̃" if word in _FR_PRONOUNCED_ENT_WORDS else "i"), True
-    if (
-        rem == "ent"
-        and any(c in _FR_VOWELS for c in word[:i])
-        and word not in _FR_PRONOUNCED_ENT_WORDS
-    ):
-        return None, True
+    if rem == "ent":
+        if word.endswith("mment") and word not in _FR_SILENT_MENT_VERBS:
+            return "ɑ̃", True
+        if word not in _FR_PRONOUNCED_ENT_WORDS and any(c in _FR_VOWELS for c in word[:i]):
+            return None, True
     return None, False
+
+
+def _is_fr_silent_ending(word: str, i: int, rem: str, out_len: int) -> bool:
+    if i <= 0:
+        return False
+    return (rem in ("e", "es", "ts", "ds") and out_len >= 1) or (rem == "ps" and word[i - 1] in ("m", "r", "n"))
 
 
 def _match_fr_ending(word: str, i: int, rem: str, out_len: int) -> tuple[str | None, bool]:
     """Match word-final French endings; returns ``(ipa_or_None, matched)``."""
-    if rem in ("e", "es", "ts", "ds") and i > 0 and out_len >= 1:
-        return None, True
-    if rem == "ps" and i > 0 and word[i - 1] in ("m", "r", "n"):
+    if _is_fr_silent_ending(word, i, rem, out_len):
         return None, True
     if rem in ("er", "ers") and word in _FR_PRONOUNCED_ER_WORDS:
         return "ɛʁ", True
@@ -182,14 +182,6 @@ def _match_fr_ending(word: str, i: int, rem: str, out_len: int) -> tuple[str | N
         if rem == suffix and i >= min_i and word_len >= min_len:
             return ipa, True
     return None, False
-
-
-def _match_fr_prefix_table(rem: str, table: tuple[tuple[str, str], ...]) -> tuple[str, int] | None:
-    """Match the first sequence in ``table`` that prefixes ``rem``."""
-    for seq, ipa in table:
-        if rem.startswith(seq):
-            return ipa, len(seq)
-    return None
 
 
 def _match_fr_nasal_table(word: str, i: int, rem: str, table: tuple[tuple[str, str], ...]) -> tuple[str, int] | None:
@@ -230,10 +222,8 @@ def _match_fr_ti_suffix(word: str, i: int, rem: str, prev: str) -> tuple[str, in
     return None
 
 
-def _match_fr_special_sequence(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
-    """Match silent p/g clusters, -ience/-éen(s), Greek ch, and oy/ay before vowels."""
-    n = len(word)
-    if rem.startswith("pt") and any(s in word for s in _FR_SILENT_PT_STEMS):
+def _match_fr_silent_or_nasal_special(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
+    if rem.startswith("pt") and any(s in word for s in FR_SILENT_PT_STEMS):
         return "", 1
     if rem.startswith("gt") and prev in ("n", "i"):
         return "", 1
@@ -241,22 +231,31 @@ def _match_fr_special_sequence(word: str, i: int, rem: str, prev: str) -> tuple[
         return "jɑ̃", 3
     if rem.startswith("éen") and _is_fr_nasal_boundary(word, i + 3):
         return "eɛ̃", 3
-    if rem.startswith("ch") and (
-        (i + 2 < n and word[i + 2] in "lnrt") or word.startswith(_FR_GREEK_CH_PREFIXES)
-    ):
-        return "k", 2
-    if rem.startswith("oy") and i + 2 < n and word[i + 2] in _FR_VOWELS:
-        if rem.startswith("oyen") and _is_fr_nasal_boundary(word, i + 4):
-            return "wajɛ̃", 4
-        return "waj", 2
-    if rem.startswith("ay") and i + 2 < n and word[i + 2] in _FR_VOWELS:
-        return "ɛj", 2
     return None
+
+
+def _match_fr_oy_ay(word: str, i: int, rem: str, after: str) -> tuple[str, int] | None:
+    if after not in _FR_VOWELS:
+        return None
+    if rem.startswith("oy"):
+        return ("wajɛ̃", 4) if (rem.startswith("oyen") and _is_fr_nasal_boundary(word, i + 4)) else ("waj", 2)
+    return ("ɛj", 2) if rem.startswith("ay") else None
+
+
+def _match_fr_special_sequence(word: str, i: int, rem: str, prev: str) -> tuple[str, int] | None:
+    """Match silent p/g clusters, -ience/-éen(s), Greek ch, and oy/ay before vowels."""
+    early = _match_fr_silent_or_nasal_special(word, i, rem, prev)
+    if early is not None:
+        return early
+    after = word[i + 2] if i + 2 < len(word) else ""
+    if rem.startswith("ch") and ((after and after in "lnrt") or word.startswith(_FR_GREEK_CH_PREFIXES)):
+        return "k", 2
+    return _match_fr_oy_ay(word, i, rem, after)
 
 
 def _match_fr_consonant_digraph(word: str, i: int, rem: str) -> tuple[str, int] | None:
     """Match static and context-sensitive French consonant digraphs."""
-    static = _match_fr_prefix_table(rem, _FR_CONSONANT_DIGRAPHS)
+    static = match_prefix_table(rem, _FR_CONSONANT_DIGRAPHS)
     if static is not None:
         return static
     n = len(word)
@@ -268,12 +267,12 @@ def _match_fr_consonant_digraph(word: str, i: int, rem: str) -> tuple[str, int] 
 
 def _match_fr_oral_digraph(word: str, i: int, rem: str) -> tuple[str, int] | None:
     """Match oral vowel digraphs including context-sensitive ``œu``/``eu``/``eû``."""
-    static = _match_fr_prefix_table(rem, _FR_ORAL_DIGRAPHS)
+    static = match_prefix_table(rem, _FR_ORAL_DIGRAPHS)
     if static is not None:
         return static
     if rem.startswith(("œu", "eu", "eû")):
         after = word[i + 2] if i + 2 < len(word) else ""
-        return ("ø" if (not after or after in _FR_SILENT_FINAL) else "œ"), 2
+        return ("ø" if (not after or after in FR_SILENT_FINAL) else "œ"), 2
     return None
 
 
@@ -288,7 +287,7 @@ def _match_fr_sequence(word: str, i: int, rem: str, prev: str, ch: str, nxt: str
     """Run ordered multi-character matchers at ``word[i]``."""
     return (
         _match_fr_special_sequence(word, i, rem, prev)
-        or _match_fr_prefix_table(rem, _FR_STATIC_MULTI)
+        or match_prefix_table(rem, _FR_STATIC_MULTI)
         or _match_fr_nasal_table(word, i, rem, _FR_NASAL_TRIGRAPHS)
         or _match_fr_liquid(word, i, rem, prev)
         or _match_fr_ti_suffix(word, i, rem, prev)
@@ -306,9 +305,17 @@ def _transcribe_fr_e(word: str, i: int) -> str:
         return "ɛ"
     if i + 2 < n and word[i + 1] not in _FR_VOWELS and word[i + 2] not in _FR_VOWELS:
         return "ɛ"
-    if i + 1 == n - 1 and word[i + 1] not in _FR_VOWELS and word[i + 1] not in _FR_SILENT_FINAL:
+    if i + 1 == n - 1 and word[i + 1] not in _FR_VOWELS and word[i + 1] not in FR_SILENT_FINAL:
         return "ɛ"
     return "ə"
+
+
+def _transcribe_fr_i(word: str, i: int, nxt: str) -> str:
+    if nxt == "e":
+        n = len(word)
+        is_silent_final = i + 1 == n - 1 or (i + 2 == n - 1 and word[i + 2] == "s")
+        return "i" if is_silent_final else "j"
+    return "j" if nxt in _FR_VOWELS else "i"
 
 
 def _transcribe_fr_context_vowel(word: str, i: int, prev: str, nxt: str) -> str | None:
@@ -316,18 +323,13 @@ def _transcribe_fr_context_vowel(word: str, i: int, prev: str, nxt: str) -> str 
     ch = word[i]
     n = len(word)
     if ch in ("o", "ö"):
-        is_closed = i == n - 1 or (i + 1 < n and word[i + 1] in _FR_SILENT_FINAL and i + 2 == n)
+        is_closed = i == n - 1 or (i + 2 == n and word[i + 1] in FR_SILENT_FINAL)
         return "o" if is_closed else "ɔ"
     if ch in ("i", "î", "ï"):
-        if nxt == "e":
-            is_silent_final = i + 1 == n - 1 or (i + 2 == n - 1 and word[i + 2] == "s")
-            return "i" if is_silent_final else "j"
-        return "j" if nxt in _FR_VOWELS else "i"
+        return _transcribe_fr_i(word, i, nxt)
     if ch in ("y", "ÿ"):
         return "j" if (prev in _FR_VOWELS or nxt in _FR_VOWELS) else "i"
-    if ch == "e":
-        return _transcribe_fr_e(word, i)
-    return None
+    return _transcribe_fr_e(word, i) if ch == "e" else None
 
 
 def _transcribe_fr_context_consonant(i: int, ch: str, prev: str, nxt: str) -> str:
@@ -384,7 +386,7 @@ def _transcribe_french_simple(word: str) -> str:
             i += step
             continue
 
-        if i == n - 1 and ch in _FR_SILENT_FINAL:
+        if i == n - 1 and ch in FR_SILENT_FINAL:
             break
 
         single = _transcribe_fr_single_char(word, i, prev, nxt)
@@ -417,16 +419,7 @@ def _transcribe_french_word(word: str) -> str:
     return _transcribe_french_simple(normalized)
 
 
-def _french_to_raw_ipa(text: str | None) -> str | None:
-    """Transcribe a French word or phrase into raw ``/.../`` IPA without re-normalizing."""
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _FR_NON_LATIN_RE.search(normalized):
-        return None
-    words = _FR_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
+def _transcribe_french_words(words: list[str]) -> list[str]:
     transcribed: list[str] = []
     for idx, word in enumerate(words):
         ipa = _transcribe_french_word(word)
@@ -437,10 +430,17 @@ def _french_to_raw_ipa(text: str | None) -> str | None:
             if liaison:
                 ipa = liaison + ipa
         transcribed.append(ipa)
-    return f"/{' '.join(transcribed)}/" if transcribed else None
+    return transcribed
 
 
-def french_to_ipa(text: str | None) -> str | None:
-    """Transcribe a French word or phrase into broad phonemic IPA ``/.../``."""
-    raw = _french_to_raw_ipa(text)
-    return normalize_ipa(raw) if raw else None
+def _french_to_raw_ipa(text: str | None) -> str | None:
+    """Transcribe a French word or phrase into raw ``/.../`` IPA without re-normalizing."""
+    return transcribe_phrase(
+        text, non_script_re=FR_NON_LATIN_RE, word_re=FR_WORD_RE, transcribe_words=_transcribe_french_words,
+    )
+
+
+french_to_ipa = make_ipa_transcriber(
+    _french_to_raw_ipa, name="french_to_ipa",
+    doc="Transcribe a French word or phrase into broad phonemic IPA ``/.../``.",
+)

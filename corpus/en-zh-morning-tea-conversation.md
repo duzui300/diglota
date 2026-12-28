@@ -7,7 +7,7 @@
 - **Language Pair:** en-zh
 - **Register:** conversation
 - **Level:** A1
-- **Chinese:** about 32% (Beginner)
+- **Chinese:** about 22% (Beginner)
 - **Weave:** Mixed, as it reads best
 
 # Morning Tea at the Canal Teahouse

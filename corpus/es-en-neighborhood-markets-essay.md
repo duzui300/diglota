@@ -7,7 +7,7 @@
 - **Language Pair:** es-en
 - **Register:** essay
 - **Level:** B1
-- **English:** about 65% (Dense)
+- **English:** about 76% (Dense)
 - **Weave:** Mixed, as it reads best
 
 # Por qué los mercados de barrio siguen vivos

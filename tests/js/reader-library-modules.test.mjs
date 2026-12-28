@@ -529,4 +529,24 @@ describe('views/library sub-modules', () => {
     assert.ok(emptyHtml.includes('data-switch-starter-pair="en-es"'));
     assert.ok(!emptyHtml.includes('href="#/library"'));
   });
+
+  it('serves native A1-B1 starter presets for it, pt, ru, and ar without English fallback', async () => {
+    const { starterPresetsForPair } = await import('../../packages/ui/static/js/views/library/templates.js');
+    const checks = [
+      { id: 'it-ja', base: { code: 'it', name: 'Italian' }, target: { code: 'ja', name: 'Japanese' }, prefix: 'it-', pattern: /mattina|forno|stazione|treno|mercati/i },
+      { id: 'pt-ko', base: { code: 'pt', name: 'Portuguese' }, target: { code: 'ko', name: 'Korean' }, prefix: 'pt-', pattern: /padaria|elétrico|paragem|mercados/i },
+      { id: 'ru-fr', base: { code: 'ru', name: 'Russian' }, target: { code: 'fr', name: 'French' }, prefix: 'ru-', pattern: /[А-Яа-яЁё]{4,}/ },
+      { id: 'ar-de', base: { code: 'ar', name: 'Arabic' }, target: { code: 'de', name: 'German' }, prefix: 'ar-', pattern: /[\u0621-\u064a]{3,}/ },
+    ];
+    for (const check of checks) {
+      const presets = starterPresetsForPair(check);
+      assert.equal(presets.length, 3, `${check.id} should return 3 native presets`);
+      assert.deepEqual(presets.map((p) => p.level), ['A1', 'A2', 'B1']);
+      for (const preset of presets) {
+        assert.ok(preset.id.startsWith(check.prefix), `${check.id} preset id should start with ${check.prefix}`);
+        assert.ok(!preset.title.includes('→'), `${check.id} preset title must not use English fallback`);
+        assert.match(preset.text, check.pattern, `${check.id} preset text must be written in native base language`);
+      }
+    }
+  });
 });

@@ -7,6 +7,7 @@
 - **Language Pair:** ja-zh
 - **Register:** conversation
 - **Level:** A1
+- **Proficiency:** HSK 1
 - **Chinese:** about 16% (Gentle)
 - **Weave:** Mixed, as it reads best
 

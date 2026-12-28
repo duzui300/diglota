@@ -2,7 +2,7 @@
 
 Diglota uses a modular profile-first language architecture in [`packages/core/app/languages/`](../packages/core/app/languages/) paired with a lightweight client helper in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
 
-Built-in and composed starter pairs out of the box (73 starter lessons total — 40 across the 7 built-in pairs plus 33 A1–B1 lessons across 6 reverse-to-English and 5 cross-CJK pairs):
+Built-in and composed starter pairs out of the box (108 starter lessons total — 52 across the 11 built-in pairs plus 56 A1–B2/A1–B1 lessons across 10 reverse-to-English and 5 cross-CJK pairs):
 
 - **`en-es`** (English to Spanish). Default same-script pair with 8 starter lessons.
 - **`en-fr`** (English to French). Same-script pair with 6 starter lessons.
@@ -11,8 +11,12 @@ Built-in and composed starter pairs out of the box (73 starter lessons total —
 - **`en-ko`** (English to Korean). Cross-script pair with 5 starter lessons.
 - **`en-de`** (English to German). Same-script pair with 5 starter lessons.
 - **`en-zh`** (English to Chinese). Cross-script pair with 5 starter lessons and inline `pinyin` ruby reading aid.
+- **`en-it`** (English to Italian). Same-script pair with 3 A1–B1 starter lessons.
+- **`en-pt`** (English to Portuguese). Same-script pair with 3 A1–B1 starter lessons.
+- **`en-ru`** (English to Russian). Cross-script Cyrillic pair with 3 A1–B1 starter lessons.
+- **`en-ar`** (English to Arabic). Cross-script RTL pair with 3 A1–B1 starter lessons and diacritic-tolerant lookup folding.
 
-Runtime profiles without bundled starter lessons: **Italian (`it`)**, **Portuguese (`pt`)**, **Russian (`ru`)**, and **Arabic (`ar`, `direction="rtl"`)**. They compose with any of the 11 profiles into 110 ordered pairs and work immediately with imported `.md` lessons or AI-woven lessons. Italian, Portuguese, and Russian declare an inline `ipa` phonetic reading aid (default off), while Arabic declares a `tashkeel` ruby reading aid (default `adaptive`, with `all` and `off` modes) and right-to-left prose support. The 42 prebuilt lexicons cover the 7 starter-corpus profiles. The CJK starter lessons (`en-zh`, `en-ja`, `en-ko`, `ja-ko`) already carry inline ruby markup for Pinyin, Furigana, and Hanja, and the reader toolbar exposes Auto / All / Off controls per active reading aid.
+All 11 profiles now ship bundled A1–B1 starter lessons (in both `en-*` and `*-en` directions for the four newer profiles) and 110 prebuilt lexicons. **Italian (`it`)**, **Portuguese (`pt`)**, and **Russian (`ru`)** declare an inline `ipa` phonetic reading aid (default off), while **Arabic (`ar`, `direction="rtl"`)** declares a `tashkeel` ruby reading aid (default `adaptive`, with `all` and `off` modes) and right-to-left prose support. The CJK starter lessons (`en-zh`, `en-ja`, `en-ko`, `ja-ko`) already carry inline ruby markup for Pinyin, Furigana, and Hanja, and the reader toolbar exposes Auto / All / Off controls per active reading aid.
 
 ---
 
@@ -23,15 +27,16 @@ Language rules are separated into single-language profiles and thin pair builder
 | Module | Responsibility |
 |---|---|
 | [`languages/types.py`](../packages/core/app/languages/types.py) | `ReadingAid`, `LanguageProfile` (including script-aware `split_sentences()` and `count_units()`), and `LanguagePair`. |
-| [`languages/segmenters.py`](../packages/core/app/languages/segmenters.py) | `DiglotSegmenter` protocol, shared two-state `viterbi_decode()`, `SameScriptHMMSegmenter`, and `CrossScriptSegmenter`. |
+| [`languages/morphology.py`](../packages/core/app/languages/morphology.py) | Declarative server-side `LexiconMorphologyRules`, `PluralRule`, `StemTailPair`, and POS inflection guards for offline lexicon lookups. |
+| [`languages/segmenters/`](../packages/core/app/languages/segmenters/) | `DiglotSegmenter` / `HanVocabProvider` protocols (`protocol.py`), shared two-state `viterbi_decode()` (`viterbi.py`), `SameScriptHMMSegmenter` (`same_script.py`), `CrossScriptSegmenter` (`cross_script.py`), and `HanOverlapSegmenter` (`han_overlap.py`). |
 | [`languages/text.py`](../packages/core/app/languages/text.py) | Unicode-safe `slugify_text()`, `fold_text()`, `strip_ruby_markup()`, head/content-word extraction, and preview/sentence helpers (`join_sentences()`, `shorten_preview()`). |
 | [`languages/scripts.py`](../packages/core/app/languages/scripts.py) | `script_predicate()` Unicode writing-system character predicates (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`, `devanagari`, `thai`, `hebrew`). |
 | [`languages/stemmer.py`](../packages/core/app/languages/stemmer.py) | Declarative rule-based stemmer engine serialized to the frontend (`language-stemmer.js`) for Python–JS parity. |
 | [`languages/prompts.py`](../packages/core/app/languages/prompts.py) | `tutor_system_prompt()` and `translation_system_prompt()` parameterized by language pair. |
-| [`languages/phonetics/`](../packages/core/app/languages/phonetics/) | Deterministic broad IPA transcription (`ar.py`, `de.py`, `de_notes.py`, `en.py`, `en_data.py`, `en_notes.py`, `es.py`, `es_notes.py`, `fr.py`, `fr_notes.py`, `ipa.py`, `it.py`, `pt.py`, `ru.py`), `deterministic_ipa()`, `normalize_ipa()`, and `resolve_surface_ipa()`. |
+| [`languages/phonetics/`](../packages/core/app/languages/phonetics/) | Deterministic broad IPA transcription and pronunciation notes (`_g2p_common.py`, `_notes_common.py`, `ar.py`, `ar_notes.py`, `de.py`, `de_notes.py`, `en.py`, `en_data.py`, `en_notes.py`, `es.py`, `es_notes.py`, `fr.py`, `fr_notes.py`, `ipa.py`, `it.py`, `it_notes.py`, `pt.py`, `pt_notes.py`, `ru.py`, `ru_data.py`, `ru_notes.py`), `deterministic_ipa()`, `normalize_ipa()`, and `resolve_surface_ipa()`. |
 | [`languages/profiles/`](../packages/core/app/languages/profiles/) | One file per language (`en.py`, `es.py`, `fr.py`, `ja.py`, `ko.py`, `de.py`, `zh.py`, `it.py`, `pt.py`, `ru.py`, `ar.py` — 11 profiles, including `direction="rtl"` for Arabic). Defined once and reusable as either base or target language (110 composable pairs). |
 | [`languages/builder.py`](../packages/core/app/languages/builder.py) | `build_pair(base, target, ...)` automatically picks `CrossScriptSegmenter` when `base.script != target.script` or `SameScriptHMMSegmenter` when same-script, inherits profile CEFR/weave guidance, and generates default shelves if omitted. |
-| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`, `en_de.py`, `en_zh.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
+| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`, `en_de.py`, `en_zh.py`, `en_it.py`, `en_pt.py`, `en_ru.py`, `en_ar.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
 | [`languages/registry.py`](../packages/core/app/languages/registry.py) | Thread-safe `LanguageRegistry` supporting `register_profile()`, `register_pair()`, `create_pair(base_code, target_code)`, and profile/pair alias resolution (such as `jp` -> `ja`, `kr` -> `ko`, `jp-kr` -> `ja-ko`). |
 
 All registered pairs and profiles are served to the frontend via `GET /api/languages`.

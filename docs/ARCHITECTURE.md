@@ -64,16 +64,17 @@ flowchart LR
 │   │   ├── app/
 │   │   │   ├── languages/            # Modular profile-first language layer
 │   │   │   │   ├── types.py          # ReadingAid, LanguageProfile, LanguagePair
-│   │   │   │   ├── segmenters.py     # DiglotSegmenter, viterbi_decode, SameScriptHMMSegmenter, CrossScriptSegmenter
+│   │   │   │   ├── morphology.py     # Declarative server-side LexiconMorphologyRules & plural/POS guards
+│   │   │   │   ├── segmenters/       # protocol.py, viterbi.py, same_script.py, cross_script.py, han_overlap.py (pure domain segmenters)
 │   │   │   │   ├── text.py           # fold_text, slugify_text, strip_ruby_markup, preview & sentence helpers
 │   │   │   │   ├── scripts.py        # script_predicate Unicode writing-system character predicates
 │   │   │   │   ├── stemmer.py        # Shared declarative rule-based stemmer engine (synced with JS)
 │   │   │   │   ├── prompts.py        # tutor_system_prompt, translation_system_prompt
-│   │   │   │   ├── phonetics/        # ar.py, de.py, de_notes.py, en.py, en_data.py, en_notes.py, es.py, es_notes.py, fr.py, fr_notes.py, ipa.py, it.py, pt.py, ru.py (deterministic IPA & normalization)
+│   │   │   │   ├── phonetics/        # _g2p_common.py, _notes_common.py, ar.py, ar_notes.py, de.py, de_notes.py, en.py, en_data.py, en_notes.py, es.py, es_notes.py, fr.py, fr_notes.py, ipa.py, it.py, it_notes.py, pt.py, pt_notes.py, ru.py, ru_data.py, ru_notes.py (deterministic IPA & normalization)
 │   │   │   │   ├── builder.py        # build_pair() automatic segmenter & shelf assembly
 │   │   │   │   ├── registry.py       # Thread-safe LanguageRegistry with pair aliases
 │   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py, de.py, zh.py, it.py, pt.py, ru.py, ar.py (11 profiles, incl. RTL ar)
-│   │   │   │   └── pairs/            # en_es.py, en_fr.py, ja_ko.py, en_ja.py, en_ko.py, en_de.py, en_zh.py (7 pairs)
+│   │   │   │   └── pairs/            # en_es.py, en_fr.py, ja_ko.py, en_ja.py, en_ko.py, en_de.py, en_zh.py, en_it.py, en_pt.py, en_ru.py, en_ar.py (11 pairs)
 │   │   │   ├── storage/              # Modular SQLite persistence
 │   │   │   │   ├── db.py             # Thread-tracked pool, BEGIN IMMEDIATE transactions, backup/reset
 │   │   │   │   ├── schema.py         # PRAGMA user_version = 6 entrypoints
@@ -115,8 +116,7 @@ flowchart LR
 │   │   │   ├── errors.py             # Shared domain exception hierarchy
 │   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
-│   │   │   ├── glossary/             # Offline layered morphological glossary package (index, extract, layered, cache)
-│   │   │   ├── glossary_cache.py     # Compatibility shim re-exporting app.glossary.cache
+│   │   │   ├── glossary/             # Offline layered morphological glossary package (models, index, extract, layered, cache)
 │   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
 │   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
@@ -126,19 +126,17 @@ flowchart LR
 │   │   │   ├── transfer.py           # diglot/1 portable Markdown export, digest verification, and import
 │   │   │   ├── tutor.py              # Chat LLM prompts, streaming helpers, and PROMPT_VERSION cache keys
 │   │   │   ├── srs.py                # Pure-Python FSRS-4.5 spaced repetition scheduler
-│   │   │   ├── job_events.py         # JobEventBroker pub/sub fan-out for SSE job streams
-│   │   │   ├── job_persistence.py    # SQLite job history persistence adapter
-│   │   │   └── jobs.py               # Bounded thread-pool job manager with SQLite history & SSE stream
+│   │   │   └── jobs/                 # Bounded thread-pool job manager package (models, events, persistence, manager)
 │   │   └── tests/                    # Core pytest suite
 │   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, components.css, style.css, js/, brand/, fonts/, vendor/espeak-phonemizer/)
 │   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/, icons/)
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests/
-├── corpus/                           # 73 starter lessons (8 en-es, 6 en-fr, 6 ja-ko, 5 en-ja, 5 en-ko, 5 en-de, 5 en-zh + 33 reverse-to-English & cross-CJK)
-├── lexicons/                         # 42 prebuilt offline SQLite lexicons (*.db for all ordered pairs of the 7 starter-corpus profiles)
+├── corpus/                           # 108 starter lessons (8 en-es, 6 en-fr, 6 ja-ko, 5 en-ja, 5 en-ko, 5 en-de, 5 en-zh, 3 en-it, 3 en-pt, 3 en-ru, 3 en-ar + 56 reverse-to-English & cross-CJK)
+├── lexicons/                         # 110 prebuilt offline SQLite lexicons (*.db for all ordered pairs of all 11 built-in profiles)
 ├── tests/js/                         # Node.js built-in test runner unit tests (*.test.mjs) for UI, extension, and ui_verify.mjs
 ├── assets/                           # Brand SVG sources & README screenshots
-├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_qa.py, lexicon_seed_data.py, lexicon_seed_expansion.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
+├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_qa.py, lexicon_seed_concepts.py, lexicon_seed_data.py, lexicon_seed_expansion.py, lexicon_seed_new_langs.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
 ├── docs/                             # ARCHITECTURE.md, LANGUAGE_PAIRS.md, API.md, DEVELOPMENT.md
 ├── pyproject.toml                    # Ruff, Mypy, and pytest coverage configuration
 ├── pytest.ini                        # Pytest testpaths and pythonpath configuration
@@ -173,7 +171,7 @@ flowchart LR
    - `packages/core/app/api/__init__.py` registers `mimetypes.add_type("text/javascript", ".js")` and `mimetypes.add_type("text/javascript", ".mjs")` and sets `Content-Type: text/javascript; charset=utf-8` and `Cache-Control: no-cache` on `.js` and `.mjs` responses so Windows registry overrides cannot break ES module execution in Edge WebView2 or Chrome (including vendored phonemizer assets under `packages/ui/static/vendor/espeak-phonemizer/`).
    - `tools/sync_extension_assets.py` syncs **15** canonical frontend files (`SYNC_MAP`) from `packages/ui/static/` into `packages/extension/vendor/` — `tokens.css`, `components.css`, `dom.js`, `busy-action.js`, `diag.js`, `api.js`, `weave-controls.js`, `job-card.js`, `job-list-reconciler.js`, `text-utils.js`, `theme.js`, `job-status.js`, `poller.js`, `brand/diglota-mark.svg`, and `brand/diglota-mark-night.svg` — alongside **4** PNG icons (`16`, `32`, `48`, `128`) in `packages/extension/icons/` and the auto-generated `packages/ui/static/js/lib/default-pair.js` fallback snapshot (enforced by `python tools/sync_extension_assets.py --check` and `test_extension_sync.py`).
    - `packages/ui/static/js/lib/api.js` is a pure HTTP transport wrapper (synced to the extension), while `packages/ui/static/js/lib/glossary-cache.js` owns web-only glossary, article-lexicon, and IPA caching.
-   - `packages/ui/static/js/lib/language.js` is a compatibility facade over `packages/ui/static/js/lib/language-state.js`, `packages/ui/static/js/lib/language-stemmer.js`, `packages/ui/static/js/lib/language-tokenize.js`, `packages/ui/static/js/lib/study-text.js`, and `packages/ui/static/js/lib/speech-voices.js`; `packages/ui/static/js/lib/bilingual-runs.js` unifies bilingual DOM run extraction; and reader vocabulary/aid logic is layered across `packages/ui/static/js/views/reader/vocab-state.js`, `packages/ui/static/js/views/reader/aid-dom.js`, and `packages/ui/static/js/views/reader/vocab-actions.js`. Language profiles drive script tokenization, prose `dir`/RTL target spans, and declarative reading aids (`ipa` phonetic cues for Italian, Portuguese, and Russian; `tashkeel` ruby transliteration for Arabic; `furigana`, `pinyin`, and `hanja` ruby for Japanese, Chinese, and Korean) through `components/shell.js` and `views/reader/prose-renderer.js`.
+   - `packages/ui/static/js/lib/language.js` is a compatibility facade over `packages/ui/static/js/lib/language-state.js` (backed by `packages/ui/static/js/lib/language-catalog.js`, `packages/ui/static/js/lib/language-reading-aids.js`, and `packages/ui/static/js/lib/language-bidi.js`), `packages/ui/static/js/lib/language-stemmer.js`, `packages/ui/static/js/lib/language-tokenize.js`, `packages/ui/static/js/lib/study-text.js`, and `packages/ui/static/js/lib/speech-voices.js`; `packages/ui/static/js/lib/bilingual-runs.js` unifies bilingual DOM run extraction; Kokoro in-browser TTS is split across `packages/ui/static/js/lib/kokoro-catalog.js`, `packages/ui/static/js/lib/kokoro-chunking.js`, `packages/ui/static/js/lib/kokoro-worker-controller.js`, and `packages/ui/static/js/lib/kokoro-worker.js`; lookup popovers are split across `packages/ui/static/js/components/popover-shell.js`, `packages/ui/static/js/components/lookup-entry-view.js`, `packages/ui/static/js/components/popover-save.js`, and `packages/ui/static/js/components/lookup-popover.js`; and reader prose, vocabulary, and reading-aid hydration are layered across `packages/ui/static/js/components/adaptive-prose.js`, `packages/ui/static/js/views/reader/prose-renderer.js`, `packages/ui/static/js/views/reader/aid-dom.js`, `packages/ui/static/js/views/reader/aid-hydration.js`, `packages/ui/static/js/views/reader/vocab-state.js`, and `packages/ui/static/js/views/reader/vocab-actions.js`. Language profiles drive script tokenization, prose `dir`/RTL target spans, and declarative reading aids (`ipa` phonetic cues for Italian, Portuguese, and Russian; `tashkeel` vocalization/transliteration for Arabic; `furigana`, `pinyin`, and `hanja` ruby for Japanese, Chinese, and Korean) through `components/adaptive-prose.js`, `components/shell.js`, and `views/reader/prose-renderer.js`.
 7. **Storage compatibility identifiers.**
    - Environment variables (`DIGLOT_*`), database filename (`data/diglot.db`), CSV export filename (`diglot-vocabulary.csv`), `localStorage` prefix (`diglot.*`), and lesson sharing format (`diglot/1`) keep the `diglot` prefix for upgrade compatibility.
 

@@ -326,7 +326,7 @@ describe('Wave 20B: Provider-scoped voice overrides & fillGroupedSelect (59cafc0
     setActiveVoiceProvider('openai');
     setVoiceOverrides({ 'en-es': { target: 'nova', base: 'alloy' } });
     const all = getVoiceOverrides();
-    assert.deepEqual(all, { openai: { 'en-es': { target: 'nova', base: 'alloy' } } });
+    assert.deepEqual(all, { openai: { es: 'nova', en: 'alloy' } });
     assert.equal(getVoiceOverride('target', 'en-es', 'openai'), 'nova');
     assert.equal(getVoiceOverride('target', 'en-es', 'browser_neural'), '');
   });
@@ -479,16 +479,26 @@ describe('Wave 20B: Parallel eSpeak initialization & checksum integrity (2464231
     assert.ok(espeakSrc.includes('Promise.all'), 'espeak.mjs initialize must fetch assets concurrently');
   });
 
-  it('kokoro-worker.js chunks long text, stitches PCM with 90ms silence, and overlaps eSpeak init', () => {
-    const workerSrc = fs.readFileSync(
-      path.join(ROOT, 'packages/ui/static/js/lib/kokoro-worker.js'),
+  it('kokoro pipeline modules chunk long text, stitch PCM with 90ms silence, and overlap eSpeak init', () => {
+    const audioSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/kokoro-audio.js'),
       'utf8',
     );
-    assert.ok(workerSrc.includes('CHUNK_SILENCE_MS = 90'));
-    assert.ok(workerSrc.includes('stitchAudioChunks'));
-    assert.ok(workerSrc.includes('buildTokenSafePhonemeChunks'));
-    assert.ok(workerSrc.includes('activeEspeakVoice'));
-    assert.ok(workerSrc.includes('preloadEspeak'));
+    const chunkingSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/kokoro-chunking.js'),
+      'utf8',
+    );
+    const controllerSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/kokoro-worker-controller.js'),
+      'utf8',
+    );
+    assert.ok(audioSrc.includes('CHUNK_SILENCE_MS = 90'));
+    assert.ok(audioSrc.includes('stitchAudioChunks'));
+    assert.ok(chunkingSrc.includes('buildTokenSafePhonemeChunks'));
+    assert.ok(controllerSrc.includes('stitchAudioChunks'));
+    assert.ok(controllerSrc.includes('buildTokenSafePhonemeChunks'));
+    assert.ok(controllerSrc.includes('activeEspeakVoice'));
+    assert.ok(controllerSrc.includes('preloadEspeak'));
   });
 });
 
@@ -650,9 +660,60 @@ describe('Wave 25.3: shared reader state helpers & per-role effectiveProviderFor
     assert.equal(voicePickerMod.effectiveProviderForRole('base', EN_DE, 'browser_neural'), 'browser_neural');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, 'browser_neural'), 'browser_neural');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'browser'), 'browser');
-    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'kokoro'), 'kokoro');
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'kokoro'), 'browser');
+    assert.equal(voicePickerMod.effectiveProviderForRole('base', EN_DE, 'kokoro'), 'kokoro');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, { provider: 'kokoro', ready: false }), 'browser');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, { provider: 'kokoro', ready: true }), 'kokoro');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, { provider: 'browser_neural', ready: true }), 'browser');
+  });
+});
+
+describe('Bilingual script segmentation with combining marks (6c051fb1)', () => {
+  it('keeps vocalized Arabic harakat, stressed Russian, and NFD Latin diacritics attached to base letters', async () => {
+    const bilingualMod = await import('../../packages/ui/static/js/lib/speech-bilingual.js');
+
+    const enAr = {
+      id: 'en-ar',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true, tts_locales: ['en-US'] },
+      target: { code: 'ar', name: 'Arabic', script: 'arabic', word_spaced: true, tts_locales: ['ar-SA'] },
+    };
+    const arRuns = bilingualMod.inferBilingualRuns('She greeted مَرْحَبًا بِكُمْ today', { pair: enAr });
+    assert.deepEqual(arRuns, [
+      { role: 'base', text: 'She greeted' },
+      { role: 'target', text: 'مَرْحَبًا بِكُمْ' },
+      { role: 'base', text: 'today' },
+    ]);
+
+    const enRu = {
+      id: 'en-ru',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true, tts_locales: ['en-US'] },
+      target: { code: 'ru', name: 'Russian', script: 'cyrillic', word_spaced: true, tts_locales: ['ru-RU'] },
+    };
+    const ruRuns = bilingualMod.inferBilingualRuns('I said приве\u0301т today', { pair: enRu });
+    assert.deepEqual(ruRuns, [
+      { role: 'base', text: 'I said' },
+      { role: 'target', text: 'приве\u0301т' },
+      { role: 'base', text: 'today' },
+    ]);
+
+    // NFD-decomposed Latin next to Cyrillic/Arabic keeps Latin marks on the base branch
+    const nfdRuRuns = bilingualMod.inferBilingualRuns('cafe\u0301 приве\u0301т', { pair: enRu });
+    assert.deepEqual(nfdRuRuns, [
+      { role: 'base', text: 'cafe\u0301' },
+      { role: 'target', text: 'приве\u0301т' },
+    ]);
+
+    const nfdArRuns = bilingualMod.inferBilingualRuns('re\u0301sume\u0301 مَرْحَبًا', { pair: enAr });
+    assert.deepEqual(nfdArRuns, [
+      { role: 'base', text: 're\u0301sume\u0301' },
+      { role: 'target', text: 'مَرْحَبًا' },
+    ]);
+
+    // Orphan combining marks at string start never emit standalone runs
+    const orphanAr = bilingualMod.inferBilingualRuns('\u064eمَرْحَبًا', { pair: enAr });
+    assert.deepEqual(orphanAr, [{ role: 'target', text: 'مَرْحَبًا' }]);
+
+    const orphanLatin = bilingualMod.inferBilingualRuns('\u0301hello', { pair: enRu });
+    assert.deepEqual(orphanLatin, [{ role: 'base', text: 'hello' }]);
   });
 });

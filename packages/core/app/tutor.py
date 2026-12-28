@@ -9,7 +9,7 @@ from typing import Any
 
 from .cache_keys import PROMPT_VERSION as PROMPT_VERSION
 from .cache_keys import cache_key as cache_key
-from .languages import DEFAULT_PAIR, LanguagePair, normalize_ipa, spanish_to_ipa
+from .languages import DEFAULT_PAIR, LanguagePair, arabic_transliterate, deterministic_ipa, normalize_ipa
 from .llm import LLMClient, LLMError
 
 log = logging.getLogger("diglot.tutor")
@@ -105,6 +105,11 @@ class Tutor:
             reading_guidance = "hiragana/kana reading for Japanese kanji terms, or empty string if already pure kana"
         elif "pinyin" in aid_map:
             reading_guidance = "Mandarin Pinyin with tone marks for Chinese Hanzi terms (e.g. shìchǎng), or empty string"
+        elif "tashkeel" in aid_map:
+            reading_guidance = (
+                "Latin transliteration for Arabic terms (e.g. kitāb, marḥaban); "
+                "include vocalization marks (harakat/tashkeel) in display and lemma"
+            )
         else:
             reading_guidance = "phonetic or script reading if helpful, otherwise empty string"
         if "hanja" in aid_map:
@@ -149,16 +154,19 @@ class Tutor:
             attempts=attempts,
         )
         result = _as_dict(data)
+        if "tashkeel" in aid_map and not str(result.get("reading") or "").strip():
+            display_val = result.get("display")
+            fallback_reading = (
+                arabic_transliterate(display_val if isinstance(display_val, str) else "")
+                or arabic_transliterate(word)
+            )
+            if fallback_reading:
+                result["reading"] = fallback_reading
         raw_ipa = result.get("ipa")
         normalized_ipa = normalize_ipa(raw_ipa if isinstance(raw_ipa, str) else None)
-        if pair.target.code == "es":
-            deterministic_ipa = spanish_to_ipa(word)
-            if deterministic_ipa:
-                result["ipa"] = deterministic_ipa
-            elif normalized_ipa:
-                result["ipa"] = normalized_ipa
-            elif "ipa" in result:
-                result["ipa"] = ""
+        det_ipa = deterministic_ipa(word, pair.target.code)
+        if det_ipa:
+            result["ipa"] = det_ipa
         elif normalized_ipa:
             result["ipa"] = normalized_ipa
         elif "ipa" in result:

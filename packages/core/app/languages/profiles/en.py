@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from ..morphology import (
+    DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+    DEFAULT_LATIN_PLURAL_RULES,
+    LexiconMorphologyRules,
+    PluralRule,
+)
 from ..types import LanguageProfile, ReadingAid
 
 EN_WORD_PATTERN = r"[A-Za-z]+(?:['’][A-Za-z]+)*"
@@ -275,6 +281,11 @@ EN_PROFILE = LanguageProfile(
     ),
     stemmer=None,
     stem_rules=_EN_STEM_RULES,
+    lexicon_rules=LexiconMorphologyRules(
+        plural_rules=(*DEFAULT_LATIN_PLURAL_RULES, PluralRule(suffix="ies", replacement="y")),
+        non_verb_single_char_tails="aeiou",
+        non_verb_tail_pairs=DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+    ),
     explain_headings=("Means", "Grammar", "Watch out"),
     byline_prefix="By ",
     fallback_vocab_example="Search the lesson for **{term}** and read it in place.",

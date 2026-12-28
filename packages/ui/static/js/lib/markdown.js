@@ -3,20 +3,35 @@
  */
 
 import { escapeHtml } from './dom.js';
-import { activeReadingAids, getLanguagePair, resolveLanguagePair } from './language.js';
+import {
+  activeReadingAids,
+  getLanguagePair,
+  isRegisteredReadingAid,
+  resolveLanguagePair,
+} from './language.js';
 
-const KNOWN_RUBY_AIDS = new Set(['furigana', 'pinyin', 'hanja', 'ruby']);
 const KANA_RE = /[\u3040-\u309f\u30a0-\u30ff]/;
 const HANGUL_RE = /[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]/;
 const CJK_IDEOGRAPH_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
 const LATIN_RE = /\p{Script=Latin}/u;
 
+function isKnownAidId(value) {
+  const key = String(value || '').trim().toLowerCase();
+  if (!key) return false;
+  return key === 'ruby' || isRegisteredReadingAid(key);
+}
+
 function parseMarkdownAidOptions(options) {
   if (!options) return { pair: null, aidKind: '' };
   if (typeof options === 'string') {
     const trimmed = options.trim().toLowerCase();
-    if (KNOWN_RUBY_AIDS.has(trimmed)) return { pair: null, aidKind: trimmed };
-    return { pair: resolveLanguagePair(trimmed, { fallback: null }), aidKind: '' };
+    if (isKnownAidId(trimmed)) return { pair: null, aidKind: trimmed };
+    const resolved = resolveLanguagePair(trimmed, { fallback: null });
+    if (resolved) return { pair: resolved, aidKind: '' };
+    if (/^[a-z][a-z0-9_]*$/.test(trimmed) && !trimmed.includes('-')) {
+      return { pair: null, aidKind: trimmed };
+    }
+    return { pair: null, aidKind: '' };
   }
   if (typeof options === 'object') {
     if (options.base && options.target) {
@@ -54,16 +69,26 @@ export function resolveRubyAidKind(baseText, aidText, options = null) {
 
 export function resolveReadingAidKind(readingText, pair = null) {
   const resolvedPair = pair ? resolveLanguagePair(pair, { fallback: null }) : getLanguagePair();
-  const targetReadingAid = resolvedPair
-    ? activeReadingAids(resolvedPair).find(
-      (a) => a.kind === 'ruby' && a.role !== 'base' && a.id !== 'hanja',
-    )
-    : null;
+  const activeAids = resolvedPair ? activeReadingAids(resolvedPair) : [];
+  const targetReadingAid = activeAids.find(
+    (a) => (a.kind === 'ruby' || a.kind === 'inline') && a.role !== 'base' && a.id !== 'hanja',
+  );
   if (targetReadingAid) return targetReadingAid.id;
 
   const text = String(readingText || '');
   if (KANA_RE.test(text)) return 'furigana';
-  if (LATIN_RE.test(text)) return 'pinyin';
+  if (LATIN_RE.test(text)) {
+    const targetScript = String(resolvedPair?.target?.script || '').toLowerCase();
+    const targetCode = String(resolvedPair?.target?.code || '').toLowerCase();
+    if (
+      activeAids.some((a) => a.id === 'pinyin')
+      || targetScript === 'cjk'
+      || targetCode === 'zh'
+    ) {
+      return 'pinyin';
+    }
+    return 'reading';
+  }
   return 'ruby';
 }
 

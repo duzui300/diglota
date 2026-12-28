@@ -18,7 +18,7 @@ from lexicon_seed_data import KOREAN_NATIVE_TERMS  # noqa: E402
 from app import diglot  # noqa: E402
 from app.diglot.anchors import _parse_vocab_item  # noqa: E402
 from app.diglot.models import VocabAnchor  # noqa: E402
-from app.glossary import Glossary  # noqa: E402
+from app.glossary import build_glossary  # noqa: E402
 from app.languages import get_pair_or_default  # noqa: E402
 
 _KANJI_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf々]")
@@ -34,8 +34,8 @@ def test_rebuilt_ja_and_zh_dbs_have_complete_readings_and_exclude_kana_only() ->
     lexicons_dir = ROOT / "lexicons"
     ja_dbs = sorted(lexicons_dir.glob("*-ja.db"))
     zh_dbs = sorted(lexicons_dir.glob("*-zh.db"))
-    assert len(ja_dbs) == 6
-    assert len(zh_dbs) == 6
+    assert len(ja_dbs) == 10
+    assert len(zh_dbs) == 10
 
     expected_ja_readings = {
         "上": "うえ",
@@ -81,7 +81,7 @@ def test_rebuilt_ja_and_zh_dbs_have_complete_readings_and_exclude_kana_only() ->
 def test_rebuilt_ko_dbs_share_hanja_and_exclude_native_korean() -> None:
     lexicons_dir = ROOT / "lexicons"
     ko_dbs = sorted(lexicons_dir.glob("*-ko.db"))
-    assert len(ko_dbs) == 6
+    assert len(ko_dbs) == 10
 
     for db in ko_dbs:
         with sqlite3.connect(str(db)) as conn:
@@ -239,7 +239,7 @@ def test_glossary_absorb_article_retains_inline_and_vocab_box_aids() -> None:
     assert art.vocab[0].hanja == "汽車"
     assert art.vocab[1].hanja == "時間"
 
-    glossary = Glossary(pair=ja_ko).build([art], [])
+    glossary = build_glossary(ja_ko, [art], [])
     box_entry = glossary.lookup("기차", article=art.slug, pair=ja_ko)
     assert box_entry is not None
     assert box_entry.source == "vocabulary box"
@@ -261,7 +261,7 @@ def test_glossary_absorb_article_preserves_hanja_on_ja_ko_starter_lessons() -> N
         articles.extend(diglot.parse_file(md_path))
     assert len(articles) >= 5
 
-    glossary = Glossary(pair=ja_ko).build(articles, [])
+    glossary = build_glossary(ja_ko, articles, [])
     article_entries_with_hanja = [
         entry
         for key, bucket in glossary.entries.items()

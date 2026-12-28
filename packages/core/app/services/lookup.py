@@ -164,7 +164,7 @@ class LookupService:
         return self._apply_surface_ipa(out, term=term, pair=pair, exact_surface=is_exact)
 
     def _normalize_term(self, term: str, *, pair: LanguagePair | None = None) -> tuple[str, str]:
-        cleaned = term.strip(" \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-")
+        cleaned = term.strip(" \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-؟؛،«»。！？「」『』、，")
         lower = (cleaned or term.strip()).lower()
         folded = (pair or self._get_active_pair()).target.fold(lower)
         return lower, folded

@@ -49,10 +49,22 @@ function safeInvokeHook(fn, message) {
   }
 }
 
+function resolveLiveRate(getRate, fallbackRate) {
+  if (typeof getRate === 'function') {
+    const raw = getRate();
+    if (raw !== null && raw !== undefined && raw !== '') {
+      const live = Number(raw);
+      if (Number.isFinite(live) && live > 0) return live;
+    }
+  }
+  return fallbackRate;
+}
+
 async function tryNeuralPlayback({
   text,
   role,
   rate,
+  getRate = null,
   pair,
   slot,
   isValid,
@@ -65,9 +77,10 @@ async function tryNeuralPlayback({
     const url = await fetchTtsAudioUrl(text, role, rate, { slot, pair });
     if (!isValid()) return { status: 'canceled' };
     safeInvokeHook(onAudioReady, 'TTS onAudioReady hook failed');
+    const liveRate = resolveLiveRate(getRate, rate);
     const res = await playAudioUrl(url, isValid, {
       role,
-      rateMultiplier: rate,
+      rateMultiplier: liveRate,
       pair,
       onProgress,
     });
@@ -112,6 +125,7 @@ export async function speakWithFallback({
   text,
   role = 'target',
   rate = 1.0,
+  getRate = null,
   pair = null,
   slot = 'active',
   isValid = () => true,
@@ -131,6 +145,7 @@ export async function speakWithFallback({
       text,
       role,
       rate,
+      getRate,
       pair: effectivePair,
       slot,
       isValid,
@@ -142,9 +157,10 @@ export async function speakWithFallback({
   }
 
   safeInvokeHook(onFallbackToWebSpeech, 'TTS fallback hook failed');
+  const liveRate = resolveLiveRate(getRate, rate);
 
   if (!useChunkedWebSpeech) {
-    speakViaWebSpeech(text, role, rate, isValid, {
+    speakViaWebSpeech(text, role, liveRate, isValid, {
       onNotifyError: (msg) => toast(msg, 'err'),
       onMissingVoice: (msg) => toast(msg),
       ...(webSpeechOpts || {}),
@@ -156,7 +172,7 @@ export async function speakWithFallback({
   return speakChunksWebSpeech({
     text,
     role,
-    rate,
+    rate: liveRate,
     pair: effectivePair,
     isValid,
     needsCancel,
@@ -167,6 +183,7 @@ export async function speakWithFallback({
 export async function speakRunWithWordTracking({
   run,
   rate,
+  getRate = null,
   wordRanges,
   isValid,
   isPlaying,
@@ -185,6 +202,7 @@ export async function speakRunWithWordTracking({
     text,
     role: run.role || 'target',
     rate,
+    getRate,
     slot: 'active',
     isValid,
     allowNeural: true,

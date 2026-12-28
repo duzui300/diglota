@@ -366,7 +366,9 @@ describe('modals/import-modal.js', () => {
     const jobHost = createNode('div', { id: 'import-job' });
     const dropzone = createNode('div', { id: 'import-dropzone' });
     const chapter = createNode('select', { id: 'import-chapter' });
-    const pairSelect = createNode('select', { id: 'import-pair-select', value: 'en-es' });
+    const pairBase = createNode('select', { id: 'import-pair-base', value: 'en' });
+    const pairTarget = createNode('select', { id: 'import-pair-target', value: 'es' });
+    const pairSwap = createNode('button', { id: 'import-pair-swap' });
 
     const { doc } = createAppDom(
       {
@@ -388,7 +390,9 @@ describe('modals/import-modal.js', () => {
         '#import-job': jobHost,
         '#import-dropzone': dropzone,
         '#import-chapter': chapter,
-        '#import-pair-select': pairSelect,
+        '#import-pair-base': pairBase,
+        '#import-pair-target': pairTarget,
+        '#import-pair-swap': pairSwap,
       },
       {
         '[data-way]': [wayLink, wayFile, wayPaste],

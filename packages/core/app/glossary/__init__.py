@@ -2,8 +2,9 @@
 
 Compatibility facade over the focused submodules:
 
-- :mod:`app.glossary.index` — ``Entry``, ``Glossary``, surface-aid helpers,
-  shared entry insertion, ``STOPWORDS``, ``normalise``, and ``is_inflection``.
+- :mod:`app.glossary.models` — ``Entry`` and surface-aid normalization helpers.
+- :mod:`app.glossary.index` — ``Glossary``, shared entry insertion, ``STOPWORDS``,
+  ``normalise``, and ``is_inflection``.
 - :mod:`app.glossary.extract` — article/deck extraction, inline span heuristics,
   and stateless bucket mining.
 - :mod:`app.glossary.layered` — incremental corpus/deck layers, donor enrichment,
@@ -19,15 +20,17 @@ from .cache import GlossaryCache
 from .index import (
     _SOURCE_RANK,
     STOPWORDS,
-    SURFACE_AID_FIELDS,
-    Entry,
     Glossary,
-    is_exact_surface,
     is_inflection,
     normalise,
+)
+from .layered import LayeredGlossary, build_glossary
+from .models import (
+    SURFACE_AID_FIELDS,
+    Entry,
+    is_exact_surface,
     normalize_surface_term,
 )
-from .layered import LayeredGlossary
 
 __all__ = [
     "STOPWORDS",
@@ -37,6 +40,7 @@ __all__ = [
     "Glossary",
     "GlossaryCache",
     "LayeredGlossary",
+    "build_glossary",
     "deterministic_ipa",
     "is_exact_surface",
     "is_inflection",

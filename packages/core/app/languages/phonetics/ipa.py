@@ -20,6 +20,13 @@ _HAS_PHONETIC_LETTER_RE = re.compile(r"[a-z\u0250-\u02af\u1d00-\u1dbfæçðøħ�
 _VALID_IPA_RE = re.compile(
     rf"[a-z\u0250-\u02ff\u0300-\u036f\u1d00-\u1dbf{re.escape(''.join(sorted(_EXTRA_IPA_CHARS)))}]+"
 )
+_NASAL_VOWEL_DECOMP = str.maketrans({
+    "ã": "a\u0303",
+    "ẽ": "e\u0303",
+    "ĩ": "i\u0303",
+    "õ": "o\u0303",
+    "ũ": "u\u0303",
+})
 
 
 def _is_valid_ipa_char(ch: str) -> bool:
@@ -63,7 +70,7 @@ def normalize_ipa(raw: str | None) -> str | None:
     if not stripped:
         return None
 
-    text = _strip_ipa_delimiters(stripped)
+    text = _strip_ipa_delimiters(stripped).translate(_NASAL_VOWEL_DECOMP)
     if not text or len(text) > _MAX_IPA_LEN:
         return None
     if _VALID_IPA_RE.fullmatch(text) is None or not _HAS_PHONETIC_LETTER_RE.search(text):

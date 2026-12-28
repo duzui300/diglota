@@ -203,13 +203,13 @@ assert.equal(targetLangAttr(), 'lang="es&quot;&gt;&lt;script&gt;"');
 assert.equal(baseLangAttr(), 'lang="en&quot;x"');
 assert.equal(
   weaveExampleHtml('**hola** (*hello*)', 'es"><img src=x>'),
-  '<strong lang="es&quot;&gt;&lt;img src=x&gt;">hola</strong> (<em>hello</em>)',
+  '<bdi><strong lang="es&quot;&gt;&lt;img src=x&gt;">hola</strong></bdi> (<em>hello</em>)',
 );
 
 // Verify default weaveExampleHtml behavior when targetLang is omitted.
 assert.equal(
   weaveExampleHtml('**hola** (*hello*)'),
-  '<strong>hola</strong> (<em>hello</em>)',
+  '<bdi><strong>hola</strong></bdi> (<em>hello</em>)',
 );
 
 console.log('html lang a11y unit checks passed');
@@ -230,6 +230,9 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     node = _require_node()
     index_html = (ROOT / "packages" / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     reader_js = (ROOT / "packages" / "ui" / "static" / "js" / "views" / "reader.js").read_text(encoding="utf-8")
+    prose_renderer_js = (
+        ROOT / "packages" / "ui" / "static" / "js" / "views" / "reader" / "prose-renderer.js"
+    ).read_text(encoding="utf-8")
     speech_js = (ROOT / "packages" / "ui" / "static" / "js" / "lib" / "speech.js").read_text(encoding="utf-8")
     speech_presenter_js = (
         ROOT / "packages" / "ui" / "static" / "js" / "lib" / "speech-presenter.js"
@@ -257,9 +260,9 @@ def test_prose_direction_bdi_isolation_and_reader_audio_labels() -> None:
     assert "PLAYER_TOGGLE_ARIA_LABELS" in speech_js
     assert "formatPlaybackSpeedAriaLabel" in speech_js
 
-    # <bdi> isolation and reading-mode-scoped #prose dir in reader.js.
-    assert '<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>' in reader_js
-    assert '<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>' in reader_js
+    # <bdi> isolation in prose-renderer.js and reading-mode-scoped #prose dir in reader.js.
+    assert '<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>' in prose_renderer_js
+    assert '<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>' in prose_renderer_js
     assert 'id="prose" dir="${proseDirection(prefs.readingMode, articlePair)}"' in reader_js
     assert "diglota:reading-mode-changed" in reader_js
 

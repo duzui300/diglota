@@ -7,6 +7,7 @@
 - **Language Pair:** ko-ja
 - **Register:** essay
 - **Level:** B1
+- **Proficiency:** JLPT N3
 - **Japanese:** about 82% (Immersion)
 - **Weave:** Mixed, as it reads best
 

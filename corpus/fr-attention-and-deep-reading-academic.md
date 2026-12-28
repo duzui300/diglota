@@ -7,7 +7,7 @@
 - **Language Pair:** en-fr
 - **Register:** academic
 - **Level:** B2
-- **French:** about 64% (Upper-Intermediate Immersion)
+- **French:** about 64% (Upper-Intermediate Dense)
 - **Weave:** Mixed, as it reads best
 
 # Deep Reading, Sustained Attention, and Bilingual Recall

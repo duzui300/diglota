@@ -7,7 +7,7 @@
 - **Language Pair:** ja-en
 - **Register:** essay
 - **Level:** B1
-- **English:** about 65% (Dense)
+- **English:** about 77% (Dense)
 - **Weave:** Mixed, as it reads best
 
 # 小さな本屋が街に残すもの

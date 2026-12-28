@@ -6,9 +6,11 @@
 import { STRIP_AID_SELECTOR, extractPlainText, extractSelectionPlainText } from './dom.js';
 import { getLanguagePair, isNonSpacedRole, isWordSpaced } from './language.js';
 
-export const PUNCT_ONLY_RE = /^[\p{P}\p{S}\s]+$/u;
+export const PUNCT_ONLY_RE = /^[\p{P}\p{S}\p{M}\s]+$/u;
 export const CLOSING_PUNCT_RE = /^[.,!?;:)\]}”’»。、！？）」』】）…؟؛،।॥]+/;
 export const OPENING_PUNCT_RE = /[([{“‘«（「『【（¡¿]$/;
+const LEADING_COMBINING_MARK_RE = /^\p{M}/u;
+const MARKS_ONLY_RE = /^\p{M}+$/u;
 
 const STRIP_AID_PARTS = STRIP_AID_SELECTOR.split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -55,10 +57,14 @@ function isStrippedAidNode(node) {
   return elementMatchesStripAidFallback(el);
 }
 
-function explicitBilingualRole(node) {
+function bilingualContainerForNode(node) {
   const el = elementForNode(node);
   if (!el || typeof el.closest !== 'function') return null;
-  const span = el.closest('.es, .en');
+  return el.closest('.es, .en');
+}
+
+function explicitBilingualRole(node) {
+  const span = bilingualContainerForNode(node);
   if (!span) return null;
   return span.classList?.contains?.('es') ? 'target' : 'base';
 }
@@ -83,7 +89,7 @@ export function joinRunText(existing, addition, role = 'target', pair = null) {
   const nonSpaced = !isWordSpaced(role, effectivePair)
     || isNonSpacedRole(role, `${existing}${addition}`, effectivePair);
   if (nonSpaced) return `${existing}${addition}`;
-  if (CLOSING_PUNCT_RE.test(addition) || OPENING_PUNCT_RE.test(existing)) {
+  if (CLOSING_PUNCT_RE.test(addition) || LEADING_COMBINING_MARK_RE.test(addition) || OPENING_PUNCT_RE.test(existing)) {
     return `${existing}${addition}`;
   }
   return `${existing} ${addition}`;
@@ -93,18 +99,49 @@ function createRunAccumulator({ pair = null, trackNodes = false } = {}) {
   const runs = [];
   let pendingLeadingText = '';
   let pendingLeadingNodes = [];
+  let pendingSpace = false;
+  let lastContainer = null;
 
   return {
-    push(role, text, node = null) {
-      const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
-      if (!role || !cleaned) return;
+    breakBoundary() {
+      lastContainer = null;
+      pendingSpace = true;
+    },
+    push(role, text, node = null, container = null) {
+      const raw = String(text ?? '');
+      if (!raw) return;
+
+      const hasLeadingSpace = /^\s/.test(raw);
+      const hasTrailingSpace = /\s$/.test(raw);
+      const cleaned = raw.replace(/\s+/g, ' ').trim();
+      if (!cleaned) {
+        pendingSpace = true;
+        return;
+      }
+      if (!role) return;
 
       if (PUNCT_ONLY_RE.test(cleaned)) {
         const last = runs[runs.length - 1];
         if (last && !OPENING_PUNCT_RE.test(cleaned)) {
-          last.text = joinRunText(last.text, cleaned, last.role, pair);
+          const directConcat = Boolean(
+            container
+            && lastContainer
+            && container === lastContainer
+            && last.role === role
+            && !pendingSpace
+            && !hasLeadingSpace,
+          );
+          last.text = directConcat
+            ? `${last.text}${cleaned}`
+            : joinRunText(last.text, cleaned, last.role, pair);
           if (trackNodes && node) last.nodes.push(node);
+          lastContainer = last.role === role ? container : null;
+          pendingSpace = hasTrailingSpace;
         } else {
+          if (!last && MARKS_ONLY_RE.test(cleaned)) return;
+          if (hasLeadingSpace || !container || container !== lastContainer) {
+            pendingSpace = true;
+          }
           pendingLeadingText = pendingLeadingText ? `${pendingLeadingText}${cleaned}` : cleaned;
           if (trackNodes && node) pendingLeadingNodes.push(node);
         }
@@ -113,6 +150,7 @@ function createRunAccumulator({ pair = null, trackNodes = false } = {}) {
 
       let piece = cleaned;
       const nodes = trackNodes && node ? [node] : [];
+      let pieceHasLeadingSpace = hasLeadingSpace;
       if (pendingLeadingText) {
         piece = joinRunText(pendingLeadingText, piece, role, pair);
         if (trackNodes && pendingLeadingNodes.length) {
@@ -120,17 +158,29 @@ function createRunAccumulator({ pair = null, trackNodes = false } = {}) {
         }
         pendingLeadingText = '';
         pendingLeadingNodes = [];
+        pieceHasLeadingSpace = false;
       }
 
       const last = runs[runs.length - 1];
       if (last && last.role === role) {
-        last.text = joinRunText(last.text, piece, role, pair);
+        const directConcat = Boolean(
+          container
+          && lastContainer
+          && container === lastContainer
+          && !pendingSpace
+          && !pieceHasLeadingSpace,
+        );
+        last.text = directConcat
+          ? `${last.text}${piece}`
+          : joinRunText(last.text, piece, role, pair);
         if (trackNodes && nodes.length) last.nodes.push(...nodes);
       } else if (trackNodes) {
         runs.push({ role, text: piece, nodes });
       } else {
         runs.push({ role, text: piece });
       }
+      lastContainer = container;
+      pendingSpace = hasTrailingSpace;
     },
     finish() {
       return runs.filter((run) => run.text && !PUNCT_ONLY_RE.test(run.text));
@@ -153,7 +203,7 @@ function pushRangeTextSlice(textNode, range, bounds, textParts, acc) {
   if (end <= start) return;
   const piece = raw.slice(start, end);
   textParts.push(piece);
-  acc.push(explicitBilingualRole(textNode), piece);
+  acc.push(explicitBilingualRole(textNode), piece, null, bilingualContainerForNode(textNode));
 }
 
 function rangeIntersectsNode(range, node) {
@@ -220,6 +270,7 @@ export function extractSelectionBilingual(selection, { pair = null } = {}) {
   for (let i = 0; i < selection.rangeCount; i += 1) {
     const range = getLiveRange(selection, i);
     if (!range) continue;
+    if (sawLiveRange) acc.breakBoundary();
     sawLiveRange = true;
 
     const ancestor = range.commonAncestorContainer;
@@ -254,7 +305,7 @@ export function extractContextRuns(clone, start = 0, end = Infinity, { pair = nu
     const nextPos = pos + raw.length;
     if (nextPos > start && pos < end && !isStrippedAidNode(current)) {
       const piece = raw.slice(Math.max(0, start - pos), Math.min(raw.length, end - pos));
-      acc.push(fallbackBilingualRole(current), piece);
+      acc.push(fallbackBilingualRole(current), piece, null, bilingualContainerForNode(current));
     }
     pos = nextPos;
     if (pos >= end) break;

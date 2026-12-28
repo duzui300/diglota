@@ -26,10 +26,13 @@ from app.diglot.inline import _MALFORMED_RUBY_RE, _RUBY_RE
 from app.diglot.spans import _ITALIC_GLOSS_RE, _clean_gloss
 from app.languages import LanguagePair, get_pair_or_default, script_predicate
 from app.languages.builder import SAME_SCRIPT_AMBIGUOUS_WORDS, _pair_key
-from app.lexicon import PairLexicon
+from app.languages.segmenters import set_default_han_vocab_provider
+from app.lexicon import PairLexicon, make_han_vocab_provider
 
 CORPUS = corpus_dir()
 LEXICONS = Path(__file__).resolve().parents[1] / "lexicons"
+if LEXICONS.is_dir():
+    set_default_han_vocab_provider(make_han_vocab_provider(LEXICONS))
 SAME_SCRIPT_MIN_WORDS = 1
 CROSS_SCRIPT_MIN_WORDS = 1
 TOLERANCE = 0.34
@@ -51,11 +54,39 @@ REQUIRED_FRONT_MATTER_KEYS: tuple[str, ...] = (
 
 FULL_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1", "B2", "C1"})
 STARTER_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1"})
+COMPOSED_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1", "B2"})
 ALL_SHELVES: frozenset[str] = frozenset({"gentle", "steady", "dense", "immersion"})
+COMPOSED_MIN_SHELVES: frozenset[str] = frozenset({"gentle", "dense", "immersion"})
 ALL_REGISTERS: frozenset[str] = frozenset({"conversation", "fiction", "news", "essay", "academic"})
+COMPOSED_REGISTERS: frozenset[str] = frozenset({"conversation", "fiction", "essay", "news"})
 MAX_VOCAB_BOX_ENTRIES = 12
-DECLARED_RATIO_TOLERANCE = 0.15
+DECLARED_RATIO_TOLERANCE = 0.10
+MIN_COMPOSED_LEXICON_HIT_RATE = 0.90
 _DECLARED_PERCENT_RE = re.compile(r"(\d{1,3})\s*%")
+_HEADER_PAREN_RE = re.compile(r"\(([^)]+)\)")
+_HAN_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+_HANGUL_CHAR_RE = re.compile(r"[\uac00-\ud7a3]")
+_CJK_PROFICIENCY_RE_BY_TARGET: dict[str, re.Pattern[str]] = {
+    "ja": re.compile(r"\bJLPT\s+N[1-5]\b"),
+    "ko": re.compile(r"\bTOPIK\s+(?:I-[12]|II-[3-6])\b"),
+    "zh": re.compile(r"\bHSK\s+[1-6]\b"),
+}
+COMPOSED_STARTER_PAIRS: frozenset[str] = frozenset(
+    {
+        "es-en",
+        "fr-en",
+        "de-en",
+        "ja-en",
+        "ko-en",
+        "zh-en",
+        "ko-ja",
+        "ja-zh",
+        "zh-ja",
+        "ko-zh",
+        "zh-ko",
+    }
+)
+ZH_JA_REQUIRED_PARTICLES: tuple[str, ...] = ("が", "を", "は", "で")
 
 PAIR_COVERAGE_MINIMUMS: dict[str, dict[str, frozenset[str]]] = {
     "en-es": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
@@ -65,6 +96,57 @@ PAIR_COVERAGE_MINIMUMS: dict[str, dict[str, frozenset[str]]] = {
     "en-ko": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
     "en-de": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
     "en-zh": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "es-en": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "fr-en": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "de-en": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "ja-en": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "ko-en": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "zh-en": {"levels": COMPOSED_CEFR_LEVELS, "shelves": COMPOSED_MIN_SHELVES, "registers": COMPOSED_REGISTERS},
+    "ko-ja": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "ja-zh": {"levels": COMPOSED_CEFR_LEVELS, "shelves": COMPOSED_MIN_SHELVES, "registers": COMPOSED_REGISTERS},
+    "zh-ja": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "ko-zh": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "zh-ko": {"levels": COMPOSED_CEFR_LEVELS, "shelves": COMPOSED_MIN_SHELVES, "registers": COMPOSED_REGISTERS},
+    "en-it": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "en-pt": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "en-ru": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "en-ar": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "it-en": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "pt-en": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "ru-en": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "ar-en": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
 }
 
 _FRONT_FIELD_RE = re.compile(r"^\s*[-*]\s+\*\*([^*]+?)\*\*\s*(.*)$")
@@ -248,6 +330,8 @@ def _audit_article_ruby(
                 errors.append(f"{article.slug}: unmatched ruby brace on line {line_no}")
 
     ann_counts_by_lang: Counter[str] = Counter()
+    zh_target_han_total = 0
+    zh_target_han_covered = 0
     for block in article.blocks:
         if block.kind != "p":
             continue
@@ -256,6 +340,7 @@ def _audit_article_ruby(
                 errors.append(
                     f"{article.slug}: leaked ruby delimiter in parsed span {span.text.strip()[:80]!r}"
                 )
+            covered_indices: set[int] = set()
             for ann in span.annotations or ():
                 base = str(ann.get("base") or "").strip()
                 aid = str(ann.get("aid") or "").strip()
@@ -269,7 +354,30 @@ def _audit_article_ruby(
                         f"{article.slug}: ruby offset mismatch ({span.text[start:end]!r} != {base!r})"
                     )
                     continue
+                if base == aid:
+                    errors.append(f"{article.slug}: no-op ruby annotation {{{base}|{aid}}}")
+                    continue
+                if _HANGUL_CHAR_RE.search(base) and not _HAN_CHAR_RE.search(aid):
+                    errors.append(
+                        f"{article.slug}: non-Hanja Hangul ruby annotation {{{base}|{aid}}}"
+                    )
+                    continue
+                covered_indices.update(range(start, end))
                 ann_counts_by_lang[span.lang] += 1
+
+            if pair.target.code == "zh" and pair.is_target_span(span.lang):
+                for idx, ch in enumerate(span.text):
+                    if _HAN_CHAR_RE.match(ch):
+                        zh_target_han_total += 1
+                        if idx in covered_indices:
+                            zh_target_han_covered += 1
+
+    if pair.target.code == "zh" and zh_target_han_total > 0 and zh_target_han_covered < zh_target_han_total:
+        pct = 100.0 * zh_target_han_covered / zh_target_han_total
+        errors.append(
+            f"{article.slug}: incomplete Pinyin coverage on target Han characters "
+            f"({zh_target_han_covered}/{zh_target_han_total}, {pct:.1f}%; expected 100.0%)"
+        )
 
     for reading_aid in pair.active_reading_aids():
         if reading_aid.get("kind") != "ruby":
@@ -371,17 +479,29 @@ def _audit_declared_target_ratio(
     pair: LanguagePair,
     source_text: str | None,
 ) -> list[str]:
-    """Verify declared front-matter target percentage matches parsed target_ratio and shelf."""
+    """Verify declared front-matter target percentage and shelf label match parsed target_ratio."""
     if source_text is None:
         return []
     headers = extract_front_matter_headers(source_text)
     declared_pct: int | None = None
+    declared_raw = ""
     for key, value in headers.items():
-        if key in {"article title", "author", "source", "preview", "language pair", "register", "level", "weave"}:
+        if key in {
+            "article title",
+            "author",
+            "source",
+            "preview",
+            "language pair",
+            "register",
+            "level",
+            "proficiency",
+            "weave",
+        }:
             continue
         match = _DECLARED_PERCENT_RE.search(value)
         if match:
             declared_pct = int(match.group(1))
+            declared_raw = value
             break
     if declared_pct is None:
         return []
@@ -401,7 +521,41 @@ def _audit_declared_target_ratio(
             f"{article.slug}: declared target ratio {declared_pct}% differs from parsed "
             f"{parsed_ratio:.1%} by more than {DECLARED_RATIO_TOLERANCE:.0%}"
         )
+
+    paren_match = _HEADER_PAREN_RE.search(declared_raw)
+    if paren_match:
+        label_low = paren_match.group(1).lower()
+        explicit_shelves = [
+            shelf for shelf in ALL_SHELVES if re.search(rf"\b{shelf}\b", label_low)
+        ]
+        if explicit_shelves and parsed_shelf not in explicit_shelves:
+            errors.append(
+                f"{article.slug}: header shelf label ({paren_match.group(1)}) "
+                f"disagrees with parsed shelf '{parsed_shelf}' ({parsed_ratio:.1%})"
+            )
     return errors
+
+
+def _audit_cjk_proficiency_label(
+    article: diglot.Article,
+    pair: LanguagePair,
+    source_text: str | None,
+) -> list[str]:
+    """Verify CJK-target composed lessons declare a valid JLPT, TOPIK, or HSK proficiency label."""
+    if source_text is None or pair.id not in COMPOSED_STARTER_PAIRS:
+        return []
+    pattern = _CJK_PROFICIENCY_RE_BY_TARGET.get(pair.target.code)
+    if pattern is None:
+        return []
+    headers = extract_front_matter_headers(source_text)
+    prof_val = headers.get("proficiency", "").strip()
+    if not prof_val or not pattern.search(prof_val):
+        expected = {"ja": "JLPT N1-N5", "ko": "TOPIK I-1..II-6", "zh": "HSK 1-6"}[pair.target.code]
+        return [
+            f"{article.slug}: missing or invalid CJK proficiency label in front matter "
+            f"(expected {expected}, got {prof_val!r})"
+        ]
+    return []
 
 
 def run_qa(
@@ -429,6 +583,8 @@ def run_qa(
     shelves_by_pair: dict[str, set[str]] = defaultdict(set)
     registers_by_pair: dict[str, set[str]] = defaultdict(set)
     registers_by_pair_level: dict[tuple[str, str], set[str]] = defaultdict(set)
+    lexicon_token_hits: Counter[str] = Counter()
+    lexicon_token_totals: Counter[str] = Counter()
     lexicons: dict[str, PairLexicon | None] = {}
 
     try:
@@ -468,6 +624,14 @@ def run_qa(
                         report.offenders.append(
                             (article.slug, pair.id, span.lang, span.text.strip()[:110], ratio)
                         )
+                    if strict and is_target and pair.id in COMPOSED_STARTER_PAIRS:
+                        for tok in pair.target.tokenize(span.text):
+                            folded = pair.target.fold(tok)
+                            if not folded:
+                                continue
+                            lexicon_token_totals[pair.id] += 1
+                            if lexicon is not None and lexicon.lookup(tok, pair=pair) is not None:
+                                lexicon_token_hits[pair.id] += 1
             report.total_bad += bad
             report.total_spans += spans
             report.lesson_rows.append((pair.id, article.slug, spans, bad))
@@ -481,6 +645,9 @@ def run_qa(
                 )
                 report.errors.extend(
                     _audit_declared_target_ratio(article, pair, source_by_stem.get(article.source))
+                )
+                report.errors.extend(
+                    _audit_cjk_proficiency_label(article, pair, source_by_stem.get(article.source))
                 )
 
             if spans > 0 and (bad / spans) > TOLERANCE:
@@ -539,6 +706,30 @@ def run_qa(
                     )
             if "fiction" not in registers_by_pair_level.get(("en-fr", "C1"), set()):
                 report.errors.append("en-fr: missing C1 fiction lesson")
+
+            for pair_id in sorted(COMPOSED_STARTER_PAIRS):
+                total_tok = lexicon_token_totals.get(pair_id, 0)
+                if total_tok <= 0:
+                    continue
+                hits_tok = lexicon_token_hits.get(pair_id, 0)
+                hit_rate = hits_tok / total_tok
+                if hit_rate < MIN_COMPOSED_LEXICON_HIT_RATE:
+                    report.errors.append(
+                        f"{pair_id}: offline lexicon hit rate {hits_tok}/{total_tok} "
+                        f"({hit_rate:.1%}) is below {MIN_COMPOSED_LEXICON_HIT_RATE:.0%}"
+                    )
+            zh_ja_lex = _open_pair_lexicon("zh-ja")
+            if zh_ja_lex is not None:
+                try:
+                    zh_ja_pair = get_pair_or_default("zh-ja")
+                    for particle in ZH_JA_REQUIRED_PARTICLES:
+                        entry = zh_ja_lex.lookup(particle, pair=zh_ja_pair)
+                        if entry is None or not (entry.gloss or "").strip():
+                            report.errors.append(
+                                f"zh-ja: missing offline lexicon gloss for core particle {particle!r}"
+                            )
+                finally:
+                    zh_ja_lex.close()
 
     return report
 

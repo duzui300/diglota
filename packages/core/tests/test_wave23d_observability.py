@@ -24,8 +24,8 @@ from app.api import create_app  # noqa: E402
 from app.api.routes.exercises import _cached_sse_stream  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.ingest.concurrency import run_cancellable_pool  # noqa: E402
-from app.job_events import JobEventBroker, _async_put  # noqa: E402
 from app.jobs import Job, JobManager  # noqa: E402
+from app.jobs.events import JobEventBroker, _async_put  # noqa: E402
 from app.llm import LLMError  # noqa: E402
 from app.logging_setup import (  # noqa: E402
     close_managed_handlers,

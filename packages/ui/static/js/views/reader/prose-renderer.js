@@ -7,12 +7,13 @@ import {
   activeReadingAids,
   baseTextAttrs,
   isTargetLang,
+  readingTextAttrs,
   splitSentencePieces,
   splitTargetTokens,
   targetTextAttrs,
   tokensFromOffsets,
 } from '../../lib/language.js';
-import { adaptiveGlossTriggerAttrString, isAdaptiveGlossActive } from '../../components/shell.js';
+import { adaptiveGlossTriggerAttrString, isAdaptiveGlossActive } from '../../components/adaptive-prose.js';
 import { buildRubyHtml, createRubyElement } from './aid-dom.js';
 import { focusSaveButtonState, isFocusTermSaved, isSpanMature, wordMastery } from './vocab-state.js';
 
@@ -47,13 +48,36 @@ export function groupSentences(runs) {
   return sentences.length ? sentences : [runs];
 }
 
-function wordSpanHtml(word, innerHtml, knownStages, savedSet, pair = null) {
+const ARABIC_TASHKEEL_RE = /[\u064b-\u065f\u0670]/g;
+
+export function stripArabicTashkeel(text) {
+  return String(text ?? '').replace(ARABIC_TASHKEEL_RE, '');
+}
+
+function hasInlineTashkeelAid(pair = null) {
+  return activeReadingAids(pair || undefined).some(
+    (aid) => aid.kind === 'inline' && aid.id === 'tashkeel' && aid.role !== 'base',
+  );
+}
+
+function wordSpanHtml(word, innerHtml, knownStages, savedSet, pair = null, { rawText = null, hasRuby = false } = {}) {
   const { stage, due } = wordMastery(word, knownStages, savedSet, pair);
   const classes = ['w'];
   if (stage) classes.push('saved', `stage-${stage}`);
   if (due) classes.push('stage-due');
   const stageAttr = stage ? ` data-stage="${escapeHtml(stage)}"` : '';
-  return `<span class="${classes.join(' ')}" data-word="${escapeHtml(word)}"${stageAttr} tabindex="0" role="button">${innerHtml}</span>`;
+  let inlineAttrs = '';
+  let contentHtml = innerHtml;
+  if (!hasRuby && hasInlineTashkeelAid(pair)) {
+    const surface = rawText !== null ? String(rawText) : String(word ?? '');
+    const stripped = stripArabicTashkeel(surface);
+    if (stripped && stripped !== surface) {
+      classes.push('aid-inline', 'aid-tashkeel');
+      inlineAttrs = ` data-aid-kind="tashkeel" data-vocalized="${escapeHtml(surface)}" data-stripped="${escapeHtml(stripped)}"`;
+      contentHtml = `<span class="aid-inline-full">${escapeHtml(surface)}</span><span class="aid-inline-bare" aria-hidden="true">${escapeHtml(stripped)}</span>`;
+    }
+  }
+  return `<span class="${classes.join(' ')}" data-word="${escapeHtml(word)}"${stageAttr}${inlineAttrs} tabindex="0" role="button">${contentHtml}</span>`;
 }
 
 export function sliceRunTokens(span, runOffset, runLength, runText = null) {
@@ -68,7 +92,7 @@ export function targetWordsHtml(text, knownStages, savedSet, pair = null, precom
   const tokens = resolved || splitTargetTokens(text, p);
   return tokens.map((seg) => {
     if (!seg.isWord) return escapeHtml(seg.text);
-    return wordSpanHtml(seg.word, escapeHtml(seg.text), knownStages, savedSet, p);
+    return wordSpanHtml(seg.word, escapeHtml(seg.text), knownStages, savedSet, p, { rawText: seg.text });
   }).join('');
 }
 
@@ -198,7 +222,7 @@ function renderAnnotatedTargetText(text, validAnns, {
       : tokenWord;
 
     if ((isWord || hasAnns) && cleanWord) {
-      parts.push(wordSpanHtml(cleanWord, innerHtml, knownStages, savedSet, p));
+      parts.push(wordSpanHtml(cleanWord, innerHtml, knownStages, savedSet, p, { rawText: unitText, hasRuby: hasAnns }));
     } else {
       parts.push(innerHtml);
     }
@@ -244,7 +268,7 @@ function renderSpanGloss(span, knownStages, savedSet, pair, precomputedTokens) {
   const adaptive = known && isAdaptiveGlossActive();
   const dataAttr = known ? ` data-gloss-word="${escapeHtml(wordLabel)}"` : '';
   const glossExtra = adaptive ? adaptiveGlossTriggerAttrString(wordLabel, false) : '';
-  return `<span class="${glossClass}"${dataAttr}${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></span>`;
+  return `<bdi class="${glossClass}" ${baseTextAttrs(pair)}${dataAttr}${glossExtra}><span class="gloss-text">${escapeHtml(span.gloss)}</span></bdi>`;
 }
 
 export function renderSentence(runs, knownStages, savedSet, pair = null) {
@@ -338,17 +362,19 @@ export function renderToc(article) {
       ${sections.map((section) => `
         <a href="#/read/${encodeURIComponent(article.slug)}"
            data-goto="${escapeHtml(section.index)}" class="toc-link lvl-${section.level}"
-           title="${escapeHtml(section.text)}">${escapeHtml(section.text)}</a>`).join('')}
+           dir="auto" title="${escapeHtml(section.text)}">${escapeHtml(section.text)}</a>`).join('')}
     </nav></section>`;
 }
 
 export function defaultFocusItemHtml(f, langDir, alreadySaved, pair = null) {
   const btn = focusSaveButtonState(f.es, alreadySaved);
   const readingKind = f.reading ? resolveReadingAidKind(f.reading, pair) : '';
+  const readingAttrs = f.reading ? readingTextAttrs(f.reading, pair) : '';
+  const baseAttrs = baseTextAttrs(pair);
   return `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading aid-${escapeHtml(readingKind)}" ${langDir}>(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(${escapeHtml(f.hanja)})</span>` : ''}${f.ipa ? ` <span class="ipa-cue vocab-ipa aid-ipa">${escapeHtml(f.ipa)}</span>` : ''} <span class="g">${escapeHtml(f.en || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(f.es)}</span>${f.reading ? ` <span class="reading-aid vocab-reading aid-${escapeHtml(readingKind)}" ${readingAttrs}>(${escapeHtml(f.reading)})</span>` : ''}${f.hanja ? ` <span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(${escapeHtml(f.hanja)})</span>` : ''}${f.ipa ? ` <span class="ipa-cue vocab-ipa aid-ipa">${escapeHtml(f.ipa)}</span>` : ''} <span class="g" ${baseAttrs}>${escapeHtml(f.en || '')}</span></div>
         </div>
         <button type="button" class="btn ghost xs add" title="${escapeHtml(btn.title)}" aria-label="${escapeHtml(btn.ariaLabel)}" data-save-term="${escapeHtml(f.es)}" data-save-gloss="${escapeHtml(f.en || '')}"${f.reading ? ` data-save-reading="${escapeHtml(f.reading)}"` : ''}${f.hanja ? ` data-save-hanja="${escapeHtml(f.hanja)}"` : ''}${btn.disabled ? ' aria-disabled="true"' : ''}>${escapeHtml(btn.text)}</button>
       </div>`;
@@ -357,6 +383,7 @@ export function defaultFocusItemHtml(f, langDir, alreadySaved, pair = null) {
 export function renderRail(article, pair = null, knownStages = null, savedSet = null, options = {}) {
   const p = pair || undefined;
   const langDir = targetTextAttrs(p);
+  const baseAttrs = baseTextAttrs(p);
   const vocab = article.vocab || [];
   const focus = article.focus || [];
   const grammar = article.grammar || [];
@@ -370,18 +397,19 @@ export function renderRail(article, pair = null, knownStages = null, savedSet = 
     ${focus.length ? `<section><h2>Focus vocabulary</h2>${focus.map((f) => focusRenderer(f, langDir, isFocusTermSaved(f.es, knownStages, savedSet, p), p)).join('')}</section>` : ''}
     ${vocab.length ? `<section><h2>Recycled vocabulary</h2>${vocab.map((v) => {
       const readingKind = v.reading ? resolveReadingAidKind(v.reading, p) : '';
+      const readingAttrs = v.reading ? readingTextAttrs(v.reading, p) : '';
       return `
       <div class="vocab-item">
         <div class="vocab-body">
-          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span>${v.reading ? ` <span class="reading-aid vocab-reading aid-${escapeHtml(readingKind)}" ${langDir}>(${escapeHtml(v.reading)})</span>` : ''}${v.hanja ? ` <span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(${escapeHtml(v.hanja)})</span>` : ''}${v.ipa ? ` <span class="ipa-cue vocab-ipa aid-ipa">${escapeHtml(v.ipa)}</span>` : ''} <span class="g">${escapeHtml(v.gloss || '')}</span></div>
+          <div class="vocab-line"><span class="t" ${langDir}>${escapeHtml(v.term)}</span>${v.reading ? ` <span class="reading-aid vocab-reading aid-${escapeHtml(readingKind)}" ${readingAttrs}>(${escapeHtml(v.reading)})</span>` : ''}${v.hanja ? ` <span class="reading-aid vocab-hanja aid-hanja" lang="zh-Hant">(${escapeHtml(v.hanja)})</span>` : ''}${v.ipa ? ` <span class="ipa-cue vocab-ipa aid-ipa">${escapeHtml(v.ipa)}</span>` : ''} <span class="g" ${baseAttrs}>${escapeHtml(v.gloss || '')}</span></div>
           ${(v.examples || []).length ? `<div class="g vocab-example" ${langDir}>${mdInline(v.examples[0], p)}</div>` : ''}
         </div>
       </div>`;
     }).join('')}</section>` : ''}
     ${grammar.length ? `<section><h2>Grammar</h2>${grammar.map((g) => `
-      <div class="grammar-note"><strong>${mdInline(g.title, p)}</strong>
+      <div class="grammar-note"><strong ${baseAttrs}>${mdInline(g.title, p)}</strong>
         ${g.example ? `<p ${langDir} style="font-family:var(--serif);color:var(--es-ink)">${mdInline(g.example, p)}</p>` : ''}
-        ${g.explanation ? `<p>${mdInline(g.explanation, p)}</p>` : ''}
+        ${g.explanation ? `<p ${baseAttrs}>${mdInline(g.explanation, p)}</p>` : ''}
       </div>`).join('')}</section>` : ''}
   </aside>`;
 }
@@ -427,8 +455,10 @@ export function sentenceContextAround(node) {
     before.lastIndexOf('。'),
     before.lastIndexOf('！'),
     before.lastIndexOf('？'),
+    before.lastIndexOf('؟'),
+    before.lastIndexOf('؛'),
   ) + 1;
-  const endMatch = after.match(/[.!?。！？]/);
+  const endMatch = after.match(/[.!?。！？؟؛]/);
   const end = endMatch ? offset + nodeLen + endMatch.index + 1 : text.length;
   return {
     text: text.slice(start, end).replace(/\s+/g, ' ').trim(),

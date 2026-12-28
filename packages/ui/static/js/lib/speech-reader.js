@@ -251,7 +251,7 @@ async function playSingleRun(ctx, sentenceIndex, sentence, runs, runIdx) {
     if (reader.token === ctx.token && reader.state === 'loading') { reader.state = 'playing'; notifyPlayerUi(); }
   };
   const speakPromise = speakRunWithWordTracking({
-    run, rate: reader.rate, wordRanges: readerPresenter.getWordRanges(run),
+    run, rate: reader.rate, getRate: () => reader.rate, wordRanges: readerPresenter.getWordRanges(run),
     isValid: () => reader.token === ctx.token,
     isPlaying: () => reader.state === 'playing',
     needsCancel: ctx.needsCancel,

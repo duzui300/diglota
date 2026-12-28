@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-from .en import _EN_NON_LATIN_RE, _EN_WORD_RE, english_to_ipa
+from ._notes_common import (
+    RuleGroup,
+    build_ipa_note,
+    ipa_stress_cue,
+    match_first_cue,
+)
+from .en import EN_NON_LATIN_RE, EN_WORD_RE, english_to_ipa
 
 _EN_IPA_VOWEL_RE = re.compile(r"(?:aɪ|aʊ|ɔɪ|eɪ|oʊ|[iɪeɛæɑɔuʊʌəɝɚ])")
 _EN_DIPHTHONG_RE = re.compile(r"(?:aɪ|aʊ|ɔɪ|eɪ|oʊ)")
@@ -16,108 +21,76 @@ _SILENT_L_WORDS = frozenset({
 })
 
 
+def _ipa_starts_with(ipa_body: str, prefix: str) -> bool:
+    return ipa_body.lstrip("ˈˌ").startswith(prefix)
+
+
+def _has_bare_sibilant(ipa_body: str, sym: str) -> bool:
+    return sym in ipa_body.replace("dʒ", "").replace("tʃ", "")
+
+
+_SILENT_RULES: RuleGroup = (
+    (lambda w, ipa: w.startswith("kn") and _ipa_starts_with(ipa, "n"), "silent initial k"),
+    (lambda w, ipa: w.startswith("wr") and _ipa_starts_with(ipa, "ɹ"), "silent initial w"),
+    (lambda w, ipa: w.startswith("gn") and _ipa_starts_with(ipa, "n"), "silent initial g"),
+    (lambda w, ipa: w.startswith("ps") and _ipa_starts_with(ipa, "s"), "silent initial p"),
+    (lambda w, ipa: w.endswith("mb") and ipa.endswith("m"), "silent final b"),
+    (lambda w, ipa: "bt" in w and "b" not in ipa, "silent b"),
+    (lambda w, ipa: w.endswith("mn") and ipa.endswith("m"), "silent final n"),
+    (lambda w, ipa: "gh" in w and "ɡ" not in ipa, lambda _w, ipa: "gh pronounced /f/" if "f" in ipa else "silent gh"),
+    (lambda w, ipa: ("stl" in w or "sten" in w) and "t" not in ipa, "silent t"),
+    (lambda w, ipa: "pt" in w and "p" not in ipa, "silent p"),
+    (lambda w, ipa: w in _SILENT_L_WORDS and "l" not in ipa, "silent l"),
+    (lambda w, ipa: w.startswith("isl") and "s" not in ipa, "silent s"),
+    (lambda w, ipa: w.startswith("gh") and _ipa_starts_with(ipa, "ɡ"), "silent h after g"),
+    (lambda w, ipa: w.startswith("h") and not _ipa_starts_with(ipa, "h"), "silent initial h"),
+)
+
+_SOUND_RULES: RuleGroup = (
+    (lambda _w, ipa: "θ" in ipa, "voiceless th (/θ/)"),
+    (lambda _w, ipa: "ð" in ipa, "voiced th (/ð/)"),
+    (lambda _w, ipa: _has_bare_sibilant(ipa, "ʒ"), "soft /ʒ/ sound"),
+    (lambda w, ipa: _has_bare_sibilant(ipa, "ʃ") and "sh" not in w, "sh sound (/ʃ/)"),
+    (lambda _w, ipa: "tʃ" in ipa, "ch sound (/tʃ/)"),
+    (lambda _w, ipa: "dʒ" in ipa, "j sound (/dʒ/)"),
+    (lambda _w, ipa: "ŋ" in ipa, "ng pronounced /ŋ/"),
+    (lambda _w, ipa: "ɝ" in ipa or "ɚ" in ipa, "r-colored vowel"),
+    (lambda _w, ipa: bool(_EN_DIPHTHONG_RE.search(ipa)), "diphthong vowel"),
+)
+
+
 def _silent_letter_cue(word: str, ipa_body: str) -> str | None:
-    if word.startswith("kn") and ipa_body.lstrip("ˈˌ").startswith("n"):
-        return "silent initial k"
-    if word.startswith("wr") and ipa_body.lstrip("ˈˌ").startswith("ɹ"):
-        return "silent initial w"
-    if word.startswith("gn") and ipa_body.lstrip("ˈˌ").startswith("n"):
-        return "silent initial g"
-    if word.startswith("ps") and ipa_body.lstrip("ˈˌ").startswith("s"):
-        return "silent initial p"
-    if word.endswith("mb") and ipa_body.endswith("m"):
-        return "silent final b"
-    if "bt" in word and "b" not in ipa_body:
-        return "silent b"
-    if word.endswith("mn") and ipa_body.endswith("m"):
-        return "silent final n"
-    if "gh" in word and "ɡ" not in ipa_body:
-        return "gh pronounced /f/" if "f" in ipa_body else "silent gh"
-    if ("stl" in word or "sten" in word) and "t" not in ipa_body:
-        return "silent t"
-    if "pt" in word and "p" not in ipa_body:
-        return "silent p"
-    if word in _SILENT_L_WORDS and "l" not in ipa_body:
-        return "silent l"
-    if word.startswith("isl") and "s" not in ipa_body:
-        return "silent s"
-    if word.startswith("gh") and ipa_body.lstrip("ˈˌ").startswith("ɡ"):
-        return "silent h after g"
-    if word.startswith("h") and not ipa_body.lstrip("ˈˌ").startswith("h"):
-        return "silent initial h"
-    return None
+    return match_first_cue(word, ipa_body, _SILENT_RULES)
 
 
 def _sound_cue(word: str, ipa_body: str) -> str | None:
-    if "θ" in ipa_body:
-        return "voiceless th (/θ/)"
-    if "ð" in ipa_body:
-        return "voiced th (/ð/)"
-    if "ʒ" in ipa_body:
-        return "soft /ʒ/ sound"
-    if "ʃ" in ipa_body and "sh" not in word:
-        return "sh sound (/ʃ/)"
-    if "tʃ" in ipa_body:
-        return "ch sound (/tʃ/)"
-    if "dʒ" in ipa_body:
-        return "j sound (/dʒ/)"
-    if "ŋ" in ipa_body:
-        return "ng pronounced /ŋ/"
-    if "ɝ" in ipa_body or "ɚ" in ipa_body:
-        return "r-colored vowel"
-    if _EN_DIPHTHONG_RE.search(ipa_body):
-        return "diphthong vowel"
-    return None
+    return match_first_cue(word, ipa_body, _SOUND_RULES)
 
 
 def _stress_cue(ipa_body: str) -> str | None:
-    first_word = ipa_body.split(" ")[0]
-    syllables = len(_EN_IPA_VOWEL_RE.findall(first_word))
-    if syllables < 2 or "ˈ" not in first_word:
-        return None
-    if first_word.startswith("ˈ"):
-        return "first-syllable stress"
-    return "stress on marked syllable"
+    return ipa_stress_cue(
+        ipa_body,
+        syllable_counter=lambda word: len(_EN_IPA_VOWEL_RE.findall(word)),
+        use_first_word=True,
+    )
+
+
+def _collect_en_cues(primary: str, ipa_body: str) -> list[str]:
+    candidates = (
+        _silent_letter_cue(primary, ipa_body),
+        _sound_cue(primary, ipa_body),
+        _stress_cue(ipa_body),
+    )
+    return [cue for cue in candidates if cue]
 
 
 def english_pronunciation_note(text: str | None) -> str | None:
     """Return a concise (<= 12 words) deterministic English pronunciation cue."""
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _EN_NON_LATIN_RE.search(normalized):
-        return None
-    ipa = english_to_ipa(normalized)
-    if not ipa:
-        return None
-    ipa_body = ipa.strip("/")
-    words = _EN_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
-
-    cues: list[str] = []
-    primary = words[-1]
-    silent = _silent_letter_cue(primary, ipa_body)
-    if silent:
-        cues.append(silent)
-
-    sound = _sound_cue(primary, ipa_body)
-    if sound:
-        cues.append(sound)
-
-    stress = _stress_cue(ipa_body)
-    if stress:
-        cues.append(stress)
-
-    if not cues:
-        if any(v in ipa_body for v in ("i", "u", "ɑ", "ɔ")):
-            cues.append("tense vowel")
-        else:
-            cues.append("short vowel")
-
-    note = "; ".join(cues)
-    note = note[0].upper() + note[1:]
-    parts = note.split()
-    if len(parts) > 12:
-        note = " ".join(parts[:12]).rstrip(";,")
-    return note
+    return build_ipa_note(
+        text,
+        non_script_re=EN_NON_LATIN_RE,
+        word_re=EN_WORD_RE,
+        to_ipa=english_to_ipa,
+        collect_cues=_collect_en_cues,
+        fallback=lambda _w, ipa: "tense vowel" if any(v in ipa for v in ("i", "u", "ɑ", "ɔ")) else "short vowel",
+    )

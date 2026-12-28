@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-from .ipa import normalize_ipa
+from ._g2p_common import make_ipa_transcriber, syllabify_maximal_onset, transcribe_phrase
+from .ru_data import load_ru_stress_table
 
-_RU_WORD_RE = re.compile(r"[А-Яа-яЁё]+")
-_NON_RU_RE = re.compile(r"[^\sА-Яа-яЁё.,;:!?…\"'«»“”‘’()—–\-]")
+RU_WORD_RE = re.compile(r"[А-Яа-яЁё]+")
+RU_NON_CYRILLIC_RE = re.compile(r"[^\sА-Яа-яЁё.,;:!?…\"'«»“”‘’()—–\-]")
+_RU_WORD_RE = RU_WORD_RE
+_NON_RU_RE = RU_NON_CYRILLIC_RE
 
 _VOWELS = frozenset("аеёиоуыэюя")
 _IOTATED = {"я": "a", "е": "e", "ё": "o", "ю": "u"}
@@ -24,99 +26,240 @@ _CONS_IPA = {
     "т": "t", "ф": "f", "х": "x", "ц": "ts", "ч": "tɕ", "ш": "ʂ", "щ": "ɕː",
 }
 _DEVOICE_MAP = {"b": "p", "v": "f", "ɡ": "k", "d": "t", "ʐ": "ʂ", "z": "s"}
-_RU_UNSTRESSED = frozenset({"в", "во", "и", "к", "на", "не", "ни", "но", "о", "об", "от", "по", "с", "со", "у", "а", "же", "ли", "бы"})
+_VOICE_MAP = {v: k for k, v in _DEVOICE_MAP.items()}
+_VOICELESS_TRIGGERS = frozenset({"p", "f", "k", "t", "ʂ", "s", "x", "ts", "tɕ", "ɕː"})
+_VOICED_TRIGGERS = frozenset({"b", "ɡ", "d", "ʐ", "z"})  # v does not trigger voicing in Russian
 
-Token = tuple[str, bool, bool]  # (symbol, is_vowel, is_yo_stressed)
+_RU_UNSTRESSED = frozenset({
+    "в", "во", "и", "к", "на", "не", "ни", "но", "о", "об", "от", "по",
+    "с", "со", "у", "а", "же", "ли", "бы",
+})
+RU_OGO_KEEP_G = frozenset({"много", "немного", "строго", "дорого", "убого", "полого"})
+_RU_OGO_KEEP_G = RU_OGO_KEEP_G
+_RU_OVERRIDES: dict[str, str] = {
+    "что": "ˈʂto",
+    "чтобы": "ˈʂtobɨ",
+    "чтоб": "ˈʂtop",
+    "ничто": "nʲɪˈʂto",
+    "его": "jɪˈvo",
+    "сегодня": "sʲɪˈvodnʲə",
+    "ничего": "nʲɪtɕɪˈvo",
+    "кого": "kɐˈvo",
+    "того": "tɐˈvo",
+    "всего": "fsʲɪˈvo",
+    "одного": "ɐdnɐˈvo",
+    "конечно": "kɐˈnʲeʂnə",
+    "скучно": "ˈskuʂnə",
+    "здравствуйте": "ˈzdrastvujtʲɪ",
+    "здравствуй": "ˈzdrastvuj",
+    "пожалуйста": "pɐˈʐaɫəstə",
+    "солнце": "ˈsontsə",
+    "сердце": "ˈsʲertsə",
+    "счастье": "ˈɕːasʲtʲjə",
+    "счастливый": "ɕːɪˈslʲivɨj",
+    "чувство": "ˈtɕustvə",
+    "чувствовать": "ˈtɕustvəvətʲ",
+    "праздник": "ˈprazʲnʲɪk",
+    "поздно": "ˈpoznə",
+    "лестница": "ˈlʲesʲnʲɪtsə",
+    "местный": "ˈmʲesnɨj",
+    "известный": "ɪzˈvʲesnɨj",
+    "честный": "ˈtɕesnɨj",
+    "бог": "ˈbox",
+    "лёгкий": "ˈlʲoxkʲɪj",
+    "мягкий": "ˈmʲaxkʲɪj",
+}
+
+Token = tuple[str, bool, str, bool]  # (symbol, is_vowel, orig_char, after_hard)
+
+
+def _split_pal(sym: str) -> tuple[str, str]:
+    if sym.endswith("ʲ"):
+        return sym[:-1], "ʲ"
+    return sym, ""
+
+
+def _assimilate_ru_obstruents(tokens: list[Token]) -> list[Token]:
+    """Apply word-final devoicing and regressive obstruent voicing/devoicing."""
+    if not tokens:
+        return tokens
+    out = list(tokens)
+    # 1. Word-final obstruent devoicing (e.g. год -> ɡot, подъезд -> ...zt -> ...st)
+    if not out[-1][1]:
+        core, pal = _split_pal(out[-1][0])
+        if core in _DEVOICE_MAP:
+            out[-1] = (_DEVOICE_MAP[core] + pal, False, out[-1][2], out[-1][3])
+
+    # 2. Regressive cluster assimilation right-to-left (e.g. вход -> fxot, сделать -> zdʲeɫətʲ)
+    for idx in range(len(out) - 2, -1, -1):
+        if out[idx][1] or out[idx + 1][1]:
+            continue
+        core, pal = _split_pal(out[idx][0])
+        nxt_core, _ = _split_pal(out[idx + 1][0])
+        if nxt_core in _VOICELESS_TRIGGERS and core in _DEVOICE_MAP:
+            out[idx] = (_DEVOICE_MAP[core] + pal, False, out[idx][2], out[idx][3])
+        elif nxt_core in _VOICED_TRIGGERS and core in _VOICE_MAP:
+            out[idx] = (_VOICE_MAP[core] + pal, False, out[idx][2], out[idx][3])
+    return out
+
+
+def _tokenize_ru_vowel(ch: str, i: int, prev: str) -> tuple[Token, ...] | None:
+    if ch in _IOTATED:
+        vowel_tok: Token = (_IOTATED[ch], True, ch, prev in _ALWAYS_HARD)
+        if i == 0 or prev in _VOWELS or prev in ("ь", "ъ"):
+            return (("j", False, "", False), vowel_tok)
+        return (vowel_tok,)
+    if ch in _HARD_VOWELS:
+        after_hard = prev in _ALWAYS_HARD
+        sym = "ɨ" if (ch == "и" and after_hard) else _HARD_VOWELS[ch]
+        return ((sym, True, ch, after_hard),)
+    return None
+
+
+def _tokenize_ru_consonant(ch: str, i: int, nxt: str, genitive_v_pos: int) -> Token | None:
+    base = "v" if i == genitive_v_pos else _CONS_IPA.get(ch)
+    if base is None:
+        return None
+    is_soft = ch in _PALATALIZABLE and nxt in _PALATALIZING and i != genitive_v_pos
+    if ch == "л" and is_soft:
+        sym = "lʲ"
+    elif is_soft:
+        sym = base + "ʲ"
+    else:
+        sym = base
+    return (sym, False, ch, False)
+
+
+def _ru_genitive_v_pos(word: str) -> int:
+    if len(word) >= 4 and word.endswith(("ого", "его")) and word not in RU_OGO_KEEP_G:
+        return len(word) - 2
+    return -1
 
 
 def _tokenize_ru_word(word: str) -> list[Token]:
     n = len(word)
     tokens: list[Token] = []
-    for i, ch in enumerate(word):
-        prev = word[i - 1] if i > 0 else ""
-        nxt = word[i + 1] if i + 1 < n else ""
-
+    genitive_v_pos = _ru_genitive_v_pos(word)
+    i = 0
+    while i < n:
+        ch = word[i]
         if ch in ("ь", "ъ"):
+            i += 1
             continue
-        if ch in _IOTATED:
-            if i == 0 or prev in _VOWELS or prev in ("ь", "ъ"):
-                tokens.append(("j", False, False))
-            tokens.append((_IOTATED[ch], True, ch == "ё"))
+        # Reflexive -тся / -ться -> /ts/
+        if ch == "т" and word[i:] in ("тся", "ться"):
+            tokens.append(("ts", False, "ц", False))
+            i += 2 if word[i:] == "тся" else 3
             continue
-        if ch in _HARD_VOWELS:
-            sym = "ɨ" if (ch == "и" and prev in _ALWAYS_HARD) else _HARD_VOWELS[ch]
-            tokens.append((sym, True, False))
-            continue
-
-        base = _CONS_IPA.get(ch)
-        if base is None:
-            continue
-        is_soft = ch in _PALATALIZABLE and nxt in _PALATALIZING
-        if ch == "л" and is_soft:
-            sym = "lʲ"
-        elif is_soft:
-            sym = base + "ʲ"
+        prev = word[i - 1] if i > 0 else ""
+        vowel_toks = _tokenize_ru_vowel(ch, i, prev)
+        if vowel_toks is not None:
+            tokens.extend(vowel_toks)
         else:
-            sym = base
-        tokens.append((sym, False, False))
-
-    # Word-final obstruent devoicing (e.g. год -> ɡot, нож -> noʂ)
-    if tokens and not tokens[-1][1]:
-        last = tokens[-1][0]
-        pal = "ʲ" if last.endswith("ʲ") else ""
-        core = last[:-1] if pal else last
-        if core in _DEVOICE_MAP:
-            tokens[-1] = (_DEVOICE_MAP[core] + pal, False, False)
-    return tokens
+            nxt = word[i + 1] if i + 1 < n else ""
+            cons_tok = _tokenize_ru_consonant(ch, i, nxt, genitive_v_pos)
+            if cons_tok is not None:
+                tokens.append(cons_tok)
+        i += 1
+    return _assimilate_ru_obstruents(tokens)
 
 
 def _syllabify_ru(tokens: list[Token]) -> list[list[Token]]:
-    nuclei = [idx for idx, tok in enumerate(tokens) if tok[1]]
-    if not nuclei:
-        return [tokens] if tokens else []
-    boundaries = [0]
-    for k in range(len(nuclei) - 1):
-        end1 = nuclei[k] + 1
-        start2 = nuclei[k + 1]
-        cons_len = start2 - end1
-        boundaries.append(end1 if cons_len <= 1 else end1 + 1)
-    boundaries.append(len(tokens))
-    return [tokens[boundaries[k] : boundaries[k + 1]] for k in range(len(boundaries) - 1)]
+    nuclei = [(idx, idx + 1) for idx, tok in enumerate(tokens) if tok[1]]
+    return syllabify_maximal_onset(tokens, nuclei)
+
+
+def _resolve_ru_stress(word: str, syllables: list[list[Token]]) -> int:
+    if len(syllables) <= 1:
+        return 0
+    for idx, syl in enumerate(syllables):
+        if any(orig == "ё" for _, is_v, orig, _ in syl if is_v):
+            return idx
+    lex_idx = load_ru_stress_table().get(word)
+    if lex_idx is not None and 0 <= lex_idx < len(syllables):
+        return lex_idx
+    return max(0, len(syllables) - 2)
+
+
+def _reduce_ru_vowel(
+    sym: str,
+    orig: str,
+    *,
+    after_hard: bool,
+    is_pretonic: bool,
+    is_word_initial: bool,
+    is_word_final: bool,
+) -> str:
+    if orig in ("о", "а"):
+        return "ɐ" if (is_pretonic or is_word_initial) else "ə"
+    if orig in ("е", "и"):
+        return "ɨ" if after_hard else "ɪ"
+    if orig == "я":
+        return "ə" if is_word_final else "ɪ"
+    return sym
+
+
+def _reduce_unstressed_vowels(syllables: list[list[Token]], stress_idx: int) -> list[list[Token]]:
+    """Apply standard Russian unstressed vowel reduction (akanie & ikanie)."""
+    if len(syllables) <= 1:
+        return syllables
+    out: list[list[Token]] = []
+    last_syl = len(syllables) - 1
+    for syl_idx, syl in enumerate(syllables):
+        if syl_idx == stress_idx:
+            out.append(syl)
+            continue
+        is_pretonic = syl_idx == stress_idx - 1
+        new_syl = [
+            (
+                _reduce_ru_vowel(
+                    sym,
+                    orig,
+                    after_hard=after_hard,
+                    is_pretonic=is_pretonic,
+                    is_word_initial=(syl_idx == 0 and tok_idx == 0),
+                    is_word_final=(syl_idx == last_syl and tok_idx == len(syl) - 1),
+                ),
+                True,
+                orig,
+                after_hard,
+            )
+            if is_vowel
+            else (sym, False, orig, after_hard)
+            for tok_idx, (sym, is_vowel, orig, after_hard) in enumerate(syl)
+        ]
+        out.append(new_syl)
+    return out
 
 
 def _transcribe_russian_word(word: str) -> str:
+    override = _RU_OVERRIDES.get(word)
+    if override is not None:
+        return override
     tokens = _tokenize_ru_word(word)
     syllables = _syllabify_ru(tokens)
     if not syllables:
         return ""
-    rendered = ["".join(sym for sym, _, _ in syl) for syl in syllables]
-    if len(rendered) == 1 and word in _RU_UNSTRESSED:
-        return rendered[0]
-    stress_idx: int | None = None
-    for idx, syl in enumerate(syllables):
-        if any(is_yo for _, _, is_yo in syl):
-            stress_idx = idx
-            break
-    if stress_idx is None:
-        stress_idx = 0 if len(syllables) == 1 else max(0, len(syllables) - 2)
+    if len(syllables) == 1 and word in _RU_UNSTRESSED:
+        return "".join(sym for sym, _, _, _ in syllables[0])
+    stress_idx = _resolve_ru_stress(word, syllables)
+    reduced = _reduce_unstressed_vowels(syllables, stress_idx)
+    rendered = ["".join(sym for sym, _, _, _ in syl) for syl in reduced]
     rendered[stress_idx] = "ˈ" + rendered[stress_idx]
     return "".join(rendered)
 
 
 def _russian_to_raw_ipa(text: str | None) -> str | None:
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _NON_RU_RE.search(normalized):
-        return None
-    words = _RU_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
-    transcribed = [t for w in words if (t := _transcribe_russian_word(w))]
-    return f"/{' '.join(transcribed)}/" if transcribed else None
+    return transcribe_phrase(
+        text,
+        non_script_re=RU_NON_CYRILLIC_RE,
+        word_re=RU_WORD_RE,
+        transcribe_word=_transcribe_russian_word,
+    )
 
 
-def russian_to_ipa(text: str | None) -> str | None:
-    """Transcribe a Russian word or phrase into broad phonemic IPA ``/.../``."""
-    raw = _russian_to_raw_ipa(text)
-    return normalize_ipa(raw) if raw else None
+russian_to_ipa = make_ipa_transcriber(
+    _russian_to_raw_ipa,
+    name="russian_to_ipa",
+    doc="Transcribe a Russian word or phrase into broad phonemic IPA ``/.../``.",
+)

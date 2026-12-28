@@ -2,13 +2,14 @@ import { $ } from '../../lib/dom.js';
 import { toast } from '../../lib/toast.js';
 import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import { api } from '../../lib/api.js';
-import { KOKORO_BROWSER_VOICES } from '../../lib/kokoro-catalog.js';
+import { KOKORO_BROWSER_VOICES, isRemoteKokoroLangSupported } from '../../lib/kokoro-catalog.js';
 import {
   baseCode,
   baseName,
   buildBrowserVoiceGroups,
   getPreferOnlineBrowserVoices,
   getVoiceOverride,
+  normalizeLangCode,
   partitionVoicesFor,
   setPreferOnlineBrowserVoices,
   targetCode,
@@ -69,13 +70,44 @@ export function updateBrowserVoiceNote(noteEl, { synthAvailable, checking = fals
   noteEl.textContent = '';
 }
 
-export function updateRemoteVoiceNote(noteEl, probe) {
+function getRemoteKokoroPairSupport(pair, remoteVoices = []) {
+  const tCode = normalizeLangCode(targetCode(pair));
+  const bCode = normalizeLangCode(baseCode(pair));
+  const targetSupported = isRemoteKokoroLangSupported(tCode, remoteVoices);
+  const baseSupported = isRemoteKokoroLangSupported(bCode, remoteVoices);
+  return {
+    targetCode: tCode,
+    baseCode: bCode,
+    targetSupported,
+    baseSupported,
+    anySupported: targetSupported || baseSupported,
+  };
+}
+
+export function updateRemoteVoiceNote(noteEl, probe, { provider = '', pair = null, remoteVoices = [] } = {}) {
   if (!noteEl) return;
+  const messages = [];
+  if (provider === 'kokoro' && pair) {
+    const support = getRemoteKokoroPairSupport(pair, remoteVoices);
+    if (!support.targetSupported || !support.baseSupported) {
+      const tName = targetName(pair);
+      const bName = baseName(pair);
+      if (!support.anySupported) {
+        messages.push(`Kokoro-FastAPI does not support ${tName} or ${bName}. Both voices will fall back to Browser Web Speech.`);
+      } else {
+        const unsupportedName = support.targetSupported ? bName : tName;
+        messages.push(`Kokoro-FastAPI does not support ${unsupportedName}. ${unsupportedName} will fall back to Browser Web Speech.`);
+      }
+    }
+  }
   if (probe && (probe.fallback_used || probe.reachable === false)) {
+    const reason = probe.error ? ` (${probe.error})` : '';
+    messages.push(`Endpoint unreachable${reason}. Showing default placeholder voices — start your local server and click Check connection.`);
+  }
+  if (messages.length) {
     noteEl.hidden = false;
     noteEl.className = 'settings-voice-note small warn';
-    const reason = probe.error ? ` (${probe.error})` : '';
-    noteEl.textContent = `Endpoint unreachable${reason}. Showing default placeholder voices — start your local server and click Check connection.`;
+    noteEl.textContent = messages.join(' ');
     return;
   }
   noteEl.hidden = true;
@@ -103,33 +135,49 @@ function updateNeuralVoiceNote(noteEl, support, pair) {
   noteEl.textContent = `Browser Neural (Kokoro) does not support ${unsupportedName}. ${unsupportedName} will fall back to Browser Web Speech.`;
 }
 
-function resolveSavedVoiceMap(ttsVoices, provider, pairId) {
-  if (!ttsVoices || typeof ttsVoices !== 'object') return {};
-  const pairKey = String(pairId || '').toLowerCase();
+function resolveSavedVoice(ttsVoices, provider, role, pair) {
+  if (!ttsVoices || typeof ttsVoices !== 'object') return '';
+  const roleKey = role === 'base' ? 'base' : 'target';
+  const langCode = normalizeLangCode(roleKey === 'base' ? baseCode(pair) : targetCode(pair));
+  const pairId = pair?.id || '';
+  const pairKey = String(pairId).toLowerCase();
   const providerBucket = provider && ttsVoices[provider];
   if (providerBucket && typeof providerBucket === 'object') {
+    if (langCode && typeof providerBucket[langCode] === 'string' && providerBucket[langCode].trim()) {
+      return providerBucket[langCode].trim();
+    }
     const scoped = providerBucket[pairId] || providerBucket[pairKey];
-    if (scoped && typeof scoped === 'object') return scoped;
+    if (scoped && typeof scoped === 'object' && typeof scoped[roleKey] === 'string' && scoped[roleKey].trim()) {
+      return scoped[roleKey].trim();
+    }
   }
-  return ttsVoices[pairId] || ttsVoices[pairKey] || {};
+  const flatPair = ttsVoices[pairId] || ttsVoices[pairKey];
+  if (flatPair && typeof flatPair === 'object' && typeof flatPair[roleKey] === 'string' && flatPair[roleKey].trim()) {
+    return flatPair[roleKey].trim();
+  }
+  return '';
 }
 
-function providerUsesBrowserVoices(provider, pair) {
-  return effectiveProviderForRole('target', pair, provider) === 'browser'
-    || effectiveProviderForRole('base', pair, provider) === 'browser';
+function providerUsesBrowserVoices(provider, pair, remoteVoices = []) {
+  const cfg = { provider, remoteVoices };
+  return effectiveProviderForRole('target', pair, cfg) === 'browser'
+    || effectiveProviderForRole('base', pair, cfg) === 'browser';
 }
 
-function resolveInitialRoleValues({ tts, provider, activePair, preserveSelection, targetSel, baseSel }) {
-  const targetProvider = effectiveProviderForRole('target', activePair, provider);
-  const baseProvider = effectiveProviderForRole('base', activePair, provider);
-  const targetSavedMap = resolveSavedVoiceMap(tts?.voices, targetProvider, activePair?.id);
-  const baseSavedMap = resolveSavedVoiceMap(tts?.voices, baseProvider, activePair?.id);
+function resolveInitialRoleValues({ tts, provider, activePair, remoteVoices = [], preserveSelection, targetSel, baseSel }) {
+  const cfg = { provider, remoteVoices };
+  const targetProvider = effectiveProviderForRole('target', activePair, cfg);
+  const baseProvider = effectiveProviderForRole('base', activePair, cfg);
   const savedTarget = (preserveSelection && targetSel.value)
     ? targetSel.value
-    : (targetSavedMap.target || getVoiceOverride('target', activePair?.id, targetProvider) || '');
+    : (resolveSavedVoice(tts?.voices, targetProvider, 'target', activePair)
+      || getVoiceOverride('target', activePair, targetProvider)
+      || '');
   const savedBase = (preserveSelection && baseSel.value)
     ? baseSel.value
-    : (baseSavedMap.base || getVoiceOverride('base', activePair?.id, baseProvider) || '');
+    : (resolveSavedVoice(tts?.voices, baseProvider, 'base', activePair)
+      || getVoiceOverride('base', activePair, baseProvider)
+      || '');
   return { savedTarget, savedBase };
 }
 
@@ -249,7 +297,7 @@ export async function populateVoiceSelects(
   const browserOptsEl = $('#settings-tts-browser-options');
   if (!targetSel || !baseSel) return [];
 
-  const usesBrowserVoices = providerUsesBrowserVoices(provider, activePair);
+  const usesBrowserVoices = providerUsesBrowserVoices(provider, activePair, remoteVoices);
   if (refreshBtn) refreshBtn.hidden = !usesBrowserVoices;
   if (checkBtn) checkBtn.hidden = !isRemoteProvider(provider);
   if (browserOptsEl) browserOptsEl.hidden = !usesBrowserVoices;
@@ -258,6 +306,7 @@ export async function populateVoiceSelects(
     tts,
     provider,
     activePair,
+    remoteVoices,
     preserveSelection,
     targetSel,
     baseSel,
@@ -289,32 +338,47 @@ export async function populateVoiceSelects(
     });
   }
 
-  updateRemoteVoiceNote(noteEl, probe);
+  updateRemoteVoiceNote(noteEl, probe, { provider, pair: activePair, remoteVoices });
   const serverList = Array.isArray(remoteVoices) && remoteVoices.length ? remoteVoices : DEFAULT_REMOTE_VOICES;
-  fillGroupedSelect(
-    targetSel,
-    {
-      autoLabel: 'Auto (language-matched)',
-      ...buildNeuralVoiceSelectOptions(serverList, {
-        langCode: targetCode(activePair),
-        langLabel: targetName(activePair),
-        provider,
-      }),
-    },
-    savedTarget,
-  );
-  fillGroupedSelect(
-    baseSel,
-    {
-      autoLabel: 'Auto (language-matched)',
-      ...buildNeuralVoiceSelectOptions(serverList, {
-        langCode: baseCode(activePair),
-        langLabel: baseName(activePair),
-        provider,
-      }),
-    },
-    savedBase,
-  );
+  const targetUsesBrowser = effectiveProviderForRole('target', activePair, { provider, remoteVoices }) === 'browser';
+  const baseUsesBrowser = effectiveProviderForRole('base', activePair, { provider, remoteVoices }) === 'browser';
+  const browserVoices = (targetUsesBrowser || baseUsesBrowser)
+    ? await loadBrowserVoicesForFallback(waitForVoices, timeoutMs)
+    : [];
+
+  if (targetUsesBrowser) {
+    fillBrowserRoleSelect(targetSel, browserVoices, 'target', activePair, savedTarget);
+  } else {
+    fillGroupedSelect(
+      targetSel,
+      {
+        autoLabel: 'Auto (language-matched)',
+        ...buildNeuralVoiceSelectOptions(serverList, {
+          langCode: targetCode(activePair),
+          langLabel: targetName(activePair),
+          provider,
+        }),
+      },
+      savedTarget,
+    );
+  }
+
+  if (baseUsesBrowser) {
+    fillBrowserRoleSelect(baseSel, browserVoices, 'base', activePair, savedBase);
+  } else {
+    fillGroupedSelect(
+      baseSel,
+      {
+        autoLabel: 'Auto (language-matched)',
+        ...buildNeuralVoiceSelectOptions(serverList, {
+          langCode: baseCode(activePair),
+          langLabel: baseName(activePair),
+          provider,
+        }),
+      },
+      savedBase,
+    );
+  }
   return serverList;
 }
 
@@ -406,6 +470,7 @@ export function bindLiveVoicesChanged({
   targetSel,
   getSelectedProvider,
   getCurrentPair = null,
+  getRemoteVoices = null,
   onBrowserVoicesChanged,
   onDisconnect,
 }) {
@@ -417,8 +482,8 @@ export function bindLiveVoicesChanged({
     }
     const provider = getSelectedProvider();
     const usesBrowserVoices = typeof getCurrentPair === 'function'
-      ? providerUsesBrowserVoices(provider, getCurrentPair())
-      : (provider === 'browser' || provider === 'browser_neural');
+      ? providerUsesBrowserVoices(provider, getCurrentPair(), getRemoteVoices?.() || [])
+      : (provider === 'browser' || provider === 'browser_neural' || provider === 'kokoro');
     if (usesBrowserVoices) {
       onBrowserVoicesChanged();
     }
@@ -439,11 +504,12 @@ export function wireVoiceUtilityControls({ tts, getSelectedProvider, getCurrentP
       refreshVoices();
       const provider = getSelectedProvider();
       const activePair = getCurrentPair();
-      if (providerUsesBrowserVoices(provider, activePair)) {
+      const remoteVoices = getRemoteVoices();
+      if (providerUsesBrowserVoices(provider, activePair, remoteVoices)) {
         populateVoiceSelects(provider, {
           tts,
           activePair,
-          remoteVoices: getRemoteVoices(),
+          remoteVoices,
           waitForVoices: false,
           preserveSelection: true,
         });
@@ -460,15 +526,16 @@ export function wireVoiceUtilityControls({ tts, getSelectedProvider, getCurrentP
           refreshVoices();
           const provider = getSelectedProvider();
           const activePair = getCurrentPair();
+          const remoteVoices = getRemoteVoices();
           const voices = await populateVoiceSelects(provider, {
             tts,
             activePair,
-            remoteVoices: getRemoteVoices(),
+            remoteVoices,
             waitForVoices: true,
             preserveSelection: true,
             timeoutMs: 1200,
           });
-          if (ttsTestResult && providerUsesBrowserVoices(provider, activePair)) {
+          if (ttsTestResult && providerUsesBrowserVoices(provider, activePair, remoteVoices)) {
             const browserVoices = provider === 'browser' ? voices : readImmediateBrowserVoices().voices;
             if (browserVoices.length) {
               const msg = `Found ${browserVoices.length} browser voice${browserVoices.length === 1 ? '' : 's'}.`;

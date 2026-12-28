@@ -6,7 +6,7 @@
 import { $ } from '../vendor/dom.js';
 import { runFocusPreservingAction } from '../vendor/busy-action.js';
 import { logWarn } from '../vendor/diag.js';
-import { bindWeaveControls, renderWeaveControlsHtml } from '../vendor/weave-controls.js';
+import { bindWeaveControls, renderWeaveControlsHtml, resolveSelectedLevel } from '../vendor/weave-controls.js';
 import { capSourceUrl, capText, capTitleHint } from './payload.js';
 import {
   ACTIONS,
@@ -32,6 +32,19 @@ export function createPopupSubmitController({
   const store = ensurePopupStore(rawStore, state);
   const feedback = ensurePopupFeedback(rawFeedback, { doc, store });
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
+  let lastSavedChoiceKey = null;
+
+  const choiceKey = (choice) => `${choice?.level ?? ''}|${choice?.ratio ?? ''}|${choice?.weave ?? ''}`;
+
+  const persistChoice = (nextChoice) => {
+    store.setChoice(nextChoice);
+    lastSavedChoiceKey = choiceKey(nextChoice);
+    if (typeof sendBg === 'function') {
+      Promise.resolve(sendBg({ action: ACTIONS.SAVE_CHOICE, choice: { ...nextChoice } })).catch((err) => {
+        logWarn('popup', 'Failed to persist weave choice', err);
+      });
+    }
+  };
 
   function updateSubmitEnabled() {
     if (store.isSubmitting()) {
@@ -64,19 +77,25 @@ export function createPopupSubmitController({
     if (!host || !options) return;
     const status = store.getStatus();
     const choice = store.getChoice();
+    const prevLevel = choice.level;
+    const resolvedLevel = resolveSelectedLevel(choice, options);
+    const levelReconciled = Boolean(resolvedLevel && resolvedLevel !== prevLevel);
     const targetLabel = targetLabelFromStatus(status);
     const targetLang = status?.language?.target?.code || '';
     host.innerHTML = renderWeaveControlsHtml(options, choice, { targetLabel, targetLang });
+    const nextKey = choiceKey(choice);
+    if (levelReconciled || (lastSavedChoiceKey !== null && nextKey !== lastSavedChoiceKey)) {
+      persistChoice(choice);
+    } else if (lastSavedChoiceKey === null) {
+      lastSavedChoiceKey = nextKey;
+    }
     bindWeaveControls(host, options, choice, {
       targetLang,
-      initialPreview,
+      initialPreview: levelReconciled ? null : initialPreview,
       fetchPreview: (body) => store.getApi()('/api/import/preview', { method: 'POST', body }),
       onChange: (nextChoice) => {
-        store.setChoice(nextChoice);
+        persistChoice(nextChoice);
         updateSubmitEnabled();
-        sendBg({ action: ACTIONS.SAVE_CHOICE, choice: { ...nextChoice } }).catch((err) => {
-          logWarn('popup', 'Failed to persist weave choice', err);
-        });
       },
     });
   }

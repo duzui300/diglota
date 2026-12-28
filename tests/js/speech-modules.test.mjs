@@ -11,14 +11,17 @@ import {
 } from '../../packages/ui/static/js/lib/speech-text.js';
 import {
   DEFAULT_BROWSER_NEURAL_MODEL,
+  ESPEAK_VOICE_BY_LANG_PREFIX,
   ESTIMATED_MODEL_SIZE_MB,
   KOKORO_BROWSER_VOICES,
   defaultKokoroVoiceForLang,
+  espeakVoiceForLang,
   isKokoroBrowserVoiceSupported,
   isKokoroLangSupported,
   isKokoroVoiceCompatibleWithLang,
   kokoroVoiceLang,
   normalizeKokoroLangCode,
+  resolveKokoroVoiceAndLang,
 } from '../../packages/ui/static/js/lib/kokoro-catalog.js';
 import {
   KOKORO_CACHE_MARKER_KEY,
@@ -88,6 +91,38 @@ describe('speech-text.js pure text helpers', () => {
     assert.equal(chunks[0].text.endsWith('，') || chunks[0].text.endsWith('。'), true);
     assert.equal(chunks.map((c) => c.text).join(''), zhText);
   });
+
+  it('chunks long Arabic runs cleanly at Arabic question mark, semicolon, and comma boundaries', () => {
+    const EN_AR_PAIR = {
+      id: 'en-ar',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true },
+      target: { code: 'ar', name: 'Arabic', script: 'arabic', word_spaced: true },
+    };
+
+    const arQuestion = 'هل تذهب إلى المكتبة كل صباح لقراءة الكتب؟ نعم أحب القراءة هناك كثيراً كل يوم مع أصدقائي';
+    const qChunks = chunkTextForSpeech(arQuestion, { role: 'target', maxChars: 50, pair: EN_AR_PAIR });
+    assert.ok(qChunks.length >= 2);
+    assert.equal(qChunks[0].text.endsWith('؟'), true);
+    for (const chunk of qChunks) {
+      assert.equal(arQuestion.slice(chunk.offset, chunk.offset + chunk.text.length), chunk.text);
+    }
+
+    const arSemicolon = 'أحب السفر إلى المدن القديمة للتعرف على تاريخها؛ لذلك أقرأ عنها دائماً قبل الرحلة بوقت طويل';
+    const sChunks = chunkTextForSpeech(arSemicolon, { role: 'target', maxChars: 55, pair: EN_AR_PAIR });
+    assert.ok(sChunks.length >= 2);
+    assert.equal(sChunks[0].text.endsWith('؛'), true);
+    for (const chunk of sChunks) {
+      assert.equal(arSemicolon.slice(chunk.offset, chunk.offset + chunk.text.length), chunk.text);
+    }
+
+    const arComma = 'في الصباح الباكر نفتح النوافذ ليدخل الهواء النقي، ثم نعد القهوة الطازجة، وبعد ذلك نبدأ العمل اليومي';
+    const cChunks = chunkTextForSpeech(arComma, { role: 'target', maxChars: 55, pair: EN_AR_PAIR });
+    assert.ok(cChunks.length >= 2);
+    assert.equal(cChunks[0].text.endsWith('،'), true);
+    for (const chunk of cChunks) {
+      assert.equal(arComma.slice(chunk.offset, chunk.offset + chunk.text.length), chunk.text);
+    }
+  });
 });
 
 describe('kokoro-catalog.js static metadata and compatibility helpers', () => {
@@ -122,6 +157,19 @@ describe('kokoro-catalog.js static metadata and compatibility helpers', () => {
     assert.equal(isKokoroVoiceCompatibleWithLang('af_heart', 'es'), false);
     assert.equal(isKokoroVoiceCompatibleWithLang('af_heart', ''), true);
     assert.equal(isKokoroVoiceCompatibleWithLang('zz_none', 'en'), false);
+
+    assert.equal(Object.isFrozen(ESPEAK_VOICE_BY_LANG_PREFIX), true);
+    assert.equal(espeakVoiceForLang('es-MX'), 'es');
+    assert.equal(espeakVoiceForLang('pt_BR'), 'pt-br');
+    assert.equal(espeakVoiceForLang('en'), '');
+    assert.equal(espeakVoiceForLang('de'), '');
+
+    assert.deepEqual(resolveKokoroVoiceAndLang('', ''), { voice: 'af_heart', lang: 'en' });
+    assert.deepEqual(resolveKokoroVoiceAndLang('', 'es-ES'), { voice: 'ef_dora', lang: 'es' });
+    assert.deepEqual(resolveKokoroVoiceAndLang('ef_dora', ''), { voice: 'ef_dora', lang: 'es' });
+    assert.deepEqual(resolveKokoroVoiceAndLang('af_heart', 'fr'), { voice: 'ff_siwis', lang: 'fr' });
+    assert.throws(() => resolveKokoroVoiceAndLang('', 'de'), /does not support "de" offline/);
+    assert.throws(() => resolveKokoroVoiceAndLang('zz_bad', ''), /does not support voice "zz_bad" offline/);
   });
 });
 
@@ -253,6 +301,10 @@ describe('speech transport module boundaries and size guardrails', () => {
       'lib/speech-web-voices.js',
       'lib/speech-web.js',
       'lib/kokoro-catalog.js',
+      'lib/kokoro-chunking.js',
+      'lib/kokoro-audio.js',
+      'lib/kokoro-worker-controller.js',
+      'lib/kokoro-worker.js',
       'lib/browser-neural-cache.js',
       'lib/browser-neural-state.js',
       'lib/browser-neural-worker.js',
@@ -262,5 +314,13 @@ describe('speech transport module boundaries and size guardrails', () => {
       const lines = fs.readFileSync(path.join(UI_JS, rel), 'utf8').trimEnd().split('\n').length;
       assert.ok(lines < 350, `Expected ${rel} to stay below 350 LOC, found ${lines}`);
     }
+
+    const workerSrc = fs.readFileSync(path.join(UI_JS, 'lib/kokoro-worker.js'), 'utf8');
+    const workerLines = workerSrc.trimEnd().split('\n').length;
+    assert.ok(workerLines < 80, `Expected kokoro-worker.js to stay below 80 LOC, found ${workerLines}`);
+    assert.equal(workerSrc.includes('DEFAULT_MODEL_ID'), false);
+    assert.equal(workerSrc.includes('DEFAULT_VOICE_BY_LANG'), false);
+    assert.equal(workerSrc.includes('SUPPORTED_VOICE_PREFIXES'), false);
+    assert.equal(workerSrc.includes('ESPEAK_VOICE_BY_LANG_PREFIX'), false);
   });
 });

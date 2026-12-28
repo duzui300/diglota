@@ -7,6 +7,7 @@
 - **Language Pair:** zh-ja
 - **Register:** fiction
 - **Level:** A2
+- **Proficiency:** JLPT N4
 - **Japanese:** about 48% (Steady)
 - **Weave:** Mixed, as it reads best
 

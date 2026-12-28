@@ -7,7 +7,7 @@ import { createRouteFetchGuard } from '../lib/route-fetch.js';
 import { prefs, refreshDuePill, setActiveTab, statusInfo, store } from '../lib/state.js';
 import { cancelSpeech, speak, speakBilingualText } from '../lib/speech.js';
 import {
-  blankOut, dictionaryForm, setTargetLang, targetName, targetTextAttrs,
+  baseTextAttrs, blankOut, dictionaryForm, setContextTextAttrs, targetName, targetTextAttrs,
 } from '../lib/language.js';
 import { hasOpenOverlay } from '../lib/focus.js';
 import {
@@ -231,7 +231,7 @@ function wireSummaryActions(stage, missed) {
 function renderSummary(stage, { generation = renderGeneration, focusPrimary = false } = {}) {
   const metrics = buildSummaryMetrics(session, { status: statusInfo });
   const elapsed = formatDuration(metrics.elapsedMs);
-  const paintSummary = (remaining) => {
+  const paintSummary = (remaining, { shouldFocus = false } = {}) => {
     stage.innerHTML = reviewSummaryHtml({
       reviewed: metrics.reviewed,
       accuracy: metrics.accuracy,
@@ -241,7 +241,7 @@ function renderSummary(stage, { generation = renderGeneration, focusPrimary = fa
       remaining,
     });
     wireSummaryActions(stage, metrics.missed);
-    if (focusPrimary) {
+    if (shouldFocus) {
       const nextAction = $('#review-continue', stage)
         || $('#review-practice-missed', stage)
         || $('.review-summary a, .review-summary button', stage);
@@ -249,14 +249,26 @@ function renderSummary(stage, { generation = renderGeneration, focusPrimary = fa
     }
   };
 
-  paintSummary(metrics.remaining);
+  paintSummary(metrics.remaining, { shouldFocus: focusPrimary });
   updateHeaderControls();
   if (!session.practice) {
     refreshDuePill().then((status) => {
       if (generation !== renderGeneration || !status) return;
       const liveRemaining = remainingDueCount(status);
       if (liveRemaining === metrics.remaining) return;
-      paintSummary(liveRemaining);
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeInStage = Boolean(activeEl && typeof stage.contains === 'function' && stage.contains(activeEl));
+      const activeId = activeInStage ? (activeEl.id || '') : '';
+      const activeHear = activeInStage ? (activeEl.dataset?.hear || '') : '';
+      paintSummary(liveRemaining, { shouldFocus: false });
+      if (activeInStage) {
+        const sameEl = (activeId && $(`#${activeId}`, stage))
+          || (activeHear && $$('[data-hear]', stage).find((btn) => btn.dataset?.hear === activeHear))
+          || $('#review-continue', stage)
+          || $('#review-practice-missed', stage)
+          || $('.review-summary a, .review-summary button', stage);
+        if (sameEl && typeof sameEl.focus === 'function') sameEl.focus();
+      }
     });
   }
 }
@@ -289,7 +301,7 @@ function upgradeClozeFromTutor(card, generation) {
       : inferBlankSurface(card.context, res.sentence);
     activeProduceCloze = { sentence: res.sentence, surface };
     host.className = 'cloze-sentence';
-    setTargetLang(host);
+    setContextTextAttrs(host);
     host.innerHTML = escapeHtml(res.sentence).replace('_____', '<span class="blank">_____</span>');
   }).catch((err) => {
     logWarn('review', 'Failed to upgrade cloze prompt from tutor', err);
@@ -378,7 +390,9 @@ function renderCard({ focusPrimary = false, passiveAutoAudio = false } = {}) {
   updateHeaderControls();
 
   const isProduce = reviewMode === 'produce';
-  const blank = isProduce && card.context ? blankOut(card.context, card.term) : null;
+  const blank = isProduce && card.context
+    ? (blankOut(card.context, card.term) || (card.lemma && card.lemma !== card.term ? blankOut(card.context, card.lemma) : null))
+    : null;
   if (blank) {
     activeProduceCloze = { sentence: blank.sentence, surface: blank.surface || null };
   }
@@ -422,7 +436,7 @@ function renderProduceAnswer(card, { matchHtml = '', typedAnswer = '' } = {}) {
     ${matchHtml}
     <div class="gloss" ${targetTextAttrs()}>${escapeHtml(card.term)}</div>
     ${cardAidsAnswerHtml(card)}${dictionaryForm(card)}${typedHtml}
-    <div class="note">${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
+    <div class="note" ${baseTextAttrs()}>${escapeHtml(card.gloss || '')}${card.note ? ` (${escapeHtml(card.note)})` : ''}</div>
   </div>`;
   if (reviewAutoAudio) speak(card.term);
   renderGrades(card);
@@ -487,9 +501,9 @@ export function revealCard() {
   $('#card-face')?.classList.remove('is-clickable');
   $('.card-reveal-wrap')?.remove();
   $('#card-answer').innerHTML = `<div class="answer">
-    <div class="gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
+    <div class="gloss" ${baseTextAttrs()}>${escapeHtml(card.gloss || 'no gloss')}</div>
     ${cardAidsAnswerHtml(card)}${dictionaryForm(card)}
-    ${card.note ? `<div class="note">${escapeHtml(card.note)}</div>` : ''}
+    ${card.note ? `<div class="note" ${baseTextAttrs()}>${escapeHtml(card.note)}</div>` : ''}
   </div>`;
   renderGrades(card);
 }
@@ -498,7 +512,17 @@ function scheduleSingleCardRequeue() {
   updateHeaderControls();
   const gradesHost = $('#card-grades');
   if (gradesHost) {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocus = Boolean(
+      activeEl && (activeEl === gradesHost || (typeof gradesHost.contains === 'function' && gradesHost.contains(activeEl))),
+    );
     gradesHost.innerHTML = '<div class="review-requeue-notice">Missed — bringing this card back in a moment…</div>';
+    if (typeof gradesHost.setAttribute === 'function') {
+      gradesHost.setAttribute('tabindex', '-1');
+    }
+    if (hadFocus && typeof gradesHost.focus === 'function') {
+      gradesHost.focus();
+    }
   }
   announce('Missed — bringing this card back in a moment.');
   const pauseGen = renderGeneration;

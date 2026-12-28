@@ -48,6 +48,7 @@ from lexicon_seed_concepts import (  # noqa: E402
     normalize_en_concept_key,
 )
 from lexicon_seed_data import (  # noqa: E402
+    COMPOSED_SEED_LEXICONS,
     CONCEPT_BACKBONE,
     KOREAN_NATIVE_TERMS,
     SEED_LEXICONS,
@@ -521,11 +522,22 @@ def iter_seed_entries(pair_id: str) -> Iterator[RawEntry]:
     seen_terms: set[str] = set()
     rank_counter = 0
 
+    for term, lemma, raw_pos, gloss in COMPOSED_SEED_LEXICONS.get(canonical, ()):
+        clean_term = (term or "").strip()
+        clean_gloss = _clean_gloss(gloss)
+        if not clean_term or not clean_gloss:
+            continue
+        rank_counter += 1
+        seen_terms.add(clean_term.lower())
+        yield (clean_term, lemma or clean_term, normalize_pos(raw_pos), clean_gloss, rank_counter)
+
     if reverse_id in SEED_LEXICONS:
         for raw_entry in _synthesize_reverse_entries(
             reverse_id, target_is_english=(target_code == "en")
         ):
             term, lemma, pos, gloss, _rank, reading, hanja, ipa, pron_note = _unpack_raw_entry(raw_entry)
+            if term.lower() in seen_terms:
+                continue
             rank_counter += 1
             seen_terms.add(term.lower())
             if reading or hanja or ipa or pron_note:

@@ -1646,4 +1646,281 @@ describe('Wave 24D: sw-context-menu.js, server.js, service-worker.js, and sw-rou
     assert.equal(secondProbe.ok, true);
     assert.equal(bridgeCalls.length, 3, 'second bridge call reuses loaded __diglotaCapture without re-injecting');
   });
+
+  it('preserves probe capture state when lazy page capture fails, restores Selection submit, and retries Whole page', async () => {
+    const byId = new Map();
+    const doc = {
+      activeElement: null,
+      documentElement: { dataset: {} },
+      querySelector: (sel) => (sel.startsWith('#') ? byId.get(sel.slice(1)) || null : null),
+      querySelectorAll: () => [],
+    };
+    const makeEl = (id, extra = {}) => {
+      const attrs = new Map();
+      const listeners = new Map();
+      const classes = new Set();
+      const el = {
+        id,
+        hidden: false,
+        disabled: false,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        dataset: {},
+        classList: {
+          add: (...c) => c.forEach((x) => classes.add(x)),
+          remove: (...c) => c.forEach((x) => classes.delete(x)),
+          toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)),
+          contains: (c) => classes.has(c),
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        removeAttribute: (k) => attrs.delete(k),
+        addEventListener(t, fn) {
+          if (!listeners.has(t)) listeners.set(t, []);
+          listeners.get(t).push(fn);
+        },
+        focus() { doc.activeElement = el; },
+        contains: (other) => other === el,
+        closest: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        scrollIntoView() {},
+        ...extra,
+      };
+      if (id) byId.set(id, el);
+      return el;
+    };
+    for (const id of [
+      'btn-theme', 'status-pill', 'status-text', 'status-sr', 'llm-warning',
+      'btn-submit', 'submit-error', 'offline-panel', 'offline-title', 'offline-desc',
+      'capture-section', 'weave-section', 'weave-controls-host', 'jobs-section', 'jobs-list',
+      'capture-loading', 'capture-error', 'capture-error-text', 'capture-ready',
+      'clip-title', 'clip-meta', 'clip-warnings', 'clip-lang-mismatch',
+      'excerpt-box', 'clip-excerpt', 'edit-text-field', 'clip-text',
+      'mode-chips', 'selection-hint', 'clip-pair-row',
+      'clip-pair-base', 'clip-pair-target', 'clip-pair-swap',
+    ]) makeEl(id);
+    const modePage = makeEl('', { dataset: { mode: 'page' } });
+    const modeSel = makeEl('', { dataset: { mode: 'selection' } });
+    const modeEdit = makeEl('', { dataset: { mode: 'edit' } });
+    byId.get('mode-chips').querySelector = (s) => (s === '[data-mode="selection"]' ? modeSel : null);
+    byId.get('mode-chips').querySelectorAll = (s) => (s === '[data-mode]' ? [modePage, modeSel, modeEdit] : []);
+    const { ACTIONS } = await import('../../packages/extension/lib/contracts.js');
+    const { CAPTURE_MODES } = await import('../../packages/extension/lib/capture-bridge.js');
+    const { createPopupController } = await import('../../packages/extension/popup.js');
+
+    let fullCaptureAttempts = 0;
+    let failFullCapture = true;
+    const selectionText = Array.from({ length: 130 }, (_, i) => `word${i}`).join(' ');
+
+    const chromeApi = {
+      storage: { local: { async get() { return {}; }, async set() {} } },
+      runtime: {
+        async sendMessage(msg) {
+          if (msg.action === ACTIONS.GET_STATE) return { ok: true, choice: { level: 'B1', ratio: 0.35, weave: 'chunk' }, jobs: [] };
+          if (msg.action === ACTIONS.DISCOVER) {
+            return {
+              ok: true,
+              baseUrl: 'http://127.0.0.1:8787',
+              status: {
+                mode: 'web',
+                active_pair: 'en-es',
+                language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+                languages: [{ id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } }],
+                weave_ready: true,
+              },
+            };
+          }
+          if (msg.action === ACTIONS.POLL_NOW) return { ok: true, jobs: [] };
+          return { ok: true };
+        },
+        openOptionsPage() {},
+      },
+      tabs: {
+        async query() { return [{ id: 77, url: 'https://example.com/article', title: 'Article' }]; },
+        async create() {},
+      },
+      scripting: {
+        async executeScript(opts) {
+          const mode = opts.args?.[0];
+          if (mode === CAPTURE_MODES.PROBE) {
+            return [{
+              result: {
+                __diglotaBridge: true,
+                loaded: true,
+                value: {
+                  ok: true,
+                  url: 'https://example.com/article',
+                  title: 'Article',
+                  selectionText,
+                  selectionCharCount: selectionText.length,
+                },
+              },
+            }];
+          }
+          if (mode === CAPTURE_MODES.CAPTURE) {
+            fullCaptureAttempts += 1;
+            if (failFullCapture) {
+              return [{
+                result: {
+                  __diglotaBridge: true,
+                  loaded: true,
+                  value: { ok: false, code: 'script_blocked', reason: 'Full page capture temporarily blocked.' },
+                },
+              }];
+            }
+            return [{
+              result: {
+                __diglotaBridge: true,
+                loaded: true,
+                value: {
+                  ok: true,
+                  url: 'https://example.com/article',
+                  title: 'Article',
+                  html: '<article><p>Full article text after retry.</p></article>',
+                  fallbackText: 'Full article text after retry.',
+                  selectionText,
+                  selectionCharCount: selectionText.length,
+                  truncated: false,
+                },
+              },
+            }];
+          }
+          return [{ result: null }];
+        },
+      },
+    };
+
+    const apiClient = async (endpoint) => {
+      if (endpoint === '/api/import/options') {
+        return { default_level: 'B1', levels: [{ code: 'B1', name: 'B1', grammar: '', suggested_ratio: 0.35 }], amounts: [], weaves: [] };
+      }
+      if (endpoint === '/api/import/inspect') {
+        return { ok: true, title: 'Article', words: 45, paragraphs: 1, lang: 'en', excerpt: 'Excerpt', plain_text: selectionText, warnings: [] };
+      }
+      throw new Error(`Unexpected endpoint: ${endpoint}`);
+    };
+
+    const ctrl = createPopupController({
+      doc,
+      win: { matchMedia: () => ({ matches: false }), addEventListener() {} },
+      chromeApi,
+      createApiClientImpl: () => apiClient,
+    });
+    ctrl.bind();
+    await ctrl.boot();
+
+    assert.equal(ctrl.state.mode, 'selection');
+    assert.equal(byId.get('capture-ready').hidden, false);
+    assert.equal(byId.get('btn-submit').disabled, false);
+
+    // Switch to Whole page while full capture fails: error shown, submit disabled, probe capture preserved
+    ctrl.setMode('page');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fullCaptureAttempts, 1);
+    assert.equal(byId.get('capture-error').hidden, false);
+    assert.match(byId.get('capture-error-text').textContent, /temporarily blocked/i);
+    assert.equal(ctrl.state.inspect, null);
+    assert.equal(ctrl.state.capture?.ok, true, 'probe capture must remain intact after failed lazy full capture');
+    assert.equal(ctrl.state.capture?.selectionText, selectionText);
+    assert.equal(ctrl.state.capture?.fullCaptured, false);
+    assert.equal(byId.get('btn-submit').disabled, true);
+
+    // Switching back to Selection restores inspection and submit button
+    ctrl.setMode('selection');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(byId.get('capture-error').hidden, true);
+    assert.equal(byId.get('capture-ready').hidden, false);
+    assert.equal(ctrl.state.inspect?.ok, true);
+    assert.equal(byId.get('btn-submit').disabled, false);
+
+    // Switching back to Whole page retries captureFullPage and succeeds
+    failFullCapture = false;
+    ctrl.setMode('page');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fullCaptureAttempts, 2, 'switching back to Whole page must retry captureFullPage');
+    assert.equal(byId.get('capture-error').hidden, true);
+    assert.equal(byId.get('capture-ready').hidden, false);
+    assert.equal(ctrl.state.capture?.fullCaptured, true);
+    assert.equal(byId.get('btn-submit').disabled, false);
+  });
+
+  it('reconciles stale cross-scale level in sw-context-menu.js against /api/import/options and persists choice', async () => {
+    const { createContextMenuWeaveHandler, MENU_PAGE } = await import('../../packages/extension/lib/sw-context-menu.js');
+    const { STORAGE_KEYS } = await import('../../packages/extension/lib/contracts.js');
+
+    const written = [];
+    const submittedBodies = [];
+    const chromeApi = {
+      scripting: {
+        async executeScript() {
+          return [{
+            result: {
+              ok: true,
+              url: 'https://example.com/jp-story',
+              title: 'JP Story',
+              html: '<article><p>Hello world article content here.</p></article>',
+              fallbackText: 'Hello world article content here.',
+              truncated: false,
+            },
+          }];
+        },
+      },
+    };
+    const jobsManager = {
+      async discoverCurrentServer() {
+        return {
+          ok: true,
+          baseUrl: 'http://127.0.0.1:8787',
+          status: {
+            active_pair: 'en-ja',
+            language: { base: { code: 'en', name: 'English' }, target: { code: 'ja', name: 'Japanese' } },
+            weave_ready: true,
+          },
+        };
+      },
+      async getSavedChoice() {
+        return { level: 'B1', ratio: 0.35, weave: 'chunk' };
+      },
+      async writeStorage(values) {
+        written.push(values);
+      },
+      async trackJob() { return []; },
+      async notify() {},
+    };
+    const apiClient = async (endpoint) => {
+      if (endpoint === '/api/import/options') {
+        return {
+          default_level: 'auto',
+          levels: [
+            { code: 'auto', name: 'Auto', grammar: '', suggested_ratio: 0.38 },
+            { code: 'N5', name: 'JLPT N5', grammar: '', suggested_ratio: 0.2 },
+            { code: 'N3', name: 'JLPT N3', grammar: '', suggested_ratio: 0.45 },
+          ],
+          amounts: [],
+          weaves: [],
+        };
+      }
+      throw new Error(`Unexpected endpoint: ${endpoint}`);
+    };
+
+    const handler = createContextMenuWeaveHandler({
+      chromeApi,
+      jobsManager,
+      createApiClientImpl: () => apiClient,
+      submitImportAndTrackImpl: async ({ body }) => {
+        submittedBodies.push(body);
+        return { queued: { job_id: 'j-ja-1' }, job: { id: 'j-ja-1', status: 'queued', title: 'JP Story' } };
+      },
+    });
+
+    await handler({ menuItemId: MENU_PAGE }, { id: 9, url: 'https://example.com/jp-story', title: 'JP Story' });
+
+    assert.equal(submittedBodies.length, 1);
+    assert.equal(submittedBodies[0].level, 'auto', 'stale CEFR B1 must reconcile to JLPT default auto');
+    assert.equal(submittedBodies[0].ratio, 0.38);
+    assert.equal(written.length, 1);
+    assert.deepEqual(written[0][STORAGE_KEYS.choice], { level: 'auto', ratio: 0.38, weave: 'chunk' });
+  });
 });

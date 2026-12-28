@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 
+from lexicon_seed_new_langs import NEW_LANG_BACKBONE_BY_KEY
+
 # (pos, canonical_en, *synonyms) — strictly scoped by canonical POS tag.
 EN_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
     # Nouns
@@ -679,6 +681,8 @@ _BACKBONE_LANG_INDEX: dict[str, int] = {
     "ko": 6,
     "zh": 7,
 }
+_NEW_LANG_CODES: tuple[str, ...] = ("it", "pt", "ru", "ar")
+_ALL_BACKBONE_LANGS: frozenset[str] = frozenset(_BACKBONE_LANG_INDEX) | frozenset(_NEW_LANG_CODES)
 
 
 def iter_aligned_backbone_concepts(
@@ -687,8 +691,14 @@ def iter_aligned_backbone_concepts(
     """Yield ``(concept_id, pos, {lang: term})`` for every aligned backbone concept."""
     all_rows = (*backbone_rows, *EXTRA_CONCEPT_ALIGNMENTS)
     for idx, row in enumerate(all_rows, start=1):
+        en_gloss = row[0]
         pos = row[1]
         terms = {lang: row[col] for lang, col in _BACKBONE_LANG_INDEX.items()}
+        new_terms = NEW_LANG_BACKBONE_BY_KEY.get((en_gloss, pos))
+        if new_terms is not None:
+            for code, term in zip(_NEW_LANG_CODES, new_terms, strict=True):
+                if term:
+                    terms[code] = term
         yield f"c:{idx:04d}", pos, terms
 
 
@@ -700,7 +710,7 @@ def build_backbone_term_concepts(
     """Return ``(term_to_cids, cid_to_terms)`` for ``lang_code`` scoped to ``allowed_terms``."""
     term_to_cids: dict[tuple[str, str], list[str]] = {}
     cid_to_terms: dict[tuple[str, str], list[str]] = {}
-    if lang_code not in _BACKBONE_LANG_INDEX:
+    if lang_code not in _ALL_BACKBONE_LANGS:
         return term_to_cids, cid_to_terms
     for cid, pos, terms in iter_aligned_backbone_concepts(backbone_rows):
         term = terms.get(lang_code, "").strip()

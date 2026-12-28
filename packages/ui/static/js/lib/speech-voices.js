@@ -2,6 +2,7 @@ import {
   baseCode,
   getLanguagePair,
   resolveLanguagePair,
+  targetCode,
   ttsProfile,
 } from './language-state.js';
 
@@ -9,6 +10,19 @@ const DEFAULT_VOICE_PROVIDER = 'browser';
 let activeVoiceProvider = DEFAULT_VOICE_PROVIDER;
 let voiceOverrides = readLocalVoiceOverrides();
 let preferOnlineBrowserVoices = readLocalPreferOnlineVoices();
+
+export function normalizeLangCode(lang) {
+  return String(lang || '').trim().toLowerCase().replace(/_/g, '-').split('-')[0];
+}
+
+function splitPairId(pairId) {
+  const cleaned = String(pairId || '').trim().toLowerCase().replace(/_/g, '-');
+  const parts = cleaned.split('-').map((p) => p.trim());
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const baseLang = normalizeLangCode(parts[0]);
+  const targetLang = normalizeLangCode(parts[1]);
+  return (baseLang && targetLang) ? [baseLang, targetLang] : null;
+}
 
 function normalizeProviderKey(provider) {
   const cleaned = String(provider || '').trim().toLowerCase();
@@ -28,8 +42,8 @@ export function setActiveVoiceProvider(provider) {
 function cleanPairRoles(roles) {
   if (!roles || typeof roles !== 'object' || Array.isArray(roles)) return null;
   const clean = {};
-  if (typeof roles.target === 'string' && roles.target.trim()) clean.target = roles.target.trim();
-  if (typeof roles.base === 'string' && roles.base.trim()) clean.base = roles.base.trim();
+  if (typeof roles.target === 'string' && roles.target.trim()) clean.target = roles.target.trim().slice(0, 160);
+  if (typeof roles.base === 'string' && roles.base.trim()) clean.base = roles.base.trim().slice(0, 160);
   return (clean.target || clean.base) ? clean : null;
 }
 
@@ -41,35 +55,127 @@ function isFlatPairMap(map) {
   return false;
 }
 
-function normalizeVoiceOverridesMap(map, fallbackProvider = activeVoiceProvider) {
+function isFlatLangMap(map) {
+  const vals = Object.values(map);
+  return vals.length > 0 && vals.every((val) => typeof val === 'string');
+}
+
+function orderedPairKeys(keys, activePairId = null) {
+  const normActive = String(activePairId || '').trim().toLowerCase().replace(/_/g, '-');
+  const ordered = [...keys].sort();
+  if (normActive) {
+    const idx = ordered.indexOf(normActive);
+    if (idx > 0) {
+      ordered.splice(idx, 1);
+      ordered.unshift(normActive);
+    }
+  }
+  return ordered;
+}
+
+function migratePairEntriesToLangMap(pairEntries, { activePairId = null, existing = null } = {}) {
+  const langMap = { ...(existing || {}) };
+  for (const pairKey of orderedPairKeys(Object.keys(pairEntries), activePairId)) {
+    const split = splitPairId(pairKey);
+    if (!split) continue;
+    const [baseLang, targetLang] = split;
+    const roles = pairEntries[pairKey];
+    if (roles?.target && !langMap[targetLang]) langMap[targetLang] = roles.target;
+    if (roles?.base && !langMap[baseLang]) langMap[baseLang] = roles.base;
+  }
+  return langMap;
+}
+
+function normalizeProviderBucket(bucket, activePairId = null) {
+  const directLangs = {};
+  const legacyPairs = {};
+  for (const [rawKey, rawVal] of Object.entries(bucket)) {
+    if (!rawKey) continue;
+    if (typeof rawVal === 'string') {
+      const voiceId = rawVal.trim().slice(0, 160);
+      const langCode = normalizeLangCode(rawKey);
+      if (langCode && voiceId) directLangs[langCode] = voiceId;
+    } else if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
+      const roles = cleanPairRoles(rawVal);
+      if (roles) legacyPairs[String(rawKey).trim().toLowerCase().replace(/_/g, '-')] = roles;
+    }
+  }
+  if (!Object.keys(legacyPairs).length) return directLangs;
+  return migratePairEntriesToLangMap(legacyPairs, { activePairId, existing: directLangs });
+}
+
+function normalizeVoiceOverridesMap(
+  map,
+  fallbackProvider = activeVoiceProvider,
+  activePairId = getLanguagePair()?.id,
+) {
   const next = {};
   if (!map || typeof map !== 'object' || Array.isArray(map)) return next;
 
   if (isFlatPairMap(map)) {
     const providerKey = normalizeProviderKey(fallbackProvider);
-    const bucket = {};
+    const pairEntries = {};
     for (const [pairId, roles] of Object.entries(map)) {
       if (!pairId) continue;
       const clean = cleanPairRoles(roles);
-      if (clean) bucket[String(pairId).toLowerCase()] = clean;
+      if (clean) pairEntries[String(pairId).trim().toLowerCase().replace(/_/g, '-')] = clean;
     }
-    if (Object.keys(bucket).length) next[providerKey] = bucket;
+    const langMap = migratePairEntriesToLangMap(pairEntries, { activePairId });
+    if (Object.keys(langMap).length) next[providerKey] = langMap;
     return next;
   }
 
-  for (const [providerKeyRaw, pairs] of Object.entries(map)) {
-    if (!providerKeyRaw || !pairs || typeof pairs !== 'object' || Array.isArray(pairs)) continue;
+  if (isFlatLangMap(map)) {
+    const providerKey = normalizeProviderKey(fallbackProvider);
+    const langMap = normalizeProviderBucket(map, activePairId);
+    if (Object.keys(langMap).length) next[providerKey] = langMap;
+    return next;
+  }
+
+  for (const [providerKeyRaw, bucket] of Object.entries(map)) {
+    if (!providerKeyRaw || !bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
     const providerKey = String(providerKeyRaw).trim().toLowerCase();
     if (!providerKey) continue;
-    const bucket = {};
-    for (const [pairId, roles] of Object.entries(pairs)) {
-      if (!pairId) continue;
-      const clean = cleanPairRoles(roles);
-      if (clean) bucket[String(pairId).toLowerCase()] = clean;
-    }
-    if (Object.keys(bucket).length) next[providerKey] = bucket;
+    const langMap = normalizeProviderBucket(bucket, activePairId);
+    if (Object.keys(langMap).length) next[providerKey] = langMap;
   }
   return next;
+}
+
+function resolveRoleLangCode(role = 'target', pairOrId = getLanguagePair()) {
+  const active = getLanguagePair();
+  const isPairObj = pairOrId && typeof pairOrId === 'object' && pairOrId.base && pairOrId.target;
+  let pairBase = '';
+  let pairTarget = '';
+
+  if (isPairObj) {
+    pairBase = normalizeLangCode(baseCode(pairOrId));
+    pairTarget = normalizeLangCode(targetCode(pairOrId));
+  } else if (typeof pairOrId === 'string' && pairOrId.trim()) {
+    const resolved = resolveLanguagePair(pairOrId, { fallback: null });
+    if (resolved) {
+      pairBase = normalizeLangCode(baseCode(resolved));
+      pairTarget = normalizeLangCode(targetCode(resolved));
+    } else {
+      const split = splitPairId(pairOrId);
+      if (split) {
+        [pairBase, pairTarget] = split;
+      } else {
+        pairBase = normalizeLangCode(baseCode(active));
+        pairTarget = normalizeLangCode(targetCode(active));
+      }
+    }
+  } else {
+    pairBase = normalizeLangCode(baseCode(active));
+    pairTarget = normalizeLangCode(targetCode(active));
+  }
+
+  if (role === 'base') return pairBase;
+  if (role === 'target' || !role) return pairTarget;
+  const normRole = normalizeLangCode(role);
+  if (normRole === pairBase) return pairBase;
+  if (normRole === pairTarget) return pairTarget;
+  return normRole || pairTarget;
 }
 
 function readLocalPreferOnlineVoices() {
@@ -123,63 +229,59 @@ export function getVoiceOverrides(provider = null) {
     const provKey = normalizeProviderKey(provider);
     const bucket = voiceOverrides?.[provKey] || {};
     const out = {};
-    for (const [pairId, roles] of Object.entries(bucket)) {
-      if (roles && typeof roles === 'object') out[pairId] = { ...roles };
+    for (const [langCode, voiceId] of Object.entries(bucket)) {
+      if (typeof voiceId === 'string' && voiceId.trim()) out[langCode] = voiceId;
     }
     return out;
   }
   const out = {};
-  for (const [provKey, pairs] of Object.entries(voiceOverrides || {})) {
-    if (!pairs || typeof pairs !== 'object') continue;
+  for (const [provKey, langs] of Object.entries(voiceOverrides || {})) {
+    if (!langs || typeof langs !== 'object') continue;
     const bucket = {};
-    for (const [pairId, roles] of Object.entries(pairs)) {
-      if (roles && typeof roles === 'object') bucket[pairId] = { ...roles };
+    for (const [langCode, voiceId] of Object.entries(langs)) {
+      if (typeof voiceId === 'string' && voiceId.trim()) bucket[langCode] = voiceId;
     }
     if (Object.keys(bucket).length) out[provKey] = bucket;
   }
   return out;
 }
 
-export function setVoiceOverrides(map, { persist = true, provider = null } = {}) {
+export function setVoiceOverrides(map, { persist = true, provider = null, activePairId = getLanguagePair()?.id } = {}) {
   const hasExplicitProvider = provider !== null && provider !== undefined && String(provider).trim() !== '';
-  if (map && typeof map === 'object' && !Array.isArray(map) && isFlatPairMap(map) && hasExplicitProvider) {
+  if (map && typeof map === 'object' && !Array.isArray(map) && (isFlatPairMap(map) || isFlatLangMap(map)) && hasExplicitProvider) {
     const provKey = normalizeProviderKey(provider);
     const next = getVoiceOverrides();
-    const bucket = normalizeVoiceOverridesMap(map, provKey)[provKey];
+    const bucket = normalizeVoiceOverridesMap(map, provKey, activePairId)[provKey];
     if (bucket && Object.keys(bucket).length) next[provKey] = bucket;
     else delete next[provKey];
     voiceOverrides = next;
   } else {
-    voiceOverrides = normalizeVoiceOverridesMap(map, hasExplicitProvider ? provider : activeVoiceProvider);
+    voiceOverrides = normalizeVoiceOverridesMap(
+      map,
+      hasExplicitProvider ? provider : activeVoiceProvider,
+      activePairId,
+    );
   }
   if (persist) writeLocalVoiceOverrides(voiceOverrides);
   return hasExplicitProvider ? getVoiceOverrides(provider) : getVoiceOverrides();
 }
 
 export function getVoiceOverride(role = 'target', pairId = getLanguagePair().id, provider = null) {
-  const active = getLanguagePair();
-  const key = String(pairId || active.id || '').toLowerCase();
-  const resolved = pairId ? resolveLanguagePair(pairId) : active;
-  const roleKey = (role === 'base' || role === baseCode(resolved)) ? 'base' : 'target';
+  const langCode = resolveRoleLangCode(role, pairId);
+  if (!langCode) return '';
   const provKey = normalizeProviderKey(provider);
-  return (voiceOverrides[provKey]?.[key]?.[roleKey]) || '';
+  return voiceOverrides[provKey]?.[langCode] || '';
 }
 
 export function setVoiceOverride(role = 'target', voiceId = '', pairId = getLanguagePair().id, provider = null) {
-  const active = getLanguagePair();
-  const key = String(pairId || active.id || '').toLowerCase();
-  if (!key) return getVoiceOverrides();
-  const resolved = pairId ? resolveLanguagePair(pairId) : active;
-  const roleKey = (role === 'base' || role === baseCode(resolved)) ? 'base' : 'target';
+  const langCode = resolveRoleLangCode(role, pairId);
+  if (!langCode) return getVoiceOverrides();
   const provKey = normalizeProviderKey(provider);
   const next = getVoiceOverrides();
   const bucket = { ...(next[provKey] || {}) };
-  const entry = { ...(bucket[key] || {}) };
-  const cleaned = String(voiceId || '').trim();
-  if (cleaned) entry[roleKey] = cleaned;
-  else delete entry[roleKey];
-  if (entry.target || entry.base) bucket[key] = entry;
-  else delete bucket[key];
+  const cleaned = String(voiceId || '').trim().slice(0, 160);
+  if (cleaned) bucket[langCode] = cleaned;
+  else delete bucket[langCode];
   if (Object.keys(bucket).length) next[provKey] = bucket;
   else delete next[provKey];
   return setVoiceOverrides(next, { persist: true });

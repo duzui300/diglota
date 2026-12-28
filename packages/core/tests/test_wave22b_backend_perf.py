@@ -12,7 +12,7 @@ from app import library as library_module
 from app import transfer
 from app.config import Settings
 from app.diglot import Article, Block, Span, content_fingerprint, parse_article
-from app.glossary import Glossary
+from app.glossary import Glossary, build_glossary
 from app.glossary import extract as glossary_extract
 from app.languages import LanguagePair, fold_text
 from app.runtime import App
@@ -96,7 +96,7 @@ def test_layered_glossary_equivalence_and_donor_enrichment(tmp_path: Path, monke
         def fresh_build() -> Glossary:
             articles = [e.article for e in application.library.all(pair_id=pair.id)]
             deck = application.store.list_glossary_words(limit=5000, language_pair=pair.id)
-            return Glossary(pair=pair).build(articles, deck, lexicons=application.lexicons)
+            return build_glossary(pair, articles, deck, lexicons=application.lexicons)
 
         probes = ["anales", "estrellas", "brilla", "genoma", "planetas", "océano", "corrientes"]
 

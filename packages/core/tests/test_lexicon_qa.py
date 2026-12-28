@@ -32,8 +32,8 @@ def test_repo_lexicons_pass_strict_lexicon_qa() -> None:
     report = qa.run_lexicon_qa(ROOT / "lexicons", corpus_dir(), strict=True)
     assert [p.id for p in list_pairs()] == pairs_before
     assert report.errors == [], "Strict lexicon QA failed:\n" + "\n".join(report.errors)
-    assert report.db_count == 42
-    assert len(report.all_pair_hit_rates) == 42
+    assert report.db_count == 110
+    assert len(report.all_pair_hit_rates) == 110
     assert report.wrong_pos_entries == []
     assert report.total_bytes < qa.MAX_TOTAL_BYTES
     assert min(report.entry_counts.values()) >= qa.MIN_ENTRIES_PER_DB

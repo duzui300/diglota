@@ -19,6 +19,10 @@ const FALLBACK_STARTER_PAIR_IDS = [
   'en-ko',
   'en-de',
   'en-zh',
+  'en-it',
+  'en-pt',
+  'en-ru',
+  'en-ar',
   'ja-ko',
 ];
 
@@ -52,6 +56,29 @@ function collectStarterPairIds({ starterPairs, articles, status } = {}) {
 }
 
 const STARTER_PRESETS_BY_BASE = {
+  en: [
+    {
+      id: 'en-a1-bakery',
+      level: 'A1',
+      title: 'Warm bread at the corner bakery',
+      summary: 'A short everyday morning bakery scene.',
+      text: 'Every morning I walk to the small bakery on the corner before the street gets busy. Warm bread sits near the window and the baker greets each neighbor by name.\n\nI buy a loaf and a cup of coffee, then sit on a park bench for ten quiet minutes before starting my day.',
+    },
+    {
+      id: 'en-a2-train',
+      level: 'A2',
+      title: 'The evening train in the rain',
+      summary: 'An evening commute home through a rainy city.',
+      text: 'When the evening rain began, commuters gathered under the station roof with dark umbrellas. I boarded the quiet local train and found a window seat.\n\nShop lights reflected along the wet streets outside, turning an ordinary ride home into a calm pause at the end of the afternoon.',
+    },
+    {
+      id: 'en-b1-reading',
+      level: 'B1',
+      title: 'Why slow reading sticks',
+      summary: 'A short essay on the value of unhurried reading.',
+      text: 'Even when short summaries are everywhere, a few uninterrupted paragraphs still teach more than a dozen quick headlines. Following one idea across a scene gives new words real context.\n\nWhen you return to those phrases a day later, the memory of the story helps the vocabulary surface naturally.',
+    },
+  ],
   es: [
     {
       id: 'es-a1-cafe',
@@ -190,6 +217,98 @@ const STARTER_PRESETS_BY_BASE = {
       text: '信息更新得越快，人们越容易只看标题就匆匆划过。然而真正让人记住并产生思考的，往往是愿意花十来分钟静下心来读完的一段完整文字。\n\n当我们不再急着寻找结论，而是跟着作者的线索慢慢体会细节时，记忆和理解都会变得更加牢固。每天留出一点安静的阅读时间，本身就是一种很好的休息。',
     },
   ],
+  it: [
+    {
+      id: 'it-a1-forno',
+      level: 'A1',
+      title: 'Pane caldo al forno sotto casa',
+      summary: 'A short everyday morning bakery scene in Italian.',
+      text: 'Ogni mattina cammino lungo la strada tranquilla fino al piccolo forno all’angolo prima che arrivi il traffico. La porta si apre alle sette e il profumo del pane appena sfornato riempie tutta la piazza.\n\nCompro una pagnotta croccante e un caffè caldo, poi saluto i vicini che passano con calma. Sono dieci minuti semplici, ma rendono la giornata più serena.',
+    },
+    {
+      id: 'it-a2-stazione',
+      level: 'A2',
+      title: 'Il treno della sera sotto la pioggia',
+      summary: 'Waiting for the evening train on a rainy platform.',
+      text: 'Quando la pioggia autunnale ha iniziato a cadere sulla stazione, il binario si è riempito di ombrelli scuri e passi veloci. Sono salito sul treno regionale e ho trovato un posto libero accanto al finestrino.\n\nMentre il convoglio lasciava il centro, le luci dei negozi si riflettevano sull’asfalto bagnato. Il ritmo regolare delle rotaie ha trasformato il rientro in una pausa inattesa.',
+    },
+    {
+      id: 'it-b1-mercato',
+      level: 'B1',
+      title: 'Perché i mercati di quartiere restano vivi',
+      summary: 'A short essay on neighborhood markets and community.',
+      text: 'Anche se oggi basta un telefono per ordinare quasi qualunque prodotto in pochi minuti, i mercati di quartiere conservano una vitalità difficile da sostituire. Non si va soltanto a scegliere frutta di stagione, ma a mantenere una rete quotidiana di saluti e consigli sinceri.\n\nChi lavora dietro il banco ricorda quali varietà preferisce ogni famiglia e avvisa quando arriva un raccolto speciale. Questa fiducia costruita nel tempo trasforma una spesa ordinaria in vita di comunità.',
+    },
+  ],
+  pt: [
+    {
+      id: 'pt-a1-padaria',
+      level: 'A1',
+      title: 'Pão quente na padaria da esquina',
+      summary: 'A simple morning visit to the corner bakery in Portuguese.',
+      text: 'Todas as manhãs caminho pela rua tranquila até à pequena padaria da esquina antes de o bairro acordar. A porta abre às sete e o cheiro a pão quente espalha-se logo pelo passeio.\n\nPeço um café e dois pães frescos, cumprimento o padeiro e sento-me alguns minutos perto da janela. É um hábito simples que traz calma ao início do dia.',
+    },
+    {
+      id: 'pt-a2-eletrico',
+      level: 'A2',
+      title: 'O elétrico da tarde sob a chuva',
+      summary: 'Riding the tram home through a rainy neighborhood.',
+      text: 'Quando a chuva começou a cair ao fim da tarde, a paragem encheu-se depressa de guarda-chuvas escuros. Entrei no elétrico antigo e encontrei um lugar livre junto à janela embaciada.\n\nLá fora, as luzes das lojas brilhavam nas pedras molhadas da calçada. Enquanto o elétrico subia devagar a colina, o som constante dos carris ajudou-me a deixar o cansaço para trás.',
+    },
+    {
+      id: 'pt-b1-mercado',
+      level: 'B1',
+      title: 'Porque os mercados locais continuam essenciais',
+      summary: 'A short essay on why local neighborhood markets endure.',
+      text: 'Mesmo numa época em que é possível encomendar quase tudo através do telemóvel, os mercados de bairro mantêm um valor que vai além da conveniência. Quem visita as bancas procura produtos frescos da estação, mas encontra também conversas breves e recomendações de confiança.\n\nOs vendedores conhecem os gostos habituais dos vizinhos e partilham receitas simples para cada ingrediente. Esse contacto diário transforma uma compra rotineira num ponto de encontro vivo da cidade.',
+    },
+  ],
+  ru: [
+    {
+      id: 'ru-a1-pekarnya',
+      level: 'A1',
+      title: 'Тёплый хлеб в маленькой пекарне',
+      summary: 'A gentle morning visit to a corner bakery in Russian.',
+      text: 'Каждое утро в семь часов я иду по тихой улице в маленькую пекарню на углу. Когда открывается дверь, вокруг сразу чувствуется аромат свежего хлеба и горячего кофе.\n\nЯ покупаю тёплую булку и чашку чая, здороваюсь с пекарем и смотрю в окно на просыпающийся город. Эти спокойные десять минут задают хороший ритм на весь день.',
+    },
+    {
+      id: 'ru-a2-stantsiya',
+      level: 'A2',
+      title: 'Вечерний поезд под дождём',
+      summary: 'An evening train ride home through a rainy city.',
+      text: 'Когда к вечеру над станцией начался дождь, платформа быстро наполнилась тёмными зонтами и торопливыми шагами. Я вошёл в пригородный поезд и занял свободное место у окна.\n\nОгни магазинов и фонарей отражались на мокрых улицах, пока поезд медленно выезжал из центра. Ровный стук колёс превратил обычную дорогу домой в тихий отдых после рабочего дня.',
+    },
+    {
+      id: 'ru-b1-biblioteka',
+      level: 'B1',
+      title: 'Зачем городу тихие районные библиотеки',
+      summary: 'A short essay on the lasting value of neighborhood libraries.',
+      text: 'Хотя сегодня почти любую книгу можно скачать за несколько секунд, небольшие районные библиотеки сохраняют особое место в городской жизни. Сюда приходят не только за редкими изданиями, но и за тишиной, в которой легче сосредоточиться на длинном тексте.\n\nКогда рядом сидят студенты, пенсионеры и читатели с блокнотами, пространство само по себе настраивает на вдумчивую работу. Такая общая тишина помогает замедлиться и вернуть вкус к внимательному чтению.',
+    },
+  ],
+  ar: [
+    {
+      id: 'ar-a1-makhbaz',
+      level: 'A1',
+      title: 'خبز دافئ في مخبز الحي',
+      summary: 'A calm morning visit to the neighborhood bakery in Arabic.',
+      text: 'في كل صباح أمشي في الشارع الهادئ إلى المخبز الصغير عند الزاوية قبل أن تزدحم المدينة. يفتح الخباز الباب مبكرا وتنتشر رائحة الخبز الطازج في الهواء البارد.\n\nأشتري رغيفا دافئا وكوبا من الشاي، ثم أجلس دقائق قليلة قرب النافذة وأحيي الجيران. إنها بداية بسيطة تجعل اليوم أكثر هدوءا وصفاء.',
+    },
+    {
+      id: 'ar-a2-mahatta',
+      level: 'A2',
+      title: 'قطار المساء تحت المطر',
+      summary: 'Waiting for the evening train on a rainy platform in Arabic.',
+      text: 'عندما بدأ المطر يتساقط فوق المحطة في المساء، امتلأ الرصيف بالمظلات الداكنة والخطوات السريعة. صعدت إلى القطار الهادئ ووجدت مقعدا فارغا بجانب النافذة.\n\nكانت أضواء المتاجر تنعكس على الشوارع المبللة بينما يبتعد القطار ببطء عن وسط المدينة. حول صوت السكة المنتظم رحلة العودة اليومية إلى استراحة مريحة.',
+    },
+    {
+      id: 'ar-b1-suq',
+      level: 'B1',
+      title: 'لماذا تبقى أسواق الأحياء نابضة بالحياة',
+      summary: 'A short essay on why neighborhood markets remain vital.',
+      text: 'رغم سهولة طلب معظم الاحتياجات اليومية عبر الهاتف خلال دقائق، تحافظ أسواق الأحياء على حضور يصعب تعويضه. لا يزور الناس هذه الأسواق لاختيار الفاكهة الموسمية فحسب، بل للحفاظ على شبكة يومية من التحيات السريعة والنصائح الصادقة.\n\nيتذكر البائعون ما تفضله كل أسرة ويخبرون الجيران حين يصل محصول جديد مميز. هذه الثقة المتراكمة تحول التسوق المعتاد إلى جزء حي من حياة المجتمع.',
+    },
+  ],
 };
 
 export function isZeroStarterPair(pair = getLanguagePair(), opts = {}) {
@@ -254,9 +373,9 @@ export function articleCard(article) {
   const langLabel = targetName();
   return `<article class="card" data-slug="${escapeHtml(article.slug)}">
     <a class="card-open" href="#/read/${encodeURIComponent(article.slug)}">
-      <h3>${escapeHtml(article.title)}</h3>
-      ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
-      ${article.preview ? `<p class="preview">${escapeHtml(shortenText(article.preview, 90))}</p>` : ''}
+      <h3 dir="auto">${escapeHtml(article.title)}</h3>
+      ${article.author ? `<div class="byline" dir="auto">${escapeHtml(article.author)}</div>` : ''}
+      ${article.preview ? `<p class="preview" dir="auto">${escapeHtml(shortenText(article.preview, 90))}</p>` : ''}
       <div class="meta">
         <span class="chip">${ratio}% ${escapeHtml(langLabel)}</span>
         <span class="chip">${article.stats.words} words</span>
@@ -382,15 +501,15 @@ export function featuredLessonHtml(article, allRead) {
   return `<section class="library-feature" aria-labelledby="feature-title">
     <a class="cover" href="#/read/${encodeURIComponent(article.slug)}">
       <div>
-        <h2>${escapeHtml(article.title)}</h2>
-        ${article.author ? `<div class="byline">${escapeHtml(article.author)}</div>` : ''}
+        <h2 dir="auto">${escapeHtml(article.title)}</h2>
+        ${article.author ? `<div class="byline" dir="auto">${escapeHtml(article.author)}</div>` : ''}
         <div class="cover-meta">
           <span>${ratio}% ${escapeHtml(langLabel)}</span>
           <span>${article.stats.words} words</span>
           ${article.level ? `<span>${escapeHtml(article.level)}</span>` : ''}
         </div>
       </div>
-      ${article.preview ? `<p class="cover-quote">“${escapeHtml(shortenText(article.preview, 130))}”</p>` : '<span></span>'}
+      ${article.preview ? `<p class="cover-quote" dir="auto">“${escapeHtml(shortenText(article.preview, 130))}”</p>` : '<span></span>'}
       <div class="cover-foot">
         ${hasDeck ? `<span class="chip">${known}% of the ${escapeHtml(langLabel)} known</span>` : '<span></span>'}
         ${progress.completed
@@ -432,22 +551,22 @@ export function emptyLibraryHtml(data) {
     ? `${escapeHtml(pairLabel(pair))} does not include built-in starter lessons yet. Launch a curated ${escapeHtml(bName)} starter below to weave into ${escapeHtml(langLabel)}, or import any article, <code>.epub</code> chapter, or shared lesson file.`
     : `Weave any web article, <code>.epub</code> chapter, or pasted text into a bilingual lesson, or open a shared lesson file offline.`;
 
-  const presetsHtml = `<div class="panel empty-starter-presets" data-zero-starter-presets="${zeroStarter ? '1' : '0'}" style="margin:20px auto 0;max-width:760px;text-align:left">
+  const presetsHtml = `<div class="panel empty-starter-presets" data-zero-starter-presets="${zeroStarter ? '1' : '0'}" style="margin:20px auto 0;max-width:760px;text-align:start">
       <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:8px">
         <h2 style="margin:0;font-size:1rem">Starter presets for ${escapeHtml(pairLabel(pair))}</h2>
         <span class="small muted">A1–B1 · prefills the weave form</span>
       </div>
       <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
         ${presets.map((preset) => `
-          <button type="button" class="card" data-starter-preset="${escapeHtml(preset.id)}" data-starter-level="${escapeHtml(preset.level)}" style="text-align:left;cursor:pointer;padding:12px">
+          <button type="button" class="card" data-starter-preset="${escapeHtml(preset.id)}" data-starter-level="${escapeHtml(preset.level)}" style="text-align:start;cursor:pointer;padding:12px">
             <div class="meta" style="margin-bottom:6px"><span class="chip">${escapeHtml(preset.level)}</span></div>
-            <strong style="display:block;margin-bottom:4px">${escapeHtml(preset.title)}</strong>
-            <span class="small muted">${escapeHtml(preset.summary)}</span>
+            <strong dir="auto" style="display:block;margin-bottom:4px">${escapeHtml(preset.title)}</strong>
+            <span class="small muted" dir="auto">${escapeHtml(preset.summary)}</span>
           </button>`).join('')}
       </div>
     </div>`;
 
-  const noAiFallbackHtml = llmReady ? '' : `<div class="panel empty-no-ai-fallback" style="margin:14px auto 0;max-width:760px;text-align:left">
+  const noAiFallbackHtml = llmReady ? '' : `<div class="panel empty-no-ai-fallback" style="margin:14px auto 0;max-width:760px;text-align:start">
       <p class="small" style="margin:0 0 10px"><strong>No AI model connected yet.</strong> Connect a model to weave ${escapeHtml(pairLabel(pair))} lessons, open a shared <code>.md</code> lesson offline, or switch to a pair with built-in starter lessons.</p>
       <div class="row">
         <button type="button" class="btn primary sm" id="empty-connect-ai">Connect an AI model</button>

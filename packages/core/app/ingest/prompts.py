@@ -221,25 +221,32 @@ def _density_and_distribution(
 def _reading_aid_rules(resolved: LanguagePair) -> str:
     aid_rules: list[str] = []
     for aid in resolved.active_reading_aids():
-        if aid.get("kind") != "ruby":
+        aid_kind = aid.get("kind")
+        if aid_kind not in ("ruby", "inline"):
             continue
         aid_id = aid.get("id")
-        if aid_id == "furigana":
+        if aid_kind == "ruby" and aid_id == "furigana":
             aid_rules.append(
                 "- For Japanese kanji words (in either base or target text), attach inline hiragana "
                 "furigana using {kanji|kana} syntax (e.g. {市場|いちば}, {商店街|しょうてんがい}). "
                 "Do not annotate pure kana or Latin words."
             )
-        elif aid_id == "hanja":
+        elif aid_kind == "ruby" and aid_id == "hanja":
             aid_rules.append(
                 "- For notable Sino-Korean compounds, you may attach inline hanja using {hangul|hanja} "
                 "syntax (e.g. {경제|經濟}). Keep native Korean words plain."
             )
-        elif aid_id == "pinyin":
+        elif aid_kind == "ruby" and aid_id == "pinyin":
             aid_rules.append(
                 "- For Mandarin Chinese Hanzi words (in either base or target text), attach inline "
                 "Pinyin with tone marks using {hanzi|pinyin} syntax (e.g. {市场|shìchǎng}, {茶馆|cháguǎn}). "
                 "Do not annotate Latin words."
+            )
+        elif aid_kind == "inline" and aid_id == "tashkeel":
+            aid_rules.append(
+                "- For Arabic target words, include inline vocalization marks (harakat/tashkeel: "
+                "fatha, kasra, damma, sukun, shadda, tanwin) directly on the Arabic script "
+                "(e.g. كِتَابٌ, مَرْحَباً). Do not wrap Arabic words in {base|aid} ruby brackets."
             )
     return ("\n" + "\n".join(aid_rules)) if aid_rules else ""
 

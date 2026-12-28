@@ -3,77 +3,73 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-from .es import _ACCENTED_VOWELS, _ES_WORD_RE, _NON_LATIN_LETTER_RE, spanish_to_ipa
+from ._notes_common import (
+    RuleGroup,
+    build_ipa_note,
+    collect_rule_group_cues,
+    orthographic_accent_stress_cue,
+)
+from .es import ES_ACCENTED_VOWELS, ES_NON_LATIN_RE, ES_WORD_RE, spanish_to_ipa
 
 _ES_IPA_VOWEL_RE = re.compile(r"[aeiou]")
+_ES_PENULTIMATE_ENDINGS = ("a", "e", "i", "o", "u", "n", "s")
+
+
+def _has_silent_es_h(word: str) -> bool:
+    return any(ch == "h" and (i == 0 or word[i - 1] != "c") for i, ch in enumerate(word))
+
+
+def _has_silent_u_digraph(word: str) -> bool:
+    return "qu" in word or ("gu" in word and any(seq in word for seq in ("gue", "gui", "gué", "guí")))
+
+
+_ES_SOUND_GROUPS: tuple[RuleGroup, ...] = (
+    (
+        (lambda w, _ipa: _has_silent_es_h(w), "silent h"),
+    ),
+    (
+        (lambda _w, ipa: "ɲ" in ipa, "ñ pronounced /ɲ/"),
+        (lambda _w, ipa: "r" in ipa, "rolled r (/r/)"),
+        (lambda _w, ipa: "x" in ipa, "j/soft g pronounced /x/"),
+        (lambda _w, ipa: "ʝ" in ipa, "ll/y pronounced /ʝ/"),
+        (lambda w, _ipa: _has_silent_u_digraph(w), "silent u in qu/gu"),
+        (lambda w, _ipa: "ü" in w, "pronounced u in gü"),
+        (lambda _w, ipa: "tʃ" in ipa, "ch pronounced /tʃ/"),
+        (lambda w, ipa: "v" in w and "b" in ipa, "v pronounced like /b/"),
+    ),
+)
 
 
 def _sound_cues(word: str, ipa_body: str) -> list[str]:
-    cues: list[str] = []
-    if any(word[i] == "h" and (i == 0 or word[i - 1] != "c") for i in range(len(word))):
-        cues.append("silent h")
-    if "ɲ" in ipa_body:
-        cues.append("ñ pronounced /ɲ/")
-    elif "r" in ipa_body:
-        cues.append("rolled r (/r/)")
-    elif "x" in ipa_body:
-        cues.append("j/soft g pronounced /x/")
-    elif "ʝ" in ipa_body:
-        cues.append("ll/y pronounced /ʝ/")
-    elif "qu" in word or ("gu" in word and any(seq in word for seq in ("gue", "gui", "gué", "guí"))):
-        cues.append("silent u in qu/gu")
-    elif "ü" in word:
-        cues.append("pronounced u in gü")
-    elif "tʃ" in ipa_body:
-        cues.append("ch pronounced /tʃ/")
-    elif "v" in word and "b" in ipa_body:
-        cues.append("v pronounced like /b/")
-    return cues
+    return collect_rule_group_cues(word, ipa_body, _ES_SOUND_GROUPS)
 
 
 def _stress_cue(word: str, ipa_body: str) -> str | None:
-    syllables = len(_ES_IPA_VOWEL_RE.findall(ipa_body.split(" ")[-1]))
-    if syllables < 2:
-        return None
-    if any(ch in _ACCENTED_VOWELS for ch in word):
-        return "stress on accented syllable"
-    if word[-1] in "aeiouns":
-        return "penultimate-syllable stress"
-    return "final-syllable stress"
+    return orthographic_accent_stress_cue(
+        word,
+        ipa_body,
+        vowel_re=_ES_IPA_VOWEL_RE,
+        accented_vowels=ES_ACCENTED_VOWELS,
+        penultimate_endings=_ES_PENULTIMATE_ENDINGS,
+    )
 
 
-def spanish_pronunciation_note(text: str | None) -> str | None:
-    """Return a concise (<= 12 words) deterministic Spanish pronunciation cue."""
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _NON_LATIN_LETTER_RE.search(normalized):
-        return None
-    ipa = spanish_to_ipa(normalized)
-    if not ipa:
-        return None
-    ipa_body = ipa.strip("/")
-    words = _ES_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
-
-    primary = words[-1]
+def _collect_es_cues(primary: str, ipa_body: str) -> list[str]:
     cues = _sound_cues(primary, ipa_body)
     stress = _stress_cue(primary, ipa_body)
     if stress:
         cues.append(stress)
+    return cues
 
-    if not cues:
-        if "j" in ipa_body or "w" in ipa_body:
-            cues.append("diphthong glide")
-        else:
-            cues.append("pure Spanish vowel")
 
-    note = "; ".join(cues)
-    note = note[0].upper() + note[1:]
-    parts = note.split()
-    if len(parts) > 12:
-        note = " ".join(parts[:12]).rstrip(";,")
-    return note
+def spanish_pronunciation_note(text: str | None) -> str | None:
+    """Return a concise (<= 12 words) deterministic Spanish pronunciation cue."""
+    return build_ipa_note(
+        text,
+        non_script_re=ES_NON_LATIN_RE,
+        word_re=ES_WORD_RE,
+        to_ipa=spanish_to_ipa,
+        collect_cues=_collect_es_cues,
+        fallback=lambda _w, ipa: "diphthong glide" if ("j" in ipa or "w" in ipa) else "pure Spanish vowel",
+    )

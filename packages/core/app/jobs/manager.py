@@ -1,28 +1,4 @@
-"""Background jobs: a small work queue with progress, cancellation and history.
-
-Importing an article takes minutes and makes dozens of network calls. Running
-that on the request thread means a client staring at a spinner that will
-probably time out at the proxy before the work finishes, and it means the work
-dies with the request. So it runs here instead, and the UI watches rather than
-waits.
-
-Three things this does that the previous ad-hoc thread did not:
-
-*   **A bounded pool.** Jobs used to be one thread each, so importing four
-    articles started four weaves, each of which starts four more chunk calls.
-    The provider rate-limits that, and everything gets slower. Work now goes
-    through a queue with a fixed number of workers.
-*   **Progress that means something.** A job reports a step name, a unit count
-    and a total, so the UI can show "weaving passage 3 of 7" and a real bar,
-    rather than a spinner that says "working".
-*   **History.** Jobs are written to the database, so the Activity panel still
-    shows what happened after a restart -- and a job that was mid-flight when
-    the server stopped is reported as interrupted rather than vanishing.
-
-Cancellation is cooperative: the worker sets an event and the job's own code
-checks in at stage boundaries. Nothing here can interrupt a socket read, and
-pretending otherwise would leave half-written articles behind.
-"""
+"""Bounded worker pool and cooperative job execution manager."""
 
 from __future__ import annotations
 
@@ -34,99 +10,24 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from typing import Any
 
-from .errors import OperationCancelled
-from .job_events import JobEventBroker
-from .job_persistence import JobPersistence
-from .logging_setup import get_request_id, reset_request_id, set_request_id
+from ..logging_setup import get_request_id, reset_request_id, set_request_id
+from .events import JobEventBroker
+from .models import (
+    CANCELLED,
+    DONE,
+    FAILED,
+    HISTORY_LIMIT,
+    MAX_CONCURRENT_JOBS,
+    QUEUED,
+    RUNNING,
+    Job,
+    JobCancelled,
+)
+from .persistence import JobPersistence
 
 log = logging.getLogger("diglot.jobs")
-
-# How many jobs run at once. Each import already fans out over its chunks, so
-# this multiplies: two jobs is eight concurrent model calls at the peak, which
-# is about as much as the endpoint will take before it starts queueing.
-MAX_CONCURRENT_JOBS = 2
-
-# Finished jobs kept in the panel.
-HISTORY_LIMIT = 30
-
-QUEUED = "queued"
-RUNNING = "running"
-DONE = "done"
-FAILED = "failed"
-CANCELLED = "cancelled"
-
-_TERMINAL = {DONE, FAILED, CANCELLED}
-
-
-class JobCancelled(OperationCancelled):
-    """Raised inside a job's own code when it checks in and finds itself cancelled."""
-
-
-@dataclass
-class Job:
-    id: str
-    kind: str
-    title: str
-    status: str = QUEUED
-    step: str = ""
-    done: int = 0
-    total: int = 0
-    detail: str = ""
-    error: str | None = None
-    error_code: str | None = None
-    status_code: int | None = None
-    retryable: bool = False
-    suggest_extension: bool = False
-    retry_params: dict[str, Any] | None = None
-    language_pair: str | None = None
-    request_id: str | None = None
-    result: dict[str, Any] | None = None
-    created_at: float = field(default_factory=time.time)
-    finished_at: float | None = None
-    cancel: threading.Event = field(default_factory=threading.Event, repr=False)
-
-    @property
-    def running(self) -> bool:
-        return self.status in (QUEUED, RUNNING)
-
-    @property
-    def fraction(self) -> float:
-        if self.total <= 0:
-            # No units were ever reported, so there is nothing to be a fraction
-            # *of*. Only a finished job can claim to be complete -- a cancelled
-            # one that never started is at zero, not at one.
-            return 1.0 if self.status == DONE else 0.0
-        return min(self.done / self.total, 1.0)
-
-    def to_dict(self, *, include_result: bool = True) -> dict[str, Any]:
-        data = {
-            "id": self.id,
-            "kind": self.kind,
-            "title": self.title,
-            "status": self.status,
-            "step": self.step,
-            "done": self.done,
-            "total": self.total,
-            "detail": self.detail,
-            "fraction": round(self.fraction, 3),
-            "error": self.error,
-            "error_code": self.error_code,
-            "status_code": self.status_code,
-            "retryable": self.retryable,
-            "suggest_extension": self.suggest_extension,
-            "retry_params": self.retry_params,
-            "language_pair": self.language_pair,
-            "request_id": self.request_id,
-            "created_at": self.created_at,
-            "finished_at": self.finished_at,
-            "elapsed": round((self.finished_at or time.time()) - self.created_at, 1),
-        }
-        if include_result:
-            data["result"] = self.result
-        return data
 
 
 class JobContext:
@@ -145,8 +46,14 @@ class JobContext:
         if self.cancelled:
             raise JobCancelled("cancelled")
 
-    def step(self, name: str, *, done: int | None = None, total: int | None = None,
-             detail: str = "") -> None:
+    def step(
+        self,
+        name: str,
+        *,
+        done: int | None = None,
+        total: int | None = None,
+        detail: str = "",
+    ) -> None:
         """Report the current stage. ``done``/``total`` are optional units."""
         if self.cancelled:
             raise JobCancelled("cancelled")
@@ -239,8 +146,11 @@ class JobManager:
         return job
 
     def _trim_locked(self) -> list[str]:
-        finished = [jid for jid in self._order
-                    if jid in self._jobs and not self._jobs[jid].running]
+        finished = [
+            jid
+            for jid in self._order
+            if jid in self._jobs and not self._jobs[jid].running
+        ]
         evicted = finished[HISTORY_LIMIT:]
         for job_id in evicted:
             self._jobs.pop(job_id, None)
@@ -311,7 +221,7 @@ class JobManager:
         job: Job,
         status: str,
         *,
-        result: dict | None = None,
+        result: dict[str, Any] | None = None,
         error: str | None = None,
         error_code: str | None = None,
         status_code: int | None = None,
@@ -403,8 +313,11 @@ class JobManager:
 
     def clear_finished(self) -> None:
         with self._lock:
-            for job_id in [jid for jid in self._order
-                           if jid in self._jobs and not self._jobs[jid].running]:
+            for job_id in [
+                jid
+                for jid in self._order
+                if jid in self._jobs and not self._jobs[jid].running
+            ]:
                 self._jobs.pop(job_id, None)
                 self._order.remove(job_id)
         self._persistence.clear_finished()

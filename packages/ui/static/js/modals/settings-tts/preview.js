@@ -1,9 +1,9 @@
 import { $, announce } from '../../lib/dom.js';
 import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import { logWarn } from '../../lib/diag.js';
-import { defaultKokoroVoiceForLang, synthesizeBrowserNeural } from '../../lib/browser-neural-tts.js';
+import { synthesizeBrowserNeural } from '../../lib/browser-neural-tts.js';
 import { baseCode, baseName, pickVoiceFor, targetCode, targetName } from '../../lib/language.js';
-import { speak } from '../../lib/speech.js';
+import { effectiveProviderForRole, speak } from '../../lib/speech.js';
 import { TTS_SAMPLES, setTtsTestResult } from './presets.js';
 import { readImmediateBrowserVoices } from './voices.js';
 
@@ -183,7 +183,7 @@ export async function runRemoteTtsTest(provider, role, chosenVoice, langCode, sa
   });
 }
 
-export function wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, ttsTestResult }) {
+export function wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, getRemoteVoices = null, ttsTestResult }) {
   const ttsTestBtn = $('#settings-tts-test');
   const previewRole = async (role, triggerBtn) => {
     if (!ttsTestResult) return;
@@ -195,12 +195,16 @@ export function wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, 
     const langCode = isBase ? baseCode(currentPair) : targetCode(currentPair);
     const langLabel = isBase ? baseName(currentPair) : targetName(currentPair);
     const sampleText = TTS_SAMPLES[langCode] || TTS_SAMPLES.en;
+    const effectiveProvider = effectiveProviderForRole(role, currentPair, {
+      provider,
+      remoteVoices: typeof getRemoteVoices === 'function' ? getRemoteVoices() : [],
+    });
 
-    if (provider === 'browser' || (provider === 'browser_neural' && !defaultKokoroVoiceForLang(langCode))) {
+    if (effectiveProvider === 'browser') {
       previewBrowserRole({ role, currentPair, chosenVoice, langLabel, sampleText, ttsTestResult });
       return;
     }
-    if (provider === 'browser_neural') {
+    if (effectiveProvider === 'browser_neural') {
       await previewBrowserNeuralRole({
         chosenVoice,
         langCode,
@@ -211,7 +215,7 @@ export function wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, 
       });
       return;
     }
-    await runRemoteTtsTest(provider, role, chosenVoice, langCode, sampleText, triggerBtn || ttsTestBtn, ttsTestResult);
+    await runRemoteTtsTest(effectiveProvider, role, chosenVoice, langCode, sampleText, triggerBtn || ttsTestBtn, ttsTestResult);
   };
 
   if (ttsTestBtn && ttsTestResult) {

@@ -108,7 +108,11 @@ def _build_tts_voices_response(
         "ready": eff_ready,
         "model": eff_model,
         "voices": voices,
-        "saved_voices": parse_tts_voices(application.settings.tts_voices),
+        "saved_voices": parse_tts_voices(
+            application.settings.tts_voices,
+            default_provider=eff_provider,
+            active_pair=getattr(application.settings, "active_pair", None),
+        ),
         "presets": [dict(p) for p in TTS_PRESETS],
         "cache": application.tts_cache.stats(),
         "reachable": reachable,

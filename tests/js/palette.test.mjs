@@ -1,7 +1,57 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { scoreMatch } from '../../packages/ui/static/js/components/palette.js';
+import { findMatchingPairSwitchItems, scoreMatch } from '../../packages/ui/static/js/components/palette.js';
+
+describe('palette.js bounded pair-switch matching', () => {
+  const PROFILES = [
+    { code: 'en', name: 'English', native_name: 'English' },
+    { code: 'es', name: 'Spanish', native_name: 'Español' },
+    { code: 'fr', name: 'French', native_name: 'Français' },
+    { code: 'de', name: 'German', native_name: 'Deutsch' },
+    { code: 'ja', name: 'Japanese', native_name: '日本語' },
+    { code: 'ko', name: 'Korean', native_name: '한국어' },
+    { code: 'zh', name: 'Chinese', native_name: '中文' },
+    { code: 'it', name: 'Italian', native_name: 'Italiano' },
+    { code: 'pt', name: 'Portuguese', native_name: 'Português' },
+    { code: 'ru', name: 'Russian', native_name: 'Русский' },
+    { code: 'ar', name: 'Arabic', native_name: 'العربية' },
+  ];
+  const ALL_110_PAIRS = [];
+  for (const base of PROFILES) {
+    for (const target of PROFILES) {
+      if (base.code !== target.code) {
+        ALL_110_PAIRS.push({ id: `${base.code}-${target.code}`, base, target });
+      }
+    }
+  }
+  const activePair = ALL_110_PAIRS.find((p) => p.id === 'en-es');
+
+  it('returns zero pair-switch items for general non-language queries like settings or review', () => {
+    assert.equal(ALL_110_PAIRS.length, 110);
+    assert.deepEqual(findMatchingPairSwitchItems(ALL_110_PAIRS, activePair, 'settings'), []);
+    assert.deepEqual(findMatchingPairSwitchItems(ALL_110_PAIRS, activePair, 'review'), []);
+    assert.deepEqual(findMatchingPairSwitchItems(ALL_110_PAIRS, activePair, 'open library'), []);
+  });
+
+  it('returns bounded, relevant pair-switch items for language names, codes, native names, and pair IDs', () => {
+    const jaMatches = findMatchingPairSwitchItems(ALL_110_PAIRS, activePair, 'japanese');
+    assert.ok(jaMatches.length > 0 && jaMatches.length <= 4);
+    assert.equal(jaMatches[0].id, 'act-pair:en-ja');
+
+    const exactPair = findMatchingPairSwitchItems(ALL_110_PAIRS, activePair, 'fr-es');
+    assert.equal(exactPair.length, 1);
+    assert.equal(exactPair[0].id, 'act-pair:fr-es');
+
+    const nativeMatches = findMatchingPairSwitchItems(ALL_110_PAIRS, activePair, '日本語');
+    assert.ok(nativeMatches.length > 0 && nativeMatches.length <= 4);
+    assert.equal(nativeMatches[0].id, 'act-pair:en-ja');
+
+    const intentMatches = findMatchingPairSwitchItems(ALL_110_PAIRS, activePair, 'switch french');
+    assert.ok(intentMatches.length > 0 && intentMatches.length <= 4);
+    assert.equal(intentMatches[0].id, 'act-pair:en-fr');
+  });
+});
 
 describe('palette.js scoreMatch', () => {
   it('returns 1 for empty or whitespace-only queries', () => {

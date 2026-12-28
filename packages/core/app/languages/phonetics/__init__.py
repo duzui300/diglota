@@ -1,12 +1,15 @@
 """Phonetic transcription and IPA normalization package.
 
 Provides:
-- ``spanish_to_ipa(text)``: deterministic broad phonemic IPA transcription for
-  Spanish words and phrases (Latin American broad standard).
-- ``french_to_ipa(text)``: deterministic broad phonemic IPA transcription for
-  French words and phrases (Standard Metropolitan French).
+- Deterministic broad phonemic IPA transcribers for all seven IPA languages:
+  ``spanish_to_ipa`` (``es``), ``french_to_ipa`` (``fr``),
+  ``german_to_ipa`` (``de``), ``english_to_ipa`` (``en``),
+  ``italian_to_ipa`` (``it``), ``portuguese_to_ipa`` (``pt``), and
+  ``russian_to_ipa`` (``ru``).
+- ``arabic_transliterate(text)``: deterministic Latin transliteration for Arabic.
 - ``deterministic_ipa(text, lang_code)``: registry-based dispatcher returning
-  normalized ``/.../`` IPA for supported languages (``es``, ``fr``, ``de``, ``en``).
+  normalized ``/.../`` IPA for supported languages
+  (``es``, ``fr``, ``de``, ``en``, ``it``, ``pt``, ``ru``).
 - ``has_deterministic_ipa(lang_code)``: returns ``True`` when a deterministic
   IPA transcriber is registered for ``lang_code``.
 - ``normalize_ipa(raw)``: validates and normalizes IPA strings into ``/.../``
@@ -21,18 +24,22 @@ import functools
 from collections.abc import Callable
 
 from .ar import arabic_has_tashkeel, arabic_strip_tashkeel, arabic_transliterate
-from .de import _german_to_raw_ipa, german_to_ipa
+from .ar_notes import arabic_pronunciation_note
+from .de import german_to_ipa
 from .de_notes import german_pronunciation_note
-from .en import _english_to_raw_ipa, english_to_ipa
+from .en import english_to_ipa
 from .en_notes import english_pronunciation_note
-from .es import _spanish_to_raw_ipa, spanish_to_ipa
+from .es import spanish_to_ipa
 from .es_notes import spanish_pronunciation_note
-from .fr import _french_to_raw_ipa, french_to_ipa
+from .fr import french_to_ipa
 from .fr_notes import french_pronunciation_note
 from .ipa import _VALID_IPA_RE, _is_valid_ipa_char, normalize_ipa
-from .it import _italian_to_raw_ipa, italian_to_ipa
-from .pt import _portuguese_to_raw_ipa, portuguese_to_ipa
-from .ru import _russian_to_raw_ipa, russian_to_ipa
+from .it import italian_to_ipa
+from .it_notes import italian_pronunciation_note
+from .pt import portuguese_to_ipa
+from .pt_notes import portuguese_pronunciation_note
+from .ru import russian_to_ipa
+from .ru_notes import russian_pronunciation_note
 
 Transcriber = Callable[[str | None], str | None]
 
@@ -46,21 +53,15 @@ _TRANSCRIBERS: dict[str, Transcriber] = {
     "ru": russian_to_ipa,
 }
 
-_RAW_FOR_BUILTIN: dict[Transcriber, Transcriber] = {
-    spanish_to_ipa: _spanish_to_raw_ipa,
-    french_to_ipa: _french_to_raw_ipa,
-    german_to_ipa: _german_to_raw_ipa,
-    english_to_ipa: _english_to_raw_ipa,
-    italian_to_ipa: _italian_to_raw_ipa,
-    portuguese_to_ipa: _portuguese_to_raw_ipa,
-    russian_to_ipa: _russian_to_raw_ipa,
-}
-
 _PRONUNCIATION_NOTERS: dict[str, Transcriber] = {
     "en": english_pronunciation_note,
     "es": spanish_pronunciation_note,
     "de": german_pronunciation_note,
     "fr": french_pronunciation_note,
+    "it": italian_pronunciation_note,
+    "pt": portuguese_pronunciation_note,
+    "ru": russian_pronunciation_note,
+    "ar": arabic_pronunciation_note,
 }
 
 _MAX_CACHEABLE_INPUT_LEN = 256
@@ -70,7 +71,7 @@ def _dispatch_ipa(text: str, lang_code: str) -> str | None:
     transcriber = _TRANSCRIBERS.get(lang_code)
     if transcriber is None:
         return None
-    raw_transcriber = _RAW_FOR_BUILTIN.get(transcriber)
+    raw_transcriber: Transcriber | None = getattr(transcriber, "_raw_transcriber", None)
     if raw_transcriber is not None:
         raw = raw_transcriber(text)
         return normalize_ipa(raw) if raw else None
@@ -139,6 +140,7 @@ __all__ = [
     "_VALID_IPA_RE",
     "_is_valid_ipa_char",
     "arabic_has_tashkeel",
+    "arabic_pronunciation_note",
     "arabic_strip_tashkeel",
     "arabic_transliterate",
     "deterministic_ipa",
@@ -150,10 +152,13 @@ __all__ = [
     "german_pronunciation_note",
     "german_to_ipa",
     "has_deterministic_ipa",
+    "italian_pronunciation_note",
     "italian_to_ipa",
     "normalize_ipa",
+    "portuguese_pronunciation_note",
     "portuguese_to_ipa",
     "resolve_surface_ipa",
+    "russian_pronunciation_note",
     "russian_to_ipa",
     "spanish_pronunciation_note",
     "spanish_to_ipa",

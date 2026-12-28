@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import re
-import unicodedata
-from collections.abc import Callable
 
+from ._notes_common import RuleGroup, build_ipa_note, match_first_cue
 from .fr import (
-    _FR_NON_LATIN_RE,
-    _FR_SILENT_FINAL,
-    _FR_SILENT_PT_STEMS,
-    _FR_WORD_RE,
+    FR_NON_LATIN_RE,
+    FR_SILENT_FINAL,
+    FR_SILENT_PT_STEMS,
+    FR_WORD_RE,
     french_to_ipa,
 )
 
@@ -18,144 +17,85 @@ _NASAL_RE = re.compile(r"[ɑɛɔœ]\u0303")
 _IPA_VOWEL_RE = re.compile(r"[aeiouyɛɔœøɑə]")
 
 
-def _cue_silent_stem_cluster(word: str, _ipa_body: str) -> str | None:
-    if any(stem in word for stem in _FR_SILENT_PT_STEMS):
-        return "silent p"
-    if word.endswith(("temps", "corps", "champs")):
-        return "silent final -ps"
-    if "doigt" in word or "longtemps" in word:
-        return "silent g"
-    return None
-
-
-def _cue_silent_ent(word: str, ipa_body: str) -> str | None:
-    if word.endswith("aient") and ipa_body.endswith("ɛ"):
-        return "silent -ent in -aient"
-    if word.endswith("ent") and len(word) > 4 and not ipa_body.endswith(("ɑ̃", "ɛ̃", "t")):
-        return "silent -ent ending"
-    return None
-
-
-def _cue_silent_er_et(word: str, ipa_body: str) -> str | None:
-    if word.endswith(("er", "ers")) and ipa_body.endswith("e"):
-        return "silent final r"
-    if word.endswith(("et", "ets")) and ipa_body.endswith("ɛ"):
-        return "silent final t"
-    return None
-
-
-def _cue_silent_final_consonant(word: str, ipa_body: str) -> str | None:
-    if len(word) <= 1 or word[-1] not in _FR_SILENT_FINAL:
-        return None
+def _is_silent_final_consonant(word: str, ipa_body: str) -> bool:
+    if len(word) <= 1 or word[-1] not in FR_SILENT_FINAL:
+        return False
     last = word[-1]
-    if (last == "s" and not ipa_body.endswith(("s", "z"))) or (
-        last in ("t", "d", "p", "g", "x", "z") and not ipa_body.endswith(last)
-    ):
-        return f"silent final {last}"
-    return None
+    if last in ("s", "x"):
+        return not ipa_body.endswith(("s", "z"))
+    return last in ("t", "d", "p", "g", "z") and not ipa_body.endswith(last)
 
 
-def _cue_silent_h(word: str, _ipa_body: str) -> str | None:
-    if word.startswith("h") or any(
-        word[i] == "h" and (i == 0 or word[i - 1] not in "cpt") for i in range(len(word))
-    ):
-        return "silent h"
-    return None
+def _has_silent_fr_h(word: str, _ipa_body: str) -> bool:
+    return word.startswith("h") or any(ch == "h" and (i == 0 or word[i - 1] not in "cpt") for i, ch in enumerate(word))
 
 
-def _cue_silent_final_e(word: str, ipa_body: str) -> str | None:
-    if word.endswith(("e", "es")) and len(word) > 2 and not ipa_body.endswith(("ə", "e", "ɛ")):
-        return "silent final -e"
-    return None
+_SILENT_RULES: RuleGroup = (
+    (lambda w, _ipa: any(stem in w for stem in FR_SILENT_PT_STEMS), "silent p"),
+    (lambda w, _ipa: w.endswith(("temps", "corps", "champs")), "silent final -ps"),
+    (lambda w, _ipa: "doigt" in w or "longtemps" in w, "silent g"),
+    (lambda w, ipa: w.endswith("aient") and ipa.endswith("ɛ"), "silent -ent in -aient"),
+    (lambda w, ipa: w.endswith("ent") and len(w) > 4 and not ipa.endswith(("ɑ̃", "ɛ̃", "t")), "silent -ent ending"),
+    (lambda w, ipa: w.endswith(("er", "ers")) and ipa.endswith("e"), "silent final r"),
+    (lambda w, ipa: w.endswith(("et", "ets")) and ipa.endswith("ɛ"), "silent final t"),
+    (_is_silent_final_consonant, lambda w, _ipa: f"silent final {w[-1]}"),
+    (_has_silent_fr_h, "silent h"),
+    (lambda w, ipa: w.endswith(("e", "es")) and len(w) > 2 and not ipa.endswith(("ə", "e", "ɛ")), "silent final -e"),
+)
 
+_FALLBACK_SOUND_RULES: RuleGroup = (
+    (lambda _w, ipa: "ɲ" in ipa, "gn pronounced /ɲ/"),
+    (lambda _w, ipa: "y" in ipa, "rounded u (/y/)"),
+    (lambda _w, ipa: "ʁ" in ipa, "uvular r"),
+)
 
-_SILENT_CUE_MATCHERS: tuple[Callable[[str, str], str | None], ...] = (
-    _cue_silent_stem_cluster,
-    _cue_silent_ent,
-    _cue_silent_er_et,
-    _cue_silent_final_consonant,
-    _cue_silent_h,
-    _cue_silent_final_e,
+_MONOSYLLABLE_RULES: RuleGroup = (
+    (lambda w, ipa: "eau" in w and "o" in ipa, "eau pronounced /o/"),
+    (lambda w, _ipa: w == "fils", "silent l; pronounced final s"),
+    (lambda w, ipa: w.endswith("s") and ipa.endswith("s"), "pronounced final s"),
+    (lambda w, ipa: "oi" in w and "wa" in ipa, "oi pronounced /wa/"),
+    (lambda w, ipa: "ou" in w and "u" in ipa, "ou pronounced /u/"),
+    (lambda w, ipa: "au" in w and "o" in ipa, "au pronounced /o/"),
+    (lambda w, ipa: "ch" in w and "ʃ" in ipa, "ch pronounced /ʃ/"),
+    (lambda _w, ipa: "œ" in ipa or "ø" in ipa, "rounded front vowel"),
+    (lambda _w, ipa: "ʒ" in ipa, "soft /ʒ/ consonant"),
 )
 
 
 def _silent_letter_cue(word: str, ipa_body: str) -> str | None:
-    for matcher in _SILENT_CUE_MATCHERS:
-        cue = matcher(word, ipa_body)
-        if cue is not None:
-            return cue
-    return None
+    return match_first_cue(word, ipa_body, _SILENT_RULES)
 
 
 def _monosyllable_cue(word: str, ipa_body: str) -> str:
-    if "eau" in word and "o" in ipa_body:
-        return "eau pronounced /o/"
-    if word == "fils":
-        return "silent l; pronounced final s"
-    if word.endswith("s") and ipa_body.endswith("s"):
-        return "pronounced final s"
-    if "oi" in word and "wa" in ipa_body:
-        return "oi pronounced /wa/"
-    if "ou" in word and "u" in ipa_body:
-        return "ou pronounced /u/"
-    if "au" in word and "o" in ipa_body:
-        return "au pronounced /o/"
-    if "ch" in word and "ʃ" in ipa_body:
-        return "ch pronounced /ʃ/"
-    if "œ" in ipa_body or "ø" in ipa_body:
-        return "rounded front vowel"
-    if "ʒ" in ipa_body:
-        return "soft /ʒ/ consonant"
-    return "clear single syllable"
+    return match_first_cue(word, ipa_body, _MONOSYLLABLE_RULES) or "clear single syllable"
+
+
+def _nasal_cue(ipa_body: str) -> str | None:
+    count = len(_NASAL_RE.findall(ipa_body))
+    if count == 1:
+        return "nasal vowel"
+    return "nasal vowels" if count > 1 else None
+
+
+def _collect_fr_cues(primary: str, ipa_body: str) -> list[str]:
+    cues = [cue for cue in (_silent_letter_cue(primary, ipa_body), _nasal_cue(ipa_body)) if cue]
+    if not cues:
+        fallback_sound = match_first_cue(primary, ipa_body, _FALLBACK_SOUND_RULES)
+        if fallback_sound:
+            cues.append(fallback_sound)
+    if len(_IPA_VOWEL_RE.findall(ipa_body)) >= 2:
+        cues.append("final-syllable stress")
+    elif not cues:
+        cues.append(_monosyllable_cue(primary, ipa_body))
+    return cues
 
 
 def french_pronunciation_note(text: str | None) -> str | None:
     """Return a concise (<= 12 words) deterministic French pronunciation cue."""
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _FR_NON_LATIN_RE.search(normalized):
-        return None
-    ipa = french_to_ipa(normalized)
-    if not ipa:
-        return None
-    ipa_body = ipa.strip("/")
-    words = _FR_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
-
-    cues: list[str] = []
-    primary = words[-1]
-    silent = _silent_letter_cue(primary, ipa_body)
-    if silent:
-        cues.append(silent)
-
-    nasals = _NASAL_RE.findall(ipa_body)
-    if len(nasals) == 1:
-        cues.append("nasal vowel")
-    elif len(nasals) > 1:
-        cues.append("nasal vowels")
-
-    if not cues:
-        if "ɲ" in ipa_body:
-            cues.append("gn pronounced /ɲ/")
-        elif "y" in ipa_body:
-            cues.append("rounded u (/y/)")
-        elif "ʁ" in ipa_body:
-            cues.append("uvular r")
-
-    syllables = len(_IPA_VOWEL_RE.findall(ipa_body))
-    if syllables >= 2:
-        cues.append("final-syllable stress")
-    elif not cues:
-        cues.append(_monosyllable_cue(primary, ipa_body))
-
-    note = "; ".join(cues)
-    if not note:
-        return None
-    note = note[0].upper() + note[1:]
-    # Enforce <= 12 words strictly
-    parts = note.split()
-    if len(parts) > 12:
-        note = " ".join(parts[:12]).rstrip(";,")
-    return note
+    return build_ipa_note(
+        text,
+        non_script_re=FR_NON_LATIN_RE,
+        word_re=FR_WORD_RE,
+        to_ipa=french_to_ipa,
+        collect_cues=_collect_fr_cues,
+    )

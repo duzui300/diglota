@@ -49,7 +49,7 @@ _IT_SUFFIXES = (
     "ato", "ata", "ati", "ate", "uto", "uta", "uti", "ute", "ito", "ita", "iti", "ite",
     "ava", "avo", "avi", "eva", "evo", "evi", "iva", "ivo", "ivi",
     "era", "ero", "eri", "ira", "iro", "iri", "ano", "ono", "ino",
-    "are", "ere", "ire", "ai", "ei", "ii", "o", "a", "e", "i",
+    "are", "ere", "ire", "ar", "er", "ir", "ai", "ei", "ii", "o", "a", "e", "i",
 )
 
 _IT_STEM_RULES = {
