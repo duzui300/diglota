@@ -21,6 +21,7 @@ import functools
 from collections.abc import Callable
 
 from .ar import arabic_has_tashkeel, arabic_strip_tashkeel, arabic_transliterate
+from .ar_notes import arabic_pronunciation_note
 from .de import _german_to_raw_ipa, german_to_ipa
 from .de_notes import german_pronunciation_note
 from .en import _english_to_raw_ipa, english_to_ipa
@@ -31,8 +32,11 @@ from .fr import _french_to_raw_ipa, french_to_ipa
 from .fr_notes import french_pronunciation_note
 from .ipa import _VALID_IPA_RE, _is_valid_ipa_char, normalize_ipa
 from .it import _italian_to_raw_ipa, italian_to_ipa
+from .it_notes import italian_pronunciation_note
 from .pt import _portuguese_to_raw_ipa, portuguese_to_ipa
+from .pt_notes import portuguese_pronunciation_note
 from .ru import _russian_to_raw_ipa, russian_to_ipa
+from .ru_notes import russian_pronunciation_note
 
 Transcriber = Callable[[str | None], str | None]
 
@@ -61,6 +65,10 @@ _PRONUNCIATION_NOTERS: dict[str, Transcriber] = {
     "es": spanish_pronunciation_note,
     "de": german_pronunciation_note,
     "fr": french_pronunciation_note,
+    "it": italian_pronunciation_note,
+    "pt": portuguese_pronunciation_note,
+    "ru": russian_pronunciation_note,
+    "ar": arabic_pronunciation_note,
 }
 
 _MAX_CACHEABLE_INPUT_LEN = 256
@@ -139,6 +147,7 @@ __all__ = [
     "_VALID_IPA_RE",
     "_is_valid_ipa_char",
     "arabic_has_tashkeel",
+    "arabic_pronunciation_note",
     "arabic_strip_tashkeel",
     "arabic_transliterate",
     "deterministic_ipa",
@@ -150,10 +159,13 @@ __all__ = [
     "german_pronunciation_note",
     "german_to_ipa",
     "has_deterministic_ipa",
+    "italian_pronunciation_note",
     "italian_to_ipa",
     "normalize_ipa",
+    "portuguese_pronunciation_note",
     "portuguese_to_ipa",
     "resolve_surface_ipa",
+    "russian_pronunciation_note",
     "russian_to_ipa",
     "spanish_pronunciation_note",
     "spanish_to_ipa",
