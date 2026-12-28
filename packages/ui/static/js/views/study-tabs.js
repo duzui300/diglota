@@ -243,8 +243,19 @@ function recogniseHintHtml(card, reviewAidMode = 'hint') {
     <div class="card-aid-hint" id="card-aid-hint" hidden>${hintBits}</div></div>`;
 }
 
+function highlightCardContext(card) {
+  if (!card?.context) return '';
+  const escaped = escapeHtml(card.context);
+  const byTerm = highlightIn(card.context, card.term);
+  if (byTerm !== escaped) return byTerm;
+  if (card.lemma && card.lemma !== card.term) {
+    return highlightIn(card.context, card.lemma);
+  }
+  return byTerm;
+}
+
 function buildRecognisePromptHtml(card, reviewAidMode = 'hint') {
-  const context = card.context ? highlightIn(card.context, card.term) : '';
+  const context = highlightCardContext(card);
   return `<div class="prompt" ${targetTextAttrs()}>${escapeHtml(card.term)}</div>
     ${recogniseHintHtml(card, reviewAidMode)}
     ${card.pos ? `<div class="small muted" style="margin-top:6px">${escapeHtml(card.pos)}</div>` : ''}

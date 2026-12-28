@@ -390,7 +390,9 @@ function renderCard({ focusPrimary = false, passiveAutoAudio = false } = {}) {
   updateHeaderControls();
 
   const isProduce = reviewMode === 'produce';
-  const blank = isProduce && card.context ? blankOut(card.context, card.term) : null;
+  const blank = isProduce && card.context
+    ? (blankOut(card.context, card.term) || (card.lemma && card.lemma !== card.term ? blankOut(card.context, card.lemma) : null))
+    : null;
   if (blank) {
     activeProduceCloze = { sentence: blank.sentence, surface: blank.surface || null };
   }
