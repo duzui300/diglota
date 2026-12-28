@@ -11,14 +11,17 @@ import {
 } from '../../packages/ui/static/js/lib/speech-text.js';
 import {
   DEFAULT_BROWSER_NEURAL_MODEL,
+  ESPEAK_VOICE_BY_LANG_PREFIX,
   ESTIMATED_MODEL_SIZE_MB,
   KOKORO_BROWSER_VOICES,
   defaultKokoroVoiceForLang,
+  espeakVoiceForLang,
   isKokoroBrowserVoiceSupported,
   isKokoroLangSupported,
   isKokoroVoiceCompatibleWithLang,
   kokoroVoiceLang,
   normalizeKokoroLangCode,
+  resolveKokoroVoiceAndLang,
 } from '../../packages/ui/static/js/lib/kokoro-catalog.js';
 import {
   KOKORO_CACHE_MARKER_KEY,
@@ -154,6 +157,19 @@ describe('kokoro-catalog.js static metadata and compatibility helpers', () => {
     assert.equal(isKokoroVoiceCompatibleWithLang('af_heart', 'es'), false);
     assert.equal(isKokoroVoiceCompatibleWithLang('af_heart', ''), true);
     assert.equal(isKokoroVoiceCompatibleWithLang('zz_none', 'en'), false);
+
+    assert.equal(Object.isFrozen(ESPEAK_VOICE_BY_LANG_PREFIX), true);
+    assert.equal(espeakVoiceForLang('es-MX'), 'es');
+    assert.equal(espeakVoiceForLang('pt_BR'), 'pt-br');
+    assert.equal(espeakVoiceForLang('en'), '');
+    assert.equal(espeakVoiceForLang('de'), '');
+
+    assert.deepEqual(resolveKokoroVoiceAndLang('', ''), { voice: 'af_heart', lang: 'en' });
+    assert.deepEqual(resolveKokoroVoiceAndLang('', 'es-ES'), { voice: 'ef_dora', lang: 'es' });
+    assert.deepEqual(resolveKokoroVoiceAndLang('ef_dora', ''), { voice: 'ef_dora', lang: 'es' });
+    assert.deepEqual(resolveKokoroVoiceAndLang('af_heart', 'fr'), { voice: 'ff_siwis', lang: 'fr' });
+    assert.throws(() => resolveKokoroVoiceAndLang('', 'de'), /does not support "de" offline/);
+    assert.throws(() => resolveKokoroVoiceAndLang('zz_bad', ''), /does not support voice "zz_bad" offline/);
   });
 });
 
@@ -285,6 +301,10 @@ describe('speech transport module boundaries and size guardrails', () => {
       'lib/speech-web-voices.js',
       'lib/speech-web.js',
       'lib/kokoro-catalog.js',
+      'lib/kokoro-chunking.js',
+      'lib/kokoro-audio.js',
+      'lib/kokoro-worker-controller.js',
+      'lib/kokoro-worker.js',
       'lib/browser-neural-cache.js',
       'lib/browser-neural-state.js',
       'lib/browser-neural-worker.js',
@@ -294,5 +314,13 @@ describe('speech transport module boundaries and size guardrails', () => {
       const lines = fs.readFileSync(path.join(UI_JS, rel), 'utf8').trimEnd().split('\n').length;
       assert.ok(lines < 350, `Expected ${rel} to stay below 350 LOC, found ${lines}`);
     }
+
+    const workerSrc = fs.readFileSync(path.join(UI_JS, 'lib/kokoro-worker.js'), 'utf8');
+    const workerLines = workerSrc.trimEnd().split('\n').length;
+    assert.ok(workerLines < 80, `Expected kokoro-worker.js to stay below 80 LOC, found ${workerLines}`);
+    assert.equal(workerSrc.includes('DEFAULT_MODEL_ID'), false);
+    assert.equal(workerSrc.includes('DEFAULT_VOICE_BY_LANG'), false);
+    assert.equal(workerSrc.includes('SUPPORTED_VOICE_PREFIXES'), false);
+    assert.equal(workerSrc.includes('ESPEAK_VOICE_BY_LANG_PREFIX'), false);
   });
 });

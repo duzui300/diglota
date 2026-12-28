@@ -479,16 +479,26 @@ describe('Wave 20B: Parallel eSpeak initialization & checksum integrity (2464231
     assert.ok(espeakSrc.includes('Promise.all'), 'espeak.mjs initialize must fetch assets concurrently');
   });
 
-  it('kokoro-worker.js chunks long text, stitches PCM with 90ms silence, and overlaps eSpeak init', () => {
-    const workerSrc = fs.readFileSync(
-      path.join(ROOT, 'packages/ui/static/js/lib/kokoro-worker.js'),
+  it('kokoro pipeline modules chunk long text, stitch PCM with 90ms silence, and overlap eSpeak init', () => {
+    const audioSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/kokoro-audio.js'),
       'utf8',
     );
-    assert.ok(workerSrc.includes('CHUNK_SILENCE_MS = 90'));
-    assert.ok(workerSrc.includes('stitchAudioChunks'));
-    assert.ok(workerSrc.includes('buildTokenSafePhonemeChunks'));
-    assert.ok(workerSrc.includes('activeEspeakVoice'));
-    assert.ok(workerSrc.includes('preloadEspeak'));
+    const chunkingSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/kokoro-chunking.js'),
+      'utf8',
+    );
+    const controllerSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/lib/kokoro-worker-controller.js'),
+      'utf8',
+    );
+    assert.ok(audioSrc.includes('CHUNK_SILENCE_MS = 90'));
+    assert.ok(audioSrc.includes('stitchAudioChunks'));
+    assert.ok(chunkingSrc.includes('buildTokenSafePhonemeChunks'));
+    assert.ok(controllerSrc.includes('stitchAudioChunks'));
+    assert.ok(controllerSrc.includes('buildTokenSafePhonemeChunks'));
+    assert.ok(controllerSrc.includes('activeEspeakVoice'));
+    assert.ok(controllerSrc.includes('preloadEspeak'));
   });
 });
 
