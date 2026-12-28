@@ -1244,6 +1244,165 @@ process.stdout.write(JSON.stringify(out));
     assert "d'água" in pt_pair.target.tokenize(pt_samples[0])
 
 
+def test_int_rule_non_numeric_fallbacks_python_and_node_parity() -> None:
+    """None/null, booleans, empty strings, and non-finite floats fall back to defaults in Python and JS."""
+    from app.languages.stemmer import _int_rule
+    from app.languages.types import LanguageProfile
+
+    # Direct Python _int_rule checks including non-finite floats.
+    for bad_value in (None, False, True, "", "5", float("nan"), float("inf"), float("-inf")):
+        assert _int_rule(bad_value, 7) == 7
+    assert _int_rule(0, 7) == 0
+    assert _int_rule(4.9, 7) == 4
+
+    invalid_values: list[object] = [None, False, True, ""]
+    batch_pairs: list[dict[str, object]] = []
+    expected_by_pair: dict[str, tuple[LanguageProfile, list[str], list[str]]] = {}
+
+    for idx, bad in enumerate(invalid_values):
+        latin_id = f"en-xlat{idx}"
+        latin_profile = LanguageProfile(
+            code=f"xlat{idx}",
+            name="Synthetic Latin",
+            native_name="Synthetic Latin",
+            script="latin",
+            min_stem_length=3,
+            stemmer=None,
+            stem_rules={
+                "normalize": "fold",
+                "strip_proclitics": ["al"],
+                "min_proclitic_stem": bad,
+                "pre_suffixes": ["ment"],
+                "pre_suffix_min_len": bad,
+                "suffixes": ["ed"],
+                "single_char_suffixes": ["s"],
+                "min_single_char_stem": bad,
+                "min_stem": bad,
+                "min_word_len_for_suffix": bad,
+                "max_len": bad,
+            },
+        )
+        latin_words = [
+            "abcdefgh",  # max_len falls back to 6 -> "abcdef"
+            "bed",       # min_stem falls back to 3 -> "bed" (not "b")
+            "s",         # min_single_char_stem falls back to 1 -> "s" (not "")
+            "ament",     # pre_suffix_min_len falls back to 7 -> "ament" (not "a")
+            "alba",      # min_proclitic_stem falls back to 0 -> uses min_stem=3 -> "alba" (not "ba")
+        ]
+        latin_expected = ["abcdef", "bed", "s", "ament", "alba"]
+        expected_by_pair[latin_id] = (latin_profile, latin_words, latin_expected)
+        batch_pairs.append(
+            {
+                "pairId": latin_id,
+                "pairDict": {
+                    "id": latin_id,
+                    "base": get_profile("en").to_dict(),
+                    "target": latin_profile.to_dict(),
+                },
+                "words": latin_words,
+                "sentences": [],
+            }
+        )
+
+        ko_id = f"en-xko{idx}"
+        ko_profile = LanguageProfile(
+            code=f"xko{idx}",
+            name="Synthetic Hangul",
+            native_name="Synthetic Hangul",
+            script="hangul",
+            min_stem_length=1,
+            stemmer=None,
+            stem_rules={
+                "compound_particles": ["에서"],
+                "min_compound_particle_stem": bad,
+            },
+        )
+        ko_words = ["집에서", "학교에서"]  # min_compound_particle_stem defaults to 2 -> "집에서", "학교"
+        ko_expected = ["집에서", "학교"]
+        expected_by_pair[ko_id] = (ko_profile, ko_words, ko_expected)
+        batch_pairs.append(
+            {
+                "pairId": ko_id,
+                "pairDict": {
+                    "id": ko_id,
+                    "base": get_profile("en").to_dict(),
+                    "target": ko_profile.to_dict(),
+                },
+                "words": ko_words,
+                "sentences": [],
+            }
+        )
+
+    node_out = _run_node_parity_batch({"pairs": batch_pairs})
+    for pair_id, (profile, words, expected) in expected_by_pair.items():
+        py_stems = [profile.stem(w) for w in words]
+        js_stems = node_out["pairs"][pair_id]["stems"]
+        assert py_stems == expected, f"[{pair_id}] PY stems {py_stems!r} != {expected!r}"
+        assert js_stems == py_stems, f"[{pair_id}] JS stems {js_stems!r} != PY {py_stems!r}"
+
+
+def test_kana_godan_ichidan_and_mutated_rules_cache_safety() -> None:
+    """Japanese godan/ichidan conjugations match across runtimes and mutated kana rules never use stale caches."""
+    from app.languages.stemmer import apply_stem_rules
+
+    ja = get_profile("ja")
+    godan_and_ichidan = [
+        ("書く", ["書きます", "書かない", "書かれる", "書かれた", "書かせる"]),
+        ("読む", ["読みます", "読まない", "読まれる"]),
+        ("話す", ["話します", "話さない", "話される"]),
+        ("泳ぐ", ["泳ぎます", "泳がない"]),
+        ("食べる", ["食べます", "食べない", "食べた", "食べませんでした"]),
+        ("起きる", ["起きます", "起きない", "起きた"]),
+    ]
+    words = [w for base, forms in godan_and_ichidan for w in (base, *forms)]
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": "en-ja",
+                    "pairDict": get_pair("en-ja").to_dict(),
+                    "words": words,
+                    "sentences": [],
+                }
+            ]
+        }
+    )
+    js_by_word = dict(zip(words, node_out["pairs"]["en-ja"]["stems"], strict=True))
+    for base, forms in godan_and_ichidan:
+        expected = ja.stem(base)
+        for form in (base, *forms):
+            assert ja.stem(form) == expected, f"PY kana stem mismatch for {form!r} vs {base!r}"
+            assert js_by_word[form] == expected, f"JS kana stem mismatch for {form!r} vs {base!r}"
+
+    # Mutated and ad-hoc kana rule dicts must reflect updates immediately without stale cached sets.
+    ad_hoc_rules: dict[str, object] = {
+        "suffixes": ["ます", "たい", "れる"],
+        "godan_i_row": "きみ",
+        "godan_a_row": "かま",
+        "godan_i_suffixes": ["ます"],
+        "godan_a_suffixes": ["れる"],
+        "godan_a_required_suffixes": ["れる"],
+    }
+    assert apply_stem_rules("書きます", ad_hoc_rules, ja) == "書"
+    assert apply_stem_rules("書きたい", ad_hoc_rules, ja) == "書き"
+    assert apply_stem_rules("書かれる", ad_hoc_rules, ja) == "書"
+    assert apply_stem_rules("食べれる", ad_hoc_rules, ja) == "食べれる"
+
+    # Mutate in-place: add "たい" to godan_i_suffixes.
+    assert isinstance(ad_hoc_rules["godan_i_suffixes"], list)
+    ad_hoc_rules["godan_i_suffixes"].append("たい")
+    assert apply_stem_rules("書きたい", ad_hoc_rules, ja) == "書"
+
+    # Mutate in-place: replace element at same length.
+    ad_hoc_rules["godan_i_suffixes"][1] = "ない"
+    assert apply_stem_rules("書きたい", ad_hoc_rules, ja) == "書き"
+
+    # Reassign key with a new list.
+    ad_hoc_rules["godan_a_required_suffixes"] = []
+    assert apply_stem_rules("食べれる", ad_hoc_rules, ja) == "食べ"
+
+
+
 
 
 

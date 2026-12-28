@@ -7,11 +7,12 @@ identical stems from a single ``LanguageProfile.stem_rules`` definition.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from collections.abc import Callable, Mapping
 from functools import lru_cache
-from typing import Any
+from typing import Any, NamedTuple
 
 from .text import _CONTENT_WORD_SPLIT_RE, _KANJI_CHAR_RE, fold_text
 
@@ -87,7 +88,9 @@ def _normalize_for_stem(
 def _int_rule(value: Any, default: int) -> int:
     if isinstance(value, bool) or value is None:
         return default
-    if isinstance(value, (int, float)):
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
         return int(value)
     return default
 
@@ -230,6 +233,62 @@ def _strip_hangul_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bo
     return text, False
 
 
+class _KanaGodanConfig(NamedTuple):
+    i_row: str
+    a_row: str
+    i_suffixes: frozenset[str]
+    a_suffixes: frozenset[str]
+    a_required: frozenset[str]
+
+
+@lru_cache(maxsize=64)
+def _compile_kana_suffix_set(items: tuple[str, ...]) -> frozenset[str]:
+    return frozenset(items)
+
+
+def _kana_suffix_set(rules: Mapping[str, Any], key: str) -> frozenset[str]:
+    raw = rules.get(key)
+    if isinstance(raw, frozenset):
+        return raw
+    if isinstance(raw, set):
+        return _compile_kana_suffix_set(tuple(sorted(item for item in raw if isinstance(item, str))))
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return frozenset()
+    return _compile_kana_suffix_set(tuple(item for item in raw if isinstance(item, str)))
+
+
+def _get_kana_godan_config(rules: Mapping[str, Any]) -> _KanaGodanConfig:
+    raw_i_row = rules.get("godan_i_row")
+    raw_a_row = rules.get("godan_a_row")
+    return _KanaGodanConfig(
+        i_row=raw_i_row if isinstance(raw_i_row, str) else "",
+        a_row=raw_a_row if isinstance(raw_a_row, str) else "",
+        i_suffixes=_kana_suffix_set(rules, "godan_i_suffixes"),
+        a_suffixes=_kana_suffix_set(rules, "godan_a_suffixes"),
+        a_required=_kana_suffix_set(rules, "godan_a_required_suffixes"),
+    )
+
+
+def _is_valid_kana_candidate(candidate: str) -> bool:
+    return bool(candidate) and (bool(_KANJI_CHAR_RE.search(candidate)) or len(candidate) >= 2)
+
+
+def _trim_kana_godan_row(
+    candidate: str,
+    suffix: str,
+    config: _KanaGodanConfig,
+) -> str | None:
+    rows = (config.i_row if suffix in config.i_suffixes else "") + (
+        config.a_row if suffix in config.a_suffixes else ""
+    )
+    if not rows or len(candidate) < 2 or candidate[-1] not in rows:
+        return None
+    trimmed = candidate[:-1]
+    if _KANJI_CHAR_RE.search(trimmed) or (len(suffix) >= 2 and len(trimmed) >= 2):
+        return trimmed
+    return None
+
+
 def _strip_kana_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bool]:
     if len(text) <= 1:
         return text, False
@@ -237,35 +296,19 @@ def _strip_kana_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bool
     if not isinstance(suffixes, (list, tuple)):
         return text, False
 
-    raw_i_row = rules.get("godan_i_row")
-    godan_i_row = raw_i_row if isinstance(raw_i_row, str) else ""
-    raw_a_row = rules.get("godan_a_row")
-    godan_a_row = raw_a_row if isinstance(raw_a_row, str) else ""
-
-    raw_i_sufs = rules.get("godan_i_suffixes")
-    godan_i_suffixes = set(raw_i_sufs) if isinstance(raw_i_sufs, (list, tuple)) else set()
-    raw_a_sufs = rules.get("godan_a_suffixes")
-    godan_a_suffixes = set(raw_a_sufs) if isinstance(raw_a_sufs, (list, tuple)) else set()
-    raw_a_req = rules.get("godan_a_required_suffixes")
-    godan_a_required = set(raw_a_req) if isinstance(raw_a_req, (list, tuple)) else set()
-
+    config = _get_kana_godan_config(rules)
     for suffix in suffixes:
-        if isinstance(suffix, str) and suffix and text.endswith(suffix):
-            candidate = text[: -len(suffix)]
-            if not (candidate and (_KANJI_CHAR_RE.search(candidate) or len(candidate) >= 2)):
-                continue
-            rows = ""
-            if suffix in godan_i_suffixes:
-                rows += godan_i_row
-            if suffix in godan_a_suffixes:
-                rows += godan_a_row
-            if rows and len(candidate) >= 2 and candidate[-1] in rows:
-                trimmed = candidate[:-1]
-                if _KANJI_CHAR_RE.search(trimmed) or (len(suffix) >= 2 and len(trimmed) >= 2):
-                    return trimmed, True
-            if suffix in godan_a_required:
-                continue
-            return candidate, True
+        if not isinstance(suffix, str) or not suffix or not text.endswith(suffix):
+            continue
+        candidate = text[: -len(suffix)]
+        if not _is_valid_kana_candidate(candidate):
+            continue
+        trimmed = _trim_kana_godan_row(candidate, suffix, config)
+        if trimmed is not None:
+            return trimmed, True
+        if suffix in config.a_required:
+            continue
+        return candidate, True
     return text, False
 
 
@@ -354,14 +397,8 @@ def apply_stem_rules(
     if isinstance(preserve_words, (list, tuple, set, frozenset)) and normalized in preserve_words:
         return normalized
 
-    profile_min_stem = getattr(profile, "min_stem_length", None)
-    fallback_min_stem = (
-        int(profile_min_stem)
-        if isinstance(profile_min_stem, (int, float))
-        and not isinstance(profile_min_stem, bool)
-        and profile_min_stem >= 1
-        else 3
-    )
+    profile_min_stem = _int_rule(getattr(profile, "min_stem_length", None), 0)
+    fallback_min_stem = profile_min_stem if profile_min_stem >= 1 else 3
     min_stem = _int_rule(r.get("min_stem"), fallback_min_stem)
 
     text = _strip_proclitics(normalized, r, min_stem)
