@@ -784,89 +784,155 @@ describe('Queued per-politeness live-region announcer (web & extension)', () => 
     return { polite, assertive };
   }
 
-  it('delivers simultaneous polite messages in FIFO order without drops and deduplicates adjacent duplicates', async () => {
-    for (const [announceFn, resetFn] of [
-      [announce, resetAnnouncer],
-      [extAnnounce, resetExtAnnouncer],
-    ]) {
-      const { polite } = setupLiveDoc();
-      announceFn('Already in library: Duplicate Article', { politeness: 'polite' });
-      announceFn('Already in library: Duplicate Article', { politeness: 'polite' });
-      announceFn('Detected source language fr, but active pair expects English.', { politeness: 'polite' });
-      announceFn('Detected source language fr, but active pair expects English.', { politeness: 'polite' });
-      announceFn('Weaving finished: Story 1', { politeness: 'polite' });
+  function withFakeTimers(fn) {
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    let now = 0;
+    let nextId = 1;
+    const scheduled = new Map();
 
-      await new Promise((r) => setTimeout(r, 260));
-      assert.deepEqual(polite.writes, [
-        'Already in library: Duplicate Article',
-        'Detected source language fr, but active pair expects English.',
-        'Weaving finished: Story 1',
-      ]);
-      resetFn();
-    }
-  });
-
-  it('delivers assertive announcements independently without waiting behind queued polite messages', async () => {
-    const { polite, assertive } = setupLiveDoc();
-    announce('Polite 1', { politeness: 'polite' });
-    announce('Polite 2', { politeness: 'polite' });
-    announce('Polite 3', { politeness: 'polite' });
-    announce('Critical connection error', { politeness: 'assertive' });
-
-    await new Promise((r) => setTimeout(r, 40));
-    assert.deepEqual(assertive.writes, ['Critical connection error']);
-    assert.deepEqual(polite.writes, ['Polite 1']);
-
-    await new Promise((r) => setTimeout(r, 220));
-    assert.deepEqual(polite.writes, ['Polite 1', 'Polite 2', 'Polite 3']);
-  });
-
-  it('bounds the polite queue to 8 pending entries by dropping oldest stale queued messages', async () => {
-    const { polite } = setupLiveDoc();
-    // Message 0 starts flushing immediately; messages 1..10 exceed the 8-item queue cap so 1 & 2 are dropped
-    for (let i = 0; i <= 10; i += 1) {
-      announce(`Job update ${i}`, { politeness: 'polite' });
-    }
-    await new Promise((r) => setTimeout(r, 750));
-    assert.equal(polite.writes.length, 9);
-    assert.equal(polite.writes[0], 'Job update 0');
-    assert.equal(polite.writes[1], 'Job update 3');
-    assert.equal(polite.writes[8], 'Job update 10');
-  });
-
-  it('delivers all simultaneous multi-job polite transitions from popup-jobs.js without dropping earlier notices', async () => {
-    const { polite } = setupLiveDoc();
-    const store = createPopupStore();
-    const jobsList = createMockElement('div', 'jobs-list');
-    const jobsSection = createMockElement('section', 'jobs-section');
-    const doc = {
-      querySelector: (sel) => (sel === '#jobs-list' ? jobsList : sel === '#jobs-section' ? jobsSection : null),
-      querySelectorAll: () => [],
+    globalThis.setTimeout = (cb, delay = 0, ...args) => {
+      const id = nextId++;
+      const due = now + Math.max(0, Number(delay) || 0);
+      scheduled.set(id, { id, due, cb, args });
+      return id;
     };
-    const feedback = createPopupFeedback({ doc, store, announceImpl: extAnnounce });
-    const jobsCtrl = createPopupJobsController({
-      store,
-      feedback,
-      doc,
-      sendBg: async () => ({ ok: true }),
+    globalThis.clearTimeout = (id) => {
+      scheduled.delete(id);
+    };
+
+    const advanceBy = (ms) => {
+      const target = now + ms;
+      while (scheduled.size > 0) {
+        let next = null;
+        for (const entry of scheduled.values()) {
+          if (entry.due <= target && (!next || entry.due < next.due || (entry.due === next.due && entry.id < next.id))) {
+            next = entry;
+          }
+        }
+        if (!next) break;
+        scheduled.delete(next.id);
+        now = next.due;
+        next.cb(...next.args);
+      }
+      now = target;
+    };
+
+    const drainAll = (maxSteps = 200) => {
+      let steps = 0;
+      while (scheduled.size > 0) {
+        if (++steps > maxSteps) throw new Error(`drainAll exceeded ${maxSteps} timer steps`);
+        let next = null;
+        for (const entry of scheduled.values()) {
+          if (!next || entry.due < next.due || (entry.due === next.due && entry.id < next.id)) {
+            next = entry;
+          }
+        }
+        scheduled.delete(next.id);
+        now = next.due;
+        next.cb(...next.args);
+      }
+    };
+
+    try {
+      return fn({ advanceBy, drainAll });
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
+  }
+
+  it('delivers simultaneous polite messages in FIFO order without drops and deduplicates adjacent duplicates', () => {
+    withFakeTimers(({ drainAll }) => {
+      for (const [announceFn, resetFn] of [
+        [announce, resetAnnouncer],
+        [extAnnounce, resetExtAnnouncer],
+      ]) {
+        const { polite } = setupLiveDoc();
+        announceFn('Already in library: Duplicate Article', { politeness: 'polite' });
+        announceFn('Already in library: Duplicate Article', { politeness: 'polite' });
+        announceFn('Detected source language fr, but active pair expects English.', { politeness: 'polite' });
+        announceFn('Detected source language fr, but active pair expects English.', { politeness: 'polite' });
+        announceFn('Weaving finished: Story 1', { politeness: 'polite' });
+
+        drainAll();
+        assert.deepEqual(polite.writes, [
+          'Already in library: Duplicate Article',
+          'Detected source language fr, but active pair expects English.',
+          'Weaving finished: Story 1',
+        ]);
+        resetFn();
+      }
     });
+  });
 
-    store.setJobs([
-      { id: 'j1', title: 'Alpha', status: 'running' },
-      { id: 'j2', title: 'Beta', status: 'running' },
-    ]);
-    jobsCtrl.renderJobs();
+  it('delivers assertive announcements independently without waiting behind queued polite messages', () => {
+    withFakeTimers(({ advanceBy, drainAll }) => {
+      const { polite, assertive } = setupLiveDoc();
+      announce('Polite 1', { politeness: 'polite' });
+      announce('Polite 2', { politeness: 'polite' });
+      announce('Polite 3', { politeness: 'polite' });
+      announce('Critical connection error', { politeness: 'assertive' });
 
-    // Both jobs finish in the same poll tick
-    store.setJobs([
-      { id: 'j1', title: 'Alpha', status: 'done', slug: 'alpha' },
-      { id: 'j2', title: 'Beta', status: 'done', slug: 'beta' },
-    ]);
-    jobsCtrl.renderJobs();
+      advanceBy(20);
+      assert.deepEqual(assertive.writes, ['Critical connection error']);
+      assert.deepEqual(polite.writes, ['Polite 1']);
 
-    await new Promise((r) => setTimeout(r, 180));
-    assert.equal(polite.writes.length, 2);
-    assert.match(polite.writes[0], /Alpha/);
-    assert.match(polite.writes[1], /Beta/);
+      drainAll();
+      assert.deepEqual(polite.writes, ['Polite 1', 'Polite 2', 'Polite 3']);
+    });
+  });
+
+  it('bounds the polite queue to 8 pending entries by dropping oldest stale queued messages', () => {
+    withFakeTimers(({ drainAll }) => {
+      const { polite } = setupLiveDoc();
+      // Message 0 starts flushing immediately; messages 1..10 exceed the 8-item queue cap so 1 & 2 are dropped
+      for (let i = 0; i <= 10; i += 1) {
+        announce(`Job update ${i}`, { politeness: 'polite' });
+      }
+      drainAll();
+      assert.equal(polite.writes.length, 9);
+      assert.equal(polite.writes[0], 'Job update 0');
+      assert.equal(polite.writes[1], 'Job update 3');
+      assert.equal(polite.writes[8], 'Job update 10');
+    });
+  });
+
+  it('delivers all simultaneous multi-job polite transitions from popup-jobs.js without dropping earlier notices', () => {
+    withFakeTimers(({ drainAll }) => {
+      const { polite } = setupLiveDoc();
+      const store = createPopupStore();
+      const jobsList = createMockElement('div', 'jobs-list');
+      const jobsSection = createMockElement('section', 'jobs-section');
+      const doc = {
+        querySelector: (sel) => (sel === '#jobs-list' ? jobsList : sel === '#jobs-section' ? jobsSection : null),
+        querySelectorAll: () => [],
+      };
+      const feedback = createPopupFeedback({ doc, store, announceImpl: extAnnounce });
+      const jobsCtrl = createPopupJobsController({
+        store,
+        feedback,
+        doc,
+        sendBg: async () => ({ ok: true }),
+      });
+
+      store.setJobs([
+        { id: 'j1', title: 'Alpha', status: 'running' },
+        { id: 'j2', title: 'Beta', status: 'running' },
+      ]);
+      jobsCtrl.renderJobs();
+
+      // Both jobs finish in the same poll tick
+      store.setJobs([
+        { id: 'j1', title: 'Alpha', status: 'done', slug: 'alpha' },
+        { id: 'j2', title: 'Beta', status: 'done', slug: 'beta' },
+      ]);
+      jobsCtrl.renderJobs();
+
+      drainAll();
+      assert.equal(polite.writes.length, 2);
+      assert.match(polite.writes[0], /Alpha/);
+      assert.match(polite.writes[1], /Beta/);
+    });
   });
 });
