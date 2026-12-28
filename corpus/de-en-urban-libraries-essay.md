@@ -7,7 +7,7 @@
 - **Language Pair:** de-en
 - **Register:** essay
 - **Level:** B1
-- **English:** about 65% (Dense)
+- **English:** about 75% (Dense)
 - **Weave:** Mixed, as it reads best
 
 # Warum Stadtteilbibliotheken heute unverzichtbar sind

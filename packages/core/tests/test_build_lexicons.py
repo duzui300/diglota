@@ -263,6 +263,7 @@ def test_iter_seed_entries_and_source_labels(monkeypatch: pytest.MonkeyPatch) ->
         "en-ko": [("물", "물", "noun", "water"), ("집", "집", "noun", "house")],
     }
     monkeypatch.setattr(build_lexicons, "SEED_LEXICONS", synthetic)
+    monkeypatch.setattr(build_lexicons, "COMPOSED_SEED_LEXICONS", {})
 
     # Direct seed
     assert build_lexicons._seed_source_label("en-es") == "diglota-core-seed"
@@ -283,6 +284,16 @@ def test_iter_seed_entries_and_source_labels(monkeypatch: pytest.MonkeyPatch) ->
     ko_ja = list(build_lexicons.iter_seed_entries("ko-ja"))
     # "水" comes from reverse ja-ko and is deduplicated when pivot also produces it; "家" comes from pivot.
     assert [row[0] for row in ko_ja] == ["水", "家"]
+
+    # Direct composed seed overrides take priority over reverse/pivot synthesis
+    monkeypatch.setattr(
+        build_lexicons,
+        "COMPOSED_SEED_LEXICONS",
+        {"ko-ja": [("が", "が", "part", "주격 조사"), ("水", "水", "noun", "물 (직접)")]},
+    )
+    ko_ja_override = list(build_lexicons.iter_seed_entries("ko-ja"))
+    assert [row[0] for row in ko_ja_override] == ["が", "水", "家"]
+    assert ko_ja_override[1][3] == "물 (직접)"
 
     # Pivot-only non-English pair (es-fr from en-es + en-fr)
     assert build_lexicons._seed_source_label("es-fr") == "diglota-pivot-seed:en"

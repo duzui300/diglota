@@ -7,6 +7,7 @@
 - **Language Pair:** zh-ja
 - **Register:** essay
 - **Level:** B1
+- **Proficiency:** JLPT N3
 - **Japanese:** about 72% (Dense)
 - **Weave:** Mixed, as it reads best
 
