@@ -4,7 +4,22 @@ import { foldForCompare } from '../../lib/language-tokenize.js';
 const EDGE_PUNCT_RE = /^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu;
 const APOSTROPHE_RE = /[\u2018\u2019\u02BC]/g;
 const LATIN_SCRIPT_RE = /\p{Script=Latin}/u;
+const ARABIC_COMBINING_MARKS_RE = /(?<=\p{Script=Arabic})\p{M}+/gu;
 const PINYIN_TONE_DIGIT_RE = /(?<=\p{Script=Latin})[1-5](?![0-9])/gu;
+
+function foldOptionalExactMarks(text, pair) {
+  let out = String(text ?? '');
+  if (!out) return '';
+  const code = String(pair?.target?.code || '').toLowerCase();
+  const script = String(pair?.target?.script || '').toLowerCase();
+  if (script === 'arabic' || code === 'ar' || /\p{Script=Arabic}/u.test(out)) {
+    out = out.replace(ARABIC_COMBINING_MARKS_RE, '');
+  }
+  if (code === 'ru') {
+    out = out.replace(/ё/g, 'е');
+  }
+  return out;
+}
 
 export function normalizeProduceAnswer(value) {
   return String(value ?? '')
@@ -64,10 +79,15 @@ export function evaluateProduceAnswer(answer, card, pair = null, options = null)
   const normSurface = normalizeProduceAnswer(expectedSurface);
   const normReading = normalizeProduceAnswer(card?.reading);
 
+  const exactAnswer = foldOptionalExactMarks(normAnswer, activePair);
+  const exactTerm = foldOptionalExactMarks(normTerm, activePair);
+  const exactLemma = foldOptionalExactMarks(normLemma, activePair);
+  const exactSurface = foldOptionalExactMarks(normSurface, activePair);
+
   if (
-    normAnswer === normTerm
-    || (Boolean(normLemma) && normAnswer === normLemma)
-    || (Boolean(normSurface) && normAnswer === normSurface)
+    exactAnswer === exactTerm
+    || (Boolean(exactLemma) && exactAnswer === exactLemma)
+    || (Boolean(exactSurface) && exactAnswer === exactSurface)
   ) {
     return { kind: 'exact' };
   }
