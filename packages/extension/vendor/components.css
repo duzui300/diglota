@@ -285,20 +285,23 @@ fieldset.field {
 .job-error-detail { white-space: pre-wrap; word-break: break-word; }
 .job-recovery-actions { gap: 8px; }
 
+.diag-region {
+  max-height: 220px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.diag-region:focus-visible {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+}
 .diag-items {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 220px;
-  overflow: auto;
   display: grid;
   gap: 6px;
-  border-radius: var(--radius-sm);
   overflow-wrap: anywhere;
-}
-.diag-items:focus-visible {
-  outline: 2px solid var(--focus-line);
-  outline-offset: 2px;
 }
 .diag-item {
   padding: 6px 8px;
@@ -357,6 +360,11 @@ bdi,
     color: HighlightText;
     border-color: Highlight;
     forced-color-adjust: none;
+  }
+  .choice.active:focus-visible,
+  .chips .choice.active:focus-visible,
+  .btn.primary:focus-visible {
+    outline-color: Highlight;
   }
   .choice.active *,
   .choice.active .choice-code,

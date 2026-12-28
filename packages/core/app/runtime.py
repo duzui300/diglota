@@ -10,7 +10,7 @@ from typing import Any
 from .config import Settings
 from .deck_view_cache import DeckViewCache
 from .glossary import Glossary
-from .glossary_cache import GlossaryCache
+from .glossary.cache import GlossaryCache
 from .ingest import ImportSource
 from .jobs import Job, JobManager
 from .languages import (
@@ -19,7 +19,8 @@ from .languages import (
     set_ja_lexicons_dir,
     set_zh_lexicons_dir,
 )
-from .lexicon import LexiconManager
+from .languages.segmenters import set_default_han_vocab_provider
+from .lexicon import LexiconManager, make_han_vocab_provider
 from .library import Library
 from .llm import LLMClient
 from .model_registry import ModelRegistry
@@ -70,6 +71,7 @@ class App:
                 set_zh_lexicons_dir(settings.lexicons_dir)
             if any(settings.lexicons_dir.glob("*-ja.db")):
                 set_ja_lexicons_dir(settings.lexicons_dir)
+            set_default_han_vocab_provider(make_han_vocab_provider(settings.lexicons_dir))
         self.lexicons = LexiconManager(settings.lexicons_dir, settings.user_lexicons_dir)
         self.weave_cache = _WeaveCache(self.store)
 

@@ -14,106 +14,93 @@ from .types import (
     union_word_patterns,
 )
 
-EN_ES_AMBIGUOUS = frozenset("no a me he son as has sea da la di mi si an".split())
+EN_ES_AMBIGUOUS = frozenset("no a me he son as has sea".split())
 
 EN_FR_AMBIGUOUS = frozenset(
     "a an on or as me son par pour art air fin plan point "
-    "simple general real possible impossible important culture history".split()
+    "simple general possible impossible important culture".split()
 )
 
 ES_FR_AMBIGUOUS = frozenset(
     "a de en entre la le les me ni que se si son te tu un bien mal fin plan "
-    "real simple general social total final natural local central normal "
-    "original material cultural capital animal hotel base art air par sur".split()
+    "simple general social total final local central normal "
+    "original capital animal hotel base par sur".split()
 )
 
 EN_DE_AMBIGUOUS = frozenset(
     "in an am so man hand land arm war was hat art all name ring gold wind kind "
     "plan ball bank film hotel text park sport system problem model material "
-    "normal real simple global digital solar warm winter bus start stop".split()
+    "normal real global digital solar warm winter bus start stop".split()
 )
 
 DE_ES_AMBIGUOUS = frozenset(
-    "a es da mal tu dar bar bus plan hotel film park sport material normal real "
-    "global digital solar local central social total final natural original "
-    "cultural capital animal ideal metal moral formal legal fatal vital "
-    "universal national international motor doctor autor humor radio piano "
+    "es da mal tu bar bus plan hotel film material normal real "
+    "global digital solar total final original "
+    "ideal moral formal legal fatal vital "
+    "universal motor autor humor radio piano "
     "arena drama cafe sofa pasta pizza taxi club chef".split()
 )
 
 DE_FR_AMBIGUOUS = frozenset(
-    "a an des du es mal ton bon art bar bus plan hotel film park sport chef "
+    "an des du mal ton bon art bar bus plan hotel film sport chef "
     "club taxi cafe sofa radio piano base code mode note rose route suite zone "
-    "normal global digital local central social total final original capital "
-    "animal ideal metal moral legal fatal vital national international nation "
-    "station region religion version vision mission passion position solution "
-    "tradition information situation minute moment element document instrument "
-    "argument talent patient client agent accent concert salon orange olive "
+    "normal global digital total final original "
+    "ideal moral legal fatal vital national international nation "
+    "station region religion version vision mission passion position "
+    "tradition information situation minute moment element instrument "
+    "argument talent patient agent salon orange olive "
     "banane tomate chance service tour".split()
 )
 
 EN_IT_AMBIGUOUS = frozenset(
-    "a in no me non per come via piano pasta pizza opera tempo solo duo trio "
-    "radio hotel bar bus taxi film sport gas bar tone note base mode code "
-    "data area idea drama arena studio video audio extra ultra".split()
+    "a in no me come via piano pasta pizza opera tempo solo duo trio "
+    "radio hotel bar bus taxi film sport gas note base "
+    "data area idea arena studio video audio extra ultra".split()
 )
 
 ES_IT_AMBIGUOUS = frozenset(
-    "a con da de di e en in la le lo ma me mi ni no o per se si su te ti tra "
-    "un una uno bene male solo come dove quando quanto tutto tutta altro altra "
-    "casa mano mundo mondo tempo anno giorno notte vita cosa parte caso punto "
-    "modo forma arte musica storia cultura idea problema sistema modello base".split()
+    "a con da e la le lo me mi no o se si su te ti un una uno solo "
+    "casa mano cosa parte caso punto modo forma arte musica cultura "
+    "idea problema sistema base".split()
 )
 
 FR_IT_AMBIGUOUS = frozenset(
-    "a de di en il in la le ma me mi ne ni non o on par per se si su ta te "
-    "tu un une una bene bien mal solo piano opera tempo studio radio hotel "
-    "bar bus taxi film sport base mode note zone rose route suite art air".split()
+    "a il la le ma me ne non se si te tu un solo piano opera tempo studio "
+    "radio hotel bar bus taxi film sport base note rose".split()
 )
 
 DE_IT_AMBIGUOUS = frozenset(
-    "in da di ma so per solo piano pasta pizza opera tempo radio hotel bar "
-    "bus taxi film sport bank park warm winter data area idea drama arena "
-    "studio video audio extra ultra base mode note tone".split()
+    "in da solo piano pasta pizza tempo radio hotel bar "
+    "bus taxi film sport arena studio video audio extra ultra base note".split()
 )
 
 EN_PT_AMBIGUOUS = frozenset(
-    "a em in no me se da do de os as um uma ou por para com sem ser ter "
-    "ver dar ir vir bar bus hotel film park sport radio piano drama arena "
-    "area idea data base mode code note tone real simple normal local total "
-    "final natural central social animal capital hospital material".split()
+    "a no me do as bar hotel radio piano drama arena area data base "
+    "real normal local total final natural central social animal capital "
+    "hospital material".split()
 )
 
 ES_PT_AMBIGUOUS = frozenset(
-    "a al ante bajo con contra de desde durante en entre hacia hasta para "
-    "por segun sin sobre tras y e o u ni que quien cual como cuando donde "
-    "si no mas menos muy ya bien mal todo toda todos todas otro otra mismo "
-    "misma cada algo nada ser estar tener ter haber hacer fazer poder querer "
-    "saber ver dar ir vir casa vida tiempo tempo mundo dia noite mano parte "
-    "cosa coisa caso forma modo punto lugar grupo nombre numero nuevo grande".split()
+    "a ante contra de desde durante e entre para por sobre o que como "
+    "no mas menos mal todo toda todos todas cada algo nada ser estar "
+    "poder querer saber ver dar ir casa vida mundo dia parte caso forma "
+    "modo lugar grupo numero grande".split()
 )
 
 FR_PT_AMBIGUOUS = frozenset(
-    "a de du en et la le les ma me mes mon ne ni non ou par pour que qui "
-    "sa se ses si son sur ta te tes ton tu un une bien mal fin plan point "
-    "real simple general social total final natural local central normal "
-    "original material cultural capital animal hotel base art air bar bus "
-    "film sport radio piano drama arena area idea".split()
+    "a de la mal me mes ou que se te tu general social total final local "
+    "central normal original capital animal hotel base bar radio piano".split()
 )
 
 DE_PT_AMBIGUOUS = frozenset(
-    "a da de em in no so um bar bus hotel film park sport radio piano drama "
-    "arena area idea base mode code note real normal global digital local "
-    "central social total final natural original cultural capital animal "
-    "ideal metal moral formal legal fatal vital motor doctor autor humor".split()
+    "da so um bar hotel radio piano drama arena base real normal global "
+    "digital total final original ideal moral formal legal fatal vital "
+    "motor autor humor".split()
 )
 
 IT_PT_AMBIGUOUS = frozenset(
-    "a com con da de di do e em in la le lo ma me mi na ne ni no o os ou "
-    "para per por se si su te ti um un una bene mal solo come como dove "
-    "quando quanto tutto tudo altro outro casa vida vita tempo anno ano "
-    "dia giorno notte noite parte cosa coisa caso modo forma punto ponto "
-    "arte musica cultura storia historia idea problema sistema modello base".split()
+    "a da e la me o se te solo quando quanto casa tempo parte caso modo "
+    "forma arte musica cultura problema sistema base".split()
 )
 
 EN_SUFFIXES_FOR_FR: tuple[str, ...] = ("ing", "ough", "ness", "ship", "ight", "ould")

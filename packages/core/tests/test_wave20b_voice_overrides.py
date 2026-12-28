@@ -16,18 +16,18 @@ def test_parse_tts_voices_supports_provider_scoped_and_legacy_flat() -> None:
         }
     )
     assert scoped == {
-        "browser_neural": {"en-es": {"target": "ef_dora", "base": "af_heart"}},
-        "openai": {"en-es": {"target": "nova"}},
+        "browser_neural": {"es": "ef_dora", "en": "af_heart"},
+        "openai": {"es": "nova"},
     }
 
     legacy = parse_tts_voices({"EN-ES": {"target": "nova", "base": "alloy"}})
-    assert legacy == {"en-es": {"target": "nova", "base": "alloy"}}
+    assert legacy == {"browser": {"es": "nova", "en": "alloy"}}
 
     migrated = parse_tts_voices(
         json.dumps({"en-es": {"target": "nova", "base": "alloy"}}),
         default_provider="openai",
     )
-    assert migrated == {"openai": {"en-es": {"target": "nova", "base": "alloy"}}}
+    assert migrated == {"openai": {"es": "nova", "en": "alloy"}}
 
 
 def test_parse_tts_voices_by_provider_always_returns_provider_buckets() -> None:
@@ -35,15 +35,15 @@ def test_parse_tts_voices_by_provider_always_returns_provider_buckets() -> None:
         {"en-es": {"target": "ef_dora"}},
         default_provider="browser_neural",
     )
-    assert from_legacy == {"browser_neural": {"en-es": {"target": "ef_dora"}}}
+    assert from_legacy == {"browser_neural": {"es": "ef_dora"}}
 
     from_scoped = parse_tts_voices_by_provider(
         {"browser": {"en-de": {"target": "de-natural"}}, "kokoro": {"en-es": {"target": "ef_dora"}}},
         default_provider="openai",
     )
     assert from_scoped == {
-        "browser": {"en-de": {"target": "de-natural"}},
-        "kokoro": {"en-es": {"target": "ef_dora"}},
+        "browser": {"de": "de-natural"},
+        "kokoro": {"es": "ef_dora"},
     }
 
 

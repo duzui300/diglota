@@ -17,6 +17,7 @@ from ..languages import (
     script_predicate,
 )
 from ..languages.pairs import EN_ES_AMBIGUOUS
+from ..languages.segmenters import HanVocabProvider, HanVocabSet, split_han_unit
 from .inline import _BOLD_RE as _BOLD_RE
 from .inline import (
     _HAN_PUNCT_SPLIT_RE,
@@ -148,15 +149,15 @@ def _merge_kanji_okurigana(parts: list[str], is_cjk: Callable[[str], bool]) -> l
     return out
 
 
-def _split_han_overlap_runs(unit: str) -> list[str]:
-    """Split unspaced Han-overlap prose at CJK punctuation and exclusive-kana transitions."""
+def _split_han_overlap_runs(unit: str, *, vocab: HanVocabSet | HanVocabProvider | None = None) -> list[str]:
+    """Split unspaced Han-overlap prose at punctuation, kana transitions, and Han lexicons."""
     is_cjk = script_predicate("cjk")
     raw_parts = _HAN_PUNCT_SPLIT_RE.split(unit)
     runs: list[str] = []
     for i in range(0, len(raw_parts), 2):
-        chunk = raw_parts[i] + (raw_parts[i + 1] if i + 1 < len(raw_parts) else "")
-        if chunk:
-            runs.extend(_merge_kanji_okurigana(_split_script_runs(chunk, is_pure_kana, is_cjk), is_cjk))
+        if chunk := raw_parts[i] + (raw_parts[i + 1] if i + 1 < len(raw_parts) else ""):
+            merged = _merge_kanji_okurigana(_split_script_runs(chunk, is_pure_kana, is_cjk), is_cjk)
+            runs.extend(p for m in merged for p in split_han_unit(m, vocab=vocab))
     return runs
 
 
@@ -203,7 +204,7 @@ def _split_units(text: str, pair: LanguagePair) -> list[str]:
         if unit.isspace() or _PLACEHOLDER_RE.fullmatch(unit):
             out.append(unit)
         elif han_overlap:
-            out.extend(_split_han_overlap_runs(unit))
+            out.extend(_split_han_overlap_runs(unit, vocab=getattr(pair.segmenter, "vocab_provider", None)))
         else:
             out.extend(_split_script_runs(unit, is_target, is_base))
     return out

@@ -13,7 +13,17 @@ import {
   statusInfo,
 } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { activeReadingAids, baseName, foldForCompare, getLanguagePair, targetName, targetTextAttrs } from '../lib/language.js';
+import {
+  activeReadingAids,
+  baseName,
+  baseTextAttrs,
+  contextTextAttrs,
+  foldForCompare,
+  getLanguagePair,
+  readingTextAttrs,
+  targetName,
+  targetTextAttrs,
+} from '../lib/language.js';
 import { resolveReadingAidKind } from '../lib/markdown.js';
 import { cardsShellHtml, dueText, leechBadgeHtml } from './study-tabs.js';
 
@@ -54,21 +64,32 @@ export function cardEditAidFields(card, aids = activeReadingAids()) {
   const fields = [];
   const wantsReading = aidIds.has('furigana')
     || aidIds.has('pinyin')
-    || targetAids.some((aid) => aid.kind === 'ruby' && aid.id !== 'hanja')
+    || aidIds.has('tashkeel')
+    || targetAids.some((aid) => (aid.kind === 'ruby' || aid.kind === 'inline') && aid.id !== 'hanja')
     || hasValue('reading');
   if (wantsReading) {
+    const isTashkeel = aidIds.has('tashkeel');
     const readingLabel = aidIds.has('pinyin')
       ? 'Pinyin reading'
       : aidIds.has('furigana')
         ? 'Reading (furigana)'
-        : 'Reading';
-    const readingPlaceholder = aidIds.has('pinyin') ? 'Pinyin with tone marks' : 'Reading (hiragana, pinyin…)';
+        : isTashkeel
+          ? 'Transliteration'
+          : 'Reading';
+    const readingPlaceholder = aidIds.has('pinyin')
+      ? 'Pinyin with tone marks'
+      : isTashkeel
+        ? 'Latin transliteration (e.g. kitāb)'
+        : 'Reading (hiragana, pinyin…)';
+    const readingAttrs = isTashkeel
+      ? readingTextAttrs(card?.reading || '')
+      : readingTextAttrs(card?.reading || '');
     fields.push({
       name: 'reading',
       label: readingLabel,
       value: card?.reading || '',
       placeholder: readingPlaceholder,
-      attrs: targetTextAttrs(),
+      attrs: readingAttrs,
     });
   }
 
@@ -122,16 +143,16 @@ export function cardEditRowHtml(card, aids = activeReadingAids()) {
     <form class="deck-edit-form" data-edit-form="${id}">
       <div class="deck-edit-grid">
         <div class="deck-edit-field"><label for="edit-gloss-${id}">Gloss</label>
-          <input type="text" id="edit-gloss-${id}" name="gloss" value="${escapeHtml(card.gloss || '')}" placeholder="Meaning in ${escapeHtml(baseName())}"></div>
+          <input type="text" id="edit-gloss-${id}" name="gloss" ${baseTextAttrs()} value="${escapeHtml(card.gloss || '')}" placeholder="Meaning in ${escapeHtml(baseName())}"></div>
         <div class="deck-edit-field"><label for="edit-pos-${id}">Part of speech</label>
           <input type="text" id="edit-pos-${id}" name="pos" value="${escapeHtml(card.pos || '')}" placeholder="noun, verb, phrase…"></div>
       </div>
       <div class="deck-edit-grid">${aidInputsHtml}
       </div>
       <div class="deck-edit-field"><label for="edit-context-${id}">Context sentence</label>
-        <input type="text" id="edit-context-${id}" name="context" ${targetTextAttrs()} value="${escapeHtml(card.context || '')}" placeholder="Example sentence"></div>
+        <input type="text" id="edit-context-${id}" name="context" ${contextTextAttrs()} value="${escapeHtml(card.context || '')}" placeholder="Example sentence"></div>
       <div class="deck-edit-field"><label for="edit-note-${id}">Note</label>
-        <input type="text" id="edit-note-${id}" name="note" value="${escapeHtml(card.note || '')}" placeholder="Grammar or study note"></div>
+        <input type="text" id="edit-note-${id}" name="note" ${baseTextAttrs()} value="${escapeHtml(card.note || '')}" placeholder="Grammar or study note"></div>
       <div class="deck-edit-actions">
         <button type="button" class="btn ghost sm" data-edit-cancel="${id}">Cancel</button>
         <button type="submit" class="btn primary sm" data-edit-save="${id}">Save</button>
@@ -144,7 +165,7 @@ export function deckAidChipsHtml(card, pair = null) {
   const p = pair || getLanguagePair();
   const readingKind = card?.reading ? resolveReadingAidKind(card.reading, p) : '';
   return [
-    card?.reading ? `<span class="deck-aid aid-${escapeHtml(readingKind)}" ${targetTextAttrs(p)}>${escapeHtml(card.reading)}</span>` : '',
+    card?.reading ? `<span class="deck-aid aid-${escapeHtml(readingKind)}" ${readingTextAttrs(card.reading, p)}>${escapeHtml(card.reading)}</span>` : '',
     card?.hanja ? `<span class="deck-aid aid-hanja" lang="zh-Hant">${escapeHtml(card.hanja)}</span>` : '',
     card?.ipa ? `<span class="deck-aid deck-aid-ipa aid-ipa">${escapeHtml(card.ipa)}</span>` : '',
   ].filter(Boolean).join('');
@@ -170,10 +191,10 @@ export function cardRowHtml(card) {
       ${card.pronunciation_note ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>` : ''}
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
         <span ${targetTextAttrs()}>${escapeHtml(lemma)}</span></div>` : ''}
-      ${card.context ? `<div class="deck-context" ${targetTextAttrs()}>${escapeHtml(card.context)}</div>` : ''}
-      ${card.note ? `<div class="deck-note">Note: ${escapeHtml(card.note)}</div>` : ''}
+      ${card.context ? `<div class="deck-context" ${contextTextAttrs()}>${escapeHtml(card.context)}</div>` : ''}
+      ${card.note ? `<div class="deck-note" ${baseTextAttrs()}>Note: ${escapeHtml(card.note)}</div>` : ''}
     </div>
-    <div class="deck-gloss">${escapeHtml(card.gloss || 'no gloss')}</div>
+    <div class="deck-gloss" ${baseTextAttrs()}>${escapeHtml(card.gloss || 'no gloss')}</div>
     <div class="deck-when" title="${escapeHtml(card.due_at || '')}">
       <span class="${due.late ? 'is-late' : ''}">${escapeHtml(due.text)}</span>
       <div class="small muted">${reviews}${lapses}</div>
@@ -196,6 +217,10 @@ export function cardRowHtml(card) {
 function renderStageChips() {
   const host = $('#cards-stages');
   if (!host) return;
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const focusedStage = activeEl && typeof host.contains === 'function' && host.contains(activeEl)
+    ? (activeEl.dataset?.stage || null)
+    : null;
   const stages = Object.fromEntries(STAGE_ORDER.map(([key]) => [key, 0]));
   if (cardsState.stages) {
     STAGE_ORDER.forEach(([key]) => { stages[key] = Number(cardsState.stages[key] || 0); });
@@ -221,6 +246,14 @@ function renderStageChips() {
     syncToggleGroup($$('[data-stage]', host), button);
     fetchCardsPage({ resetOffset: true });
   }));
+  if (focusedStage) {
+    const restoreTarget = $$('[data-stage]', host).find((btn) => btn.dataset?.stage === focusedStage)
+      || $('[data-stage="all"]', host)
+      || $('[data-stage]', host);
+    if (restoreTarget && typeof restoreTarget.focus === 'function') {
+      restoreTarget.focus();
+    }
+  }
 }
 
 function restorePaginationFocus(host, preferredDirection) {

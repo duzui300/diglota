@@ -12,12 +12,14 @@ import {
   DEFAULT_BROWSER_NEURAL_MODEL,
   KOKORO_BROWSER_VOICES,
   isKokoroLangSupported,
+  isRemoteKokoroLangSupported,
 } from './kokoro-catalog.js';
 import {
   baseCode,
   getLanguagePair,
   getVoiceOverride,
   getVoiceOverrides,
+  normalizeLangCode,
   setActiveVoiceProvider,
   setVoiceOverrides,
   targetCode,
@@ -222,12 +224,28 @@ export function useNeuralTts() {
   return typeof fetch === 'function';
 }
 
+function resolveRoleLang(role, effectivePair) {
+  if (role === 'base') return baseCode(effectivePair);
+  if (role === 'target' || !role) return targetCode(effectivePair);
+  const normRole = normalizeLangCode(role);
+  const baseNorm = normalizeLangCode(baseCode(effectivePair));
+  const targetNorm = normalizeLangCode(targetCode(effectivePair));
+  if (normRole === baseNorm) return baseCode(effectivePair);
+  if (normRole === targetNorm) return targetCode(effectivePair);
+  return normRole || targetCode(effectivePair);
+}
+
 export function isNeuralRoleSupported(role = 'target', pair = null) {
   if (!useNeuralTts()) return false;
-  if (ttsConfig.provider !== 'browser_neural') return true;
   const effectivePair = currentPair(pair);
-  const lang = role === 'base' ? baseCode(effectivePair) : targetCode(effectivePair);
-  return isKokoroLangSupported(lang);
+  const lang = resolveRoleLang(role, effectivePair);
+  if (ttsConfig.provider === 'browser_neural') {
+    return isKokoroLangSupported(lang);
+  }
+  if (ttsConfig.provider === 'kokoro') {
+    return isRemoteKokoroLangSupported(lang, ttsConfig.remoteVoices);
+  }
+  return true;
 }
 
 export function effectiveProviderForRole(role = 'target', pair = null, providerOrConfig = null) {
@@ -245,8 +263,18 @@ export function effectiveProviderForRole(role = 'target', pair = null, providerO
   }
   if (provider === 'browser_neural') {
     const effectivePair = currentPair(pair);
-    const lang = role === 'base' ? baseCode(effectivePair) : targetCode(effectivePair);
+    const lang = resolveRoleLang(role, effectivePair);
     return isKokoroLangSupported(lang) ? 'browser_neural' : 'browser';
+  }
+  if (provider === 'kokoro') {
+    const effectivePair = currentPair(pair);
+    const lang = resolveRoleLang(role, effectivePair);
+    const voices = isObj && Array.isArray(providerOrConfig.remoteVoices)
+      ? providerOrConfig.remoteVoices
+      : (isObj && Array.isArray(providerOrConfig.voices)
+        ? providerOrConfig.voices
+        : (ttsConfig.provider === 'kokoro' ? ttsConfig.remoteVoices : []));
+    return isRemoteKokoroLangSupported(lang, voices) ? 'kokoro' : 'browser';
   }
   return provider;
 }
@@ -352,8 +380,10 @@ export function cancelNeuralSpeech({ audio = true } = {}) {
 export function prefetchKey(text, role, _rateMultiplier = 1.0, pair = null) {
   const effectivePair = currentPair(pair);
   const roleKey = resolveSpeakRole(text, role, effectivePair);
-  const voice = getVoiceOverride(roleKey, effectivePair.id, ttsConfig.provider);
-  return `${ttsConfig.provider}|${ttsConfig.base_url || ''}|${ttsConfig.model || ''}|${effectivePair.id || ''}|${roleKey}|${voice}|1.00|${text}`;
+  const lang = normalizeLangCode(roleKey === 'base' ? baseCode(effectivePair) : targetCode(effectivePair));
+  const effProvider = effectiveProviderForRole(roleKey, effectivePair);
+  const voice = getVoiceOverride(roleKey, effectivePair, effProvider);
+  return `${effProvider}|${ttsConfig.base_url || ''}|${ttsConfig.model || ''}|${lang}|${voice}|1.00|${text}`;
 }
 
 export function hasCachedTtsAudio(text, role, rateMultiplier = 1.0, pair = null) {
@@ -460,7 +490,7 @@ export async function fetchTtsAudioUrl(text, role, rateMultiplier = 1.0, { slot 
     return existing.promise;
   }
 
-  const voice = getVoiceOverride(roleKey, effectivePair.id, ttsConfig.provider) || undefined;
+  const voice = getVoiceOverride(roleKey, effectivePair, ttsConfig.provider) || undefined;
   const lang = roleKey === 'base' ? baseCode(effectivePair) : targetCode(effectivePair);
   const generation = cacheGeneration;
   const controller = startTtsController(slot);

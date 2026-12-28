@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .common import LanguagePairInfo, LanguageProfileInfo
 
-TTSVoicesMap = dict[str, dict[str, dict[str, str]]] | dict[str, dict[str, str]]
+TTSVoicesMap = dict[str, dict[str, str]] | dict[str, dict[str, dict[str, str]]]
 
 
 class SettingsBody(BaseModel):

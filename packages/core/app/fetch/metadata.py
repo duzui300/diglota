@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from .dom import _clean_text, _Node, _TreeBuilder
@@ -74,12 +76,87 @@ def _find_canonical(root: _Node) -> str | None:
     return None
 
 
-def _find_lang(root: _Node) -> str | None:
-    for node in root.find_all({"html"}):
-        lang = (node.attrs.get("lang") or node.attrs.get("xml:lang") or "").strip()
-        if lang:
-            return lang
+_LANG_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+_PLACEHOLDER_LANGS = frozenset({"und", "zxx", "mul", "auto", "none", "unknown"})
+
+
+def _normalize_meta_lang(raw: str | None) -> str | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    first = raw.split(",")[0].split(";")[0].strip().replace("_", "-")
+    if not first or not _LANG_TAG_RE.match(first):
+        return None
+    if first.split("-")[0].lower() in _PLACEHOLDER_LANGS:
+        return None
+    return first
+
+
+def _find_meta_lang(root: _Node) -> str | None:
+    http_equiv_lang: str | None = None
+    for meta in root.find_all({"meta"}):
+        prop = meta.attrs.get("property", "").strip().lower()
+        name = meta.attrs.get("name", "").strip().lower()
+        if prop == "og:locale" or name == "og:locale":
+            normalized = _normalize_meta_lang(meta.attrs.get("content"))
+            if normalized:
+                return normalized
+        if http_equiv_lang is None and meta.attrs.get("http-equiv", "").strip().lower() == "content-language":
+            http_equiv_lang = _normalize_meta_lang(meta.attrs.get("content"))
+    return http_equiv_lang
+
+
+def _extract_jsonld_lang_value(raw: Any) -> str | None:
+    if isinstance(raw, str):
+        return _normalize_meta_lang(raw)
+    if isinstance(raw, dict):
+        for key in ("alternateName", "name", "@id"):
+            val = _normalize_meta_lang(raw.get(key))
+            if val:
+                return val
+        return None
+    if isinstance(raw, list):
+        for item in raw:
+            val = _extract_jsonld_lang_value(item)
+            if val:
+                return val
     return None
+
+
+def _iter_jsonld_dicts(node: Any) -> Iterable[dict[str, Any]]:
+    if isinstance(node, dict):
+        yield node
+        graph = node.get("@graph")
+        if isinstance(graph, list):
+            for item in graph:
+                yield from _iter_jsonld_dicts(item)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_jsonld_dicts(item)
+
+
+def _find_jsonld_lang(json_ld_blocks: list[str] | None) -> str | None:
+    if not json_ld_blocks:
+        return None
+    for raw in json_ld_blocks:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        for obj in _iter_jsonld_dicts(parsed):
+            lang = _extract_jsonld_lang_value(obj.get("inLanguage"))
+            if lang:
+                return lang
+    return None
+
+
+def _find_lang(root: _Node, json_ld_blocks: list[str] | None = None) -> str | None:
+    for node in root.find_all({"html"}):
+        raw_lang = (node.attrs.get("lang") or node.attrs.get("xml:lang") or "").strip()
+        if raw_lang:
+            normalized = _normalize_meta_lang(raw_lang)
+            if normalized:
+                return normalized
+    return _find_meta_lang(root) or _find_jsonld_lang(json_ld_blocks)
 
 
 def _page_title(root: _Node, title_text: str | None = None) -> str | None:

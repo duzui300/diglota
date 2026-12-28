@@ -20,6 +20,7 @@ import {
   MAX_TITLE_CHARS,
   MAX_URL_CHARS,
   MIN_SOURCE_WORDS,
+  validateImportInputValues,
   validatePreflightInputValues,
 } from '../../packages/ui/static/js/lib/import-view-models.js';
 import { buildShareWarnings as shareModalBuildShareWarnings } from '../../packages/ui/static/js/modals/share-modal.js';
@@ -253,10 +254,87 @@ describe('Pure import view-model builders', () => {
     assert.equal(okLink.url, 'https://a.test');
     assert.equal(okLink.title, 'My Title');
   });
+
+  it('validates file mode inputs alongside link and paste modes in validateImportInputValues', () => {
+    const missingFile = validateImportInputValues('file', { text: '   ' });
+    assert.equal(missingFile.ok, false);
+    assert.equal(missingFile.field, 'file');
+    assert.match(missingFile.message, /Drop or choose an \.epub, \.txt, or \.md file first\./);
+
+    const oversizedFile = validateImportInputValues('file', { text: 'x'.repeat(MAX_TEXT_CHARS + 1) });
+    assert.equal(oversizedFile.ok, false);
+    assert.equal(oversizedFile.field, 'file');
+    assert.match(oversizedFile.message, /Selected text is too long/);
+    assert.match(oversizedFile.message, /500,000/);
+
+    const flaggedLongChapter = validateImportInputValues('file', {
+      text: 'word '.repeat(MIN_SOURCE_WORDS),
+      isChapterTooLong: true,
+    });
+    assert.equal(flaggedLongChapter.ok, false);
+    assert.equal(flaggedLongChapter.field, 'file');
+    assert.match(flaggedLongChapter.message, /Selected text is too long/);
+
+    const shortWithPicker = validateImportInputValues('file', {
+      text: 'word '.repeat(20),
+      hasChapterPicker: true,
+    });
+    assert.equal(shortWithPicker.ok, false);
+    assert.equal(shortWithPicker.field, 'file');
+    assert.equal(shortWithPicker.message, `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick another chapter.`);
+
+    const shortWithoutPicker = validateImportInputValues('file', {
+      text: 'word '.repeat(20),
+      hasChapterPicker: false,
+    });
+    assert.equal(shortWithoutPicker.ok, false);
+    assert.equal(shortWithoutPicker.field, 'file');
+    assert.equal(shortWithoutPicker.message, `Selected file has fewer than ${MIN_SOURCE_WORDS} words. Choose a longer file.`);
+
+    const shortByWords = validateImportInputValues('file', {
+      text: 'short',
+      words: MIN_SOURCE_WORDS - 1,
+      hasChapterPicker: true,
+    });
+    assert.equal(shortByWords.ok, false);
+    assert.equal(shortByWords.field, 'file');
+    assert.match(shortByWords.message, /Pick another chapter\./);
+
+    const validCjkByFlag = validateImportInputValues('file', {
+      text: '日本語の文章です。',
+      isChapterTooShort: false,
+      title: '  My Chapter  ',
+    });
+    assert.equal(validCjkByFlag.ok, true);
+    assert.equal(validCjkByFlag.isLink, false);
+    assert.equal(validCjkByFlag.url, '');
+    assert.equal(validCjkByFlag.text, '日本語の文章です。');
+    assert.equal(validCjkByFlag.title, 'My Chapter');
+    assert.equal(validCjkByFlag.sourceUrl, '');
+
+    const oversizedTitle = validateImportInputValues('file', {
+      text: 'word '.repeat(MIN_SOURCE_WORDS),
+      title: 'T'.repeat(MAX_TITLE_CHARS + 1),
+    });
+    assert.equal(oversizedTitle.ok, false);
+    assert.equal(oversizedTitle.field, 'title');
+    assert.match(oversizedTitle.message, /Title is too long/);
+
+    const okPaste = validateImportInputValues('paste', {
+      text: '  Hello world  ',
+      title: '  Note  ',
+      sourceUrl: '  https://example.com/post  ',
+    });
+    assert.equal(okPaste.ok, true);
+    assert.equal(okPaste.isLink, false);
+    assert.equal(okPaste.text, 'Hello world');
+    assert.equal(okPaste.title, 'Note');
+    assert.equal(okPaste.sourceUrl, 'https://example.com/post');
+  });
 });
 
 describe('Explicit onSwitchPair callback flow and stale request cancellation', () => {
-  it('routes preflight mismatch switch through import-modal onSwitchPair and recovers focus to #import-pair-select', async () => {
+  it('routes preflight mismatch switch through import-modal onSwitchPair and recovers focus to #import-pair-base', async () => {
     hydrateLanguage({ active: 'en-es', pairs: [EN_ES, FR_ES] });
     const prevDoc = globalThis.document;
     const prevWin = globalThis.window;
@@ -265,7 +343,9 @@ describe('Explicit onSwitchPair callback flow and stale request cancellation', (
     const wayLink = makeNode('button', { dataset: { way: 'link' } });
     const wayFile = makeNode('button', { dataset: { way: 'file' } });
     const wayPaste = makeNode('button', { dataset: { way: 'paste' } });
-    const pairSelect = makeNode('select', { id: 'import-pair-select', value: 'en-es' });
+    const pairBase = makeNode('select', { id: 'import-pair-base', value: 'en', dataset: { current: 'en' } });
+    const pairTarget = makeNode('select', { id: 'import-pair-target', value: 'es', dataset: { current: 'es' } });
+    const pairSwap = makeNode('button', { id: 'import-pair-swap' });
     const linkHost = makeNode('div', { id: 'import-link-preflight' });
     let mismatchBtn = null;
     Object.defineProperty(linkHost, 'innerHTML', {
@@ -284,7 +364,9 @@ describe('Explicit onSwitchPair callback flow and stale request cancellation', (
       '#modal-body': makeNode('div', { id: 'modal-body' }),
       '#modal-close': makeNode('button', { id: 'modal-close' }),
       '#import-form': makeNode('div', { id: 'import-form' }),
-      '#import-pair-select': pairSelect,
+      '#import-pair-base': pairBase,
+      '#import-pair-target': pairTarget,
+      '#import-pair-swap': pairSwap,
       '#import-controls-host': makeNode('div', { id: 'import-controls-host' }),
       '#import-link-fields': makeNode('div', { id: 'import-link-fields' }),
       '#import-file-fields': makeNode('div', { id: 'import-file-fields', hidden: true }),
@@ -354,9 +436,10 @@ describe('Explicit onSwitchPair callback flow and stale request cancellation', (
       await mismatchBtn.trigger('click');
       await new Promise((r) => setTimeout(r, 15));
       assert.deepEqual(pairPosts, ['fr-es']);
-      assert.equal(pairSelect.value, 'fr-es');
-      assert.equal(pairSelect.dataset.switchSource, undefined);
-      assert.ok(pairSelect.focusedCount >= 1, 'focus should return to #import-pair-select after preflight switch');
+      assert.equal(pairBase.value, 'fr');
+      assert.equal(pairTarget.value, 'es');
+      assert.equal(pairBase.dataset.switchSource, undefined);
+      assert.ok(pairBase.focusedCount >= 1, 'focus should return to #import-pair-base after preflight switch');
       assert.ok(inspectCalls >= 2, 'link preflight should re-inspect after pair switch');
     } finally {
       globalThis.document = prevDoc;

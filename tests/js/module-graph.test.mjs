@@ -179,6 +179,28 @@ describe('packages/ui/static/js static ES module graph', () => {
     ]);
   });
 
+  it('decouples selection-bar.js onto popover-shell.js with acyclic popover component boundaries', () => {
+    const graph = buildUiModuleGraph();
+    const selectionBarDeps = graph.get('components/selection-bar.js') || [];
+    assert.ok(selectionBarDeps.includes('components/popover-shell.js'));
+    assert.ok(!selectionBarDeps.includes('components/lookup-popover.js'));
+    assert.ok(!selectionBarDeps.includes('components/lookup-entry-view.js'));
+    assert.ok(!selectionBarDeps.includes('components/popover-save.js'));
+
+    const shellDeps = graph.get('components/popover-shell.js') || [];
+    assert.deepEqual(
+      shellDeps.filter((dep) => dep.startsWith('components/')),
+      [],
+      'popover-shell.js must remain a leaf component module',
+    );
+
+    const saveDeps = graph.get('components/popover-save.js') || [];
+    assert.ok(!saveDeps.includes('components/lookup-popover.js'));
+
+    const entryViewDeps = graph.get('components/lookup-entry-view.js') || [];
+    assert.ok(!entryViewDeps.includes('components/lookup-popover.js'));
+  });
+
   it('detects injected cycles and upward edges in synthetic graphs', () => {
     const cyclic = new Map([
       ['lib/a.js', ['lib/b.js']],

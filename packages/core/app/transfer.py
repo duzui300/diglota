@@ -198,7 +198,8 @@ def lesson_markdown(article: Article) -> str:
     for block in article.blocks:
         if block.kind == "h":
             depth = min(max(block.level or 3, 1), 6)
-            lines.append(f"{'#' * depth} {block.plain.strip()}")
+            heading_text = "".join(_span_markup(s, target_lang=target_lang) for s in block.spans).strip()
+            lines.append(f"{'#' * depth} {heading_text}")
         elif block.kind == "byline":
             lines.append(block.plain.strip())
         elif block.kind == "date":

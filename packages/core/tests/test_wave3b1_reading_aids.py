@@ -226,7 +226,7 @@ def test_schema_v5_to_v6_migration_preserves_words_and_cards(tmp_path: Path) -> 
         assert cards[0]["pronunciation_note"] == "Long initial o sound"
 
         # Glossary absorbs reading aids from deck rows
-        g = glossary.Glossary(pair=get_pair("en-ja")).build([], store.list_words(language_pair="en-ja"))
+        g = glossary.build_glossary(get_pair("en-ja"), [], store.list_words(language_pair="en-ja"))
         entry = g.lookup("商店街")
         assert entry is not None
         assert entry.reading == "しょうてんがい"
@@ -391,7 +391,7 @@ def test_korean_hanja_routed_to_hanja_in_focus_pairs_glossary_and_api(tmp_path: 
     assert by_term["경제"].to_dict().get("hanja") == "經濟"
     assert "reading" not in by_term["경제"].to_dict()
 
-    g = glossary.Glossary(pair=en_ko).build([article], [])
+    g = glossary.build_glossary(en_ko, [article], [])
     entry = g.lookup("경제")
     assert entry is not None
     assert entry.hanja == "經濟"

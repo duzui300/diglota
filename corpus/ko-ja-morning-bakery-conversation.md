@@ -7,7 +7,8 @@
 - **Language Pair:** ko-ja
 - **Register:** conversation
 - **Level:** A1
-- **Japanese:** about 32% (Gentle)
+- **Proficiency:** JLPT N5
+- **Japanese:** about 17% (Gentle)
 - **Weave:** Mixed, as it reads best
 
 # 모퉁이 빵집의 아침 인사

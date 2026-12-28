@@ -122,7 +122,9 @@ function createImportModalHarness(fetchHandler) {
     '#import-title-error': createNode('p', { id: 'import-title-error', hidden: true }),
     '#import-source-url': createNode('input', { id: 'import-source-url' }),
     '#import-source-url-error': createNode('p', { id: 'import-source-url-error', hidden: true }),
-    '#import-pair-select': createNode('select', { id: 'import-pair-select', value: 'en-es' }),
+    '#import-pair-base': createNode('select', { id: 'import-pair-base', value: 'en' }),
+    '#import-pair-target': createNode('select', { id: 'import-pair-target', value: 'es' }),
+    '#import-pair-swap': createNode('button', { id: 'import-pair-swap' }),
     '#import-go': createNode('button', { id: 'import-go' }),
     '#import-job': createNode('div', { id: 'import-job' }),
   };

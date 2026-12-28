@@ -1,12 +1,12 @@
 """Offline lexicon quality assurance and CI gate.
 
-Validates all 42 compiled ``lexicons/*.db`` SQLite databases for:
+Validates all compiled ``lexicons/*.db`` SQLite databases (110 directed pairs) for:
 - Presence, SQLite schema v2, and minimum entry count (>= 500 per DB)
-- Total ``lexicons/`` size under 10 MB
+- Total ``lexicons/`` size under 25 MB
 - Canonical POS tag compliance across all entries
-- Zero wrong-POS-only entries across all 29 English-pivoted databases
+- Zero wrong-POS-only entries across all English-pivoted databases
 - Standalone ``LexiconManager.lookup`` content-token hit rate >= 85% on
-  starter lessons across all 7 ``BUILTIN_PAIRS``
+  starter lessons across all ``BUILTIN_PAIRS``
 - Seed-to-database build synchronization
 
 Pass ``--strict`` in CI to fail with exit code 1 on any violation.
@@ -49,10 +49,14 @@ MIN_PIVOTED_HIT_RATES: dict[str, float] = {
     "zh": 0.60,
     "ja": 0.40,
     "ko": 0.42,
+    "it": 0.55,
+    "pt": 0.55,
+    "ru": 0.50,
+    "ar": 0.45,
 }
-LATIN_TARGET_LANGS: frozenset[str] = frozenset({"en", "es", "fr", "de"})
+LATIN_TARGET_LANGS: frozenset[str] = frozenset({"en", "es", "fr", "de", "it", "pt"})
 _FULLWIDTH_DELIM_RE = re.compile(r"[（）；]")
-MAX_TOTAL_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_TOTAL_BYTES = 25 * 1024 * 1024  # 25 MB across all 110 directed pair DBs
 
 
 @dataclass
@@ -489,8 +493,9 @@ def main(argv: list[str] | None = None) -> int:
 
     min_count = min(report.entry_counts.values()) if report.entry_counts else 0
     max_count = max(report.entry_counts.values()) if report.entry_counts else 0
+    expected_total = len(build_lexicons.DEFAULT_PAIRS)
     print(
-        f"LEXICONS: {report.db_count}/42 DBs, "
+        f"LEXICONS: {report.db_count}/{expected_total} DBs, "
         f"entries min={min_count} max={max_count}, "
         f"total size={report.total_bytes / (1024 * 1024):.2f} MB, "
         f"wrong-POS pivoted={len(report.wrong_pos_entries)}"
@@ -507,7 +512,10 @@ def main(argv: list[str] | None = None) -> int:
             for err in report.errors:
                 print(f"  - {err}")
             return 1
-        print("STRICT LEXICON QA PASSED: all 42 DBs, POS parity, hit rates, and build sync are valid.")
+        print(
+            f"STRICT LEXICON QA PASSED: all {expected_total} DBs, POS parity, "
+            "hit rates, and build sync are valid."
+        )
     return 0
 
 

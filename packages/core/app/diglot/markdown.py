@@ -230,14 +230,9 @@ def _handle_heading(state: _ArticleParseState, depth: int, text: str) -> None:
     state.section = "body"
     if state.day and state.day.lower() in low:
         return
-    heading_text, heading_anns = _extract_annotations(_clean(text).strip())
-    state.body.append(
-        Block(
-            kind="h",
-            level=depth,
-            spans=[Span(lang=state.resolved_pair.base.code, text=heading_text, annotations=heading_anns)],
-        )
-    )
+    spans = parse_spans(text.strip(), pair=state.resolved_pair)
+    if spans:
+        state.body.append(Block(kind="h", level=depth, spans=spans))
 
 
 def _handle_anchor_line(state: _ArticleParseState, line: str, stripped: str) -> None:

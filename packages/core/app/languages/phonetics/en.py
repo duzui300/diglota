@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
+from ._g2p_common import make_ipa_transcriber, match_prefix_table, transcribe_phrase
 from .en_data import load_en_ipa_table
-from .ipa import normalize_ipa
 
-_EN_WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?'?")
-_EN_NON_LATIN_RE = re.compile(r"[^\x00-\x7f'’“”\"—–…·-]")
+EN_WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?'?")
+EN_NON_LATIN_RE = re.compile(r"[^\x00-\x7f'’“”\"—–…·-]")
+_EN_WORD_RE = EN_WORD_RE
+_EN_NON_LATIN_RE = EN_NON_LATIN_RE
 
 # Proper nouns missing from CMUdict whose English pronunciation is non-obvious under generic G2P.
 _EN_PROPER_NOUN_IPA: dict[str, str] = {
@@ -91,6 +92,26 @@ def _is_plausible_english_word(word: str) -> bool:
     return True
 
 
+_EN_FRONT_SOFTENING: dict[str, tuple[str, str]] = {"c": ("s", "k"), "g": ("dʒ", "ɡ")}
+
+
+def _transcribe_en_g2p_single(word: str, i: int, n: int, nxt: str) -> str:
+    ch = word[i]
+    if ch in _EN_VOWELS:
+        # Silent-e lengthening (VCe at end of word)
+        if i + 2 == n - 1 and nxt not in _EN_VOWELS and word[i + 2] == "e":
+            return _EN_LONG_VOWEL[ch]
+        return "j" if (ch == "y" and i == 0) else _EN_SHORT_VOWEL[ch]
+    if ch in _EN_FRONT_SOFTENING:
+        soft, hard = _EN_FRONT_SOFTENING[ch]
+        return soft if nxt in "eiy" else hard
+    return _EN_SIMPLE_CONS.get(ch, ch)
+
+
+def _is_en_silent_final_e(word: str, i: int, n: int) -> bool:
+    return i == n - 1 and word[i] == "e" and i >= 2 and any(c in _EN_VOWELS for c in word[:i])
+
+
 def _english_g2p_fallback(word: str) -> str | None:
     """Deterministic broad General American G2P fallback for regular OOV English words."""
     if not _is_plausible_english_word(word):
@@ -99,45 +120,21 @@ def _english_g2p_fallback(word: str) -> str | None:
     out: list[str] = []
     i = 0
     while i < n:
-        ch = word[i]
-        rem = word[i:]
-        nxt = word[i + 1] if i + 1 < n else ""
-        # Silent final e after consonant (when word already has a vowel)
-        if i == n - 1 and ch == "e" and i >= 2 and any(c in _EN_VOWELS for c in word[:i]):
+        if _is_en_silent_final_e(word, i, n):
             break
-        # Initial silent k/w in kn-/wr-
+        rem = word[i:]
         if i == 0 and rem.startswith(("kn", "wr")):
-            out.append("n" if ch == "k" else "ɹ")
+            out.append("n" if word[i] == "k" else "ɹ")
             i += 2
             continue
-        matched = False
-        for seq, ipa in _EN_G2P_MULTI:
-            if rem.startswith(seq):
-                out.append(ipa)
-                i += len(seq)
-                matched = True
-                break
-        if matched:
+        multi = match_prefix_table(rem, _EN_G2P_MULTI)
+        if multi is not None:
+            out.append(multi[0])
+            i += multi[1]
             continue
-        if nxt == ch and ch not in _EN_VOWELS:
-            i += 1
-            continue
-        if ch in _EN_VOWELS:
-            # Silent-e lengthening (VCe at end of word)
-            if i + 2 == n - 1 and nxt not in _EN_VOWELS and word[i + 2] == "e":
-                out.append(_EN_LONG_VOWEL[ch])
-            elif ch == "y" and i == 0:
-                out.append("j")
-            else:
-                out.append(_EN_SHORT_VOWEL[ch])
-            i += 1
-            continue
-        if ch == "c":
-            out.append("s" if nxt in "eiy" else "k")
-        elif ch == "g":
-            out.append("dʒ" if nxt in "eiy" else "ɡ")
-        else:
-            out.append(_EN_SIMPLE_CONS.get(ch, ch))
+        nxt = word[i + 1] if i + 1 < n else ""
+        if nxt != word[i] or word[i] in _EN_VOWELS:
+            out.append(_transcribe_en_g2p_single(word, i, n, nxt))
         i += 1
     return "".join(out) or None
 
@@ -267,6 +264,21 @@ def _lookup_derivational(word: str, table: dict[str, str]) -> str | None:
     return None
 
 
+def _lookup_possessive(
+    normalized: str,
+    table: dict[str, str],
+    *,
+    allow_fallback: bool,
+) -> tuple[str | None, bool]:
+    """Handle possessive forms: residents' -> residents, friend's -> friend + s-allomorph."""
+    if normalized.endswith("'") and len(normalized) > 1:
+        return _lookup_english_word(normalized[:-1], table, allow_fallback=allow_fallback), True
+    if normalized.endswith("'s") and len(normalized) > 2:
+        base = _lookup_english_word(normalized[:-2], table, allow_fallback=allow_fallback)
+        return (_append_s_allomorph(base) if base else None), True
+    return None, False
+
+
 def _lookup_english_word(
     word: str,
     table: dict[str, str],
@@ -274,17 +286,13 @@ def _lookup_english_word(
     allow_fallback: bool = True,
 ) -> str | None:
     normalized = word.replace("’", "'")
-    if normalized in table:
-        return table[normalized]
-    if normalized in _EN_PROPER_NOUN_IPA:
-        return _EN_PROPER_NOUN_IPA[normalized]
+    direct = table.get(normalized) or _EN_PROPER_NOUN_IPA.get(normalized)
+    if direct is not None:
+        return direct
 
-    # Possessive forms: residents' -> residents, friend's -> friend + s-allomorph
-    if normalized.endswith("'") and len(normalized) > 1:
-        return _lookup_english_word(normalized[:-1], table, allow_fallback=allow_fallback)
-    if normalized.endswith("'s") and len(normalized) > 2:
-        base = _lookup_english_word(normalized[:-2], table, allow_fallback=allow_fallback)
-        return _append_s_allomorph(base) if base else None
+    possessive, is_possessive = _lookup_possessive(normalized, table, allow_fallback=allow_fallback)
+    if is_possessive:
+        return possessive
 
     morph = (
         _lookup_s_inflection(normalized, table)
@@ -292,28 +300,16 @@ def _lookup_english_word(
         or _lookup_ing_inflection(normalized, table)
         or _lookup_derivational(normalized, table)
     )
-    if morph:
+    if morph or not allow_fallback:
         return morph
-
-    if allow_fallback:
-        return (
-            _lookup_prefix(normalized, table)
-            or _lookup_compound(normalized, table)
-            or _english_g2p_fallback(normalized)
-        )
-    return None
+    return (
+        _lookup_prefix(normalized, table)
+        or _lookup_compound(normalized, table)
+        or _english_g2p_fallback(normalized)
+    )
 
 
-def _english_to_raw_ipa(text: str | None) -> str | None:
-    """Transcribe an English word or phrase into raw ``/.../`` General American IPA."""
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _EN_NON_LATIN_RE.search(normalized):
-        return None
-    words = _EN_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
+def _transcribe_english_words(words: list[str]) -> list[str] | None:
     table = load_en_ipa_table()
     transcribed: list[str] = []
     for word in words:
@@ -321,14 +317,25 @@ def _english_to_raw_ipa(text: str | None) -> str | None:
         if not ipa:
             return None
         transcribed.append(ipa)
-    return f"/{' '.join(transcribed)}/"
+    return transcribed
 
 
-def english_to_ipa(text: str | None) -> str | None:
-    """Return normalized General American ``/.../`` IPA for English words and phrases.
+def _english_to_raw_ipa(text: str | None) -> str | None:
+    """Transcribe an English word or phrase into raw ``/.../`` General American IPA."""
+    return transcribe_phrase(
+        text,
+        non_script_re=EN_NON_LATIN_RE,
+        word_re=EN_WORD_RE,
+        transcribe_words=_transcribe_english_words,
+    )
 
-    Uses the offline CMUdict table first, then morphological/compound analysis
-    and a deterministic G2P fallback; returns ``None`` for non-Latin or invalid input.
-    """
-    raw = _english_to_raw_ipa(text)
-    return normalize_ipa(raw) if raw else None
+
+english_to_ipa = make_ipa_transcriber(
+    _english_to_raw_ipa,
+    name="english_to_ipa",
+    doc=(
+        "Return normalized General American ``/.../`` IPA for English words and phrases.\n\n"
+        "Uses the offline CMUdict table first, then morphological/compound analysis\n"
+        "and a deterministic G2P fallback; returns ``None`` for non-Latin or invalid input."
+    ),
+)

@@ -7,6 +7,7 @@
 - **Language Pair:** zh-ja
 - **Register:** conversation
 - **Level:** A1
+- **Proficiency:** JLPT N5
 - **Japanese:** about 12% (Gentle)
 - **Weave:** Mixed, as it reads best
 

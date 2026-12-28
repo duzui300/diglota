@@ -30,6 +30,17 @@ const KOKORO_LANG_DEFAULTS = Object.freeze({
   hi: 'hf_alpha',
 });
 
+export const KOKORO_REMOTE_LANG_DEFAULTS = Object.freeze({
+  en: 'af_heart',
+  es: 'ef_dora',
+  fr: 'ff_siwis',
+  ja: 'jf_alpha',
+  zh: 'zf_xiaobei',
+  it: 'if_sara',
+  pt: 'pf_dora',
+  hi: 'hf_alpha',
+});
+
 const KOKORO_BROWSER_VOICE_PREFIXES = new Set([
   'af', 'am', 'bf', 'bm',
   'ef', 'em', 'ff', 'fm', 'hf', 'hm', 'if', 'im', 'pf', 'pm',
@@ -69,9 +80,66 @@ export function isKokoroLangSupported(lang) {
   return Boolean(defaultKokoroVoiceForLang(lang));
 }
 
+export function isRemoteKokoroLangSupported(lang, remoteVoices = []) {
+  const code = normalizeKokoroLangCode(lang);
+  if (!code) return false;
+  if (KOKORO_REMOTE_LANG_DEFAULTS[code]) return true;
+  if (Array.isArray(remoteVoices) && remoteVoices.length) {
+    for (const voice of remoteVoices) {
+      if (!voice || typeof voice !== 'object') continue;
+      const vid = String(voice.id || voice.name || '').trim();
+      if (!vid) continue;
+      const vLang = normalizeKokoroLangCode(voice.lang || voice.language || voice.locale);
+      if (vLang && vLang === code) return true;
+    }
+  }
+  return false;
+}
+
+export const ESPEAK_VOICE_BY_LANG_PREFIX = Object.freeze({
+  es: 'es',
+  fr: 'fr',
+  hi: 'hi',
+  it: 'it',
+  pt: 'pt-br',
+});
+
 export function isKokoroVoiceCompatibleWithLang(voice, lang) {
   if (!isKokoroBrowserVoiceSupported(voice)) return false;
   const code = normalizeKokoroLangCode(lang);
   if (!code) return true;
   return kokoroVoiceLang(voice) === code;
+}
+
+export function espeakVoiceForLang(langCode) {
+  const code = normalizeKokoroLangCode(langCode);
+  return (code && ESPEAK_VOICE_BY_LANG_PREFIX[code]) || '';
+}
+
+export function resolveKokoroVoiceAndLang(rawVoice, rawLang) {
+  const requestedVoice = String(rawVoice || '').trim();
+  const requestedLang = normalizeKokoroLangCode(rawLang);
+  if (requestedLang && !defaultKokoroVoiceForLang(requestedLang)) {
+    throw new Error(
+      `Browser Neural (Kokoro) does not support "${requestedLang}" offline. `
+      + 'Use English, Spanish, French, Hindi, Italian, or Portuguese voices, '
+      + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
+    );
+  }
+  if (!requestedVoice) {
+    const voice = defaultKokoroVoiceForLang(requestedLang) || 'af_heart';
+    return { voice, lang: requestedLang || kokoroVoiceLang(voice) };
+  }
+  if (!isKokoroBrowserVoiceSupported(requestedVoice)) {
+    throw new Error(
+      `Browser Neural (Kokoro) does not support voice "${requestedVoice}" offline. `
+      + 'Use English, Spanish, French, Hindi, Italian, or Portuguese voices, '
+      + 'or switch to Browser Web Speech or Kokoro-FastAPI for other languages.',
+    );
+  }
+  const voiceLang = kokoroVoiceLang(requestedVoice);
+  if (requestedLang && voiceLang !== requestedLang) {
+    return { voice: defaultKokoroVoiceForLang(requestedLang), lang: requestedLang };
+  }
+  return { voice: requestedVoice, lang: requestedLang || voiceLang };
 }

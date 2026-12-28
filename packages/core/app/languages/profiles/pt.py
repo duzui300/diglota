@@ -5,7 +5,14 @@ from __future__ import annotations
 from ..types import LanguageProfile, ReadingAid
 
 PT_ACCENTS = frozenset("áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ")
-PT_WORD_PATTERN = r"[A-Za-zÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç]+"
+PT_WORD_PATTERN = r"[A-Za-zÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç]+(?:['’-][A-Za-zÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç]+)*"
+
+_PT_PROCLITICS = ("d'",)
+
+_PT_CLITICS = (
+    "-lhes", "-nos", "-vos", "-los", "-las", "-lhe",
+    "-se", "-me", "-te", "-lo", "-la", "-os", "-as", "-o", "-a",
+)
 
 _PT_IRREGULARS: dict[str, str] = {
     "ser": "ser", "sou": "ser", "es": "ser", "somos": "ser", "sao": "ser", "era": "ser", "eram": "ser", "foi": "ser", "fui": "ser", "foram": "ser", "fomos": "ser", "seja": "ser", "sejam": "ser", "sido": "ser",
@@ -25,6 +32,7 @@ _PT_IRREGULARS: dict[str, str] = {
     "escrever": "escrev", "escrito": "escrev", "escrita": "escrev",
     "abrir": "abr", "aberto": "abr", "aberta": "abr",
     "cobrir": "cobr", "coberto": "cobr", "coberta": "cobr",
+    "paes": "pao", "caes": "cao",
 }
 
 _PT_SUFFIXES = (
@@ -33,12 +41,16 @@ _PT_SUFFIXES = (
     "aria", "eria", "iria", "aram", "eram", "iram", "avao", "avam", "ando", "endo", "indo",
     "amos", "emos", "imos", "aste", "este", "iste", "ados", "adas", "idos", "idas",
     "ava", "iam", "ias", "ado", "ada", "ido", "ida", "ara", "era", "ira",
-    "oes", "aes", "aos", "ais", "eis", "ois",
+    "oes", "aes", "aos", "ais", "eis", "ois", "uis",
+    "ao", "al", "el", "il", "ol", "ul", "is", "ei",
     "ar", "er", "ir", "es", "os", "as", "am", "em", "o", "a", "e", "s",
 )
 
 _PT_STEM_RULES = {
     "normalize": "fold",
+    "strip_proclitics": list(_PT_PROCLITICS),
+    "pre_suffixes": list(_PT_CLITICS),
+    "pre_suffix_min_len": 4,
     "irregulars": dict(_PT_IRREGULARS),
     "suffixes": list(_PT_SUFFIXES),
     "post_suffix_replacements": [["qu", "c"], ["gu", "g"]],

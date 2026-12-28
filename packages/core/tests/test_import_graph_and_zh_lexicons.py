@@ -165,20 +165,41 @@ def test_zero_top_level_cycles_and_zero_config_languages_runtime_cycles() -> Non
     assert top_level_sccs == [], f"Unexpected top-level import cycles: {top_level_sccs}"
 
     runtime_sccs = _strongly_connected_components(_build_import_graph(include_deferred=True))
-    config_or_languages_sccs = [
-        scc
-        for scc in runtime_sccs
-        if any(
-            mod == "app.config"
-            or mod.startswith("app.config.")
-            or mod == "app.languages"
-            or mod.startswith("app.languages.")
-            for mod in scc
-        )
-    ]
-    assert config_or_languages_sccs == [], (
-        f"Unexpected runtime import cycles involving app.config or app.languages: {config_or_languages_sccs}"
+    assert runtime_sccs == [], (
+        f"Unexpected runtime import cycles across packages/core/app/: {runtime_sccs}"
     )
+
+
+def test_jobs_and_glossary_have_zero_deferred_imports_and_no_lexicon_cycle() -> None:
+    for subdir in ("jobs", "glossary"):
+        for py_file in sorted((APP_DIR / subdir).rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            top_level_ids = {id(stmt) for stmt in tree.body}
+            deferred = [
+                node
+                for node in _iter_runtime_imports(tree)
+                if id(node) not in top_level_ids
+            ]
+            assert deferred == [], (
+                f"Unexpected deferred runtime imports in {py_file.relative_to(REPO_ROOT)}: "
+                f"{[ast.dump(n) for n in deferred]}"
+            )
+
+    # Verify lexicon.py imports Entry from app.glossary.models (leaf) and glossary/index.py
+    # never imports LexiconManager, keeping app.lexicon <-> app.glossary acyclic even under TYPE_CHECKING.
+    lexicon_tree = ast.parse((APP_DIR / "lexicon.py").read_text(encoding="utf-8"))
+    for node in ast.walk(lexicon_tree):
+        if isinstance(node, ast.ImportFrom) and node.module and "glossary" in node.module:
+            assert node.module == "glossary.models", (
+                f"lexicon.py must import from .glossary.models, got {node.module!r}"
+            )
+
+    index_tree = ast.parse((APP_DIR / "glossary" / "index.py").read_text(encoding="utf-8"))
+    for node in ast.walk(index_tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert "lexicon" not in node.module.split("."), (
+                f"glossary/index.py must not import lexicon ({node.module!r})"
+            )
 
 
 def test_languages_never_imports_config_and_config_paths_is_self_contained() -> None:

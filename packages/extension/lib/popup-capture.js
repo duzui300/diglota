@@ -36,6 +36,16 @@ export function createPopupCaptureController({
   const feedback = ensurePopupFeedback(rawFeedback, { doc, store, announceOnce });
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   const queryAll = (sel, root = doc) => (root ? $$(sel, root) : []);
+  let pendingFocusRestore = false;
+
+  function isFocusDropped() {
+    if (!doc) return false;
+    const active = doc.activeElement;
+    if (!active || active === doc.body) return true;
+    if (active.hidden) return true;
+    if (typeof active.closest === 'function' && active.closest('[hidden]')) return true;
+    return false;
+  }
 
   function notifyCaptureStateChange(payload) {
     store.emit(POPUP_EVENTS.CAPTURE_STATE_CHANGED, payload);
@@ -57,7 +67,7 @@ export function createPopupCaptureController({
         ? `${base}/#/read/${encodeURIComponent(duplicate.slug)}`
         : `#/read/${encodeURIComponent(duplicate.slug)}`;
       const dupTitle = duplicate.title || duplicate.slug;
-      duplicateHtml = `<div class="clip-duplicate-notice">Already in your library: <a href="${escapeHtml(duplicateUrl)}" target="_blank" rel="noopener" data-open-duplicate-lesson="${escapeHtml(duplicate.slug)}">${escapeHtml(dupTitle)}</a>. You can still weave a new copy.</div>`;
+      duplicateHtml = `<div class="clip-duplicate-notice">Already in your library: <a href="${escapeHtml(duplicateUrl)}" target="_blank" rel="noopener" dir="auto" data-open-duplicate-lesson="${escapeHtml(duplicate.slug)}"><bdi>${escapeHtml(dupTitle)}</bdi></a>. You can still weave a new copy.</div>`;
       feedback.announceOnce(
         'clip-duplicate',
         `Already in your library: matches ${dupTitle}. You can still weave a new copy.`,
@@ -97,11 +107,27 @@ export function createPopupCaptureController({
     const ready = query('#capture-ready');
     const errorBox = query('#capture-error');
     const errorText = query('#capture-error-text');
+    if (ready && !ready.hidden && isFocusWithin(doc, ready)) {
+      pendingFocusRestore = true;
+    }
+    const shouldRestore = pendingFocusRestore && isFocusDropped();
+    pendingFocusRestore = false;
     if (loading) loading.hidden = true;
     if (ready) ready.hidden = true;
     if (errorBox) errorBox.hidden = false;
     if (errorText) errorText.textContent = message;
     feedback.announceOnce('capture-error', message, { politeness: 'assertive' });
+    if (shouldRestore) {
+      moveFocusIfLost(
+        errorBox,
+        [
+          () => query('#btn-switch-edit'),
+          () => query('[data-mode].active', query('#mode-chips')),
+          () => query('[data-mode]', query('#mode-chips')),
+        ],
+        { force: true },
+      );
+    }
     notifyCaptureStateChange({ updateMismatch: false });
   }
 
@@ -109,10 +135,23 @@ export function createPopupCaptureController({
     const loading = query('#capture-loading');
     const errorBox = query('#capture-error');
     const ready = query('#capture-ready');
+    const shouldRestore = pendingFocusRestore && isFocusDropped();
+    pendingFocusRestore = false;
     if (loading) loading.hidden = true;
     if (errorBox) errorBox.hidden = true;
     if (ready) ready.hidden = false;
     feedback.clearAnnouncement('capture-error');
+    if (shouldRestore) {
+      moveFocusIfLost(
+        ready,
+        [
+          () => query('#clip-title'),
+          () => query('[data-mode].active', query('#mode-chips')),
+          () => query('[data-mode]', query('#mode-chips')),
+        ],
+        { force: true },
+      );
+    }
     notifyCaptureStateChange({ updateMismatch: false });
   }
 
@@ -268,6 +307,9 @@ export function createPopupCaptureController({
     const loading = query('#capture-loading');
     const errorBox = query('#capture-error');
     const ready = query('#capture-ready');
+    if (ready && !ready.hidden && isFocusWithin(doc, ready)) {
+      pendingFocusRestore = true;
+    }
     if (loading) loading.hidden = false;
     if (errorBox) errorBox.hidden = true;
     if (ready) ready.hidden = true;
@@ -299,13 +341,12 @@ export function createPopupCaptureController({
       && !cap.fullCaptured
       && typeof cap.tabId === 'number',
     );
-    if (!needsFullCapture) return true;
+    if (!needsFullCapture) return { ok: true };
 
     setCaptureLoading();
     const full = await captureFullPage(cap.tabId);
     if (!full.ok) {
-      store.setCapture(full);
-      return false;
+      return { ok: false, reason: full.reason };
     }
     store.setCapture({
       ...cap,
@@ -314,7 +355,7 @@ export function createPopupCaptureController({
       selectionCharCount: full.selectionCharCount || cap.selectionCharCount || 0,
       fullCaptured: true,
     });
-    return true;
+    return { ok: true };
   }
 
   async function runInspectRequest(seq, req) {
@@ -340,8 +381,9 @@ export function createPopupCaptureController({
     }
   }
 
-  async function inspectCurrentMode() {
+  async function inspectCurrentMode({ restoreFocus = false } = {}) {
     if (!store.getApi()) return;
+    if (restoreFocus) pendingFocusRestore = true;
     const seq = store.nextInspectSeq();
     abortPendingInspect();
     feedback.clearSubmitError();
@@ -359,10 +401,11 @@ export function createPopupCaptureController({
       return;
     }
 
-    const capturedOk = await ensureLazyPageCapture();
+    const lazyResult = await ensureLazyPageCapture();
     if (seq !== store.getInspectSeq()) return;
-    if (!capturedOk) {
-      showCaptureError(store.getCapture()?.reason || 'Cannot capture this page.');
+    if (!lazyResult.ok) {
+      store.setInspect(null);
+      showCaptureError(lazyResult.reason || 'Cannot capture this page.');
       return;
     }
 

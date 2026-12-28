@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import diglot, fetch, ingest, levels, server, vocab
 from app.config import Settings
-from app.glossary import Glossary
+from app.glossary import build_glossary
 from app.languages import (
     EN_ES_PAIR,
     ES_PROFILE,
@@ -315,7 +315,7 @@ def test_ja_ko_starter_corpus_lessons_parse_shelf_and_isolate(tmp_path):
     assert len(market.vocab) >= 6 and len(market.grammar) == 3
     assert len(train.vocab) >= 6 and len(train.grammar) == 3
 
-    glossary = Glossary(pair=JA_KO_PAIR).build([market, train], [])
+    glossary = build_glossary(JA_KO_PAIR, [market, train], [])
     hit_exact = glossary.lookup("아침 시장", article=market.slug, pair=JA_KO_PAIR)
     hit_stemmed = glossary.lookup("시간에서", article=market.slug, pair=JA_KO_PAIR)
     assert hit_exact is not None and "朝市" in hit_exact.gloss

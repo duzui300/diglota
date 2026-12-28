@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { openShortcutsModal } from '../../packages/ui/static/js/modals/shortcuts-modal.js';
 import { prefs } from '../../packages/ui/static/js/lib/state.js';
+import { createPopupController } from '../../packages/extension/popup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -181,8 +182,9 @@ describe('Wave 23C: stylesheet forced-colors, shortcut, and focus-ring contracts
   const vendorComponentsCss = fs.readFileSync(path.join(ROOT, 'packages/extension/vendor/components.css'), 'utf8');
   const styleCss = fs.readFileSync(path.join(ROOT, 'packages/ui/static/style.css'), 'utf8');
   const popupCss = fs.readFileSync(path.join(ROOT, 'packages/extension/popup.css'), 'utf8');
+  const optionsHtml = fs.readFileSync(path.join(ROOT, 'packages/extension/options.html'), 'utf8');
 
-  it('keeps components.css and vendor/components.css byte-identical with forced-colors chip descendants', () => {
+  it('keeps components.css and vendor/components.css byte-identical with forced-colors chip descendants and focus outlines', () => {
     assert.equal(componentsCss, vendorComponentsCss);
     const fcBlock = componentsCss.slice(componentsCss.indexOf('@media (forced-colors: active)'));
     assert.match(fcBlock, /\.chips \.choice\.active/);
@@ -191,21 +193,46 @@ describe('Wave 23C: stylesheet forced-colors, shortcut, and focus-ring contracts
     assert.match(fcBlock, /\.choice\.active \.choice-name/);
     assert.match(fcBlock, /\.choice\.active \.muted/);
     assert.match(fcBlock, /color:\s*HighlightText/);
+    assert.match(fcBlock, /\.choice\.active:focus-visible[\s\S]*?\.chips \.choice\.active:focus-visible[\s\S]*?\.btn\.primary:focus-visible\s*\{[^}]*outline-color:\s*Highlight/);
   });
 
-  it('fixes forced-colors filter chips, legend dots, and Kokoro progress bar in style.css and popup.css', () => {
+  it('fixes forced-colors filter chips, reader aids, palette active states, focus outlines, legend dots, and Kokoro progress bar across stylesheets', () => {
     const styleFc = styleCss.slice(styleCss.indexOf('@media (forced-colors: active)'));
     assert.match(styleFc, /\.filter-row \.choice\.active/);
+    assert.match(styleFc, /\.reader-aid-toggle\.active/);
+    assert.match(styleFc, /\.palette-item\.is-active/);
     assert.match(styleFc, /\.filter-row \.choice\.active \.muted/);
+    assert.match(styleFc, /\.palette-item\.is-active \*/);
+    assert.match(styleFc, /\.theme-switch button\.active:focus-visible[\s\S]*?\.reader-aid-toggle\.active:focus-visible[\s\S]*?outline-color:\s*Highlight/);
+    assert.match(styleFc, /\.palette-item\.is-active:focus-visible\s*\{[^}]*outline-color:\s*HighlightText/);
     assert.match(styleFc, /\.legend-dot\.seg-review/);
     assert.match(styleFc, /\.settings-neural-progress-bar/);
     assert.match(styleFc, /\.settings-neural-progress-fill/);
 
     const popupFc = popupCss.slice(popupCss.indexOf('@media (forced-colors: active)'));
     assert.match(popupFc, /\.chips \.choice\.active/);
+    assert.match(popupFc, /\.chips \.choice\.active:focus-visible[\s\S]*?\.btn\.primary:focus-visible\s*\{[^}]*outline-color:\s*Highlight/);
     assert.match(popupFc, /\.chips \.choice\.active \.choice-code/);
     assert.match(popupFc, /\.chips \.choice\.active \.choice-name/);
     assert.match(popupFc, /color:\s*HighlightText/);
+
+    const optionsFc = optionsHtml.slice(optionsHtml.indexOf('@media (forced-colors: active)'));
+    assert.match(optionsFc, /\.btn\.primary:focus-visible\s*\{[^}]*outline-color:\s*Highlight/);
+  });
+
+  it('enforces 24x24px minimum target size on .btn-link while preserving min-height and start alignment', () => {
+    const btnLinkBlock = styleCss.match(/\.btn-link\s*\{[^}]*\}/);
+    assert.ok(btnLinkBlock, 'expected .btn-link rule in style.css');
+    assert.match(btnLinkBlock[0], /min-width:\s*24px/);
+    assert.match(btnLinkBlock[0], /min-height:\s*28px/);
+    assert.match(btnLinkBlock[0], /text-align:\s*start/);
+  });
+
+  it('preserves popup.css sticky fallbacks and adds .head.is-wrapped unsticking rules', () => {
+    assert.match(popupCss, /scroll-padding-top:\s*60px/);
+    assert.match(popupCss, /@media \(max-height:\s*500px\)/);
+    assert.match(popupCss, /\.head\.is-wrapped\s*\{[^}]*position:\s*static/);
+    assert.match(popupCss, /html\.head-is-wrapped,\s*body\.head-is-wrapped\s*\{[^}]*scroll-padding-top:\s*12px/);
   });
 
   it('removes low-contrast opacity dimming and overflow clipping from style.css', () => {
@@ -220,5 +247,91 @@ describe('Wave 23C: stylesheet forced-colors, shortcut, and focus-ring contracts
     const playerInnerBlock = styleCss.match(/\.read-player-inner\s*\{[^}]*\}/);
     assert.ok(playerInnerBlock);
     assert.match(playerInnerBlock[0], /padding:\s*4px;/);
+  });
+});
+
+describe('Wave 23C: popup sticky header ResizeObserver zoom unsticking', () => {
+  it('syncs scroll-padding-top to header height + 8px and unsticks .head when height exceeds 72px', () => {
+    let headHeight = 52;
+    const headEl = makeStubElement('head', {
+      getBoundingClientRect: () => ({ height: headHeight }),
+    });
+    const docEl = {
+      classList: createClassList(),
+      style: {},
+    };
+    const bodyEl = {
+      classList: createClassList(),
+      style: {},
+    };
+    const doc = {
+      documentElement: docEl,
+      body: bodyEl,
+      querySelector(sel) {
+        if (sel === '.head') return headEl;
+        return null;
+      },
+      querySelectorAll() { return []; },
+    };
+
+    let resizeCb = null;
+    let observedTarget = null;
+    let disconnected = false;
+    class MockResizeObserver {
+      constructor(cb) {
+        resizeCb = cb;
+      }
+      observe(target) {
+        observedTarget = target;
+      }
+      disconnect() {
+        disconnected = true;
+      }
+    }
+
+    const winListeners = new Map();
+    const win = {
+      ResizeObserver: MockResizeObserver,
+      matchMedia: () => ({ matches: false }),
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, []);
+        winListeners.get(type).push(fn);
+      },
+    };
+
+    const chromeApi = {
+      runtime: { sendMessage: async () => ({}), openOptionsPage: async () => {} },
+      storage: { local: { get: async () => ({}), set: async () => {} } },
+    };
+
+    const controller = createPopupController({ doc, win, chromeApi });
+    controller.bind();
+
+    assert.equal(observedTarget, headEl);
+    assert.equal(headEl.classList.contains('is-wrapped'), false);
+    assert.equal(docEl.classList.contains('head-is-wrapped'), false);
+    assert.equal(docEl.style.scrollPaddingTop, '60px');
+    assert.equal(bodyEl.style.scrollPaddingTop, '60px');
+
+    resizeCb([{ borderBoxSize: [{ blockSize: 64 }] }]);
+    assert.equal(headEl.classList.contains('is-wrapped'), false);
+    assert.equal(docEl.style.scrollPaddingTop, '72px');
+    assert.equal(bodyEl.style.scrollPaddingTop, '72px');
+
+    resizeCb([{ borderBoxSize: [{ blockSize: 88 }] }]);
+    assert.equal(headEl.classList.contains('is-wrapped'), true);
+    assert.equal(docEl.classList.contains('head-is-wrapped'), true);
+    assert.equal(bodyEl.classList.contains('head-is-wrapped'), true);
+    assert.equal(docEl.style.scrollPaddingTop, '12px');
+    assert.equal(bodyEl.style.scrollPaddingTop, '12px');
+
+    resizeCb([{ contentRect: { height: 50 } }]);
+    assert.equal(headEl.classList.contains('is-wrapped'), false);
+    assert.equal(docEl.classList.contains('head-is-wrapped'), false);
+    assert.equal(docEl.style.scrollPaddingTop, '58px');
+    assert.equal(bodyEl.style.scrollPaddingTop, '58px');
+
+    for (const fn of winListeners.get('unload') || []) fn();
+    assert.equal(disconnected, true);
   });
 });

@@ -591,3 +591,109 @@ def test_same_script_starter_corpus_has_zero_broken_glosses():
             f"{path.name}: source glosses ({len(src_glosses)}) != parsed glosses ({len(parsed_glosses)})"
         )
 
+
+# --------------------------------------------------- markdown heading spans --
+
+
+def test_markdown_heading_parses_mixed_language_bold_and_gloss():
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Art and Culture\n\n"
+        "# Art and Culture\n\n"
+        "## The art of **el museo** (*the museum*) today\n\n"
+        "El arte **vive** (*lives*) aquí.\n"
+    )
+    article = diglot.parse_article(md, fallback_slug="art-and-culture")
+    assert article is not None
+    headings = [b for b in article.blocks if b.kind == "h"]
+    assert len(headings) == 1
+    heading = headings[0]
+    assert heading.level == 2
+    assert heading.plain == "The art of el museo today"
+    assert "**" not in heading.plain and "the museum" not in heading.plain
+
+    target_spans = [s for s in heading.spans if s.lang == "es"]
+    assert len(target_spans) == 1
+    assert target_spans[0].text.strip() == "el museo"
+    assert target_spans[0].bold is True
+    assert target_spans[0].target is True
+    assert target_spans[0].gloss == "the museum"
+    assert any(s.lang == "en" and "The art of" in s.text for s in heading.spans)
+
+    # Fallback title resolution without front matter still uses plain text and drops the repeated H1.
+    bare = "# **La ciudad** (*the city*) at Dawn\n\nEl arte **vive** (*lives*) aquí.\n"
+    bare_article = diglot.parse_article(bare, fallback_slug="la-ciudad")
+    assert bare_article is not None
+    assert bare_article.title == "La ciudad at Dawn"
+    assert [b.kind for b in bare_article.blocks] == ["p"]
+
+
+def test_markdown_heading_parses_rtl_arabic_spans():
+    from app.languages import get_pair
+
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Cairo Notes\n"
+        "- **Language Pair:** en-ar\n\n"
+        "# Cairo Notes\n\n"
+        "## Morning in **القاهرة** (*Cairo*)\n\n"
+        "We walked through **السوق** (*the market*).\n"
+    )
+    article = diglot.parse_article(md, fallback_slug="cairo-notes", pair=get_pair("en-ar"))
+    assert article is not None
+    headings = [b for b in article.blocks if b.kind == "h"]
+    assert len(headings) == 1
+    heading = headings[0]
+    assert heading.plain.strip() == "Morning in القاهرة"
+    ar_spans = [s for s in heading.spans if s.lang == "ar"]
+    assert len(ar_spans) == 1
+    assert ar_spans[0].text.strip() == "القاهرة"
+    assert ar_spans[0].bold is True
+    assert ar_spans[0].target is True
+    assert ar_spans[0].gloss == "Cairo"
+    assert any(s.lang == "en" and "Morning in" in s.text for s in heading.spans)
+
+
+def test_markdown_heading_parses_japanese_ruby_and_bold():
+    from app.languages import get_pair
+
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Tokyo Walk\n"
+        "- **Language Pair:** en-ja\n\n"
+        "# Tokyo Walk\n\n"
+        "## Walking through **{商店街|しょうてんがい}** (*shopping street*)\n\n"
+        "We visited **{商店街|しょうてんがい}** (*shopping street*) in the morning.\n"
+    )
+    article = diglot.parse_article(md, fallback_slug="tokyo-walk", pair=get_pair("en-ja"))
+    assert article is not None
+    headings = [b for b in article.blocks if b.kind == "h"]
+    assert len(headings) == 1
+    heading = headings[0]
+    assert heading.plain.strip() == "Walking through 商店街"
+    ja_spans = [s for s in heading.spans if s.lang == "ja"]
+    assert len(ja_spans) == 1
+    assert ja_spans[0].text.strip() == "商店街"
+    assert ja_spans[0].bold is True
+    assert ja_spans[0].target is True
+    assert ja_spans[0].gloss == "shopping street"
+    assert ja_spans[0].annotations == [{"base": "商店街", "aid": "しょうてんがい", "start": 0, "end": 3}]
+
+
+def test_markdown_heading_empty_and_punctuation_only():
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Edge Headings\n\n"
+        "# Edge Headings\n\n"
+        "## <sup>1</sup>\n\n"
+        "### —\n\n"
+        "El arte **vive** (*lives*) aquí.\n"
+    )
+    article = diglot.parse_article(md, fallback_slug="edge-headings")
+    assert article is not None
+    headings = [b for b in article.blocks if b.kind == "h"]
+    assert all(b.spans for b in headings)
+    assert all(b.plain.strip() for b in headings)
+    assert [b.plain for b in headings] == ["—"]
+
+

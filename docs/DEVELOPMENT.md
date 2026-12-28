@@ -38,14 +38,14 @@ Copy `.env.example` to `.env` for machine-level defaults. Every variable is opti
 | `WEAVE_LLM_MODEL` | *(empty)* | Optional model name for lesson weaving. |
 | `DIGLOT_CORPUS` | `./corpus` | Directory of curated Markdown lessons. |
 | `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `tts_cache/`, `backups/`, and logs. |
-| `DIGLOT_LEXICONS` | `./lexicons` | Directory of 42 prebuilt offline SQLite lexicons (`*.db` for all ordered combinations of the 7 starter-corpus language profiles). |
+| `DIGLOT_LEXICONS` | `./lexicons` | Directory of 110 prebuilt offline SQLite lexicons (`*.db` for all ordered combinations of all 11 built-in language profiles). |
 | `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound URL fetching. Empty connects directly. |
-| `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, any of the 110 composed pairs across the 11 profiles, or aliases such as `jp-kr`). |
+| `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, `en-it`, `en-pt`, `en-ru`, `en-ar`, any of the 110 composed pairs across the 11 profiles, or aliases such as `jp-kr`). |
 | `TTS_PROVIDER` | `browser` | Active TTS provider (`browser`, `browser_neural`, `kokoro`, `openedai`, `openai`, `openai_compat`). Configurable in **Settings**. |
 | `TTS_BASE_URL` | *(empty)* | Optional OpenAI-compatible TTS endpoint base URL (such as Kokoro or OpenedAI Speech). |
 | `TTS_API_KEY` | *(empty)* | Optional API key for the TTS endpoint (optional for localhost and private LAN endpoints). |
 | `TTS_MODEL` | *(empty)* | Optional TTS model name (for example `kokoro` or `tts-1`). |
-| `TTS_VOICES` | *(empty)* | Optional JSON map of per-pair voice overrides (for example `{"en-es":{"target":"ef_dora","base":"af_heart"}}`). |
+| `TTS_VOICES` | *(empty)* | Optional JSON map of per-language (or legacy per-pair) voice overrides (for example `{"es":"ef_dora","en":"af_heart"}` or `{"en-es":{"target":"ef_dora","base":"af_heart"}}`). |
 | `DIGLOT_ALLOWED_EXTENSION_IDS` | *(empty)* | Optional comma-separated Chrome/Firefox extension IDs allowed to access the local clipping API. |
 | `DIGLOT_ENV_FILE` | *(empty)* | Optional explicit `.env` file path loaded ahead of `./.env`. |
 
@@ -133,7 +133,7 @@ python tools/ui_import_test.py --url https://en.wikipedia.org/wiki/Extensive_rea
 # Benchmark library refresh, /api/library, /api/word/lookup, and /api/stats
 python tools/bench_hotpaths.py
 
-# Audit segmentation across all corpus lessons (en-es, en-fr, ja-ko, en-ja, en-ko, en-de, en-zh)
+# Audit segmentation across all corpus lessons (en-es, en-fr, ja-ko, en-ja, en-ko, en-de, en-zh, en-it, en-pt, en-ru, en-ar)
 python tools/segment_qa.py
 python tools/segment_qa.py --strict
 

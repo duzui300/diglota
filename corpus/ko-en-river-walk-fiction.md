@@ -7,14 +7,14 @@
 - **Language Pair:** ko-en
 - **Register:** fiction
 - **Level:** A2
-- **English:** about 48% (Steady)
+- **English:** about 61% (Steady)
 - **Weave:** Mixed, as it reads best
 
 # 저녁 강변 산책길
 
 해가 지기 시작할 무렵, **a cool breeze moved across the river** (*시원한 바람이 강 위로 불어왔다*). {퇴근|退勤} 후 지하철역에서 나온 서연은 **the wide path beside the water** (*물가의 넓은 산책로*) 로 천천히 걸어 내려갔다. **The evening sky turned pale orange** (*저녁 하늘이 연한 주황빛으로 물들었다*), 그리고 자전거를 타는 사람들과 걷는 가족들이 자연스럽게 어우러졌다.
 
-다리 아래를 지날 때, **warm street lamps flickered on along the bank** (*따뜻한 가로등들이 강둑을 따라 하나씩 켜졌다*). **Long golden reflections danced on the dark water** (*긴 황금빛 반사가 어두운 물결 위에서 춤추었다*). 서연은 {벤치|변치} 옆에서 잠시 발걸음을 멈추고 **her phone inside her coat pocket** (*코트 주머니 속 휴대전화*) 를 꺼내지 않은 채 강바람을 느꼈다.
+다리 아래를 지날 때, **warm street lamps flickered on along the bank** (*따뜻한 가로등들이 강둑을 따라 하나씩 켜졌다*). **Long golden reflections danced on the dark water** (*긴 황금빛 반사가 어두운 물결 위에서 춤추었다*). 서연은 벤치 옆에서 잠시 발걸음을 멈추고 **her phone inside her coat pocket** (*코트 주머니 속 휴대전화*) 를 꺼내지 않은 채 강바람을 느꼈다.
 
 건너편 {공원|公園}에서는 **two friends shared a thermos of hot tea** (*두 친구가 보온병의 따뜻한 차를 나누어 마셨다*) 그리고 조용히 웃고 있었다. **A small ferry crossed slowly under the iron bridge** (*작은 배 한 척이 철교 아래를 천천히 지나갔다*). 그 {풍경|風景}을 바라보는 동안, **the busy noise of the office faded away** (*사무실의 분주한 소음이 서서히 사라졌다*).
 

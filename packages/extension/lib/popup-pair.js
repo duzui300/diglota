@@ -4,9 +4,11 @@
  */
 
 import { $, escapeHtml } from '../vendor/dom.js';
+import { isAriaDisabled, setAriaDisabled } from '../vendor/busy-action.js';
 import { logWarn } from '../vendor/diag.js';
 import { findMatchingLanguagePair, primaryLangSubtag } from '../vendor/text-utils.js';
-import { isFocusWithin } from './contracts.js';
+import { reconcileChoiceLevel } from '../vendor/weave-controls.js';
+import { ACTIONS, isFocusWithin } from './contracts.js';
 import { ensurePopupStore, POPUP_EVENTS } from './popup-store.js';
 import { ensurePopupFeedback } from './popup-feedback.js';
 
@@ -50,6 +52,7 @@ export function createPopupPairController({
   feedback: rawFeedback = null,
   state = null,
   doc,
+  sendBg = null,
   announceOnce = null,
   moveFocusIfLost = () => false,
   onStatusRefreshed = null,
@@ -58,6 +61,7 @@ export function createPopupPairController({
   const store = ensurePopupStore(rawStore, state);
   const feedback = ensurePopupFeedback(rawFeedback, { doc, store, announceOnce });
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
+  let inFlightPairValues = null;
 
   function resolveMismatchTargetPair(detectedLang) {
     const status = store.getStatus();
@@ -160,6 +164,13 @@ export function createPopupPairController({
     const primaryEl = isBase ? baseSelect : targetSelect;
     const otherEl = isBase ? targetSelect : baseSelect;
     const { activeBase, activeTarget } = resolveActiveCodes(store.getStatus());
+    if (isAriaDisabled(baseSelect) || isAriaDisabled(targetSelect)) {
+      const revertCode = (isBase ? inFlightPairValues?.base : inFlightPairValues?.target)
+        ?? primaryEl.dataset?.current
+        ?? (isBase ? activeBase : activeTarget);
+      if (revertCode) primaryEl.value = revertCode;
+      return Promise.resolve();
+    }
     const prevPrimary = primaryLangSubtag(primaryEl.dataset?.current || (isBase ? activeBase : activeTarget));
     const nextPrimary = primaryLangSubtag(primaryEl.value);
     let nextOther = primaryLangSubtag(otherEl.value);
@@ -188,6 +199,10 @@ export function createPopupPairController({
   function handleSwapPair() {
     const baseSelect = query('#clip-pair-base');
     const targetSelect = query('#clip-pair-target');
+    const swapBtn = query('#clip-pair-swap');
+    if (isAriaDisabled(swapBtn) || isAriaDisabled(baseSelect) || isAriaDisabled(targetSelect)) {
+      return Promise.resolve();
+    }
     const { activeBase, activeTarget } = resolveActiveCodes(store.getStatus());
     const curBase = primaryLangSubtag(baseSelect?.value || activeBase);
     const curTarget = primaryLangSubtag(targetSelect?.value || activeTarget);
@@ -277,7 +292,23 @@ export function createPopupPairController({
       if (freshOptions) store.setOptions(freshOptions);
     }
 
-    return { initialPreview: res?.preview || null };
+    const nextOptions = store.getOptions();
+    let choiceReconciled = false;
+    if (nextOptions && Array.isArray(nextOptions.levels) && nextOptions.levels.length > 0) {
+      const nextChoice = store.getChoice();
+      const { changed } = reconcileChoiceLevel(nextChoice, nextOptions);
+      if (changed) {
+        store.setChoice(nextChoice);
+        choiceReconciled = true;
+        if (typeof sendBg === 'function') {
+          Promise.resolve(sendBg({ action: ACTIONS.SAVE_CHOICE, choice: { ...nextChoice } })).catch((err) => {
+            logWarn('popup', 'Failed to persist weave choice', err);
+          });
+        }
+      }
+    }
+
+    return { initialPreview: choiceReconciled ? null : (res?.preview || null) };
   }
 
   function showPairError(err) {
@@ -313,10 +344,15 @@ export function createPopupPairController({
     const targetSelect = query('#clip-pair-target');
     const swapBtn = query('#clip-pair-swap');
     const pairControls = [baseSelect, targetSelect, swapBtn].filter(Boolean);
+    if (pairControls.some((ctrl) => isAriaDisabled(ctrl))) return;
     const focusIntent = captureFocusIntent(source, { baseSelect, targetSelect, swapBtn });
 
     feedback.clearSubmitError();
-    for (const ctrl of pairControls) ctrl.disabled = true;
+    inFlightPairValues = {
+      base: baseSelect?.value ?? null,
+      target: targetSelect?.value ?? null,
+    };
+    for (const ctrl of pairControls) setAriaDisabled(ctrl, true, { busy: true });
     let shouldInspect = false;
     try {
       const { initialPreview } = await commitPairSwitch(pairId);
@@ -335,14 +371,18 @@ export function createPopupPairController({
     } catch (err) {
       showPairError(err);
     } finally {
-      for (const ctrl of pairControls) ctrl.disabled = false;
-      restoreFocusIntent(focusIntent);
+      inFlightPairValues = null;
+      for (const ctrl of pairControls) setAriaDisabled(ctrl, false, { busy: false });
+      if (!(shouldInspect && focusIntent.shouldRestoreMismatch)) {
+        restoreFocusIntent(focusIntent);
+      }
     }
 
     if (shouldInspect) {
-      store.emit(POPUP_EVENTS.INSPECT_NEEDED);
+      const inspectOpts = focusIntent.shouldRestoreMismatch ? { restoreFocus: true } : undefined;
+      store.emit(POPUP_EVENTS.INSPECT_NEEDED, inspectOpts);
       if (typeof onInspectNeeded === 'function') {
-        onInspectNeeded();
+        onInspectNeeded(inspectOpts);
       }
     }
   }

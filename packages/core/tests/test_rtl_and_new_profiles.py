@@ -296,3 +296,74 @@ def test_new_modules_are_pure_python_and_pyinstaller_compatible() -> None:
     assert "packages/ui/static" in spec_text
     assert 'ROOT / "packages" / "core"' in spec_text
     assert "Analysis(" in spec_text
+
+
+def test_arabic_inline_tashkeel_profile_prompts_and_tutor_fallback() -> None:
+    from app.ingest.prompts import _reading_aid_rules
+    from app.tutor import Tutor
+
+    # AR_PROFILE declares tashkeel as inline reading aid
+    tashkeel_aids = [aid for aid in AR_PROFILE.reading_aids if aid.id == "tashkeel"]
+    assert len(tashkeel_aids) == 1
+    assert tashkeel_aids[0].kind == "inline"
+    assert tashkeel_aids[0].modes == ("adaptive", "all", "off")
+
+    # _reading_aid_rules emits inline Arabic vocalization rules without ruby brackets
+    en_ar = get_pair("en-ar")
+    ar_rules = _reading_aid_rules(en_ar)
+    assert "harakat" in ar_rules.lower() or "tashkeel" in ar_rules.lower()
+    assert "{base|aid}" in ar_rules
+    # Existing ruby aids keep working
+    assert "{kanji|kana}" in _reading_aid_rules(get_pair("en-ja"))
+    assert "{hanzi|pinyin}" in _reading_aid_rules(get_pair("en-zh"))
+    assert "{hangul|hanja}" in _reading_aid_rules(get_pair("en-ko"))
+
+    # Tutor.gloss_word requests Latin transliteration and falls back to arabic_transliterate
+    captured_systems: list[str] = []
+
+    class _FakeLLM:
+        is_local = False
+
+        def __init__(self, payload: dict[str, object]) -> None:
+            self._payload = payload
+
+        def complete_json(self, prompt: str, *, system: str, **kwargs: object) -> tuple[dict[str, object], dict[str, int]]:
+            captured_systems.append(system)
+            return dict(self._payload), {}
+
+    tutor_empty = Tutor(_FakeLLM({"display": "كِتَابٌ", "lemma": "كِتَاب", "gloss": "book", "reading": ""}), pair=en_ar)  # type: ignore[arg-type]
+    res_empty = tutor_empty.gloss_word(word="كِتَابٌ", sentence="قَرَأْتُ كِتَابٌ.", article_title="Test")
+    assert captured_systems and "transliteration" in captured_systems[0].lower()
+    assert res_empty["reading"] == arabic_transliterate("كِتَابٌ")
+    assert res_empty["reading"]
+
+    tutor_provided = Tutor(_FakeLLM({"display": "كِتَابٌ", "lemma": "كِتَاب", "gloss": "book", "reading": "kitābun"}), pair=en_ar)  # type: ignore[arg-type]
+    res_provided = tutor_provided.gloss_word(word="كِتَابٌ", sentence="قَرَأْتُ كِتَابٌ.", article_title="Test")
+    assert res_provided["reading"] == "kitābun"
+
+
+def test_arabic_headline_detection_and_arabic_cjk_lookup_normalization() -> None:
+    from app.fetch.blocks import _looks_like_headline
+    from app.services.lookup import LookupService
+
+    # Arabic question mark and semicolon must not be treated as headlines
+    assert _looks_like_headline("هل تحب القهوة؟") is False
+    assert _looks_like_headline("هذا مثال؛") is False
+    # Plain Arabic headline still detected
+    assert _looks_like_headline("القهوة في الصباح") is True
+
+    # LookupService._normalize_term strips Arabic and CJK punctuation and preserves fallback
+    svc = LookupService.__new__(LookupService)
+    svc._get_active_pair = lambda: get_pair("en-ar")  # type: ignore[method-assign]
+
+    en_ar = get_pair("en-ar")
+    assert svc._normalize_term("«الْكِتَابُ»؟", pair=en_ar)[0] == "الْكِتَابُ"
+    assert svc._normalize_term("مَرْحَباً،؛", pair=en_ar)[0] == "مَرْحَباً"
+    # Punctuation-only fallback stays non-empty
+    assert svc._normalize_term("؟؛،", pair=en_ar)[0] == "؟؛،"
+
+    en_ja = get_pair("en-ja")
+    assert svc._normalize_term("「市場」！", pair=en_ja)[0] == "市場"
+    assert svc._normalize_term("『茶館』、。", pair=en_ja)[0] == "茶館"
+    assert svc._normalize_term("「」", pair=en_ja)[0] == "「」"
+
