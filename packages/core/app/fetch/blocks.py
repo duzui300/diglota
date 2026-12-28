@@ -130,7 +130,7 @@ def split_paragraphs(text: str) -> list[str]:
 def _looks_like_headline(line: str) -> bool:
     stripped = line.strip()
     return 3 < len(stripped) <= MAX_HEADING_CHARS and not stripped.endswith(
-        (".", "!", "?", ":", ",", ";", "。", "！", "？")
+        (".", "!", "?", ":", ",", ";", "。", "！", "？", "؟", "؛")
     )
 
 

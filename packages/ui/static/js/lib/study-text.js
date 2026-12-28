@@ -1,5 +1,5 @@
 import { escapeHtml, escapeRegExp } from './dom.js';
-import { getLanguagePair, targetTextAttrs } from './language-state.js';
+import { baseDirection, getLanguagePair, targetDirection, targetTextAttrs } from './language-state.js';
 import {
   TRIM_PUNCT_RE,
   foldForCompare,
@@ -130,5 +130,9 @@ export function highlightIn(sentence, term) {
   if (!match) return escapeHtml(raw);
   const start = match.index;
   const end = start + match[0].length;
-  return `${escapeHtml(raw.slice(0, start))}<b>${escapeHtml(match[0])}</b>${escapeHtml(raw.slice(end))}`;
+  const needsBdi = targetDirection(active) === 'rtl'
+    || baseDirection(active) === 'rtl'
+    || /[\u0590-\u08ff\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(raw);
+  const highlighted = needsBdi ? `<bdi><b>${escapeHtml(match[0])}</b></bdi>` : `<b>${escapeHtml(match[0])}</b>`;
+  return `${escapeHtml(raw.slice(0, start))}${highlighted}${escapeHtml(raw.slice(end))}`;
 }

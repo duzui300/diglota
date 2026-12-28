@@ -175,8 +175,8 @@ const { normalizeServerUrl, probeServer, discoverServer } = await importLocal('p
   assert.ok(html.includes('id="level-chips"'));
   assert.ok(html.includes('id="import-ratio"'));
   assert.ok(html.includes('id="weave-chips"'));
-  assert.ok(html.includes('<strong>hola</strong> (<em>hello</em>)'));
-  assert.equal(weaveExampleHtml('<img src=x> **ok**'), '&lt;img src=x&gt; <strong>ok</strong>');
+  assert.ok(html.includes('<bdi><strong>hola</strong></bdi> (<em>hello</em>)'));
+  assert.equal(weaveExampleHtml('<img src=x> **ok**'), '&lt;img src=x&gt; <bdi><strong>ok</strong></bdi>');
 
   assert.equal(formatTokens(1540), '1.5k');
   assert.equal(formatTokens(420), '420');

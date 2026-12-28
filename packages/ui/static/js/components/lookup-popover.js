@@ -7,7 +7,7 @@ import { localEntry } from '../lib/glossary-cache.js';
 import { emitWordSaved } from '../lib/events.js';
 import { refreshDuePill } from '../lib/state.js';
 import { speak } from '../lib/speech.js';
-import { setTargetLang, targetTextAttrs } from '../lib/language.js';
+import { baseTextAttrs, readingTextAttrs, setTargetLang, targetTextAttrs } from '../lib/language.js';
 import { bindOverlayFocus, restoreFocus, saveFocus } from '../lib/focus.js';
 import { createFrameScheduler, streamSse } from '../lib/sse.js';
 
@@ -369,6 +369,7 @@ function restorePopoverFocus(pop, focusWasInPopover, activeId) {
 function buildEntryBodyHtml(data, provisional, pair = null) {
   const p = pair || undefined;
   const langDir = targetTextAttrs(p);
+  const baseAttrs = baseTextAttrs(p);
   const bits = [];
   if (data.looked_up_before > 1) {
     bits.push(`<div class="nudge">You have looked this up ${data.looked_up_before} times.
@@ -376,22 +377,22 @@ function buildEntryBodyHtml(data, provisional, pair = null) {
   }
   const readingKind = data.reading ? resolveReadingAidKind(data.reading, p) : '';
   const aidBits = [
-    data.reading ? `<span class="popover-aid popover-reading aid-${escapeHtml(readingKind)}" ${langDir}>${escapeHtml(data.reading)}</span>` : '',
+    data.reading ? `<span class="popover-aid popover-reading aid-${escapeHtml(readingKind)}" ${readingTextAttrs(data.reading, p)}>${escapeHtml(data.reading)}</span>` : '',
     data.hanja ? `<span class="popover-aid popover-hanja aid-hanja" lang="zh-Hant">${escapeHtml(data.hanja)}</span>` : '',
     data.ipa ? `<span class="popover-aid popover-ipa aid-ipa">${escapeHtml(data.ipa)}</span>` : '',
   ].filter(Boolean);
   if (aidBits.length) bits.push(`<div class="popover-aids">${aidBits.join('')}</div>`);
-  if (data.pronunciation_note) bits.push(`<div class="popover-pron-note">${escapeHtml(data.pronunciation_note)}</div>`);
-  if (data.gloss) bits.push(`<div class="gloss-big">${escapeHtml(data.gloss)}</div>`);
-  if (data.sense) bits.push(`<div class="small muted">${escapeHtml(data.sense)}</div>`);
-  if (data.note) bits.push(`<div style="margin-top:8px">${escapeHtml(data.note)}</div>`);
+  if (data.pronunciation_note) bits.push(`<div class="popover-pron-note" ${baseAttrs}>${escapeHtml(data.pronunciation_note)}</div>`);
+  if (data.gloss) bits.push(`<div class="gloss-big" ${baseAttrs}>${escapeHtml(data.gloss)}</div>`);
+  if (data.sense) bits.push(`<div class="small muted" ${baseAttrs}>${escapeHtml(data.sense)}</div>`);
+  if (data.note) bits.push(`<div style="margin-top:8px" ${baseAttrs}>${escapeHtml(data.note)}</div>`);
   if (data.example) {
     bits.push(`<div class="popover-example-block" style="margin-top:10px">
       <div class="popover-example-row">
         <div class="ex" ${langDir}>${escapeHtml(data.example)}</div>
         <button type="button" class="btn ghost xs pop-ex-hear" id="pop-ex-say" aria-label="Hear example sentence" title="Hear example sentence">Hear</button>
       </div>
-      <div class="ex-en">${escapeHtml(data.example_en || '')}</div></div>`);
+      <div class="ex-en" ${baseAttrs}>${escapeHtml(data.example_en || '')}</div></div>`);
   }
   if (data.related && data.related.length) {
     bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map((term) => `<span ${langDir}>${escapeHtml(term)}</span>`).join(', ')}</div>`);
@@ -517,15 +518,15 @@ export async function explainPassage(text, sentence, anchor, options = {}) {
   $('#pop-explain-out', body)?.remove();
   setPopoverBusy(true);
   announce('Working out the grammar…');
+  const mdPair = options?.pair || null;
+  const explainAttrs = baseTextAttrs(mdPair && typeof mdPair === 'object' ? mdPair : undefined);
   body.insertAdjacentHTML('beforeend',
-    '<div class="explanation" id="pop-explain-out"><div class="loading"><span class="spinner" aria-hidden="true"></span> working out the grammar</div></div>');
+    `<div class="explanation" id="pop-explain-out" ${explainAttrs}><div class="loading"><span class="spinner" aria-hidden="true"></span> working out the grammar</div></div>`);
   placePopover($('#popover'), anchor);
 
   const reqBody = { text, sentence, question: null };
   if (slug) reqBody.slug = slug;
   if (pairId) reqBody.pair = pairId;
-
-  const mdPair = options?.pair || null;
   await runPopoverStream({
     url: '/api/explain/stream',
     body: reqBody,

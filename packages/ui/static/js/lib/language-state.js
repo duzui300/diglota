@@ -396,6 +396,56 @@ export function activeReadingAids(pair = activePair) {
   return out;
 }
 
+export function registeredReadingAids({ kinds = ['ruby', 'inline'], pair = null } = {}) {
+  const allowed = Array.isArray(kinds) && kinds.length
+    ? new Set(kinds.map((k) => String(k).trim().toLowerCase()))
+    : null;
+  const byId = new Map();
+  const collect = (aid) => {
+    if (!aid || !aid.id) return;
+    const id = String(aid.id).trim().toLowerCase();
+    const kind = String(aid.kind || 'ruby').trim().toLowerCase();
+    if (!id || (allowed && !allowed.has(kind))) return;
+    if (!byId.has(id)) {
+      byId.set(id, {
+        id,
+        kind,
+        label: String(aid.label || aid.id),
+        default_mode: String(aid.default_mode || 'off'),
+        applies_to: String(aid.applies_to || 'target'),
+        modes: Array.isArray(aid.modes) && aid.modes.length ? [...aid.modes] : ['off'],
+      });
+    }
+  };
+  const collectProfile = (profile) => {
+    for (const aid of (profile?.reading_aids || [])) collect(aid);
+  };
+  const collectPair = (p) => {
+    if (!p || typeof p !== 'object') return;
+    if (Array.isArray(p.reading_aids)) {
+      for (const aid of p.reading_aids) collect(aid);
+    }
+    collectProfile(p.target);
+    collectProfile(p.base);
+  };
+  if (pair) collectPair(pair);
+  collectPair(activePair);
+  for (const p of availablePairs) collectPair(p);
+  for (const prof of availableProfiles) collectProfile(prof);
+  for (const prof of fullProfilesByCode.values()) collectProfile(prof);
+  return [...byId.values()];
+}
+
+export function registeredReadingAidIds(options = {}) {
+  return registeredReadingAids(options).map((aid) => aid.id);
+}
+
+export function isRegisteredReadingAid(id, options = {}) {
+  const key = String(id || '').trim().toLowerCase();
+  if (!key) return false;
+  return registeredReadingAidIds(options).includes(key);
+}
+
 export function pairLabel(pair = activePair) {
   if (!pair) return '';
   const base = pair.base && pair.base.name ? String(pair.base.name).trim() : '';
@@ -540,10 +590,37 @@ export function proseDirection(readingMode = 'bilingual', pair = activePair) {
   return 'ltr';
 }
 
+const LATIN_SCRIPT_RE = /\p{Script=Latin}/u;
+
 export const targetLangAttr = (pair = activePair) => `lang="${escapeHtml(targetCode(pair))}"`;
 export const baseLangAttr = (pair = activePair) => `lang="${escapeHtml(baseCode(pair))}"`;
 export const targetTextAttrs = (pair = activePair) => `lang="${escapeHtml(targetCode(pair))}" dir="${targetDirection(pair)}"`;
 export const baseTextAttrs = (pair = activePair) => `lang="${escapeHtml(baseCode(pair))}" dir="${baseDirection(pair)}"`;
+export const contextTextAttrs = () => 'dir="auto"';
+
+export function setContextTextAttrs(el) {
+  if (el && typeof el.setAttribute === 'function') {
+    el.setAttribute('dir', 'auto');
+    if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute('lang');
+    }
+  }
+  return el;
+}
+
+export function wrapBdi(content, { attrs = '', escaped = false } = {}) {
+  const body = escaped ? String(content ?? '') : escapeHtml(content);
+  return `<bdi${attrs ? ` ${attrs}` : ''}>${body}</bdi>`;
+}
+
+export function readingTextAttrs(readingText = '', pair = activePair) {
+  const p = pair || activePair;
+  const text = String(readingText ?? '');
+  if (targetDirection(p) === 'rtl' && (!text || LATIN_SCRIPT_RE.test(text))) {
+    return `lang="${escapeHtml(targetCode(p))}-Latn" dir="ltr"`;
+  }
+  return targetTextAttrs(p);
+}
 
 export function setTargetLang(el, pair = activePair) {
   if (el && typeof el.setAttribute === 'function') {

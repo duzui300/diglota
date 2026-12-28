@@ -8,7 +8,7 @@ import { logWarn } from './diag.js';
 export function weaveExampleHtml(text, targetLang = '') {
   const langAttr = targetLang ? ` lang="${escapeHtml(targetLang)}"` : '';
   return escapeHtml(text)
-    .replace(/\*\*(.+?)\*\*/g, `<strong${langAttr}>$1</strong>`)
+    .replace(/\*\*(.+?)\*\*/g, `<bdi><strong${langAttr}>$1</strong></bdi>`)
     .replace(/\(\*(.+?)\*\)/g, '(<em>$1</em>)');
 }
 
@@ -31,7 +31,7 @@ function weaveModeSectionHtml(options, choice, targetLang = '') {
         }).join('')}
       </div>
       <p class="small muted" id="weave-blurb" style="margin:8px 0 6px">${escapeHtml(chosen.blurb)}</p>
-      <pre class="weave-example" id="weave-example">${weaveExampleHtml(chosen.example, targetLang)}</pre>
+      <pre class="weave-example" id="weave-example" dir="auto">${weaveExampleHtml(chosen.example, targetLang)}</pre>
     </fieldset>`;
 }
 

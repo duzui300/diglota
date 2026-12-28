@@ -95,7 +95,7 @@ function pasteFieldsHtml(visible) {
       <label for="import-text" style="margin:0">Article text</label>
       <button type="button" class="btn ghost sm" id="import-paste-preview-btn">Preview text</button>
     </div>
-    <textarea id="import-text" rows="9"
+    <textarea id="import-text" rows="9" dir="auto"
               placeholder="Copy an article from your browser and paste it here, headline and all."></textarea>
     <p class="field-error" id="import-text-error" role="alert" hidden></p>
     <p class="small muted" style="margin:6px 0 0">Keep blank lines between paragraphs so each paragraph weaves cleanly.</p>
@@ -149,7 +149,7 @@ function importSourceHtml(prefill, titleHint, sourceUrl = '') {
     ${pasteFieldsHtml(paste)}
     <div class="field">
       <label for="import-title">Title <span class="muted" id="import-title-note"></span></label>
-      <input type="text" id="import-title" maxlength="${MAX_TITLE_CHARS}" value="${escapeHtml(titleHint)}">
+      <input type="text" id="import-title" dir="auto" maxlength="${MAX_TITLE_CHARS}" value="${escapeHtml(titleHint)}">
       <p class="field-error" id="import-title-error" role="alert" hidden></p>
     </div>
     <div class="field" id="import-source-field" ${paste ? '' : 'hidden'}>

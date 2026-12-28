@@ -66,6 +66,11 @@ export const TTS_SAMPLES = {
   ja: 'こんにちは、これはバイリンガル読書の音声テストです。',
   ko: '안녕하세요, 이중 언어 읽기 음성 테스트입니다.',
   zh: '你好，这是双语阅读的语音测试。',
+  ar: 'مرحباً، هذه عيّنة صوتية لجلسة القراءة ثنائية اللغة.',
+  hi: 'नमस्ते, यह आपके द्विभाषी पठन सत्र के लिए एक आवाज़ नमूना है।',
+  it: 'Ciao, questo è un esempio di voce per la tua lettura bilingue.',
+  pt: 'Olá, esta é uma amostra de voz para a sua leitura bilíngue.',
+  ru: 'Привет, это образец голоса для вашего двуязычного чтения.',
 };
 
 export function formatBytes(bytes) {
