@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-from .ipa import normalize_ipa
+from ._g2p_common import make_ipa_transcriber, syllabify_maximal_onset, transcribe_phrase
 
-_ES_WORD_RE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+")
-_NON_LATIN_LETTER_RE = re.compile(r"[^\x00-\x7fÁÉÍÓÚÜÑáéíóúüñ¿¡«»“”‘’—–…·]")
+ES_WORD_RE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+")
+ES_NON_LATIN_RE = re.compile(r"[^\x00-\x7fÁÉÍÓÚÜÑáéíóúüñ¿¡«»“”‘’—–…·]")
+_ES_WORD_RE = ES_WORD_RE
+_NON_LATIN_LETTER_RE = ES_NON_LATIN_RE
 
 _ES_UNSTRESSED_MONOSYLLABLES = frozenset({
     "a", "al", "con", "de", "del", "e", "el", "en", "la", "las", "le", "les",
@@ -19,7 +20,8 @@ _ES_UNSTRESSED_MONOSYLLABLES = frozenset({
 _STRONG_VOWELS = frozenset("aeoáéóíú")
 _WEAK_VOWELS = frozenset("iuü")
 _ALL_VOWELS = _STRONG_VOWELS | _WEAK_VOWELS
-_ACCENTED_VOWELS = frozenset("áéíóú")
+ES_ACCENTED_VOWELS = frozenset("áéíóú")
+_ACCENTED_VOWELS = ES_ACCENTED_VOWELS
 _FRONT_VOWELS = frozenset("eiéí")
 _ACCENT_TO_BASE = {"á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ü": "u"}
 
@@ -107,6 +109,25 @@ def _to_phoneme_tokens(word: str) -> list[Token]:
     return tokens
 
 
+def _is_es_triphthong(tokens: list[Token], i: int) -> bool:
+    return (
+        i + 2 < len(tokens)
+        and tokens[i + 1][1]
+        and tokens[i + 2][1]
+        and tokens[i][0] in _WEAK_VOWELS
+        and tokens[i + 1][0] in _STRONG_VOWELS
+        and tokens[i + 2][0] in _WEAK_VOWELS
+    )
+
+
+def _is_es_diphthong(tokens: list[Token], i: int) -> bool:
+    return (
+        i + 1 < len(tokens)
+        and tokens[i + 1][1]
+        and not (tokens[i][0] in _STRONG_VOWELS and tokens[i + 1][0] in _STRONG_VOWELS)
+    )
+
+
 def _group_nuclei(tokens: list[Token]) -> list[tuple[int, int]]:
     """Find ``(start, end)`` spans of vowel nuclei (single vowels, diphthongs, triphthongs)."""
     n = len(tokens)
@@ -116,51 +137,19 @@ def _group_nuclei(tokens: list[Token]) -> list[tuple[int, int]]:
         if not tokens[i][1]:
             i += 1
             continue
-        if (
-            i + 2 < n
-            and tokens[i + 1][1]
-            and tokens[i + 2][1]
-            and tokens[i][0] in _WEAK_VOWELS
-            and tokens[i + 1][0] in _STRONG_VOWELS
-            and tokens[i + 2][0] in _WEAK_VOWELS
-        ):
-            nuclei.append((i, i + 3))
-            i += 3
-        elif (
-            i + 1 < n
-            and tokens[i + 1][1]
-            and not (tokens[i][0] in _STRONG_VOWELS and tokens[i + 1][0] in _STRONG_VOWELS)
-        ):
-            nuclei.append((i, i + 2))
-            i += 2
-        else:
-            nuclei.append((i, i + 1))
-            i += 1
+        step = 3 if _is_es_triphthong(tokens, i) else (2 if _is_es_diphthong(tokens, i) else 1)
+        nuclei.append((i, i + step))
+        i += step
     return nuclei
+
+
+def _es_cluster_boundary(cons: list[Token], _end1: int, start2: int) -> int:
+    return start2 - 2 if (cons[-2][0], cons[-1][0]) in _ONSET_CLUSTERS else start2 - 1
 
 
 def _syllabify(tokens: list[Token]) -> list[list[Token]]:
     """Split phoneme tokens into Spanish syllables using the Maximal Onset Principle."""
-    nuclei = _group_nuclei(tokens)
-    if not nuclei:
-        return [tokens] if tokens else []
-
-    boundaries: list[int] = [0]
-    for idx in range(len(nuclei) - 1):
-        _, end1 = nuclei[idx]
-        start2, _ = nuclei[idx + 1]
-        cons = tokens[end1:start2]
-        c_len = len(cons)
-        if c_len <= 1:
-            boundaries.append(end1)
-        elif c_len == 2:
-            boundaries.append(end1 if (cons[0][0], cons[1][0]) in _ONSET_CLUSTERS else end1 + 1)
-        elif c_len == 3:
-            boundaries.append(end1 + 1 if (cons[1][0], cons[2][0]) in _ONSET_CLUSTERS else end1 + 2)
-        else:
-            boundaries.append(start2 - 2 if (cons[-2][0], cons[-1][0]) in _ONSET_CLUSTERS else start2 - 1)
-    boundaries.append(len(tokens))
-    return [tokens[boundaries[k] : boundaries[k + 1]] for k in range(len(boundaries) - 1)]
+    return syllabify_maximal_onset(tokens, _group_nuclei(tokens), _es_cluster_boundary)
 
 
 def _glide_positions(syllable: list[Token], *, word: str) -> set[int]:
@@ -205,20 +194,27 @@ def _stressed_syllable_index(word: str, syllables: list[list[Token]]) -> int:
     return len(syllables) - 1
 
 
+def _transcribe_mente_word(word: str) -> str | None:
+    if len(word) <= 5 or not word.endswith("mente"):
+        return None
+    base = word[:-5]
+    base_syls = _syllabify(_to_phoneme_tokens(base))
+    has_accent = any(ch in ES_ACCENTED_VOWELS for ch in base)
+    if not (has_accent or (len(base_syls) >= 2 and base[-1] in _MENTE_STEM_ENDINGS)):
+        return None
+    base_stress = _stressed_syllable_index(base, base_syls)
+    base_parts = [_render_syllable(s, word=base) for s in base_syls]
+    base_parts[base_stress] = "ˌ" + base_parts[base_stress]
+    return "".join(base_parts) + "ˈmente"
+
+
 def _transcribe_spanish_word(word: str) -> str:
     """Transcribe a single lowercased Spanish word into broad IPA (without slashes)."""
     if word == "y":
         return "i"
-
-    if len(word) > 5 and word.endswith("mente"):
-        base = word[:-5]
-        base_syls = _syllabify(_to_phoneme_tokens(base))
-        if any(ch in _ACCENTED_VOWELS for ch in base) or (len(base_syls) >= 2 and base[-1] in _MENTE_STEM_ENDINGS):
-            base_stress = _stressed_syllable_index(base, base_syls)
-            base_parts = [_render_syllable(s, word=base) for s in base_syls]
-            base_parts[base_stress] = "ˌ" + base_parts[base_stress]
-            return "".join(base_parts) + "ˈmente"
-
+    mente = _transcribe_mente_word(word)
+    if mente is not None:
+        return mente
     syllables = _syllabify(_to_phoneme_tokens(word))
     if not syllables:
         return ""
@@ -232,23 +228,20 @@ def _transcribe_spanish_word(word: str) -> str:
 
 def _spanish_to_raw_ipa(text: str | None) -> str | None:
     """Transcribe a Spanish word or phrase into raw ``/.../`` IPA without re-normalizing."""
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _NON_LATIN_LETTER_RE.search(normalized):
-        return None
-    words = _ES_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
-    transcribed = [t for w in words if (t := _transcribe_spanish_word(w))]
-    return f"/{' '.join(transcribed)}/" if transcribed else None
+    return transcribe_phrase(
+        text,
+        non_script_re=ES_NON_LATIN_RE,
+        word_re=ES_WORD_RE,
+        transcribe_word=_transcribe_spanish_word,
+    )
 
 
-def spanish_to_ipa(text: str | None) -> str | None:
-    """Transcribe a Spanish word or phrase into broad phonemic IPA ``/.../``.
-
-    Returns ``None`` if ``text`` is empty, contains no transcribable Spanish
-    words, or contains non-Latin script characters.
-    """
-    raw = _spanish_to_raw_ipa(text)
-    return normalize_ipa(raw) if raw else None
+spanish_to_ipa = make_ipa_transcriber(
+    _spanish_to_raw_ipa,
+    name="spanish_to_ipa",
+    doc=(
+        "Transcribe a Spanish word or phrase into broad phonemic IPA ``/.../``.\n\n"
+        "Returns ``None`` if ``text`` is empty, contains no transcribable Spanish\n"
+        "words, or contains non-Latin script characters."
+    ),
+)

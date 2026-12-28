@@ -2,63 +2,50 @@
 
 from __future__ import annotations
 
-import unicodedata
-
-from .ar import _ARABIC_LETTER_RE, _SHADDA, arabic_has_tashkeel, arabic_strip_tashkeel
+from ._notes_common import RuleGroup, build_text_note, collect_rule_group_cues
+from .ar import ARABIC_LETTER_RE, ARABIC_SHADDA, arabic_has_tashkeel, arabic_strip_tashkeel
 
 _EMPHATICS = frozenset("صضطظ")
 _SUN_LETTERS = frozenset("تثدذرزسشصضطظلن")
 _TANWIN = frozenset("\u064b\u064c\u064d")
 
+_AR_RULE_GROUPS: tuple[RuleGroup, ...] = (
+    (
+        (lambda _r, p: p.startswith("ال") and len(p) > 2 and p[2] in _SUN_LETTERS, "al- assimilates to sun letter"),
+        (lambda _r, p: p.startswith("ال") and len(p) > 2, "definite article al-"),
+    ),
+    (
+        (lambda r, _p: ARABIC_SHADDA in r, "shadda doubles the consonant"),
+        (lambda _r, p: any(ch in _EMPHATICS for ch in p), "emphatic pharyngealized consonant"),
+        (lambda _r, p: "ع" in p, "ع is a voiced pharyngeal"),
+        (lambda _r, p: "ح" in p, "ح is a breathy pharyngeal /ħ/"),
+        (lambda _r, p: "ق" in p, "ق is a deep uvular /q/"),
+        (lambda _r, p: "خ" in p or "غ" in p, "uvular fricative (خ/غ)"),
+    ),
+    (
+        (lambda r, _p: any(ch in _TANWIN for ch in r), "tanwin adds -n ending"),
+        (lambda _r, p: p.endswith("ة"), "final ة pronounced /a/ or /at/"),
+        (lambda r, _p: not arabic_has_tashkeel(r), "unvocalized; short vowels unwritten"),
+    ),
+)
 
-def _sound_cues(raw: str, stripped: str) -> list[str]:
-    cues: list[str] = []
-    words = [w for w in stripped.split() if _ARABIC_LETTER_RE.search(w)]
-    primary = words[-1] if words else stripped
 
-    if primary.startswith("ال") and len(primary) > 2:
-        if primary[2] in _SUN_LETTERS:
-            cues.append("al- assimilates to sun letter")
-        else:
-            cues.append("definite article al-")
+def _extract_ar_primary(stripped: str) -> str:
+    words = [w for w in stripped.split() if ARABIC_LETTER_RE.search(w)]
+    return words[-1] if words else stripped
 
-    if _SHADDA in raw:
-        cues.append("shadda doubles the consonant")
-    elif any(ch in _EMPHATICS for ch in primary):
-        cues.append("emphatic pharyngealized consonant")
-    elif "ع" in primary:
-        cues.append("ع is a voiced pharyngeal")
-    elif "ح" in primary:
-        cues.append("ح is a breathy pharyngeal /ħ/")
-    elif "ق" in primary:
-        cues.append("ق is a deep uvular /q/")
-    elif "خ" in primary or "غ" in primary:
-        cues.append("uvular fricative (خ/غ)")
 
-    if any(ch in _TANWIN for ch in raw):
-        cues.append("tanwin adds -n ending")
-    elif primary.endswith("ة"):
-        cues.append("final ة pronounced /a/ or /at/")
-    elif not arabic_has_tashkeel(raw):
-        cues.append("unvocalized; short vowels unwritten")
-    return cues
+def _sound_cues(raw: str, primary: str) -> list[str]:
+    return collect_rule_group_cues(raw, primary, _AR_RULE_GROUPS)
 
 
 def arabic_pronunciation_note(text: str | None) -> str | None:
     """Return a concise (<= 12 words) deterministic Arabic pronunciation cue."""
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or not _ARABIC_LETTER_RE.search(normalized):
-        return None
-    stripped = arabic_strip_tashkeel(normalized)
-    cues = _sound_cues(normalized, stripped)
-    if not cues:
-        cues.append("hold long vowels clearly")
-
-    note = "; ".join(cues)
-    note = note[0].upper() + note[1:]
-    parts = note.split()
-    if len(parts) > 12:
-        note = " ".join(parts[:12]).rstrip(";,")
-    return note
+    return build_text_note(
+        text,
+        script_re=ARABIC_LETTER_RE,
+        preprocess=arabic_strip_tashkeel,
+        extract_primary=_extract_ar_primary,
+        collect_cues=_sound_cues,
+        fallback="hold long vowels clearly",
+    )

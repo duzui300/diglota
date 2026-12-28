@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-from .ipa import normalize_ipa
+from ._g2p_common import make_ipa_transcriber, syllabify_maximal_onset, transcribe_phrase
 
-_PT_WORD_RE = re.compile(r"[A-Za-zÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç]+")
-_NON_PT_RE = re.compile(r"[^\x00-\x7fÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç«»“”‘’—–…·]")
+PT_WORD_RE = re.compile(r"[A-Za-zÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç]+")
+PT_NON_LATIN_RE = re.compile(r"[^\x00-\x7fÁÀÂÃÉÊÍÓÔÕÚÇáàâãéêíóôõúç«»“”‘’—–…·]")
+_PT_WORD_RE = PT_WORD_RE
+_NON_PT_RE = PT_NON_LATIN_RE
 
 _PT_UNSTRESSED = frozenset({
     "a", "ao", "aos", "as", "com", "da", "das", "de", "do", "dos", "e", "em",
@@ -18,7 +19,8 @@ _PT_UNSTRESSED = frozenset({
 
 _VOWELS = frozenset("aeiouáàâãéêíóôõú")
 _FRONT = frozenset("eiéêí")
-_ACCENTED = frozenset("áàâãéêíóôõú")
+PT_ACCENTED_VOWELS = frozenset("áàâãéêíóôõú")
+_ACCENTED = PT_ACCENTED_VOWELS
 _VOWEL_IPA = {
     "a": "a", "á": "a", "à": "a", "â": "ɐ", "ã": "ɐ\u0303",
     "e": "e", "é": "ɛ", "ê": "e",
@@ -52,37 +54,34 @@ _PT_X_KS_STEMS: tuple[str, ...] = (
 
 Token = tuple[str, bool, bool]  # (symbol, is_vowel, is_accented)
 
+_PT_STATIC_DIGRAPHS: dict[str, tuple[Token, ...]] = {
+    "lh": (("ʎ", False, False),),
+    "nh": (("ɲ", False, False),),
+    "ch": (("ʃ", False, False),),
+    "rr": (("ʁ", False, False),),
+    "ss": (("s", False, False),),
+    "ão": (("ɐ\u0303w", True, True),),
+    "õe": (("o\u0303j", True, True),),
+    "ãe": (("ɐ\u0303j", True, True),),
+}
+_PT_VELAR_U: dict[str, str] = {"qu": "k", "gu": "ɡ"}
+_PT_FRONT_SOFTENING: dict[str, tuple[str, str]] = {"c": ("s", "k"), "g": ("ʒ", "ɡ")}
+_PT_SIMPLE_CONS: dict[str, str] = {"ç": "s", "j": "ʒ"}
+
 
 def _match_pt_multi(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] | None:
     if i + 1 >= n:
         return None
     bi = word[i : i + 2]
-    if bi == "lh":
-        return (("ʎ", False, False),), 2
-    if bi == "nh":
-        return (("ɲ", False, False),), 2
-    if bi == "ch":
-        return (("ʃ", False, False),), 2
-    if bi == "rr":
-        return (("ʁ", False, False),), 2
-    if bi == "ss":
+    if bi in _PT_STATIC_DIGRAPHS:
+        return _PT_STATIC_DIGRAPHS[bi], 2
+    nxt2 = word[i + 2] if i + 2 < n else ""
+    if bi == "xc" and nxt2 in _FRONT:
         return (("s", False, False),), 2
-    if bi == "xc" and i + 2 < n and word[i + 2] in _FRONT:
-        return (("s", False, False),), 2
-    if bi == "qu":
-        if i + 2 < n and word[i + 2] in _FRONT:
-            return (("k", False, False),), 2
-        return (("k", False, False), ("w", False, False)), 2
-    if bi == "gu":
-        if i + 2 < n and word[i + 2] in _FRONT:
-            return (("ɡ", False, False),), 2
-        return (("ɡ", False, False), ("w", False, False)), 2
-    if bi == "ão":
-        return (("ɐ\u0303w", True, True),), 2
-    if bi == "õe":
-        return (("o\u0303j", True, True),), 2
-    if bi == "ãe":
-        return (("ɐ\u0303j", True, True),), 2
+    if bi in _PT_VELAR_U:
+        sym = _PT_VELAR_U[bi]
+        emitted: tuple[Token, ...] = ((sym, False, False),) if nxt2 in _FRONT else ((sym, False, False), ("w", False, False))
+        return emitted, 2
     return None
 
 
@@ -101,6 +100,40 @@ def _transcribe_pt_x(word: str, i: int, prev: str, nxt: str) -> tuple[Token, ...
     return (("ʃ", False, False),)
 
 
+def _match_pt_nasal_vowel(word: str, i: int, n: int) -> Token | None:
+    """Match a Portuguese vowel nasalized by syllable-final m/n (excluding nh)."""
+    ch = word[i]
+    nxt = word[i + 1] if i + 1 < n else ""
+    nxt2 = word[i + 2] if i + 2 < n else ""
+    if ch not in _NASAL_BASE or nxt not in ("m", "n"):
+        return None
+    if (nxt == "n" and nxt2 == "h") or (nxt2 != "" and nxt2 in _VOWELS):
+        return None
+    return (_NASAL_BASE[ch], True, ch in PT_ACCENTED_VOWELS)
+
+
+def _transcribe_pt_r(i: int, n: int, prev: str) -> str:
+    return "ʁ" if (i == 0 or i == n - 1 or prev in ("l", "n", "s")) else "ɾ"
+
+
+def _tokenize_pt_consonant(word: str, i: int, n: int, prev: str, nxt: str) -> tuple[Token, ...]:
+    ch = word[i]
+    if ch in _PT_SIMPLE_CONS:
+        return ((_PT_SIMPLE_CONS[ch], False, False),)
+    if ch in _PT_FRONT_SOFTENING:
+        soft, hard = _PT_FRONT_SOFTENING[ch]
+        return ((soft if nxt in _FRONT else hard, False, False),)
+    if ch == "r":
+        return ((_transcribe_pt_r(i, n, prev), False, False),)
+    if ch == "s":
+        return (("z" if (prev in _VOWELS and nxt in _VOWELS) else "s", False, False),)
+    if ch == "x":
+        return _transcribe_pt_x(word, i, prev, nxt)
+    if ch == "z":
+        return (("s" if i == n - 1 else "z", False, False),)
+    return ((ch, False, False),)
+
+
 def _tokenize_pt_word(word: str) -> list[Token]:
     n = len(word)
     tokens: list[Token] = []
@@ -113,44 +146,20 @@ def _tokenize_pt_word(word: str) -> list[Token]:
             i += step
             continue
         ch = word[i]
-        nxt = word[i + 1] if i + 1 < n else ""
-        prev = word[i - 1] if i > 0 else ""
         if ch == "h":
             i += 1
             continue
         if ch in _VOWELS:
-            # Nasalize vowel before syllable-final m/n (but not before digraph nh)
-            nxt2 = word[i + 2] if i + 2 < n else ""
-            if (
-                ch in _NASAL_BASE
-                and nxt in ("m", "n")
-                and not (nxt == "n" and nxt2 == "h")
-                and (nxt2 == "" or nxt2 not in _VOWELS)
-            ):
-                tokens.append((_NASAL_BASE[ch], True, ch in _ACCENTED))
+            nasal = _match_pt_nasal_vowel(word, i, n)
+            if nasal is not None:
+                tokens.append(nasal)
                 i += 2
                 continue
-            tokens.append((_VOWEL_IPA[ch], True, ch in _ACCENTED))
-        elif ch == "ç":
-            tokens.append(("s", False, False))
-        elif ch == "c":
-            tokens.append(("s" if nxt in _FRONT else "k", False, False))
-        elif ch == "g":
-            tokens.append(("ʒ" if nxt in _FRONT else "ɡ", False, False))
-        elif ch == "j":
-            tokens.append(("ʒ", False, False))
-        elif ch == "r":
-            sym = "ʁ" if (i == 0 or i == n - 1 or prev in ("l", "n", "s")) else "ɾ"
-            tokens.append((sym, False, False))
-        elif ch == "s":
-            sym = "z" if (prev in _VOWELS and nxt in _VOWELS) else "s"
-            tokens.append((sym, False, False))
-        elif ch == "x":
-            tokens.extend(_transcribe_pt_x(word, i, prev, nxt))
-        elif ch == "z":
-            tokens.append(("s" if i == n - 1 else "z", False, False))
+            tokens.append((_VOWEL_IPA[ch], True, ch in PT_ACCENTED_VOWELS))
         else:
-            tokens.append((ch, False, False))
+            prev = word[i - 1] if i > 0 else ""
+            nxt = word[i + 1] if i + 1 < n else ""
+            tokens.extend(_tokenize_pt_consonant(word, i, n, prev, nxt))
         i += 1
     return tokens
 
@@ -180,23 +189,14 @@ def _group_nuclei_pt(tokens: list[Token]) -> list[tuple[int, int]]:
     return nuclei
 
 
+def _pt_cluster_boundary(cons: list[Token], end1: int, _start2: int) -> int:
+    if len(cons) == 2 and (cons[0][0], cons[1][0]) in _ONSET_CLUSTERS:
+        return end1
+    return end1 + 1
+
+
 def _syllabify_pt(tokens: list[Token]) -> list[list[Token]]:
-    nuclei = _group_nuclei_pt(tokens)
-    if not nuclei:
-        return [tokens] if tokens else []
-    boundaries = [0]
-    for k in range(len(nuclei) - 1):
-        _, end1 = nuclei[k]
-        start2, _ = nuclei[k + 1]
-        cons = tokens[end1:start2]
-        if len(cons) <= 1:
-            boundaries.append(end1)
-        elif len(cons) == 2 and (cons[0][0], cons[1][0]) in _ONSET_CLUSTERS:
-            boundaries.append(end1)
-        else:
-            boundaries.append(end1 + 1)
-    boundaries.append(len(tokens))
-    return [tokens[boundaries[k] : boundaries[k + 1]] for k in range(len(boundaries) - 1)]
+    return syllabify_maximal_onset(tokens, _group_nuclei_pt(tokens), _pt_cluster_boundary)
 
 
 def _render_pt_syllable(syllable: list[Token]) -> str:
@@ -236,19 +236,16 @@ def _transcribe_portuguese_word(word: str) -> str:
 
 
 def _portuguese_to_raw_ipa(text: str | None) -> str | None:
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _NON_PT_RE.search(normalized):
-        return None
-    words = _PT_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
-    transcribed = [t for w in words if (t := _transcribe_portuguese_word(w))]
-    return f"/{' '.join(transcribed)}/" if transcribed else None
+    return transcribe_phrase(
+        text,
+        non_script_re=PT_NON_LATIN_RE,
+        word_re=PT_WORD_RE,
+        transcribe_word=_transcribe_portuguese_word,
+    )
 
 
-def portuguese_to_ipa(text: str | None) -> str | None:
-    """Transcribe a Portuguese word or phrase into broad phonemic IPA ``/.../``."""
-    raw = _portuguese_to_raw_ipa(text)
-    return normalize_ipa(raw) if raw else None
+portuguese_to_ipa = make_ipa_transcriber(
+    _portuguese_to_raw_ipa,
+    name="portuguese_to_ipa",
+    doc="Transcribe a Portuguese word or phrase into broad phonemic IPA ``/.../``.",
+)
