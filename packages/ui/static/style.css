@@ -2735,20 +2735,15 @@ body.is-reading .activity-scrim, body.is-reading .activity { top: 0; }
   border-radius: var(--radius-sm);
   background: var(--surface);
 }
-.import-pair-bar label {
+.import-pair-bar label,
+.import-pair-bar .import-pair-label {
   margin: 0;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-2);
 }
-.import-pair-bar select {
-  padding: 5px 10px;
-  font-size: 13px;
-  color: var(--ink);
+.import-pair-bar .pair-control {
   background: var(--page);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
 }
 .import-url-row { display: flex; align-items: stretch; gap: 8px; }
 .import-url-row input { flex: 1; min-width: 0; }

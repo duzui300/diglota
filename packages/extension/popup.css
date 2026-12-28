@@ -370,6 +370,12 @@ fieldset.field > legend {
   font-size: 12px;
 }
 
+.pair-row select:disabled,
+.pair-row select[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 .pair-swap-btn {
   flex: none;
   min-width: 28px;

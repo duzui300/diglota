@@ -332,20 +332,25 @@ describe('Wave 16B Part 2: Profile-based targetLabelForJob & extension dual pair
     assert.equal(baseSelect.value, 'fr');
     assert.equal(targetSelect.value, 'es');
 
-    // Swap button switches fr-es -> es-fr and disables all 3 controls while in-flight
+    // Swap button switches fr-es -> es-fr and marks all 3 controls aria-disabled/aria-busy while in-flight
     releasePairPost = 'HOLD';
     swapBtn.focus();
     const swapPromise = swapBtn.trigger('click');
     await Promise.resolve();
-    assert.equal(baseSelect.disabled, true);
-    assert.equal(targetSelect.disabled, true);
-    assert.equal(swapBtn.disabled, true);
-    releasePairPost();
-    await swapPromise;
-    assert.equal(pairPosts.at(-1), 'es-fr');
     assert.equal(baseSelect.disabled, false);
     assert.equal(targetSelect.disabled, false);
     assert.equal(swapBtn.disabled, false);
+    assert.equal(baseSelect.getAttribute('aria-disabled'), 'true');
+    assert.equal(targetSelect.getAttribute('aria-disabled'), 'true');
+    assert.equal(swapBtn.getAttribute('aria-disabled'), 'true');
+    assert.equal(swapBtn.getAttribute('aria-busy'), 'true');
+    releasePairPost();
+    await swapPromise;
+    assert.equal(pairPosts.at(-1), 'es-fr');
+    assert.equal(baseSelect.getAttribute('aria-disabled'), null);
+    assert.equal(targetSelect.getAttribute('aria-disabled'), null);
+    assert.equal(swapBtn.getAttribute('aria-disabled'), null);
+    assert.equal(swapBtn.getAttribute('aria-busy'), null);
     assert.equal(doc.activeElement, swapBtn);
 
     // Failed POST /api/import/pair restores previous active pair selection

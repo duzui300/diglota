@@ -48,7 +48,7 @@ export function resolveSelectedLevel(choice, options) {
   return levels[0]?.code || '';
 }
 
-function reconcileChoiceLevel(choice, options) {
+export function reconcileChoiceLevel(choice, options) {
   const selected = resolveSelectedLevel(choice, options);
   if (!choice || typeof choice !== 'object' || !selected) {
     return { selected, changed: false };

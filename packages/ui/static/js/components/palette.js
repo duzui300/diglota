@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold } from '../lib/dom.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
@@ -80,6 +80,8 @@ function ensurePaletteEl() {
 }
 
 const MAX_RECENT_PAIRS = 6;
+const MAX_PAIR_SWITCH_MATCHES = 4;
+const PAIR_INTENT_TOKENS = new Set(['switch', 'pair', 'pairs', 'language', 'languages', 'lang']);
 
 function getRecentPairIds() {
   const saved = store.get('recentPairs', []);
@@ -142,24 +144,97 @@ async function cycleLanguagePair() {
   await switchToLanguagePair(next.id);
 }
 
-function buildPairSwitchItems(allPairs, currentPair) {
+function buildPairSwitchItem(pair) {
+  const label = pairLabel(pair);
+  const baseNative = pair.base?.native_name || '';
+  const targetNative = pair.target?.native_name || '';
+  return prepareSearchItem({
+    id: `act-pair:${pair.id}`,
+    category: 'actions',
+    title: `Switch to ${label}`,
+    sub: `Language pair (${pair.id})`,
+    meta: pair.id,
+    keywords: `switch language pair ${pair.id} ${pair.base?.code || ''} ${pair.target?.code || ''} ${pair.base?.name || ''} ${pair.target?.name || ''} ${baseNative} ${targetNative}`,
+    run: () => switchToLanguagePair(pair.id),
+  });
+}
+
+function matchPairToken(token, pairMeta) {
+  if (!token) return 0;
+  if (token === pairMeta.id) return 140;
+  if (pairMeta.id.startsWith(token) && token.includes('-')) return 120;
+  if (token === pairMeta.targetCode) return 110;
+  if (token === pairMeta.baseCode) return 90;
+  if (token.length >= 2) {
+    if (pairMeta.targetName.startsWith(token) || (pairMeta.targetNative && pairMeta.targetNative.startsWith(token))) {
+      return 100;
+    }
+    if (pairMeta.baseName.startsWith(token) || (pairMeta.baseNative && pairMeta.baseNative.startsWith(token))) {
+      return 80;
+    }
+    if (pairMeta.targetName.includes(token) || (pairMeta.targetNative && pairMeta.targetNative.includes(token))) {
+      return 65;
+    }
+    if (pairMeta.baseName.includes(token) || (pairMeta.baseNative && pairMeta.baseNative.includes(token))) {
+      return 55;
+    }
+  }
+  return 0;
+}
+
+export function findMatchingPairSwitchItems(
+  allPairs,
+  currentPair,
+  query,
+  { limit = MAX_PAIR_SWITCH_MATCHES, preferredIds = [] } = {},
+) {
+  const foldedQuery = fold(String(query || '').trim());
+  if (!foldedQuery) return [];
+  const tokens = foldedQuery.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+
   const activeId = String(currentPair?.id || '').toLowerCase();
-  return allPairs
-    .filter((p) => p?.id && String(p.id).toLowerCase() !== activeId)
-    .map((p) => {
-      const label = pairLabel(p);
-      const baseNative = p.base?.native_name || '';
-      const targetNative = p.target?.native_name || '';
-      return prepareSearchItem({
-        id: `act-pair:${p.id}`,
-        category: 'actions',
-        title: `Switch to ${label}`,
-        sub: `Language pair (${p.id})`,
-        meta: p.id,
-        keywords: `switch language pair ${p.id} ${p.base?.code || ''} ${p.target?.code || ''} ${p.base?.name || ''} ${p.target?.name || ''} ${baseNative} ${targetNative}`,
-        run: () => switchToLanguagePair(p.id),
-      });
-    });
+  const activeBase = fold(currentPair?.base?.code || '');
+  const preferred = new Set(preferredIds.map((id) => String(id || '').toLowerCase()));
+  const scored = [];
+
+  for (const pair of allPairs) {
+    const id = String(pair?.id || '').toLowerCase();
+    if (!id || id === activeId) continue;
+    const meta = {
+      id,
+      baseCode: fold(pair.base?.code || ''),
+      targetCode: fold(pair.target?.code || ''),
+      baseName: fold(pair.base?.name || ''),
+      targetName: fold(pair.target?.name || ''),
+      baseNative: fold(pair.base?.native_name || ''),
+      targetNative: fold(pair.target?.native_name || ''),
+    };
+
+    let totalScore = 0;
+    let hasLangMatch = false;
+    let allMatched = true;
+    for (const token of tokens) {
+      const tokenScore = matchPairToken(token, meta);
+      if (tokenScore > 0) {
+        totalScore += tokenScore;
+        hasLangMatch = true;
+      } else if (PAIR_INTENT_TOKENS.has(token)) {
+        totalScore += 10;
+      } else {
+        allMatched = false;
+        break;
+      }
+    }
+    if (!allMatched || !hasLangMatch) continue;
+    if (activeBase && meta.baseCode === activeBase) totalScore += 25;
+    if (preferred.has(id)) totalScore += 15;
+    scored.push({ pair, score: totalScore });
+  }
+
+  if (!scored.length) return [];
+  scored.sort((a, b) => b.score - a.score || String(a.pair.id).localeCompare(String(b.pair.id)));
+  return scored.slice(0, limit).map((entry) => buildPairSwitchItem(entry.pair));
 }
 
 function getPalettePools(query = '') {
@@ -187,7 +262,8 @@ function getPalettePools(query = '') {
     },
   });
   if (String(query || '').trim()) {
-    actions.push(...buildPairSwitchItems(getAllSupportedPairs(), currentPair));
+    const preferredIds = cyclePairs.map((p) => p?.id).filter(Boolean);
+    actions.push(...findMatchingPairSwitchItems(getAllSupportedPairs(), currentPair, query, { preferredIds }));
   }
   return { actions, lessons: cache.lessons || [], words: cache.words || [] };
 }

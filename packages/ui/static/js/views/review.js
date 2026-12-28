@@ -231,7 +231,7 @@ function wireSummaryActions(stage, missed) {
 function renderSummary(stage, { generation = renderGeneration, focusPrimary = false } = {}) {
   const metrics = buildSummaryMetrics(session, { status: statusInfo });
   const elapsed = formatDuration(metrics.elapsedMs);
-  const paintSummary = (remaining) => {
+  const paintSummary = (remaining, { shouldFocus = false } = {}) => {
     stage.innerHTML = reviewSummaryHtml({
       reviewed: metrics.reviewed,
       accuracy: metrics.accuracy,
@@ -241,7 +241,7 @@ function renderSummary(stage, { generation = renderGeneration, focusPrimary = fa
       remaining,
     });
     wireSummaryActions(stage, metrics.missed);
-    if (focusPrimary) {
+    if (shouldFocus) {
       const nextAction = $('#review-continue', stage)
         || $('#review-practice-missed', stage)
         || $('.review-summary a, .review-summary button', stage);
@@ -249,14 +249,26 @@ function renderSummary(stage, { generation = renderGeneration, focusPrimary = fa
     }
   };
 
-  paintSummary(metrics.remaining);
+  paintSummary(metrics.remaining, { shouldFocus: focusPrimary });
   updateHeaderControls();
   if (!session.practice) {
     refreshDuePill().then((status) => {
       if (generation !== renderGeneration || !status) return;
       const liveRemaining = remainingDueCount(status);
       if (liveRemaining === metrics.remaining) return;
-      paintSummary(liveRemaining);
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeInStage = Boolean(activeEl && typeof stage.contains === 'function' && stage.contains(activeEl));
+      const activeId = activeInStage ? (activeEl.id || '') : '';
+      const activeHear = activeInStage ? (activeEl.dataset?.hear || '') : '';
+      paintSummary(liveRemaining, { shouldFocus: false });
+      if (activeInStage) {
+        const sameEl = (activeId && $(`#${activeId}`, stage))
+          || (activeHear && $$('[data-hear]', stage).find((btn) => btn.dataset?.hear === activeHear))
+          || $('#review-continue', stage)
+          || $('#review-practice-missed', stage)
+          || $('.review-summary a, .review-summary button', stage);
+        if (sameEl && typeof sameEl.focus === 'function') sameEl.focus();
+      }
     });
   }
 }
@@ -498,7 +510,17 @@ function scheduleSingleCardRequeue() {
   updateHeaderControls();
   const gradesHost = $('#card-grades');
   if (gradesHost) {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocus = Boolean(
+      activeEl && (activeEl === gradesHost || (typeof gradesHost.contains === 'function' && gradesHost.contains(activeEl))),
+    );
     gradesHost.innerHTML = '<div class="review-requeue-notice">Missed — bringing this card back in a moment…</div>';
+    if (typeof gradesHost.setAttribute === 'function') {
+      gradesHost.setAttribute('tabindex', '-1');
+    }
+    if (hadFocus && typeof gradesHost.focus === 'function') {
+      gradesHost.focus();
+    }
   }
   announce('Missed — bringing this card back in a moment.');
   const pauseGen = renderGeneration;

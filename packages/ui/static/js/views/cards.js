@@ -217,6 +217,10 @@ export function cardRowHtml(card) {
 function renderStageChips() {
   const host = $('#cards-stages');
   if (!host) return;
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const focusedStage = activeEl && typeof host.contains === 'function' && host.contains(activeEl)
+    ? (activeEl.dataset?.stage || null)
+    : null;
   const stages = Object.fromEntries(STAGE_ORDER.map(([key]) => [key, 0]));
   if (cardsState.stages) {
     STAGE_ORDER.forEach(([key]) => { stages[key] = Number(cardsState.stages[key] || 0); });
@@ -242,6 +246,14 @@ function renderStageChips() {
     syncToggleGroup($$('[data-stage]', host), button);
     fetchCardsPage({ resetOffset: true });
   }));
+  if (focusedStage) {
+    const restoreTarget = $$('[data-stage]', host).find((btn) => btn.dataset?.stage === focusedStage)
+      || $('[data-stage="all"]', host)
+      || $('[data-stage]', host);
+    if (restoreTarget && typeof restoreTarget.focus === 'function') {
+      restoreTarget.focus();
+    }
+  }
 }
 
 function restorePaginationFocus(host, preferredDirection) {

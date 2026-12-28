@@ -272,6 +272,9 @@ export function createPopupJobsController({
         () => query('#clip-title'),
         () => query('[data-mode].active', query('#mode-chips')),
         () => query('[data-mode]', query('#mode-chips')),
+        () => query('#btn-retry'),
+        () => query('#btn-offline-options'),
+        () => query('#btn-options'),
       ], { force: Boolean(focusInfo) });
       section.hidden = true;
       clearJobCardCache(list);
