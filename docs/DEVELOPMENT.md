@@ -45,7 +45,7 @@ Copy `.env.example` to `.env` for machine-level defaults. Every variable is opti
 | `TTS_BASE_URL` | *(empty)* | Optional OpenAI-compatible TTS endpoint base URL (such as Kokoro or OpenedAI Speech). |
 | `TTS_API_KEY` | *(empty)* | Optional API key for the TTS endpoint (optional for localhost and private LAN endpoints). |
 | `TTS_MODEL` | *(empty)* | Optional TTS model name (for example `kokoro` or `tts-1`). |
-| `TTS_VOICES` | *(empty)* | Optional JSON map of per-pair voice overrides (for example `{"en-es":{"target":"ef_dora","base":"af_heart"}}`). |
+| `TTS_VOICES` | *(empty)* | Optional JSON map of per-language (or legacy per-pair) voice overrides (for example `{"es":"ef_dora","en":"af_heart"}` or `{"en-es":{"target":"ef_dora","base":"af_heart"}}`). |
 | `DIGLOT_ALLOWED_EXTENSION_IDS` | *(empty)* | Optional comma-separated Chrome/Firefox extension IDs allowed to access the local clipping API. |
 | `DIGLOT_ENV_FILE` | *(empty)* | Optional explicit `.env` file path loaded ahead of `./.env`. |
 
