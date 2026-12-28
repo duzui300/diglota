@@ -419,21 +419,19 @@ def test_bundled_lexicons_resolve_audit_words_and_achieve_high_corpus_coverage()
         mgr.close()
 
 
-def test_all_42_compiled_lexicons_open_with_entries() -> None:
+def test_all_110_compiled_lexicons_open_with_entries() -> None:
     from app.languages import BUILTIN_PROFILES, get_pair
 
     lexicons_dir = ROOT / "lexicons"
-    compiled_codes = {"en", "es", "fr", "ja", "ko", "de", "zh"}
-    compiled_profiles = [p for p in BUILTIN_PROFILES if p.code in compiled_codes]
     mgr = LexiconManager(lexicons_dir)
     try:
         expected_pairs = [
             f"{b.code}-{t.code}"
-            for b in compiled_profiles
-            for t in compiled_profiles
+            for b in BUILTIN_PROFILES
+            for t in BUILTIN_PROFILES
             if b.code != t.code
         ]
-        assert len(expected_pairs) == 42
+        assert len(expected_pairs) == 110
         total_bytes = 0
         for pid in expected_pairs:
             db_path = lexicons_dir / f"{pid}.db"
@@ -444,17 +442,25 @@ def test_all_42_compiled_lexicons_open_with_entries() -> None:
             with sqlite3.connect(str(db_path)) as conn:
                 count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
             assert count >= 500, f"{pid} lexicon has only {count} entries (expected >= 500)"
-        assert total_bytes < 10 * 1024 * 1024, f"lexicons size {total_bytes} exceeds 10 MB"
+        assert total_bytes < 25 * 1024 * 1024, f"lexicons size {total_bytes} exceeds 25 MB"
 
-        # Spot-check curated, reverse, and English-pivot lookups
+        # Spot-check curated, reverse, and English-pivot lookups across all 11 languages
         assert mgr.lookup("時間", pair=get_pair("en-ja")) is not None
         assert mgr.lookup("시간", pair=get_pair("en-ko")) is not None
         assert mgr.lookup("Brot", pair=get_pair("en-de")) is not None
         assert mgr.lookup("时间", pair=get_pair("en-zh")) is not None
+        assert mgr.lookup("pane", pair=get_pair("en-it")) is not None
+        assert mgr.lookup("pão", pair=get_pair("en-pt")) is not None
+        assert mgr.lookup("хлеб", pair=get_pair("en-ru")) is not None
+        assert mgr.lookup("خُبْز", pair=get_pair("en-ar")) is not None
         assert mgr.lookup("wood", pair=get_pair("es-en")) is not None
         assert mgr.lookup("water", pair=get_pair("ja-en")) is not None
+        assert mgr.lookup("bread", pair=get_pair("ru-en")) is not None
+        assert mgr.lookup("bread", pair=get_pair("ar-en")) is not None
         assert mgr.lookup("temps", pair=get_pair("es-fr")) is not None
         assert mgr.lookup("時間", pair=get_pair("de-ja")) is not None
+        assert mgr.lookup("хлеб", pair=get_pair("ar-ru")) is not None
+        assert mgr.lookup("خبز", pair=get_pair("ru-ar")) is not None
 
         # Strict POS pivot regression checks (no cross-POS homonym bleed)
         herbst = mgr.lookup("Herbst", pair=get_pair("fr-de"))
@@ -511,7 +517,7 @@ def test_lexicon_v2_reading_aids_and_v1_backward_compatibility(tmp_path: Path) -
     finally:
         legacy_lex.close()
 
-    # 2. All 42 bundled lexicons are schema v2 and expose populated reading aids
+    # 2. All 110 bundled lexicons are schema v2 and expose populated reading aids
     lexicons_dir = ROOT / "lexicons"
     for db_path in sorted(lexicons_dir.glob("*.db")):
         with sqlite3.connect(str(db_path)) as c:

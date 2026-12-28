@@ -45,8 +45,8 @@ from app.llm import LLMResult  # noqa: E402
 
 def test_lazy_pair_composition_unlocks_all_42_pairs_and_rejects_invalid() -> None:
     reg = LanguageRegistry()
-    # Startup registers only built-in pairs, not all 42.
-    assert len(reg.list_pairs()) == 7
+    # Startup registers only built-in pairs, not all 110.
+    assert len(reg.list_pairs()) == 11
 
     codes = [p.code for p in BUILTIN_PROFILES]
     composed_count = 0

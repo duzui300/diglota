@@ -2,7 +2,7 @@
 
 Diglota uses a modular profile-first language architecture in [`packages/core/app/languages/`](../packages/core/app/languages/) paired with a lightweight client helper in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
 
-Built-in and composed starter pairs out of the box (84 starter lessons total — 40 across the 7 built-in pairs plus 44 A1–B2 lessons across 6 reverse-to-English and 5 cross-CJK pairs):
+Built-in and composed starter pairs out of the box (108 starter lessons total — 52 across the 11 built-in pairs plus 56 A1–B2/A1–B1 lessons across 10 reverse-to-English and 5 cross-CJK pairs):
 
 - **`en-es`** (English to Spanish). Default same-script pair with 8 starter lessons.
 - **`en-fr`** (English to French). Same-script pair with 6 starter lessons.
@@ -11,6 +11,10 @@ Built-in and composed starter pairs out of the box (84 starter lessons total —
 - **`en-ko`** (English to Korean). Cross-script pair with 5 starter lessons.
 - **`en-de`** (English to German). Same-script pair with 5 starter lessons.
 - **`en-zh`** (English to Chinese). Cross-script pair with 5 starter lessons and inline `pinyin` ruby reading aid.
+- **`en-it`** (English to Italian). Same-script pair with 3 A1–B1 starter lessons.
+- **`en-pt`** (English to Portuguese). Same-script pair with 3 A1–B1 starter lessons.
+- **`en-ru`** (English to Russian). Cross-script Cyrillic pair with 3 A1–B1 starter lessons.
+- **`en-ar`** (English to Arabic). Cross-script RTL pair with 3 A1–B1 starter lessons and diacritic-tolerant lookup folding.
 
 ---
 
@@ -29,7 +33,7 @@ Language rules are separated into single-language profiles and thin pair builder
 | [`languages/phonetics/`](../packages/core/app/languages/phonetics/) | Deterministic broad IPA transcription (`ar.py`, `de.py`, `de_notes.py`, `en.py`, `en_data.py`, `en_notes.py`, `es.py`, `es_notes.py`, `fr.py`, `fr_notes.py`, `ipa.py`, `it.py`, `pt.py`, `ru.py`), `deterministic_ipa()`, `normalize_ipa()`, and `resolve_surface_ipa()`. |
 | [`languages/profiles/`](../packages/core/app/languages/profiles/) | One file per language (`en.py`, `es.py`, `fr.py`, `ja.py`, `ko.py`, `de.py`, `zh.py`, `it.py`, `pt.py`, `ru.py`, `ar.py` — 11 profiles, including `direction="rtl"` for Arabic). Defined once and reusable as either base or target language (110 composable pairs). |
 | [`languages/builder.py`](../packages/core/app/languages/builder.py) | `build_pair(base, target, ...)` automatically picks `CrossScriptSegmenter` when `base.script != target.script` or `SameScriptHMMSegmenter` when same-script, inherits profile CEFR/weave guidance, and generates default shelves if omitted. |
-| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`, `en_de.py`, `en_zh.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
+| [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`, `en_de.py`, `en_zh.py`, `en_it.py`, `en_pt.py`, `en_ru.py`, `en_ar.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |
 | [`languages/registry.py`](../packages/core/app/languages/registry.py) | Thread-safe `LanguageRegistry` supporting `register_profile()`, `register_pair()`, `create_pair(base_code, target_code)`, and profile/pair alias resolution (such as `jp` -> `ja`, `kr` -> `ko`, `jp-kr` -> `ja-ko`). |
 
 All registered pairs and profiles are served to the frontend via `GET /api/languages`.

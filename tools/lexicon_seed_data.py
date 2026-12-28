@@ -1756,6 +1756,7 @@ from lexicon_seed_expansion import (  # noqa: E402
 from lexicon_seed_expansion import (  # noqa: E402
     KOREAN_NATIVE_TERMS as KOREAN_NATIVE_TERMS,
 )
+from lexicon_seed_new_langs import NEW_LANG_SEED_LEXICONS  # noqa: E402
 
 
 def _merge_seed_rows(
@@ -1773,6 +1774,7 @@ def _merge_seed_rows(
 
 
 _merge_seed_rows(SEED_LEXICONS, EXPANSION_SEED_LEXICONS)
+_merge_seed_rows(SEED_LEXICONS, NEW_LANG_SEED_LEXICONS)
 _merge_seed_rows(SEED_LEXICONS, build_backbone_seed_additions())
 _merge_seed_rows(SEED_LEXICONS, build_extra_concept_seed_additions())
 
