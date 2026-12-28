@@ -20,17 +20,35 @@ _VOWELS = frozenset("aeiouáàâãéêíóôõú")
 _FRONT = frozenset("eiéêí")
 _ACCENTED = frozenset("áàâãéêíóôõú")
 _VOWEL_IPA = {
-    "a": "a", "á": "a", "à": "a", "â": "ɐ", "ã": "ɐ̃",
+    "a": "a", "á": "a", "à": "a", "â": "ɐ", "ã": "ɐ\u0303",
     "e": "e", "é": "ɛ", "ê": "e",
     "i": "i", "í": "i",
-    "o": "o", "ó": "ɔ", "ô": "o", "õ": "õ",
+    "o": "o", "ó": "ɔ", "ô": "o", "õ": "o\u0303",
     "u": "u", "ú": "u",
 }
-_NASAL_BASE = {"a": "ɐ̃", "e": "ẽ", "i": "ĩ", "o": "õ", "u": "ũ"}
+_NASAL_BASE = {
+    "a": "ɐ\u0303", "â": "ɐ\u0303",
+    "e": "e\u0303", "é": "e\u0303", "ê": "e\u0303",
+    "i": "i\u0303", "í": "i\u0303",
+    "o": "o\u0303", "ô": "o\u0303",
+    "u": "u\u0303", "ú": "u\u0303",
+}
+_ORAL_MONOPHTHONGS = frozenset({"a", "ɐ", "e", "ɛ", "i", "o", "ɔ", "u"})
+_HIGH_VOWELS = frozenset({"i", "u"})
 _ONSET_CLUSTERS = frozenset({
     ("p", "ɾ"), ("b", "ɾ"), ("f", "ɾ"), ("t", "ɾ"), ("d", "ɾ"), ("k", "ɾ"), ("ɡ", "ɾ"),
     ("p", "l"), ("b", "l"), ("f", "l"), ("k", "l"), ("ɡ", "l"),
 })
+
+# Compact stem tables for Portuguese intervocalic 'x' exceptions (/s/ and /ks/).
+_PT_X_S_STEMS: tuple[str, ...] = (
+    "próxim", "proxim", "máxim", "auxíl", "auxil", "troux", "sintax",
+)
+_PT_X_KS_STEMS: tuple[str, ...] = (
+    "táxi", "taxi", "fix", "sexo", "sexu", "anex", "complex", "reflex", "conex",
+    "oxig", "tóxic", "toxic", "flux", "paradox", "ortodox", "flex", "axil",
+    "axioma", "boxe", "nexo", "maxil", "hexág", "saxof",
+)
 
 Token = tuple[str, bool, bool]  # (symbol, is_vowel, is_accented)
 
@@ -49,6 +67,8 @@ def _match_pt_multi(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] 
         return (("ʁ", False, False),), 2
     if bi == "ss":
         return (("s", False, False),), 2
+    if bi == "xc" and i + 2 < n and word[i + 2] in _FRONT:
+        return (("s", False, False),), 2
     if bi == "qu":
         if i + 2 < n and word[i + 2] in _FRONT:
             return (("k", False, False),), 2
@@ -58,12 +78,27 @@ def _match_pt_multi(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] 
             return (("ɡ", False, False),), 2
         return (("ɡ", False, False), ("w", False, False)), 2
     if bi == "ão":
-        return (("ɐ̃w", True, True),), 2
+        return (("ɐ\u0303w", True, True),), 2
     if bi == "õe":
-        return (("õj", True, True),), 2
+        return (("o\u0303j", True, True),), 2
     if bi == "ãe":
-        return (("ɐ̃j", True, True),), 2
+        return (("ɐ\u0303j", True, True),), 2
     return None
+
+
+def _transcribe_pt_x(word: str, i: int, prev: str, nxt: str) -> tuple[Token, ...]:
+    """Transcribe Portuguese ``x`` into /z/, /s/, /ks/, or /ʃ/."""
+    if i == 1 and prev in ("e", "ê") and nxt in _VOWELS:
+        return (("z", False, False),)
+    if i == len(word) - 1:
+        return (("k", False, False), ("s", False, False))
+    if nxt and nxt not in _VOWELS:
+        return (("s", False, False),)
+    if any(stem in word for stem in _PT_X_S_STEMS):
+        return (("s", False, False),)
+    if any(stem in word for stem in _PT_X_KS_STEMS):
+        return (("k", False, False), ("s", False, False))
+    return (("ʃ", False, False),)
 
 
 def _tokenize_pt_word(word: str) -> list[Token]:
@@ -111,7 +146,7 @@ def _tokenize_pt_word(word: str) -> list[Token]:
             sym = "z" if (prev in _VOWELS and nxt in _VOWELS) else "s"
             tokens.append((sym, False, False))
         elif ch == "x":
-            tokens.append(("ʃ", False, False))
+            tokens.extend(_transcribe_pt_x(word, i, prev, nxt))
         elif ch == "z":
             tokens.append(("s" if i == n - 1 else "z", False, False))
         else:
@@ -120,14 +155,39 @@ def _tokenize_pt_word(word: str) -> list[Token]:
     return tokens
 
 
+def _group_nuclei_pt(tokens: list[Token]) -> list[tuple[int, int]]:
+    """Group Portuguese single vowels and falling diphthongs into ``(start, end)`` spans."""
+    n = len(tokens)
+    nuclei: list[tuple[int, int]] = []
+    i = 0
+    while i < n:
+        if not tokens[i][1]:
+            i += 1
+            continue
+        if (
+            i + 1 < n
+            and tokens[i + 1][1]
+            and tokens[i][0] in _ORAL_MONOPHTHONGS
+            and tokens[i + 1][0] in _HIGH_VOWELS
+            and not tokens[i + 1][2]
+            and tokens[i][0] != tokens[i + 1][0]
+        ):
+            nuclei.append((i, i + 2))
+            i += 2
+        else:
+            nuclei.append((i, i + 1))
+            i += 1
+    return nuclei
+
+
 def _syllabify_pt(tokens: list[Token]) -> list[list[Token]]:
-    nuclei = [idx for idx, tok in enumerate(tokens) if tok[1]]
+    nuclei = _group_nuclei_pt(tokens)
     if not nuclei:
         return [tokens] if tokens else []
     boundaries = [0]
     for k in range(len(nuclei) - 1):
-        end1 = nuclei[k] + 1
-        start2 = nuclei[k + 1]
+        _, end1 = nuclei[k]
+        start2, _ = nuclei[k + 1]
         cons = tokens[end1:start2]
         if len(cons) <= 1:
             boundaries.append(end1)
@@ -137,6 +197,19 @@ def _syllabify_pt(tokens: list[Token]) -> list[list[Token]]:
             boundaries.append(end1 + 1)
     boundaries.append(len(tokens))
     return [tokens[boundaries[k] : boundaries[k + 1]] for k in range(len(boundaries) - 1)]
+
+
+def _render_pt_syllable(syllable: list[Token]) -> str:
+    """Render a Portuguese syllable, turning the weak offglide of a diphthong into j/w."""
+    v_idx = [idx for idx, tok in enumerate(syllable) if tok[1]]
+    glide_idx = v_idx[1] if len(v_idx) == 2 else -1
+    parts: list[str] = []
+    for idx, (sym, _, _) in enumerate(syllable):
+        if idx == glide_idx and sym in _HIGH_VOWELS:
+            parts.append("j" if sym == "i" else "w")
+        else:
+            parts.append(sym)
+    return "".join(parts)
 
 
 def _pt_stress_index(word: str, syllables: list[list[Token]]) -> int:
@@ -154,7 +227,7 @@ def _transcribe_portuguese_word(word: str) -> str:
     syllables = _syllabify_pt(_tokenize_pt_word(word))
     if not syllables:
         return ""
-    rendered = ["".join(sym for sym, _, _ in syl) for syl in syllables]
+    rendered = [_render_pt_syllable(syl) for syl in syllables]
     if len(rendered) == 1 and word in _PT_UNSTRESSED:
         return rendered[0]
     stress_idx = _pt_stress_index(word, syllables)
