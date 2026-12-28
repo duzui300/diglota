@@ -573,6 +573,16 @@ fieldset.field > legend {
   color: inherit;
 }
 
+.head.is-wrapped {
+  position: static;
+  top: auto;
+}
+
+html.head-is-wrapped,
+body.head-is-wrapped {
+  scroll-padding-top: 12px;
+}
+
 @media (max-width: 376px) {
   html, body {
     scroll-padding-top: 12px;
@@ -595,6 +605,10 @@ fieldset.field > legend {
     color: HighlightText;
     border-color: Highlight;
     forced-color-adjust: none;
+  }
+  .chips .choice.active:focus-visible,
+  .btn.primary:focus-visible {
+    outline-color: Highlight;
   }
   .chips .choice.active *,
   .chips .choice.active .choice-code,
