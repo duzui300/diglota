@@ -12,6 +12,7 @@ from types import ModuleType
 from app.api.routes import ROUTERS
 from app.config import APP_VERSION, TTS_PROVIDERS
 from app.languages.pairs import BUILTIN_PAIRS
+from app.languages.profiles import BUILTIN_PROFILES
 from app.storage.schema import SCHEMA_VERSION
 from app.storage.schema_ddl import SCHEMA as SCHEMA_DDL
 
@@ -401,5 +402,55 @@ def test_starter_lesson_counts_match_corpus() -> None:
     ):
         text = path.read_text(encoding="utf-8")
         assert expected_phrase in text, f"{doc_name} must mention {expected_phrase!r}"
+
+
+def test_architecture_and_language_docs_cover_pairs_phonetics_and_tools() -> None:
+    arch_text = ARCH_DOC_PATH.read_text(encoding="utf-8")
+    pairs_text = PAIRS_DOC_PATH.read_text(encoding="utf-8")
+
+    expected_pairs_count = f"({len(BUILTIN_PAIRS)} pairs)"
+    assert expected_pairs_count in arch_text, (
+        f"docs/ARCHITECTURE.md must mention {expected_pairs_count!r}"
+    )
+
+    pair_modules = sorted(
+        p.name for p in (REPO_ROOT / "packages" / "core" / "app" / "languages" / "pairs").glob("*.py")
+        if p.name != "__init__.py"
+    )
+    missing_pair_modules = [name for name in pair_modules if name not in arch_text]
+    assert not missing_pair_modules, (
+        f"docs/ARCHITECTURE.md is missing languages/pairs/ modules: {missing_pair_modules}"
+    )
+
+    phonetics_modules = sorted(
+        p.name for p in (REPO_ROOT / "packages" / "core" / "app" / "languages" / "phonetics").glob("*.py")
+        if p.name != "__init__.py"
+    )
+    for doc_name, text in (("docs/ARCHITECTURE.md", arch_text), ("docs/LANGUAGE_PAIRS.md", pairs_text)):
+        missing_phonetics = [name for name in phonetics_modules if name not in text]
+        assert not missing_phonetics, (
+            f"{doc_name} is missing languages/phonetics/ modules: {missing_phonetics}"
+        )
+
+    tool_files = sorted(
+        p.name for p in (REPO_ROOT / "tools").iterdir()
+        if p.is_file() and p.suffix in (".py", ".mjs")
+    )
+    missing_tools = [name for name in tool_files if name not in arch_text]
+    assert not missing_tools, f"docs/ARCHITECTURE.md is missing tools/ scripts: {missing_tools}"
+
+
+def test_serialized_language_payloads_exclude_server_only_fields() -> None:
+    server_only_keys = {"lexicon_rules", "stemmer", "tokenizer", "folder"}
+    for profile in BUILTIN_PROFILES:
+        payload = profile.to_dict()
+        leaked = sorted(server_only_keys & payload.keys())
+        assert not leaked, f"LanguageProfile({profile.code!r}).to_dict() leaked server-only keys: {leaked}"
+    for pair in BUILTIN_PAIRS:
+        payload = pair.to_dict()
+        for role in ("base", "target"):
+            leaked = sorted(server_only_keys & payload[role].keys())
+            assert not leaked, f"LanguagePair({pair.id!r}).to_dict()[{role!r}] leaked server-only keys: {leaked}"
+
 
 
