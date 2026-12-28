@@ -858,3 +858,69 @@ def test_writing_creates_the_folder_it_is_given(tmp_path):
     target = tmp_path / "not" / "yet"
     out = transfer.write(LESSON, library_dir=target, slug="a-lesson")
     assert out.parent.is_dir()
+
+
+def test_lesson_markdown_round_trips_heading_inline_markup():
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Museum Visit\n\n"
+        "# Museum Visit\n\n"
+        "## The art of **el museo** (*the museum*) today\n\n"
+        "El arte **vive** (*lives*) aquí.\n"
+    )
+    article = parse_article(md, fallback_slug="museum-visit")
+    assert article is not None
+
+    body_md = transfer.lesson_markdown(article)
+    assert "## The art of **el museo** (*the museum*) today" in body_md
+
+    shared = transfer.share_text(article, creator="alice")
+    back, _share, intact = transfer.verify(shared)
+    assert back is not None
+    assert intact is True
+    assert content_fingerprint(back) == content_fingerprint(article)
+
+    headings = [b for b in back.blocks if b.kind == "h"]
+    assert len(headings) == 1
+    assert headings[0].level == 2
+    assert headings[0].plain == "The art of el museo today"
+    es_spans = [s for s in headings[0].spans if s.lang == "es"]
+    assert len(es_spans) == 1
+    assert es_spans[0].text.strip() == "el museo"
+    assert es_spans[0].bold is True
+    assert es_spans[0].target is True
+    assert es_spans[0].gloss == "the museum"
+
+
+def test_lesson_markdown_round_trips_heading_ruby_and_bold():
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Tokyo Walk\n"
+        "- **Language Pair:** en-ja\n\n"
+        "# Tokyo Walk\n\n"
+        "## Walking through **{商店街|しょうてんがい}** (*shopping street*)\n\n"
+        "We walked down the quiet street in the morning.\n"
+    )
+    article = parse_article(md, fallback_slug="tokyo-walk")
+    assert article is not None
+
+    body_md = transfer.lesson_markdown(article)
+    assert "## Walking through **{商店街|しょうてんがい}** (*shopping street*)" in body_md
+
+    shared = transfer.share_text(article, creator="alice")
+    back, _share, intact = transfer.verify(shared)
+    assert back is not None
+    assert intact is True
+    assert content_fingerprint(back) == content_fingerprint(article)
+
+    headings = [b for b in back.blocks if b.kind == "h"]
+    assert len(headings) == 1
+    assert headings[0].plain.strip() == "Walking through 商店街"
+    ja_spans = [s for s in headings[0].spans if s.lang == "ja"]
+    assert len(ja_spans) == 1
+    assert ja_spans[0].text.strip() == "商店街"
+    assert ja_spans[0].bold is True
+    assert ja_spans[0].target is True
+    assert ja_spans[0].gloss == "shopping street"
+    assert ja_spans[0].annotations == [{"base": "商店街", "aid": "しょうてんがい", "start": 0, "end": 3}]
+
