@@ -14,7 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.diglot import parse_article
-from app.glossary import Glossary
+from app.glossary import Glossary, build_glossary
+from app.languages import DEFAULT_PAIR
 
 ARTICLE = """### Article Identification & Preview
 
@@ -46,7 +47,7 @@ tendencia, **podemos esperar que** la IA empuje a los artistas.
 def build(text: str = ARTICLE, deck: list[dict] | None = None) -> tuple[Glossary, object]:
     article = parse_article(text, fallback_slug="a-test-article")
     assert article is not None
-    return Glossary().build([article], deck or []), article
+    return build_glossary(DEFAULT_PAIR, [article], deck or []), article
 
 
 # ---------------------------------------------------------------- indexing --
@@ -171,7 +172,7 @@ def test_compact_entries_are_plain_json():
 def test_accumulating_rebuild_replaces_rather_than_merges():
     glossary, _ = build()
     before = len(glossary)
-    glossary.build([], [])          # rebuild with nothing
+    glossary.replace_from(build_glossary(glossary.pair, [], []))  # rebuild with nothing
     assert len(glossary) == 0
     assert before > 0
 
@@ -207,7 +208,7 @@ def test_the_lesson_being_read_wins_over_another_lesson():
     other = parse_article(ARTICLE.replace("A Test Article", "Another Test Article")
                                  .replace("(*to become*)", "(*to go back to studying*)"),
                           fallback_slug="other")
-    glossary = Glossary().build([one, other], [])
+    glossary = build_glossary(DEFAULT_PAIR, [one, other], [])
 
     assert glossary.lookup("se vuelve", article="a-test-article").gloss == "to become"
     assert glossary.lookup("se vuelve", article="another-test-article").gloss == "to go back to studying"
@@ -235,7 +236,7 @@ def test_batch_build_deduplicates_ranks_and_preserves_tie_breaking():
         {"term": "pintan", "lemma": "pintar", "gloss": "deck paint"},  # duplicate
         {"term": "anales", "lemma": "anales", "gloss": "deck annals"},
     ]
-    glossary = Glossary().build([art1, art2, art1], deck)
+    glossary = build_glossary(DEFAULT_PAIR, [art1, art2, art1], deck)
 
     # Deduplicated: art1 passed twice does not create duplicate entries.
     bucket = glossary.entries["w:pintan"]
@@ -288,7 +289,7 @@ def test_ja_ko_multi_word_clauses_do_not_collapse_onto_last_word():
 """
     art = parse_article(doc, fallback_slug="ja-ko-guards")
     assert art is not None
-    glossary = Glossary(pair=JA_KO_PAIR).build([art], [])
+    glossary = build_glossary(JA_KO_PAIR, [art], [])
 
     # Long clause (>4 Japanese units) must not bind onto the final verb 걸어가.
     assert glossary.lookup("걸어가", pair=JA_KO_PAIR) is None
@@ -318,7 +319,7 @@ def test_bold_multi_word_focus_idioms_do_not_collapse_onto_final_word():
 El cambio **sin embargo** (*however*) llega pronto, y **a menudo** (*often*) pasa.
 """
     es_art = parse_article(es_doc, fallback_slug="idiom-es")
-    es_g = Glossary().build([es_art], [])
+    es_g = build_glossary(DEFAULT_PAIR, [es_art], [])
     assert es_g.lookup("sin embargo").source == "focus"
     assert "w:embargo" not in es_g.entries
     assert "w:menudo" not in es_g.entries
@@ -333,7 +334,7 @@ El cambio **sin embargo** (*however*) llega pronto, y **a menudo** (*often*) pas
 Nous lisons **tout à coup** (*suddenly*) dans le jardin.
 """
     fr_art = parse_article(fr_doc, fallback_slug="idiom-fr")
-    fr_g = Glossary(pair=EN_FR_PAIR).build([fr_art], [])
+    fr_g = build_glossary(EN_FR_PAIR, [fr_art], [])
     assert fr_g.lookup("tout à coup", pair=EN_FR_PAIR).source == "focus"
     assert "w:coup" not in fr_g.entries
 
@@ -347,7 +348,7 @@ Nous lisons **tout à coup** (*suddenly*) dans le jardin.
 今日は **아침 시장** (*朝市*)へ行きました。
 """
     ko_art = parse_article(ko_doc, fallback_slug="idiom-ko")
-    ko_g = Glossary(pair=JA_KO_PAIR).build([ko_art], [])
+    ko_g = build_glossary(JA_KO_PAIR, [ko_art], [])
     assert ko_g.lookup("아침 시장", pair=JA_KO_PAIR).source == "focus"
     assert "w:시장" not in ko_g.entries
 
@@ -365,7 +366,7 @@ y caminamos por la ciudad antigua (*walking through the old sunlit city at dawn*
 También hubo un gesto (*...*).
 """
     art = parse_article(doc, fallback_slug="spaced-guards")
-    glossary = Glossary().build([art], [])
+    glossary = build_glossary(DEFAULT_PAIR, [art], [])
 
     # 2-unit gloss starting with a base function word ("the") binds to words[-1].
     bridge = glossary.lookup("puente")
@@ -410,7 +411,7 @@ We walked near 山 (*mountain*) and rested beside the water.
 """
     art = parse_article(doc, fallback_slug="en-ja-kanji", pair=en_ja)
     assert art is not None
-    glossary = Glossary(pair=en_ja).build([art], [])
+    glossary = build_glossary(en_ja, [art], [])
 
     mountain = glossary.lookup("山", pair=en_ja)
     assert mountain is not None

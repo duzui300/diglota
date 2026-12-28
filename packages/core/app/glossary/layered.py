@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 from ..languages import LanguagePair
 from .extract import _mine_article, _mine_deck_word
-from .index import _DONOR_FIELDS, _SOURCE_RANK, Entry, Glossary, normalize_surface_term
+from .index import _SOURCE_RANK, Glossary
+from .models import _DONOR_FIELDS, Entry, normalize_surface_term
 
 if TYPE_CHECKING:
     from ..diglot import Article

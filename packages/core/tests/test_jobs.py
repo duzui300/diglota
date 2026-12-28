@@ -369,7 +369,7 @@ def test_unsubscribing_stops_delivery(manager):
 def test_async_put_handles_queue_full_with_and_without_callback(caplog):
     import asyncio
 
-    from app.job_events import _async_put
+    from app.jobs.events import _async_put
 
     async def scenario():
         q: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
@@ -439,7 +439,7 @@ def test_async_event_stream_disconnect_branches_and_runtime_error_tolerance():
     import asyncio
 
     from app.api.sse import async_job_event_stream
-    from app.job_events import JobEventBroker
+    from app.jobs.events import JobEventBroker
 
     class _DisconnectRequest:
         def __init__(self, sequence: list[bool]) -> None:
@@ -499,7 +499,7 @@ def test_async_event_stream_disconnect_branches_and_runtime_error_tolerance():
 def test_job_event_broker_has_dedicated_lock_and_fans_out_sync_and_async(caplog):
     import asyncio
 
-    from app.job_events import JobEventBroker
+    from app.jobs.events import JobEventBroker
 
     now = [100.0]
     broker = JobEventBroker(drop_warn_interval_s=30.0, max_queue_size=1, clock=lambda: now[0])
@@ -546,8 +546,8 @@ def test_job_event_broker_has_dedicated_lock_and_fans_out_sync_and_async(caplog)
 
 
 def test_job_persistence_deserialization_recovery_timestamps_and_pruning(tmp_path):
-    from app.job_persistence import JobPersistence, _iso, _parse_ts
     from app.jobs import Job
+    from app.jobs.persistence import JobPersistence, _iso, _parse_ts
 
     # Timestamp helpers
     assert _iso(None) is None
@@ -643,8 +643,8 @@ def test_job_persistence_deserialization_recovery_timestamps_and_pruning(tmp_pat
 
 
 def test_job_persistence_store_errors_are_non_fatal(caplog):
-    from app.job_persistence import JobPersistence
     from app.jobs import Job
+    from app.jobs.persistence import JobPersistence
 
     class _FailingStore:
         def list_jobs(self, limit: int = 30):

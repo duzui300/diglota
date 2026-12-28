@@ -23,7 +23,7 @@ from app.api.schemas.system import (
 )
 from app.config import Settings
 from app.diglot import parse_article
-from app.glossary import Glossary
+from app.glossary import build_glossary
 from app.languages import (
     EN_DE_PAIR,
     EN_ES_PAIR,
@@ -151,7 +151,7 @@ def test_glossary_build_skips_deterministic_ipa_for_duplicates_and_existing_ipa(
         {"term": "casa", "lemma": "casa", "gloss": "house", "language_pair": "en-es"},
     ]
 
-    glossary = Glossary(pair=EN_ES_PAIR).build([article], deck)
+    glossary = build_glossary(EN_ES_PAIR, [article], deck)
 
     # Duplicate article terms ("pinta", "hablar", "caminar") and duplicate deck word ("casa")
     # must each be transcribed only once; "libro" already had stored IPA so must be skipped.
@@ -177,7 +177,7 @@ Ich lese ein **Buch** (*book*) und viele **Bücher** (*books*).
     deck = [
         {"term": "Buch", "lemma": "Buch", "gloss": "book (deck)", "ipa": "/buːx/", "language_pair": "en-de"},
     ]
-    glossary = Glossary(pair=EN_DE_PAIR).build([article], deck)
+    glossary = build_glossary(EN_DE_PAIR, [article], deck)
     buch = glossary.lookup("Buch", article=article.slug, pair=EN_DE_PAIR)
     buecher = glossary.lookup("Bücher", article=article.slug, pair=EN_DE_PAIR)
     assert buch is not None and buch.ipa == "/buːx/"

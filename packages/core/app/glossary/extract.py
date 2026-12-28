@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from ..diglot.models import Span, _reading_from_span
 from ..languages import LanguagePair, get_pair_or_default
-from .index import Entry, insert_entry
+from .index import insert_entry
+from .models import Entry
 
 if TYPE_CHECKING:
     from ..diglot import Article

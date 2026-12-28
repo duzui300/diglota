@@ -6,14 +6,13 @@ import logging
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from .jobs import Job
+from .models import FAILED, HISTORY_LIMIT, Job
 
 log = logging.getLogger("diglot.jobs")
 
-DEFAULT_HISTORY_LIMIT = 30
+DEFAULT_HISTORY_LIMIT = HISTORY_LIMIT
 
 
 class JobPersistence:
@@ -30,8 +29,6 @@ class JobPersistence:
     @staticmethod
     def deserialize(record: dict[str, Any]) -> Job:
         """Reconstruct a :class:`Job` from a persisted 16-field store record."""
-        from .jobs import Job
-
         created = _parse_ts(record.get("created_at"))
         finished = _parse_ts(record.get("finished_at"))
         return Job(
@@ -66,8 +63,6 @@ class JobPersistence:
         """
         if self._store is None:
             return []
-
-        from .jobs import FAILED
 
         loaded: list[Job] = []
         try:

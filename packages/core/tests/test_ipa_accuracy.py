@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.api import create_app
 from app.config import Settings
 from app.diglot import parse_article
-from app.glossary import Glossary
+from app.glossary import build_glossary
 from app.languages import (
     EN_ES_PAIR,
     EN_FR_PAIR,
@@ -261,7 +261,7 @@ También **esta** (*this*) casa **está** (*is*) cerca.
             "pronunciation_note": "Accent on final a",
         },
     ]
-    g = Glossary(pair=EN_ES_PAIR).build([article], deck)
+    g = build_glossary(EN_ES_PAIR, [article], deck)
 
     # Exact surface matches receive the deck donor's IPA.
     hablar = g.lookup("hablar")
@@ -302,7 +302,7 @@ def test_glossary_absorb_deck_word_does_not_copy_inflected_ipa_to_lemma() -> Non
             "pronunciation_note": "Penultimate stress on bla",
         },
     ]
-    g = Glossary(pair=EN_ES_PAIR).build([], deck)
+    g = build_glossary(EN_ES_PAIR, [], deck)
     inflected = g.lookup("hablaba")
     lemma = g.lookup("hablar")
     assert inflected is not None and inflected.ipa == "/aˈblaba/"
@@ -472,7 +472,7 @@ Tomamos **café** (*coffee*) en **la ciudad** (*the city*) y vimos **volverse** 
                 "pronunciation_note": "Stress on ber",
             }
         ]
-        g = Glossary(pair=EN_ES_PAIR).build([article], deck)
+        g = build_glossary(EN_ES_PAIR, [article], deck)
 
         service = LookupService(
             store=application.store,

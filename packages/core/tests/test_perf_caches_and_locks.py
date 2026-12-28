@@ -466,7 +466,7 @@ def test_cold_article_reuses_deck_stems_without_calling_known_stems(tmp_path, mo
 
 
 def test_ensure_glossary_uses_list_glossary_words_and_article_glossary_avoids_to_dict(tmp_path, monkeypatch):
-    from app.glossary import Entry, Glossary
+    from app.glossary import Entry, Glossary, build_glossary
 
     application, client = _make_client(tmp_path, monkeypatch)
     try:
@@ -499,8 +499,8 @@ def test_ensure_glossary_uses_list_glossary_words_and_article_glossary_avoids_to
         # Exact equivalence with Glossary built from list_words(include_preview=False).
         articles = [e.article for e in application.library.all(pair_id=application.active_pair.id)]
         ref_deck = orig_list_words(limit=5000, include_preview=False, language_pair=application.active_pair.id)
-        reference = Glossary(pair=application.active_pair).build(
-            articles, ref_deck, lexicons=application.lexicons
+        reference = build_glossary(
+            application.active_pair, articles, ref_deck, lexicons=application.lexicons
         )
         assert built.compact() == reference.compact()
         assert len(built) == len(reference)
