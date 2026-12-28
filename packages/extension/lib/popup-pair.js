@@ -6,7 +6,8 @@
 import { $, escapeHtml } from '../vendor/dom.js';
 import { logWarn } from '../vendor/diag.js';
 import { findMatchingLanguagePair, primaryLangSubtag } from '../vendor/text-utils.js';
-import { isFocusWithin } from './contracts.js';
+import { resolveSelectedLevel } from '../vendor/weave-controls.js';
+import { ACTIONS, isFocusWithin } from './contracts.js';
 import { ensurePopupStore, POPUP_EVENTS } from './popup-store.js';
 import { ensurePopupFeedback } from './popup-feedback.js';
 
@@ -50,6 +51,7 @@ export function createPopupPairController({
   feedback: rawFeedback = null,
   state = null,
   doc,
+  sendBg = null,
   announceOnce = null,
   moveFocusIfLost = () => false,
   onStatusRefreshed = null,
@@ -277,7 +279,29 @@ export function createPopupPairController({
       if (freshOptions) store.setOptions(freshOptions);
     }
 
-    return { initialPreview: res?.preview || null };
+    const nextOptions = store.getOptions();
+    let choiceReconciled = false;
+    if (nextOptions && Array.isArray(nextOptions.levels) && nextOptions.levels.length > 0) {
+      const currentChoice = store.getChoice();
+      const resolvedLevel = resolveSelectedLevel(currentChoice, nextOptions);
+      if (resolvedLevel && resolvedLevel !== currentChoice.level) {
+        const suggested = (nextOptions.levels.find((l) => l.code === resolvedLevel) || {}).suggested_ratio;
+        const nextChoice = {
+          ...currentChoice,
+          level: resolvedLevel,
+          ...(typeof suggested === 'number' ? { ratio: suggested } : {}),
+        };
+        store.setChoice(nextChoice);
+        choiceReconciled = true;
+        if (typeof sendBg === 'function') {
+          Promise.resolve(sendBg({ action: ACTIONS.SAVE_CHOICE, choice: { ...nextChoice } })).catch((err) => {
+            logWarn('popup', 'Failed to persist weave choice', err);
+          });
+        }
+      }
+    }
+
+    return { initialPreview: choiceReconciled ? null : (res?.preview || null) };
   }
 
   function showPairError(err) {
