@@ -256,7 +256,7 @@ describe('Pure import view-model builders', () => {
 });
 
 describe('Explicit onSwitchPair callback flow and stale request cancellation', () => {
-  it('routes preflight mismatch switch through import-modal onSwitchPair and recovers focus to #import-pair-select', async () => {
+  it('routes preflight mismatch switch through import-modal onSwitchPair and recovers focus to #import-pair-base', async () => {
     hydrateLanguage({ active: 'en-es', pairs: [EN_ES, FR_ES] });
     const prevDoc = globalThis.document;
     const prevWin = globalThis.window;
@@ -265,7 +265,9 @@ describe('Explicit onSwitchPair callback flow and stale request cancellation', (
     const wayLink = makeNode('button', { dataset: { way: 'link' } });
     const wayFile = makeNode('button', { dataset: { way: 'file' } });
     const wayPaste = makeNode('button', { dataset: { way: 'paste' } });
-    const pairSelect = makeNode('select', { id: 'import-pair-select', value: 'en-es' });
+    const pairBase = makeNode('select', { id: 'import-pair-base', value: 'en', dataset: { current: 'en' } });
+    const pairTarget = makeNode('select', { id: 'import-pair-target', value: 'es', dataset: { current: 'es' } });
+    const pairSwap = makeNode('button', { id: 'import-pair-swap' });
     const linkHost = makeNode('div', { id: 'import-link-preflight' });
     let mismatchBtn = null;
     Object.defineProperty(linkHost, 'innerHTML', {
@@ -284,7 +286,9 @@ describe('Explicit onSwitchPair callback flow and stale request cancellation', (
       '#modal-body': makeNode('div', { id: 'modal-body' }),
       '#modal-close': makeNode('button', { id: 'modal-close' }),
       '#import-form': makeNode('div', { id: 'import-form' }),
-      '#import-pair-select': pairSelect,
+      '#import-pair-base': pairBase,
+      '#import-pair-target': pairTarget,
+      '#import-pair-swap': pairSwap,
       '#import-controls-host': makeNode('div', { id: 'import-controls-host' }),
       '#import-link-fields': makeNode('div', { id: 'import-link-fields' }),
       '#import-file-fields': makeNode('div', { id: 'import-file-fields', hidden: true }),
@@ -354,9 +358,10 @@ describe('Explicit onSwitchPair callback flow and stale request cancellation', (
       await mismatchBtn.trigger('click');
       await new Promise((r) => setTimeout(r, 15));
       assert.deepEqual(pairPosts, ['fr-es']);
-      assert.equal(pairSelect.value, 'fr-es');
-      assert.equal(pairSelect.dataset.switchSource, undefined);
-      assert.ok(pairSelect.focusedCount >= 1, 'focus should return to #import-pair-select after preflight switch');
+      assert.equal(pairBase.value, 'fr');
+      assert.equal(pairTarget.value, 'es');
+      assert.equal(pairBase.dataset.switchSource, undefined);
+      assert.ok(pairBase.focusedCount >= 1, 'focus should return to #import-pair-base after preflight switch');
       assert.ok(inspectCalls >= 2, 'link preflight should re-inspect after pair switch');
     } finally {
       globalThis.document = prevDoc;

@@ -239,7 +239,7 @@ function recogniseHintHtml(card, reviewAidMode = 'hint') {
     return `<div class="card-aids">${hintBits}</div>`;
   }
   return `<div class="card-aid-hint-wrap">
-    <button type="button" class="btn ghost xs card-aid-hint-btn" id="card-aid-hint-btn" aria-expanded="false">Show reading hint</button>
+    <button type="button" class="btn ghost xs card-aid-hint-btn" id="card-aid-hint-btn" aria-expanded="false" aria-controls="card-aid-hint">Show reading hint</button>
     <div class="card-aid-hint" id="card-aid-hint" hidden>${hintBits}</div></div>`;
 }
 

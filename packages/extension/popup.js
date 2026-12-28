@@ -106,6 +106,7 @@ export function createPopupController({
     store,
     feedback,
     doc,
+    sendBg,
     moveFocusIfLost,
   });
 
@@ -153,8 +154,8 @@ export function createPopupController({
 
   store.on(POPUP_EVENTS.SWITCH_TO_PASTE, handleSwitchToPaste);
   store.on(POPUP_EVENTS.STATUS_REFRESHED, onStatusRefreshed);
-  store.on(POPUP_EVENTS.INSPECT_NEEDED, () => {
-    captureCtrl.inspectCurrentMode();
+  store.on(POPUP_EVENTS.INSPECT_NEEDED, (opts) => {
+    captureCtrl.inspectCurrentMode(opts);
   });
   store.on(POPUP_EVENTS.CAPTURE_STATE_CHANGED, ({ inspect, updateMismatch = false } = {}) => {
     if (updateMismatch) pairCtrl.renderLangMismatch(inspect);

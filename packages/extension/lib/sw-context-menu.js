@@ -7,8 +7,9 @@ import { logWarn } from '../vendor/diag.js';
 import { cleanJobTitle } from '../vendor/job-card.js';
 import { isActiveJobStatus } from '../vendor/job-status.js';
 import { countSelectionWords } from '../vendor/text-utils.js';
+import { reconcileChoiceLevel } from '../vendor/weave-controls.js';
 import { capSourceUrl, capTextWithMeta, capTitleHint } from './payload.js';
-import { isWeaveReady, MIN_SELECTION_WORDS, targetLabelFromStatus } from './contracts.js';
+import { isWeaveReady, MIN_SELECTION_WORDS, STORAGE_KEYS, targetLabelFromStatus } from './contracts.js';
 import { submitImportAndTrack } from './import-pipeline.js';
 import { CAPTURE_MODES, runCaptureBridge } from './capture-bridge.js';
 
@@ -151,6 +152,19 @@ export function createContextMenuWeaveHandler({
     const targetLabel = targetLabelFromStatus(found.status);
     const activePair = found.status?.active_pair || found.status?.language_pair || null;
     const client = createApiClientImpl({ baseUrl: found.baseUrl });
+
+    const options = await client('/api/import/options').catch((err) => {
+      logWarnImpl('sw', 'Failed to load import options before context-menu weave', err);
+      return null;
+    });
+    if (options && Array.isArray(options.levels) && options.levels.length > 0) {
+      const { changed } = reconcileChoiceLevel(choice, options);
+      if (changed && typeof jobsManager.writeStorage === 'function') {
+        await jobsManager.writeStorage({ [STORAGE_KEYS.choice]: { ...choice } }).catch((err) => {
+          logWarnImpl('sw', 'Failed to persist reconciled weave choice', err);
+        });
+      }
+    }
 
     const built = info.menuItemId === MENU_SELECTION
       ? await buildSelectionBody({ chromeApi, info, tab, choice, notify: jobsManager.notify, logWarnImpl })

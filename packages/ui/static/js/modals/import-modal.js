@@ -4,7 +4,18 @@ import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { onSwitchToPaste } from '../lib/events.js';
 import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
-import { baseName, findPairById, getAllSupportedPairs, getLanguagePair, pairLabel, targetName } from '../lib/language.js';
+import {
+  baseCode,
+  baseName,
+  findPairById,
+  getAllSupportedPairs,
+  getAvailablePairs,
+  getAvailableProfiles,
+  getLanguagePair,
+  pairLabel,
+  targetCode,
+  targetName,
+} from '../lib/language.js';
 import { openModal } from '../components/overlays.js';
 import { updateJob } from '../components/jobs.js';
 import {
@@ -103,21 +114,30 @@ function pasteFieldsHtml(visible) {
   </div>`;
 }
 
-function groupedPairOptionsHtml(pairs, activeId) {
-  const groups = new Map();
-  for (const pair of pairs) {
-    if (!pair?.id) continue;
-    const baseKey = String(pair.base?.code || '').toLowerCase() || pair.id;
-    const baseLabel = pair.base?.name ? String(pair.base.name).trim() : baseKey.toUpperCase();
-    if (!groups.has(baseKey)) groups.set(baseKey, { label: baseLabel, items: [] });
-    groups.get(baseKey).items.push(pair);
+function collectImportProfiles(activePair) {
+  const profileMap = new Map();
+  const addProfile = (prof) => {
+    if (prof?.code && !profileMap.has(prof.code)) {
+      profileMap.set(prof.code, prof);
+    }
+  };
+  for (const prof of getAvailableProfiles()) addProfile(prof);
+  for (const pair of getAvailablePairs()) {
+    addProfile(pair?.base);
+    addProfile(pair?.target);
   }
-  const renderOption = (p) => `<option value="${escapeHtml(p.id)}" ${p.id === activeId ? 'selected' : ''}>${escapeHtml(pairLabel(p))}</option>`;
-  if (groups.size <= 1) {
-    return pairs.map(renderOption).join('');
+  for (const pair of getAllSupportedPairs()) {
+    addProfile(pair?.base);
+    addProfile(pair?.target);
   }
-  return [...groups.values()]
-    .map((group) => `<optgroup label="From ${escapeHtml(group.label)}">${group.items.map(renderOption).join('')}</optgroup>`)
+  addProfile(activePair?.base);
+  addProfile(activePair?.target);
+  return [...profileMap.values()];
+}
+
+function profileOptionsHtml(profiles, selectedCode) {
+  return profiles
+    .map((p) => `<option value="${escapeHtml(p.code)}" ${p.code === selectedCode ? 'selected' : ''}>${escapeHtml(p.name)}</option>`)
     .join('');
 }
 
@@ -126,17 +146,20 @@ function importSourceHtml(prefill, titleHint, sourceUrl = '') {
   const file = importMode === 'file';
   const paste = importMode === 'paste';
   const active = getLanguagePair();
-  const pairs = getAllSupportedPairs();
-  const optionPairs = pairs.length ? [...pairs] : [active];
-  if (active?.id && !optionPairs.some((p) => p && p.id === active.id)) {
-    optionPairs.push(active);
-  }
-  const pairOptions = groupedPairOptionsHtml(optionPairs, active.id);
+  const activeBase = active?.base?.code || baseCode();
+  const activeTarget = active?.target?.code || targetCode();
+  const profiles = collectImportProfiles(active);
+  const baseOptions = profileOptionsHtml(profiles, activeBase);
+  const targetOptions = profileOptionsHtml(profiles, activeTarget);
 
   return `
     <div class="import-pair-bar">
-      <label for="import-pair-select">Active language pair</label>
-      <select id="import-pair-select" aria-label="Active language pair">${pairOptions}</select>
+      <span class="import-pair-label" id="import-pair-label">Active language pair</span>
+      <div class="pair-control" id="import-pair-control" role="group" aria-labelledby="import-pair-label">
+        <select id="import-pair-base" class="pair-select" aria-label="Base language" title="Base language" data-current="${escapeHtml(activeBase)}">${baseOptions}</select>
+        <button type="button" id="import-pair-swap" class="pair-swap" aria-label="Swap base and target languages" title="Swap base and target languages">⇄</button>
+        <select id="import-pair-target" class="pair-select" aria-label="Target language" title="Target language" data-current="${escapeHtml(activeTarget)}">${targetOptions}</select>
+      </div>
     </div>
     <p class="small muted" style="margin-top:0" id="import-lede"></p>
     <div class="chips" id="import-modes" role="group" aria-label="Import source">
@@ -169,7 +192,7 @@ function modeLedeText(mode, baseLabel, langLabel) {
   return `Paste any ${baseLabel} article text to weave into ${langLabel} without fetching a URL. Works great for paywalled or reader-view articles.`;
 }
 
-function applyImportMode(mode) {
+function applyImportMode(mode, { focusInput = true } = {}) {
   const valid = mode === 'link' || mode === 'file' || mode === 'paste' ? mode : 'link';
   importMode = valid;
   store.set('importMode', valid);
@@ -197,8 +220,10 @@ function applyImportMode(mode) {
         ? '(filled from the file or selected chapter)'
         : '(optional, if the headline is not the first line)';
   }
-  const focus = link ? $('#import-url') : (paste ? $('#import-text') : null);
-  if (focus && !focus.value) focus.focus();
+  if (focusInput) {
+    const focus = link ? $('#import-url') : (paste ? $('#import-text') : null);
+    if (focus && !focus.value) focus.focus();
+  }
 }
 
 function createPairSwitcher(
@@ -206,16 +231,39 @@ function createPairSwitcher(
   resetSubmitButton,
   { getFileCtrl = () => null, getRunPreflight = () => null } = {},
 ) {
-  const pairSelect = $('#import-pair-select');
+  const baseSelect = $('#import-pair-base');
+  const targetSelect = $('#import-pair-target');
+  const swapBtn = $('#import-pair-swap');
+  const controls = [baseSelect, targetSelect, swapBtn].filter(Boolean);
+  let inFlightPairValues = null;
 
-  const switchImportPair = async (nextPairId, { source = 'select' } = {}) => {
-    if (!pairSelect || !nextPairId) return;
+  const syncSelectsToActive = () => {
+    const curBase = baseCode();
+    const curTarget = targetCode();
+    if (baseSelect) {
+      baseSelect.value = curBase;
+      if (baseSelect.dataset) baseSelect.dataset.current = curBase;
+    }
+    if (targetSelect) {
+      targetSelect.value = curTarget;
+      if (targetSelect.dataset) targetSelect.dataset.current = curTarget;
+    }
+  };
+
+  const switchImportPair = async (nextPairId, { source = 'base' } = {}) => {
+    if (!nextPairId || controls.some((el) => isAriaDisabled(el))) return;
     const fromPreflight = source === 'preflight';
-    const pairSelectHadFocus = typeof document !== 'undefined' && document.activeElement === pairSelect;
-    pairSelect.value = nextPairId;
-    pairSelect.disabled = true;
+    const [parsedBase, parsedTarget] = String(nextPairId).split('-');
+    if (baseSelect && parsedBase) baseSelect.value = parsedBase;
+    if (targetSelect && parsedTarget) targetSelect.value = parsedTarget;
+    inFlightPairValues = {
+      base: baseSelect?.value ?? parsedBase ?? null,
+      target: targetSelect?.value ?? parsedTarget ?? null,
+    };
+    controls.forEach((el) => setAriaDisabled(el, true, { busy: true }));
     try {
       await switchLanguagePair(nextPairId);
+      syncSelectsToActive();
       invalidateImportOptions();
       const nextOptions = await loadImportOptions();
       const controlsHost = $('#import-controls-host');
@@ -223,7 +271,7 @@ function createPairSwitcher(
         controlsHost.innerHTML = importControlsHtml(nextOptions);
         wireImportControls();
       }
-      applyImportMode(importMode);
+      applyImportMode(importMode, { focusInput: false });
       resetSubmitButton();
       getFileCtrl()?.refreshPairState?.();
       if (preflightState.lastData) {
@@ -242,25 +290,64 @@ function createPairSwitcher(
       }
       announce(`Active language pair switched to ${pairLabel(getLanguagePair())}`);
     } catch (err) {
-      pairSelect.value = getLanguagePair().id;
+      syncSelectsToActive();
       toast(err.message, 'err');
     } finally {
-      pairSelect.disabled = false;
-      if (fromPreflight || pairSelectHadFocus) {
-        if (!pairSelect.disabled && typeof pairSelect.focus === 'function') {
-          pairSelect.focus();
-        } else {
-          const goBtn = $('#import-go');
-          if (goBtn && !goBtn.disabled && typeof goBtn.focus === 'function') {
-            goBtn.focus();
-          }
+      inFlightPairValues = null;
+      controls.forEach((el) => setAriaDisabled(el, false, { busy: false }));
+      if (fromPreflight) {
+        const target = baseSelect || targetSelect || $('#import-go');
+        if (target && !target.disabled && typeof target.focus === 'function') {
+          target.focus();
         }
       }
     }
   };
 
-  if (pairSelect) {
-    pairSelect.addEventListener('change', () => switchImportPair(pairSelect.value, { source: 'select' }));
+  if (baseSelect && targetSelect) {
+    baseSelect.addEventListener('change', () => {
+      if (isAriaDisabled(baseSelect) || isAriaDisabled(targetSelect)) {
+        baseSelect.value = inFlightPairValues?.base ?? baseSelect.dataset?.current ?? baseCode();
+        return;
+      }
+      const prevBase = baseSelect.dataset?.current || baseCode();
+      const nextBase = baseSelect.value;
+      let nextTarget = targetSelect.value;
+      if (nextBase === nextTarget) {
+        nextTarget = prevBase;
+        targetSelect.value = nextTarget;
+      }
+      if (nextBase && nextTarget && nextBase !== nextTarget) {
+        switchImportPair(`${nextBase}-${nextTarget}`, { source: 'base' });
+      }
+    });
+    targetSelect.addEventListener('change', () => {
+      if (isAriaDisabled(targetSelect) || isAriaDisabled(baseSelect)) {
+        targetSelect.value = inFlightPairValues?.target ?? targetSelect.dataset?.current ?? targetCode();
+        return;
+      }
+      const prevTarget = targetSelect.dataset?.current || targetCode();
+      const nextTarget = targetSelect.value;
+      let nextBase = baseSelect.value;
+      if (nextTarget === nextBase) {
+        nextBase = prevTarget;
+        baseSelect.value = nextBase;
+      }
+      if (nextBase && nextTarget && nextBase !== nextTarget) {
+        switchImportPair(`${nextBase}-${nextTarget}`, { source: 'target' });
+      }
+    });
+  }
+
+  if (swapBtn) {
+    swapBtn.addEventListener('click', () => {
+      if (isAriaDisabled(swapBtn)) return;
+      const curBase = baseSelect ? baseSelect.value : baseCode();
+      const curTarget = targetSelect ? targetSelect.value : targetCode();
+      if (curBase && curTarget && curBase !== curTarget) {
+        switchImportPair(`${curTarget}-${curBase}`, { source: 'swap' });
+      }
+    });
   }
 
   return (pairId) => switchImportPair(pairId, { source: 'preflight' });
