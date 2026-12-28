@@ -2,8 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
 
-import { cacheLocalEntry } from '../../packages/ui/static/js/lib/glossary-cache.js';
+import {
+  cacheLocalEntry,
+  ensureGlossary,
+  invalidateGlossary,
+  localEntry,
+} from '../../packages/ui/static/js/lib/glossary-cache.js';
 import { setLanguagePair } from '../../packages/ui/static/js/lib/language.js';
+import { foldForCompare } from '../../packages/ui/static/js/lib/language-tokenize.js';
 import { mdBlock, mdInline, resolveReadingAidKind, resolveRubyAidKind } from '../../packages/ui/static/js/lib/markdown.js';
 import { cardRowHtml, deckAidChipsHtml } from '../../packages/ui/static/js/views/cards.js';
 import {
@@ -64,6 +70,7 @@ const EN_ZH = { id: 'en-zh', base: EN_PROFILE, target: ZH_PROFILE };
 const EN_KO = { id: 'en-ko', base: EN_PROFILE, target: KO_PROFILE };
 const JA_EN = { id: 'ja-en', base: JA_PROFILE, target: EN_PROFILE };
 const JA_ZH = { id: 'ja-zh', base: JA_PROFILE, target: ZH_PROFILE };
+const KO_EN = { id: 'ko-en', base: KO_PROFILE, target: EN_PROFILE };
 const KO_JA = { id: 'ko-ja', base: KO_PROFILE, target: JA_PROFILE };
 
 function createMockDoc() {
@@ -289,16 +296,17 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
     enBaseSpan.appendChild(doc.createTextNode('を食べる。'));
     proseJaEn.appendChild(enBaseSpan);
 
+    const jaEnBasePair = { ...JA_EN, target: JA_EN.base };
     cacheLocalEntry('図書館', { term: '図書館', gloss: 'library', reading: 'としょかん' }, 'ja-en-story', {
-      pair: 'ja-en',
+      pair: jaEnBasePair,
       activePair: 'ja-en',
     });
     cacheLocalEntry('時間', { term: '時間', gloss: 'time', reading: 'じかん' }, 'ja-en-story', {
-      pair: 'ja-en',
+      pair: jaEnBasePair,
       activePair: 'ja-en',
     });
     cacheLocalEntry('食べる', { term: '食べる', gloss: 'eat', reading: 'たべる' }, 'ja-en-story', {
-      pair: 'ja-en',
+      pair: jaEnBasePair,
       activePair: 'ja-en',
     });
 
@@ -382,5 +390,140 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
     assert.equal(koBase.querySelector('ruby').dataset.aidBase, '도서관');
     assert.equal(koBase.querySelector('ruby').childNodes[2].textContent, '圖書館');
     assert.equal(koBase.querySelectorAll('.w').length, 0);
+  });
+
+  it('hydrateInlineRubyAidsForState uses NFKC basePair folding for ko-en Hanja, voiced ja-en furigana, and cross-pair base hydration', async () => {
+    const doc = createMockDoc();
+    const prevDoc = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    globalThis.document = doc;
+
+    try {
+      invalidateGlossary();
+
+      // 1. ko-en: Korean base Hanja against NFKC-keyed entry (must not NFD-decompose Hangul to Jamo)
+      setLanguagePair(KO_EN);
+      const koEnBasePair = { ...KO_EN, target: KO_EN.base };
+      assert.equal(foldForCompare('한국', koEnBasePair), '한국'.normalize('NFKC'));
+      assert.notEqual(foldForCompare('한국', KO_EN), '한국'.normalize('NFKC'));
+
+      const proseKoEn = doc.createElement('div');
+      const koEnSpan = doc.createElement('bdi');
+      koEnSpan.className = 'en';
+      koEnSpan.appendChild(doc.createTextNode('한국 여행을 계획하다'));
+      proseKoEn.appendChild(koEnSpan);
+
+      cacheLocalEntry('한국', { term: '한국', gloss: 'Korea', hanja: '韓國' }, 'ko-en-story', {
+        pair: koEnBasePair,
+        activePair: 'ko-en',
+      });
+
+      const countKoEn = hydrateInlineRubyAidsForState(
+        'ko-en-story',
+        { article: { slug: 'ko-en-story' }, pair: KO_EN },
+        { pair: KO_EN, prose: proseKoEn, createRubyElement },
+      );
+      assert.equal(countKoEn, 1);
+      const koRuby = koEnSpan.querySelector('ruby');
+      assert.ok(koRuby);
+      assert.equal(koRuby.className, 'aid-hanja');
+      assert.equal(koRuby.dataset.aidBase, '한국');
+      assert.equal(koRuby.childNodes[2].textContent, '韓國');
+
+      // 2. ja-en: voiced kana furigana against NFKC-keyed entries (must not NFD-strip dakuten)
+      setLanguagePair(JA_EN);
+      const jaEnBasePair = { ...JA_EN, target: JA_EN.base };
+      assert.equal(foldForCompare('食べる', jaEnBasePair), '食べる');
+      assert.equal(foldForCompare('がんばる', jaEnBasePair), 'がんばる');
+      assert.notEqual(foldForCompare('食べる', JA_EN), '食べる');
+      assert.notEqual(foldForCompare('がんばる', JA_EN), 'がんばる');
+
+      const proseJaVoiced = doc.createElement('div');
+      const jaVoicedSpan = doc.createElement('bdi');
+      jaVoicedSpan.className = 'en';
+      jaVoicedSpan.appendChild(doc.createTextNode('食べる。頑張る。がんばる。'));
+      proseJaVoiced.appendChild(jaVoicedSpan);
+
+      cacheLocalEntry('食べる', { term: '食べる', gloss: 'eat', reading: 'たべる' }, 'ja-en-voiced', {
+        pair: jaEnBasePair,
+        activePair: 'ja-en',
+      });
+      cacheLocalEntry('頑張る', { term: '頑張る', gloss: 'do one\'s best', reading: 'がんばる' }, 'ja-en-voiced', {
+        pair: jaEnBasePair,
+        activePair: 'ja-en',
+      });
+      cacheLocalEntry('がんばる', { term: 'がんばる', gloss: 'do one\'s best', reading: 'がんばる' }, 'ja-en-voiced', {
+        pair: jaEnBasePair,
+        activePair: 'ja-en',
+      });
+
+      assert.ok(localEntry('がんばる', 'ja-en-voiced', { pair: jaEnBasePair }));
+      assert.equal(localEntry('がんばる', 'ja-en-voiced', { pair: JA_EN }), null);
+
+      const countJaVoiced = hydrateInlineRubyAidsForState(
+        'ja-en-voiced',
+        { article: { slug: 'ja-en-voiced' }, pair: JA_EN },
+        { pair: JA_EN, prose: proseJaVoiced, createRubyElement },
+      );
+      assert.equal(countJaVoiced, 2);
+      const jaVoicedRubies = jaVoicedSpan.querySelectorAll('ruby');
+      assert.equal(jaVoicedRubies.length, 2);
+      assert.equal(jaVoicedRubies[0].className, 'aid-furigana');
+      assert.equal(jaVoicedRubies[0].dataset.aidBase, '食');
+      assert.equal(jaVoicedRubies[0].childNodes[2].textContent, 'た');
+      assert.equal(jaVoicedRubies[1].className, 'aid-furigana');
+      assert.equal(jaVoicedRubies[1].dataset.aidBase, '頑張');
+      assert.equal(jaVoicedRubies[1].childNodes[2].textContent, 'がんば');
+      assert.equal(jaVoicedSpan.textContent, '食(た)べる。頑張(がんば)る。がんばる。');
+
+      // 3. Cross-pair base hydration: active pair is ko-ja with a conflicting global glossary entry;
+      // hydrating a ko-en article must preserve basePair.id so shouldSkipGlobalGlossary skips
+      // the active pair's global glossary and resolves the article-scoped NFKC entry instead.
+      invalidateGlossary();
+      setLanguagePair(KO_JA);
+      globalThis.fetch = async (url) => {
+        if (String(url).includes('/api/glossary')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => '' },
+            text: async () => JSON.stringify({
+              entries: {
+                'w:한국': [{ term: '한국', gloss: 'wrong global', hanja: 'WRONG_GLOBAL' }],
+              },
+            }),
+          };
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+      await ensureGlossary();
+
+      const proseCross = doc.createElement('div');
+      const crossSpan = doc.createElement('bdi');
+      crossSpan.className = 'en';
+      crossSpan.appendChild(doc.createTextNode('한국 역사를 공부하다'));
+      proseCross.appendChild(crossSpan);
+
+      cacheLocalEntry('한국', { term: '한국', gloss: 'Korea', hanja: '韓國' }, 'ko-en-cross', {
+        pair: koEnBasePair,
+        activePair: KO_JA,
+      });
+
+      const countCross = hydrateInlineRubyAidsForState(
+        'ko-en-cross',
+        { article: { slug: 'ko-en-cross' }, pair: KO_EN },
+        { pair: KO_EN, prose: proseCross, createRubyElement },
+      );
+      assert.equal(countCross, 1);
+      const crossRuby = crossSpan.querySelector('ruby');
+      assert.ok(crossRuby);
+      assert.equal(crossRuby.className, 'aid-hanja');
+      assert.equal(crossRuby.dataset.aidBase, '한국');
+      assert.equal(crossRuby.childNodes[2].textContent, '韓國');
+    } finally {
+      invalidateGlossary();
+      globalThis.fetch = prevFetch;
+      globalThis.document = prevDoc;
+    }
   });
 });
