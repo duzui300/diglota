@@ -9,7 +9,7 @@ import {
   runPopoverStream,
   setLookupPanel,
   showLookupPanel,
-} from './lookup-popover.js';
+} from './popover-shell.js';
 
 let selectionBarBound = false;
 let interactingWithSelectionBar = false;
