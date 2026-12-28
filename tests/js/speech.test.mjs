@@ -4037,14 +4037,14 @@ describe('Wave 24D: Kokoro worker resilience and eSpeak asset parity', () => {
     const { fileURLToPath } = await import('node:url');
 
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-    const workerSrc = fs.readFileSync(
-      path.join(repoRoot, 'packages/ui/static/js/lib/kokoro-worker.js'),
+    const catalogSrc = fs.readFileSync(
+      path.join(repoRoot, 'packages/ui/static/js/lib/kokoro-catalog.js'),
       'utf8',
     );
 
-    // Extract mapped voices from ESPEAK_VOICE_BY_LANG_PREFIX in kokoro-worker.js
-    const mapBlockMatch = workerSrc.match(/ESPEAK_VOICE_BY_LANG_PREFIX\s*=\s*Object\.freeze\(\{([\s\S]*?)\}\)/);
-    assert.ok(mapBlockMatch, 'ESPEAK_VOICE_BY_LANG_PREFIX must exist in kokoro-worker.js');
+    // Extract mapped voices from ESPEAK_VOICE_BY_LANG_PREFIX in kokoro-catalog.js
+    const mapBlockMatch = catalogSrc.match(/ESPEAK_VOICE_BY_LANG_PREFIX\s*=\s*Object\.freeze\(\{([\s\S]*?)\}\)/);
+    assert.ok(mapBlockMatch, 'ESPEAK_VOICE_BY_LANG_PREFIX must exist in kokoro-catalog.js');
     const mappedVoices = [...mapBlockMatch[1].matchAll(/:\s*'([^']+)'/g)].map((m) => m[1]);
     assert.deepEqual(mappedVoices.sort(), ['es', 'fr', 'hi', 'it', 'pt-br']);
 
