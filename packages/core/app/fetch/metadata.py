@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from .dom import _clean_text, _Node, _TreeBuilder
@@ -14,7 +15,6 @@ from .http import (
     FetchError,
     _sanitize_http_url,
 )
-from .jsonld import _iter_jsonld_objects
 
 _BYLINE_RE = re.compile(r"^\s*(?:by|por|written by)\s+([A-Z][\w.'-]+(?:\s+[A-Z][\w.'-]+){0,3})", re.I)
 
@@ -122,6 +122,18 @@ def _extract_jsonld_lang_value(raw: Any) -> str | None:
     return None
 
 
+def _iter_jsonld_dicts(node: Any) -> Iterable[dict[str, Any]]:
+    if isinstance(node, dict):
+        yield node
+        graph = node.get("@graph")
+        if isinstance(graph, list):
+            for item in graph:
+                yield from _iter_jsonld_dicts(item)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_jsonld_dicts(item)
+
+
 def _find_jsonld_lang(json_ld_blocks: list[str] | None) -> str | None:
     if not json_ld_blocks:
         return None
@@ -130,7 +142,7 @@ def _find_jsonld_lang(json_ld_blocks: list[str] | None) -> str | None:
             parsed = json.loads(raw)
         except json.JSONDecodeError:
             continue
-        for obj in _iter_jsonld_objects(parsed):
+        for obj in _iter_jsonld_dicts(parsed):
             lang = _extract_jsonld_lang_value(obj.get("inLanguage"))
             if lang:
                 return lang
