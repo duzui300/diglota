@@ -9,6 +9,7 @@ import {
 
 const CONTENT_WORD_SPLIT_RE = /[\s/,(]+/;
 const TOKEN_PATTERN_CACHE = new Map();
+const KANA_GODAN_CACHE = new WeakMap();
 
 function compileTokenPattern(pattern) {
   if (typeof pattern !== 'string' || !pattern) return null;
@@ -63,10 +64,27 @@ function normalizeForStem(cleaned, rules, profile) {
   return { text, useNfkc };
 }
 
+function intRule(value, defaultValue) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.trunc(value);
+  }
+  return defaultValue;
+}
+
+function applyReplacements(text, pairs) {
+  if (!Array.isArray(pairs)) return text;
+  let out = text;
+  for (const pair of pairs) {
+    if (Array.isArray(pair) && pair.length === 2 && pair[0]) {
+      out = out.split(String(pair[0])).join(String(pair[1]));
+    }
+  }
+  return out;
+}
+
 function stripProclitics(text, rules, minStem = 1) {
   const proclitics = Array.isArray(rules.strip_proclitics) ? rules.strip_proclitics : [];
-  const rawExplicitMin = rules.min_proclitic_stem != null ? Number(rules.min_proclitic_stem) : 0;
-  const explicitMin = Number.isFinite(rawExplicitMin) && rawExplicitMin > 0 ? Math.trunc(rawExplicitMin) : 0;
+  const explicitMin = intRule(rules.min_proclitic_stem, 0);
   for (const prefix of proclitics) {
     if (typeof prefix !== 'string' || !prefix || !text.startsWith(prefix)) continue;
     const requiredRem = explicitMin > 0 ? explicitMin : (prefix.endsWith("'") ? 1 : Math.max(1, minStem));
@@ -79,7 +97,8 @@ function stripProclitics(text, rules, minStem = 1) {
 
 function stripPreSuffixes(text, rules) {
   const preSuffixes = Array.isArray(rules.pre_suffixes) ? rules.pre_suffixes : [];
-  const preMinLen = Number(rules.pre_suffix_min_len) || 7;
+  const rawPreMinLen = intRule(rules.pre_suffix_min_len, 7);
+  const preMinLen = rawPreMinLen > 0 ? rawPreMinLen : 7;
   if (!preSuffixes.length || text.length < preMinLen) return text;
   for (const suffix of preSuffixes) {
     if (suffix && text.endsWith(suffix) && text.length > suffix.length) {
@@ -154,9 +173,7 @@ function stripHangulDictionaryEnding(text, rules) {
 
 function stripHangulCompoundParticle(text, rules) {
   if (text.length < 3) return null;
-  const minCompoundStem = Number.isFinite(Number(rules.min_compound_particle_stem))
-    ? Number(rules.min_compound_particle_stem)
-    : 2;
+  const minCompoundStem = intRule(rules.min_compound_particle_stem, 2);
   const matched = matchSuffix(
     text,
     rules.compound_particles,
@@ -192,37 +209,83 @@ function stripHangulSuffixes(text, rules) {
   return { trimmed: text, stripped: false };
 }
 
+function arrayMatchesSnapshot(arr, snapshot) {
+  if (!arr) return snapshot.length === 0;
+  if (arr.length !== snapshot.length) return false;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (arr[i] !== snapshot[i]) return false;
+  }
+  return true;
+}
+
+function getKanaGodanConfig(rules) {
+  const godanIRow = typeof rules.godan_i_row === 'string' ? rules.godan_i_row : '';
+  const godanARow = typeof rules.godan_a_row === 'string' ? rules.godan_a_row : '';
+  const rawI = Array.isArray(rules.godan_i_suffixes) ? rules.godan_i_suffixes : null;
+  const rawA = Array.isArray(rules.godan_a_suffixes) ? rules.godan_a_suffixes : null;
+  const rawAReq = Array.isArray(rules.godan_a_required_suffixes) ? rules.godan_a_required_suffixes : null;
+
+  let cached = KANA_GODAN_CACHE.get(rules);
+  if (
+    !cached
+    || !arrayMatchesSnapshot(rawI, cached.iSnapshot)
+    || !arrayMatchesSnapshot(rawA, cached.aSnapshot)
+    || !arrayMatchesSnapshot(rawAReq, cached.aReqSnapshot)
+  ) {
+    cached = {
+      iSnapshot: rawI ? rawI.slice() : [],
+      aSnapshot: rawA ? rawA.slice() : [],
+      aReqSnapshot: rawAReq ? rawAReq.slice() : [],
+      godanISuffixes: new Set(rawI || []),
+      godanASuffixes: new Set(rawA || []),
+      godanARequired: new Set(rawAReq || []),
+    };
+    KANA_GODAN_CACHE.set(rules, cached);
+  }
+
+  return {
+    godanIRow,
+    godanARow,
+    godanISuffixes: cached.godanISuffixes,
+    godanASuffixes: cached.godanASuffixes,
+    godanARequired: cached.godanARequired,
+  };
+}
+
+function isValidKanaCandidate(candidate) {
+  return Boolean(candidate && (KANJI_CHAR_RE.test(candidate) || candidate.length >= 2));
+}
+
+function trimKanaGodanRow(candidate, suffix, config) {
+  let rows = '';
+  if (config.godanISuffixes.has(suffix)) rows += config.godanIRow;
+  if (config.godanASuffixes.has(suffix)) rows += config.godanARow;
+  if (!rows || candidate.length < 2 || !rows.includes(candidate[candidate.length - 1])) {
+    return null;
+  }
+  const trimmed = candidate.slice(0, -1);
+  if (KANJI_CHAR_RE.test(trimmed) || (suffix.length >= 2 && trimmed.length >= 2)) {
+    return trimmed;
+  }
+  return null;
+}
+
 function stripKanaSuffixes(text, rules) {
   if (text.length <= 1) return { trimmed: text, stripped: false };
   const suffixes = Array.isArray(rules.suffixes) ? rules.suffixes : [];
   if (!suffixes.length) return { trimmed: text, stripped: false };
 
-  const godanIRow = typeof rules.godan_i_row === 'string' ? rules.godan_i_row : '';
-  const godanARow = typeof rules.godan_a_row === 'string' ? rules.godan_a_row : '';
-  const godanISuffixes = new Set(Array.isArray(rules.godan_i_suffixes) ? rules.godan_i_suffixes : []);
-  const godanASuffixes = new Set(Array.isArray(rules.godan_a_suffixes) ? rules.godan_a_suffixes : []);
-  const godanARequired = new Set(Array.isArray(rules.godan_a_required_suffixes) ? rules.godan_a_required_suffixes : []);
-
+  const config = getKanaGodanConfig(rules);
   for (const suffix of suffixes) {
-    if (suffix && text.endsWith(suffix)) {
-      const candidate = text.slice(0, -suffix.length);
-      if (!(candidate && (KANJI_CHAR_RE.test(candidate) || candidate.length >= 2))) {
-        continue;
-      }
-      let rows = '';
-      if (godanISuffixes.has(suffix)) rows += godanIRow;
-      if (godanASuffixes.has(suffix)) rows += godanARow;
-      if (rows && candidate.length >= 2 && rows.includes(candidate[candidate.length - 1])) {
-        const trimmed = candidate.slice(0, -1);
-        if (KANJI_CHAR_RE.test(trimmed) || (suffix.length >= 2 && trimmed.length >= 2)) {
-          return { trimmed, stripped: true };
-        }
-      }
-      if (godanARequired.has(suffix)) {
-        continue;
-      }
-      return { trimmed: candidate, stripped: true };
+    if (typeof suffix !== 'string' || !suffix || !text.endsWith(suffix)) continue;
+    const candidate = text.slice(0, -suffix.length);
+    if (!isValidKanaCandidate(candidate)) continue;
+    const trimmed = trimKanaGodanRow(candidate, suffix, config);
+    if (trimmed !== null) {
+      return { trimmed, stripped: true };
     }
+    if (config.godanARequired.has(suffix)) continue;
+    return { trimmed: candidate, stripped: true };
   }
   return { trimmed: text, stripped: false };
 }
@@ -240,9 +303,7 @@ function stripGenericSuffixes(text, rules, minStem, minWordForSuffix) {
     }
   }
 
-  const minSingle = Number.isFinite(Number(rules.min_single_char_stem))
-    ? Number(rules.min_single_char_stem)
-    : 1;
+  const minSingle = intRule(rules.min_single_char_stem, 1);
   const matched = matchSuffix(
     text,
     rules.single_char_suffixes,
@@ -278,28 +339,6 @@ function applyPostSuffixReplacements(trimmed, rules, minStem) {
   return trimmed;
 }
 
-function applyStemReplacements(text, rules, maxLen) {
-  let out = text;
-  const replacements = Array.isArray(rules.replacements) ? rules.replacements : [];
-  for (const pair of replacements) {
-    if (Array.isArray(pair) && pair.length === 2 && pair[0]) {
-      out = out.split(pair[0]).join(pair[1]);
-    }
-  }
-  return maxLen > 0 ? out.slice(0, maxLen) : out;
-}
-
-function applyPreReplacements(text, rules) {
-  let out = text;
-  const replacements = Array.isArray(rules.pre_replacements) ? rules.pre_replacements : [];
-  for (const pair of replacements) {
-    if (Array.isArray(pair) && pair.length === 2 && pair[0]) {
-      out = out.split(pair[0]).join(pair[1]);
-    }
-  }
-  return out;
-}
-
 function applyStemRules(rawWord, rules, profile) {
   const r = rules && typeof rules === 'object' ? rules : {};
   const cleaned = extractContentWord(rawWord, r, profile);
@@ -308,14 +347,14 @@ function applyStemRules(rawWord, rules, profile) {
   const { text: rawNormalized, useNfkc } = normalizeForStem(cleaned, r, profile);
   if (!rawNormalized) return '';
 
-  const normalized = applyPreReplacements(rawNormalized, r);
+  const normalized = applyReplacements(rawNormalized, r.pre_replacements);
 
   const preserveWords = Array.isArray(r.preserve_words) ? r.preserve_words : [];
   if (preserveWords.includes(normalized)) return normalized;
 
-  const profileMinStem = Number(profile?.min_stem_length);
-  const fallbackMinStem = Number.isFinite(profileMinStem) && profileMinStem >= 1 ? profileMinStem : minStemLength();
-  const minStem = Number.isFinite(Number(r.min_stem)) ? Number(r.min_stem) : fallbackMinStem;
+  const profileMinStem = intRule(profile?.min_stem_length, 0);
+  const fallbackMinStem = profileMinStem >= 1 ? profileMinStem : minStemLength();
+  const minStem = intRule(r.min_stem, fallbackMinStem);
 
   let text = stripProclitics(normalized, r, minStem);
   text = stripPreSuffixes(text, r);
@@ -323,14 +362,13 @@ function applyStemRules(rawWord, rules, profile) {
   const irregular = lookupIrregular(text, r);
   if (irregular !== null) return irregular;
 
-  const minWordForSuffix = Number.isFinite(Number(r.min_word_len_for_suffix))
-    ? Number(r.min_word_len_for_suffix)
-    : (minStem + 1);
-  const maxLen = Number.isFinite(Number(r.max_len)) ? Number(r.max_len) : (useNfkc ? 0 : 6);
+  const minWordForSuffix = intRule(r.min_word_len_for_suffix, minStem + 1);
+  const maxLen = intRule(r.max_len, useNfkc ? 0 : 6);
 
   const { trimmed, stripped } = stripSuffixes(text, r, profile, minStem, minWordForSuffix);
   const adjusted = stripped ? applyPostSuffixReplacements(trimmed, r, minStem) : text;
-  return applyStemReplacements(adjusted, r, maxLen);
+  const out = applyReplacements(adjusted, r.replacements);
+  return maxLen > 0 ? out.slice(0, maxLen) : out;
 }
 
 export function stemWord(word, pair = getLanguagePair()) {

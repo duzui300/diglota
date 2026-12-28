@@ -1722,6 +1722,104 @@ describe('lib/language-stemmer.js multilingual stemming rules', () => {
     assert.equal(stemWord('食べました', jaPair), '食べ');
   });
 
+  it('rejects null, boolean, empty-string, and NaN numeric rule values and falls back to defaults', async () => {
+    const { stemWord } = await import('../../packages/ui/static/js/lib/language-stemmer.js');
+
+    for (const badValue of [null, false, true, '', Number.NaN, Number.POSITIVE_INFINITY]) {
+      const latinPair = {
+        id: 'en-xx',
+        base: { code: 'en', name: 'English', script: 'latin' },
+        target: {
+          code: 'xx',
+          name: 'Synthetic',
+          script: 'latin',
+          min_stem_length: 3,
+          stem_rules: {
+            strip_proclitics: ['al'],
+            min_proclitic_stem: badValue,
+            pre_suffixes: ['ment'],
+            pre_suffix_min_len: badValue,
+            suffixes: ['ed'],
+            single_char_suffixes: ['s'],
+            min_single_char_stem: badValue,
+            min_stem: badValue,
+            min_word_len_for_suffix: badValue,
+            max_len: badValue,
+          },
+        },
+      };
+      assert.equal(stemWord('abcdefgh', latinPair), 'abcdef');
+      assert.equal(stemWord('bed', latinPair), 'bed');
+      assert.equal(stemWord('s', latinPair), 's');
+      assert.equal(stemWord('ament', latinPair), 'ament');
+      assert.equal(stemWord('alba', latinPair), 'alba');
+
+      const koPair = {
+        id: 'en-ko',
+        base: { code: 'en', name: 'English', script: 'latin' },
+        target: {
+          code: 'ko',
+          name: 'Korean',
+          script: 'hangul',
+          stem_rules: {
+            compound_particles: ['에서'],
+            min_compound_particle_stem: badValue,
+          },
+        },
+      };
+      assert.equal(stemWord('집에서', koPair), '집에서');
+      assert.equal(stemWord('학교에서', koPair), '학교');
+    }
+  });
+
+  it('stems Japanese godan and ichidan conjugations and invalidates cached kana sets on rule mutation', async () => {
+    const { stemWord } = await import('../../packages/ui/static/js/lib/language-stemmer.js');
+
+    const rules = {
+      suffixes: ['ませんでした', 'ます', 'ない', 'れる', 'たい', 'た', 'る', 'く', 'む'],
+      godan_i_row: 'いきぎしちりびみに',
+      godan_a_row: 'わかがさたらばまな',
+      godan_i_suffixes: ['ます'],
+      godan_a_suffixes: ['ない', 'れる'],
+      godan_a_required_suffixes: ['れる'],
+    };
+    const jaPair = {
+      id: 'en-ja',
+      base: { code: 'en', name: 'English', script: 'latin' },
+      target: {
+        code: 'ja',
+        name: 'Japanese',
+        script: 'kana',
+        stem_rules: rules,
+      },
+    };
+
+    // Godan conjugations
+    assert.equal(stemWord('書く', jaPair), '書');
+    assert.equal(stemWord('書きます', jaPair), '書');
+    assert.equal(stemWord('書かない', jaPair), '書');
+    assert.equal(stemWord('書かれる', jaPair), '書');
+    assert.equal(stemWord('読みます', jaPair), '読');
+    assert.equal(stemWord('読まない', jaPair), '読');
+
+    // Ichidan conjugations
+    assert.equal(stemWord('食べる', jaPair), '食べ');
+    assert.equal(stemWord('食べます', jaPair), '食べ');
+    assert.equal(stemWord('食べない', jaPair), '食べ');
+    assert.equal(stemWord('食べた', jaPair), '食べ');
+    assert.equal(stemWord('食べませんでした', jaPair), '食べ');
+    assert.equal(stemWord('食べれる', jaPair), '食べれ');
+
+    // In-place mutation of cached suffix arrays must not return stale results
+    assert.equal(stemWord('書きたい', jaPair), '書き');
+    rules.godan_i_suffixes.push('たい');
+    assert.equal(stemWord('書きたい', jaPair), '書');
+    rules.godan_i_suffixes[1] = 'そう';
+    assert.equal(stemWord('書きたい', jaPair), '書き');
+    rules.godan_a_required_suffixes = [];
+    assert.equal(stemWord('食べれる', jaPair), '食べ');
+  });
+
   it('covers language-tokenize.js selectionTarget and study-text.js blankOut across script pairs, accents, stopwords, and CJK/Hangul', async () => {
     const { selectionTarget, tokenizeWords } = await import('../../packages/ui/static/js/lib/language-tokenize.js');
     const { blankOut } = await import('../../packages/ui/static/js/lib/study-text.js');
