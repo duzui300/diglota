@@ -5,6 +5,7 @@ import { targetCode, targetName } from '../lib/language.js';
 import {
   bindWeaveControls,
   renderWeaveControlsHtml,
+  resolveSelectedLevel,
   weaveExampleHtml,
 } from '../lib/weave-controls.js';
 
@@ -21,14 +22,17 @@ export const importChoice = {
 export function reconcileImportLevel(options) {
   const levels = Array.isArray(options?.levels) ? options.levels : [];
   if (!levels.length) return importChoice.level;
-  const codes = new Set(levels.map((level) => level.code));
-  if (codes.has(importChoice.level)) return importChoice.level;
-  const fallback = codes.has(options.default_level)
-    ? options.default_level
-    : (codes.has('auto') ? 'auto' : levels[0].code);
-  importChoice.level = fallback;
-  store.set('importLevel', fallback);
-  return fallback;
+  const resolved = resolveSelectedLevel(importChoice, options);
+  if (resolved && resolved !== importChoice.level) {
+    importChoice.level = resolved;
+    store.set('importLevel', resolved);
+    const suggested = (levels.find((level) => level.code === resolved) || {}).suggested_ratio;
+    if (typeof suggested === 'number') {
+      importChoice.ratio = suggested;
+      store.set('importRatio', suggested);
+    }
+  }
+  return importChoice.level;
 }
 
 export function invalidateImportOptions() {

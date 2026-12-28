@@ -77,14 +77,32 @@ export function hostOf(url) {
   try { return new URL(url).host.replace(/^www\./, ''); } catch { return url; }
 }
 
-const announceTimers = { polite: null, assertive: null };
+const MAX_ANNOUNCE_QUEUE = 8;
+const ANNOUNCE_COMMIT_DELAY_MS = 16;
+const ANNOUNCE_SPACING_MS = 50;
+
+function createAnnounceChannel() {
+  return {
+    queue: [],
+    timer: null,
+    active: false,
+    current: '',
+    gen: 0,
+  };
+}
+
+const announceChannels = {
+  polite: createAnnounceChannel(),
+  assertive: createAnnounceChannel(),
+};
 
 function ensureLiveRegion(politeness) {
-  if (typeof document === 'undefined' || !document.body) return null;
+  if (typeof document === 'undefined' || !document.body || typeof document.getElementById !== 'function') return null;
   const isAssertive = politeness === 'assertive';
   const id = isAssertive ? 'live-assertive' : 'live-polite';
   let region = document.getElementById(id);
   if (region) return region;
+  if (typeof document.createElement !== 'function') return null;
   region = document.createElement('div');
   region.id = id;
   region.className = 'sr-only';
@@ -96,29 +114,86 @@ function ensureLiveRegion(politeness) {
   return region;
 }
 
+function flushAnnounceChannel(level, text) {
+  const channel = announceChannels[level];
+  const region = ensureLiveRegion(level);
+  if (!region) {
+    channel.active = false;
+    channel.current = '';
+    channel.queue.length = 0;
+    channel.timer = null;
+    return;
+  }
+  const gen = channel.gen;
+  channel.active = true;
+  channel.current = text;
+  // Clear first and reinsert asynchronously so repeated identical messages still announce.
+  region.textContent = '';
+
+  const commit = () => {
+    if (gen !== channel.gen) return;
+    channel.timer = null;
+    region.textContent = text;
+    if (channel.queue.length > 0) {
+      channel.timer = setTimeout(() => {
+        if (gen !== channel.gen) return;
+        channel.timer = null;
+        const nextText = channel.queue.shift();
+        if (nextText) {
+          flushAnnounceChannel(level, nextText);
+        } else {
+          channel.active = false;
+          channel.current = '';
+        }
+      }, ANNOUNCE_SPACING_MS);
+    } else {
+      channel.active = false;
+      channel.current = '';
+    }
+  };
+
+  channel.timer = setTimeout(() => {
+    if (gen !== channel.gen) return;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(commit);
+    } else {
+      commit();
+    }
+  }, ANNOUNCE_COMMIT_DELAY_MS);
+}
+
+export function resetAnnouncer() {
+  for (const channel of Object.values(announceChannels)) {
+    channel.gen += 1;
+    if (channel.timer !== null) {
+      clearTimeout(channel.timer);
+      channel.timer = null;
+    }
+    channel.queue.length = 0;
+    channel.active = false;
+    channel.current = '';
+  }
+}
+
 export function announce(message, { politeness = 'polite' } = {}) {
   const text = String(message ?? '').trim();
   if (!text) return;
   const level = politeness === 'assertive' ? 'assertive' : 'polite';
   const region = ensureLiveRegion(level);
   if (!region) return;
-  if (announceTimers[level] !== null) {
-    clearTimeout(announceTimers[level]);
-    announceTimers[level] = null;
+  const channel = announceChannels[level];
+  const lastPending = channel.queue.length
+    ? channel.queue[channel.queue.length - 1]
+    : (channel.active ? channel.current : '');
+  if (lastPending === text) return;
+  if (!channel.active) {
+    flushAnnounceChannel(level, text);
+    return;
   }
-  // Clear first and reinsert asynchronously so repeated identical messages still announce.
-  region.textContent = '';
-  const commit = () => {
-    announceTimers[level] = null;
-    region.textContent = text;
-  };
-  if (typeof requestAnimationFrame === 'function') {
-    announceTimers[level] = setTimeout(() => {
-      requestAnimationFrame(commit);
-    }, 16);
-  } else {
-    announceTimers[level] = setTimeout(commit, 16);
+  while (channel.queue.length >= MAX_ANNOUNCE_QUEUE) {
+    channel.queue.shift();
   }
+  channel.queue.push(text);
 }
 
 /**

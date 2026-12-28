@@ -195,7 +195,7 @@ export function renderDiagnosticsListHtml(entries, { defaultScope = 'app' } = {}
         <div>${escapeHtml(message)}${errMsg ? ` — <span class="muted">${escapeHtml(errMsg)}</span>` : ''}</div>
       </li>`;
   }).join('');
-  return `<ul class="diag-items" tabindex="0" role="region" aria-label="Recent diagnostics">${items}</ul>`;
+  return `<div class="diag-region" tabindex="0" role="region" aria-label="Recent diagnostics"><ul class="diag-items">${items}</ul></div>`;
 }
 
 export function installGlobalErrorHandlers(scope = 'app', target = globalThis) {

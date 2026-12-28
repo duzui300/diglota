@@ -35,17 +35,50 @@ function weaveModeSectionHtml(options, choice, targetLang = '') {
     </fieldset>`;
 }
 
+export function resolveSelectedLevel(choice, options) {
+  const levels = Array.isArray(options?.levels) ? options.levels : [];
+  const current = choice && typeof choice === 'object' ? choice.level : undefined;
+  if (!levels.length) {
+    return current || options?.default_level || '';
+  }
+  const codes = new Set(levels.map((level) => level?.code).filter(Boolean));
+  if (current && codes.has(current)) return current;
+  if (options?.default_level && codes.has(options.default_level)) return options.default_level;
+  if (codes.has('auto')) return 'auto';
+  return levels[0]?.code || '';
+}
+
+function reconcileChoiceLevel(choice, options) {
+  const selected = resolveSelectedLevel(choice, options);
+  if (!choice || typeof choice !== 'object' || !selected) {
+    return { selected, changed: false };
+  }
+  const prevLevel = choice.level;
+  if (selected === prevLevel) {
+    return { selected, changed: false };
+  }
+  choice.level = selected;
+  if (prevLevel) {
+    const suggested = ((options?.levels || []).find((l) => l.code === selected) || {}).suggested_ratio;
+    if (typeof suggested === 'number') {
+      choice.ratio = suggested;
+    }
+  }
+  return { selected, changed: true };
+}
+
 export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target language', targetLang = '' } = {}) {
-  const selected = choice.level || options.default_level;
-  const preset = (options.amounts || []).find((a) => Math.abs(a.ratio - (choice.ratio ?? -1)) < 0.001);
-  const ratio = choice.ratio ?? ((options.levels || []).find((l) => l.code === selected) || {}).suggested_ratio
+  const opts = options || {};
+  const { selected } = reconcileChoiceLevel(choice, opts);
+  const preset = (opts.amounts || []).find((a) => Math.abs(a.ratio - (choice?.ratio ?? -1)) < 0.001);
+  const ratio = choice?.ratio ?? ((opts.levels || []).find((l) => l.code === selected) || {}).suggested_ratio
     ?? 0.38;
   const pct = Math.round(ratio * 100);
   return `
     <fieldset class="field">
       <legend>What level should the ${escapeHtml(targetLabel)} be?</legend>
       <div class="chips" id="level-chips" role="group" aria-label="${escapeHtml(targetLabel)} level">
-        ${(options.levels || []).map((level) => {
+        ${(opts.levels || []).map((level) => {
           const active = level.code === selected;
           return `
           <button type="button" class="choice ${active ? 'active' : ''}"
@@ -60,11 +93,11 @@ export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target
     <div class="field">
       <label for="import-ratio">How much ${escapeHtml(targetLabel)}?
         <span class="ratio-value" id="ratio-value">${pct}%</span></label>
-      <input type="range" id="import-ratio" min="${Math.round((options.min_ratio ?? 0.15) * 100)}"
-             max="${Math.round((options.max_ratio ?? 0.75) * 100)}" step="1" value="${pct}"
+      <input type="range" id="import-ratio" min="${Math.round((opts.min_ratio ?? 0.15) * 100)}"
+             max="${Math.round((opts.max_ratio ?? 0.75) * 100)}" step="1" value="${pct}"
              aria-valuetext="${pct}%">
       <div class="chips tight" id="amount-chips" role="group" aria-label="${escapeHtml(targetLabel)} amount presets">
-        ${(options.amounts || []).map((a) => {
+        ${(opts.amounts || []).map((a) => {
           const active = Boolean(preset && preset.label === a.label);
           return `
           <button type="button" class="choice sm ${active ? 'active' : ''}"
@@ -73,7 +106,7 @@ export function renderWeaveControlsHtml(options, choice, { targetLabel = 'target
         }).join('')}
       </div>
     </div>
-    ${weaveModeSectionHtml(options, choice, targetLang)}
+    ${weaveModeSectionHtml(opts, choice || {}, targetLang)}
     <p class="import-preview" id="import-preview" role="status" aria-live="polite"></p>`;
 }
 
@@ -102,6 +135,14 @@ export function bindWeaveControls(
       }
     }
   };
+
+  const { selected, changed } = reconcileChoiceLevel(choice, options || {});
+  if (selected) {
+    syncToggleGroup($$('[data-level]', root), (b) => b.dataset.level === selected);
+  }
+  if (changed && typeof choice?.ratio === 'number') {
+    syncRatioUi(Math.round(choice.ratio * 100));
+  }
 
   const applyPreview = (preview) => {
     if (!preview) return;
