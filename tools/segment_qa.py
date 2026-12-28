@@ -26,10 +26,13 @@ from app.diglot.inline import _MALFORMED_RUBY_RE, _RUBY_RE
 from app.diglot.spans import _ITALIC_GLOSS_RE, _clean_gloss
 from app.languages import LanguagePair, get_pair_or_default, script_predicate
 from app.languages.builder import SAME_SCRIPT_AMBIGUOUS_WORDS, _pair_key
-from app.lexicon import PairLexicon
+from app.languages.segmenters import set_default_han_vocab_provider
+from app.lexicon import PairLexicon, make_han_vocab_provider
 
 CORPUS = corpus_dir()
 LEXICONS = Path(__file__).resolve().parents[1] / "lexicons"
+if LEXICONS.is_dir():
+    set_default_han_vocab_provider(make_han_vocab_provider(LEXICONS))
 SAME_SCRIPT_MIN_WORDS = 1
 CROSS_SCRIPT_MIN_WORDS = 1
 TOLERANCE = 0.34

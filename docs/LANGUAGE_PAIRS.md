@@ -25,7 +25,8 @@ Language rules are separated into single-language profiles and thin pair builder
 | Module | Responsibility |
 |---|---|
 | [`languages/types.py`](../packages/core/app/languages/types.py) | `ReadingAid`, `LanguageProfile` (including script-aware `split_sentences()` and `count_units()`), and `LanguagePair`. |
-| [`languages/segmenters.py`](../packages/core/app/languages/segmenters.py) | `DiglotSegmenter` protocol, shared two-state `viterbi_decode()`, `SameScriptHMMSegmenter`, and `CrossScriptSegmenter`. |
+| [`languages/morphology.py`](../packages/core/app/languages/morphology.py) | Declarative server-side `LexiconMorphologyRules`, `PluralRule`, `StemTailPair`, and POS inflection guards for offline lexicon lookups. |
+| [`languages/segmenters/`](../packages/core/app/languages/segmenters/) | `DiglotSegmenter` / `HanVocabProvider` protocols (`protocol.py`), shared two-state `viterbi_decode()` (`viterbi.py`), `SameScriptHMMSegmenter` (`same_script.py`), `CrossScriptSegmenter` (`cross_script.py`), and `HanOverlapSegmenter` (`han_overlap.py`). |
 | [`languages/text.py`](../packages/core/app/languages/text.py) | Unicode-safe `slugify_text()`, `fold_text()`, `strip_ruby_markup()`, head/content-word extraction, and preview/sentence helpers (`join_sentences()`, `shorten_preview()`). |
 | [`languages/scripts.py`](../packages/core/app/languages/scripts.py) | `script_predicate()` Unicode writing-system character predicates (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`, `devanagari`, `thai`, `hebrew`). |
 | [`languages/stemmer.py`](../packages/core/app/languages/stemmer.py) | Declarative rule-based stemmer engine serialized to the frontend (`language-stemmer.js`) for Python–JS parity. |

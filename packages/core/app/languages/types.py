@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from .morphology import DEFAULT_LATIN_LEXICON_RULES, EMPTY_LEXICON_RULES, LexiconMorphologyRules
 from .prompts import translation_system_prompt as _translation_system_prompt
 from .prompts import tutor_system_prompt as _tutor_system_prompt
 from .scripts import script_predicate
@@ -130,6 +131,7 @@ class LanguageProfile:
     cefr_guidance: dict[str, dict[str, str]] = field(default_factory=dict, repr=False, compare=False)
     weave_examples: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     stem_rules: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    lexicon_rules: LexiconMorphologyRules | None = field(default=None, repr=False, compare=False)
 
     word_pattern: str = r"[A-Za-z]+"
     accent_chars: frozenset[str] = frozenset()
@@ -169,6 +171,9 @@ class LanguageProfile:
     _folded_function_words: frozenset[str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if self.lexicon_rules is None:
+            default_rules = DEFAULT_LATIN_LEXICON_RULES if self.script == "latin" else EMPTY_LEXICON_RULES
+            object.__setattr__(self, "lexicon_rules", default_rules)
         object.__setattr__(self, "_word_re", re.compile(self.word_pattern))
         object.__setattr__(self, "_sentence_end_re", re.compile(self.sentence_end_pattern))
         object.__setattr__(self, "_sentence_boundary_re", _compile_sentence_boundary_re((self.sentence_end_pattern,)))

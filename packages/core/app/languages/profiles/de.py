@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from ..morphology import (
+    DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+    DEFAULT_LATIN_PLURAL_RULES,
+    LexiconMorphologyRules,
+)
 from ..types import LanguageProfile, ReadingAid
 
 DE_ACCENTS = frozenset("äöüßÄÖÜ")
@@ -223,6 +228,12 @@ DE_PROFILE = LanguageProfile(
     ),
     stemmer=None,
     stem_rules=_DE_STEM_RULES,
+    lexicon_rules=LexiconMorphologyRules(
+        orthographic_replacements=(("ß", "ss"),),
+        plural_rules=DEFAULT_LATIN_PLURAL_RULES,
+        non_verb_single_char_tails="aeiou",
+        non_verb_tail_pairs=DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+    ),
     explain_headings=("Bedeutung", "Grammatik", "Achtung"),
     byline_prefix="Von ",
     fallback_vocab_example="Suche **{term}** in der Lektion und lies es im Kontext.",
