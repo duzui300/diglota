@@ -48,8 +48,8 @@ def _cue_silent_final_consonant(word: str, ipa_body: str) -> str | None:
     if len(word) <= 1 or word[-1] not in _FR_SILENT_FINAL:
         return None
     last = word[-1]
-    if (last == "s" and not ipa_body.endswith(("s", "z"))) or (
-        last in ("t", "d", "p", "g", "x", "z") and not ipa_body.endswith(last)
+    if (last in ("s", "x") and not ipa_body.endswith(("s", "z"))) or (
+        last in ("t", "d", "p", "g", "z") and not ipa_body.endswith(last)
     ):
         return f"silent final {last}"
     return None

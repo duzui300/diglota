@@ -29,7 +29,7 @@ _DE_IEREN_SUFFIXES: tuple[tuple[str, str], ...] = (
 )
 _DE_NON_PREFIX_STARTS = (
     "bei", "beu", "gei", "geu",
-    "berg", "bess", "bett", "gegen", "gestern", "geld", "gelb", "gern", "erde",
+    "berg", "bess", "bett", "gegen", "generat", "gestern", "geld", "gelb", "gern", "erde",
 )
 _DE_NON_PREFIX_EXACT = frozenset({"erste", "ersten", "erster", "erstes", "erstens", "erstmal"})
 _DE_VALID_CONSONANT_ONSETS = frozenset({
@@ -69,7 +69,8 @@ _DE_EXCEPTIONS: dict[str, str] = {
     "linse": "ˈlɪnzə", "linie": "ˈliːniə", "linien": "ˈliːniən",
     "station": "ʃtaˈtsjoːn", "nation": "naˈtsjoːn", "situation": "zituaˈtsjoːn",
     "information": "ɪnfɔʁmaˈtsjoːn", "tradition": "tʁadiˈtsjoːn",
-    "generation": "ɡenəʁaˈtsjoːn", "konzentration": "kɔntsɛntʁaˈtsjoːn",
+    "generation": "ɡenəʁaˈtsjoːn", "generationen": "ɡenəʁaˈtsjoːnən",
+    "konzentration": "kɔntsɛntʁaˈtsjoːn",
     "funktion": "fʊŋkˈtsjoːn", "diskussion": "dɪskʊˈsjoːn",
     "version": "vɛʁˈzjoːn", "vision": "viˈzjoːn",
     "vater": "ˈfaːtɐ", "väter": "ˈfɛːtɐ", "vogel": "ˈfoːɡəl", "vögel": "ˈføːɡəl",

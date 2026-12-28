@@ -5,6 +5,7 @@ from __future__ import annotations
 import unicodedata
 
 from .de import (
+    _DE_INSEPARABLE_PREFIX_IPA,
     _DE_INSEPARABLE_PREFIXES,
     _DE_NON_LATIN_RE,
     _DE_VOWELS,
@@ -20,13 +21,17 @@ def _sound_cues(word: str, ipa_body: str) -> list[str]:
         cues.append("ch pronounced /x/")
     elif "ç" in ipa_body:
         cues.append("final -ig pronounced /ɪç/" if word.endswith("ig") else "soft ch (/ç/)")
-    elif "ʃ" in ipa_body:
+    elif "ʃ" in ipa_body and ("sch" in word or "sp" in word or "st" in word):
         if word.startswith(("sp", "st")):
             cues.append("initial sp/st pronounced /ʃ/")
-        else:
+        elif "sch" in word:
             cues.append("sch pronounced /ʃ/")
-    elif "ts" in ipa_body and ("z" in word or "tion" in word):
+        else:
+            cues.append("sp/st pronounced /ʃ/")
+    elif "ts" in ipa_body and "z" in word:
         cues.append("z pronounced /ts/")
+    elif "ts" in ipa_body and "tion" in word:
+        cues.append("-tion pronounced /tsjoːn/" if "tsjoːn" in ipa_body else "-tion pronounced /ts/")
     elif any(ch in word for ch in ("ä", "ö", "ü")) and any(ch in ipa_body for ch in ("y", "ʏ", "ø", "œ")):
         cues.append("rounded umlaut vowel")
     elif "ɔʏ" in ipa_body:
@@ -59,7 +64,10 @@ def _stress_cue(word: str, ipa_body: str) -> str | None:
         return None
     if last_ipa.startswith("ˈ"):
         return "first-syllable stress"
-    if any(word.startswith(pref) for pref in _DE_INSEPARABLE_PREFIXES):
+    if any(
+        word.startswith(pref) and last_ipa.startswith(_DE_INSEPARABLE_PREFIX_IPA[pref] + "ˈ")
+        for pref in _DE_INSEPARABLE_PREFIXES
+    ):
         return "unstressed prefix; root stress"
     return "stress on marked syllable"
 
