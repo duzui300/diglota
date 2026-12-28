@@ -20,6 +20,7 @@ import {
   MAX_TITLE_CHARS,
   MAX_URL_CHARS,
   MIN_SOURCE_WORDS,
+  validateImportInputValues,
   validatePreflightInputValues,
 } from '../../packages/ui/static/js/lib/import-view-models.js';
 import { buildShareWarnings as shareModalBuildShareWarnings } from '../../packages/ui/static/js/modals/share-modal.js';
@@ -252,6 +253,83 @@ describe('Pure import view-model builders', () => {
     assert.equal(okLink.ok, true);
     assert.equal(okLink.url, 'https://a.test');
     assert.equal(okLink.title, 'My Title');
+  });
+
+  it('validates file mode inputs alongside link and paste modes in validateImportInputValues', () => {
+    const missingFile = validateImportInputValues('file', { text: '   ' });
+    assert.equal(missingFile.ok, false);
+    assert.equal(missingFile.field, 'file');
+    assert.match(missingFile.message, /Drop or choose an \.epub, \.txt, or \.md file first\./);
+
+    const oversizedFile = validateImportInputValues('file', { text: 'x'.repeat(MAX_TEXT_CHARS + 1) });
+    assert.equal(oversizedFile.ok, false);
+    assert.equal(oversizedFile.field, 'file');
+    assert.match(oversizedFile.message, /Selected text is too long/);
+    assert.match(oversizedFile.message, /500,000/);
+
+    const flaggedLongChapter = validateImportInputValues('file', {
+      text: 'word '.repeat(MIN_SOURCE_WORDS),
+      isChapterTooLong: true,
+    });
+    assert.equal(flaggedLongChapter.ok, false);
+    assert.equal(flaggedLongChapter.field, 'file');
+    assert.match(flaggedLongChapter.message, /Selected text is too long/);
+
+    const shortWithPicker = validateImportInputValues('file', {
+      text: 'word '.repeat(20),
+      hasChapterPicker: true,
+    });
+    assert.equal(shortWithPicker.ok, false);
+    assert.equal(shortWithPicker.field, 'file');
+    assert.equal(shortWithPicker.message, `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick another chapter.`);
+
+    const shortWithoutPicker = validateImportInputValues('file', {
+      text: 'word '.repeat(20),
+      hasChapterPicker: false,
+    });
+    assert.equal(shortWithoutPicker.ok, false);
+    assert.equal(shortWithoutPicker.field, 'file');
+    assert.equal(shortWithoutPicker.message, `Selected file has fewer than ${MIN_SOURCE_WORDS} words. Choose a longer file.`);
+
+    const shortByWords = validateImportInputValues('file', {
+      text: 'short',
+      words: MIN_SOURCE_WORDS - 1,
+      hasChapterPicker: true,
+    });
+    assert.equal(shortByWords.ok, false);
+    assert.equal(shortByWords.field, 'file');
+    assert.match(shortByWords.message, /Pick another chapter\./);
+
+    const validCjkByFlag = validateImportInputValues('file', {
+      text: '日本語の文章です。',
+      isChapterTooShort: false,
+      title: '  My Chapter  ',
+    });
+    assert.equal(validCjkByFlag.ok, true);
+    assert.equal(validCjkByFlag.isLink, false);
+    assert.equal(validCjkByFlag.url, '');
+    assert.equal(validCjkByFlag.text, '日本語の文章です。');
+    assert.equal(validCjkByFlag.title, 'My Chapter');
+    assert.equal(validCjkByFlag.sourceUrl, '');
+
+    const oversizedTitle = validateImportInputValues('file', {
+      text: 'word '.repeat(MIN_SOURCE_WORDS),
+      title: 'T'.repeat(MAX_TITLE_CHARS + 1),
+    });
+    assert.equal(oversizedTitle.ok, false);
+    assert.equal(oversizedTitle.field, 'title');
+    assert.match(oversizedTitle.message, /Title is too long/);
+
+    const okPaste = validateImportInputValues('paste', {
+      text: '  Hello world  ',
+      title: '  Note  ',
+      sourceUrl: '  https://example.com/post  ',
+    });
+    assert.equal(okPaste.ok, true);
+    assert.equal(okPaste.isLink, false);
+    assert.equal(okPaste.text, 'Hello world');
+    assert.equal(okPaste.title, 'Note');
+    assert.equal(okPaste.sourceUrl, 'https://example.com/post');
   });
 });
 
