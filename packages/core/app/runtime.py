@@ -10,7 +10,7 @@ from typing import Any
 from .config import Settings
 from .deck_view_cache import DeckViewCache
 from .glossary import Glossary
-from .glossary_cache import GlossaryCache
+from .glossary.cache import GlossaryCache
 from .ingest import ImportSource
 from .jobs import Job, JobManager
 from .languages import (

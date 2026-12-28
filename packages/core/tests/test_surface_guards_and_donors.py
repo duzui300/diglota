@@ -12,7 +12,7 @@ from app import diglot
 from app.api import create_app
 from app.config import Settings
 from app.glossary import Entry, Glossary, LayeredGlossary, is_exact_surface
-from app.glossary_cache import GlossaryCache
+from app.glossary.cache import GlossaryCache
 from app.languages import deterministic_ipa, get_pair_or_default
 from app.lexicon import LexiconManager
 from app.library import Library

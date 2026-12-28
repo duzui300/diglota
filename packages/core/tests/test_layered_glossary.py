@@ -6,7 +6,7 @@ from typing import Any
 
 from app import diglot
 from app.diglot import Article
-from app.glossary import Entry, Glossary, LayeredGlossary
+from app.glossary import Entry, Glossary, LayeredGlossary, build_glossary
 from app.languages import DEFAULT_PAIR, get_pair_or_default
 
 ARTICLE_ONE_MD = """# First Lesson
@@ -44,7 +44,7 @@ def _assert_parity(
     deck: list[dict[str, Any]],
     probes: list[str],
 ) -> None:
-    expected = Glossary(pair=layered.pair).build(articles, deck)
+    expected = build_glossary(layered.pair, articles, deck)
     actual = layered.glossary
     assert len(actual) == len(expected)
     assert actual.compact_keys() == expected.compact_keys()

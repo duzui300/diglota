@@ -23,7 +23,7 @@ import threading
 from collections.abc import Iterable
 from pathlib import Path
 
-from .glossary import Entry
+from .glossary.models import Entry
 from .languages import LanguagePair, LanguageProfile, canonical_pair_id
 
 log = logging.getLogger("diglot.lexicon")

@@ -115,8 +115,7 @@ flowchart LR
 │   │   │   ├── errors.py             # Shared domain exception hierarchy
 │   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
-│   │   │   ├── glossary/             # Offline layered morphological glossary package (index, extract, layered, cache)
-│   │   │   ├── glossary_cache.py     # Compatibility shim re-exporting app.glossary.cache
+│   │   │   ├── glossary/             # Offline layered morphological glossary package (models, index, extract, layered, cache)
 │   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
 │   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
@@ -126,9 +125,7 @@ flowchart LR
 │   │   │   ├── transfer.py           # diglot/1 portable Markdown export, digest verification, and import
 │   │   │   ├── tutor.py              # Chat LLM prompts, streaming helpers, and PROMPT_VERSION cache keys
 │   │   │   ├── srs.py                # Pure-Python FSRS-4.5 spaced repetition scheduler
-│   │   │   ├── job_events.py         # JobEventBroker pub/sub fan-out for SSE job streams
-│   │   │   ├── job_persistence.py    # SQLite job history persistence adapter
-│   │   │   └── jobs.py               # Bounded thread-pool job manager with SQLite history & SSE stream
+│   │   │   └── jobs/                 # Bounded thread-pool job manager package (models, events, persistence, manager)
 │   │   └── tests/                    # Core pytest suite
 │   ├── ui/static/                    # Zero-build frontend (index.html, tokens.css, components.css, style.css, js/, brand/, fonts/, vendor/espeak-phonemizer/)
 │   ├── extension/                    # Zero-build MV3 browser extension (manifest.json, capture.js, service-worker.js, popup, options, vendor/, icons/)

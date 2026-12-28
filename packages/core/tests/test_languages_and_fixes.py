@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import diglot, fetch, server, transfer, vocab
 from app.api.routes.vocabulary import _csv_safe
 from app.config import Settings, validate_base_url
-from app.glossary import Glossary
+from app.glossary import build_glossary
 from app.jobs import JobManager
 from app.languages import (
     EN_ES_PAIR,
@@ -74,7 +74,7 @@ manière de comprendre le monde.
     focus = article.focus_pairs()
     assert any("peinture moderne" in f.es.lower() and f.en == "modern painting" for f in focus)
 
-    glossary = Glossary(pair=EN_FR_PAIR).build([article], [])
+    glossary = build_glossary(EN_FR_PAIR, [article], [])
     hit = glossary.lookup("peinture", article=article.slug, pair=EN_FR_PAIR)
     assert hit is not None and "modern painting" in hit.gloss
 

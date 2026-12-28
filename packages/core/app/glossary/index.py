@@ -1,22 +1,14 @@
-"""Core glossary data types, surface normalization, shared insertion, and lookup index."""
+"""Core glossary shared insertion and lookup index."""
 
 from __future__ import annotations
 
 import sys
 import threading
-from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ..languages import DEFAULT_PAIR, LanguagePair, deterministic_ipa, fold_text
-
-if TYPE_CHECKING:
-    from ..diglot import Article
-    from ..lexicon import LexiconManager
-
-SURFACE_AID_FIELDS = ("reading", "hanja", "ipa", "pronunciation_note")
-_DONOR_FIELDS = SURFACE_AID_FIELDS
-_SURFACE_PUNCT_STRIP = " \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-«»「」『』()。"
+from .models import Entry
 
 # Words too common to be worth an entry: auto-folded in ``app.languages``.
 _STOP = DEFAULT_PAIR.target.folded_function_words
@@ -29,22 +21,6 @@ _MIN_WORD = 2
 # beats an inline gloss, which beats the learner's own note, which beats the
 # bundled offline lexicon.
 _SOURCE_RANK = {"focus": 0, "vocabulary box": 1, "article": 2, "your deck": 3, "lexicon": 4}
-
-
-def normalize_surface_term(term: str | None) -> str:
-    """Normalize a surface token for exact-surface reading-aid matching."""
-    stripped = (term or "").strip()
-    if not stripped:
-        return ""
-    cleaned = stripped.strip(_SURFACE_PUNCT_STRIP)
-    return (cleaned or stripped).replace("’", "'").lower()
-
-
-def is_exact_surface(surface: str | None, entry_term: str | None) -> bool:
-    """Return True when ``entry_term`` matches the requested ``surface`` form."""
-    norm_surface = normalize_surface_term(surface)
-    norm_entry = normalize_surface_term(entry_term)
-    return bool(norm_surface and norm_entry and norm_surface == norm_entry)
 
 
 def normalise(text: str) -> str:
@@ -63,32 +39,6 @@ def _deterministic_ipa(term: str, target_code: str) -> str | None:
     fn = getattr(pkg, "deterministic_ipa", deterministic_ipa) if pkg is not None else deterministic_ipa
     result: str | None = fn(term, target_code)
     return result
-
-
-@dataclass
-class Entry:
-    term: str                      # the form as the article wrote it
-    gloss: str
-    source: str = "article"        # focus | vocabulary box | article | your deck
-    article: str | None = None     # slug, when it came from an article
-    article_title: str | None = None
-    lemma: str | None = None
-    pos: str | None = None
-    reading: str | None = None
-    hanja: str | None = None
-    ipa: str | None = None
-    pronunciation_note: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        data = {"term": self.term, "gloss": self.gloss, "source": self.source}
-        for key in (
-            "article", "article_title", "lemma", "pos",
-            "reading", "hanja", "ipa", "pronunciation_note",
-        ):
-            value = getattr(self, key)
-            if value:
-                data[key] = value
-        return data
 
 
 def insert_entry(
@@ -248,20 +198,6 @@ class Glossary:
             self._entry_count_cache = new_count
             self._compact_keys_cache = new_compact
             self._lexicon_enriched = new_lexicon_enriched
-
-    # -- building --------------------------------------------------------- #
-
-    def build(
-        self,
-        articles: Iterable[Article],
-        deck: Iterable[dict[str, Any]],
-        *,
-        lexicons: LexiconManager | None = None,
-    ) -> Glossary:
-        from .layered import build_glossary
-
-        self.replace_from(build_glossary(self.pair, articles, deck, lexicons=lexicons))
-        return self
 
     # -- lookup ----------------------------------------------------------- #
 

@@ -13,7 +13,7 @@ from app import runtime
 from app.config import Settings
 from app.deck_view_cache import DeckViewCache
 from app.glossary import Glossary
-from app.glossary_cache import GlossaryCache
+from app.glossary.cache import GlossaryCache
 from app.languages import get_pair_or_default
 from app.library import Library
 from app.llm import LLMClient, LLMError
