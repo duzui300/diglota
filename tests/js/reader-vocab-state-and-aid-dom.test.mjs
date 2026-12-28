@@ -17,21 +17,34 @@ import {
   buildRubyHtml,
   createRubyElement,
   hasExistingRubyChild,
+  splitTrailingOkurigana,
 } from '../../packages/ui/static/js/views/reader/aid-dom.js';
+import {
+  dismissAllAidPeeks,
+  hasHiddenAdaptiveRuby,
+  hydrateInlineIpaCuesForState,
+  hydrateInlineRubyAidsForState,
+  rubyKindForElement,
+  setAidPeek,
+  toggleAidPeek,
+} from '../../packages/ui/static/js/views/reader/aid-hydration.js';
 import {
   ADAPTIVE_GLOSS_TITLE,
   adaptiveGlossTriggerAttrString,
   adaptiveGlossTriggerAttrs,
   applyAdaptiveGlossTrigger,
-} from '../../packages/ui/static/js/components/shell.js';
+} from '../../packages/ui/static/js/components/adaptive-prose.js';
 import {
   STAGE_RANK as REEXPORTED_STAGE_RANK,
   focusSaveButtonState as reexportedFocusSaveButtonState,
+  hydrateInlineIpaCuesForState as reexportedHydrateInlineIpaCuesForState,
+  hydrateInlineRubyAidsForState as reexportedHydrateInlineRubyAidsForState,
   isFocusTermSaved as reexportedIsFocusTermSaved,
   isSpanMature as reexportedIsSpanMature,
   normalizeKnownStages as reexportedNormalizeKnownStages,
   promoteStage as reexportedPromoteStage,
   saveWordToDeck,
+  splitTrailingOkurigana as reexportedSplitTrailingOkurigana,
   wordMastery as reexportedWordMastery,
 } from '../../packages/ui/static/js/views/reader/vocab-actions.js';
 import {
@@ -193,10 +206,90 @@ describe('views/reader/aid-dom.js shared ruby DOM helpers', () => {
     assert.equal(hasExistingRubyChild({ querySelector: (sel) => (sel === 'ruby' ? {} : null) }), true);
     assert.equal(hasExistingRubyChild({ children: [{ tagName: 'span' }, { tagName: 'ruby' }] }), true);
     assert.equal(hasExistingRubyChild({ childNodes: [{ tagName: 'span' }] }), false);
+
+    assert.equal(reexportedSplitTrailingOkurigana, splitTrailingOkurigana);
+    assert.equal(reexportedHydrateInlineIpaCuesForState, hydrateInlineIpaCuesForState);
+    assert.equal(reexportedHydrateInlineRubyAidsForState, hydrateInlineRubyAidsForState);
+    assert.deepEqual(splitTrailingOkurigana('食べる', 'たべる'), {
+      rubyBase: '食',
+      rubyAid: 'た',
+      trailingKana: 'べる',
+    });
   });
 });
 
-describe('components/shell.js centralized adaptive gloss ARIA helpers', () => {
+describe('views/reader/aid-hydration.js aid-peek helpers', () => {
+  it('toggles, sets, and dismisses peek states and resolves ruby kinds', () => {
+    const makePeekEl = (initialClasses = [], dataset = {}, hasAriaExpanded = true) => {
+      const classes = new Set(initialClasses);
+      const attrs = new Map(hasAriaExpanded ? [['aria-expanded', 'false']] : []);
+      return {
+        dataset,
+        classList: {
+          contains: (c) => classes.has(c),
+          toggle: (c, force) => {
+            const next = force === undefined ? !classes.has(c) : Boolean(force);
+            if (next) classes.add(c); else classes.delete(c);
+            return next;
+          },
+          [Symbol.iterator]: () => classes[Symbol.iterator](),
+        },
+        hasAttribute: (k) => attrs.has(k),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+      };
+    };
+
+    assert.equal(setAidPeek(null, true), false);
+    assert.equal(toggleAidPeek(null), false);
+    assert.equal(dismissAllAidPeeks(null), false);
+    assert.equal(rubyKindForElement(null), '');
+
+    const glossEl = makePeekEl(['gloss', 'gloss-known']);
+    assert.equal(toggleAidPeek(glossEl), true);
+    assert.equal(glossEl.classList.contains('aid-peek'), true);
+    assert.equal(glossEl.classList.contains('gloss-peek'), true);
+    assert.equal(glossEl.getAttribute('aria-expanded'), 'true');
+
+    const rubyEl = makePeekEl(['aid-furigana']);
+    assert.equal(rubyKindForElement(rubyEl), 'furigana');
+    assert.equal(rubyKindForElement({ dataset: { aidKind: 'pinyin' } }), 'pinyin');
+    assert.equal(setAidPeek(rubyEl, true), true);
+
+    const prose = {
+      querySelectorAll: () => [glossEl, rubyEl],
+    };
+    assert.equal(dismissAllAidPeeks(prose, { except: rubyEl }), true);
+    assert.equal(glossEl.classList.contains('aid-peek'), false);
+    assert.equal(glossEl.classList.contains('gloss-peek'), false);
+    assert.equal(rubyEl.classList.contains('aid-peek'), true);
+
+    const origDocument = globalThis.document;
+    globalThis.document = {
+      body: {
+        classList: {
+          contains: (c) => c === 'aid-furigana-adaptive' || c === 'aid-tashkeel-adaptive',
+        },
+      },
+    };
+    try {
+      const matureRubyWord = makePeekEl(['w', 'stage-mature']);
+      matureRubyWord.querySelector = (sel) => (sel === 'ruby' ? rubyEl : null);
+      assert.equal(hasHiddenAdaptiveRuby(matureRubyWord), true);
+
+      const inlineTashkeelWord = makePeekEl(['w', 'stage-mature'], { aidKind: 'tashkeel' });
+      assert.equal(hasHiddenAdaptiveRuby(inlineTashkeelWord), true);
+
+      setAidPeek(inlineTashkeelWord, true);
+      assert.equal(hasHiddenAdaptiveRuby(inlineTashkeelWord), false);
+      assert.equal(hasHiddenAdaptiveRuby(makePeekEl(['w'])), false);
+    } finally {
+      globalThis.document = origDocument;
+    }
+  });
+});
+
+describe('components/adaptive-prose.js centralized adaptive gloss ARIA helpers', () => {
   it('builds consistent attributes and toggles DOM attributes and peek classes', () => {
     assert.deepEqual(adaptiveGlossTriggerAttrs('casa', false), {
       tabindex: '0',
@@ -328,6 +421,14 @@ describe('Reader layer architecture invariants', () => {
       path.join(ROOT, 'packages/ui/static/js/views/reader.js'),
       'utf8',
     );
+    const aidDomSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/views/reader/aid-dom.js'),
+      'utf8',
+    );
+    const aidHydrationSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/views/reader/aid-hydration.js'),
+      'utf8',
+    );
     const shellSrc = fs.readFileSync(
       path.join(ROOT, 'packages/ui/static/js/components/shell.js'),
       'utf8',
@@ -341,9 +442,23 @@ describe('Reader layer architecture invariants', () => {
     );
     assert.equal(proseImports.includes('./vocab-state.js'), true);
     assert.equal(proseImports.includes('./aid-dom.js'), true);
+    assert.equal(proseImports.includes('../../components/adaptive-prose.js'), true);
+
+    const aidDomImports = extractRelativeImports(aidDomSrc);
+    assert.equal(
+      aidDomImports.every((spec) => spec.includes('/lib/')),
+      true,
+      `aid-dom.js must only import from lib/, found: ${aidDomImports.join(', ')}`,
+    );
 
     assert.equal(vocabActionsSrc.includes('defaultCreateRubyElement'), false);
-    assert.equal(readerSrc.includes('export function renderPhraseBdi'), true);
+    assert.equal(vocabActionsSrc.includes('collectUnannotatedTextNodes'), false);
+    assert.equal(aidHydrationSrc.includes('export function hydrateInlineRubyAidsForState'), true);
+    assert.equal(readerSrc.includes('renderPhraseBdi'), false);
+
+    const readerImports = extractRelativeImports(readerSrc);
+    assert.equal(readerImports.includes('./reader/aid-hydration.js'), true);
+    assert.equal(readerImports.includes('../components/adaptive-prose.js'), true);
 
     const shellImports = extractRelativeImports(shellSrc);
     assert.equal(
@@ -351,6 +466,8 @@ describe('Reader layer architecture invariants', () => {
       false,
       `components/shell.js must not import from views/, found: ${shellImports.join(', ')}`,
     );
+    assert.equal(shellSrc.includes('#prose'), false, 'components/shell.js must not query #prose directly');
+    assert.ok(shellSrc.split('\n').length < 300, `components/shell.js must stay <300 lines, got ${shellSrc.split('\n').length}`);
 
     const match = readerSrc.match(/export async function viewReader\b[\s\S]*?\n\}/);
     assert.ok(match, 'viewReader function must exist');

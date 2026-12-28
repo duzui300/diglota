@@ -11,7 +11,8 @@ import {
   getEffectiveReadingAidPair,
   setReaderPair,
 } from '../../packages/ui/static/js/lib/state.js';
-import { syncAdaptiveRubyTriggers, syncShellPrefs } from '../../packages/ui/static/js/components/shell.js';
+import { syncAdaptiveRubyTriggers } from '../../packages/ui/static/js/components/adaptive-prose.js';
+import { syncShellPrefs } from '../../packages/ui/static/js/components/shell.js';
 import { renderAnnotatedText, renderRail } from '../../packages/ui/static/js/views/reader/prose-renderer.js';
 import {
   applyFocusSaveButtonState,
@@ -475,7 +476,7 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
   });
 
   it('gates .gloss.gloss-known button semantics and tab stops on body.gloss-adaptive via syncAdaptiveGlossTriggers', async () => {
-    const { syncAdaptiveGlossTriggers } = await import('../../packages/ui/static/js/components/shell.js');
+    const { syncAdaptiveGlossTriggers } = await import('../../packages/ui/static/js/components/adaptive-prose.js');
     const { refreshAdaptiveGlosses } = await import('../../packages/ui/static/js/views/reader/vocab-actions.js');
 
     const bodyClasses = new Set();

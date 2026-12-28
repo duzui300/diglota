@@ -15,7 +15,8 @@ import {
   wrapBdi,
 } from '../../packages/ui/static/js/lib/language.js';
 import { resolveReadingAidKind } from '../../packages/ui/static/js/lib/markdown.js';
-import { currentAdaptiveRubyKey, syncShellPrefs } from '../../packages/ui/static/js/components/shell.js';
+import { currentAdaptiveRubyKey } from '../../packages/ui/static/js/components/adaptive-prose.js';
+import { syncShellPrefs } from '../../packages/ui/static/js/components/shell.js';
 import {
   defaultFocusItemHtml,
   renderParagraph,

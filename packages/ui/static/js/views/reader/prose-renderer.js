@@ -13,7 +13,7 @@ import {
   targetTextAttrs,
   tokensFromOffsets,
 } from '../../lib/language.js';
-import { adaptiveGlossTriggerAttrString, isAdaptiveGlossActive } from '../../components/shell.js';
+import { adaptiveGlossTriggerAttrString, isAdaptiveGlossActive } from '../../components/adaptive-prose.js';
 import { buildRubyHtml, createRubyElement } from './aid-dom.js';
 import { focusSaveButtonState, isFocusTermSaved, isSpanMature, wordMastery } from './vocab-state.js';
 

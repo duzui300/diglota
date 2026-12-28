@@ -3,21 +3,17 @@
  * classes, due-pill counters, and active language-pair labels.
  */
 
-import { $, $$, escapeHtml, extractPlainText, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
 import { getEffectiveReadingAidPair, registerShellHooks } from '../lib/state.js';
 import { applyThemeToDocument } from '../lib/theme.js';
 import {
-  baseCode,
-  baseName,
-  getAllSupportedPairs,
-  getAvailablePairs,
-  getAvailableProfiles,
-  getLanguagePair,
-  pairLabel,
-  registeredReadingAidIds,
-  targetCode,
-  targetName,
+  baseCode, baseName, getAllSupportedPairs, getAvailablePairs, getAvailableProfiles,
+  getLanguagePair, pairLabel, registeredReadingAidIds, targetCode, targetName,
 } from '../lib/language.js';
+import {
+  currentAdaptiveRubyKey, isAdaptiveGlossActive, removeAttrIfPresent,
+  setAttrIfChanged, syncAdaptiveProseTriggers,
+} from './adaptive-prose.js';
 
 export function clearReadingModeClasses() {
   if (typeof document === 'undefined' || !document.body?.classList) return;
@@ -25,241 +21,8 @@ export function clearReadingModeClasses() {
 }
 
 const AID_MODE_CLASS_RE = /^aid-([a-z0-9_-]+)-(adaptive|all|off|on)$/i;
-const AID_ADAPTIVE_CLASS_RE = /^aid-([a-z0-9_-]+)-adaptive$/i;
-const AID_CLASS_RE = /^aid-([a-z0-9_-]+)$/i;
-const NON_AID_ID_CLASSES = new Set(['peek', 'inline', 'inline-full', 'inline-bare']);
-const proseAdaptiveRubyState = new WeakMap();
-const proseAdaptiveGlossState = new WeakMap();
 
-export function isAdaptiveGlossActive(classList = typeof document !== 'undefined' ? document.body?.classList : null) {
-  return Boolean(classList && typeof classList.contains === 'function' && classList.contains('gloss-adaptive'));
-}
-
-function getRecordedAdaptiveGlossState(proseEl) {
-  if (!proseEl) return null;
-  if (proseEl.dataset && typeof proseEl.dataset.adaptiveGlossActive === 'string') {
-    return proseEl.dataset.adaptiveGlossActive;
-  }
-  return proseAdaptiveGlossState.has(proseEl) ? proseAdaptiveGlossState.get(proseEl) : null;
-}
-
-function recordAdaptiveGlossState(proseEl, key) {
-  if (!proseEl) return;
-  proseAdaptiveGlossState.set(proseEl, key);
-  if (proseEl.dataset) {
-    proseEl.dataset.adaptiveGlossActive = key;
-  }
-}
-
-export function currentAdaptiveRubyKey(classList = typeof document !== 'undefined' ? document.body?.classList : null) {
-  if (!classList || typeof classList.contains !== 'function') return '';
-  const active = [];
-  const seen = new Set();
-  const addIfAdaptive = (kind) => {
-    const id = String(kind || '').trim().toLowerCase();
-    if (!id || seen.has(id)) return;
-    if (classList.contains(`aid-${id}-adaptive`)) {
-      seen.add(id);
-      active.push(id);
-    }
-  };
-  for (const kind of registeredReadingAidIds()) addIfAdaptive(kind);
-  if (typeof classList[Symbol.iterator] === 'function') {
-    for (const cls of classList) {
-      const match = String(cls || '').match(AID_ADAPTIVE_CLASS_RE);
-      if (match) addIfAdaptive(match[1]);
-    }
-  }
-  return active.join(',');
-}
-
-function getRecordedAdaptiveRubyKey(proseEl) {
-  if (!proseEl) return null;
-  if (proseEl.dataset && typeof proseEl.dataset.adaptiveRubyKey === 'string') {
-    return proseEl.dataset.adaptiveRubyKey;
-  }
-  return proseAdaptiveRubyState.has(proseEl) ? proseAdaptiveRubyState.get(proseEl) : null;
-}
-
-function recordAdaptiveRubyKey(proseEl, key) {
-  if (!proseEl) return;
-  proseAdaptiveRubyState.set(proseEl, key);
-  if (proseEl.dataset) {
-    proseEl.dataset.adaptiveRubyKey = key;
-  }
-}
-
-function setAttrIfChanged(el, name, value) {
-  if (typeof el?.setAttribute !== 'function') return;
-  if (typeof el.getAttribute === 'function' && el.getAttribute(name) === value) return;
-  el.setAttribute(name, value);
-}
-
-function removeAttrIfPresent(el, name) {
-  if (typeof el?.removeAttribute !== 'function') return;
-  if (typeof el.hasAttribute === 'function' && !el.hasAttribute(name)) return;
-  if (typeof el.hasAttribute !== 'function' && typeof el.getAttribute === 'function' && el.getAttribute(name) === null) {
-    return;
-  }
-  el.removeAttribute(name);
-}
-
-function rubyAidKindOf(rubyEl) {
-  const fromData = rubyEl?.dataset?.aidKind;
-  if (fromData) return fromData;
-  const classList = rubyEl?.classList;
-  if (classList) {
-    if (typeof classList[Symbol.iterator] === 'function') {
-      for (const cls of classList) {
-        const match = String(cls || '').match(AID_CLASS_RE);
-        if (match && !NON_AID_ID_CLASSES.has(match[1].toLowerCase())) {
-          return match[1].toLowerCase();
-        }
-      }
-    }
-    for (const kind of registeredReadingAidIds()) {
-      if (classList.contains?.(`aid-${kind}`)) return kind;
-    }
-  }
-  return '';
-}
-
-function rubyBaseTextOf(rubyEl) {
-  const cached = rubyEl?.dataset?.aidBase;
-  if (typeof cached === 'string' && cached.trim()) return cached.trim();
-  const extracted = String(extractPlainText(rubyEl) || '').trim();
-  if (extracted && rubyEl?.dataset) {
-    rubyEl.dataset.aidBase = extracted;
-  }
-  return extracted;
-}
-
-export function syncAdaptiveRubyTriggers(root = typeof document !== 'undefined' ? document : null) {
-  if (!root || typeof root.querySelectorAll !== 'function') return;
-  const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : null;
-  const adaptiveKey = currentAdaptiveRubyKey(bodyClasses);
-  const adaptiveKinds = new Set(adaptiveKey ? adaptiveKey.split(',') : []);
-  const selector = root.id === 'prose' ? '.en ruby' : '#prose .en ruby';
-
-  root.querySelectorAll(selector).forEach((rubyEl) => {
-    const kind = rubyAidKindOf(rubyEl);
-    const adaptive = Boolean(kind && adaptiveKinds.has(kind));
-    if (adaptive) {
-      const baseText = rubyBaseTextOf(rubyEl);
-      const expanded = String(Boolean(rubyEl.classList?.contains?.('aid-peek')));
-      const label = baseText ? `Toggle ${kind} reading for ${baseText}` : `Toggle ${kind} reading`;
-      setAttrIfChanged(rubyEl, 'tabindex', '0');
-      setAttrIfChanged(rubyEl, 'role', 'button');
-      setAttrIfChanged(rubyEl, 'aria-expanded', expanded);
-      setAttrIfChanged(rubyEl, 'aria-label', label);
-    } else {
-      removeAttrIfPresent(rubyEl, 'tabindex');
-      removeAttrIfPresent(rubyEl, 'role');
-      removeAttrIfPresent(rubyEl, 'aria-expanded');
-      removeAttrIfPresent(rubyEl, 'aria-label');
-      if (rubyEl.classList?.contains?.('aid-peek')) {
-        rubyEl.classList.remove('aid-peek');
-      }
-    }
-  });
-
-  const proseEl = root.id === 'prose'
-    ? root
-    : (typeof root.querySelector === 'function' ? root.querySelector('#prose') : null);
-  if (proseEl) {
-    recordAdaptiveRubyKey(proseEl, adaptiveKey);
-  }
-}
-
-function glossWordLabelOf(glossEl) {
-  const cached = glossEl?.dataset?.glossWord;
-  if (typeof cached === 'string' && cached.trim()) return cached.trim();
-  const prev = glossEl?.previousElementSibling;
-  if (prev && prev.classList?.contains?.('es')) {
-    const extracted = String(extractPlainText(prev) || '').trim();
-    if (extracted && glossEl?.dataset) {
-      glossEl.dataset.glossWord = extracted;
-    }
-    return extracted;
-  }
-  return '';
-}
-
-export const ADAPTIVE_GLOSS_TITLE = 'Known word — hover or tap to peek';
-
-export function adaptiveGlossTriggerAttrs(wordLabel = '', expanded = false) {
-  const cleanLabel = String(wordLabel || '').trim();
-  return {
-    tabindex: '0',
-    role: 'button',
-    'aria-expanded': String(Boolean(expanded)),
-    'aria-label': cleanLabel ? `Toggle gloss for ${cleanLabel}` : 'Toggle gloss',
-    title: ADAPTIVE_GLOSS_TITLE,
-  };
-}
-
-export function adaptiveGlossTriggerAttrString(wordLabel = '', expanded = false) {
-  const attrs = adaptiveGlossTriggerAttrs(wordLabel, expanded);
-  return Object.entries(attrs)
-    .map(([name, value]) => ` ${name}="${escapeHtml(value)}"`)
-    .join('');
-}
-
-export function applyAdaptiveGlossTrigger(glossEl, active, wordLabel = '') {
-  if (!glossEl) return;
-  if (active) {
-    const resolvedLabel = String(wordLabel || '').trim() || glossWordLabelOf(glossEl);
-    const expanded = Boolean(
-      glossEl.classList?.contains?.('gloss-peek') || glossEl.classList?.contains?.('aid-peek'),
-    );
-    const attrs = adaptiveGlossTriggerAttrs(resolvedLabel, expanded);
-    for (const [name, value] of Object.entries(attrs)) {
-      setAttrIfChanged(glossEl, name, value);
-    }
-    return;
-  }
-  removeAttrIfPresent(glossEl, 'tabindex');
-  removeAttrIfPresent(glossEl, 'role');
-  removeAttrIfPresent(glossEl, 'aria-expanded');
-  removeAttrIfPresent(glossEl, 'aria-label');
-  removeAttrIfPresent(glossEl, 'title');
-  if (glossEl.classList?.contains?.('gloss-peek')) {
-    glossEl.classList.remove('gloss-peek');
-  }
-  if (glossEl.classList?.contains?.('aid-peek')) {
-    glossEl.classList.remove('aid-peek');
-  }
-}
-
-export function syncAdaptiveGlossTriggers(root = typeof document !== 'undefined' ? document : null) {
-  if (!root || typeof root.querySelectorAll !== 'function') return;
-  const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : null;
-  const adaptive = isAdaptiveGlossActive(bodyClasses);
-  const selector = root.id === 'prose' ? '.gloss.gloss-known' : '#prose .gloss.gloss-known';
-
-  root.querySelectorAll(selector).forEach((glossEl) => {
-    applyAdaptiveGlossTrigger(glossEl, adaptive);
-  });
-
-  const proseEl = root.id === 'prose'
-    ? root
-    : (typeof root.querySelector === 'function' ? root.querySelector('#prose') : null);
-  if (proseEl) {
-    recordAdaptiveGlossState(proseEl, adaptive ? '1' : '0');
-  }
-}
-
-export function syncShellPrefs({
-  theme,
-  size,
-  readingMode,
-  glossMode,
-  readingAids = [],
-  getReadingAidMode = () => 'off',
-}) {
-  if (typeof document === 'undefined') return;
-
-  const prevAdaptiveGloss = isAdaptiveGlossActive(document.body.classList);
+function syncThemeAndReadingMode(theme, size, readingMode, glossMode) {
   applyThemeToDocument(theme);
   document.documentElement.style.setProperty('--reader-size', `${size}px`);
   document.body.classList.toggle('reading-mode-fade', readingMode === 'fade');
@@ -279,12 +42,10 @@ export function syncShellPrefs({
   }
   const glossBtns = $$('#seg-gloss-mode [data-gloss-mode]');
   syncToggleGroup(glossBtns, (btn) => btn.dataset.glossMode === glossMode);
-  glossBtns.forEach((btn) => {
-    btn.disabled = glossDisabled;
-  });
+  glossBtns.forEach((btn) => { btn.disabled = glossDisabled; });
+}
 
-  // Reading aids (capability-driven per language)
-  const prevAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
+function clearStaleReadingAidClasses(readingAids) {
   const classesToRemove = new Set(['has-ruby-active', 'aid-ipa-on']);
   if (typeof document.body.classList[Symbol.iterator] === 'function') {
     for (const cls of document.body.classList) {
@@ -292,20 +53,17 @@ export function syncShellPrefs({
     }
   }
   for (const aidId of registeredReadingAidIds()) {
-    classesToRemove.add(`aid-${aidId}-adaptive`);
-    classesToRemove.add(`aid-${aidId}-all`);
-    classesToRemove.add(`aid-${aidId}-off`);
+    for (const mode of ['adaptive', 'all', 'off']) classesToRemove.add(`aid-${aidId}-${mode}`);
   }
   for (const aid of readingAids) {
     const aidId = String(aid?.id || '').trim().toLowerCase();
     if (!aidId) continue;
-    classesToRemove.add(`aid-${aidId}-adaptive`);
-    classesToRemove.add(`aid-${aidId}-all`);
-    classesToRemove.add(`aid-${aidId}-off`);
-    classesToRemove.add(`aid-${aidId}-on`);
+    for (const mode of ['adaptive', 'all', 'off', 'on']) classesToRemove.add(`aid-${aidId}-${mode}`);
   }
   document.body.classList.remove(...classesToRemove);
+}
 
+function collectBodyDataAidAttrs() {
   const activeDataAidAttrs = new Set();
   if (document.body.attributes && typeof document.body.attributes[Symbol.iterator] === 'function') {
     for (const attr of [...document.body.attributes]) {
@@ -314,6 +72,25 @@ export function syncShellPrefs({
       }
     }
   }
+  return activeDataAidAttrs;
+}
+
+function syncReadingAidControls(aid, mode) {
+  const segBtns = $$(`#reader-aids [data-aid-id="${aid.id}"][data-aid-lang="${aid.lang}"][data-aid-mode]`);
+  if (segBtns.length) {
+    syncToggleGroup(segBtns, (btn) => btn.dataset.aidMode === mode);
+  }
+  const toggleBtn = $(`#reader-aids [data-aid-toggle="${aid.id}"][data-aid-lang="${aid.lang}"]`);
+  if (toggleBtn) {
+    const on = mode === 'on';
+    toggleBtn.classList.toggle('active', on);
+    toggleBtn.setAttribute('aria-pressed', String(on));
+  }
+}
+
+function syncReadingAids(readingAids, getReadingAidMode) {
+  clearStaleReadingAidClasses(readingAids);
+  const activeDataAidAttrs = collectBodyDataAidAttrs();
 
   let rubyActive = false;
   for (const aid of readingAids) {
@@ -331,31 +108,30 @@ export function syncShellPrefs({
         if (aidKind === 'ruby' && mode !== 'off') rubyActive = true;
       }
     }
-    const segBtns = $$(`#reader-aids [data-aid-id="${aid.id}"][data-aid-lang="${aid.lang}"][data-aid-mode]`);
-    if (segBtns.length) {
-      syncToggleGroup(segBtns, (btn) => btn.dataset.aidMode === mode);
-    }
-    const toggleBtn = $(`#reader-aids [data-aid-toggle="${aid.id}"][data-aid-lang="${aid.lang}"]`);
-    if (toggleBtn) {
-      const on = mode === 'on';
-      toggleBtn.classList.toggle('active', on);
-      toggleBtn.setAttribute('aria-pressed', String(on));
-    }
+    syncReadingAidControls(aid, mode);
   }
   for (const staleAttr of activeDataAidAttrs) {
     removeAttrIfPresent(document.body, staleAttr);
   }
   document.body.classList.toggle('has-ruby-active', rubyActive);
-  const nextAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
-  const nextAdaptiveGloss = isAdaptiveGlossActive(document.body.classList);
-  const nextAdaptiveGlossKey = nextAdaptiveGloss ? '1' : '0';
-  const prose = $('#prose');
-  if (prevAdaptiveKey !== nextAdaptiveKey || (prose && getRecordedAdaptiveRubyKey(prose) !== nextAdaptiveKey)) {
-    syncAdaptiveRubyTriggers();
-  }
-  if (prevAdaptiveGloss !== nextAdaptiveGloss || (prose && getRecordedAdaptiveGlossState(prose) !== nextAdaptiveGlossKey)) {
-    syncAdaptiveGlossTriggers();
-  }
+}
+
+export function syncShellPrefs({
+  theme,
+  size,
+  readingMode,
+  glossMode,
+  readingAids = [],
+  getReadingAidMode = () => 'off',
+}) {
+  if (typeof document === 'undefined') return;
+
+  const prevAdaptiveGloss = isAdaptiveGlossActive(document.body.classList);
+  const prevAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
+
+  syncThemeAndReadingMode(theme, size, readingMode, glossMode);
+  syncReadingAids(readingAids, getReadingAidMode);
+  syncAdaptiveProseTriggers(prevAdaptiveKey, prevAdaptiveGloss);
 }
 
 export function syncDuePill(status) {
