@@ -521,7 +521,7 @@ def test_tts_settings_masking_origin_clear_and_voices(tmp_path: Path):
     assert tts["key_set"] is True
     assert "sk-secret-tts-key-9999" not in str(tts)
     assert tts["key_hint"] == "sk-…9999"
-    assert tts["voices"] == {"en-es": {"target": "nova", "base": "alloy"}}
+    assert tts["voices"] == {"openai": {"en": "alloy", "es": "nova"}}
 
     # Switching to a different origin without supplying a key clears the old key
     res2 = client.post(
@@ -1381,14 +1381,13 @@ def test_wave12a_language_aware_voice_routing_and_base_role_test(tmp_path: Path)
             assert res.status_code == 200
             assert captured_voices[-1][1].startswith(expected_prefix), f"{lang_code} got {captured_voices[-1][1]}"
 
-        # Korean has no Kokoro-82M v1.0 voice; fall back to supported default instead of invalid kf_* voice
+        # Korean has no Kokoro-82M v1.0 voice; Auto mode must reject with HTTP 400 instead of af_heart
         ko_res = client.post(
             "/api/tts/speak",
             json={"text": "안녕하세요", "role": "target", "lang": "ko", "speed": 1.0},
         )
-        assert ko_res.status_code == 200
-        assert captured_voices[-1][1] == "af_heart"
-        assert not captured_voices[-1][1].startswith(("kf_", "km_"))
+        assert ko_res.status_code == 400
+        assert "ko" in ko_res.json()["detail"].lower()
 
         # Base role preview in /api/tts/test honors saved base override
         client.post(
@@ -1965,7 +1964,7 @@ def test_probe_remote_voices_static_invalid_json_secret_redaction_and_dict_norma
 
 
 def test_tts_presets_remote_voice_matching_fallbacks_and_schemeless_urls():
-    from app.tts.presets import _endpoint_url, _match_remote_voice, default_voice_for_lang
+    from app.tts.presets import TTSError, _endpoint_url, _match_remote_voice, default_voice_for_lang
 
     remote = [
         {"id": "custom_es_1", "lang": "es-MX"},
@@ -1983,10 +1982,13 @@ def test_tts_presets_remote_voice_matching_fallbacks_and_schemeless_urls():
     # Unmatched language returns None
     assert _match_remote_voice(remote, "kokoro", "de") is None
 
-    # default_voice_for_lang: remote match, Kokoro defaults, preset default_voice, and "alloy" fallback
+    # default_voice_for_lang: remote match, Kokoro defaults, unsupported Kokoro guardrail, preset default_voice, and "alloy" fallback
     assert default_voice_for_lang("openai", "es", remote_voices=remote) == "custom_es_1"
     assert default_voice_for_lang("kokoro", "ja", remote_voices=remote) == "jf_alpha"
-    assert default_voice_for_lang("kokoro", "xx") == "af_heart"
+    assert default_voice_for_lang("kokoro", None) == "af_heart"
+    with pytest.raises(TTSError) as exc_info:
+        default_voice_for_lang("kokoro", "xx")
+    assert exc_info.value.status_code == 400
     assert default_voice_for_lang("openai", "en") == "alloy"
     assert default_voice_for_lang("elevenlabs", "en") == "alloy"
     assert default_voice_for_lang("unknown_provider", "en") == "alloy"
@@ -2407,6 +2409,229 @@ def test_wave26d_auto_voice_discovery_bypass_and_tts_test_candidate_credentials(
             ("http://localhost:8000/v1/audio/voices", ""),
             ("http://localhost:9001/v1/audio/voices", "Bearer sk-candidate-secret"),
         ]
+
+
+def test_tts_voices_language_keyed_persistence_migration_and_cross_pair_resolution(tmp_path: Path):
+    from app.config.panel import parse_tts_voices, parse_tts_voices_by_provider
+    from app.languages.registry import get_pair
+    from app.tts.voices import resolve_voice
+
+    # Canonical {provider: {lang_code: voice_id}} normalizes locales & caps length at 160
+    long_voice = "v" * 200
+    parsed = parse_tts_voices(
+        {"Kokoro": {"en-US": "af_bella", "es_MX": long_voice}, "Browser": {"fr-FR": "Thomas"}},
+    )
+    assert parsed == {
+        "kokoro": {"en": "af_bella", "es": "v" * 160},
+        "browser": {"fr": "Thomas"},
+    }
+
+    # Deterministic migration of legacy provider-scoped pair maps: active pair wins, then sorted pair order
+    legacy_scoped = {
+        "kokoro": {
+            "en-es": {"base": "af_heart", "target": "ef_dora"},
+            "en-fr": {"base": "bm_george", "target": "ff_siwis"},
+        }
+    }
+    migrated_active_fr = parse_tts_voices_by_provider(legacy_scoped, active_pair="en-fr")
+    assert migrated_active_fr == {"kokoro": {"en": "bm_george", "fr": "ff_siwis", "es": "ef_dora"}}
+
+    migrated_default_order = parse_tts_voices_by_provider(legacy_scoped)
+    assert migrated_default_order == {"kokoro": {"en": "af_heart", "es": "ef_dora", "fr": "ff_siwis"}}
+
+    # Legacy flat pair map migrates into default_provider bucket
+    migrated_flat = parse_tts_voices(
+        {"en-es": {"base": "alloy", "target": "nova"}},
+        default_provider="openai",
+    )
+    assert migrated_flat == {"openai": {"en": "alloy", "es": "nova"}}
+
+    # Server-side resolve_voice shares saved voices across pairs (en-es -> en-fr and en-es -> es-en)
+    saved = {"kokoro": {"en": "bm_george", "es": "em_alex"}, "openai": {"en": "nova"}}
+    assert (
+        resolve_voice(
+            role="base",
+            requested_voice=None,
+            tts_voices=saved,
+            active_pair=get_pair("en-fr"),
+            provider="kokoro",
+        )
+        == "bm_george"
+    )
+    assert (
+        resolve_voice(
+            role="base",
+            requested_voice=None,
+            tts_voices=saved,
+            active_pair=get_pair("es-en"),
+            provider="kokoro",
+        )
+        == "em_alex"
+    )
+    # Cross-language isolation: fr has no saved voice, falls back to default_voice_for_lang (ff_siwis)
+    assert (
+        resolve_voice(
+            role="target",
+            requested_voice=None,
+            tts_voices=saved,
+            active_pair=get_pair("en-fr"),
+            provider="kokoro",
+        )
+        == "ff_siwis"
+    )
+    # Provider isolation: openai gets nova for en, not kokoro's bm_george
+    assert (
+        resolve_voice(
+            role="base",
+            requested_voice=None,
+            tts_voices=saved,
+            active_pair=get_pair("en-fr"),
+            provider="openai",
+        )
+        == "nova"
+    )
+
+    # /api/settings persists canonical {provider: {lang_code: voice_id}}
+    client, _app = _make_client(tmp_path)
+    save_res = client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "kokoro",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+            "tts_voices": {"kokoro": {"en-US": "bm_george", "es": "em_alex"}, "browser": {"de": "Anna"}},
+        },
+    )
+    assert save_res.status_code == 200
+    assert save_res.json()["tts"]["voices"] == {
+        "browser": {"de": "Anna"},
+        "kokoro": {"en": "bm_george", "es": "em_alex"},
+    }
+
+
+def test_remote_kokoro_unsupported_language_returns_400_and_allows_explicit_override(tmp_path: Path):
+    from app.languages.registry import get_pair
+    from app.tts.presets import TTSError, is_kokoro_lang_supported
+    from app.tts.voices import resolve_voice
+
+    for lang in ("en", "es", "fr", "ja", "zh", "it", "pt", "hi"):
+        assert is_kokoro_lang_supported(lang) is True
+    for lang in ("de", "ko", "ru", "ar"):
+        assert is_kokoro_lang_supported(lang) is False
+    assert is_kokoro_lang_supported("de", remote_voices=[{"id": "gf_custom", "lang": "de-DE"}]) is True
+
+    # resolve_voice raises TTSError(400) for unsupported Auto-mode remote kokoro languages
+    for lang in ("de", "ko", "ru", "ar"):
+        with pytest.raises(TTSError) as exc_info:
+            resolve_voice(
+                role="target",
+                requested_voice=None,
+                tts_voices={},
+                active_pair=get_pair(f"en-{lang}"),
+                provider="kokoro",
+                lang=lang,
+            )
+        assert exc_info.value.status_code == 400
+
+    # Supported ja and zh continue to resolve cleanly
+    assert (
+        resolve_voice(
+            role="target",
+            requested_voice=None,
+            tts_voices={},
+            active_pair=get_pair("en-ja"),
+            provider="kokoro",
+            lang="ja",
+        )
+        == "jf_alpha"
+    )
+    assert (
+        resolve_voice(
+            role="target",
+            requested_voice=None,
+            tts_voices={},
+            active_pair=get_pair("en-zh"),
+            provider="kokoro",
+            lang="zh",
+        )
+        == "zf_xiaobei"
+    )
+
+    # Explicit voice override still works for unsupported language
+    assert (
+        resolve_voice(
+            role="target",
+            requested_voice="af_heart",
+            tts_voices={},
+            active_pair=get_pair("en-de"),
+            provider="kokoro",
+            lang="de",
+        )
+        == "af_heart"
+    )
+
+    # HTTP /api/tts/speak and /api/tts/test return 400 for Auto-mode de/ko/ru/ar, 200 for explicit override & ja/zh
+    client, _app = _make_client(tmp_path)
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "kokoro",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+            "tts_voices": {},
+        },
+    )
+
+    synth_calls: list[dict[str, str]] = []
+
+    def fake_http(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        import json as _json
+
+        if url.endswith("/audio/voices"):
+            return HttpResponse(
+                url=url,
+                status=200,
+                headers={"content-type": "application/json"},
+                body=b'{"voices": ["af_heart", "jf_alpha", "zf_xiaobei"]}',
+                content_type="application/json",
+                charset_hint="utf-8",
+            )
+        payload = _json.loads((body or b"{}").decode("utf-8"))
+        synth_calls.append(payload)
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-kokoro-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_http):
+        for lang in ("de", "ko", "ru", "ar"):
+            res_speak = client.post("/api/tts/speak", json={"text": "Hallo", "role": "target", "lang": lang})
+            assert res_speak.status_code == 400
+            res_test = client.post(
+                "/api/tts/test",
+                json={"provider": "kokoro", "role": "target", "lang": lang, "text": "Hallo"},
+            )
+            assert res_test.status_code == 400
+        assert synth_calls == []
+
+        # Explicit override on de succeeds with HTTP 200
+        res_override = client.post(
+            "/api/tts/speak",
+            json={"text": "Hallo", "role": "target", "lang": "de", "voice": "af_heart"},
+        )
+        assert res_override.status_code == 200
+        assert synth_calls[-1]["voice"] == "af_heart"
+
+        # ja and zh continue to succeed
+        for lang, expected_voice in (("ja", "jf_alpha"), ("zh", "zf_xiaobei")):
+            res_ok = client.post("/api/tts/speak", json={"text": "test", "role": "target", "lang": lang})
+            assert res_ok.status_code == 200
+            assert synth_calls[-1]["voice"] == expected_voice
+
 
 
 

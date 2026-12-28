@@ -326,7 +326,7 @@ describe('Wave 20B: Provider-scoped voice overrides & fillGroupedSelect (59cafc0
     setActiveVoiceProvider('openai');
     setVoiceOverrides({ 'en-es': { target: 'nova', base: 'alloy' } });
     const all = getVoiceOverrides();
-    assert.deepEqual(all, { openai: { 'en-es': { target: 'nova', base: 'alloy' } } });
+    assert.deepEqual(all, { openai: { es: 'nova', en: 'alloy' } });
     assert.equal(getVoiceOverride('target', 'en-es', 'openai'), 'nova');
     assert.equal(getVoiceOverride('target', 'en-es', 'browser_neural'), '');
   });
@@ -650,7 +650,8 @@ describe('Wave 25.3: shared reader state helpers & per-role effectiveProviderFor
     assert.equal(voicePickerMod.effectiveProviderForRole('base', EN_DE, 'browser_neural'), 'browser_neural');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, 'browser_neural'), 'browser_neural');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'browser'), 'browser');
-    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'kokoro'), 'kokoro');
+    assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, 'kokoro'), 'browser');
+    assert.equal(voicePickerMod.effectiveProviderForRole('base', EN_DE, 'kokoro'), 'kokoro');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, { provider: 'kokoro', ready: false }), 'browser');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_ES, { provider: 'kokoro', ready: true }), 'kokoro');
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, { provider: 'browser_neural', ready: true }), 'browser');

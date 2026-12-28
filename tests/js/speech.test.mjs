@@ -4082,6 +4082,344 @@ describe('Wave 24D: Kokoro worker resilience and eSpeak asset parity', () => {
     );
     assert.equal(computedBytes, manifest.data.totalBytes, 'manifest.data.files byte spans must match totalBytes');
   });
+
+  it('stores voice overrides by provider and language code across pair switches and migrates legacy maps deterministically', async () => {
+    const langMod = await import('../../packages/ui/static/js/lib/language.js');
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const EN_ES = {
+      id: 'en-es',
+      base: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 1.0 },
+      target: { code: 'es', name: 'Spanish', tts_locales: ['es-ES'], tts_rate: 0.92 },
+    };
+    const EN_FR = {
+      id: 'en-fr',
+      base: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 1.0 },
+      target: { code: 'fr', name: 'French', tts_locales: ['fr-FR'], tts_rate: 0.92 },
+    };
+    const ES_EN = {
+      id: 'es-en',
+      base: { code: 'es', name: 'Spanish', tts_locales: ['es-ES'], tts_rate: 1.0 },
+      target: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 0.92 },
+    };
+
+    try {
+      langMod.hydrateLanguage({ active: 'en-es', pairs: [EN_ES, EN_FR, ES_EN] });
+      langMod.setVoiceOverrides({}, { persist: false });
+
+      // Save English (base) and Spanish (target) in en-es under kokoro
+      langMod.setVoiceOverride('base', 'bm_george', 'en-es', 'kokoro');
+      langMod.setVoiceOverride('target', 'em_alex', 'en-es', 'kokoro');
+      assert.deepEqual(langMod.getVoiceOverrides('kokoro'), { en: 'bm_george', es: 'em_alex' });
+
+      // Switching to en-fr keeps English voice and does not leak Spanish to French
+      assert.equal(langMod.getVoiceOverride('base', EN_FR, 'kokoro'), 'bm_george');
+      assert.equal(langMod.getVoiceOverride('target', EN_FR, 'kokoro'), '');
+
+      // Reversing pair to es-en carries Spanish voice to base and English voice to target
+      assert.equal(langMod.getVoiceOverride('base', ES_EN, 'kokoro'), 'em_alex');
+      assert.equal(langMod.getVoiceOverride('target', ES_EN, 'kokoro'), 'bm_george');
+
+      // Prefetch key updates when language voice changes
+      const prevAudio = globalThis.Audio;
+      const prevFetch = globalThis.fetch;
+      globalThis.Audio = class FakeAudio {};
+      globalThis.fetch = async () => ({ ok: true });
+      try {
+        engine.updateTtsConfig({ provider: 'kokoro', ready: true, base_url: 'http://localhost:8880/v1', model: 'kokoro' });
+        const keyBefore = engine.prefetchKey('Hola', 'target', 1.0, EN_ES);
+        langMod.setVoiceOverride('target', 'ef_dora', EN_ES, 'kokoro');
+        const keyAfter = engine.prefetchKey('Hola', 'target', 1.0, EN_ES);
+        assert.notEqual(keyBefore, keyAfter);
+        assert.ok(keyAfter.includes('|es|ef_dora|'));
+      } finally {
+        globalThis.Audio = prevAudio;
+        globalThis.fetch = prevFetch;
+      }
+
+      // Deterministic legacy migration: active pair wins over other pairs, then sorted order
+      langMod.setLanguagePair(EN_FR);
+      langMod.setVoiceOverrides({
+        kokoro: {
+          'en-es': { base: 'af_heart', target: 'ef_dora' },
+          'en-fr': { base: 'bm_george', target: 'ff_siwis' },
+        },
+      }, { persist: false, activePairId: 'en-fr' });
+      assert.deepEqual(langMod.getVoiceOverrides('kokoro'), {
+        en: 'bm_george',
+        fr: 'ff_siwis',
+        es: 'ef_dora',
+      });
+    } finally {
+      langMod.setVoiceOverrides({}, { persist: false });
+      engine.updateTtsConfig({ provider: 'browser', ready: true });
+    }
+  });
+
+  it('routes unsupported remote Kokoro roles directly to Web Speech and updates Read Player fallback indicator', async () => {
+    const langMod = await import('../../packages/ui/static/js/lib/language.js');
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const transport = await import('../../packages/ui/static/js/lib/speech-transport.js');
+    const playerMod = await import('../../packages/ui/static/js/components/read-player.js');
+
+    const EN_DE = {
+      id: 'en-de',
+      base: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 1.0 },
+      target: { code: 'de', name: 'German', tts_locales: ['de-DE'], tts_rate: 0.92 },
+    };
+    const EN_JA = {
+      id: 'en-ja',
+      base: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 1.0 },
+      target: { code: 'ja', name: 'Japanese', tts_locales: ['ja-JP'], tts_rate: 0.92 },
+    };
+    const EN_ZH = {
+      id: 'en-zh',
+      base: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 1.0 },
+      target: { code: 'zh', name: 'Chinese', tts_locales: ['zh-CN'], tts_rate: 0.92 },
+    };
+
+    const origFetch = globalThis.fetch;
+    const origAudio = globalThis.Audio;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const origDoc = globalThis.document;
+    const origSynth = globalThis.window?.speechSynthesis;
+
+    const fetchCalls = [];
+    const spokenTexts = [];
+    const fakeEls = {
+      '#player-voice': { innerHTML: '', value: '', dataset: {}, setAttribute() {} },
+      '#player-base-voice': { innerHTML: '', value: '', dataset: {}, setAttribute() {} },
+      '#player-voice-label': { textContent: '' },
+      '#player-base-voice-label': { textContent: '' },
+      '#player-voices-note': { hidden: true, textContent: '' },
+    };
+
+    globalThis.fetch = async (url, init) => {
+      fetchCalls.push({ url, init });
+      return { ok: true, status: 200, headers: new Headers(), blob: async () => new Blob(['audio']) };
+    };
+    globalThis.Audio = class {
+      constructor(src) { this.src = src; this.playbackRate = 1; }
+      play() { setTimeout(() => this.onended?.(), 2); return Promise.resolve(); }
+      pause() {}
+    };
+    URL.createObjectURL = () => 'blob:kokoro-test';
+    URL.revokeObjectURL = () => {};
+    globalThis.document = { querySelector: (sel) => fakeEls[sel] || null };
+    if (globalThis.window) {
+      globalThis.window.speechSynthesis = {
+        getVoices: () => [
+          { name: 'Anna', voiceURI: 'Anna', lang: 'de-DE', localService: true },
+          { name: 'Samantha', voiceURI: 'Samantha', lang: 'en-US', localService: true },
+        ],
+        speak: (u) => { spokenTexts.push(u.text); setTimeout(() => { u.onstart?.(); u.onend?.(); }, 2); },
+        cancel: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    }
+
+    try {
+      langMod.hydrateLanguage({ active: 'en-de', pairs: [EN_DE, EN_JA, EN_ZH] });
+      engine.setSpeechPair(EN_DE);
+      engine.updateTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro',
+        voices: [{ id: 'af_heart', name: 'Heart', lang: 'en' }],
+      });
+
+      // Remote Kokoro: unsupported de/ko/ru/ar -> browser, supported en/ja/zh -> kokoro
+      assert.equal(engine.isNeuralRoleSupported('target', EN_DE), false);
+      assert.equal(engine.isNeuralRoleSupported('base', EN_DE), true);
+      assert.equal(engine.effectiveProviderForRole('target', EN_DE), 'browser');
+      assert.equal(engine.effectiveProviderForRole('base', EN_DE), 'kokoro');
+      assert.equal(engine.isNeuralRoleSupported('target', EN_JA), true);
+      assert.equal(engine.isNeuralRoleSupported('target', EN_ZH), true);
+
+      // Probed remote voice advertising German enables remote Kokoro for German
+      assert.equal(
+        engine.effectiveProviderForRole('target', EN_DE, {
+          provider: 'kokoro',
+          remoteVoices: [{ id: 'gf_custom', lang: 'de-DE' }],
+        }),
+        'kokoro',
+      );
+
+      // Speaking German run routes directly to Web Speech with ZERO /api/tts/speak calls
+      let fellBack = false;
+      const deRes = await transport.speakWithFallback({
+        text: 'Guten Tag',
+        role: 'target',
+        rate: 1.0,
+        pair: EN_DE,
+        onFallbackToWebSpeech: () => { fellBack = true; },
+      });
+      assert.equal(deRes.status, 'ok');
+      assert.equal(fellBack, true);
+      assert.equal(fetchCalls.length, 0);
+      assert.deepEqual(spokenTexts, ['Guten Tag']);
+
+      // Speaking English run calls /api/tts/speak
+      const enRes = await transport.speakWithFallback({
+        text: 'Good day',
+        role: 'base',
+        rate: 1.0,
+        pair: EN_DE,
+      });
+      assert.equal(enRes.status, 'ok');
+      assert.equal(fetchCalls.length, 1);
+
+      // Read Player Voices popover populates Browser voices for German + Kokoro for English + fallback note
+      playerMod.syncPlayerVoiceOptions();
+      assert.match(fakeEls['#player-voice'].innerHTML, /Anna/);
+      assert.match(fakeEls['#player-voice-label'].textContent, /Browser fallback/i);
+      assert.match(fakeEls['#player-base-voice'].innerHTML, /Kokoro: Auto/);
+      assert.equal(fakeEls['#player-voices-note'].hidden, false);
+      assert.match(fakeEls['#player-voices-note'].textContent, /German.*Browser Web Speech/i);
+    } finally {
+      engine.updateTtsConfig({ provider: 'browser', ready: true });
+      globalThis.fetch = origFetch;
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+      globalThis.document = origDoc;
+      if (globalThis.window) globalThis.window.speechSynthesis = origSynth;
+    }
+  });
+
+  it('resolves live reader rate via getRate after pending neural load, multiple changes, fallback, and static-rate callers', async () => {
+    const langMod = await import('../../packages/ui/static/js/lib/language.js');
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const transport = await import('../../packages/ui/static/js/lib/speech-transport.js');
+
+    const EN_ES = {
+      id: 'en-es',
+      base: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 1.0 },
+      target: { code: 'es', name: 'Spanish', tts_locales: ['es-ES'], tts_rate: 1.0 },
+    };
+
+    const origFetch = globalThis.fetch;
+    const origAudio = globalThis.Audio;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const origSynth = globalThis.window?.speechSynthesis;
+
+    const playedRates = [];
+    const webSpeechRates = [];
+    let resolveFetch = null;
+    let failNextFetch = false;
+
+    globalThis.fetch = () => new Promise((resolve, reject) => {
+      if (failNextFetch) {
+        resolveFetch = () => reject(new Error('network down'));
+      } else {
+        resolveFetch = () => resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          blob: async () => new Blob(['audio']),
+        });
+      }
+    });
+    globalThis.Audio = class {
+      constructor(src) { this.src = src; this.playbackRate = 1; }
+      play() {
+        playedRates.push(this.playbackRate);
+        setTimeout(() => this.onended?.(), 2);
+        return Promise.resolve();
+      }
+      pause() {}
+    };
+    URL.createObjectURL = () => 'blob:live-rate-test';
+    URL.revokeObjectURL = () => {};
+    if (globalThis.window) {
+      globalThis.window.speechSynthesis = {
+        getVoices: () => [{ name: 'Monica', voiceURI: 'Monica', lang: 'es-ES', localService: true }],
+        speak: (u) => { webSpeechRates.push(u.rate); setTimeout(() => { u.onstart?.(); u.onend?.(); }, 2); },
+        cancel: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    }
+
+    try {
+      langMod.hydrateLanguage({ active: 'en-es', pairs: [EN_ES] });
+      engine.setSpeechPair(EN_ES);
+      engine.updateTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro',
+      });
+
+      // 1. Multiple mid-load rate changes resolve to the latest rate when neural audio starts
+      let currentRate = 1.0;
+      const p1 = transport.speakWithFallback({
+        text: 'Hola mundo uno',
+        role: 'target',
+        rate: currentRate,
+        getRate: () => currentRate,
+        pair: EN_ES,
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      currentRate = 1.2;
+      currentRate = 1.5;
+      resolveFetch();
+      assert.equal((await p1).status, 'ok');
+      assert.equal(playedRates[0], 1.5);
+
+      // 2. Non-finite getRate falls back to numeric rate
+      const p2 = transport.speakWithFallback({
+        text: 'Hola mundo dos',
+        role: 'target',
+        rate: 0.75,
+        getRate: () => Number.NaN,
+        pair: EN_ES,
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      resolveFetch();
+      assert.equal((await p2).status, 'ok');
+      assert.equal(playedRates[1], 0.75);
+
+      // 3. Static-rate caller without getRate uses numeric rate
+      const p3 = transport.speakWithFallback({
+        text: 'Hola mundo tres',
+        role: 'target',
+        rate: 0.9,
+        pair: EN_ES,
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      resolveFetch();
+      assert.equal((await p3).status, 'ok');
+      assert.equal(playedRates[2], 0.9);
+
+      // 4. Web Speech fallback after a mid-load rate change uses the latest live rate
+      failNextFetch = true;
+      currentRate = 1.0;
+      const p4 = transport.speakWithFallback({
+        text: 'Hola mundo cuatro',
+        role: 'target',
+        rate: currentRate,
+        getRate: () => currentRate,
+        pair: EN_ES,
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      currentRate = 1.2;
+      resolveFetch();
+      assert.equal((await p4).status, 'ok');
+      assert.equal(webSpeechRates[0], 1.2);
+    } finally {
+      engine.clearPrefetchCache();
+      engine.updateTtsConfig({ provider: 'browser', ready: true });
+      globalThis.fetch = origFetch;
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+      if (globalThis.window) globalThis.window.speechSynthesis = origSynth;
+    }
+  });
 });
 
 

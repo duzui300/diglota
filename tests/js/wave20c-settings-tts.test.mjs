@@ -444,7 +444,7 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       assert.equal(withoutKey.tts_base_url, 'https://api.openai.com/v1');
       assert.equal(withoutKey.tts_model, 'tts-1');
       assert.equal('tts_api_key' in withoutKey, false);
-      assert.deepEqual(withoutKey.tts_voices.openai['en-es'], { target: 'nova', base: 'alloy' });
+      assert.deepEqual(withoutKey.tts_voices.openai, { es: 'nova', en: 'alloy' });
 
       fake.keyInput.value = 'sk-typed-999';
       const withKey = handle.readValues(DEFAULT_PAIR);
@@ -658,13 +658,13 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       assert.equal(fake.refreshVoicesBtn.hidden, false);
       assert.equal(fake.browserOptsEl.hidden, false);
 
-      // Saving persists target (ja) in browser bucket and base (en) in browser_neural bucket
+      // Saving persists target (ja) in browser bucket and base (en) in browser_neural bucket by language code
       fake.targetSel.value = 'Kyoko';
       fake.baseSel.value = 'af_bella';
       const saved = handle.readValues(EN_JA_PAIR);
-      assert.equal(saved.tts_voices.browser['en-ja'].target, 'Kyoko');
-      assert.equal(saved.tts_voices.browser_neural['en-ja'].base, 'af_bella');
-      assert.equal(saved.tts_voices.browser_neural['en-ja'].target, undefined);
+      assert.equal(saved.tts_voices.browser.ja, 'Kyoko');
+      assert.equal(saved.tts_voices.browser_neural.en, 'af_bella');
+      assert.equal(saved.tts_voices.browser_neural.ja, undefined);
 
       // Runtime Web Speech playback pickVoiceFor aligns with the saved browser bucket override
       const pickedTarget = pickVoiceFor(browserVoices, 'target', null, EN_JA_PAIR);
@@ -766,6 +766,112 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
     } finally {
       globalThis.document = prevDoc;
       globalThis.window = prevWin;
+      setVoiceOverrides({}, { persist: false });
+    }
+  });
+
+  it('handles remote Kokoro unsupported-language fallback in Settings, preview, and cross-pair voice retention', async () => {
+    const EN_DE_PAIR = {
+      id: 'en-de',
+      base: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 1.0 },
+      target: { code: 'de', name: 'German', tts_locales: ['de-DE'], tts_rate: 0.95 },
+    };
+    const EN_FR_PAIR = {
+      id: 'en-fr',
+      base: { code: 'en', name: 'English', tts_locales: ['en-US'], tts_rate: 1.0 },
+      target: { code: 'fr', name: 'French', tts_locales: ['fr-FR'], tts_rate: 0.95 },
+    };
+    hydrateLanguage({ active: 'en-de', pairs: [DEFAULT_PAIR, EN_DE_PAIR, EN_FR_PAIR, EN_JA_PAIR] });
+    setVoiceOverrides({}, { persist: false });
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+    const prevUtter = globalThis.SpeechSynthesisUtterance;
+
+    const browserVoices = [
+      { name: 'Anna', voiceURI: 'Anna', lang: 'de-DE', localService: true },
+      { name: 'Samantha', voiceURI: 'Samantha', lang: 'en-US', localService: true },
+    ];
+    const spoken = [];
+    const fetchCalls = [];
+    const fake = createFakeTtsDom({ provider: 'kokoro', baseUrl: 'http://localhost:8880/v1', model: 'kokoro' });
+    globalThis.document = fake.doc;
+    globalThis.SpeechSynthesisUtterance = class {
+      constructor(text) { this.text = text; this.lang = ''; this.rate = 1; this.voice = null; }
+    };
+    globalThis.window = Object.assign(new EventTarget(), {
+      speechSynthesis: {
+        getVoices: () => browserVoices,
+        speak: (u) => { spoken.push(u); u.onstart?.(); u.onend?.(); },
+        cancel: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    });
+    globalThis.fetch = async (url, init) => {
+      fetchCalls.push({ url, init });
+      return { ok: true, status: 200, headers: new Headers(), blob: async () => new Blob(['ok']) };
+    };
+
+    try {
+      const tts = {
+        provider: 'kokoro',
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro',
+        ready: true,
+        voices: {
+          kokoro: { en: 'bm_george' },
+          browser: { de: 'Anna' },
+        },
+      };
+      const kokoroVoices = [
+        { id: 'af_heart', name: 'Heart', lang: 'en' },
+        { id: 'bm_george', name: 'George', lang: 'en' },
+        { id: 'jf_alpha', name: 'Alpha', lang: 'ja' },
+      ];
+      const handle = wireTtsSection({
+        tts,
+        activePair: EN_DE_PAIR,
+        ttsVoicesPayload: { provider: 'kokoro', ready: true, reachable: true, voices: kokoroVoices },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+
+      // German falls back to Browser Web Speech, English stays on Kokoro
+      assert.equal(fake.voiceNote.hidden, false);
+      assert.match(fake.voiceNote.textContent, /Kokoro-FastAPI does not support German/i);
+      assert.equal(fake.refreshVoicesBtn.hidden, false);
+      assert.equal(fake.browserOptsEl.hidden, false);
+      assert.match(fake.targetSel.innerHTML, /Anna/);
+      assert.equal(fake.targetSel.value, 'Anna');
+      assert.match(fake.baseSel.innerHTML, /George/);
+      assert.equal(fake.baseSel.value, 'bm_george');
+
+      // Clicking Preview for German previews via Browser Web Speech and does NOT call /api/tts/test
+      await fake.previewTargetBtn.trigger('click');
+      assert.equal(spoken.length, 1);
+      assert.equal(fetchCalls.length, 0);
+
+      // Switching pair to en-fr retains saved English voice (bm_george) without clearing German browser voice
+      handle.onPairChanged(EN_FR_PAIR);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(fake.baseSel.value, 'bm_george');
+      assert.equal(fake.voiceNote.hidden, true);
+      assert.equal(fake.refreshVoicesBtn.hidden, true);
+
+      // Switching to en-ja keeps both roles on remote Kokoro (no browser fallback)
+      handle.onPairChanged(EN_JA_PAIR);
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(fake.voiceNote.hidden, true);
+      assert.equal(fake.refreshVoicesBtn.hidden, true);
+      assert.match(fake.targetSel.innerHTML, /Alpha/);
+
+      handle.cleanup();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.fetch = prevFetch;
+      globalThis.SpeechSynthesisUtterance = prevUtter;
       setVoiceOverrides({}, { persist: false });
     }
   });

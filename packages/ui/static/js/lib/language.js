@@ -64,6 +64,7 @@ export {
   getVoiceOverrides,
   isOnlineBrowserVoice,
   listVoicesFor,
+  normalizeLangCode,
   normalizeLocaleTag,
   partitionVoicesFor,
   pickVoiceFor,
