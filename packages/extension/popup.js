@@ -304,6 +304,60 @@ export function createPopupController({
     await Promise.all([themePromise, bgStateReady, optionsReady, captureReady, pollReady]);
   }
 
+  const WRAPPED_HEAD_MAX_PX = 72;
+  const STICKY_SCROLL_PAD_GAP_PX = 8;
+  let headObserver = null;
+
+  function measureHeaderHeight(head, entry = null) {
+    if (entry) {
+      const borderBox = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
+      if (borderBox && Number.isFinite(borderBox.blockSize) && borderBox.blockSize > 0) {
+        return borderBox.blockSize;
+      }
+      if (entry.contentRect && Number.isFinite(entry.contentRect.height) && entry.contentRect.height > 0) {
+        return entry.contentRect.height;
+      }
+    }
+    if (typeof head.getBoundingClientRect === 'function') {
+      const rect = head.getBoundingClientRect();
+      if (rect && Number.isFinite(rect.height) && rect.height > 0) return rect.height;
+    }
+    if (Number.isFinite(head.offsetHeight) && head.offsetHeight > 0) return head.offsetHeight;
+    return 0;
+  }
+
+  function syncHeaderLayout(entry = null) {
+    const head = query('.head');
+    if (!head) return;
+    const height = Math.ceil(measureHeaderHeight(head, entry));
+    if (!height) return;
+    const wrapped = height > WRAPPED_HEAD_MAX_PX;
+    head.classList?.toggle?.('is-wrapped', wrapped);
+    doc?.documentElement?.classList?.toggle?.('head-is-wrapped', wrapped);
+    doc?.body?.classList?.toggle?.('head-is-wrapped', wrapped);
+    const shortViewport = Boolean(win?.matchMedia?.('(max-height: 500px)')?.matches);
+    const scrollPad = wrapped || shortViewport ? '12px' : `${height + STICKY_SCROLL_PAD_GAP_PX}px`;
+    if (doc?.documentElement?.style) doc.documentElement.style.scrollPaddingTop = scrollPad;
+    if (doc?.body?.style) doc.body.style.scrollPaddingTop = scrollPad;
+  }
+
+  function observeHeaderLayout() {
+    const head = query('.head');
+    if (!head) return;
+    syncHeaderLayout();
+    if (headObserver) {
+      headObserver.disconnect?.();
+      headObserver = null;
+    }
+    const ResizeObserverCtor = win?.ResizeObserver || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
+    if (typeof ResizeObserverCtor !== 'function') return;
+    headObserver = new ResizeObserverCtor((entries) => {
+      const entry = Array.isArray(entries) && entries.length ? entries[0] : null;
+      syncHeaderLayout(entry);
+    });
+    headObserver.observe(head);
+  }
+
   function runAsync(action, fn) {
     return (event) => Promise.resolve()
       .then(() => fn(event))
@@ -349,7 +403,12 @@ export function createPopupController({
       }
     });
 
-    win?.addEventListener?.('unload', () => jobsCtrl.stopPopupPolling());
+    observeHeaderLayout();
+    win?.addEventListener?.('unload', () => {
+      jobsCtrl.stopPopupPolling();
+      headObserver?.disconnect?.();
+      headObserver = null;
+    });
   }
 
   return {
@@ -358,6 +417,7 @@ export function createPopupController({
     feedback,
     boot,
     bind,
+    syncHeaderLayout,
     handleSubmit: submitCtrl.handleSubmit,
     cycleTheme,
     setMode: captureCtrl.setMode,

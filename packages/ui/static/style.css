@@ -1078,6 +1078,7 @@ h4[tabindex="-1"]:focus {
 .btn-link {
   display: inline-flex;
   align-items: center;
+  min-width: 24px;
   min-height: 28px;
   background: none;
   border: none;
@@ -3739,16 +3740,30 @@ bdi,
   }
   .theme-switch button.active,
   .reader-seg button.active,
-  .filter-row .choice.active {
+  .filter-row .choice.active,
+  .reader-aid-toggle.active,
+  .palette-item.is-active {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
     forced-color-adjust: none;
   }
   .filter-row .choice.active *,
-  .filter-row .choice.active .muted {
+  .filter-row .choice.active .muted,
+  .palette-item.is-active *,
+  .palette-item.is-active .muted {
     color: HighlightText;
     forced-color-adjust: none;
+  }
+  .theme-switch button.active:focus-visible,
+  .reader-seg button.active:focus-visible,
+  .filter-row .choice.active:focus-visible,
+  .reader-aid-toggle.active:focus-visible,
+  .palette-item:focus-visible {
+    outline-color: Highlight;
+  }
+  .palette-item.is-active:focus-visible {
+    outline-color: HighlightText;
   }
   .reader-progress {
     background: Canvas;

@@ -361,6 +361,11 @@ bdi,
     border-color: Highlight;
     forced-color-adjust: none;
   }
+  .choice.active:focus-visible,
+  .chips .choice.active:focus-visible,
+  .btn.primary:focus-visible {
+    outline-color: Highlight;
+  }
   .choice.active *,
   .choice.active .choice-code,
   .choice.active .choice-name,
