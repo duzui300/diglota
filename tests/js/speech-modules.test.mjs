@@ -88,6 +88,38 @@ describe('speech-text.js pure text helpers', () => {
     assert.equal(chunks[0].text.endsWith('，') || chunks[0].text.endsWith('。'), true);
     assert.equal(chunks.map((c) => c.text).join(''), zhText);
   });
+
+  it('chunks long Arabic runs cleanly at Arabic question mark, semicolon, and comma boundaries', () => {
+    const EN_AR_PAIR = {
+      id: 'en-ar',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true },
+      target: { code: 'ar', name: 'Arabic', script: 'arabic', word_spaced: true },
+    };
+
+    const arQuestion = 'هل تذهب إلى المكتبة كل صباح لقراءة الكتب؟ نعم أحب القراءة هناك كثيراً كل يوم مع أصدقائي';
+    const qChunks = chunkTextForSpeech(arQuestion, { role: 'target', maxChars: 50, pair: EN_AR_PAIR });
+    assert.ok(qChunks.length >= 2);
+    assert.equal(qChunks[0].text.endsWith('؟'), true);
+    for (const chunk of qChunks) {
+      assert.equal(arQuestion.slice(chunk.offset, chunk.offset + chunk.text.length), chunk.text);
+    }
+
+    const arSemicolon = 'أحب السفر إلى المدن القديمة للتعرف على تاريخها؛ لذلك أقرأ عنها دائماً قبل الرحلة بوقت طويل';
+    const sChunks = chunkTextForSpeech(arSemicolon, { role: 'target', maxChars: 55, pair: EN_AR_PAIR });
+    assert.ok(sChunks.length >= 2);
+    assert.equal(sChunks[0].text.endsWith('؛'), true);
+    for (const chunk of sChunks) {
+      assert.equal(arSemicolon.slice(chunk.offset, chunk.offset + chunk.text.length), chunk.text);
+    }
+
+    const arComma = 'في الصباح الباكر نفتح النوافذ ليدخل الهواء النقي، ثم نعد القهوة الطازجة، وبعد ذلك نبدأ العمل اليومي';
+    const cChunks = chunkTextForSpeech(arComma, { role: 'target', maxChars: 55, pair: EN_AR_PAIR });
+    assert.ok(cChunks.length >= 2);
+    assert.equal(cChunks[0].text.endsWith('،'), true);
+    for (const chunk of cChunks) {
+      assert.equal(arComma.slice(chunk.offset, chunk.offset + chunk.text.length), chunk.text);
+    }
+  });
 });
 
 describe('kokoro-catalog.js static metadata and compatibility helpers', () => {

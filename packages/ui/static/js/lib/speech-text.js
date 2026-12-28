@@ -11,8 +11,8 @@ import {
   selectionTarget,
 } from './language.js';
 
-const SENTENCE_PUNCT_RE = /[.!?。！？]/;
-const CLAUSE_PUNCT_RE = /[,;:，；：、—–]/;
+const SENTENCE_PUNCT_RE = /[.!?。！？؟]/;
+const CLAUSE_PUNCT_RE = /[,;:，；：、—–،؛]/;
 const MIN_PUNCT_RATIO = 0.35;
 const MIN_SPACE_RATIO = 0.3;
 

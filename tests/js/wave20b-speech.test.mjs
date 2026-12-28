@@ -656,3 +656,53 @@ describe('Wave 25.3: shared reader state helpers & per-role effectiveProviderFor
     assert.equal(voicePickerMod.effectiveProviderForRole('target', EN_DE, { provider: 'browser_neural', ready: true }), 'browser');
   });
 });
+
+describe('Bilingual script segmentation with combining marks (6c051fb1)', () => {
+  it('keeps vocalized Arabic harakat, stressed Russian, and NFD Latin diacritics attached to base letters', async () => {
+    const bilingualMod = await import('../../packages/ui/static/js/lib/speech-bilingual.js');
+
+    const enAr = {
+      id: 'en-ar',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true, tts_locales: ['en-US'] },
+      target: { code: 'ar', name: 'Arabic', script: 'arabic', word_spaced: true, tts_locales: ['ar-SA'] },
+    };
+    const arRuns = bilingualMod.inferBilingualRuns('She greeted مَرْحَبًا بِكُمْ today', { pair: enAr });
+    assert.deepEqual(arRuns, [
+      { role: 'base', text: 'She greeted' },
+      { role: 'target', text: 'مَرْحَبًا بِكُمْ' },
+      { role: 'base', text: 'today' },
+    ]);
+
+    const enRu = {
+      id: 'en-ru',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true, tts_locales: ['en-US'] },
+      target: { code: 'ru', name: 'Russian', script: 'cyrillic', word_spaced: true, tts_locales: ['ru-RU'] },
+    };
+    const ruRuns = bilingualMod.inferBilingualRuns('I said приве\u0301т today', { pair: enRu });
+    assert.deepEqual(ruRuns, [
+      { role: 'base', text: 'I said' },
+      { role: 'target', text: 'приве\u0301т' },
+      { role: 'base', text: 'today' },
+    ]);
+
+    // NFD-decomposed Latin next to Cyrillic/Arabic keeps Latin marks on the base branch
+    const nfdRuRuns = bilingualMod.inferBilingualRuns('cafe\u0301 приве\u0301т', { pair: enRu });
+    assert.deepEqual(nfdRuRuns, [
+      { role: 'base', text: 'cafe\u0301' },
+      { role: 'target', text: 'приве\u0301т' },
+    ]);
+
+    const nfdArRuns = bilingualMod.inferBilingualRuns('re\u0301sume\u0301 مَرْحَبًا', { pair: enAr });
+    assert.deepEqual(nfdArRuns, [
+      { role: 'base', text: 're\u0301sume\u0301' },
+      { role: 'target', text: 'مَرْحَبًا' },
+    ]);
+
+    // Orphan combining marks at string start never emit standalone runs
+    const orphanAr = bilingualMod.inferBilingualRuns('\u064eمَرْحَبًا', { pair: enAr });
+    assert.deepEqual(orphanAr, [{ role: 'target', text: 'مَرْحَبًا' }]);
+
+    const orphanLatin = bilingualMod.inferBilingualRuns('\u0301hello', { pair: enRu });
+    assert.deepEqual(orphanLatin, [{ role: 'base', text: 'hello' }]);
+  });
+});

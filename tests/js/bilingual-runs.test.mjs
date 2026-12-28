@@ -552,4 +552,227 @@ describe('bilingual-runs.js unified run extraction', () => {
       runs: [],
     });
   });
+
+  it('treats combining marks as non-speakable in PUNCT_ONLY_RE and attaches them without spaces in joinRunText', () => {
+    const EN_AR_PAIR = {
+      id: 'en-ar',
+      label: 'English → Arabic',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true },
+      target: { code: 'ar', name: 'Arabic', script: 'arabic', word_spaced: true },
+    };
+    const EN_RU_PAIR = {
+      id: 'en-ru',
+      label: 'English → Russian',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true },
+      target: { code: 'ru', name: 'Russian', script: 'cyrillic', word_spaced: true },
+    };
+
+    assert.equal(PUNCT_ONLY_RE.test('\u064e'), true);
+    assert.equal(PUNCT_ONLY_RE.test('\u0301'), true);
+    assert.equal(PUNCT_ONLY_RE.test('\u064e\u0652'), true);
+    assert.equal(PUNCT_ONLY_RE.test('م\u064e'), false);
+
+    assert.equal(joinRunText('م', '\u064e', 'target', EN_AR_PAIR), 'م\u064e');
+    assert.equal(joinRunText('приве', '\u0301т', 'target', EN_RU_PAIR), 'приве\u0301т');
+
+    // Combining mark split across DOM text node boundary attaches cleanly without space
+    const splitMarkSent = makeNode({
+      classList: ['sent'],
+      children: [
+        makeNode({ classList: ['es'], tagName: 'BDI', children: [makeText('\u064e'), makeText('م'), makeText('\u064e'), makeText('رحبا')] }),
+      ],
+    });
+    assert.deepEqual(
+      extractSelectionBilingual(makeFullSelection(splitMarkSent), { pair: EN_AR_PAIR }).runs,
+      [{ role: 'target', text: 'م\u064eرحبا' }],
+    );
+  });
+
+  it('preserves DOM whitespace boundaries for partial-ruby Korean and Arabic tokens across extractors', () => {
+    const EN_KO_PAIR = {
+      id: 'en-ko',
+      label: 'English → Korean',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true },
+      target: { code: 'ko', name: 'Korean', script: 'hangul', word_spaced: true },
+    };
+    const EN_AR_PAIR = {
+      id: 'en-ar',
+      label: 'English → Arabic',
+      base: { code: 'en', name: 'English', script: 'latin', word_spaced: true },
+      target: { code: 'ar', name: 'Arabic', script: 'arabic', word_spaced: true },
+    };
+
+    const restore = installMockTreeWalker();
+    try {
+      // Korean partial ruby inside a single .w token plus a second word separated by DOM space
+      setLanguagePair(EN_KO_PAIR);
+      const koWord = makeNode({
+        classList: ['w'],
+        children: [
+          makeNode({
+            tagName: 'RUBY',
+            children: [
+              makeText('한국'),
+              makeNode({ tagName: 'RP', children: [makeText('(')] }),
+              makeNode({ tagName: 'RT', classList: ['reading-aid'], children: [makeText('韓國')] }),
+              makeNode({ tagName: 'RP', children: [makeText(')')] }),
+            ],
+          }),
+          makeText('어'),
+        ],
+      });
+      const koSecondWord = makeNode({ classList: ['w'], children: [makeText('공부')] });
+      const koSent = makeNode({
+        classList: ['sent'],
+        children: [
+          makeNode({ classList: ['en'], tagName: 'BDI', children: [makeText('I study ')] }),
+          makeNode({ classList: ['es'], tagName: 'BDI', children: [koWord, makeText(' '), koSecondWord] }),
+          makeNode({ classList: ['en'], tagName: 'BDI', children: [makeText('.')] }),
+        ],
+      });
+
+      const expectedKoRuns = [
+        { role: 'base', text: 'I study' },
+        { role: 'target', text: '한국어 공부.' },
+      ];
+      const koSel = extractSelectionBilingual(makeFullSelection(koSent), { pair: EN_KO_PAIR });
+      assert.equal(koSel.text, 'I study 한국어 공부.');
+      assert.deepEqual(koSel.runs, expectedKoRuns);
+      assert.deepEqual(
+        extractContextRuns(koSent, 0, koSent.textContent.length, { pair: EN_KO_PAIR }),
+        expectedKoRuns,
+      );
+      const koCtx = sentenceContextAround(koWord);
+      assert.equal(koCtx.text, 'I study 한국어 공부.');
+      assert.deepEqual(koCtx.runs, expectedKoRuns);
+
+      // Arabic partial ruby inside a single .w token
+      setLanguagePair(EN_AR_PAIR);
+      const arWord = makeNode({
+        classList: ['w'],
+        children: [
+          makeNode({
+            tagName: 'RUBY',
+            children: [
+              makeText('الكتاب'),
+              makeNode({ tagName: 'RP', children: [makeText('(')] }),
+              makeNode({ tagName: 'RT', classList: ['reading-aid'], children: [makeText('الكِتَاب')] }),
+              makeNode({ tagName: 'RP', children: [makeText(')')] }),
+            ],
+          }),
+          makeText('ة'),
+        ],
+      });
+      const arSent = makeNode({
+        classList: ['sent'],
+        children: [
+          makeNode({ classList: ['en'], tagName: 'BDI', children: [makeText('She practices ')] }),
+          makeNode({ classList: ['es'], tagName: 'BDI', children: [arWord] }),
+          makeNode({ classList: ['en'], tagName: 'BDI', children: [makeText(' daily.')] }),
+        ],
+      });
+
+      const expectedArRuns = [
+        { role: 'base', text: 'She practices' },
+        { role: 'target', text: 'الكتابة' },
+        { role: 'base', text: 'daily.' },
+      ];
+      assert.deepEqual(
+        extractSelectionBilingual(makeFullSelection(arSent), { pair: EN_AR_PAIR }).runs,
+        expectedArRuns,
+      );
+      assert.deepEqual(
+        extractContextRuns(arSent, 0, arSent.textContent.length, { pair: EN_AR_PAIR }),
+        expectedArRuns,
+      );
+      const arCtx = sentenceContextAround(arWord);
+      assert.equal(arCtx.text, 'She practices الكتابة daily.');
+      assert.deepEqual(arCtx.runs, expectedArRuns);
+
+      // Partial ruby inside a base .en span stays joined without extra spaces
+      setLanguagePair(EN_KO_PAIR);
+      const basePartialRubySent = makeNode({
+        classList: ['sent'],
+        children: [
+          makeNode({
+            classList: ['en'],
+            tagName: 'BDI',
+            children: [
+              makeText('Read '),
+              makeNode({
+                tagName: 'RUBY',
+                children: [
+                  makeText('한국'),
+                  makeNode({ tagName: 'RT', classList: ['reading-aid'], children: [makeText('韓國')] }),
+                ],
+              }),
+              makeText('어 today'),
+            ],
+          }),
+        ],
+      });
+      assert.deepEqual(
+        extractSelectionBilingual(makeFullSelection(basePartialRubySent), { pair: EN_KO_PAIR }).runs,
+        [{ role: 'base', text: 'Read 한국어 today' }],
+      );
+
+      // Multi-range disconnected selections inside the same .es span preserve word spacing
+      const t1 = makeText('한국어');
+      const t2 = makeText('공부');
+      const multiRangeSpan = makeNode({
+        classList: ['es'],
+        tagName: 'BDI',
+        children: [t1, makeText(' '), t2],
+      });
+      const multiRangeSel = {
+        isCollapsed: false,
+        rangeCount: 2,
+        getRangeAt(idx) {
+          const target = idx === 0 ? t1 : t2;
+          return {
+            collapsed: false,
+            commonAncestorContainer: target,
+            startContainer: target,
+            startOffset: 0,
+            endContainer: target,
+            endOffset: target.textContent.length,
+          };
+        },
+      };
+      assert.deepEqual(
+        extractSelectionBilingual(multiRangeSel, { pair: EN_KO_PAIR }).runs,
+        [{ role: 'target', text: '한국어 공부' }],
+      );
+      assert.ok(multiRangeSpan.childNodes.length === 3);
+
+      // Adjacent separate .es spans without intervening whitespace still join with a space
+      const adjacentKoSent = makeNode({
+        classList: ['sent'],
+        children: [
+          makeNode({ classList: ['es'], tagName: 'BDI', children: [makeText('한국어')] }),
+          makeNode({ classList: ['es'], tagName: 'BDI', children: [makeText('공부')] }),
+        ],
+      });
+      assert.deepEqual(
+        extractSelectionBilingual(makeFullSelection(adjacentKoSent), { pair: EN_KO_PAIR }).runs,
+        [{ role: 'target', text: '한국어 공부' }],
+      );
+      assert.deepEqual(
+        extractContextRuns(adjacentKoSent, 0, adjacentKoSent.textContent.length, { pair: EN_KO_PAIR }),
+        [{ role: 'target', text: '한국어 공부' }],
+      );
+
+      // Wrapperless synthetic text nodes fall back to joinRunText spacing
+      const wrapperless = makeNode({
+        tagName: 'DIV',
+        children: [makeText('alpha'), makeText('beta')],
+      });
+      assert.deepEqual(
+        extractContextRuns(wrapperless, 0, wrapperless.textContent.length, { pair: EN_ES_PAIR }),
+        [{ role: 'base', text: 'alpha beta' }],
+      );
+    } finally {
+      restore();
+    }
+  });
 });
