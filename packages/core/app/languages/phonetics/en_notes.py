@@ -53,9 +53,10 @@ def _sound_cue(word: str, ipa_body: str) -> str | None:
         return "voiceless th (/θ/)"
     if "ð" in ipa_body:
         return "voiced th (/ð/)"
-    if "ʒ" in ipa_body:
+    ipa_no_affricates = ipa_body.replace("dʒ", "").replace("tʃ", "")
+    if "ʒ" in ipa_no_affricates:
         return "soft /ʒ/ sound"
-    if "ʃ" in ipa_body and "sh" not in word:
+    if "ʃ" in ipa_no_affricates and "sh" not in word:
         return "sh sound (/ʃ/)"
     if "tʃ" in ipa_body:
         return "ch sound (/tʃ/)"

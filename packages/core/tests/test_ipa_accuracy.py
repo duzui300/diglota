@@ -1236,3 +1236,109 @@ def test_european_pronunciation_notes_and_recompiled_lexicons() -> None:
         )
 
 
+def test_en_de_fr_pronunciation_note_rule_regressions() -> None:
+    import sqlite3
+
+    # 1. English affricates vs standalone fricatives
+    for word in ("job", "language", "bridge", "energy"):
+        note = deterministic_pronunciation_note(word, "en")
+        assert note is not None
+        assert "j sound (/dʒ/)" in note.lower(), f"Unexpected EN note for {word!r}: {note!r}"
+        assert "soft /ʒ/" not in note.lower()
+        assert len(note.split()) <= 12
+
+    for word in ("chair", "teach", "child", "church", "change"):
+        note = deterministic_pronunciation_note(word, "en")
+        assert note is not None
+        assert "ch sound (/tʃ/)" in note.lower(), f"Unexpected EN note for {word!r}: {note!r}"
+        assert "soft /ʒ/" not in note.lower()
+        assert "sh sound (/ʃ/)" not in note.lower()
+        assert len(note.split()) <= 12
+
+    vision_note = deterministic_pronunciation_note("vision", "en")
+    assert vision_note is not None and "soft /ʒ/ sound" in vision_note.lower()
+    nation_note = deterministic_pronunciation_note("nation", "en")
+    assert nation_note is not None and "sh sound (/ʃ/)" in nation_note.lower()
+
+    # 2. German non-initial sp/st, -tion vs z, and inseparable prefix alignment
+    for word in ("verstehen", "Beispiel", "bestehen", "entsteht", "Verständnis"):
+        note = deterministic_pronunciation_note(word, "de")
+        assert note is not None
+        assert "sp/st pronounced /ʃ/" in note.lower(), f"Unexpected DE note for {word!r}: {note!r}"
+        assert "sch pronounced /ʃ/" not in note.lower()
+        assert len(note.split()) <= 12
+
+    schule_note = deterministic_pronunciation_note("Schule", "de")
+    assert schule_note is not None and "sch pronounced /ʃ/" in schule_note.lower()
+    strasse_note = deterministic_pronunciation_note("Straße", "de")
+    assert strasse_note is not None and "initial sp/st pronounced /ʃ/" in strasse_note.lower()
+
+    for word in ("Tradition", "Information", "Generation", "Generationen"):
+        note = deterministic_pronunciation_note(word, "de")
+        assert note is not None
+        assert "z pronounced /ts/" not in note.lower(), f"False z cue for {word!r}: {note!r}"
+        assert "-tion pronounced /ts" in note.lower(), f"Missing -tion cue for {word!r}: {note!r}"
+        assert "unstressed prefix" not in note.lower(), f"False prefix cue for {word!r}: {note!r}"
+        assert "stress on marked syllable" in note.lower(), f"Unexpected stress cue for {word!r}: {note!r}"
+        assert len(note.split()) <= 12
+
+    gen_ipa = german_to_ipa("Generator")
+    assert gen_ipa is not None and not gen_ipa.startswith("/ɡəˈ")
+
+    geniessen_note = deterministic_pronunciation_note("genießen", "de")
+    assert geniessen_note is not None
+    assert "unstressed prefix; root stress" in geniessen_note.lower()
+
+    # 3. French pronounced final x vs silent final x
+    for word in ("six", "dix"):
+        note = deterministic_pronunciation_note(word, "fr")
+        assert note is not None
+        assert "silent final x" not in note.lower(), f"False silent x cue for {word!r}: {note!r}"
+        assert len(note.split()) <= 12
+
+    for word in ("deux", "yeux"):
+        note = deterministic_pronunciation_note(word, "fr")
+        assert note is not None
+        assert "silent final x" in note.lower(), f"Missing silent x cue for {word!r}: {note!r}"
+        assert len(note.split()) <= 12
+
+    # 4. Verify rebuilt shipped SQLite lexicons match the fixed rules
+    lex_dir = Path(__file__).resolve().parents[3] / "lexicons"
+    for db_path in sorted(lex_dir.glob("*-en.db")):
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            for term, ipa, note in conn.execute("SELECT term, ipa, pronunciation_note FROM entries"):
+                ipa_no_aff = ipa.replace("dʒ", "").replace("tʃ", "")
+                if "ʒ" not in ipa_no_aff:
+                    assert "soft /ʒ/" not in note.lower(), f"False /ʒ/ note in {db_path.name}: {term} -> {note}"
+        finally:
+            conn.close()
+
+    for db_path in sorted(lex_dir.glob("*-de.db")):
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            for term, _ipa, note in conn.execute("SELECT term, ipa, pronunciation_note FROM entries"):
+                low_term = term.lower()
+                low_note = note.lower()
+                if "sch pronounced /ʃ/" in low_note:
+                    assert "sch" in low_term, f"False sch note in {db_path.name}: {term} -> {note}"
+                if "z pronounced /ts/" in low_note:
+                    assert "z" in low_term, f"False z note in {db_path.name}: {term} -> {note}"
+                if low_term in ("generation", "generationen"):
+                    assert "unstressed prefix" not in low_note, f"False prefix note in {db_path.name}: {term} -> {note}"
+        finally:
+            conn.close()
+
+    for db_path in sorted(lex_dir.glob("*-fr.db")):
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            for term, ipa, note in conn.execute("SELECT term, ipa, pronunciation_note FROM entries"):
+                if term.lower() in ("six", "dix"):
+                    assert "silent final x" not in note.lower(), (
+                        f"False silent x note in {db_path.name}: {term} ({ipa}) -> {note}"
+                    )
+        finally:
+            conn.close()
+
+
+
