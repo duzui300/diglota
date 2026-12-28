@@ -16,11 +16,13 @@ import {
 } from '../lib/state.js';
 import {
   clearReadingModeClasses,
+  syncLanguageLabels,
+} from '../components/shell.js';
+import {
   currentAdaptiveRubyKey,
   syncAdaptiveGlossTriggers,
   syncAdaptiveRubyTriggers,
-  syncLanguageLabels,
-} from '../components/shell.js';
+} from '../components/adaptive-prose.js';
 import {
   pauseReading,
   readAloud,
@@ -30,12 +32,10 @@ import {
 } from '../lib/speech.js';
 import {
   baseName,
-  baseTextAttrs,
   ensureLanguagePairDetails,
   getLanguagePair,
   pairLabel,
   proseDirection,
-  registeredReadingAidIds,
   targetName,
   targetTextAttrs,
 } from '../lib/language.js';
@@ -55,12 +55,19 @@ import {
   sentenceContextAround,
 } from './reader/prose-renderer.js';
 import {
+  dismissAllAidPeeks,
+  hasHiddenAdaptiveRuby,
+  hydrateInlineIpaCuesForState,
+  hydrateInlineRubyAidsForState,
+  rubyKindForElement,
+  setAidPeek,
+  toggleAidPeek,
+} from './reader/aid-hydration.js';
+import {
   applyFocusSaveButtonState,
   applySavedWordToProseState,
   buildProseWordIndex,
   findWordInProse,
-  hydrateInlineIpaCuesForState,
-  hydrateInlineRubyAidsForState,
   normalizeKnownStages,
   quickSaveWordAction,
   saveWordToDeck,
@@ -73,12 +80,6 @@ import {
   wireToc,
 } from './reader/scroll-toc.js';
 import { createReaderKeydownHandler } from './reader/shortcuts.js';
-
-export function renderPhraseBdi(isTarget, classes, body, p) {
-  return isTarget
-    ? `<bdi class="${classes}" ${targetTextAttrs(p)}>${body}</bdi>`
-    : `<bdi class="en" ${baseTextAttrs(p)}>${body}</bdi>`;
-}
 
 export { buildProseWordIndex, renderSentence };
 
@@ -143,70 +144,6 @@ export function applySavedWordToProse(payload = {}, options = {}) {
 
 export async function quickSaveWord(wordEl, slug, options = {}) {
   return quickSaveWordAction(wordEl, slug, { ...options, state: options.state || readerState });
-}
-
-const AID_CLASS_RE = /^aid-([a-z0-9_-]+)$/i;
-const NON_AID_ID_CLASSES = new Set(['peek', 'inline', 'inline-full', 'inline-bare']);
-
-function setAidPeek(el, expanded) {
-  if (!el) return false;
-  const next = Boolean(expanded);
-  el.classList?.toggle?.('aid-peek', next);
-  if (el.classList?.contains?.('gloss-known')) {
-    el.classList.toggle('gloss-peek', next);
-  }
-  if (el.hasAttribute?.('aria-expanded')) {
-    el.setAttribute('aria-expanded', String(next));
-  }
-  return next;
-}
-
-function toggleAidPeek(el) {
-  if (!el) return false;
-  const isOpen = Boolean(el.classList?.contains?.('aid-peek') || el.classList?.contains?.('gloss-peek'));
-  return setAidPeek(el, !isOpen);
-}
-
-function dismissAllAidPeeks(prose, { except = null } = {}) {
-  if (!prose || typeof prose.querySelectorAll !== 'function') return false;
-  const active = $$('.aid-peek, .gloss-peek', prose);
-  let dismissed = false;
-  for (const el of active) {
-    if (except && (el === except || el.contains?.(except))) continue;
-    setAidPeek(el, false);
-    dismissed = true;
-  }
-  return dismissed;
-}
-
-function rubyKindForElement(el) {
-  if (!el) return '';
-  if (el.dataset?.aidKind) return el.dataset.aidKind;
-  const classList = el.classList;
-  if (classList) {
-    if (typeof classList[Symbol.iterator] === 'function') {
-      for (const cls of classList) {
-        const match = String(cls || '').match(AID_CLASS_RE);
-        if (match && !NON_AID_ID_CLASSES.has(match[1].toLowerCase())) {
-          return match[1].toLowerCase();
-        }
-      }
-    }
-    for (const kind of registeredReadingAidIds()) {
-      if (classList.contains?.(`aid-${kind}`)) return kind;
-    }
-  }
-  return '';
-}
-
-function hasHiddenAdaptiveRuby(wordEl) {
-  if (!wordEl || !wordEl.classList?.contains?.('stage-mature')) return false;
-  if (wordEl.classList?.contains?.('aid-peek')) return false;
-  const inlineKind = wordEl.dataset?.aidKind || '';
-  if (inlineKind && isAdaptiveRubyActive(inlineKind)) return true;
-  const ruby = wordEl.querySelector?.('ruby');
-  const kind = rubyKindForElement(ruby);
-  return isAdaptiveRubyActive(kind);
 }
 
 function openWordLookup(wordEl, slug, pair) {
