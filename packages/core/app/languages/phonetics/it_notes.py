@@ -3,76 +3,64 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-from .it import _ACCENTED, _IT_WORD_RE, _NON_IT_RE, italian_to_ipa
+from ._notes_common import (
+    RuleGroup,
+    build_ipa_note,
+    collect_rule_group_cues,
+    orthographic_accent_stress_cue,
+)
+from .it import IT_ACCENTED_VOWELS, IT_NON_LATIN_RE, IT_WORD_RE, italian_to_ipa
 
 _IT_IPA_VOWEL_RE = re.compile(r"[aeiouɛɔ]")
 
+_IT_SOUND_GROUPS: tuple[RuleGroup, ...] = (
+    (
+        (lambda w, _ipa: "'" in w or "’" in w, "elided proclitic links smoothly"),
+    ),
+    (
+        (lambda _w, ipa: "ʎ" in ipa, "gli pronounced /ʎ/"),
+        (lambda _w, ipa: "ɲ" in ipa, "gn pronounced /ɲ/"),
+        (lambda _w, ipa: "ʃ" in ipa, "sc before e/i pronounced /ʃ/"),
+        (lambda _w, ipa: "ttʃ" in ipa or "ddʒ" in ipa, "double affricate held longer"),
+        (lambda _w, ipa: "tʃ" in ipa, "soft c (/tʃ/) before e/i"),
+        (lambda _w, ipa: "dʒ" in ipa, "soft g (/dʒ/) before e/i"),
+        (lambda w, _ipa: "ch" in w or "gh" in w, "silent h keeps c/g hard"),
+        (lambda _w, ipa: "ː" in ipa, "double consonant held longer"),
+        (lambda _w, ipa: "ts" in ipa, "z pronounced /ts/"),
+        (lambda _w, ipa: "j" in ipa or "w" in ipa, "rising diphthong glide"),
+    ),
+)
+
 
 def _sound_cues(word: str, ipa_body: str) -> list[str]:
-    cues: list[str] = []
-    if "'" in word or "’" in word:
-        cues.append("elided proclitic links smoothly")
-    if "ʎ" in ipa_body:
-        cues.append("gli pronounced /ʎ/")
-    elif "ɲ" in ipa_body:
-        cues.append("gn pronounced /ɲ/")
-    elif "ʃ" in ipa_body:
-        cues.append("sc before e/i pronounced /ʃ/")
-    elif "ttʃ" in ipa_body or "ddʒ" in ipa_body:
-        cues.append("double affricate held longer")
-    elif "tʃ" in ipa_body:
-        cues.append("soft c (/tʃ/) before e/i")
-    elif "dʒ" in ipa_body:
-        cues.append("soft g (/dʒ/) before e/i")
-    elif "ch" in word or "gh" in word:
-        cues.append("silent h keeps c/g hard")
-    elif "ː" in ipa_body:
-        cues.append("double consonant held longer")
-    elif "ts" in ipa_body:
-        cues.append("z pronounced /ts/")
-    elif "j" in ipa_body or "w" in ipa_body:
-        cues.append("rising diphthong glide")
-    return cues
+    return collect_rule_group_cues(word, ipa_body, _IT_SOUND_GROUPS)
 
 
 def _stress_cue(word: str, ipa_body: str) -> str | None:
-    syllables = len(_IT_IPA_VOWEL_RE.findall(ipa_body.split(" ")[-1]))
-    if syllables < 2:
-        return None
-    if any(ch in _ACCENTED for ch in word):
-        return "stress on accented syllable"
-    return "penultimate-syllable stress"
+    return orthographic_accent_stress_cue(
+        word,
+        ipa_body,
+        vowel_re=_IT_IPA_VOWEL_RE,
+        accented_vowels=IT_ACCENTED_VOWELS,
+    )
 
 
-def italian_pronunciation_note(text: str | None) -> str | None:
-    """Return a concise (<= 12 words) deterministic Italian pronunciation cue."""
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _NON_IT_RE.search(normalized):
-        return None
-    ipa = italian_to_ipa(normalized)
-    if not ipa:
-        return None
-    ipa_body = ipa.strip("/")
-    words = _IT_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
-
-    primary = words[-1]
+def _collect_it_cues(primary: str, ipa_body: str) -> list[str]:
     cues = _sound_cues(primary, ipa_body)
     stress = _stress_cue(primary, ipa_body)
     if stress:
         cues.append(stress)
+    return cues
 
-    if not cues:
-        cues.append("pure Italian vowels")
 
-    note = "; ".join(cues)
-    note = note[0].upper() + note[1:]
-    parts = note.split()
-    if len(parts) > 12:
-        note = " ".join(parts[:12]).rstrip(";,")
-    return note
+def italian_pronunciation_note(text: str | None) -> str | None:
+    """Return a concise (<= 12 words) deterministic Italian pronunciation cue."""
+    return build_ipa_note(
+        text,
+        non_script_re=IT_NON_LATIN_RE,
+        word_re=IT_WORD_RE,
+        to_ipa=italian_to_ipa,
+        collect_cues=_collect_it_cues,
+        fallback=lambda _w, _ipa: "pure Italian vowels",
+    )

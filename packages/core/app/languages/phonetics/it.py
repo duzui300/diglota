@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
-from .ipa import normalize_ipa
+from ._g2p_common import make_ipa_transcriber, syllabify_maximal_onset, transcribe_phrase
 
-_IT_WORD_RE = re.compile(r"[A-Za-zÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú]+(?:['’][A-Za-zÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú]+)*")
-_NON_IT_RE = re.compile(r"[^\x00-\x7fÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú«»“”‘’—–…·]")
+IT_WORD_RE = re.compile(r"[A-Za-zÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú]+(?:['’][A-Za-zÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú]+)*")
+IT_NON_LATIN_RE = re.compile(r"[^\x00-\x7fÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú«»“”‘’—–…·]")
+_IT_WORD_RE = IT_WORD_RE
+_NON_IT_RE = IT_NON_LATIN_RE
 
 _IT_UNSTRESSED = frozenset({
     "a", "ad", "che", "chi", "ci", "con", "da", "del", "di", "e", "ed",
@@ -18,7 +19,8 @@ _IT_UNSTRESSED = frozenset({
 
 _VOWELS = frozenset("aeiouàèéìíîòóùú")
 _FRONT = frozenset("eièéìíî")
-_ACCENTED = frozenset("àèéìíîòóùú")
+IT_ACCENTED_VOWELS = frozenset("àèéìíîòóùú")
+_ACCENTED = IT_ACCENTED_VOWELS
 _VOWEL_IPA = {
     "a": "a", "à": "a",
     "e": "e", "é": "e", "è": "ɛ",
@@ -33,45 +35,78 @@ _ONSET_CLUSTERS = frozenset({
 
 Token = tuple[str, bool, bool]  # (symbol, is_vowel, is_accented)
 
+_IT_TRIGRAPH_PALATALS: dict[str, str] = {"gli": "ʎ", "sci": "ʃ"}
+_IT_GEM_AFFRICATES: dict[str, tuple[Token, ...]] = {
+    "cc": (("t", False, False), ("tʃ", False, False)),
+    "gg": (("d", False, False), ("dʒ", False, False)),
+}
+_IT_STATIC_DIGRAPHS: dict[str, tuple[Token, ...]] = {
+    "gn": (("ɲ", False, False),),
+    "ch": (("k", False, False),),
+    "gh": (("ɡ", False, False),),
+    "qu": (("k", False, False), ("w", False, False)),
+}
+_IT_PALATAL_I_DIGRAPHS: dict[str, str] = {"ci": "tʃ", "gi": "dʒ"}
+_IT_FRONT_SOFTENING: dict[str, tuple[str, str]] = {"c": ("tʃ", "k"), "g": ("dʒ", "ɡ")}
+_IT_SIMPLE_CONS: dict[str, tuple[Token, ...]] = {
+    "z": (("ts", False, False),),
+    "q": (("k", False, False),),
+    "x": (("k", False, False), ("s", False, False)),
+}
+_IT_NON_I_VOWELS = _VOWELS - frozenset("iìíî")
+_IT_CI_GI_AFTER = _VOWELS - frozenset("iìí")
+
+
+def _match_it_trigraph(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] | None:
+    if i + 2 >= n:
+        return None
+    tri = word[i : i + 3]
+    if tri in _IT_TRIGRAPH_PALATALS:
+        sym = _IT_TRIGRAPH_PALATALS[tri]
+        nxt = word[i + 3] if i + 3 < n else ""
+        emitted: tuple[Token, ...] = ((sym, False, False),) if nxt in _VOWELS else ((sym, False, False), ("i", True, False))
+        return emitted, 3
+    bi = word[i : i + 2]
+    if bi in _IT_GEM_AFFRICATES and word[i + 2] in _FRONT:
+        drop_i = word[i + 2] == "i" and i + 3 < n and word[i + 3] in _IT_NON_I_VOWELS
+        return _IT_GEM_AFFRICATES[bi], 3 if drop_i else 2
+    return None
+
+
+def _match_it_digraph(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] | None:
+    if i + 1 >= n:
+        return None
+    bi = word[i : i + 2]
+    if bi in _IT_STATIC_DIGRAPHS:
+        return _IT_STATIC_DIGRAPHS[bi], 2
+    nxt2 = word[i + 2] if i + 2 < n else ""
+    if bi == "sc" and nxt2 in _FRONT:
+        return (("ʃ", False, False),), 2
+    if bi in _IT_PALATAL_I_DIGRAPHS and nxt2 in _IT_CI_GI_AFTER:
+        return ((_IT_PALATAL_I_DIGRAPHS[bi], False, False),), 2
+    return None
+
 
 def _match_it_multi(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] | None:
-    if i + 2 < n:
-        tri = word[i : i + 3]
-        if tri == "gli":
-            nxt = word[i + 3] if i + 3 < n else ""
-            if nxt in _VOWELS:
-                return (("ʎ", False, False),), 3
-            return (("ʎ", False, False), ("i", True, False)), 3
-        if tri == "sci":
-            nxt = word[i + 3] if i + 3 < n else ""
-            if nxt in _VOWELS:
-                return (("ʃ", False, False),), 3
-            return (("ʃ", False, False), ("i", True, False)), 3
-        if word[i : i + 2] in ("cc", "gg") and word[i + 2] in _FRONT:
-            gem: tuple[Token, ...] = (
-                (("t", False, False), ("tʃ", False, False))
-                if word[i] == "c"
-                else (("d", False, False), ("dʒ", False, False))
-            )
-            if word[i + 2] == "i" and i + 3 < n and word[i + 3] in _VOWELS and word[i + 3] not in "iìíî":
-                return gem, 3
-            return gem, 2
-    if i + 1 < n:
-        bi = word[i : i + 2]
-        if bi == "gn":
-            return (("ɲ", False, False),), 2
-        if bi == "sc" and i + 2 < n and word[i + 2] in _FRONT:
-            return (("ʃ", False, False),), 2
-        if bi == "ch":
-            return (("k", False, False),), 2
-        if bi == "gh":
-            return (("ɡ", False, False),), 2
-        if bi == "qu":
-            return (("k", False, False), ("w", False, False)), 2
-        if bi in ("ci", "gi") and i + 2 < n and word[i + 2] in _VOWELS and word[i + 2] not in "iìí":
-            sym = "tʃ" if bi == "ci" else "dʒ"
-            return ((sym, False, False),), 2
-    return None
+    return _match_it_trigraph(word, i, n) or _match_it_digraph(word, i, n)
+
+
+def _tokenize_it_char(word: str, i: int, n: int) -> tuple[Token, ...]:
+    ch = word[i]
+    if ch == "h":
+        return ()
+    if ch in _VOWELS:
+        return ((_VOWEL_IPA[ch], True, ch in IT_ACCENTED_VOWELS),)
+    if ch in _IT_SIMPLE_CONS:
+        return _IT_SIMPLE_CONS[ch]
+    nxt = word[i + 1] if i + 1 < n else ""
+    if ch in _IT_FRONT_SOFTENING:
+        soft, hard = _IT_FRONT_SOFTENING[ch]
+        return ((soft if nxt in _FRONT else hard, False, False),)
+    if ch == "s":
+        prev = word[i - 1] if i > 0 else ""
+        return (("z" if (prev in _VOWELS and nxt in _VOWELS) else "s", False, False),)
+    return ((ch, False, False),)
 
 
 def _tokenize_it_word(word: str) -> list[Token]:
@@ -84,31 +119,9 @@ def _tokenize_it_word(word: str) -> list[Token]:
             emitted, step = multi
             tokens.extend(emitted)
             i += step
-            continue
-        ch = word[i]
-        nxt = word[i + 1] if i + 1 < n else ""
-        prev = word[i - 1] if i > 0 else ""
-        if ch == "h":
-            i += 1
-            continue
-        if ch in _VOWELS:
-            tokens.append((_VOWEL_IPA[ch], True, ch in _ACCENTED))
-        elif ch == "c":
-            tokens.append(("tʃ" if nxt in _FRONT else "k", False, False))
-        elif ch == "g":
-            tokens.append(("dʒ" if nxt in _FRONT else "ɡ", False, False))
-        elif ch == "s":
-            sym = "z" if (prev in _VOWELS and nxt in _VOWELS) else "s"
-            tokens.append((sym, False, False))
-        elif ch == "z":
-            tokens.append(("ts", False, False))
-        elif ch == "q":
-            tokens.append(("k", False, False))
-        elif ch == "x":
-            tokens.extend((("k", False, False), ("s", False, False)))
         else:
-            tokens.append((ch, False, False))
-        i += 1
+            tokens.extend(_tokenize_it_char(word, i, n))
+            i += 1
     return tokens
 
 
@@ -126,95 +139,85 @@ def _collapse_geminates(tokens: list[Token]) -> list[Token]:
     return out
 
 
+def _is_it_rising_glide(tok: Token, nxt_tok: Token, vowel_count: int) -> bool:
+    sym, is_vowel, is_acc = tok
+    nxt_sym, nxt_vowel, nxt_acc = nxt_tok
+    if not is_vowel or is_acc or not nxt_vowel or sym not in ("i", "u") or nxt_sym == sym:
+        return False
+    # Preserve hiatus in 2-vowel words like mio/tuo/suo/due/via unless the 2nd vowel is accented (e.g. più).
+    return not (vowel_count == 2 and not nxt_acc)
+
+
 def _apply_rising_diphthongs(tokens: list[Token]) -> list[Token]:
     """Convert unstressed i/u before a different vowel into glides /j/ and /w/."""
     vowel_count = sum(1 for tok in tokens if tok[1])
     if vowel_count < 2:
         return tokens
     out = list(tokens)
-    n = len(out)
-    for idx in range(n - 1):
-        sym, is_vowel, is_acc = out[idx]
-        nxt_sym, nxt_vowel, nxt_acc = out[idx + 1]
-        if not is_vowel or is_acc or not nxt_vowel or sym not in ("i", "u") or nxt_sym == sym:
-            continue
-        # Preserve hiatus in 2-vowel words like mio/tuo/suo/due/via unless the 2nd vowel is accented (e.g. più).
-        if vowel_count == 2 and not nxt_acc:
-            continue
-        out[idx] = ("j" if sym == "i" else "w", False, False)
-        vowel_count -= 1
+    for idx in range(len(out) - 1):
+        if _is_it_rising_glide(out[idx], out[idx + 1], vowel_count):
+            out[idx] = ("j" if out[idx][0] == "i" else "w", False, False)
+            vowel_count -= 1
     return out
+
+
+def _is_it_onset_pair(tok0: Token, tok1: Token) -> bool:
+    return (tok0[0].rstrip("ː"), tok1[0].rstrip("ː")) in _ONSET_CLUSTERS
+
+
+def _it_cluster_boundary(cons: list[Token], end1: int, _start2: int) -> int:
+    if len(cons) == 2 and (cons[1][0] in ("j", "w") or _is_it_onset_pair(cons[0], cons[1])):
+        return end1
+    if len(cons) == 3 and cons[2][0] in ("j", "w") and _is_it_onset_pair(cons[0], cons[1]):
+        return end1
+    return end1 + 1
 
 
 def _syllabify_it(tokens: list[Token]) -> list[list[Token]]:
     tokens = _apply_rising_diphthongs(tokens)
-    nuclei = [idx for idx, tok in enumerate(tokens) if tok[1]]
-    if not nuclei:
-        return [tokens] if tokens else []
-    boundaries = [0]
-    for k in range(len(nuclei) - 1):
-        end1 = nuclei[k] + 1
-        start2 = nuclei[k + 1]
-        cons = tokens[end1:start2]
-        if len(cons) <= 1:
-            boundaries.append(end1)
-        elif len(cons) == 2 and (
-            cons[1][0] in ("j", "w")
-            or (cons[0][0].rstrip("ː"), cons[1][0].rstrip("ː")) in _ONSET_CLUSTERS
-        ):
-            boundaries.append(end1)
-        elif (
-            len(cons) == 3
-            and cons[2][0] in ("j", "w")
-            and (cons[0][0].rstrip("ː"), cons[1][0].rstrip("ː")) in _ONSET_CLUSTERS
-        ):
-            boundaries.append(end1)
-        else:
-            boundaries.append(end1 + 1)
-    boundaries.append(len(tokens))
-    return [tokens[boundaries[k] : boundaries[k + 1]] for k in range(len(boundaries) - 1)]
+    nuclei = [(idx, idx + 1) for idx, tok in enumerate(tokens) if tok[1]]
+    return syllabify_maximal_onset(tokens, nuclei, _it_cluster_boundary)
+
+
+def _tokenize_it_elided(word: str) -> list[Token]:
+    parts = re.split(r"['’]", word, maxsplit=1)
+    if len(parts) == 2 and parts[0] == "c" and parts[1].startswith("h"):
+        return [("tʃ", False, False), *_tokenize_it_word(parts[1][1:])]
+    return _tokenize_it_word("".join(parts))
+
+
+def _it_stress_index(syllables: list[list[Token]]) -> int:
+    for idx, syl in enumerate(syllables):
+        if any(acc for _, _, acc in syl):
+            return idx
+    return len(syllables) - 2 if len(syllables) >= 2 else 0
 
 
 def _transcribe_italian_word(word: str) -> str:
     elided = "'" in word or "’" in word
-    if elided:
-        parts = re.split(r"['’]", word, maxsplit=1)
-        if len(parts) == 2 and parts[0] == "c" and parts[1].startswith("h"):
-            raw_tokens = [("tʃ", False, False), *_tokenize_it_word(parts[1][1:])]
-        else:
-            raw_tokens = _tokenize_it_word("".join(parts))
-        tokens = _collapse_geminates(raw_tokens)
-    else:
-        tokens = _collapse_geminates(_tokenize_it_word(word))
-    syllables = _syllabify_it(tokens)
+    raw_tokens = _tokenize_it_elided(word) if elided else _tokenize_it_word(word)
+    syllables = _syllabify_it(_collapse_geminates(raw_tokens))
     if not syllables:
         return ""
     rendered = ["".join(sym for sym, _, _ in syl) for syl in syllables]
     if not elided and len(rendered) == 1 and word in _IT_UNSTRESSED:
         return rendered[0]
-    stress_idx = len(syllables) - 2 if len(syllables) >= 2 else 0
-    for idx, syl in enumerate(syllables):
-        if any(acc for _, _, acc in syl):
-            stress_idx = idx
-            break
+    stress_idx = _it_stress_index(syllables)
     rendered[stress_idx] = "ˈ" + rendered[stress_idx]
     return "".join(rendered)
 
 
 def _italian_to_raw_ipa(text: str | None) -> str | None:
-    if not text or not isinstance(text, str):
-        return None
-    normalized = unicodedata.normalize("NFC", text).strip()
-    if not normalized or _NON_IT_RE.search(normalized):
-        return None
-    words = _IT_WORD_RE.findall(normalized.lower())
-    if not words:
-        return None
-    transcribed = [t for w in words if (t := _transcribe_italian_word(w))]
-    return f"/{' '.join(transcribed)}/" if transcribed else None
+    return transcribe_phrase(
+        text,
+        non_script_re=IT_NON_LATIN_RE,
+        word_re=IT_WORD_RE,
+        transcribe_word=_transcribe_italian_word,
+    )
 
 
-def italian_to_ipa(text: str | None) -> str | None:
-    """Transcribe an Italian word or phrase into broad phonemic IPA ``/.../``."""
-    raw = _italian_to_raw_ipa(text)
-    return normalize_ipa(raw) if raw else None
+italian_to_ipa = make_ipa_transcriber(
+    _italian_to_raw_ipa,
+    name="italian_to_ipa",
+    doc="Transcribe an Italian word or phrase into broad phonemic IPA ``/.../``.",
+)

@@ -6,7 +6,8 @@ import re
 import unicodedata
 
 _TASHKEEL_RE = re.compile(r"[\u064b-\u065f\u0670]")
-_ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d3]")
+ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064a\u0671-\u06d3]")
+_ARABIC_LETTER_RE = ARABIC_LETTER_RE
 
 _AR_CONSONANTS: dict[str, str] = {
     "ا": "ā", "أ": "ʾ", "إ": "ʾ", "آ": "ʾā", "ٱ": "a", "ء": "ʾ", "ؤ": "ʾ", "ئ": "ʾ",
@@ -26,7 +27,8 @@ _AR_VOWEL_MARKS: dict[str, str] = {
     "\u064d": "in",  # kasratan
     "\u0670": "ā",   # superscript alef
 }
-_SHADDA = "\u0651"
+ARABIC_SHADDA = "\u0651"
+_SHADDA = ARABIC_SHADDA
 _FATHATAN = "\u064b"
 _SUKUN = "\u0652"
 _AR_ALL_MARKS = frozenset(_AR_VOWEL_MARKS) | {_SHADDA, _SUKUN}
@@ -111,6 +113,37 @@ def _emit_alif(marks: frozenset[str], out: list[str], prev_had_fathatan: bool) -
     out.append(vowel)
 
 
+_AR_LONG_VOWEL_EXTEND: dict[str, tuple[str, str]] = {"و": ("u", "ū"), "ي": ("i", "ī")}
+
+
+def _emit_alif_maqsura(vowel: str, has_shadda: bool, out: list[str]) -> None:
+    if not vowel and not has_shadda and out and out[-1] == "a":
+        out[-1] = "ā"
+        return
+    out.append("ā")
+    if vowel:
+        out.append(vowel)
+
+
+def _emit_ta_marbuta(vowel: str, out: list[str]) -> None:
+    if vowel:
+        out.extend(("t", vowel))
+    elif out and out[-1] == "a":
+        out.append("h")
+    else:
+        out.append("a")
+
+
+def _try_extend_ar_long_vowel(base: str, vowel: str, has_shadda: bool, out: list[str]) -> bool:
+    if base not in _AR_LONG_VOWEL_EXTEND or has_shadda or vowel or not out:
+        return False
+    short_v, long_v = _AR_LONG_VOWEL_EXTEND[base]
+    if out[-1] == short_v:
+        out[-1] = long_v
+        return True
+    return False
+
+
 def _emit_ar_consonant(
     base: str,
     marks: frozenset[str],
@@ -120,38 +153,22 @@ def _emit_ar_consonant(
     prev_had_fathatan: bool,
 ) -> None:
     """Emit transliteration for a single Arabic consonant/letter cluster."""
-    has_shadda = _SHADDA in marks and not skip_shadda
+    has_shadda = ARABIC_SHADDA in marks and not skip_shadda
     vowel = _extract_vowel(marks)
 
     if base == "ا":
         _emit_alif(marks, out, prev_had_fathatan)
         return
     if base == "ى":
-        if not vowel and not has_shadda and out and out[-1] == "a":
-            out[-1] = "ā"
-        else:
-            out.append("ā")
-            if vowel:
-                out.append(vowel)
+        _emit_alif_maqsura(vowel, has_shadda, out)
         return
-    if base == "و" and not has_shadda and not vowel and out and out[-1] == "u":
-        out[-1] = "ū"
-        return
-    if base == "ي" and not has_shadda and not vowel and out and out[-1] == "i":
-        out[-1] = "ī"
+    if _try_extend_ar_long_vowel(base, vowel, has_shadda, out):
         return
     if base == "إ":
-        out.append("ʾ")
-        out.append(vowel if vowel else "i")
+        out.extend(("ʾ", vowel or "i"))
         return
     if base == "ة":
-        if vowel:
-            out.append("t")
-            out.append(vowel)
-        elif out and out[-1] == "a":
-            out.append("h")
-        else:
-            out.append("a")
+        _emit_ta_marbuta(vowel, out)
         return
 
     cons = _AR_CONSONANTS[base]
