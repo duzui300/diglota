@@ -47,20 +47,30 @@ function extractContentWord(word, rules, profile) {
 }
 
 function normalizeForStem(cleaned, rules, profile) {
-  const useNfkc = rules.normalize === 'nfkc'
+  const mode = rules.normalize;
+  const useNfkc = mode === 'nfkc'
     || profile.script === 'cjk'
     || profile.script === 'kana'
     || profile.script === 'hangul';
-  const text = useNfkc
-    ? cleaned.normalize('NFKC').toLowerCase()
-    : fold(cleaned).replace(/’/g, "'");
+  let text;
+  if (useNfkc) {
+    text = cleaned.normalize('NFKC').toLowerCase();
+  } else if (mode === 'nfc') {
+    text = cleaned.normalize('NFC').toLowerCase().replace(/’/g, "'");
+  } else {
+    text = fold(cleaned).replace(/’/g, "'");
+  }
   return { text, useNfkc };
 }
 
-function stripProclitics(text, rules) {
+function stripProclitics(text, rules, minStem = 1) {
   const proclitics = Array.isArray(rules.strip_proclitics) ? rules.strip_proclitics : [];
+  const rawExplicitMin = rules.min_proclitic_stem != null ? Number(rules.min_proclitic_stem) : 0;
+  const explicitMin = Number.isFinite(rawExplicitMin) && rawExplicitMin > 0 ? Math.trunc(rawExplicitMin) : 0;
   for (const prefix of proclitics) {
-    if (prefix && text.startsWith(prefix) && text.length > prefix.length) {
+    if (typeof prefix !== 'string' || !prefix || !text.startsWith(prefix)) continue;
+    const requiredRem = explicitMin > 0 ? explicitMin : (prefix.endsWith("'") ? 1 : Math.max(1, minStem));
+    if (text.length - prefix.length >= requiredRem) {
       return text.slice(prefix.length);
     }
   }
@@ -303,15 +313,16 @@ function applyStemRules(rawWord, rules, profile) {
   const preserveWords = Array.isArray(r.preserve_words) ? r.preserve_words : [];
   if (preserveWords.includes(normalized)) return normalized;
 
-  let text = stripProclitics(normalized, r);
+  const profileMinStem = Number(profile?.min_stem_length);
+  const fallbackMinStem = Number.isFinite(profileMinStem) && profileMinStem >= 1 ? profileMinStem : minStemLength();
+  const minStem = Number.isFinite(Number(r.min_stem)) ? Number(r.min_stem) : fallbackMinStem;
+
+  let text = stripProclitics(normalized, r, minStem);
   text = stripPreSuffixes(text, r);
 
   const irregular = lookupIrregular(text, r);
   if (irregular !== null) return irregular;
 
-  const profileMinStem = Number(profile?.min_stem_length);
-  const fallbackMinStem = Number.isFinite(profileMinStem) && profileMinStem >= 1 ? profileMinStem : minStemLength();
-  const minStem = Number.isFinite(Number(r.min_stem)) ? Number(r.min_stem) : fallbackMinStem;
   const minWordForSuffix = Number.isFinite(Number(r.min_word_len_for_suffix))
     ? Number(r.min_word_len_for_suffix)
     : (minStem + 1);

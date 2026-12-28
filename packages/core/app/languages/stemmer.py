@@ -75,9 +75,12 @@ def _extract_content_word(
 def _normalize_for_stem(
     cleaned: str, rules: Mapping[str, Any], script: str
 ) -> tuple[str, bool]:
-    use_nfkc = rules.get("normalize") == "nfkc" or script in ("cjk", "kana", "hangul")
+    mode = rules.get("normalize")
+    use_nfkc = mode == "nfkc" or script in ("cjk", "kana", "hangul")
     if use_nfkc:
         return unicodedata.normalize("NFKC", cleaned).lower(), True
+    if mode == "nfc":
+        return unicodedata.normalize("NFC", cleaned).lower().replace("’", "'"), False
     return fold_text(cleaned).replace("’", "'"), False
 
 
@@ -99,12 +102,16 @@ def _apply_replacements(text: str, pairs: Any) -> str:
     return out
 
 
-def _strip_proclitics(text: str, rules: Mapping[str, Any]) -> str:
+def _strip_proclitics(text: str, rules: Mapping[str, Any], min_stem: int = 1) -> str:
     proclitics = rules.get("strip_proclitics")
     if not isinstance(proclitics, (list, tuple)):
         return text
+    explicit_min = _int_rule(rules.get("min_proclitic_stem"), 0)
     for prefix in proclitics:
-        if isinstance(prefix, str) and prefix and text.startswith(prefix) and len(text) > len(prefix):
+        if not isinstance(prefix, str) or not prefix or not text.startswith(prefix):
+            continue
+        required_rem = explicit_min if explicit_min > 0 else (1 if prefix.endswith("'") else max(1, min_stem))
+        if len(text) - len(prefix) >= required_rem:
             return text[len(prefix) :]
     return text
 
@@ -347,13 +354,6 @@ def apply_stem_rules(
     if isinstance(preserve_words, (list, tuple, set, frozenset)) and normalized in preserve_words:
         return normalized
 
-    text = _strip_proclitics(normalized, r)
-    text = _strip_pre_suffixes(text, r)
-
-    irregular = _lookup_irregular(text, r)
-    if irregular is not None:
-        return irregular
-
     profile_min_stem = getattr(profile, "min_stem_length", None)
     fallback_min_stem = (
         int(profile_min_stem)
@@ -363,6 +363,14 @@ def apply_stem_rules(
         else 3
     )
     min_stem = _int_rule(r.get("min_stem"), fallback_min_stem)
+
+    text = _strip_proclitics(normalized, r, min_stem)
+    text = _strip_pre_suffixes(text, r)
+
+    irregular = _lookup_irregular(text, r)
+    if irregular is not None:
+        return irregular
+
     min_word_for_suffix = _int_rule(r.get("min_word_len_for_suffix"), min_stem + 1)
     max_len = _int_rule(r.get("max_len"), 0 if use_nfkc else 6)
 

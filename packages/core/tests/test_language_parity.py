@@ -376,6 +376,102 @@ def test_python_and_node_language_parity_across_multilingual_fixtures() -> None:
                 "今天天气很好。我们去茶馆喝早茶吧！",
             ],
         },
+        "en-ru": {
+            "words": [
+                "новый",
+                "новая",
+                "синий",
+                "синяя",
+                "большой",
+                "большая",
+                "читать",
+                "читаю",
+                "читаешь",
+                "читает",
+                "читали",
+                "ребёнок",
+                "ребёнка",
+                "дети",
+                "детей",
+                "хороший",
+                "лучший",
+            ],
+            "sentences": [
+                "Он читает новую книгу. Дети играют во дворе!",
+            ],
+        },
+        "en-pt": {
+            "words": [
+                "coração",
+                "corações",
+                "pão",
+                "pães",
+                "animal",
+                "animais",
+                "papel",
+                "papéis",
+                "ficar",
+                "fiquei",
+                "falar",
+                "falei",
+                "dar",
+                "dar-se",
+                "dão-se",
+                "falar-me",
+                "falar-te",
+                "falar-nos",
+                "falá-la",
+                "comê-lo",
+                "água",
+                "d'água",
+            ],
+            "sentences": [
+                "Eles dão-se bem. Bebi um copo d'água com o Sr. Silva.",
+            ],
+        },
+        "en-ar": {
+            "words": [
+                "كتاب",
+                "الكتاب",
+                "الكِتَابِ",
+                "وكتاب",
+                "بكتاب",
+                "فكتاب",
+                "كتب",
+                "يكتب",
+                "يكتبون",
+                "إنسان",
+                "الإنسان",
+                "وإنسان",
+                "ولد",
+                "بيت",
+                "فهم",
+                "يوم",
+                "الله",
+            ],
+            "sentences": [
+                "قرأ الكتاب الجديد. هل فهمت الدرس؟",
+            ],
+        },
+        "en-it": {
+            "words": [
+                "parlare",
+                "parlarsi",
+                "parlando",
+                "vedere",
+                "vederlo",
+                "sentire",
+                "sentirmi",
+                "aprire",
+                "aprirlo",
+                "mettere",
+                "mettersi",
+                "l'acqua",
+            ],
+            "sentences": [
+                "Il Dott. Rossi vuole parlargliene oggi. Possiamo vederlo domani?",
+            ],
+        },
     }
 
     en_es = get_pair("en-es")
@@ -1003,6 +1099,150 @@ def test_hangul_stage_edge_cases_python_and_node_parity() -> None:
             py_stem = profile.stem(word)
             assert py_stem == expected, f"[{pair_id}] PY stem mismatch for {word!r}: {py_stem!r} != {expected!r}"
             assert js_stem == expected, f"[{pair_id}] JS stem mismatch for {word!r}: {js_stem!r} != {expected!r}"
+
+
+def test_ru_pt_ar_it_inflection_and_tokenization_parity() -> None:
+    """Russian, Portuguese, Arabic, and Italian inflection rules and PT tokenization match across Python and Node."""
+    from app.api.schemas.common import StemRulesInfo
+
+    inflection_groups: dict[str, list[tuple[str, ...]]] = {
+        "en-ru": [
+            ("новый", "новая", "новое", "новые", "новыи\u0306"),
+            ("синий", "синяя"),
+            ("большой", "большая"),
+            ("хороший", "хорошая", "лучший", "лучше"),
+            ("читать", "читаю", "читаешь", "читает", "читаем", "читаете", "читают", "читали"),
+            ("работать", "работаю", "работает"),
+            ("ребёнок", "ребёнка", "ребёнку", "дети", "детей", "детям"),
+        ],
+        "en-pt": [
+            ("coração", "corações"),
+            ("pão", "pães"),
+            ("cão", "cães"),
+            ("animal", "animais"),
+            ("papel", "papéis"),
+            ("fácil", "fáceis"),
+            ("ficar", "fiquei"),
+            ("falar", "falei", "falar-me", "falar-te", "falar-nos", "falá-la"),
+            ("chegar", "cheguei"),
+            ("comer", "comê-lo"),
+            ("dar", "dar-se", "dão-se"),
+            ("água", "d'água", "d’água"),
+        ],
+        "en-ar": [
+            ("كتاب", "الكتاب", "الكِتَابِ", "وكتاب", "بكتاب", "فكتاب", "والكتاب"),
+            ("كتب", "يكتب", "يكتبون"),
+            ("إنسان", "الإنسان", "وإنسان"),
+        ],
+        "en-it": [
+            ("parlare", "parlarsi", "parlando"),
+            ("vedere", "vederlo"),
+            ("sentire", "sentirmi"),
+            ("aprire", "aprirlo"),
+            ("mettere", "mettersi"),
+        ],
+    }
+
+    ar_exact_guards: list[tuple[str, str]] = [
+        ("إنسان", "انسان"),
+        ("الإنسان", "انسان"),
+        ("وإنسان", "انسان"),
+        ("ولد", "ولد"),
+        ("بيت", "بيت"),
+        ("فهم", "فهم"),
+        ("يوم", "يوم"),
+    ]
+
+    # Validate StemRulesInfo preserves every rule field for all four profiles.
+    for code in ("ru", "pt", "ar", "it"):
+        rules = get_profile(code).stem_rules
+        validated = StemRulesInfo.model_validate(rules).model_dump(exclude_none=True)
+        for key in rules:
+            assert key in validated, f"StemRulesInfo dropped key {key!r} for profile {code!r}"
+
+    words_by_pair: dict[str, list[str]] = {}
+    for pair_id, groups in inflection_groups.items():
+        words_by_pair[pair_id] = [w for group in groups for w in group]
+    words_by_pair["en-ar"].extend(w for w, _ in ar_exact_guards)
+
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": pair_id,
+                    "pairDict": get_pair(pair_id).to_dict(),
+                    "words": words,
+                    "sentences": [],
+                }
+                for pair_id, words in words_by_pair.items()
+            ]
+        }
+    )
+
+    for pair_id, groups in inflection_groups.items():
+        profile = get_pair(pair_id).target
+        js_by_word = dict(zip(words_by_pair[pair_id], node_out["pairs"][pair_id]["stems"], strict=True))
+        for group in groups:
+            expected = profile.stem(group[0])
+            for word in group:
+                py_stem = profile.stem(word)
+                js_stem = js_by_word[word]
+                assert py_stem == expected, f"[{pair_id}] {word!r} PY stem {py_stem!r} != {expected!r} ({group[0]!r})"
+                assert js_stem == py_stem, f"[{pair_id}] {word!r} JS stem {js_stem!r} != PY {py_stem!r}"
+
+    ar_profile = get_profile("ar")
+    ar_js = dict(zip(words_by_pair["en-ar"], node_out["pairs"]["en-ar"]["stems"], strict=True))
+    for word, expected in ar_exact_guards:
+        assert ar_profile.stem(word) == expected, f"[en-ar] guard failed for {word!r}: {ar_profile.stem(word)!r} != {expected!r}"
+        assert ar_js[word] == expected, f"[en-ar] JS guard failed for {word!r}: {ar_js[word]!r} != {expected!r}"
+
+    # Verify Portuguese tokenization parity (hyphens and apostrophes stay intact in Python and JS).
+    pt_samples = [
+        "Eles dão-se bem, dar-se conta, copo d'água e d’água.",
+        "falar-me falar-te falar-nos falá-la comê-lo",
+    ]
+    pt_pair = get_pair("en-pt")
+    node = _require_node()
+    tok_script = r"""
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+
+const tokUrl = pathToFileURL(path.join(process.cwd(), 'packages/ui/static/js/lib/language-tokenize.js')).href;
+const tokMod = await import(tokUrl);
+
+const out = input.samples.map((text) => ({
+  tokenizeWords: tokMod.tokenizeWords(text, 'target', input.pairDict),
+  splitTargetTokens: tokMod.splitTargetTokens(text, input.pairDict).filter((t) => t.isWord).map((t) => t.word),
+  mixedScript: tokMod.tokenizeWords(`한글 ${text}`, 'target', input.pairDict).slice(1),
+}));
+process.stdout.write(JSON.stringify(out));
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", tok_script],
+        cwd=ROOT,
+        input=json.dumps({"pairDict": pt_pair.to_dict(), "samples": pt_samples}, ensure_ascii=False),
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Node PT tokenizer parity runner failed:\n{proc.stdout}\n{proc.stderr}"
+    js_tok_out = json.loads(proc.stdout)
+
+    for sample, js_res in zip(pt_samples, js_tok_out, strict=True):
+        py_tokens = pt_pair.target.tokenize(sample)
+        assert js_res["tokenizeWords"] == py_tokens
+        assert js_res["splitTargetTokens"] == py_tokens
+        assert js_res["mixedScript"] == py_tokens
+    assert "dão-se" in pt_pair.target.tokenize(pt_samples[0])
+    assert "dar-se" in pt_pair.target.tokenize(pt_samples[0])
+    assert "d'água" in pt_pair.target.tokenize(pt_samples[0])
+
 
 
 
