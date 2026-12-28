@@ -17,6 +17,7 @@ If no database file exists for a language pair, lookups gracefully return
 
 from __future__ import annotations
 
+import functools
 import logging
 import sqlite3
 import threading
@@ -25,6 +26,21 @@ from pathlib import Path
 
 from .glossary.models import Entry
 from .languages import LanguagePair, LanguageProfile, canonical_pair_id
+from .languages.morphology import (
+    EMPTY_LEXICON_RULES,
+    LexiconMorphologyRules,
+    NounInflectionGuard,
+    VerbInflectionGuard,
+)
+from .languages.segmenters import (
+    _HAN_FULL_RE,
+    _JA_FALLBACK_KANJI_WORDS,
+    _SHARED_SINO_JA_WORDS,
+    _ZH_FALLBACK_WORDS,
+    HanVocabProvider,
+    HanVocabSet,
+    build_han_vocab_set,
+)
 
 log = logging.getLogger("diglot.lexicon")
 
@@ -58,46 +74,81 @@ def _common_prefix_len(left: str, right: str) -> int:
     return idx
 
 
-def _stem_pos_compatible(raw: str, cand_text: str, pos: str, target: LanguageProfile) -> bool:
-    """Reject cross-POS and unrelated stem collisions on Latin-script headwords."""
-    if target.script != "latin" or not pos:
+def _apply_orthographic_replacements(
+    text: str, replacements: tuple[tuple[str, str], ...]
+) -> str:
+    for src, dst in replacements:
+        text = text.replace(src, dst)
+    return text
+
+
+def _non_verb_tail_allowed(t_tail: str, f_tail: str, rules: LexiconMorphologyRules) -> bool:
+    if len(t_tail) == 1 and t_tail in rules.non_verb_single_char_tails:
         return True
-    f = target.fold(raw).strip()
-    t = target.fold(cand_text).strip()
-    if target.code == "de":
-        f = f.replace("ß", "ss")
-        t = t.replace("ß", "ss")
+    for pair in rules.non_verb_tail_pairs:
+        if t_tail != pair.head_tail:
+            continue
+        if pair.prefix_match and f_tail.startswith(pair.form_tail):
+            return True
+        if not pair.prefix_match and f_tail == pair.form_tail:
+            return True
+    return False
+
+
+def _noun_guard_allows(head: str, f_tail: str, guard: NounInflectionGuard) -> bool:
+    if head[-1] in guard.vowel_chars:
+        return f_tail in guard.vowel_end_tails
+    if f_tail in guard.consonant_end_tails:
+        return True
+    return (
+        f_tail in guard.feminine_tails
+        and len(head) >= guard.feminine_min_head_len
+        and head.endswith(guard.feminine_head_suffixes)
+    )
+
+
+def _verb_guard_allows(head: str, form: str, guard: VerbInflectionGuard) -> bool:
+    if not guard.infinitive_suffixes or len(head) > guard.max_head_len:
+        return True
+    for suffix in guard.infinitive_suffixes:
+        if head.endswith(suffix) and form == head[: -len(suffix)] + guard.disallowed_form_suffix:
+            return False
+    return True
+
+
+def _has_pos_guard_rules(rules: LexiconMorphologyRules) -> bool:
+    return bool(
+        rules.non_verb_single_char_tails
+        or rules.non_verb_tail_pairs
+        or rules.noun_guard
+        or rules.verb_guard
+    )
+
+
+def _non_verb_pos_compatible(
+    head: str, t_tail: str, f_tail: str, pos: str, rules: LexiconMorphologyRules
+) -> bool:
+    if t_tail:
+        return _non_verb_tail_allowed(t_tail, f_tail, rules)
+    if pos == "noun" and rules.noun_guard is not None:
+        return _noun_guard_allows(head, f_tail, rules.noun_guard)
+    return True
+
+
+def _stem_pos_compatible(raw: str, cand_text: str, pos: str, target: LanguageProfile) -> bool:
+    """Reject cross-POS and unrelated stem collisions using declarative profile rules."""
+    rules = target.lexicon_rules or EMPTY_LEXICON_RULES
+    if not pos or not _has_pos_guard_rules(rules):
+        return True
+    f = _apply_orthographic_replacements(target.fold(raw).strip(), rules.orthographic_replacements)
+    t = _apply_orthographic_replacements(target.fold(cand_text).strip(), rules.orthographic_replacements)
     if not f or not t or f == t:
         return True
     cpl = _common_prefix_len(f, t)
-    f_tail, t_tail = f[cpl:], t[cpl:]
     if pos != "verb":
-        if t_tail:
-            if not (
-                (len(t_tail) == 1 and t_tail in "aeiou")
-                or (t_tail == "z" and f_tail.startswith("c"))
-                or (t_tail == "l" and f_tail == "ux")
-                or (t_tail == "y" and f_tail == "ies")
-                or (t_tail == "f" and f_tail.startswith("v"))
-            ):
-                return False
-        elif pos == "noun" and target.code == "es":
-            if t[-1] in "aeiou":
-                if f_tail != "s":
-                    return False
-            elif f_tail != "es" and not (
-                f_tail in ("a", "as")
-                and len(t) >= 4
-                and t.endswith(("or", "on", "ol", "an", "es"))
-            ):
-                return False
-    elif (
-        target.code == "es"
-        and t.endswith(("er", "ir"))
-        and f == t[:-2] + "a"
-        and len(t) <= 5
-    ):
-        return False
+        return _non_verb_pos_compatible(t, t[cpl:], f[cpl:], pos, rules)
+    if rules.verb_guard is not None:
+        return _verb_guard_allows(t, f, rules.verb_guard)
     return True
 
 
@@ -187,27 +238,65 @@ def _select_surface_row(
 
 def _singular_candidates(cleaned: str, target: LanguageProfile) -> list[tuple[str, str]]:
     """Generate regular plural-to-singular ``(folded, surface)`` probe candidates."""
-    if target.script != "latin":
+    rules = target.lexicon_rules or EMPTY_LEXICON_RULES
+    if not rules.plural_rules:
         return []
     surface = cleaned.strip()
     surf_lower = surface.lower()
     folded = target.fold(surface)
     min_len = target.min_word_length
     candidates: list[tuple[str, str]] = []
-    if surf_lower.endswith("s") and len(folded) - 1 >= min_len:
-        candidates.append((folded[:-1], surface[:-1]))
-    if surf_lower.endswith("es") and len(folded) - 2 >= min_len:
-        candidates.append((folded[:-2], surface[:-2]))
-    if target.code == "es" and folded.endswith("ces") and len(folded) - 2 >= min_len:
-        candidates.append((folded[:-3] + "z", surface[:-3] + "z"))
-    if target.code == "fr":
-        if folded.endswith("aux") and len(folded) - 1 >= min_len:
-            candidates.append((folded[:-3] + "al", surface[:-3] + "al"))
-        if folded.endswith(("aux", "eux", "oux")) and len(folded) - 1 >= min_len:
-            candidates.append((folded[:-1], surface[:-1]))
-    if target.code == "en" and folded.endswith("ies") and len(folded) - 2 >= min_len:
-        candidates.append((folded[:-3] + "y", surface[:-3] + "y"))
+    for rule in rules.plural_rules:
+        probe = folded if rule.match_folded else surf_lower
+        strip = rule.strip_len if rule.strip_len is not None else len(rule.suffix)
+        if probe.endswith(rule.suffix) and len(folded) - strip + len(rule.replacement) >= min_len:
+            candidates.append((folded[:-strip] + rule.replacement, surface[:-strip] + rule.replacement))
     return candidates
+
+
+def _read_han_db_terms(db_path: Path, bucket: set[str]) -> None:
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with sqlite3.connect(uri, uri=True) as conn:
+            for term, lemma in conn.execute("SELECT term, lemma FROM entries"):
+                for cand in (term, lemma):
+                    if cand and len(cand) >= 2 and _HAN_FULL_RE.match(cand):
+                        bucket.add(cand)
+    except sqlite3.Error as exc:
+        log.warning("unable to load Han vocabulary from %s: %s", db_path, exc)
+
+
+@functools.lru_cache(maxsize=8)
+def _load_han_vocab_cached(lexicons_dir: str) -> HanVocabSet:
+    base = Path(lexicons_dir)
+    loaded: dict[str, set[str]] = {
+        "*-zh.db": set(_ZH_FALLBACK_WORDS),
+        "*-ja.db": set(_JA_FALLBACK_KANJI_WORDS),
+    }
+    if base.is_dir():
+        for pattern, bucket in loaded.items():
+            for db_path in sorted(base.glob(pattern)):
+                _read_han_db_terms(db_path, bucket)
+    return build_han_vocab_set(
+        loaded["*-zh.db"],
+        loaded["*-ja.db"],
+        shared_words=_SHARED_SINO_JA_WORDS,
+    )
+
+
+def load_han_vocab_set(lexicons_dir: Path | str) -> HanVocabSet:
+    """Load Chinese and Japanese Han compounds from ``lexicons_dir`` into a :class:`HanVocabSet`."""
+    return _load_han_vocab_cached(str(Path(lexicons_dir).resolve()))
+
+
+def make_han_vocab_provider(lexicons_dir: Path | str) -> HanVocabProvider:
+    """Return a cached :class:`HanVocabProvider` backed by SQLite lexicons in ``lexicons_dir``."""
+    resolved = str(Path(lexicons_dir).resolve())
+
+    def _provide() -> HanVocabSet:
+        return _load_han_vocab_cached(resolved)
+
+    return _provide
 
 
 _OPTIONAL_ENTRY_COLS = ("reading", "hanja", "ipa", "pronunciation_note")
@@ -257,64 +346,15 @@ class PairLexicon:
             except sqlite3.Error:
                 pass
 
-    def _query_exact_column(
-        self, column: str, folded_key: str, surface: str
-    ) -> sqlite3.Row | None:
-        rows = self._conn.execute(
-            f"SELECT {self._select_cols} FROM entries "
-            f"WHERE {column} = ? ORDER BY freq_rank ASC, id ASC",
-            (folded_key,),
-        ).fetchall()
-        if not rows:
-            return None
-        return _select_surface_row(rows, surface, column=column)
-
     def lookup(self, term: str, *, pair: LanguagePair) -> Entry | None:
-        """Resolve a single term against folded form, lemma, singulars, and guarded stem."""
+        """Resolve a single term through the shared 5-stage lexicon lookup pipeline."""
         cleaned = _clean_term(term)
         if not cleaned:
             return None
-        target = pair.target
-        folded = target.fold(cleaned)
+        folded = pair.target.fold(cleaned)
         if not folded:
             return None
-
-        bare_surface = _strip_proclitic(cleaned, target)
-        bare_folded = target.fold(bare_surface) if bare_surface else None
-        key_pairs: list[tuple[str, str]] = [(folded, cleaned)]
-        if bare_folded and bare_surface:
-            key_pairs.append((bare_folded, bare_surface))
-
-        with self._lock:
-            for candidate_key, candidate_surface in key_pairs:
-                row = self._query_exact_column("folded", candidate_key, candidate_surface)
-                if row is not None:
-                    return _row_to_entry(row, self._optional_cols)
-
-            for candidate_key, candidate_surface in key_pairs:
-                row = self._query_exact_column("lemma_folded", candidate_key, candidate_surface)
-                if row is not None:
-                    return _row_to_entry(row, self._optional_cols)
-
-            for _candidate_key, candidate_surface in key_pairs:
-                for sing_folded, sing_surface in _singular_candidates(candidate_surface, target):
-                    for col in ("folded", "lemma_folded"):
-                        row = self._query_exact_column(col, sing_folded, sing_surface)
-                        if row is not None:
-                            return _row_to_entry(row, self._optional_cols)
-
-            stem = target.stem(cleaned)
-            if len(stem) >= target.min_stem_length:
-                for col in ("folded", "lemma_folded", "stem"):
-                    rows = self._conn.execute(
-                        f"SELECT {self._select_cols} FROM entries "
-                        f"WHERE {col} = ? ORDER BY freq_rank ASC, id ASC",
-                        (stem,),
-                    ).fetchall()
-                    best = _best_stem_candidate(cleaned, rows, target)
-                    if best is not None:
-                        return _row_to_entry(best, self._optional_cols)
-        return None
+        return self.lookup_many((cleaned,), pair=pair).get(f"w:{folded}")
 
     def lookup_many(self, terms: Iterable[str], *, pair: LanguagePair) -> dict[str, Entry]:
         """Batch-resolve terms for article-scoped browser preloading.

@@ -64,7 +64,8 @@ flowchart LR
 │   │   ├── app/
 │   │   │   ├── languages/            # Modular profile-first language layer
 │   │   │   │   ├── types.py          # ReadingAid, LanguageProfile, LanguagePair
-│   │   │   │   ├── segmenters.py     # DiglotSegmenter, viterbi_decode, SameScriptHMMSegmenter, CrossScriptSegmenter
+│   │   │   │   ├── morphology.py     # Declarative server-side LexiconMorphologyRules & plural/POS guards
+│   │   │   │   ├── segmenters/       # protocol.py, viterbi.py, same_script.py, cross_script.py, han_overlap.py (pure domain segmenters)
 │   │   │   │   ├── text.py           # fold_text, slugify_text, strip_ruby_markup, preview & sentence helpers
 │   │   │   │   ├── scripts.py        # script_predicate Unicode writing-system character predicates
 │   │   │   │   ├── stemmer.py        # Shared declarative rule-based stemmer engine (synced with JS)

@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from ..morphology import (
+    DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+    DEFAULT_LATIN_PLURAL_RULES,
+    LexiconMorphologyRules,
+    NounInflectionGuard,
+    PluralRule,
+    VerbInflectionGuard,
+)
 from ..types import LanguageProfile, ReadingAid
 
 _ES_CLITICS = ("se", "me", "te", "nos", "os", "lo", "la", "le", "los", "las", "les")
@@ -255,6 +263,24 @@ ES_PROFILE = LanguageProfile(
     ),
     stemmer=None,
     stem_rules=_ES_STEM_RULES,
+    lexicon_rules=LexiconMorphologyRules(
+        plural_rules=(*DEFAULT_LATIN_PLURAL_RULES, PluralRule(suffix="ces", replacement="z")),
+        non_verb_single_char_tails="aeiou",
+        non_verb_tail_pairs=DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+        noun_guard=NounInflectionGuard(
+            vowel_chars="aeiou",
+            vowel_end_tails=("s",),
+            consonant_end_tails=("es",),
+            feminine_tails=("a", "as"),
+            feminine_head_suffixes=("or", "on", "ol", "an", "es"),
+            feminine_min_head_len=4,
+        ),
+        verb_guard=VerbInflectionGuard(
+            infinitive_suffixes=("er", "ir"),
+            disallowed_form_suffix="a",
+            max_head_len=5,
+        ),
+    ),
     explain_headings=("Significado", "Gramática", "Cuidado"),
     byline_prefix="Por ",
     fallback_vocab_example="Busca **{term}** en la lección y léelo en contexto.",

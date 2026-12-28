@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from ..morphology import (
+    DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+    DEFAULT_LATIN_PLURAL_RULES,
+    LexiconMorphologyRules,
+    PluralRule,
+)
 from ..types import LanguageProfile, ReadingAid
 
 _FR_PROCLITICS = (
@@ -236,6 +242,17 @@ FR_PROFILE = LanguageProfile(
     ),
     stemmer=None,
     stem_rules=_FR_STEM_RULES,
+    lexicon_rules=LexiconMorphologyRules(
+        plural_rules=(
+            *DEFAULT_LATIN_PLURAL_RULES,
+            PluralRule(suffix="aux", replacement="al"),
+            PluralRule(suffix="aux", replacement="", strip_len=1),
+            PluralRule(suffix="eux", replacement="", strip_len=1),
+            PluralRule(suffix="oux", replacement="", strip_len=1),
+        ),
+        non_verb_single_char_tails="aeiou",
+        non_verb_tail_pairs=DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+    ),
     explain_headings=("Sens", "Grammaire", "Attention"),
     byline_prefix="Par ",
     fallback_vocab_example="Cherchez **{term}** dans la leçon et lisez-le en contexte.",
