@@ -242,33 +242,89 @@ export function buildPreflightErrorModel(mode, err) {
   };
 }
 
-export function validatePreflightInputValues(mode, { url = '', text = '', title = '', sourceUrl = '' } = {}) {
-  const isLink = mode === 'link';
-  const cleanUrl = isLink ? String(url || '').trim() : '';
-  const cleanText = isLink ? '' : String(text || '').trim();
-  const cleanTitle = String(title || '').trim();
-  const cleanSourceUrl = isLink ? '' : String(sourceUrl || '').trim();
-
-  if (isLink && !cleanUrl) {
+function validateLinkInput(cleanUrl) {
+  if (!cleanUrl) {
     return { ok: false, field: 'url', message: 'Paste a URL first, or switch to a file or pasted text.' };
   }
-  if (isLink && cleanUrl.length > MAX_URL_CHARS) {
+  if (cleanUrl.length > MAX_URL_CHARS) {
     return {
       ok: false,
       field: 'url',
       message: `URL is too long (${cleanUrl.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
     };
   }
-  if (!isLink && !cleanText) {
+  return null;
+}
+
+function validateFileInput(cleanText, { hasChapterPicker = false, isChapterTooLong = false, isChapterTooShort, words } = {}) {
+  if (!cleanText) {
+    return { ok: false, field: 'file', message: 'Drop or choose an .epub, .txt, or .md file first.' };
+  }
+  if (Boolean(isChapterTooLong) || cleanText.length > MAX_TEXT_CHARS) {
+    return {
+      ok: false,
+      field: 'file',
+      message: `Selected text is too long (${cleanText.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Split the file into smaller parts or pick another chapter.`,
+    };
+  }
+  const tooShort = isChapterTooShort !== undefined
+    ? Boolean(isChapterTooShort)
+    : (words != null
+      ? Number(words) < MIN_SOURCE_WORDS
+      : cleanText.split(/\s+/).filter(Boolean).length < MIN_SOURCE_WORDS);
+  if (tooShort) {
+    return {
+      ok: false,
+      field: 'file',
+      message: hasChapterPicker
+        ? `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick another chapter.`
+        : `Selected file has fewer than ${MIN_SOURCE_WORDS} words. Choose a longer file.`,
+    };
+  }
+  return null;
+}
+
+function validatePasteInput(cleanText) {
+  if (!cleanText) {
     return { ok: false, field: 'text', message: 'Paste the article text first.' };
   }
-  if (!isLink && cleanText.length > MAX_TEXT_CHARS) {
+  if (cleanText.length > MAX_TEXT_CHARS) {
     return {
       ok: false,
       field: 'text',
       message: `Pasted text is too long (${cleanText.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Paste a shorter excerpt or split it into parts.`,
     };
   }
+  return null;
+}
+
+export function validateImportInputValues(
+  mode,
+  {
+    url = '',
+    text = '',
+    title = '',
+    sourceUrl = '',
+    hasChapterPicker = false,
+    isChapterTooLong = false,
+    isChapterTooShort,
+    words,
+  } = {},
+) {
+  const isLink = mode === 'link';
+  const isFile = mode === 'file';
+  const cleanUrl = isLink ? String(url || '').trim() : '';
+  const cleanText = isLink ? '' : String(text || '').trim();
+  const cleanTitle = String(title || '').trim();
+  const cleanSourceUrl = (!isLink && !isFile) ? String(sourceUrl || '').trim() : '';
+
+  const modeError = isLink
+    ? validateLinkInput(cleanUrl)
+    : (isFile
+      ? validateFileInput(cleanText, { hasChapterPicker, isChapterTooLong, isChapterTooShort, words })
+      : validatePasteInput(cleanText));
+  if (modeError) return modeError;
+
   if (cleanTitle.length > MAX_TITLE_CHARS) {
     return {
       ok: false,
@@ -291,4 +347,8 @@ export function validatePreflightInputValues(mode, { url = '', text = '', title 
     title: cleanTitle,
     sourceUrl: cleanSourceUrl,
   };
+}
+
+export function validatePreflightInputValues(mode, values = {}) {
+  return validateImportInputValues(mode === 'link' ? 'link' : 'paste', values);
 }

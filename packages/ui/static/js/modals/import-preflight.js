@@ -106,9 +106,10 @@ function clearPreflightFieldErrors(els) {
   clearFieldError(els.sourceUrlInput, els.sourceUrlError);
 }
 
-function showPreflightFieldError(field, message, els) {
+export function showImportFieldError(field, message, els) {
   const targets = {
     url: [els.urlInput, els.urlError],
+    file: [els.fileInput, els.fileError],
     text: [els.textInput, els.textError],
     title: [els.titleInput, els.titleError],
     sourceUrl: [els.sourceUrlInput, els.sourceUrlError],
@@ -125,7 +126,7 @@ function readPreflightInputs(mode, els) {
     sourceUrl: els.sourceUrlInput?.value,
   });
   if (!validated.ok) {
-    showPreflightFieldError(validated.field, validated.message, els);
+    showImportFieldError(validated.field, validated.message, els);
     return null;
   }
   clearPreflightFieldErrors(els);

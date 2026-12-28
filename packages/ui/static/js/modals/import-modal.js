@@ -1,4 +1,4 @@
-import { $, $$, announce, clearFieldError, escapeHtml, setFieldError, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, announce, clearFieldError, escapeHtml, syncToggleGroup } from '../lib/dom.js';
 import { toast } from '../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
@@ -25,18 +25,18 @@ import {
   loadImportOptions,
   wireImportControls,
 } from '../components/import-controls.js';
+import { validateImportInputValues } from '../lib/import-view-models.js';
 import { openSettings } from './settings-modal.js';
 import {
   createFileImportController,
-  MAX_TEXT_CHARS,
   MAX_TITLE_CHARS,
   MAX_URL_CHARS,
-  MIN_SOURCE_WORDS,
 } from './import-file.js';
 import {
   createPreflightRunner,
   primaryLangSubtag,
   renderPreflightResult,
+  showImportFieldError,
 } from './import-preflight.js';
 
 export { findPairById, primaryLangSubtag };
@@ -354,79 +354,41 @@ function createPairSwitcher(
 }
 
 function validateImportInput(fileCtrl) {
-  const link = importMode === 'link';
-  const file = importMode === 'file';
+  const isFile = importMode === 'file';
   const urlInput = $('#import-url');
   const textInput = $('#import-text');
   const titleInput = $('#import-title');
   const sourceUrlInput = $('#import-source-url');
-  const url = link ? (urlInput?.value.trim() || '') : '';
-  const text = link ? '' : (file ? fileCtrl.getSelectedText().trim() : (textInput?.value.trim() || ''));
-  const title = titleInput?.value.trim() || '';
-  const sourceUrl = (!link && !file) ? (sourceUrlInput?.value.trim() || '') : '';
-  if (link && !url) {
-    setFieldError(urlInput, $('#import-url-error'), 'Paste a URL first, or switch to a file or pasted text.');
-    return null;
-  }
-  if (link && url.length > MAX_URL_CHARS) {
-    setFieldError(
+  const chapterField = $('#import-chapter-field');
+  const chapterSelect = $('#import-chapter');
+  const hasChapterPicker = Boolean(chapterField && !chapterField.hidden && chapterSelect);
+  const rawText = isFile ? fileCtrl.getSelectedText() : textInput?.value;
+  const validated = validateImportInputValues(importMode, {
+    url: urlInput?.value,
+    text: rawText,
+    title: titleInput?.value,
+    sourceUrl: sourceUrlInput?.value,
+    hasChapterPicker,
+    isChapterTooLong: isFile ? Boolean(fileCtrl.isChapterTooLong?.()) : false,
+    isChapterTooShort: isFile ? Boolean(fileCtrl.isChapterTooShort?.()) : undefined,
+  });
+  if (!validated.ok) {
+    const fileInput = (hasChapterPicker && String(rawText || '').trim()) ? chapterSelect : fileCtrl.dropzone;
+    showImportFieldError(validated.field, validated.message, {
       urlInput,
-      $('#import-url-error'),
-      `URL is too long (${url.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
-    );
-    return null;
-  }
-  if (file && !text) {
-    setFieldError(fileCtrl.dropzone, $('#import-file-error'), 'Drop or choose an .epub, .txt, or .md file first.');
-    return null;
-  }
-  if (file && (fileCtrl.isChapterTooLong?.() || text.length > MAX_TEXT_CHARS)) {
-    const chapterField = $('#import-chapter-field');
-    const hasChapterPicker = Boolean(chapterField && !chapterField.hidden && $('#import-chapter'));
-    const chapterTarget = hasChapterPicker ? $('#import-chapter') : fileCtrl.dropzone;
-    const longMsg = `Selected text is too long (${text.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Split the file into smaller parts or pick another chapter.`;
-    setFieldError(chapterTarget, $('#import-file-error'), longMsg);
-    return null;
-  }
-  if (file && fileCtrl.isChapterTooShort()) {
-    const chapterField = $('#import-chapter-field');
-    const hasChapterPicker = Boolean(chapterField && !chapterField.hidden && $('#import-chapter'));
-    const chapterTarget = hasChapterPicker ? $('#import-chapter') : fileCtrl.dropzone;
-    const shortMsg = hasChapterPicker
-      ? `Selected chapter has fewer than ${MIN_SOURCE_WORDS} words. Pick another chapter.`
-      : `Selected file has fewer than ${MIN_SOURCE_WORDS} words. Choose a longer file.`;
-    setFieldError(chapterTarget, $('#import-file-error'), shortMsg);
-    return null;
-  }
-  if (!link && !file && !text) {
-    setFieldError(textInput, $('#import-text-error'), 'Paste the article text first.');
-    return null;
-  }
-  if (!link && !file && text.length > MAX_TEXT_CHARS) {
-    setFieldError(
+      urlError: $('#import-url-error'),
+      fileInput,
+      fileError: $('#import-file-error'),
       textInput,
-      $('#import-text-error'),
-      `Pasted text is too long (${text.length.toLocaleString()} characters — maximum is ${MAX_TEXT_CHARS.toLocaleString()}). Paste a shorter excerpt or split it into parts.`,
-    );
-    return null;
-  }
-  if (title.length > MAX_TITLE_CHARS) {
-    setFieldError(
+      textError: $('#import-text-error'),
       titleInput,
-      $('#import-title-error'),
-      `Title is too long (${title.length.toLocaleString()} characters — maximum is ${MAX_TITLE_CHARS.toLocaleString()}).`,
-    );
-    return null;
-  }
-  if (sourceUrl.length > MAX_URL_CHARS) {
-    setFieldError(
+      titleError: $('#import-title-error'),
       sourceUrlInput,
-      $('#import-source-url-error'),
-      `Original URL is too long (${sourceUrl.length.toLocaleString()} characters — maximum is ${MAX_URL_CHARS.toLocaleString()}).`,
-    );
+      sourceUrlError: $('#import-source-url-error'),
+    });
     return null;
   }
-  return { link, url, text };
+  return { link: validated.isLink, url: validated.url, text: validated.text };
 }
 
 async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmitButton }) {
