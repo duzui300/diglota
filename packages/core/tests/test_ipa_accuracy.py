@@ -528,18 +528,18 @@ def test_tutor_gloss_word_overrides_spanish_ipa_and_sanitizes_french_ipa() -> No
     assert "exact queried surface word" in es_client.last_system
     assert "never English respellings" in es_client.last_system
 
-    # French: valid bracketed IPA is normalized to /.../; English respelling is rejected to "".
+    # French: registered deterministic transcriber overrides raw LLM IPA (valid or respelling).
     fr_valid_client = FakeClient({"lemma": "oiseau", "display": "oiseau", "gloss": "bird", "ipa": "[wa.zo]"})
     fr_valid = Tutor(fr_valid_client, pair=EN_FR_PAIR).gloss_word(  # type: ignore[arg-type]
         word="oiseau", sentence="Un oiseau.", article_title=""
     )
-    assert fr_valid["ipa"] == "/wa.zo/"
+    assert fr_valid["ipa"] == "/wazo/"
 
     fr_bad_client = FakeClient({"lemma": "oiseau", "display": "oiseau", "gloss": "bird", "ipa": "wah-ZOH"})
     fr_bad = Tutor(fr_bad_client, pair=EN_FR_PAIR).gloss_word(  # type: ignore[arg-type]
         word="oiseau", sentence="Un oiseau.", article_title=""
     )
-    assert fr_bad["ipa"] == ""
+    assert fr_bad["ipa"] == "/wazo/"
 
 
 # --------------------------------------------------------------------------- #

@@ -7,7 +7,7 @@ import unicodedata
 
 from .ipa import normalize_ipa
 
-_IT_WORD_RE = re.compile(r"[A-Za-zÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú]+")
+_IT_WORD_RE = re.compile(r"[A-Za-zÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú]+(?:['’][A-Za-zÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú]+)*")
 _NON_IT_RE = re.compile(r"[^\x00-\x7fÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú«»“”‘’—–…·]")
 
 _IT_UNSTRESSED = frozenset({
@@ -47,6 +47,15 @@ def _match_it_multi(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] 
             if nxt in _VOWELS:
                 return (("ʃ", False, False),), 3
             return (("ʃ", False, False), ("i", True, False)), 3
+        if word[i : i + 2] in ("cc", "gg") and word[i + 2] in _FRONT:
+            gem: tuple[Token, ...] = (
+                (("t", False, False), ("tʃ", False, False))
+                if word[i] == "c"
+                else (("d", False, False), ("dʒ", False, False))
+            )
+            if word[i + 2] == "i" and i + 3 < n and word[i + 3] in _VOWELS and word[i + 3] not in "iìíî":
+                return gem, 3
+            return gem, 2
     if i + 1 < n:
         bi = word[i : i + 2]
         if bi == "gn":
@@ -117,7 +126,28 @@ def _collapse_geminates(tokens: list[Token]) -> list[Token]:
     return out
 
 
+def _apply_rising_diphthongs(tokens: list[Token]) -> list[Token]:
+    """Convert unstressed i/u before a different vowel into glides /j/ and /w/."""
+    vowel_count = sum(1 for tok in tokens if tok[1])
+    if vowel_count < 2:
+        return tokens
+    out = list(tokens)
+    n = len(out)
+    for idx in range(n - 1):
+        sym, is_vowel, is_acc = out[idx]
+        nxt_sym, nxt_vowel, nxt_acc = out[idx + 1]
+        if not is_vowel or is_acc or not nxt_vowel or sym not in ("i", "u") or nxt_sym == sym:
+            continue
+        # Preserve hiatus in 2-vowel words like mio/tuo/suo/due/via unless the 2nd vowel is accented (e.g. più).
+        if vowel_count == 2 and not nxt_acc:
+            continue
+        out[idx] = ("j" if sym == "i" else "w", False, False)
+        vowel_count -= 1
+    return out
+
+
 def _syllabify_it(tokens: list[Token]) -> list[list[Token]]:
+    tokens = _apply_rising_diphthongs(tokens)
     nuclei = [idx for idx, tok in enumerate(tokens) if tok[1]]
     if not nuclei:
         return [tokens] if tokens else []
@@ -128,7 +158,16 @@ def _syllabify_it(tokens: list[Token]) -> list[list[Token]]:
         cons = tokens[end1:start2]
         if len(cons) <= 1:
             boundaries.append(end1)
-        elif len(cons) == 2 and (cons[0][0].rstrip("ː"), cons[1][0].rstrip("ː")) in _ONSET_CLUSTERS:
+        elif len(cons) == 2 and (
+            cons[1][0] in ("j", "w")
+            or (cons[0][0].rstrip("ː"), cons[1][0].rstrip("ː")) in _ONSET_CLUSTERS
+        ):
+            boundaries.append(end1)
+        elif (
+            len(cons) == 3
+            and cons[2][0] in ("j", "w")
+            and (cons[0][0].rstrip("ː"), cons[1][0].rstrip("ː")) in _ONSET_CLUSTERS
+        ):
             boundaries.append(end1)
         else:
             boundaries.append(end1 + 1)
@@ -137,12 +176,21 @@ def _syllabify_it(tokens: list[Token]) -> list[list[Token]]:
 
 
 def _transcribe_italian_word(word: str) -> str:
-    tokens = _collapse_geminates(_tokenize_it_word(word))
+    elided = "'" in word or "’" in word
+    if elided:
+        parts = re.split(r"['’]", word, maxsplit=1)
+        if len(parts) == 2 and parts[0] == "c" and parts[1].startswith("h"):
+            raw_tokens = [("tʃ", False, False), *_tokenize_it_word(parts[1][1:])]
+        else:
+            raw_tokens = _tokenize_it_word("".join(parts))
+        tokens = _collapse_geminates(raw_tokens)
+    else:
+        tokens = _collapse_geminates(_tokenize_it_word(word))
     syllables = _syllabify_it(tokens)
     if not syllables:
         return ""
     rendered = ["".join(sym for sym, _, _ in syl) for syl in syllables]
-    if len(rendered) == 1 and word in _IT_UNSTRESSED:
+    if not elided and len(rendered) == 1 and word in _IT_UNSTRESSED:
         return rendered[0]
     stress_idx = len(syllables) - 2 if len(syllables) >= 2 else 0
     for idx, syl in enumerate(syllables):

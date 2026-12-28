@@ -1,0 +1,315 @@
+"""Wave 34D regression tests for Italian/Russian IPA, ru_data, noters, and Tutor wiring."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.languages import (
+    EN_DE_PAIR,
+    EN_ES_PAIR,
+    EN_FR_PAIR,
+    EN_JA_PAIR,
+    EN_ZH_PAIR,
+    deterministic_ipa,
+    deterministic_pronunciation_note,
+    get_pair,
+    italian_to_ipa,
+    normalize_ipa,
+    russian_to_ipa,
+)
+from app.languages.phonetics import (
+    _PRONUNCIATION_NOTERS,
+    arabic_pronunciation_note,
+    italian_pronunciation_note,
+    portuguese_pronunciation_note,
+    ru_data,
+    russian_pronunciation_note,
+)
+from app.tutor import Tutor
+
+# --------------------------------------------------------------------------- #
+# 1. Italian IPA: geminate affricates, rising diphthongs, elided proclitics
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        # Geminate affricates (no bogus /k/ or /ɡ/ stop before /tʃ/ or /dʒ/)
+        ("faccia", "/ˈfattʃa/"),
+        ("oggi", "/ˈoddʒi/"),
+        ("viaggio", "/ˈvjaddʒo/"),
+        ("legge", "/ˈleddʒe/"),
+        ("succede", "/sutˈtʃede/"),
+        ("accento", "/atˈtʃento/"),
+        ("accesso", "/atˈtʃesːo/"),
+        ("oggetto", "/odˈdʒetːo/"),
+        ("braccio", "/ˈbrattʃo/"),
+        ("spiaggia", "/ˈspjaddʒa/"),
+        ("pioggia", "/ˈpjoddʒa/"),
+        ("caccia", "/ˈkattʃa/"),
+        ("doccia", "/ˈdottʃa/"),
+        ("messaggio", "/meˈsːaddʒo/"),
+        ("coraggio", "/koˈraddʒo/"),
+        # Rising diphthongs (unstressed i/u before another vowel -> /j/ and /w/)
+        ("grazie", "/ˈɡratsje/"),
+        ("vecchio", "/ˈvekːjo/"),
+        ("occhio", "/ˈokːjo/"),
+        ("buono", "/ˈbwono/"),
+        ("cuore", "/ˈkwore/"),
+        ("uomo", "/ˈwomo/"),
+        ("uovo", "/ˈwovo/"),
+        ("fuoco", "/ˈfwoko/"),
+        ("fuori", "/ˈfwori/"),
+        ("nuovo", "/ˈnwovo/"),
+        ("scuola", "/ˈskwola/"),
+        ("piano", "/ˈpjano/"),
+        ("piede", "/ˈpjede/"),
+        ("niente", "/ˈnjente/"),
+        ("chiesa", "/ˈkjeza/"),
+        ("chiave", "/ˈkjave/"),
+        ("bianco", "/ˈbjanko/"),
+        ("fiore", "/ˈfjore/"),
+        ("fiume", "/ˈfjume/"),
+        ("più", "/ˈpju/"),
+        ("italiano", "/itaˈljano/"),
+        ("silenzioso", "/silenˈtsjozo/"),
+        ("storia", "/ˈstorja/"),
+        # Apostrophe-elided articles and prepositions attached as unstressed proclitics
+        ("l'acqua", "/ˈlakːwa/"),
+        ("d'accordo", "/daˈkːordo/"),
+        ("un'altra", "/uˈnaltra/"),
+        ("l'amico", "/laˈmiko/"),
+        ("l'uomo", "/ˈlwomo/"),
+        ("c'è", "/ˈtʃɛ/"),
+        ("dell'acqua", "/deˈlːakːwa/"),
+        # Preserved hiatus and existing baseline Italian words
+        ("mio", "/ˈmio/"),
+        ("due", "/ˈdue/"),
+        ("via", "/ˈvia/"),
+        ("casa", "/ˈkaza/"),
+        ("figlio", "/ˈfiʎo/"),
+        ("gnocchi", "/ˈɲokːi/"),
+        ("scena", "/ˈʃena/"),
+        ("ciao", "/ˈtʃao/"),
+        ("città", "/tʃiˈtːa/"),
+        ("perché", "/perˈke/"),
+    ],
+)
+def test_italian_to_ipa_benchmark_and_fixes(word: str, expected: str) -> None:
+    ipa = italian_to_ipa(word)
+    assert ipa == expected, f"italian_to_ipa({word!r}) -> {ipa!r}, expected {expected!r}"
+    assert normalize_ipa(ipa) == ipa
+    assert deterministic_ipa(word, "it") == ipa
+
+
+def test_italian_geminate_affricates_never_emit_velar_stops() -> None:
+    for word in ("faccia", "oggi", "viaggio", "legge", "succede", "accento", "oggetto", "spiaggia"):
+        ipa = italian_to_ipa(word)
+        assert ipa is not None
+        assert "ktʃ" not in ipa
+        assert "ɡdʒ" not in ipa
+
+
+def test_italian_elided_proclitics_are_single_phonological_tokens() -> None:
+    for word in ("l'acqua", "d'accordo", "un'altra", "l'amico", "l'uomo", "c'è"):
+        ipa = italian_to_ipa(word)
+        assert ipa is not None
+        assert " " not in ipa
+        assert ipa.count("ˈ") == 1
+
+
+# --------------------------------------------------------------------------- #
+# 2. Russian stress lexicon (ru_data.py) and Russian IPA (ru.py)
+# --------------------------------------------------------------------------- #
+
+
+def test_ru_data_stress_table_is_compact_and_populated() -> None:
+    phonetics_dir = Path(__file__).resolve().parents[1] / "app" / "languages" / "phonetics"
+    ru_size = (phonetics_dir / "ru_data.py").stat().st_size
+    en_size = (phonetics_dir / "en_data.py").stat().st_size
+    assert ru_size < en_size, f"ru_data.py ({ru_size}B) should be smaller than en_data.py ({en_size}B)"
+
+    table = ru_data.load_ru_stress_table()
+    assert len(table) >= 1000
+    assert table["привет"] == 1
+    assert table["хорошо"] == 2
+    assert table["молоко"] == 2
+    assert table["вода"] == 1
+    assert table["спасибо"] == 1
+    assert table["работа"] == 1
+    assert table["дорога"] == 1
+    assert table["город"] == 0
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        # Stress-driven unstressed vowel reduction (о, а, е, я, и)
+        ("привет", "/prʲɪˈvʲet/"),
+        ("хорошо", "/xərɐˈʂo/"),
+        ("молоко", "/məɫɐˈko/"),
+        ("вода", "/vɐˈda/"),
+        ("спасибо", "/spɐˈsʲibə/"),
+        ("работа", "/rɐˈbotə/"),
+        ("дорога", "/dɐˈroɡə/"),
+        ("город", "/ˈɡorət/"),
+        ("дерево", "/ˈdʲerʲɪvə/"),
+        ("комната", "/ˈkomnətə/"),
+        ("человек", "/tɕɪɫɐˈvʲek/"),
+        ("говорить", "/ɡəvɐˈrʲitʲ/"),
+        ("понимать", "/pənʲɪˈmatʲ/"),
+        ("смотреть", "/smɐtˈrʲetʲ/"),
+        ("москва", "/mɐsˈkva/"),
+        ("россия", "/rɐsˈsʲijə/"),
+        ("улица", "/ˈulʲɪtsə/"),
+        ("машина", "/mɐˈʂɨnə/"),
+        ("собака", "/sɐˈbakə/"),
+        ("молодой", "/məɫɐˈdoj/"),
+        ("красивый", "/krɐˈsʲivɨj/"),
+        ("язык", "/jɪˈzɨk/"),
+        # Regressive obstruent voicing/devoicing assimilation across clusters
+        ("вход", "/ˈfxot/"),
+        ("подъезд", "/pɐdˈjest/"),
+        ("лодка", "/ˈɫotkə/"),
+        ("сделать", "/ˈzdʲeɫətʲ/"),
+        ("вокзал", "/vɐɡˈzaɫ/"),
+        ("всегда", "/fsʲɪɡˈda/"),
+        ("вчера", "/ftɕɪˈra/"),
+        ("завтра", "/ˈzaftrə/"),
+        ("автобус", "/ɐfˈtobus/"),
+        ("сказка", "/ˈskaskə/"),
+        # Russian v-asymmetry: v does NOT voice preceding voiceless obstruents
+        ("свет", "/ˈsvʲet/"),
+        # High-frequency irregular overrides & genitive -ого/-его & reflexive -тся
+        ("что", "/ˈʂto/"),
+        ("его", "/jɪˈvo/"),
+        ("сегодня", "/sʲɪˈvodnʲə/"),
+        ("ничего", "/nʲɪtɕɪˈvo/"),
+        ("конечно", "/kɐˈnʲeʂnə/"),
+        ("здравствуйте", "/ˈzdrastvujtʲɪ/"),
+        ("пожалуйста", "/pɐˈʐaɫəstə/"),
+        ("солнце", "/ˈsontsə/"),
+        ("сердце", "/ˈsʲertsə/"),
+        ("нового", "/ˈnovəvə/"),
+        ("большого", "/bɐlʲˈʂovə/"),
+        ("нравится", "/ˈnravʲɪtsə/"),
+        # Baseline single-syllable and ё-stressed words
+        ("год", "/ˈɡot/"),
+        ("ёж", "/ˈjoʂ/"),
+        ("щи", "/ˈɕːi/"),
+        ("мир", "/ˈmʲir/"),
+    ],
+)
+def test_russian_to_ipa_benchmark_and_fixes(word: str, expected: str) -> None:
+    ipa = russian_to_ipa(word)
+    assert ipa == expected, f"russian_to_ipa({word!r}) -> {ipa!r}, expected {expected!r}"
+    assert normalize_ipa(ipa) == ipa
+    assert deterministic_ipa(word, "ru") == ipa
+
+
+# --------------------------------------------------------------------------- #
+# 3. Pronunciation noters across all 8 target languages (<= 12 words)
+# --------------------------------------------------------------------------- #
+
+
+def test_all_eight_pronunciation_noters_registered_and_concise() -> None:
+    assert {"en", "es", "de", "fr", "it", "pt", "ru", "ar"} <= set(_PRONUNCIATION_NOTERS.keys())
+
+    samples: dict[str, tuple[str, ...]] = {
+        "en": ("doubt", "thought", "water"),
+        "es": ("hablar", "niño", "perro"),
+        "de": ("Buch", "Straße", "verstehen"),
+        "fr": ("bonjour", "oiseau", "longtemps"),
+        "it": ("faccia", "oggi", "grazie", "l'acqua", "figlio", "gnocchi", "scena", "città", "perché", "casa"),
+        "pt": ("coração", "filho", "manhã", "carro", "chave", "caixa", "gente", "homem", "café", "casa"),
+        "ru": ("привет", "хорошо", "молоко", "что", "его", "сегодня", "подъезд", "щи", "ёж", "год", "мир"),
+        "ar": ("مرحبا", "الشمس", "القمر", "مَرْحَباً", "شُكْراً", "المدرسة", "عربي", "حبيبي", "قلب", "كتاب"),
+    }
+    for lang, words in samples.items():
+        for word in words:
+            note = deterministic_pronunciation_note(word, lang)
+            assert note is not None, f"Expected non-empty note for ({word!r}, {lang!r})"
+            assert 1 <= len(note.split()) <= 12, f"Note exceeds 12 words for ({word!r}, {lang!r}): {note!r}"
+        assert deterministic_pronunciation_note("", lang) is None
+        assert deterministic_pronunciation_note("   ", lang) is None
+        assert deterministic_pronunciation_note("12345", lang) is None
+
+    assert italian_pronunciation_note("日本語") is None
+    assert portuguese_pronunciation_note("привет") is None
+    assert russian_pronunciation_note("hello") is None
+    assert arabic_pronunciation_note("hello") is None
+
+
+# --------------------------------------------------------------------------- #
+# 4. Tutor.gloss_word deterministic IPA wiring for all registered languages
+# --------------------------------------------------------------------------- #
+
+
+class _FakeLLMClient:
+    is_local = False
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self.payload = payload
+
+    def complete_json(self, prompt: str, *, system: str = "", **_kwargs: Any) -> tuple[dict[str, Any], None]:
+        return dict(self.payload), None
+
+
+@pytest.mark.parametrize(
+    ("pair_id", "word", "expected_ipa"),
+    [
+        ("en-es", "habló", "/aˈblo/"),
+        ("en-fr", "oiseau", "/wazo/"),
+        ("en-de", "Buch", "/buːx/"),
+        ("es-en", "water", "/ˈwɔtɚ/"),
+        ("en-it", "faccia", "/ˈfattʃa/"),
+        ("en-pt", "coração", "/koɾaˈsɐ̃w/"),
+        ("en-ru", "привет", "/prʲɪˈvʲet/"),
+    ],
+)
+def test_tutor_gloss_word_overrides_ipa_for_all_registered_languages(
+    pair_id: str, word: str, expected_ipa: str
+) -> None:
+    pair = get_pair(pair_id)
+    # Even if LLM emits an invalid respelling or wrong IPA, Tutor overrides with deterministic_ipa.
+    client = _FakeLLMClient({"lemma": word, "display": word, "gloss": "test", "ipa": "BAD-RESPELLING"})
+    res = Tutor(client, pair=pair).gloss_word(word=word, sentence=word, article_title="Test")  # type: ignore[arg-type]
+    assert res["ipa"] == expected_ipa
+
+
+def test_tutor_gloss_word_falls_back_to_normalized_ipa_for_unregistered_and_oov() -> None:
+    # Unregistered language (Japanese): preserves normalized valid IPA, rejects respelling to "".
+    ja_valid = Tutor(
+        _FakeLLMClient({"lemma": "猫", "display": "猫", "gloss": "cat", "ipa": "[neko]"}),  # type: ignore[arg-type]
+        pair=EN_JA_PAIR,
+    ).gloss_word(word="猫", sentence="猫がいる。", article_title="")
+    assert ja_valid["ipa"] == "/neko/"
+
+    ja_bad = Tutor(
+        _FakeLLMClient({"lemma": "猫", "display": "猫", "gloss": "cat", "ipa": "NEH-koh"}),  # type: ignore[arg-type]
+        pair=EN_JA_PAIR,
+    ).gloss_word(word="猫", sentence="猫がいる。", article_title="")
+    assert ja_bad["ipa"] == ""
+
+    # Unregistered language (Chinese): preserves normalized valid IPA.
+    zh_valid = Tutor(
+        _FakeLLMClient({"lemma": "猫", "display": "猫", "gloss": "cat", "ipa": "/mɑʊ/"}),  # type: ignore[arg-type]
+        pair=EN_ZH_PAIR,
+    ).gloss_word(word="猫", sentence="有一只猫。", article_title="")
+    assert zh_valid["ipa"] == "/mɑʊ/"
+
+    # Registered language (English) with OOV word where deterministic_ipa returns None: falls back to normalized_ipa.
+    en_oov = Tutor(
+        _FakeLLMClient({"lemma": "Xyzzyplugh", "display": "Xyzzyplugh", "gloss": "oov", "ipa": "[zɪzi]"}),  # type: ignore[arg-type]
+        pair=get_pair("es-en"),
+    ).gloss_word(word="Xyzzyplugh", sentence="Xyzzyplugh.", article_title="")
+    assert en_oov["ipa"] == "/zɪzi/"
+
+    # Sanity check unused imported pairs remain valid
+    assert EN_ES_PAIR.target.code == "es"
+    assert EN_FR_PAIR.target.code == "fr"
+    assert EN_DE_PAIR.target.code == "de"
