@@ -12,6 +12,7 @@ AR_WORD_PATTERN = r"[\u0621-\u064a\u0671-\u06d3][\u0621-\u064a\u064b-\u065f\u067
 _AR_PROCLITICS = (
     "وبال", "فبال", "وكال", "ولل", "فلل",
     "وال", "بال", "كال", "فال", "لل", "ال",
+    "و", "ب", "ف", "ي",
 )
 
 # Short or invariant words that start with "ال" and should not lose their prefix.
@@ -22,7 +23,7 @@ _AR_PRESERVE_WORDS = (
 # Common Arabic inflectional/pronominal suffixes ordered longest-first.
 _AR_SUFFIXES = (
     "تما", "تكم", "تهم", "تهن", "كما", "هما", "ونا", "ينا", "اتك", "اته", "اتها",
-    "ون", "ين", "ان", "ات", "تم", "تن", "كم", "كن", "هم", "هن", "نا", "ها", "ني",
+    "ون", "ين", "ات", "تم", "تن", "كم", "كن", "هم", "هن", "نا", "ها", "ني",
     "ية", "يا", "وا", "تا", "ة", "ه", "ي", "ك", "ت",
 )
 
