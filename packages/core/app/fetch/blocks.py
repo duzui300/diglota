@@ -8,6 +8,7 @@ from typing import Any
 from ..languages import LanguagePair
 from .dom import _clean_text, _count_source_units
 from .http import MIN_SOURCE_WORDS, FetchError
+from .lang_detect import detect_blocks_language
 
 MAX_HEADING_CHARS = 120
 
@@ -223,10 +224,13 @@ def blocks_from_text(
             code="too_short",
         )
 
+    detected = detect_blocks_language(normalized["blocks"], title=normalized["title"])
+
     return {
         "title": normalized["title"],
         "byline": normalized["byline"],
         "blocks": normalized["blocks"],
         "words": normalized["words"],
         "dropped_citations": 0,
+        "lang": detected.lang if detected is not None else None,
     }
