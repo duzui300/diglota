@@ -182,12 +182,13 @@ def test_fetch_package_import_graph_is_acyclic_and_layered() -> None:
     allowed_deps: dict[str, set[str]] = {
         "dom": set(),
         "http": set(),
-        "blocks": {"dom", "http"},
+        "lang_detect": set(),
+        "blocks": {"dom", "http", "lang_detect"},
         "metadata": {"dom", "http"},
         "jsonld": {"blocks", "dom", "http"},
         "local": {"blocks", "dom", "http"},
-        "readability": {"blocks", "jsonld", "metadata", "dom", "http"},
-        "__init__": {"blocks", "dom", "http", "jsonld", "local", "metadata", "readability"},
+        "readability": {"blocks", "jsonld", "lang_detect", "metadata", "dom", "http"},
+        "__init__": {"blocks", "dom", "http", "jsonld", "lang_detect", "local", "metadata", "readability"},
     }
 
     graph: dict[str, set[str]] = {}

@@ -39,6 +39,7 @@ from .jsonld import _jsonld_types as _jsonld_types
 from .jsonld import _jsonld_url as _jsonld_url
 from .jsonld import _parse_json_ld as _parse_json_ld
 from .jsonld import _rank_jsonld_object as _rank_jsonld_object
+from .lang_detect import resolve_declared_lang
 from .metadata import _BYLINE_RE as _BYLINE_RE
 from .metadata import _DATE_WORDS as _DATE_WORDS
 from .metadata import _diagnose_short_html as _diagnose_short_html
@@ -322,7 +323,7 @@ def extract_article(
     title = _page_title(root, builder.title_text) or json_ld.get("headline")
     byline = _find_byline(root) or json_ld.get("author")
     canonical_url = _find_canonical(root) or json_ld.get("url")
-    lang = _find_lang(root)
+    declared_lang = _find_lang(root, builder.json_ld_blocks)
 
     normalized, warnings = _extract_best_normalized_blocks(
         root, preorder, json_ld, title=title, byline=byline, min_words=min_words, pair=pair
@@ -330,6 +331,8 @@ def extract_article(
     if normalized is None or not normalized["meets_min_words"]:
         words = 0 if normalized is None else normalized["words"]
         raise _diagnose_short_html(html_text, words=words, json_ld=json_ld, builder=builder)
+
+    lang = resolve_declared_lang(declared_lang, normalized["blocks"], title=normalized["title"])
 
     return {
         "title": normalized["title"],
