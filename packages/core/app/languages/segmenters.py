@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import functools
+import os
 import re
+import sqlite3
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 from .scripts import is_pure_kana, script_predicate
@@ -141,36 +146,12 @@ class SameScriptHMMSegmenter:
         object.__setattr__(self, "_all_ambiguous", folded_ambig | (folded_base & folded_target))
         object.__setattr__(self, "_target_only_accents", self.target_accents - self.base_accents)
         object.__setattr__(self, "_base_only_accents", self.base_accents - self.target_accents)
-        object.__setattr__(
-            self,
-            "_target_only_proclitics",
-            tuple(p for p in norm_target_proclitics if p not in base_proclitic_set),
-        )
-        object.__setattr__(
-            self,
-            "_base_only_proclitics",
-            tuple(p for p in norm_base_proclitics if p not in target_proclitic_set),
-        )
-        object.__setattr__(
-            self,
-            "_raw_target_suffixes",
-            tuple(dict.fromkeys(s.lower() for s in self.target_suffixes if s)),
-        )
-        object.__setattr__(
-            self,
-            "_folded_target_suffixes",
-            tuple(dict.fromkeys(fold_text(s) for s in self.target_suffixes if s)),
-        )
-        object.__setattr__(
-            self,
-            "_raw_base_suffixes",
-            tuple(dict.fromkeys(s.lower() for s in self.base_suffixes if s)),
-        )
-        object.__setattr__(
-            self,
-            "_folded_base_suffixes",
-            tuple(dict.fromkeys(fold_text(s) for s in self.base_suffixes if s)),
-        )
+        object.__setattr__(self, "_target_only_proclitics", tuple(p for p in norm_target_proclitics if p not in base_proclitic_set))
+        object.__setattr__(self, "_base_only_proclitics", tuple(p for p in norm_base_proclitics if p not in target_proclitic_set))
+        object.__setattr__(self, "_raw_target_suffixes", tuple(dict.fromkeys(s.lower() for s in self.target_suffixes if s)))
+        object.__setattr__(self, "_folded_target_suffixes", tuple(dict.fromkeys(fold_text(s) for s in self.target_suffixes if s)))
+        object.__setattr__(self, "_raw_base_suffixes", tuple(dict.fromkeys(s.lower() for s in self.base_suffixes if s)))
+        object.__setattr__(self, "_folded_base_suffixes", tuple(dict.fromkeys(fold_text(s) for s in self.base_suffixes if s)))
 
     def word_score(self, word: str) -> float:
         if not word:
@@ -288,10 +269,101 @@ class CrossScriptSegmenter:
         return False
 
 
+_HAN_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]+")
+_HAN_FULL_RE = re.compile(r"^[\u4e00-\u9fff\u3400-\u4dbf]+$")
+
 _ZH_EXCLUSIVE_FUNCTION_CHARS = frozenset(
     "这那没给让从对过呢吗吧啊很我她它还们什么为虽经个哪你觉开说时样现进长见听读买卖车门问间关头风电飞气欢乐爱书饭馆园场铁"
+    "热话语请谢认识记试课谁东马鸟鱼图广发变实经绘续线练终结统总药汉边违运选银杂难颜题类验齿龙樱"
 )
-_SHARED_SINO_JA_WORDS = frozenset({"非常", "自己", "大家", "所以"})
+_JA_EXCLUSIVE_KANJI_CHARS = frozenset(
+    "図館電車駅気語東週飲読買売話聞見長開門問関頭風飛楽愛書飯園場鉄広発変実経絵続線練終結薬漢辺違運選銀雑難顔題類験鳥黒歯竜桜働畑込辻峠枠"
+)
+_SHARED_SINO_JA_WORDS = frozenset({"非常", "自己", "大家", "所以", "今日"})
+
+_ZH_FALLBACK_WORDS: frozenset[str] = frozenset(
+    "今天 明天 昨天 早上 上午 中午 下午 晚上 每天 周末 时间 时候 热茶 早茶 早饭 午饭 晚饭 包子 茶馆 咖啡馆 朋友 老师 学生 公司 "
+    "公园 图书馆 电车 市场 房子 城市 世界 国家 地方 家庭 中国 北京 上海 我们 你们 他们 她们 它们 这里 那里 什么 怎么 为什么 "
+    "哪个 这个 那个 这些 那些 你好 星期 天气 心情 故事 新闻 文章 语言 汉字 词语 句子 工作 学习 生活 问题 开心 散步 看书 喝茶 "
+    "上班 可以 没有 不是 还是 或者 而且 不过 其实 当然 应该 需要 开始 结束 知道 觉得 希望 喜欢 帮助 使用 发展 环境 文化 历史".split()
+)
+_JA_FALLBACK_KANJI_WORDS: frozenset[str] = frozenset(
+    "喫茶店 電車 図書館 会社 天気 日本語 東京駅 東京 週末 駅 朝食 昼食 夕食 病院 銀行 郵便局 地下鉄 新幹線 映画館 美術館 "
+    "友達 仕事 買い物 温泉 神社 景色 季節 写真 雑誌 小説 音楽 映画 約束 準備 練習 経験 説明 質問 返事 連絡 確認 予定 計画 切符".split()
+)
+
+
+def _resolve_han_lexicons_dir() -> str:
+    if env_dir := os.environ.get("DIGLOT_LEXICONS", "").strip():
+        return env_dir
+    if meipass := getattr(sys, "_MEIPASS", None):
+        return str(Path(meipass) / "lexicons")
+    return str(Path(__file__).resolve().parents[4] / "lexicons")
+
+
+@functools.lru_cache(maxsize=8)
+def _load_han_vocabs(lexicons_dir: str) -> tuple[frozenset[str], frozenset[str], frozenset[str], int]:
+    base = Path(lexicons_dir)
+    loaded: dict[str, set[str]] = {"*-zh.db": set(_ZH_FALLBACK_WORDS), "*-ja.db": set(_JA_FALLBACK_KANJI_WORDS)}
+    if base.is_dir():
+        for pattern, bucket in loaded.items():
+            for db_path in sorted(base.glob(pattern)):
+                try:
+                    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+                        for term, lemma in conn.execute("SELECT term, lemma FROM entries"):
+                            for cand in (term, lemma):
+                                if cand and len(cand) >= 2 and _HAN_FULL_RE.match(cand):
+                                    bucket.add(cand)
+                except sqlite3.Error:
+                    continue
+    zh_all, ja_all = loaded["*-zh.db"], loaded["*-ja.db"]
+    shared = (zh_all & ja_all) | _SHARED_SINO_JA_WORDS
+    split_vocab = frozenset(zh_all | ja_all)
+    return frozenset(zh_all - shared), frozenset(ja_all - shared), split_vocab, max((len(w) for w in split_vocab), default=1)
+
+
+def split_han_run(run: str) -> list[str]:
+    """Split a contiguous pure-Han run into lexical sub-units using bundled CJK lexicons."""
+    if len(run) <= 1:
+        return [run] if run else []
+    _zh_ex, _ja_ex, vocab, max_len = _load_han_vocabs(_resolve_han_lexicons_dir())
+    if run in vocab:
+        return [run]
+    fwd: list[str] = []
+    i, n = 0, len(run)
+    while i < n:
+        match = next((run[i:j] for j in range(min(n, i + max_len), i + 1, -1) if run[i:j] in vocab), "")
+        fwd.append(match or run[i])
+        i += len(match) if match else 1
+    bwd: list[str] = []
+    j = n
+    while j > 0:
+        match = next((run[k:j] for k in range(max(0, j - max_len), j - 1) if run[k:j] in vocab), "")
+        bwd.append(match or run[j - 1])
+        j -= len(match) if match else 1
+    bwd.reverse()
+    if fwd == bwd:
+        return fwd
+    if len(fwd) != len(bwd):
+        return fwd if len(fwd) < len(bwd) else bwd
+    return fwd if sum(len(t) == 1 for t in fwd) < sum(len(t) == 1 for t in bwd) else bwd
+
+
+def split_han_unit(part: str) -> list[str]:
+    """Split a kana-free Han unit into lexical sub-units while preserving edge punctuation."""
+    if not part or any(is_pure_kana(ch) for ch in part):
+        return [part] if part else []
+    is_cjk = script_predicate("cjk")
+    start = next((idx for idx, ch in enumerate(part) if is_cjk(ch)), len(part))
+    end = len(part) - next((idx for idx, ch in enumerate(reversed(part)) if is_cjk(ch)), len(part))
+    core = part[start:end]
+    if len(core) <= 1 or not all(is_cjk(ch) for ch in core):
+        return [part]
+    pieces = split_han_run(core)
+    if len(pieces) <= 1:
+        return [part]
+    pieces[0], pieces[-1] = part[:start] + pieces[0], pieces[-1] + part[end:]
+    return pieces
 
 
 @dataclass(frozen=True)
@@ -303,7 +375,7 @@ class HanOverlapSegmenter:
     base_script: str
     target_script: str
     zh_words: frozenset[str] = frozenset()
-    switch_penalty: float = 1.8
+    switch_penalty: float = 1.2
     punctuated_switch: float = 0.35
 
     _zh_single_chars: frozenset[str] = field(init=False, repr=False, compare=False)
@@ -334,15 +406,23 @@ class HanOverlapSegmenter:
         if any(is_pure_kana(ch) for ch in word):
             return -2.5 * zh_sign
         is_cjk = script_predicate("cjk")
-        han_count = sum(1 for ch in word if is_cjk(ch))
-        if han_count == 0:
+        han_core = "".join(ch for ch in word if is_cjk(ch))
+        if not han_core:
             return 0.0
-        if any(mw in word for mw in self._zh_multi_words):
+        zh_exclusive, ja_exclusive, _, _ = _load_han_vocabs(_resolve_han_lexicons_dir())
+        if han_core in ja_exclusive:
+            return -2.0 * zh_sign
+        if han_core in zh_exclusive:
             return 2.0 * zh_sign
-        if any(ch in self._zh_exclusive_chars for ch in word):
-            return 1.8 * zh_sign
-        zh_hits = sum(1 for ch in word if ch in self._zh_single_chars)
-        if zh_hits >= 2 and han_count >= 3:
+        if han_core in _SHARED_SINO_JA_WORDS:
+            return 0.0
+        has_zh = any(ch in self._zh_exclusive_chars for ch in han_core)
+        has_ja = any(ch in _JA_EXCLUSIVE_KANJI_CHARS for ch in han_core)
+        if has_zh != has_ja:
+            return (1.8 if has_zh else -1.8) * zh_sign
+        if any(mw in han_core for mw in self._zh_multi_words):
+            return 2.0 * zh_sign
+        if len(han_core) >= 3 and sum(ch in self._zh_single_chars for ch in han_core) >= 2:
             return 0.8 * zh_sign
         return 0.0
 
@@ -356,19 +436,13 @@ class HanOverlapSegmenter:
         target_enter: Sequence[bool] | None = None,
     ) -> list[int]:
         return viterbi_decode(
-            scores,
-            weights=weights,
-            switch_penalty=self.switch_penalty,
-            soft_break=soft_break,
-            punctuated_switch=self.punctuated_switch,
-            base_return=base_return,
-            target_enter=target_enter,
+            scores, weights=weights, switch_penalty=self.switch_penalty,
+            soft_break=soft_break, punctuated_switch=self.punctuated_switch,
+            base_return=base_return, target_enter=target_enter,
         )
 
     def has_target_language(self, text: str) -> bool:
         src = text or ""
-        if self.target_script == "kana":
-            return any(is_pure_kana(ch) for ch in src)
-        if any(is_pure_kana(ch) for ch in src):
-            return False
-        return self.word_score(src) > 0.5
+        if self.target_script == "kana" and any(is_pure_kana(ch) for ch in src):
+            return True
+        return any(self.word_score(p) > 0.5 for run in _HAN_RUN_RE.findall(src) for p in split_han_run(run))
