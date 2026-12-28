@@ -104,6 +104,46 @@ PAIR_COVERAGE_MINIMUMS: dict[str, dict[str, frozenset[str]]] = {
     "zh-ja": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
     "ko-zh": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
     "zh-ko": {"levels": COMPOSED_CEFR_LEVELS, "shelves": COMPOSED_MIN_SHELVES, "registers": COMPOSED_REGISTERS},
+    "en-it": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "en-pt": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "en-ru": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "en-ar": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "it-en": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "pt-en": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "ru-en": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
+    "ar-en": {
+        "levels": STARTER_CEFR_LEVELS,
+        "shelves": frozenset({"gentle", "steady", "immersion"}),
+        "registers": frozenset({"conversation", "fiction", "essay"}),
+    },
 }
 
 _FRONT_FIELD_RE = re.compile(r"^\s*[-*]\s+\*\*([^*]+?)\*\*\s*(.*)$")

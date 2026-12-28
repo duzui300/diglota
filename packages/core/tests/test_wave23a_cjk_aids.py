@@ -34,8 +34,8 @@ def test_rebuilt_ja_and_zh_dbs_have_complete_readings_and_exclude_kana_only() ->
     lexicons_dir = ROOT / "lexicons"
     ja_dbs = sorted(lexicons_dir.glob("*-ja.db"))
     zh_dbs = sorted(lexicons_dir.glob("*-zh.db"))
-    assert len(ja_dbs) == 6
-    assert len(zh_dbs) == 6
+    assert len(ja_dbs) == 10
+    assert len(zh_dbs) == 10
 
     expected_ja_readings = {
         "上": "うえ",
@@ -81,7 +81,7 @@ def test_rebuilt_ja_and_zh_dbs_have_complete_readings_and_exclude_kana_only() ->
 def test_rebuilt_ko_dbs_share_hanja_and_exclude_native_korean() -> None:
     lexicons_dir = ROOT / "lexicons"
     ko_dbs = sorted(lexicons_dir.glob("*-ko.db"))
-    assert len(ko_dbs) == 6
+    assert len(ko_dbs) == 10
 
     for db in ko_dbs:
         with sqlite3.connect(str(db)) as conn:
