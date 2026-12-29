@@ -108,6 +108,7 @@ export function createPopupFeedback({
     if (!errEl) return;
     errEl.textContent = message;
     errEl.hidden = false;
+    announceNow(message, { politeness: 'assertive' });
   }
 
   function clearSubmitError({ fieldEl = null } = {}) {
@@ -130,6 +131,7 @@ export function createPopupFeedback({
     if (!errEl) return;
     errEl.textContent = message;
     errEl.hidden = false;
+    announceNow(message, { politeness: 'assertive' });
   }
 
   function clearJobsError({ includeFallback = true } = {}) {

@@ -73,7 +73,7 @@ def require_tutor() -> App:
     if application.tutor is None:
         raise HTTPException(
             503,
-            "the tutor is not configured; set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL",
+            "the tutor is not configured; set a default model in Settings",
         )
     return application
 

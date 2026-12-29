@@ -8,6 +8,7 @@ import { createPopupJobsController } from '../../packages/extension/lib/popup-jo
 import { createPopupPairController } from '../../packages/extension/lib/popup-pair.js';
 import { createPopupCaptureController } from '../../packages/extension/lib/popup-capture.js';
 import { createPopupStore, POPUP_EVENTS } from '../../packages/extension/lib/popup-store.js';
+import { isFocusLost, isFocusWithin } from '../../packages/extension/lib/contracts.js';
 
 function makeEl(tag = 'div', opts = {}) {
   const attrs = new Map(Object.entries(opts.attrs || {}));
@@ -619,5 +620,124 @@ describe('Async focus preservation & Import Modal dual pair picker', () => {
       globalThis.window = prevWin;
       globalThis.fetch = prevFetch;
     }
+  });
+
+  it('evaluates isFocusLost accurately and preserves tab-away focus during Clipper pair switches', async () => {
+    const body = makeEl('body');
+    const html = makeEl('html');
+    const doc = { activeElement: null, body, documentElement: html };
+    assert.equal(isFocusLost(doc), true, 'null activeElement is lost');
+    doc.activeElement = body;
+    assert.equal(isFocusLost(doc), true, 'document.body is lost');
+    doc.activeElement = html;
+    assert.equal(isFocusLost(doc), true, 'documentElement is lost');
+
+    const detached = makeEl('button', { doc });
+    detached.isConnected = false;
+    doc.activeElement = detached;
+    assert.equal(isFocusLost(doc), true, 'disconnected node is lost');
+
+    const hiddenParent = makeEl('div', { hidden: true, doc });
+    const hiddenChild = makeEl('button', { doc });
+    hiddenParent.appendChild(hiddenChild);
+    doc.activeElement = hiddenChild;
+    assert.equal(isFocusLost(doc), true, 'node inside hidden ancestor is lost');
+
+    const clipTitle = makeEl('input', { id: 'clip-title', doc });
+    const baseSelect = makeEl('select', { id: 'clip-pair-base', value: 'en', dataset: { current: 'en' }, doc });
+    const targetSelect = makeEl('select', { id: 'clip-pair-target', value: 'es', dataset: { current: 'es' }, doc });
+    const swapBtn = makeEl('button', { id: 'clip-pair-swap', doc });
+    const pairRow = makeEl('div', { id: 'clip-pair-row', doc });
+    const mismatchBox = makeEl('div', { id: 'clip-lang-mismatch', doc });
+    const submitError = makeEl('p', { id: 'submit-error', hidden: true, doc });
+    const otherControl = makeEl('button', { id: 'btn-options', doc });
+    doc.activeElement = otherControl;
+    assert.equal(isFocusLost(doc), false, 'visible connected control is not lost');
+
+    const byId = new Map([
+      ['#clip-title', clipTitle],
+      ['#clip-pair-base', baseSelect],
+      ['#clip-pair-target', targetSelect],
+      ['#clip-pair-swap', swapBtn],
+      ['#clip-pair-row', pairRow],
+      ['#clip-lang-mismatch', mismatchBox],
+      ['#submit-error', submitError],
+      ['#btn-options', otherControl],
+    ]);
+    doc.querySelector = (sel) => byId.get(sel) || null;
+    doc.querySelectorAll = () => [];
+
+    let releasePair = null;
+    let shouldFail = false;
+    const store = createPopupStore();
+    store.setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      status: {
+        active_pair: 'en-es',
+        language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+        profiles: [{ code: 'en', name: 'English' }, { code: 'es', name: 'Spanish' }, { code: 'fr', name: 'French' }],
+        weave_ready: true,
+      },
+      api: async (endpoint) => {
+        if (endpoint === '/api/import/pair') {
+          if (releasePair === 'HOLD') {
+            await new Promise((resolve) => { releasePair = resolve; });
+          }
+          if (shouldFail) throw new Error('pair switch failed');
+          return {
+            active_pair: 'en-fr',
+            language: { base: { code: 'en', name: 'English' }, target: { code: 'fr', name: 'French' } },
+            options: { default_level: 'B1', levels: [{ code: 'B1', name: 'B1', suggested_ratio: 0.35 }], amounts: [], weaves: [] },
+          };
+        }
+        return {};
+      },
+    });
+    store.setMode('edit');
+
+    const moveFocusIfLost = (sourceEl, fallbacks) => {
+      if (!isFocusWithin(doc, sourceEl) && !isFocusLost(doc)) return false;
+      for (const fn of fallbacks) {
+        const el = typeof fn === 'function' ? fn() : fn;
+        if (el && !el.hidden && !el.disabled && el.isConnected !== false && !el.closest?.('[hidden]') && typeof el.focus === 'function') {
+          el.focus();
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const pairCtrl = createPopupPairController({ store, doc, moveFocusIfLost });
+
+    // 1. User triggers pair switch from targetSelect, then tabs to otherControl while in flight -> focus stays on otherControl
+    targetSelect.focus();
+    releasePair = 'HOLD';
+    const switchPromise = pairCtrl.handlePairChange('en-fr', { source: 'target' });
+    await Promise.resolve();
+    otherControl.focus();
+    releasePair();
+    await switchPromise;
+    assert.equal(doc.activeElement, otherControl, 'tab-away focus must be preserved when pair switch succeeds');
+
+    // 2. Same on pair switch error -> focus stays on otherControl
+    shouldFail = true;
+    targetSelect.focus();
+    releasePair = 'HOLD';
+    const failPromise = pairCtrl.handlePairChange('en-es', { source: 'target' });
+    await Promise.resolve();
+    otherControl.focus();
+    releasePair();
+    await failPromise;
+    assert.equal(doc.activeElement, otherControl, 'tab-away focus must be preserved when pair switch fails');
+
+    // 3. Mismatch switch in edit mode: staying on mismatch button moves focus to #clip-title when mismatch box hides
+    shouldFail = false;
+    const mismatchBtn = makeEl('button', { dataset: { switchPair: 'en-fr' }, doc });
+    mismatchBox.appendChild(mismatchBtn);
+    mismatchBox.hidden = false;
+    mismatchBtn.focus();
+    await pairCtrl.handlePairChange('en-fr', { source: 'mismatch' });
+    assert.equal(mismatchBox.hidden, true);
+    assert.equal(doc.activeElement, clipTitle, 'staying on hidden mismatch button should recover focus to #clip-title');
   });
 });

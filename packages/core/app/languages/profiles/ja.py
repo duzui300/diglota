@@ -374,6 +374,17 @@ JA_PROFILE = LanguageProfile(
             applies_to="both",
             modes=("adaptive", "all", "off"),
             prompt_hint="hiragana reading for kanji words (e.g. {市場|いちば})",
+            prompt_rule=(
+                "- For Japanese kanji words (in either base or target text), attach inline hiragana "
+                "furigana using {kanji|kana} syntax (e.g. {市場|いちば}, {商店街|しょうてんがい}). "
+                "Do not annotate pure kana or Latin words."
+            ),
+            card_field="reading",
+            card_label="Reading (furigana)",
+            card_placeholder="Reading (hiragana, pinyin…)",
+            hydrate_script_pattern=r"[\u4e00-\u9fff\u3400-\u4dbf\u3005]",
+            split_trailing_okurigana=True,
+            aid_script_pattern=r"[\u3040-\u309f\u30a0-\u30ff]",
         ),
     ),
     tokenizer=japanese_tokenize,

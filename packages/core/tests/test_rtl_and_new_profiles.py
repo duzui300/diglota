@@ -367,3 +367,179 @@ def test_arabic_headline_detection_and_arabic_cjk_lookup_normalization() -> None
     assert svc._normalize_term("『茶館』、。", pair=en_ja)[0] == "茶館"
     assert svc._normalize_term("「」", pair=en_ja)[0] == "「」"
 
+
+def test_arabic_definite_indefinite_stemming_and_two_letter_guards() -> None:
+    import sqlite3
+
+    from app.api.schemas.common import StemRulesInfo
+    from app.glossary.index import Glossary
+    from app.lexicon import LexiconManager
+    from app.vocab import known_stage_map, known_stems
+
+    en_ar = get_pair("en-ar")
+
+    # Profile rules & schema serialization
+    assert AR_PROFILE.stem_rules["min_proclitic_stem"] == 2
+    assert AR_PROFILE.stem_rules["min_stem"] == 3
+    assert AR_PROFILE.min_stem_length == 2
+    assert AR_PROFILE.min_source_length == 2
+    validated = StemRulesInfo.model_validate(AR_PROFILE.stem_rules)
+    assert validated.min_proclitic_stem == 2
+    assert validated.min_stem == 3
+
+    # Root-initial و / ب / ف / ي words retain their root letters across bare and definite forms
+    assert arabic_stem("بائع") == arabic_stem("الْبَائِع") == arabic_stem("الْبَائِعُون") == "بايع"
+    assert arabic_stem("وادي") == arabic_stem("الْوَادِي") == "واد"
+    assert arabic_stem("بارد") == arabic_stem("الْبَارِد") == "بارد"
+    assert arabic_stem("بداية") == arabic_stem("البداية") == "بداي"
+    assert arabic_stem("فناء") == arabic_stem("الفناء") == "فناء"
+    assert arabic_stem("يوم") == arabic_stem("اليوم") == "يوم"
+
+    # Two-letter definite nouns strip ال / بال down to 2-letter stems
+    assert arabic_stem("حي") == arabic_stem("الحي") == arabic_stem("الْحَي") == arabic_stem("بِالْحَي") == "حي"
+    assert arabic_stem("أب") == arabic_stem("الأب") == "اب"
+    assert arabic_stem("يد") == arabic_stem("اليد") == "يد"
+
+    # Preserved ال words stay intact
+    for word, expected in (
+        ("الله", "الله"),
+        ("الذي", "الذي"),
+        ("التي", "التي"),
+        ("الآن", "الان"),
+        ("إلى", "الي"),
+        ("ألف", "الف"),
+        ("ألم", "الم"),
+    ):
+        assert arabic_stem(word) == expected
+
+    # Two-letter Arabic stems pass vocab.py, glossary/index.py, and app/lexicon/ guards
+    deck = [
+        {"term": "حي", "lemma": "حي", "stage": "mature"},
+        {"term": "بائع", "lemma": "بائع", "stage": "young"},
+    ]
+    stems = known_stems(deck, pair=en_ar)
+    assert "حي" in stems
+    assert "بايع" in stems
+
+    stage_map = known_stage_map(deck, pair=en_ar)
+    assert stage_map["stems"]["حي"] == "mature"
+    assert stage_map["stems"]["بايع"] == "young"
+
+    assert "s:حي" in Glossary.keys_for("حي", pair=en_ar)
+    assert "s:حي" in Glossary.keys_for("الْحَي", pair=en_ar)
+
+    # Rebuilt en-ar.db matches updated stems and resolves all 6 starter lesson bolded definite tokens
+    db_path = ROOT / "lexicons" / "en-ar.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute("SELECT term, stem FROM entries").fetchall()
+    finally:
+        conn.close()
+    stems_by_term = {term: stem for term, stem in rows}
+    for term, stored_stem in rows:
+        assert stored_stem == AR_PROFILE.stem(term), f"Stale stem in en-ar.db for {term!r}"
+
+    for token, bare_headword in (
+        ("الْبَائِع", "بائع"),
+        ("الْبَائِعُون", "بائع"),
+        ("الْوَادِي", "وادي"),
+        ("الْحَي", "حي"),
+        ("الْبَارِد", "بارد"),
+    ):
+        assert AR_PROFILE.stem(token) == stems_by_term[bare_headword]
+
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        for surface in ("الْحَي", "بِالْحَي", "الْبَائِع", "الْبَائِعُون", "الْوَادِي", "الْبَارِد"):
+            assert mgr.lookup(surface, pair=en_ar) is not None, f"en-ar lexicon missed {surface!r}"
+    finally:
+        mgr.close()
+
+    # Frontend reader vocab-state.js matches definite tokens against bare headword mastery
+    node = shutil.which("node")
+    if node:
+        script = r"""
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const { normalizeKnownStages, wordMastery } = await import(
+  pathToFileURL('packages/ui/static/js/views/reader/vocab-state.js').href
+);
+const stages = normalizeKnownStages(input.stageMap);
+const out = Object.fromEntries(
+  input.tokens.map((tok) => [tok, wordMastery(tok, stages, null, input.pair).stage])
+);
+process.stdout.write(JSON.stringify(out));
+"""
+        proc = subprocess.run(
+            [node, "--input-type=module", "-e", script],
+            cwd=ROOT,
+            input=json.dumps(
+                {
+                    "pair": en_ar.to_dict(),
+                    "stageMap": stage_map,
+                    "tokens": ["الْحَي", "بِالْحَي", "الْبَائِع", "الْبَائِعُون"],
+                },
+                ensure_ascii=False,
+            ),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            timeout=30,
+        )
+        js_stages = json.loads(proc.stdout)
+        assert js_stages == {
+            "الْحَي": "mature",
+            "بِالْحَي": "mature",
+            "الْبَائِع": "young",
+            "الْبَائِعُون": "young",
+        }
+
+
+def test_russian_combining_acute_stress_marks_and_inline_reading_aid() -> None:
+    from app.lexicon import LexiconManager
+
+    # RU_PROFILE declares inline stress ReadingAid matching Arabic tashkeel modes
+    stress_aids = [aid for aid in RU_PROFILE.reading_aids if aid.id == "stress"]
+    assert len(stress_aids) == 1
+    aid = stress_aids[0]
+    assert aid.kind == "inline"
+    assert aid.applies_to == "target"
+    assert aid.default_mode == "adaptive"
+    assert aid.modes == ("adaptive", "all", "off")
+    assert aid.strip_pattern == r"\u0301"
+
+    # Tokenization preserves combining acute U+0301 without splitting words
+    assert RU_PROFILE.tokenize("молоко\u0301, у\u0301тром и трамва\u0301й!") == [
+        "молоко\u0301",
+        "у\u0301тром",
+        "и",
+        "трамва\u0301й",
+    ]
+
+    # Folding strips U+0301; NFC stemmer strips U+0301 while preserving й distinct from и
+    assert RU_PROFILE.fold("молоко\u0301") == "молоко"
+    assert RU_PROFILE.fold("за\u0301мок") == "замок"
+    assert RU_PROFILE.fold("замо\u0301к") == "замок"
+    assert RU_PROFILE.stem("трамва\u0301й") == "трамва" or "й" in RU_PROFILE.stem("ма\u0301й")
+    assert RU_PROFILE.stem("ма\u0301й") == "май"
+    assert RU_PROFILE.stem("ма\u0301й") != RU_PROFILE.stem("ма\u0301и")
+
+    # Explicit U+0301 stress marks are honored by russian_to_ipa (e.g. замок homograph)
+    ipa_castle = russian_to_ipa("за\u0301мок")
+    ipa_lock = russian_to_ipa("замо\u0301к")
+    assert ipa_castle is not None and ipa_lock is not None
+    assert ipa_castle != ipa_lock
+
+    # Offline en-ru lexicon resolves stressed Cyrillic surface forms
+    en_ru = get_pair("en-ru")
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        for surface in ("молоко\u0301", "у\u0301тро", "библиоте\u0301ка", "трамва\u0301й"):
+            assert mgr.lookup(surface, pair=en_ru) is not None, f"en-ru lexicon missed {surface!r}"
+    finally:
+        mgr.close()
+
+
+

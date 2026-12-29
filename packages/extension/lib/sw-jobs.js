@@ -147,15 +147,39 @@ export function createSwJobsManager({
     });
   }
 
-  function dismissJob(jobId) {
-    return enqueueStorageOp(async () => {
-      const jobs = await getStoredJobs();
+  async function dismissJob(jobId, messageBaseUrl) {
+    const { saved, baseUrl } = await enqueueStorageOp(async () => {
+      const data = await readStorage([
+        STORAGE_KEYS.jobs,
+        STORAGE_KEYS.lastBaseUrl,
+        STORAGE_KEYS.serverUrl,
+      ]);
+      const jobs = Array.isArray(data[STORAGE_KEYS.jobs]) ? data[STORAGE_KEYS.jobs] : [];
+      const job = jobs.find((item) => item.id === jobId);
+      const resolvedBaseUrl = normalizeServerUrlImpl(job?.baseUrl)
+        || normalizeServerUrlImpl(messageBaseUrl)
+        || normalizeServerUrlImpl(data[STORAGE_KEYS.lastBaseUrl])
+        || normalizeServerUrlImpl(data[STORAGE_KEYS.serverUrl])
+        || '';
       const filtered = jobs.filter((item) => item.id !== jobId);
-      const saved = await saveStoredJobs(filtered);
-      await syncAlarm(saved);
-      await updateBadge(saved);
-      return saved;
+      const nextSaved = await saveStoredJobs(filtered);
+      await syncAlarm(nextSaved);
+      await updateBadge(nextSaved);
+      return { saved: nextSaved, baseUrl: resolvedBaseUrl };
     });
+
+    if (baseUrl && jobId) {
+      const client = createApiClientImpl({ baseUrl });
+      try {
+        await client(`/api/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+      } catch (err) {
+        if (!err || err.status !== 404) {
+          logWarnImpl('sw', 'Background job dismiss request failed', err, { jobId });
+        }
+      }
+    }
+
+    return saved;
   }
 
   function clearBadge() {

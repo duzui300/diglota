@@ -181,6 +181,14 @@ describe('packages/extension/lib/popup-store.js', () => {
     store.emit(POPUP_EVENTS.INSPECT_NEEDED, { reason: 'after-unsub' });
     assert.equal(received.length, 1);
 
+    // DUPLICATE_CLEARED event channel
+    assert.equal(POPUP_EVENTS.DUPLICATE_CLEARED, 'duplicateCleared');
+    let dupClearedCount = 0;
+    const unsubDup = store.on(POPUP_EVENTS.DUPLICATE_CLEARED, () => { dupClearedCount += 1; });
+    store.emit(POPUP_EVENTS.DUPLICATE_CLEARED);
+    assert.equal(dupClearedCount, 1);
+    unsubDup();
+
     // Compatible state facade delegates reads and writes
     const facade = store.createStateFacade();
     facade.mode = 'edit';
@@ -394,7 +402,10 @@ describe('Extension popup modularization invariants', () => {
     const popupControllers = [
       'popup.js',
       'lib/popup-capture.js',
+      'lib/popup-capture-view.js',
+      'lib/popup-capture-request.js',
       'lib/popup-pair.js',
+      'lib/popup-pair-helpers.js',
       'lib/popup-jobs.js',
       'lib/popup-submit.js',
     ];
@@ -407,15 +418,46 @@ describe('Extension popup modularization invariants', () => {
     assert.equal(feedbackSrc.includes('#submit-error'), true);
     assert.equal(feedbackSrc.includes('#jobs-error'), true);
 
+    // 1b. Only lib/popup-capture-view.js queries or mutates #clip-warnings and .clip-duplicate-notice
+    const nonWarningOwners = [
+      'popup.js',
+      'lib/popup-capture.js',
+      'lib/popup-capture-request.js',
+      'lib/popup-pair.js',
+      'lib/popup-pair-helpers.js',
+      'lib/popup-jobs.js',
+      'lib/popup-submit.js',
+      'lib/popup-feedback.js',
+      'lib/popup-store.js',
+    ];
+    for (const rel of nonWarningOwners) {
+      const src = fs.readFileSync(path.join(extRoot, rel), 'utf8');
+      assert.equal(src.includes('#clip-warnings'), false, `${rel} must not reference #clip-warnings directly`);
+      assert.equal(src.includes('.clip-duplicate-notice'), false, `${rel} must not reference .clip-duplicate-notice directly`);
+      assert.equal(src.includes('clip-duplicate-notice'), false, `${rel} must not reference clip-duplicate-notice directly`);
+    }
+    const captureViewSrc = fs.readFileSync(path.join(extRoot, 'lib/popup-capture-view.js'), 'utf8');
+    assert.equal(captureViewSrc.includes('#clip-warnings'), true);
+    assert.equal(captureViewSrc.includes('clip-duplicate-notice'), true);
+
     // 2. popup.js declares pairCtrl and captureCtrl with no forward reference to captureCtrl
     const popupSrc = fs.readFileSync(path.join(extRoot, 'popup.js'), 'utf8');
     const captureDeclIdx = popupSrc.indexOf('const captureCtrl = createPopupCaptureController');
     assert.ok(captureDeclIdx > 0, 'popup.js must declare captureCtrl');
     const beforeCaptureDecl = popupSrc.slice(0, captureDeclIdx);
     assert.equal(beforeCaptureDecl.includes('captureCtrl.'), false, 'popup.js must not reference captureCtrl before declaration');
+    assert.match(popupSrc, /POPUP_EVENTS\.DUPLICATE_CLEARED/);
 
     // 3. No popup sub-controller mutates raw state.* fields
-    for (const rel of ['lib/popup-capture.js', 'lib/popup-pair.js', 'lib/popup-jobs.js', 'lib/popup-submit.js']) {
+    for (const rel of [
+      'lib/popup-capture.js',
+      'lib/popup-capture-view.js',
+      'lib/popup-capture-request.js',
+      'lib/popup-pair.js',
+      'lib/popup-pair-helpers.js',
+      'lib/popup-jobs.js',
+      'lib/popup-submit.js',
+    ]) {
       const src = fs.readFileSync(path.join(extRoot, rel), 'utf8');
       assert.equal(/\bstate\.\w+/.test(src), false, `${rel} must use store methods instead of raw state.* access`);
     }

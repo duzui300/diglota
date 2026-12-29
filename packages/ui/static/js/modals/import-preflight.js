@@ -39,15 +39,15 @@ export function renderPreflightResult(
   inspected,
   { silent = false, onSwitchPair = null, host: explicitHost = null } = {},
 ) {
-  const host = explicitHost || preflightHostFor(mode);
-  if (!host) return;
   const model = buildPreflightResultModel(inspected, {
     activePair: getLanguagePair(),
     supportedPairs: getAllSupportedPairs(),
   });
+  const host = explicitHost || preflightHostFor(mode);
+  if (!host) return model;
   if (!model) {
     host.innerHTML = '';
-    return;
+    return null;
   }
   host.hidden = false;
   host.innerHTML = model.html;
@@ -55,6 +55,7 @@ export function renderPreflightResult(
     announce(model.announcement, { politeness: 'polite' });
   }
   bindPreflightResultActions(host, onSwitchPair);
+  return model;
 }
 
 export function renderPreflightError(
@@ -231,9 +232,13 @@ export function createPreflightRunner({
         body: buildInspectRequestBody(inputs),
       });
       if (seq !== runner.seq) return null;
+      const model = renderPreflightResult(mode, inspected, {
+        silent: fromSubmit,
+        onSwitchPair,
+        host: preflightHostFor(mode, els),
+      });
       preflightState.lastKey = buildPreflightCacheKey(inputs);
-      preflightState.lastData = { mode, inspected };
-      renderPreflightResult(mode, inspected, { onSwitchPair, host: preflightHostFor(mode, els) });
+      preflightState.lastData = { mode, inspected, model };
       return inspected;
     } catch (err) {
       if (err?.name === 'AbortError' || seq !== runner.seq) return null;

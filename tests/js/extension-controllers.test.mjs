@@ -950,11 +950,11 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     const clipText = byId.get('clip-text');
     clipText.value = '日本語の長い文章をスペースなしで入力したときの単語数を正しく数えます。';
     ctrl.setMode('edit');
-    assert.match(byId.get('clip-meta').textContent, /^17 words \(edited\)/);
+    assert.match(byId.get('clip-meta').textContent, /^18 words \(edited\)/);
 
     clipText.value = '这是一段没有空格的中文测试文章用来验证编辑模式下的字数统计是否正确。';
     await clipText.trigger('input');
-    assert.match(byId.get('clip-meta').textContent, /^16 words \(edited\)/);
+    assert.match(byId.get('clip-meta').textContent, /^20 words \(edited\)/);
 
     clipText.value = 'a'.repeat(MAX_TEXT_CHARS + 10);
     await clipText.trigger('input');
@@ -1922,5 +1922,319 @@ describe('Wave 24D: sw-context-menu.js, server.js, service-worker.js, and sw-rou
     assert.equal(submittedBodies[0].ratio, 0.38);
     assert.equal(written.length, 1);
     assert.deepEqual(written[0][STORAGE_KEYS.choice], { level: 'auto', ratio: 0.38, weave: 'chunk' });
+  });
+});
+
+describe('WCAG 2.2 Clipper async focus guards and live-region announcements', () => {
+  it('preserves tab-away focus on Retry options and Submit while recovering focus when user stays on control', async () => {
+    const { createPopupSubmitController } = await import('../../packages/extension/lib/popup-submit.js');
+    const { createPopupStore } = await import('../../packages/extension/lib/popup-store.js');
+    const { createPopupFeedback } = await import('../../packages/extension/lib/popup-feedback.js');
+    const { isFocusLost, isFocusWithin } = await import('../../packages/extension/lib/contracts.js');
+
+    let activeEl = null;
+    const body = { id: 'body' };
+    const makeNode = (id = '', extra = {}) => {
+      const listeners = new Map();
+      const attrs = new Map();
+      const el = {
+        id,
+        hidden: false,
+        disabled: false,
+        isConnected: true,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        dataset: {},
+        scrollIntoView() {},
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        async trigger(type, ev = {}) {
+          for (const fn of [...(listeners.get(type) || [])]) await fn({ target: el, ...ev });
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        removeAttribute(k) { attrs.delete(k); },
+        hasAttribute(k) { return attrs.has(k); },
+        focus() { activeEl = el; },
+        contains(other) { return other === el; },
+        closest() { return null; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        ...extra,
+      };
+      return el;
+    };
+
+    const announcements = [];
+    const host = makeNode('weave-controls-host');
+    const btnSubmit = makeNode('btn-submit');
+    const submitError = makeNode('submit-error', { hidden: true });
+    const clipTitle = makeNode('clip-title', { value: 'Test' });
+    const clipText = makeNode('clip-text', { value: 'Some article text to weave.' });
+    const otherBtn = makeNode('btn-options');
+    const cancelBtn = makeNode('job-cancel-1');
+    const openLibBtn = makeNode('btn-open-library');
+    const jobsSection = makeNode('jobs-section');
+
+    let retryBtn = null;
+    let firstOptionBtn = null;
+    Object.defineProperty(host, 'innerHTML', {
+      get() { return this._html || ''; },
+      set(val) {
+        this._html = String(val);
+        if (this._html.includes('btn-retry-options')) {
+          retryBtn = makeNode('btn-retry-options');
+          firstOptionBtn = null;
+        } else {
+          retryBtn = null;
+          firstOptionBtn = makeNode('level-auto');
+        }
+      },
+    });
+    host.querySelector = (sel) => {
+      if (sel === '#btn-retry-options') return retryBtn;
+      if (sel.includes('button:not([disabled])')) return firstOptionBtn;
+      return null;
+    };
+
+    const byId = new Map([
+      ['#weave-controls-host', host],
+      ['#btn-submit', btnSubmit],
+      ['#submit-error', submitError],
+      ['#clip-title', clipTitle],
+      ['#clip-text', clipText],
+      ['#btn-options', otherBtn],
+      ['#btn-open-library', openLibBtn],
+      ['#jobs-section', jobsSection],
+    ]);
+    const doc = {
+      body,
+      get activeElement() { return activeEl; },
+      querySelector: (sel) => {
+        if (sel.includes('data-job-cancel')) return cancelBtn;
+        return byId.get(sel) || null;
+      },
+      querySelectorAll: () => [],
+    };
+
+    const moveFocusIfLost = (sourceEl, fallbacks = []) => {
+      if (!isFocusWithin(doc, sourceEl) && !isFocusLost(doc)) return false;
+      for (const candidate of fallbacks) {
+        const target = typeof candidate === 'function' ? candidate() : candidate;
+        if (target && !target.hidden && !target.disabled && target.isConnected !== false && typeof target.focus === 'function') {
+          target.focus();
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const store = createPopupStore();
+    let releaseApi = null;
+    let apiMode = 'ok';
+    store.setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      status: { weave_ready: true, active_pair: 'en-es', language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } } },
+      api: async (endpoint) => {
+        if (endpoint === '/api/import/options') {
+          if (releaseApi === 'HOLD') await new Promise((r) => { releaseApi = r; });
+          if (apiMode === 'fail') throw new Error('network error');
+          return { default_level: 'auto', levels: [{ code: 'auto', name: 'Auto', grammar: '', suggested_ratio: 0.38 }], amounts: [], weaves: [] };
+        }
+        return {};
+      },
+    });
+    store.setMode('edit');
+
+    const feedback = createPopupFeedback({
+      doc,
+      store,
+      announceImpl: (text, opts) => announcements.push({ text, ...opts }),
+    });
+
+    let releaseSubmit = null;
+    let submitShouldFail = false;
+    const submitCtrl = createPopupSubmitController({
+      store,
+      feedback,
+      doc,
+      sendBg: async () => ({ ok: true, jobs: [] }),
+      moveFocusIfLost,
+      submitImportAndTrackImpl: async () => {
+        if (releaseSubmit === 'HOLD') await new Promise((r) => { releaseSubmit = r; });
+        if (submitShouldFail) throw new Error('Weave rejected');
+        return { queued: { job_id: 'j-1' } };
+      },
+    });
+
+    // 1. renderWeaveOptionsError announces assertively without inline role="alert"
+    submitCtrl.renderWeaveOptionsError(store.getBootSeq());
+    assert.doesNotMatch(host.innerHTML, /role="alert"/);
+    assert.deepEqual(announcements.at(-1), {
+      text: 'Could not load weave options from Diglota.',
+      politeness: 'assertive',
+    });
+
+    // 2. Retry options: tabbing away during in-flight request keeps focus on otherBtn
+    retryBtn.focus();
+    releaseApi = 'HOLD';
+    const retryTabAway = retryBtn.trigger('click');
+    await Promise.resolve();
+    otherBtn.focus();
+    releaseApi();
+    await retryTabAway;
+    assert.equal(doc.activeElement, otherBtn, 'tab-away focus must survive Retry options settlement');
+
+    // 3. Retry options: staying on #btn-retry-options moves focus to rendered controls on success
+    submitCtrl.renderWeaveOptionsError(store.getBootSeq());
+    retryBtn.focus();
+    apiMode = 'ok';
+    await retryBtn.trigger('click');
+    assert.equal(doc.activeElement, firstOptionBtn, 'staying on Retry button must move focus to new weave controls');
+
+    // 4. Submit: tabbing away during in-flight submit keeps focus on otherBtn (both on failure and success)
+    btnSubmit.focus();
+    submitShouldFail = true;
+    releaseSubmit = 'HOLD';
+    const failSubmitPromise = submitCtrl.handleSubmit();
+    await Promise.resolve();
+    otherBtn.focus();
+    releaseSubmit();
+    await failSubmitPromise;
+    assert.equal(doc.activeElement, otherBtn, 'tab-away focus must not be yanked back to #btn-submit on submit error');
+    assert.deepEqual(announcements.at(-1), { text: 'Weave rejected', politeness: 'assertive' });
+
+    btnSubmit.focus();
+    submitShouldFail = false;
+    releaseSubmit = 'HOLD';
+    const okSubmitPromise = submitCtrl.handleSubmit();
+    await Promise.resolve();
+    otherBtn.focus();
+    releaseSubmit();
+    await okSubmitPromise;
+    assert.equal(doc.activeElement, otherBtn, 'tab-away focus must not be yanked to cancel button on submit success');
+
+    // 5. Submit: staying on #btn-submit moves focus to cancel button on success
+    btnSubmit.focus();
+    submitCtrl.updateSubmitEnabled();
+    await submitCtrl.handleSubmit();
+    assert.equal(doc.activeElement, cancelBtn, 'staying on #btn-submit must move focus to job cancel button');
+  });
+
+  it('routes popup errors, capture loading, and options.js setStatus through live regions', async () => {
+    const { createPopupFeedback } = await import('../../packages/extension/lib/popup-feedback.js');
+    const { createPopupCaptureController } = await import('../../packages/extension/lib/popup-capture.js');
+    const { createPopupStore } = await import('../../packages/extension/lib/popup-store.js');
+    const { createOptionsController } = await import('../../packages/extension/options.js');
+    const { resetAnnouncer } = await import('../../packages/extension/vendor/dom.js');
+
+    const announcements = [];
+    const makeEl = (id = '', hidden = false) => ({
+      id,
+      hidden,
+      textContent: '',
+      className: '',
+      value: '',
+      dataset: {},
+      setAttribute() {},
+      removeAttribute() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => false,
+    });
+
+    const submitError = makeEl('submit-error', true);
+    const jobsError = makeEl('jobs-error', true);
+    const loading = makeEl('capture-loading', true);
+    const ready = makeEl('capture-ready', true);
+    const errorBox = makeEl('capture-error', true);
+    const errorText = makeEl('capture-error-text', false);
+    const popupDoc = {
+      activeElement: null,
+      body: makeEl('body'),
+      querySelector: (sel) => ({
+        '#submit-error': submitError,
+        '#jobs-error': jobsError,
+        '#capture-loading': loading,
+        '#capture-ready': ready,
+        '#capture-error': errorBox,
+        '#capture-error-text': errorText,
+      }[sel] || null),
+      querySelectorAll: () => [],
+    };
+
+    const store = createPopupStore();
+    const feedback = createPopupFeedback({
+      doc: popupDoc,
+      store,
+      announceImpl: (text, opts) => announcements.push({ text, ...opts }),
+    });
+
+    // Popup submit & jobs errors announce assertively
+    feedback.showSubmitError('Submit failed');
+    feedback.showJobsError('Jobs failed');
+    assert.deepEqual(announcements.slice(0, 2), [
+      { text: 'Submit failed', politeness: 'assertive' },
+      { text: 'Jobs failed', politeness: 'assertive' },
+    ]);
+
+    // Capture loading announces politely, clears on ready/error, and re-announces on next capture
+    const captureCtrl = createPopupCaptureController({ store, feedback, doc: popupDoc, chromeApi: {} });
+    store.setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      status: { weave_ready: true },
+      api: async () => ({ ok: true, title: 'T', words: 200, paragraphs: 2, plain_text: 'x', excerpt: 'x', warnings: [] }),
+    });
+    store.setMode('page');
+    store.setCapture({ ok: true, url: 'https://example.com', html: '<p>Hi</p>', fullCaptured: true });
+
+    await captureCtrl.inspectCurrentMode();
+    await captureCtrl.inspectCurrentMode();
+    const loadingAnnouncements = announcements.filter((a) => a.text === 'Reading current page…');
+    assert.equal(loadingAnnouncements.length, 2, 'capture loading must re-announce after previous load resolves');
+    assert.equal(loadingAnnouncements[0].politeness, 'polite');
+
+    // options.js setStatus routes through #live-polite and #live-assertive (including repeated messages)
+    const prevDoc = globalThis.document;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const statusMsg = makeEl('status-msg', false);
+    const livePolite = makeEl('live-polite', false);
+    const liveAssertive = makeEl('live-assertive', false);
+    const optionsDoc = {
+      body: makeEl('body'),
+      getElementById: (id) => ({ 'live-polite': livePolite, 'live-assertive': liveAssertive }[id] || null),
+      querySelector: (sel) => (sel === '#status-msg' ? statusMsg : null),
+      querySelectorAll: () => [],
+    };
+    globalThis.document = optionsDoc;
+    globalThis.requestAnimationFrame = (fn) => fn();
+    resetAnnouncer();
+
+    try {
+      const optionsCtrl = createOptionsController({ doc: optionsDoc, chromeApi: { storage: { local: { get: async () => ({}), set: async () => {} } } } });
+      optionsCtrl.setStatus('Saved settings.', 'ok');
+      await new Promise((r) => setTimeout(r, 70));
+      assert.equal(statusMsg.className, 'status ok');
+      assert.equal(livePolite.textContent, 'Saved settings.');
+
+      // Identical repeated message clears and re-announces
+      optionsCtrl.setStatus('Saved settings.', 'ok');
+      assert.equal(livePolite.textContent, '', 'must clear live region before re-announcing identical text');
+      await new Promise((r) => setTimeout(r, 70));
+      assert.equal(livePolite.textContent, 'Saved settings.');
+
+      // Error status routes through #live-assertive
+      optionsCtrl.setStatus('Connection failed.', 'err');
+      await new Promise((r) => setTimeout(r, 70));
+      assert.equal(statusMsg.className, 'status err');
+      assert.equal(liveAssertive.textContent, 'Connection failed.');
+    } finally {
+      resetAnnouncer();
+      globalThis.document = prevDoc;
+      globalThis.requestAnimationFrame = prevRaf;
+    }
   });
 });

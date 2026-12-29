@@ -573,3 +573,170 @@ process.exit(0);
     assert res.returncode == 0, f"Node static-header popover test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
 
 
+def test_explain_cache_key_normalizes_sentence_and_isolates_contexts(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from app.cache_keys import PROMPT_VERSION, explain_cache_key
+
+    assert PROMPT_VERSION["explain"] == 3
+
+    # Empty and whitespace-only sentences normalize identically.
+    k_empty = explain_cache_key("banco", "", None, pair="en-es")
+    k_blank = explain_cache_key("banco", "   \n\t  ", "", pair="en-es")
+    assert k_empty == k_blank
+    assert k_empty.startswith("explain:v3:")
+
+    # Whitespace/case differences normalize identically; distinct sentences differ.
+    k_s1 = explain_cache_key("banco", "  Me siento en el   BANCO. ", None, pair="en-es")
+    k_s1_norm = explain_cache_key("BANCO", "me siento en el banco.", "", pair="en-es")
+    k_s2 = explain_cache_key("banco", "Voy al banco hoy.", None, pair="en-es")
+    assert k_s1 == k_s1_norm
+    assert k_s1 != k_s2
+
+    # Colons and 4000-character sentences stay compact and delimiter-safe.
+    long_sentence = ("a:b:c " * 666).strip()[:4000]
+    k_long = explain_cache_key("a", long_sentence, "why?", pair="en-es")
+    assert len(k_long.split(":")) == 5
+    assert len(k_long.split(":")[3]) == 24
+
+    corpus_dir = tmp_path / "corpus"
+    data_dir = tmp_path / "data"
+    corpus_dir.mkdir()
+    data_dir.mkdir()
+    application = App(Settings(corpus_dir=corpus_dir, data_dir=data_dir))
+    try:
+        client = TestClient(create_app(application))
+        headers = {"X-Diglota-Request": "1"}
+        calls = {"complete": 0, "stream": 0}
+
+        class _ContextAwareStubClient:
+            def complete(self, prompt, *, system="", **kwargs):
+                calls["complete"] += 1
+                if "parque" in prompt:
+                    return SimpleNamespace(text="- **Means:** park bench.")
+                return SimpleNamespace(text="- **Means:** financial bank.")
+
+            def stream_chat(self, system, user, **kwargs):
+                calls["stream"] += 1
+                if "parque" in user:
+                    yield "- **Means:** "
+                    yield "park bench (stream)."
+                else:
+                    yield "- **Means:** "
+                    yield "financial bank (stream)."
+
+        application.tutor = Tutor(_ContextAwareStubClient(), pair=application.active_pair)
+
+        # Distinct sentences for the same word must NOT collide in cache.
+        r_bench = client.post(
+            "/api/explain",
+            json={"text": "banco", "sentence": "Me siento en el banco del parque."},
+            headers=headers,
+        )
+        assert r_bench.status_code == 200
+        assert r_bench.json()["explanation"] == "- **Means:** park bench."
+        assert calls["complete"] == 1
+
+        r_bank = client.post(
+            "/api/explain",
+            json={"text": "banco", "sentence": "Voy al banco para abrir una cuenta."},
+            headers=headers,
+        )
+        assert r_bank.status_code == 200
+        assert r_bank.json()["explanation"] == "- **Means:** financial bank."
+        assert calls["complete"] == 2
+
+        # Same sentence with different casing/whitespace hits cache without calling tutor.
+        r_bench_hit = client.post(
+            "/api/explain",
+            json={"text": " BANCO ", "sentence": "  me siento   en el BANCO del parque. "},
+            headers=headers,
+        )
+        assert r_bench_hit.status_code == 200
+        assert r_bench_hit.json()["explanation"] == "- **Means:** park bench."
+        assert calls["complete"] == 2
+
+        # Shared cache between /api/explain and /api/explain/stream.
+        r_stream_hit = client.post(
+            "/api/explain/stream",
+            json={"text": "banco", "sentence": "Me siento en el banco del parque."},
+            headers=headers,
+        )
+        assert r_stream_hit.status_code == 200
+        ev_hit = _parse_sse(r_stream_hit.text)
+        assert ev_hit[-1][1] == {"explanation": "- **Means:** park bench.", "cached": True}
+        assert calls["stream"] == 0
+
+        # Stream miss populates cache read by /api/explain.
+        r_stream_new = client.post(
+            "/api/explain/stream",
+            json={"text": "banco", "sentence": "El banco del parque está mojado."},
+            headers=headers,
+        )
+        assert r_stream_new.status_code == 200
+        ev_new = _parse_sse(r_stream_new.text)
+        assert ev_new[-1][1] == {"explanation": "- **Means:** park bench (stream).", "cached": False}
+        assert calls["stream"] == 1
+
+        r_explain_from_stream = client.post(
+            "/api/explain",
+            json={"text": "banco", "sentence": "  el banco del parque está mojado. "},
+            headers=headers,
+        )
+        assert r_explain_from_stream.status_code == 200
+        assert r_explain_from_stream.json()["explanation"] == "- **Means:** park bench (stream)."
+        assert calls["complete"] == 2
+    finally:
+        application.store.close()
+
+
+def test_unconfigured_tutor_messages_direct_to_settings_without_env_vars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in (
+        "LLM_BASE_URL",
+        "LLM_API_KEY",
+        "LLM_MODEL",
+        "LOOKUP_LLM_BASE_URL",
+        "LOOKUP_LLM_API_KEY",
+        "LOOKUP_LLM_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    corpus_dir = tmp_path / "corpus"
+    data_dir = tmp_path / "data"
+    corpus_dir.mkdir()
+    data_dir.mkdir()
+    application = App(Settings(corpus_dir=corpus_dir, data_dir=data_dir))
+    try:
+        assert application.tutor is None
+        assert application.lookup_tutor is None
+
+        # Deep lookup without a tutor must not falsely say the word is not in the glossary.
+        deep_result = application.lookup_service.resolve_word(
+            "hola", "Hola mundo.", None, deep=True
+        )
+        assert deep_result.get("error")
+        assert "Settings" in deep_result["error"]
+        assert "not in the glossary" not in deep_result["error"]
+        for env_name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
+            assert env_name not in deep_result["error"]
+
+        # /api/explain and /api/explain/stream 503 messages must direct to Settings without env vars.
+        client = TestClient(create_app(application))
+        headers = {"X-Diglota-Request": "1"}
+        for endpoint in ("/api/explain", "/api/explain/stream"):
+            resp = client.post(
+                endpoint,
+                json={"text": "hola", "sentence": "Hola mundo."},
+                headers=headers,
+            )
+            assert resp.status_code == 503
+            detail = resp.json()["detail"]
+            assert "Settings" in detail
+            for env_name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
+                assert env_name not in detail
+    finally:
+        application.store.close()
+
+
+

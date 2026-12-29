@@ -244,6 +244,68 @@ def test_all_eight_pronunciation_noters_registered_and_concise() -> None:
     assert arabic_pronunciation_note("hello") is None
 
 
+@pytest.mark.parametrize(
+    ("word", "expected_sub", "forbidden_sub"),
+    [
+        ("cielo", "soft c (/tʃ/)", "sc before e/i"),
+        ("città", "soft c (/tʃ/)", "sc before e/i"),
+        ("luce", "soft c (/tʃ/)", "sc before e/i"),
+        ("roccia", "double affricate held longer", "sc before e/i"),
+        ("uccello", "soft c (/tʃ/)", "sc before e/i"),
+        ("scacciare", "soft c (/tʃ/)", "sc before e/i"),
+        ("scena", "sc before e/i pronounced /ʃ/", "soft c (/tʃ/)"),
+        ("pesce", "sc before e/i pronounced /ʃ/", "soft c (/tʃ/)"),
+    ],
+)
+def test_italian_pronunciation_note_guards_bare_sh_against_affricates(
+    word: str, expected_sub: str, forbidden_sub: str
+) -> None:
+    note = italian_pronunciation_note(word)
+    assert note is not None
+    lower = note.lower()
+    assert expected_sub in lower
+    assert forbidden_sub not in lower
+
+
+@pytest.mark.parametrize("word", ["машина", "станция", "животное", "цена"])
+def test_russian_pronunciation_note_omits_yery_cue_without_letter_yery(word: str) -> None:
+    ipa = russian_to_ipa(word)
+    assert ipa is not None and "ɨ" in ipa
+    note = russian_pronunciation_note(word)
+    assert note is not None
+    assert "ы pronounced back /ɨ/" not in note.lower()
+
+
+@pytest.mark.parametrize("word", ["язык", "сыр", "рыба"])
+def test_russian_pronunciation_note_keeps_yery_cue_for_letter_yery(word: str) -> None:
+    note = russian_pronunciation_note(word)
+    assert note is not None
+    assert "ы pronounced back /ɨ/" in note.lower()
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        ("доброе", "/ˈdobrəjɪ/"),
+        ("тихая", "/ˈtʲixəjə/"),
+        ("свободное", "/svɐˈbodnəjɪ/"),
+        ("разные", "/ˈraznɨjɪ/"),
+        ("районные", "/rɐˈjonnɨjɪ/"),
+        ("поколения", "/pəkɐˈlʲenʲɪjə/"),
+        ("иван", "/ɪˈvan/"),
+        ("роман", "/rɐˈman/"),
+        # Unseen regular two-syllable inflection resolved via stem fallback from красивый
+        ("красивое", "/krɐˈsʲivəjɪ/"),
+    ],
+)
+def test_russian_starter_lesson_stress_and_stem_fallback(word: str, expected_ipa: str) -> None:
+    assert russian_to_ipa(word) == expected_ipa
+    note = russian_pronunciation_note(word)
+    assert note is not None
+    assert 1 <= len(note.split()) <= 12
+    assert not note.endswith((";", ",", "to", "or", "on"))
+
+
 # --------------------------------------------------------------------------- #
 # 4. Tutor.gloss_word deterministic IPA wiring for all registered languages
 # --------------------------------------------------------------------------- #

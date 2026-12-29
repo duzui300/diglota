@@ -3,19 +3,21 @@ import { toast } from '../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { onSwitchToPaste } from '../lib/events.js';
-import { statusInfo, store, switchLanguagePair } from '../lib/state.js';
+import { statusInfo, store } from '../lib/state.js';
 import {
   baseCode,
   baseName,
   findPairById,
-  getAllSupportedPairs,
-  getAvailablePairs,
-  getAvailableProfiles,
   getLanguagePair,
   pairLabel,
   targetCode,
   targetName,
 } from '../lib/language.js';
+import {
+  bindPairSwitcher,
+  collectLanguageProfiles,
+  renderProfileOptionsHtml,
+} from '../components/pair-switcher.js';
 import { openModal } from '../components/overlays.js';
 import { updateJob } from '../components/jobs.js';
 import {
@@ -25,7 +27,7 @@ import {
   loadImportOptions,
   wireImportControls,
 } from '../components/import-controls.js';
-import { validateImportInputValues } from '../lib/import-view-models.js';
+import { buildLinkImportBody, validateImportInputValues } from '../lib/import-view-models.js';
 import { openSettings } from './settings-modal.js';
 import {
   createFileImportController,
@@ -114,33 +116,6 @@ function pasteFieldsHtml(visible) {
   </div>`;
 }
 
-function collectImportProfiles(activePair) {
-  const profileMap = new Map();
-  const addProfile = (prof) => {
-    if (prof?.code && !profileMap.has(prof.code)) {
-      profileMap.set(prof.code, prof);
-    }
-  };
-  for (const prof of getAvailableProfiles()) addProfile(prof);
-  for (const pair of getAvailablePairs()) {
-    addProfile(pair?.base);
-    addProfile(pair?.target);
-  }
-  for (const pair of getAllSupportedPairs()) {
-    addProfile(pair?.base);
-    addProfile(pair?.target);
-  }
-  addProfile(activePair?.base);
-  addProfile(activePair?.target);
-  return [...profileMap.values()];
-}
-
-function profileOptionsHtml(profiles, selectedCode) {
-  return profiles
-    .map((p) => `<option value="${escapeHtml(p.code)}" ${p.code === selectedCode ? 'selected' : ''}>${escapeHtml(p.name)}</option>`)
-    .join('');
-}
-
 function importSourceHtml(prefill, titleHint, sourceUrl = '') {
   const link = importMode === 'link';
   const file = importMode === 'file';
@@ -148,9 +123,9 @@ function importSourceHtml(prefill, titleHint, sourceUrl = '') {
   const active = getLanguagePair();
   const activeBase = active?.base?.code || baseCode();
   const activeTarget = active?.target?.code || targetCode();
-  const profiles = collectImportProfiles(active);
-  const baseOptions = profileOptionsHtml(profiles, activeBase);
-  const targetOptions = profileOptionsHtml(profiles, activeTarget);
+  const profiles = collectLanguageProfiles({ activePair: active });
+  const baseOptions = renderProfileOptionsHtml(profiles, activeBase);
+  const targetOptions = renderProfileOptionsHtml(profiles, activeTarget);
 
   return `
     <div class="import-pair-bar">
@@ -226,6 +201,40 @@ function applyImportMode(mode, { focusInput = true } = {}) {
   }
 }
 
+async function refreshImportAfterPairSwitch(
+  preflightState,
+  resetSubmitButton,
+  { getFileCtrl, getRunPreflight, switchPreflightPair },
+) {
+  invalidateImportOptions();
+  const nextOptions = await loadImportOptions();
+  const controlsHost = $('#import-controls-host');
+  if (controlsHost) {
+    controlsHost.innerHTML = importControlsHtml(nextOptions);
+    wireImportControls();
+  }
+  applyImportMode(importMode, { focusInput: false });
+  preflightState.awaitingConfirmKey = '';
+  resetSubmitButton();
+  getFileCtrl()?.refreshPairState?.();
+  if (preflightState.lastData) {
+    const lastMode = preflightState.lastData.mode;
+    const shouldReinspect = lastMode === 'link'
+      || (lastMode === 'paste' && Boolean($('#import-source-url')?.value.trim()));
+    const runPreflight = getRunPreflight();
+    if (shouldReinspect && typeof runPreflight === 'function') {
+      await runPreflight(lastMode);
+    } else {
+      const model = renderPreflightResult(lastMode, preflightState.lastData.inspected, {
+        silent: true,
+        onSwitchPair: switchPreflightPair,
+      });
+      preflightState.lastData = { ...preflightState.lastData, model };
+    }
+  }
+  announce(`Active language pair switched to ${pairLabel(getLanguagePair())}`);
+}
+
 function createPairSwitcher(
   preflightState,
   resetSubmitButton,
@@ -233,124 +242,33 @@ function createPairSwitcher(
 ) {
   const baseSelect = $('#import-pair-base');
   const targetSelect = $('#import-pair-target');
-  const swapBtn = $('#import-pair-swap');
-  const controls = [baseSelect, targetSelect, swapBtn].filter(Boolean);
-  let inFlightPairValues = null;
+  const swapButton = $('#import-pair-swap');
+  let switcher = null;
+  const switchPreflightPair = (pairId) => switcher.switchTo(pairId, { source: 'preflight' });
 
-  const syncSelectsToActive = () => {
-    const curBase = baseCode();
-    const curTarget = targetCode();
-    if (baseSelect) {
-      baseSelect.value = curBase;
-      if (baseSelect.dataset) baseSelect.dataset.current = curBase;
-    }
-    if (targetSelect) {
-      targetSelect.value = curTarget;
-      if (targetSelect.dataset) targetSelect.dataset.current = curTarget;
-    }
-  };
-
-  const switchImportPair = async (nextPairId, { source = 'base' } = {}) => {
-    if (!nextPairId || controls.some((el) => isAriaDisabled(el))) return;
-    const fromPreflight = source === 'preflight';
-    const [parsedBase, parsedTarget] = String(nextPairId).split('-');
-    if (baseSelect && parsedBase) baseSelect.value = parsedBase;
-    if (targetSelect && parsedTarget) targetSelect.value = parsedTarget;
-    inFlightPairValues = {
-      base: baseSelect?.value ?? parsedBase ?? null,
-      target: targetSelect?.value ?? parsedTarget ?? null,
-    };
-    controls.forEach((el) => setAriaDisabled(el, true, { busy: true }));
-    try {
-      await switchLanguagePair(nextPairId);
-      syncSelectsToActive();
-      invalidateImportOptions();
-      const nextOptions = await loadImportOptions();
-      const controlsHost = $('#import-controls-host');
-      if (controlsHost) {
-        controlsHost.innerHTML = importControlsHtml(nextOptions);
-        wireImportControls();
-      }
-      applyImportMode(importMode, { focusInput: false });
-      resetSubmitButton();
-      getFileCtrl()?.refreshPairState?.();
-      if (preflightState.lastData) {
-        const lastMode = preflightState.lastData.mode;
-        const shouldReinspect = lastMode === 'link'
-          || (lastMode === 'paste' && Boolean($('#import-source-url')?.value.trim()));
-        const runPreflight = getRunPreflight();
-        if (shouldReinspect && typeof runPreflight === 'function') {
-          await runPreflight(lastMode);
-        } else {
-          renderPreflightResult(lastMode, preflightState.lastData.inspected, {
-            silent: true,
-            onSwitchPair: (pairId) => switchImportPair(pairId, { source: 'preflight' }),
-          });
-        }
-      }
-      announce(`Active language pair switched to ${pairLabel(getLanguagePair())}`);
-    } catch (err) {
-      syncSelectsToActive();
+  switcher = bindPairSwitcher({
+    baseSelect,
+    targetSelect,
+    swapButton,
+    onAfterSwitch: () => refreshImportAfterPairSwitch(preflightState, resetSubmitButton, {
+      getFileCtrl,
+      getRunPreflight,
+      switchPreflightPair,
+    }),
+    onError: (err) => {
       toast(err.message, 'err');
-    } finally {
-      inFlightPairValues = null;
-      controls.forEach((el) => setAriaDisabled(el, false, { busy: false }));
-      if (fromPreflight) {
+    },
+    onFinally: ({ meta }) => {
+      if (meta?.source === 'preflight') {
         const target = baseSelect || targetSelect || $('#import-go');
         if (target && !target.disabled && typeof target.focus === 'function') {
           target.focus();
         }
       }
-    }
-  };
+    },
+  });
 
-  if (baseSelect && targetSelect) {
-    baseSelect.addEventListener('change', () => {
-      if (isAriaDisabled(baseSelect) || isAriaDisabled(targetSelect)) {
-        baseSelect.value = inFlightPairValues?.base ?? baseSelect.dataset?.current ?? baseCode();
-        return;
-      }
-      const prevBase = baseSelect.dataset?.current || baseCode();
-      const nextBase = baseSelect.value;
-      let nextTarget = targetSelect.value;
-      if (nextBase === nextTarget) {
-        nextTarget = prevBase;
-        targetSelect.value = nextTarget;
-      }
-      if (nextBase && nextTarget && nextBase !== nextTarget) {
-        switchImportPair(`${nextBase}-${nextTarget}`, { source: 'base' });
-      }
-    });
-    targetSelect.addEventListener('change', () => {
-      if (isAriaDisabled(targetSelect) || isAriaDisabled(baseSelect)) {
-        targetSelect.value = inFlightPairValues?.target ?? targetSelect.dataset?.current ?? targetCode();
-        return;
-      }
-      const prevTarget = targetSelect.dataset?.current || targetCode();
-      const nextTarget = targetSelect.value;
-      let nextBase = baseSelect.value;
-      if (nextTarget === nextBase) {
-        nextBase = prevTarget;
-        baseSelect.value = nextBase;
-      }
-      if (nextBase && nextTarget && nextBase !== nextTarget) {
-        switchImportPair(`${nextBase}-${nextTarget}`, { source: 'target' });
-      }
-    });
-  }
-
-  if (swapBtn) {
-    swapBtn.addEventListener('click', () => {
-      if (isAriaDisabled(swapBtn)) return;
-      const curBase = baseSelect ? baseSelect.value : baseCode();
-      const curTarget = targetSelect ? targetSelect.value : targetCode();
-      if (curBase && curTarget && curBase !== curTarget) {
-        switchImportPair(`${curTarget}-${curBase}`, { source: 'swap' });
-      }
-    });
-  }
-
-  return (pairId) => switchImportPair(pairId, { source: 'preflight' });
+  return switchPreflightPair;
 }
 
 function validateImportInput(fileCtrl) {
@@ -400,27 +318,52 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
   setAriaDisabled(button, true, { busy: true });
   button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
   try {
-    if (validated.link && preflightState.lastKey !== `link:${validated.url}`) {
+    const linkPreflightKey = validated.link ? `link:${validated.url}` : '';
+    const hasFreshLinkPreflight = validated.link
+      && preflightState.lastKey === linkPreflightKey
+      && preflightState.lastData?.mode === 'link';
+    if (validated.link && !hasFreshLinkPreflight) {
       button.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…';
       const inspected = await runPreflight('link', { fromSubmit: true });
       if (!inspected) {
+        preflightState.awaitingConfirmKey = '';
         preflightState.submitting = false;
         resetSubmitButton();
         return;
       }
+      const model = preflightState.lastData?.model;
+      if (model?.requiresConfirmation) {
+        preflightState.awaitingConfirmKey = linkPreflightKey;
+        preflightState.submitting = false;
+        resetSubmitButton();
+        if (model.pauseAnnouncement) {
+          announce(model.pauseAnnouncement, { politeness: 'polite' });
+        }
+        return;
+      }
       button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
     }
-    const response = await api('/api/import', {
-      method: 'POST',
-      body: {
-        url: validated.url || null,
-        text: validated.text || null,
-        source_url: importMode === 'paste' ? ($('#import-source-url').value.trim() || null) : null,
-        title_hint: $('#import-title').value.trim() || null,
+    preflightState.awaitingConfirmKey = '';
+    const titleHint = $('#import-title').value.trim();
+    const requestBody = validated.link
+      ? buildLinkImportBody(validated.url, preflightState.lastData?.inspected, {
+        titleHint,
         level: importChoice.level,
         ratio: importChoice.ratio,
         weave: importChoice.weave,
-      },
+      })
+      : {
+        url: null,
+        text: validated.text || null,
+        source_url: importMode === 'paste' ? ($('#import-source-url').value.trim() || null) : null,
+        title_hint: titleHint || null,
+        level: importChoice.level,
+        ratio: importChoice.ratio,
+        weave: importChoice.weave,
+      };
+    const response = await api('/api/import', {
+      method: 'POST',
+      body: requestBody,
     });
     $('#import-job').innerHTML = `<div data-job-detail="${escapeHtml(response.job_id)}" style="margin-top:16px"></div>`;
     const job = await api(`/api/jobs/${encodeURIComponent(response.job_id)}`);
@@ -457,7 +400,13 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     importMode = 'link';
   }
   const weaveReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
-  const preflightState = { inFlight: false, submitting: false, lastKey: '', lastData: null };
+  const preflightState = {
+    inFlight: false,
+    submitting: false,
+    lastKey: '',
+    lastData: null,
+    awaitingConfirmKey: '',
+  };
   const noticeHtml = weaveReady ? '' : `
     <div class="llm-notice-banner" id="import-llm-banner">
       <div>
@@ -489,8 +438,12 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
       setAriaDisabled(button, true, { busy: true });
       return;
     }
+    const currentLinkKey = `link:${$('#import-url')?.value.trim() || ''}`;
+    const isPausedLinkConfirm = importMode === 'link'
+      && Boolean(preflightState.awaitingConfirmKey)
+      && preflightState.awaitingConfirmKey === currentLinkKey;
     button.classList.add('primary');
-    button.textContent = `Weave into ${targetName()}`;
+    button.textContent = isPausedLinkConfirm ? 'Weave anyway' : `Weave into ${targetName()}`;
     setAriaDisabled(button, preflightState.inFlight || isFileBlocked(), { busy: false });
   };
 
@@ -509,10 +462,15 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     onSwitchPair,
   });
 
-  $('#import-preview-btn')?.addEventListener('click', () => runPreflight('link'));
+  $('#import-preview-btn')?.addEventListener('click', () => {
+    preflightState.awaitingConfirmKey = '';
+    resetSubmitButton();
+    return runPreflight('link');
+  });
   $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
 
   $$('[data-way]').forEach((button) => button.addEventListener('click', () => {
+    preflightState.awaitingConfirmKey = '';
     applyImportMode(button.dataset.way);
     resetSubmitButton();
   }));
@@ -522,6 +480,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     runPreflight.cancel?.();
     preflightState.lastKey = '';
     preflightState.lastData = null;
+    preflightState.awaitingConfirmKey = '';
     const host = $(hostSel);
     if (host) { host.innerHTML = ''; }
     resetSubmitButton();

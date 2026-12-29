@@ -354,6 +354,17 @@ describe('jobs.js pure helpers', () => {
       assert.equal(activityCardNode._fillEl.style.width, '67%');
       assert.equal(detailCardNode._stepEl.textContent, 'Weaving. Chunk 2/3');
       assert.equal(detailCardNode._elapsedEl.textContent, '14s');
+
+      // Removing the job from jobState clears the open detail host
+      let cleared = false;
+      detailHost.replaceChildren = () => {
+        cleared = true;
+        detailHost.children.length = 0;
+      };
+      jobState.delete('live-1');
+      renderJobDetail('live-1');
+      assert.equal(cleared, true);
+      assert.equal(detailHost.children.length, 0);
     } finally {
       jobState.clear();
       globalThis.document = prevDoc;

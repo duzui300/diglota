@@ -184,6 +184,39 @@ def test_portuguese_x_rules(word: str, expected: str) -> None:
     assert normalize_ipa(ipa) == ipa
 
 
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        # Pre-consonantal gu preserves syllabic /u/ and nasalization /ũ/
+        ("algumas", "/alˈɡumas/"),
+        ("alguns", "/alˈɡu\u0303s/"),
+        ("algum", "/alˈɡu\u0303/"),
+        ("argumento", "/aɾɡuˈme\u0303to/"),
+        ("legume", "/leˈɡume/"),
+        ("pergunta", "/peɾˈɡu\u0303ta/"),
+        ("perguntar", "/peɾɡu\u0303ˈtaʁ/"),
+        ("segunda-feira", "/seˈɡu\u0303da ˈfejɾa/"),
+        ("segundo", "/seˈɡu\u0303do/"),
+        ("segurança", "/seɡuˈɾɐ\u0303sa/"),
+        ("segurar", "/seɡuˈɾaʁ/"),
+        ("seguro", "/seˈɡuɾo/"),
+        # Word-final q fallback maps to /k/
+        ("iraq", "/iˈɾak/"),
+        # Pre-vocalic gu/qu controls preserve /ɡw/, /kw/, /ɡ/, /k/
+        ("água", "/ˈaɡwa/"),
+        ("quatro", "/ˈkwatɾo/"),
+        ("guerra", "/ˈɡeʁa/"),
+        ("quente", "/ˈke\u0303te/"),
+        ("ambíguo", "/ɐ\u0303ˈbiɡwo/"),
+    ],
+)
+def test_portuguese_gu_qu_glide_guard(word: str, expected: str) -> None:
+    ipa = portuguese_to_ipa(word)
+    assert ipa == expected
+    assert deterministic_ipa(word, "pt") == expected
+    assert normalize_ipa(ipa) == ipa
+
+
 # --------------------------------------------------------------------------- #
 # 5. Arabic NFC/NFD parity, shadda gemination, sun letters, tanwin, hamza, ة
 # --------------------------------------------------------------------------- #

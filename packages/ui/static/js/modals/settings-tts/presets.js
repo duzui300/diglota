@@ -16,17 +16,39 @@ import { effectiveProviderForRole } from '../../lib/speech.js';
 import { browserNeuralPanelHtml, focusElementIfVisible } from './neural-panel.js';
 
 export const TTS_PRESETS = [
-  { id: 'browser', label: 'Browser Web Speech', base_url: '', model: '', local: true },
+  { id: 'browser', label: 'Browser Web Speech', base_url: '', model: '', local: true, default_voice: '' },
   {
     id: 'browser_neural',
     label: 'Browser Neural (Kokoro)',
     base_url: '',
     model: DEFAULT_BROWSER_NEURAL_MODEL,
     local: true,
+    default_voice: 'af_heart',
   },
-  { id: 'kokoro', label: 'Kokoro-FastAPI', base_url: 'http://localhost:8880/v1', model: 'kokoro', local: true },
-  { id: 'openedai', label: 'OpenedAI Speech', base_url: 'http://localhost:8000/v1', model: 'tts-1', local: true },
-  { id: 'openai', label: 'OpenAI TTS', base_url: 'https://api.openai.com/v1', model: 'tts-1', local: false },
+  {
+    id: 'kokoro',
+    label: 'Kokoro-FastAPI',
+    base_url: 'http://localhost:8880/v1',
+    model: 'kokoro',
+    local: true,
+    default_voice: 'af_heart',
+  },
+  {
+    id: 'openedai',
+    label: 'OpenedAI Speech',
+    base_url: 'http://localhost:8000/v1',
+    model: 'tts-1',
+    local: true,
+    default_voice: 'alloy',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI TTS',
+    base_url: 'https://api.openai.com/v1',
+    model: 'tts-1',
+    local: false,
+    default_voice: 'alloy',
+  },
 ];
 
 export const LOCAL_SETUP_GUIDES = {
@@ -63,15 +85,29 @@ export const TTS_SAMPLES = {
   en: 'Hello, this is a voice sample for your bilingual reading session.',
   fr: 'Bonjour, ceci est un exemple de voix pour votre lecture bilingue.',
   de: 'Hallo, dies ist eine Stimmprobe für dein zweisprachiges Lesen.',
+  it: 'Ciao, questa è una prova vocale per la tua lettura bilingue.',
+  pt: 'Olá, esta é uma amostra de voz para a sua leitura bilíngue.',
   ja: 'こんにちは、これはバイリンガル読書の音声テストです。',
   ko: '안녕하세요, 이중 언어 읽기 음성 테스트입니다.',
   zh: '你好，这是双语阅读的语音测试。',
-  ar: 'مرحباً، هذه عيّنة صوتية لجلسة القراءة ثنائية اللغة.',
   hi: 'नमस्ते, यह आपके द्विभाषी पठन सत्र के लिए एक आवाज़ नमूना है।',
-  it: 'Ciao, questo è un esempio di voce per la tua lettura bilingue.',
-  pt: 'Olá, esta é uma amostra de voz para a sua leitura bilíngue.',
-  ru: 'Привет, это образец голоса для вашего двуязычного чтения.',
+  ru: 'Привет, это проверка голоса для вашего двуязычного чтения.',
+  ar: 'مرحبًا، هذه عينة صوتية لجلسة القراءة ثنائية اللغة.',
 };
+
+export function resolveTtsPresets(payload) {
+  return Array.isArray(payload?.presets) && payload.presets.length > 0
+    ? payload.presets
+    : TTS_PRESETS;
+}
+
+export function resolveTtsSamples(payload) {
+  const raw = payload?.samples;
+  if (raw && typeof raw === 'object' && Object.keys(raw).length > 0) {
+    return { ...TTS_SAMPLES, ...raw };
+  }
+  return TTS_SAMPLES;
+}
 
 export function formatBytes(bytes) {
   const num = Number(bytes) || 0;
@@ -185,6 +221,7 @@ export function ttsSectionHtml(tts, ttsVoicesPayload, activePair = getLanguagePa
   const usesBrowserVoices = targetProvider === 'browser' || baseProvider === 'browser';
   const ttsIsRemote = isRemoteProvider(ttsProvider);
   const cacheStats = ttsVoicesPayload?.cache || { files: 0, bytes: 0, max_bytes: 250 * 1024 * 1024 };
+  const presets = resolveTtsPresets(ttsVoicesPayload);
   const ttsStatus = renderStatusHtml(ttsProvider, { tts, probe: ttsVoicesPayload });
 
   return `
@@ -197,7 +234,7 @@ export function ttsSectionHtml(tts, ttsVoicesPayload, activePair = getLanguagePa
       <fieldset class="field">
         <legend>TTS engine preset</legend>
         <div class="chips provider-presets" id="settings-tts-presets" role="group" aria-label="TTS engine presets">
-          ${TTS_PRESETS.map((p) => {
+          ${presets.map((p) => {
             const active = p.id === ttsProvider;
             const title = p.base_url
               || (p.id === 'browser_neural' ? 'In-browser Kokoro ONNX neural TTS (English, Spanish, French, Hindi, Italian, Portuguese)' : 'Built-in browser speechSynthesis');

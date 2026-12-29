@@ -14,6 +14,7 @@ import {
   buildChapterSelectionModel,
   buildDiglotCalloutModel,
   buildFileStatusText,
+  buildLinkImportBody,
   buildPreflightErrorModel,
   buildPreflightResultModel,
   MAX_TEXT_CHARS,
@@ -227,10 +228,47 @@ describe('Pure import view-model builders', () => {
     assert.match(model.html, /data-preflight-switch-pair="fr-es"/);
     assert.match(model.html, /Trimmed footer\./);
     assert.match(model.html, /Already in your library/);
+    assert.equal(model.hasLangMismatch, true);
+    assert.equal(model.hasDuplicate, true);
+    assert.equal(model.requiresConfirmation, true);
+    assert.match(model.pauseAnnouncement, /Weave paused\./);
+    assert.match(model.pauseAnnouncement, /Detected fr/);
+    assert.match(model.pauseAnnouncement, /Already in your library: matches Le Monde\./);
+    assert.match(model.pauseAnnouncement, /Weave anyway/);
     assert.match(model.announcement, /Le Monde: 420 words, 5 paragraphs, ready to weave\./);
     assert.match(model.announcement, /Trimmed footer\./);
     assert.match(model.announcement, /Detected fr, which differs from your active base language English\./);
     assert.match(model.announcement, /Already in your library: matches Le Monde\./);
+
+    const cleanModel = buildPreflightResultModel(
+      {
+        title: 'Clean Story',
+        words: 300,
+        paragraphs: 4,
+        lang: 'en-US',
+        warnings: ['Trimmed sidebar.'],
+      },
+      { activePair: EN_ES, supportedPairs: [EN_ES, FR_ES] },
+    );
+    assert.equal(cleanModel.hasLangMismatch, false);
+    assert.equal(cleanModel.hasDuplicate, false);
+    assert.equal(cleanModel.requiresConfirmation, false);
+    assert.equal(cleanModel.pauseAnnouncement, '');
+
+    const dupOnlyModel = buildPreflightResultModel(
+      {
+        title: 'Dup Story',
+        words: 300,
+        paragraphs: 4,
+        lang: 'en',
+        duplicate: { slug: 'dup-story', title: 'Dup Story' },
+      },
+      { activePair: EN_ES, supportedPairs: [EN_ES, FR_ES] },
+    );
+    assert.equal(dupOnlyModel.hasLangMismatch, false);
+    assert.equal(dupOnlyModel.hasDuplicate, true);
+    assert.equal(dupOnlyModel.requiresConfirmation, true);
+    assert.match(dupOnlyModel.pauseAnnouncement, /Already in your library: matches Dup Story\./);
 
     const linkErr = buildPreflightErrorModel('link', new Error('Paywall'));
     assert.equal(linkErr.canSwitchToPaste, true);
@@ -330,6 +368,85 @@ describe('Pure import view-model builders', () => {
     assert.equal(okPaste.text, 'Hello world');
     assert.equal(okPaste.title, 'Note');
     assert.equal(okPaste.sourceUrl, 'https://example.com/post');
+  });
+
+  it('builds reusable text payloads in buildLinkImportBody and falls back to raw url only when plain_text is missing or oversized', () => {
+    const reused = buildLinkImportBody(
+      'https://example.com/raw',
+      {
+        title: 'Fetched Headline',
+        source_url: 'https://example.com/final',
+        plain_text: '  Paragraph one.\n\nParagraph two.  ',
+      },
+      { titleHint: '', level: 'B1', ratio: 0.35, weave: 'default' },
+    );
+    assert.deepEqual(reused, {
+      url: null,
+      text: 'Paragraph one.\n\nParagraph two.',
+      source_url: 'https://example.com/final',
+      title_hint: 'Fetched Headline',
+      level: 'B1',
+      ratio: 0.35,
+      weave: 'default',
+    });
+
+    const userTitleOverride = buildLinkImportBody(
+      'example.com/no-scheme',
+      {
+        title: 'Fetched Headline',
+        plain_text: 'Body text.',
+      },
+      { titleHint: '  Custom Title  ', level: 'A2', ratio: 0.25, weave: 'default' },
+    );
+    assert.equal(userTitleOverride.url, null);
+    assert.equal(userTitleOverride.text, 'Body text.');
+    assert.equal(userTitleOverride.source_url, 'https://example.com/no-scheme');
+    assert.equal(userTitleOverride.title_hint, 'Custom Title');
+
+    const clampedTitle = buildLinkImportBody(
+      'https://example.com/long-title',
+      {
+        title: 'T'.repeat(MAX_TITLE_CHARS + 50),
+        source_url: 'https://example.com/long-title',
+        plain_text: 'Body text.',
+      },
+      { titleHint: '', level: 'B1', ratio: 0.35, weave: 'default' },
+    );
+    assert.equal(clampedTitle.title_hint.length, MAX_TITLE_CHARS);
+
+    const missingText = buildLinkImportBody(
+      'https://example.com/missing',
+      { title: 'No Text', source_url: 'https://example.com/missing', plain_text: '   ' },
+      { titleHint: 'Override', level: 'B1', ratio: 0.35, weave: 'default' },
+    );
+    assert.deepEqual(missingText, {
+      url: 'https://example.com/missing',
+      text: null,
+      source_url: null,
+      title_hint: 'Override',
+      level: 'B1',
+      ratio: 0.35,
+      weave: 'default',
+    });
+
+    const oversizedText = buildLinkImportBody(
+      'https://example.com/huge',
+      {
+        title: 'Huge Article',
+        source_url: 'https://example.com/huge',
+        plain_text: 'a'.repeat(MAX_TEXT_CHARS + 1),
+      },
+      { titleHint: '', level: 'B1', ratio: 0.35, weave: 'default' },
+    );
+    assert.deepEqual(oversizedText, {
+      url: 'https://example.com/huge',
+      text: null,
+      source_url: null,
+      title_hint: null,
+      level: 'B1',
+      ratio: 0.35,
+      weave: 'default',
+    });
   });
 });
 

@@ -80,7 +80,8 @@ def test_wave2c_static_html_contracts() -> None:
     # viewport, so a viewport-relative width would shrink the real popup.
     assert "width: 396px;" in popup_css
     assert "width: min(396px, 100vw);" not in popup_css
-    assert "@media (prefers-reduced-motion: reduce)" in popup_css
+    vendor_components_css = (ROOT / "packages" / "extension" / "vendor" / "components.css").read_text(encoding="utf-8")
+    assert "@media (prefers-reduced-motion: reduce)" in vendor_components_css
 
     options = OPTIONS_HTML.read_text(encoding="utf-8")
     assert '<label>Extension ID</label>' not in options

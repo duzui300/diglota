@@ -31,7 +31,7 @@ _RU_SOUND_GROUPS: tuple[RuleGroup, ...] = (
         (lambda w, _ipa: "ъ" in w, "hard sign separates glide /j/"),
         (lambda _w, ipa: "ɕː" in ipa, "щ is a long soft /ɕː/"),
         (lambda w, _ipa: "ь" in w, "soft sign palatalizes consonant"),
-        (lambda _w, ipa: "ɨ" in ipa, "ы pronounced back /ɨ/"),
+        (lambda w, ipa: "ы" in w and "ɨ" in ipa, "ы pronounced back /ɨ/"),
         (lambda _w, ipa: "ʲ" in ipa, "palatalized soft consonant"),
     ),
     (
@@ -55,8 +55,9 @@ def _stress_cue(word: str, ipa_body: str) -> str | None:
 
 
 def _collect_ru_cues(primary: str, ipa_body: str) -> list[str]:
-    cues = _sound_cues(primary, ipa_body)
-    stress = _stress_cue(primary, ipa_body)
+    clean = primary.replace("\u0301", "")
+    cues = _sound_cues(clean, ipa_body)
+    stress = _stress_cue(clean, ipa_body)
     if stress:
         cues.append(stress)
     return cues

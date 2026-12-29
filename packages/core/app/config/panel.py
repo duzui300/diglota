@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from ..net.urls import url_origin, validate_base_url
+from ..tts.presets import is_browser_tts_provider
 from ..tts.voice_overrides import (
     parse_tts_voices as parse_tts_voices,
 )
@@ -69,7 +70,7 @@ def _prepare_tts_provider_change(changes: dict[str, Any]) -> None:
             f"unknown TTS provider {provider!r} (expected one of: {', '.join(TTS_PROVIDERS)})"
         )
     changes["tts_provider"] = provider
-    if provider in ("browser", "browser_neural"):
+    if is_browser_tts_provider(provider):
         changes["tts_base_url"] = ""
         changes["tts_model"] = ""
 

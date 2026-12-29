@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import inspect
+import sys
 from collections.abc import Callable
 from typing import Any
+
+
+def _seam(name: str, fallback: Any) -> Any:
+    """Resolve a monkeypatchable callable from the ``app.ingest`` facade module."""
+    pkg = sys.modules.get(__package__ or "")
+    if pkg is not None and hasattr(pkg, name):
+        return getattr(pkg, name)
+    return fallback
 
 
 def call_compat(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

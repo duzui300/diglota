@@ -266,6 +266,23 @@ export function setVoiceOverrides(map, { persist = true, provider = null, active
   return hasExplicitProvider ? getVoiceOverrides(provider) : getVoiceOverrides();
 }
 
+export function resolveVoiceOverride(
+  map,
+  role = 'target',
+  pairOrId = getLanguagePair(),
+  provider = null,
+) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return '';
+  const langCode = resolveRoleLangCode(role, pairOrId);
+  if (!langCode) return '';
+  const provKey = normalizeProviderKey(provider);
+  const activePairId = typeof pairOrId === 'string'
+    ? pairOrId
+    : (pairOrId?.id || getLanguagePair()?.id || null);
+  const normalized = normalizeVoiceOverridesMap(map, provKey, activePairId);
+  return normalized[provKey]?.[langCode] || '';
+}
+
 export function getVoiceOverride(role = 'target', pairId = getLanguagePair().id, provider = null) {
   const langCode = resolveRoleLangCode(role, pairId);
   if (!langCode) return '';

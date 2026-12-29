@@ -9,6 +9,7 @@ export const POPUP_EVENTS = Object.freeze({
   STATUS_REFRESHED: 'statusRefreshed',
   INSPECT_NEEDED: 'inspectNeeded',
   CAPTURE_STATE_CHANGED: 'captureStateChanged',
+  DUPLICATE_CLEARED: 'duplicateCleared',
   SWITCH_TO_PASTE: 'switchToPaste',
   JOBS_UPDATED: 'jobsUpdated',
 });

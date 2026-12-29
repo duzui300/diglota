@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..net.urls import is_local_base_url
+from ..tts.presets import DEFAULT_BROWSER_NEURAL_MODEL, is_browser_tts_provider
 from .panel import TTS_PROVIDERS, parse_tts_voices
 
 LLM_ROLES = ("default", "lookup", "weave")
@@ -102,9 +103,9 @@ def resolve_tts(settings: Any) -> TTSEndpoint:
     api_key = settings.tts_api_key
     model = (settings.tts_model or "").strip()
     local = is_local_base_url(base_url)
-    if provider in ("browser", "browser_neural"):
+    if is_browser_tts_provider(provider):
         local, ready, base_url, api_key = True, True, "", ""
-        model = "onnx-community/Kokoro-82M-v1.0-ONNX" if provider == "browser_neural" else ""
+        model = DEFAULT_BROWSER_NEURAL_MODEL if provider == "browser_neural" else ""
     else:
         ready = bool(base_url and (api_key or local))
     return TTSEndpoint(provider, base_url, api_key, model, settings.tts_from, local, ready)
@@ -143,7 +144,7 @@ def build_role_settings(settings: Any, role: str) -> dict[str, object]:
 def build_tts_settings(settings: Any) -> dict[str, object]:
     """Safe, non-secret TTS settings view for ``GET /api/settings``."""
     endpoint = settings.resolve_tts()
-    is_non_remote = endpoint.provider in ("browser", "browser_neural")
+    is_non_remote = is_browser_tts_provider(endpoint.provider)
     return {
         "provider": endpoint.provider,
         "base_url": "" if is_non_remote else settings.tts_base_url,

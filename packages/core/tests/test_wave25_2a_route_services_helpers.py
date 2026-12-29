@@ -62,16 +62,19 @@ def test_tts_route_does_not_import_url_helpers_directly() -> None:
 
 
 def test_vocabulary_service_has_no_fastapi_imports_and_is_exported() -> None:
-    path = REPO_ROOT / "packages" / "core" / "app" / "services" / "vocabulary.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith("fastapi")
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            assert not mod.startswith("fastapi")
-            assert all(alias.name != "HTTPException" for alias in node.names)
+    vocab_pkg_dir = REPO_ROOT / "packages" / "core" / "app" / "services" / "vocabulary"
+    py_files = sorted(vocab_pkg_dir.glob("*.py"))
+    assert len(py_files) >= 5, f"Expected vocabulary package submodules under {vocab_pkg_dir}, found {py_files}"
+    for path in py_files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith("fastapi"), f"{path.name} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                assert not mod.startswith("fastapi"), f"{path.name} imports from {mod}"
+                assert all(alias.name != "HTTPException" for alias in node.names)
 
     assert services.article_ipa_map is article_ipa_map
     assert services.resolve_review_cloze is resolve_review_cloze

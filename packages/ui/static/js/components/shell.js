@@ -7,13 +7,14 @@ import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
 import { getEffectiveReadingAidPair, registerShellHooks } from '../lib/state.js';
 import { applyThemeToDocument } from '../lib/theme.js';
 import {
-  baseCode, baseName, getAllSupportedPairs, getAvailablePairs, getAvailableProfiles,
-  getLanguagePair, pairLabel, registeredReadingAidIds, targetCode, targetName,
+  baseName, getAllSupportedPairs, getAvailablePairs, getAvailableProfiles,
+  getLanguagePair, pairLabel, registeredReadingAidIds, targetName,
 } from '../lib/language.js';
 import {
   currentAdaptiveRubyKey, isAdaptiveGlossActive, removeAttrIfPresent,
   setAttrIfChanged, syncAdaptiveProseTriggers,
 } from './adaptive-prose.js';
+import { syncProfileSelectElements } from './pair-switcher.js';
 
 export function clearReadingModeClasses() {
   if (typeof document === 'undefined' || !document.body?.classList) return;
@@ -77,58 +78,61 @@ function collectBodyDataAidAttrs() {
 
 function syncReadingAidControls(aid, mode) {
   const segBtns = $$(`#reader-aids [data-aid-id="${aid.id}"][data-aid-lang="${aid.lang}"][data-aid-mode]`);
-  if (segBtns.length) {
-    syncToggleGroup(segBtns, (btn) => btn.dataset.aidMode === mode);
-  }
+  if (segBtns.length) syncToggleGroup(segBtns, (btn) => btn.dataset.aidMode === mode);
   const toggleBtn = $(`#reader-aids [data-aid-toggle="${aid.id}"][data-aid-lang="${aid.lang}"]`);
   if (toggleBtn) {
-    const on = mode === 'on';
-    toggleBtn.classList.toggle('active', on);
-    toggleBtn.setAttribute('aria-pressed', String(on));
+    toggleBtn.classList.toggle('active', mode === 'on');
+    toggleBtn.setAttribute('aria-pressed', String(mode === 'on'));
   }
 }
+
+const MODE_PRIORITY = { off: 0, adaptive: 1, all: 2, on: 2 };
 
 function syncReadingAids(readingAids, getReadingAidMode) {
   clearStaleReadingAidClasses(readingAids);
   const activeDataAidAttrs = collectBodyDataAidAttrs();
-
   let rubyActive = false;
+  const roleModes = new Map();
+  const trackRole = (attr, mode) => {
+    const prev = roleModes.get(attr);
+    if (!prev || (MODE_PRIORITY[mode] ?? 0) >= (MODE_PRIORITY[prev] ?? 0)) roleModes.set(attr, mode);
+  };
   for (const aid of readingAids) {
     const mode = getReadingAidMode(aid);
     const aidId = String(aid?.id || '').trim().toLowerCase();
     const aidKind = String(aid?.kind || 'ruby').trim().toLowerCase();
+    const aidRole = String(aid?.role || 'target').trim().toLowerCase() === 'base' ? 'base' : 'target';
     if (aidId) {
-      const dataAttr = `data-aid-${aidId}`;
-      activeDataAidAttrs.delete(dataAttr);
-      setAttrIfChanged(document.body, dataAttr, mode);
+      activeDataAidAttrs.delete(`data-aid-${aidId}`);
+      setAttrIfChanged(document.body, `data-aid-${aidId}`, mode);
       if (aidKind === 'phonetic') {
         document.body.classList.toggle(`aid-${aidId}-on`, mode === 'on');
+        trackRole('data-aid-phonetic', mode);
       } else if (aidKind === 'ruby' || aidKind === 'inline') {
         document.body.classList.add(`aid-${aidId}-${mode}`);
         if (aidKind === 'ruby' && mode !== 'off') rubyActive = true;
+        trackRole(aidKind === 'ruby' ? `data-aid-ruby-${aidRole}` : 'data-aid-inline', mode);
+        if (aidKind === 'ruby') {
+          $$(`.aid-${aidId}`).forEach((el) => el.classList?.toggle?.('aid-mode-off', mode === 'off'));
+        }
       }
     }
     syncReadingAidControls(aid, mode);
   }
-  for (const staleAttr of activeDataAidAttrs) {
-    removeAttrIfPresent(document.body, staleAttr);
+  for (const [attr, mode] of roleModes.entries()) {
+    activeDataAidAttrs.delete(attr);
+    setAttrIfChanged(document.body, attr, mode);
   }
+  for (const staleAttr of activeDataAidAttrs) removeAttrIfPresent(document.body, staleAttr);
   document.body.classList.toggle('has-ruby-active', rubyActive);
 }
 
 export function syncShellPrefs({
-  theme,
-  size,
-  readingMode,
-  glossMode,
-  readingAids = [],
-  getReadingAidMode = () => 'off',
+  theme, size, readingMode, glossMode, readingAids = [], getReadingAidMode = () => 'off',
 }) {
   if (typeof document === 'undefined') return;
-
   const prevAdaptiveGloss = isAdaptiveGlossActive(document.body.classList);
   const prevAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
-
   syncThemeAndReadingMode(theme, size, readingMode, glossMode);
   syncReadingAids(readingAids, getReadingAidMode);
   syncAdaptiveProseTriggers(prevAdaptiveKey, prevAdaptiveGloss);
@@ -185,46 +189,15 @@ function syncModeButtonLabels(bName, tName) {
   setButtonLabel('player-target-only', `${tName} only`, `Read only ${tName} phrases aloud`);
 }
 
-function addProfileIfMissing(profileMap, prof) {
-  if (prof?.code && !profileMap.has(prof.code)) {
-    profileMap.set(prof.code, prof);
-  }
-}
-
-function collectShellProfiles(availableProfiles, availablePairs, activePair) {
-  const profileMap = new Map();
-  for (const prof of availableProfiles) {
-    if (prof && prof.code) profileMap.set(prof.code, prof);
-  }
-  for (const pair of availablePairs) {
-    addProfileIfMissing(profileMap, pair?.base);
-    addProfileIfMissing(profileMap, pair?.target);
-  }
-  addProfileIfMissing(profileMap, activePair?.base);
-  addProfileIfMissing(profileMap, activePair?.target);
-  return [...profileMap.values()];
-}
-
-function syncProfileSelects(availableProfiles, availablePairs, activePair) {
-  const baseSelect = document.getElementById('pair-base');
-  const targetSelect = document.getElementById('pair-target');
-  if (!baseSelect || !targetSelect) return;
-
-  const profiles = collectShellProfiles(availableProfiles, availablePairs, activePair);
-  const desired = profiles.map((p) => `${p.code}:${p.name}`).join('|');
-  if (baseSelect.dataset.profiles !== desired) {
-    const optionsHtml = profiles
-      .map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.name)}</option>`)
-      .join('');
-    baseSelect.innerHTML = optionsHtml;
-    targetSelect.innerHTML = optionsHtml;
-    baseSelect.dataset.profiles = desired;
-    targetSelect.dataset.profiles = desired;
-  }
-  baseSelect.value = baseCode();
-  targetSelect.value = targetCode();
-  baseSelect.dataset.current = baseCode();
-  targetSelect.dataset.current = targetCode();
+function syncProfileSelects(availableProfiles, availablePairs, supportedPairs, activePair) {
+  syncProfileSelectElements({
+    baseSelect: document.getElementById('pair-base'),
+    targetSelect: document.getElementById('pair-target'),
+    availableProfiles,
+    availablePairs,
+    supportedPairs,
+    activePair,
+  });
 }
 
 function renderPairSwitcherOptions(pairs) {
@@ -279,7 +252,7 @@ export function syncLanguageLabels() {
   }
 
   syncModeButtonLabels(bName, tName);
-  syncProfileSelects(availableProfiles, availablePairs, activePair);
+  syncProfileSelects(availableProfiles, availablePairs, supportedPairs, activePair);
   syncPairSwitcher(supportedPairs, activePair);
 }
 

@@ -125,15 +125,6 @@
     margin: 8px 0 10px;
   }
   @media (forced-colors: active) {
-    .btn.primary {
-      background: Highlight;
-      color: HighlightText;
-      border-color: Highlight;
-      forced-color-adjust: none;
-    }
-    .btn.primary:focus-visible {
-      outline-color: Highlight;
-    }
     .card,
     code.id-box,
     .diag-item {
@@ -175,7 +166,7 @@
             <button type="button" class="btn" id="btn-test">Test connection</button>
             <button type="button" class="btn" id="btn-reset">Reset to auto-discovery</button>
           </div>
-          <div class="status" id="status-msg" role="status" aria-live="polite"></div>
+          <div class="status" id="status-msg"></div>
         </form>
       </section>
 
@@ -191,7 +182,7 @@
           Optional: set <code>DIGLOT_ALLOWED_EXTENSION_IDS</code> in your Diglota <code>.env</code> to restrict local API access to this extension ID.
           On Firefox, this is your browser's per-profile UUID (not <code>clipper@diglota.local</code>).
         </p>
-        <div class="status" id="copy-status-msg" role="status" aria-live="polite"></div>
+        <div class="status" id="copy-status-msg"></div>
       </section>
 
       <section class="card" aria-labelledby="diag-heading">
@@ -208,11 +199,13 @@
             <button type="button" class="btn" id="btn-clear-diag">Clear</button>
           </div>
         </div>
-        <div class="status" id="diag-status-msg" role="status" aria-live="polite"></div>
+        <div class="status" id="diag-status-msg"></div>
       </section>
     </main>
   </div>
 
+  <div id="live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-live-announcer="polite"></div>
+  <div id="live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true" data-live-announcer="assertive"></div>
   <script type="module" src="options.js"></script>
 </body>
 </html>

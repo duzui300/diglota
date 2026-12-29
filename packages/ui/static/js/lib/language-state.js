@@ -225,6 +225,7 @@ const readingAidCatalog = (options = {}) => ({
 });
 
 export const activeReadingAids = (pair = activePair) => aids.activeReadingAids(pair);
+export const resolveReadingAidMeta = (aid, role, langCode, options = {}) => aids.resolveReadingAidMeta(aid, role, langCode, readingAidCatalog(options));
 export const registeredReadingAids = (options = {}) => aids.registeredReadingAids(readingAidCatalog(options));
 export const registeredReadingAidIds = (options = {}) => aids.registeredReadingAidIds(readingAidCatalog(options));
 export const isRegisteredReadingAid = (id, options = {}) => aids.isRegisteredReadingAid(id, readingAidCatalog(options));

@@ -171,18 +171,54 @@ export function updateJob(job) {
   applyJobUpdate(job, { render: true });
 }
 
-async function pollJobsTick() {
-  const data = await api('/api/jobs');
-  clearJobStreamDegraded();
-  const jobs = data.jobs || [];
-  jobs.forEach((job) => {
+export function applyJobDeletions(jobIds, { render = true } = {}) {
+  const ids = Array.isArray(jobIds)
+    ? jobIds.map((id) => String(id || '')).filter(Boolean)
+    : [];
+  if (!ids.length) return;
+  for (const id of ids) {
+    jobState.delete(id);
+    notifiedJobs.delete(id);
+  }
+  if (render) {
+    uiHooks.renderActivity();
+    uiHooks.refreshJobPill();
+    uiHooks.renderAllJobDetails();
+  }
+}
+
+export function reconcileJobSnapshot(jobs) {
+  const list = Array.isArray(jobs) ? jobs.filter((job) => job && job.id != null) : [];
+  const incomingIds = new Set(list.map((job) => String(job.id)));
+
+  for (const id of [...jobState.keys()]) {
+    if (!incomingIds.has(String(id))) {
+      jobState.delete(id);
+      notifiedJobs.delete(id);
+    }
+  }
+
+  for (const job of list) {
     const known = jobState.get(job.id);
-    if (!isActiveJobStatus(job.status) && !known) notifiedJobs.add(job.id);
+    if (!known) {
+      if (!isActiveJobStatus(job.status)) {
+        notifiedJobs.add(job.id);
+      }
+      jobState.set(job.id, job);
+      continue;
+    }
     applyJobUpdate(job, { render: false });
-  });
+  }
+
   uiHooks.renderActivity();
   uiHooks.refreshJobPill();
   uiHooks.renderAllJobDetails();
+}
+
+async function pollJobsTick() {
+  const data = await api('/api/jobs');
+  clearJobStreamDegraded();
+  reconcileJobSnapshot(data.jobs);
 }
 
 const jobsPoller = createPoller(pollJobsTick, {
@@ -216,12 +252,8 @@ export async function loadJobs() {
   try {
     const data = await api('/api/jobs');
     clearJobStreamDegraded();
-    (data.jobs || []).forEach((job) => {
-      const existing = jobState.get(job.id);
-      if (existing && isSettledJobStatus(existing.status) && isActiveJobStatus(job?.status)) return;
-      if (!isActiveJobStatus(job.status)) notifiedJobs.add(job.id);
-      jobState.set(job.id, job);
-    });
+    reconcileJobSnapshot(data.jobs);
+    return;
   } catch (err) {
     logWarn('jobs', 'Failed to load initial jobs', err);
     setJobStreamDegraded('Could not load background jobs — retrying…');
@@ -261,16 +293,11 @@ export function connectJobStream({ snapshotTimeoutMs = SNAPSHOT_TIMEOUT_MS } = {
     clearSnapshotTimer();
     clearJobStreamDegraded();
     if (message.type === 'snapshot') {
-      (message.jobs || []).forEach((job) => {
-        const existing = jobState.get(job.id);
-        if (existing && isSettledJobStatus(existing.status) && isActiveJobStatus(job?.status)) return;
-        if (!isActiveJobStatus(job.status)) notifiedJobs.add(job.id);
-        jobState.set(job.id, job);
-      });
-      uiHooks.renderActivity();
-      uiHooks.refreshJobPill();
+      reconcileJobSnapshot(message.jobs);
     } else if (message.type === 'job') {
       updateJob(message.job);
+    } else if (message.type === 'deleted') {
+      applyJobDeletions(message.job_ids || message.ids || (message.job_id ? [message.job_id] : []));
     }
   };
   source.onerror = (err) => {
