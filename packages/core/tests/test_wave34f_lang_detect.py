@@ -329,3 +329,68 @@ def test_inspect_import_source_returns_detected_lang_for_pasted_text_and_tagless
     )
     assert ja_html_payload["ok"] is True
     assert ja_html_payload["lang"] == "ja"
+
+
+@pytest.mark.parametrize("apostrophe", ["\u2019", "\u2018", "\u02bc"])
+@pytest.mark.parametrize(
+    ("expected_lang", "ascii_sample"),
+    [
+        (
+            "fr",
+            (
+                "L'auteur s'interroge d'abord sur l'histoire d'un ami qu'il n'oublie jamais. "
+                "C'est l'heure d'observer l'horizon jusqu'au bout d'une longue route."
+            ),
+        ),
+        (
+            "fr",
+            (
+                "C'est vrai qu'il n'est pas facile d'expliquer l'importance d'un tel projet "
+                "lorsqu'on cherche l'harmonie dans l'esprit d'une nouvelle approche."
+            ),
+        ),
+        (
+            "it",
+            (
+                "L'autore osserva all'inizio dell'anno l'importanza dell'arte nell'acqua "
+                "chiara, mentre un'idea semplice nasce sull'orlo dell'orizzonte."
+            ),
+        ),
+        (
+            "en",
+            (
+                "It's clear that learners who don't rush through chapters can't miss how "
+                "we're building stronger reading habits when they're curious about every story."
+            ),
+        ),
+    ],
+)
+def test_typographic_apostrophes_match_ascii_detection(
+    expected_lang: str,
+    ascii_sample: str,
+    apostrophe: str,
+) -> None:
+    ascii_result = detect_language_detail(ascii_sample)
+    assert ascii_result is not None
+    assert ascii_result.lang == expected_lang
+
+    typographic_sample = ascii_sample.replace("'", apostrophe)
+    typographic_result = detect_language_detail(typographic_sample)
+    assert typographic_result == ascii_result
+
+
+def test_outer_typographic_single_quotes_do_not_distort_detection() -> None:
+    plain_fr = (
+        "Lire de longs récits chaque matin est l'une des méthodes les plus efficaces pour "
+        "enrichir son vocabulaire avec curiosité et constance."
+    )
+    quoted_fr = (
+        "Lire de longs \u2018récits\u2019 chaque matin est l\u2019une des méthodes les plus "
+        "\u2018efficaces\u2019 pour enrichir son \u2018vocabulaire\u2019 avec \u2018curiosité\u2019 et constance."
+    )
+    plain_result = detect_language_detail(plain_fr)
+    quoted_result = detect_language_detail(quoted_fr)
+    assert plain_result is not None
+    assert plain_result.lang == "fr"
+    assert quoted_result == plain_result
+

@@ -45,6 +45,7 @@ _FOREIGN_LATIN_DIACRITICS = frozenset(
     "łąęśźżćńğşıčřěůőűășțåøđơưệộảắằẳẵặấầẩẫậẻẽếềểễệỉĩỏốồổỗộớờởỡợủũứừửữựỳỷỹ"
 )
 
+_APOSTROPHE_TRANSLATION: dict[int, int] = str.maketrans("\u2019\u2018\u02bc", "'''")
 _LATIN_WORD_RE = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+(?:'[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+)?")
 _PRIMARY_SUBTAG_RE = re.compile(r"^[A-Za-z]{2,3}")
 
@@ -324,7 +325,7 @@ def _detect_latin(sample: str, counts: _ScriptCounts) -> LangDetection | None:
     if counts.foreign_latin >= 2 and counts.foreign_latin / counts.latin >= 0.01:
         return None
 
-    lower_sample = sample.lower()
+    lower_sample = sample.lower().translate(_APOSTROPHE_TRANSLATION)
     tokens = _LATIN_WORD_RE.findall(lower_sample)
     word_count = len(tokens)
     if word_count < _MIN_LATIN_WORDS:
