@@ -125,7 +125,7 @@ _KO_STEM_RULES = {
     "compound_particles": list(_KO_COMPOUND_PARTICLES),
     "contracted_endings": dict(_KO_CONTRACTED_ENDINGS),
     "single_char_suffixes": list(_KO_SINGLE_PARTICLES),
-    "preserve_words": ["바다"],
+    "preserve_words": ["바다", "마다", "소다"],
     "min_stem": 1,
     "min_compound_particle_stem": 1,
     "min_single_char_stem": 1,
