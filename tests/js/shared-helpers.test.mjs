@@ -575,4 +575,78 @@ describe('dom.js isImeComposing and focus.js bindOverlayFocus IME guard', () => 
       globalThis.document = prevDoc;
     }
   });
+
+  it('confirm-action.js ignores Escape while IME is composing and disarms on normal Escape', async () => {
+    const { bindConfirmAction } = await import('../../packages/ui/static/js/lib/confirm-action.js');
+    const prevDoc = globalThis.document;
+    const doc = makeMockDoc();
+    doc.removeEventListener = (type, fn) => {
+      const list = doc.listeners.get(type);
+      if (list) doc.listeners.set(type, list.filter((entry) => entry.fn !== fn));
+    };
+    globalThis.document = doc;
+    try {
+      initImeTracking();
+      const btnListeners = new Map();
+      const button = {
+        textContent: 'Remove',
+        title: 'Remove item',
+        dataset: {},
+        isConnected: true,
+        classList: {
+          classes: new Set(),
+          add(c) { this.classes.add(c); },
+          remove(c) { this.classes.delete(c); },
+        },
+        getAttribute() { return 'Remove item'; },
+        setAttribute() {},
+        removeAttribute() {},
+        addEventListener(type, fn) {
+          if (!btnListeners.has(type)) btnListeners.set(type, []);
+          btnListeners.get(type).push(fn);
+        },
+        removeEventListener(type, fn) {
+          const list = btnListeners.get(type);
+          if (list) btnListeners.set(type, list.filter((f) => f !== fn));
+        },
+      };
+
+      const { destroy } = bindConfirmAction(button, {
+        confirmText: 'Click again to remove',
+        onConfirm: () => {},
+      });
+
+      // Arm the button
+      for (const fn of btnListeners.get('click') || []) await fn({});
+      assert.equal(button.dataset.armed, '1');
+
+      // Composing Escape must NOT disarm
+      let prevented = false;
+      let stopped = false;
+      doc.dispatch('keydown', {
+        key: 'Escape',
+        isComposing: true,
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; },
+      });
+      assert.equal(button.dataset.armed, '1');
+      assert.equal(prevented, false);
+      assert.equal(stopped, false);
+
+      // Normal Escape disarms cleanly
+      doc.dispatch('keydown', {
+        key: 'Escape',
+        isComposing: false,
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; },
+      });
+      assert.equal(button.dataset.armed, '0');
+      assert.equal(prevented, true);
+      assert.equal(stopped, true);
+
+      destroy();
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
 });

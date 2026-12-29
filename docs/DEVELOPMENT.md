@@ -89,11 +89,11 @@ Calibration tests in `packages/core/tests/corpus_support.py` require at least `M
 
 ### Static analysis (`ruff` and `mypy`)
 
-Linting and static type checking are configured in [`pyproject.toml`](../pyproject.toml) (`mypy` checks `packages/core/app`, `packages/web`, `packages/win`, and `tools`):
+Linting and static type checking are configured in [`pyproject.toml`](../pyproject.toml) (`mypy` checks `packages/core/app`, `packages/web`, `packages/win`, `tools`, and `run.py`):
 
 ```bash
 # Lint and import sorting
-python -m ruff check packages/ tools/
+python -m ruff check packages/ tools/ run.py
 
 # Static type checking (uses files configured in pyproject.toml)
 python -m mypy

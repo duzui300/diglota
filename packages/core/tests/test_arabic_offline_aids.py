@@ -109,7 +109,7 @@ def test_arabic_transliterate_zero_defects_across_en_ar_starter_lessons() -> Non
 
 
 # --------------------------------------------------------------------------- #
-# 2. Offline Arabic surface-aid resolution in lookup.py & vocabulary.py
+# 2. Offline Arabic surface-aid resolution in lookup.py & services/vocabulary/
 # --------------------------------------------------------------------------- #
 
 

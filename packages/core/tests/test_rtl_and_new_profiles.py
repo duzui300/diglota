@@ -412,7 +412,7 @@ def test_arabic_definite_indefinite_stemming_and_two_letter_guards() -> None:
     ):
         assert arabic_stem(word) == expected
 
-    # Two-letter Arabic stems pass vocab.py, glossary/index.py, and lexicon.py guards
+    # Two-letter Arabic stems pass vocab.py, glossary/index.py, and app/lexicon/ guards
     deck = [
         {"term": "حي", "lemma": "حي", "stage": "mature"},
         {"term": "بائع", "lemma": "بائع", "stage": "young"},
