@@ -354,10 +354,15 @@ class LookupService:
         resolved_pair = pair or self._resolve_pair(slug)
         tutor = self._tutor_for(resolved_pair)
         if tutor is None:
+            error_msg = (
+                "full entry requires an AI model; configure a default or lookup model in Settings"
+                if preserve_existing_cache
+                else "not in the glossary, and the lookup model is not configured; configure a default or lookup model in Settings"
+            )
             out = {
                 "term": term,
                 "gloss": None,
-                "error": "not in the glossary, and the lookup model is not configured",
+                "error": error_msg,
             }
             self._maybe_log_lookup(
                 log_lookup=log_lookup,

@@ -13,6 +13,7 @@ import {
 } from '../../packages/ui/static/js/lib/events.js';
 import { hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
 import {
+  refreshDuePill,
   registerRouteCleanup,
   runRouteCleanups,
   setReaderPair,
@@ -23,7 +24,7 @@ import {
   ensureGlossary,
 } from '../../packages/ui/static/js/lib/glossary-cache.js';
 import { syncLanguageLabels } from '../../packages/ui/static/js/components/shell.js';
-import { lookupWord } from '../../packages/ui/static/js/components/lookup-popover.js';
+import { lookupWord, paintEntry } from '../../packages/ui/static/js/components/lookup-popover.js';
 import { speakBilingualText } from '../../packages/ui/static/js/lib/speech-reader.js';
 import { createFileImportController } from '../../packages/ui/static/js/modals/import-file.js';
 import { renderPreflightResult } from '../../packages/ui/static/js/modals/import-preflight.js';
@@ -696,6 +697,245 @@ describe('Wave 23B Part 3: Navigation races, cross-pair labels, and cross-pair g
       await p2;
     } finally {
       invalidateGlossary();
+      globalThis.document = prevDoc;
+      globalThis.fetch = prevFetch;
+      globalThis.window = prevWin;
+    }
+  });
+});
+
+describe('Lookup popover deep fallback and AI action readiness gating', () => {
+  function setupPopoverDom() {
+    const popEls = {
+      '#popover': makeEl('div', { id: 'popover', hidden: true }),
+      '#pop-term': makeEl('div', { id: 'pop-term' }),
+      '#pop-sub': makeEl('div', { id: 'pop-sub' }),
+      '#pop-body': makeEl('div', { id: 'pop-body' }),
+      '#pop-actions': makeEl('div', { id: 'pop-actions' }),
+      '#live-polite': makeEl('div', { id: 'live-polite' }),
+      '#live-assertive': makeEl('div', { id: 'live-assertive' }),
+    };
+    const dynamicButtons = {};
+    const bindButtonsFromHtml = (html) => {
+      for (const id of ['pop-save', 'pop-say', 'pop-deep', 'pop-explain', 'pop-retry']) {
+        if (String(html).includes(`id="${id}"`)) {
+          dynamicButtons[`#${id}`] = makeEl('button', { id });
+        }
+      }
+    };
+    const origActions = popEls['#pop-actions'];
+    let actionsHtml = '';
+    Object.defineProperty(origActions, 'innerHTML', {
+      get: () => actionsHtml,
+      set: (v) => {
+        actionsHtml = String(v);
+        for (const id of ['pop-save', 'pop-say', 'pop-deep', 'pop-explain']) {
+          delete dynamicButtons[`#${id}`];
+        }
+        bindButtonsFromHtml(actionsHtml);
+      },
+    });
+    const origBody = popEls['#pop-body'];
+    let bodyHtml = '';
+    Object.defineProperty(origBody, 'innerHTML', {
+      get: () => bodyHtml,
+      set: (v) => {
+        bodyHtml = String(v);
+        delete dynamicButtons['#pop-retry'];
+        bindButtonsFromHtml(bodyHtml);
+      },
+    });
+    origBody.insertAdjacentHTML = (_pos, html) => {
+      bodyHtml += String(html);
+      bindButtonsFromHtml(html);
+    };
+
+    const body = makeEl('body');
+    body.appendChild = () => {};
+    globalThis.document = {
+      body,
+      createElement: (tag) => makeEl(tag),
+      querySelector: (sel) => dynamicButtons[sel] || popEls[sel] || null,
+      querySelectorAll: () => [],
+      getElementById: (id) => dynamicButtons[`#${id}`] || popEls[`#${id}`] || null,
+      activeElement: null,
+    };
+    globalThis.window = { innerWidth: 1024, innerHeight: 768, scrollX: 0, scrollY: 0 };
+    return { popEls, dynamicButtons };
+  }
+
+  it('restores offline entry with Save word and Hear it intact on deep lookup error and supports inline retry', async () => {
+    hydrateLanguage({ active: 'en-es', pairs: [EN_ES] });
+    const prevDoc = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    const prevWin = globalThis.window;
+    const { popEls, dynamicButtons } = setupPopoverDom();
+
+    let lookupAttempt = 0;
+    const requests = [];
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url) === '/api/status') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () => JSON.stringify({ llm: { ready: true, lookup: { ready: true } } }),
+        };
+      }
+      if (String(url) === '/api/word/lookup') {
+        const body = JSON.parse(init.body || '{}');
+        requests.push(body);
+        lookupAttempt += 1;
+        if (lookupAttempt === 1) {
+          // Non-retryable unconfigured tutor error
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => JSON.stringify({
+              term: 'casa',
+              gloss: null,
+              error: 'full entry requires an AI model; configure a default or lookup model in Settings',
+              retryable: false,
+            }),
+          };
+        }
+        if (lookupAttempt === 2) {
+          // Network failure -> retryable
+          throw new Error('Network unavailable');
+        }
+        // Retry succeeds with full model entry
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () => JSON.stringify({
+            term: 'casa',
+            lemma: 'casa',
+            gloss: 'house; home',
+            note: 'Feminine noun.',
+            model: true,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    try {
+      await refreshDuePill();
+      const anchor = makeEl('span');
+      const offlineEntry = { term: 'casa', lemma: 'casa', gloss: 'house (offline)', source: 'glossary' };
+
+      // Initial paint of working offline entry
+      paintEntry(offlineEntry, {
+        word: 'casa',
+        sentence: 'La casa es grande.',
+        slug: 'demo',
+        anchor,
+        savedTerm: new Set(),
+        provisional: false,
+        pair: EN_ES,
+      });
+      assert.ok(dynamicButtons['#pop-deep'], 'Full entry button should be present');
+      assert.ok(dynamicButtons['#pop-save'], 'Save word button should be present');
+      assert.ok(dynamicButtons['#pop-say'], 'Hear it button should be present');
+
+      // 1. Non-retryable deep error restores offline entry + Save word + Hear it, shows inline notice without Retry.
+      await lookupWord('casa', 'La casa es grande.', 'demo', anchor, new Set(), {
+        deep: true,
+        pair: EN_ES,
+        fallbackEntry: offlineEntry,
+      });
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].deep, true);
+      assert.match(popEls['#pop-body'].innerHTML, /house \(offline\)/);
+      assert.match(popEls['#pop-body'].innerHTML, /configure a default or lookup model in Settings/);
+      assert.ok(dynamicButtons['#pop-save'], 'Save word must remain intact after deep failure');
+      assert.ok(dynamicButtons['#pop-say'], 'Hear it must remain intact after deep failure');
+      assert.equal(dynamicButtons['#pop-retry'], undefined, 'non-retryable error must not show Retry');
+
+      // 2. Network error on deep lookup restores offline entry + renders inline Retry button.
+      await lookupWord('casa', 'La casa es grande.', 'demo', anchor, new Set(), {
+        deep: true,
+        pair: EN_ES,
+        fallbackEntry: offlineEntry,
+      });
+      assert.match(popEls['#pop-body'].innerHTML, /house \(offline\)/);
+      assert.match(popEls['#pop-body'].innerHTML, /Network unavailable/);
+      assert.ok(dynamicButtons['#pop-save'], 'Save word must remain intact after network failure');
+      assert.ok(dynamicButtons['#pop-say'], 'Hear it must remain intact after network failure');
+      assert.ok(dynamicButtons['#pop-retry'], 'retryable network error must render inline Retry button');
+
+      // 3. Clicking inline Retry triggers fresh deep lookup and paints full entry on success.
+      dynamicButtons['#pop-retry'].click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(requests.length, 3);
+      assert.equal(requests[2].deep, true);
+      assert.equal(requests[2].fresh, true);
+      assert.match(popEls['#pop-body'].innerHTML, /house; home/);
+      assert.match(popEls['#pop-body'].innerHTML, /Feminine noun\./);
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.fetch = prevFetch;
+      globalThis.window = prevWin;
+    }
+  });
+
+  it('hides #pop-deep and #pop-explain when statusInfo llm readiness flags are false', async () => {
+    hydrateLanguage({ active: 'en-es', pairs: [EN_ES] });
+    const prevDoc = globalThis.document;
+    const prevFetch = globalThis.fetch;
+    const prevWin = globalThis.window;
+    const { dynamicButtons } = setupPopoverDom();
+
+    let statusPayload = { llm: { ready: false, lookup: { ready: false } } };
+    globalThis.fetch = async (url) => {
+      if (String(url) === '/api/status') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () => JSON.stringify(statusPayload),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    try {
+      const anchor = makeEl('span');
+      const entry = { term: 'casa', lemma: 'casa', gloss: 'house', source: 'glossary' };
+      const ctx = {
+        word: 'casa',
+        sentence: 'La casa.',
+        slug: 'demo',
+        anchor,
+        savedTerm: new Set(),
+        provisional: false,
+        pair: EN_ES,
+      };
+
+      // Both AI endpoints unavailable -> hide both #pop-deep and #pop-explain, keep Save & Hear.
+      await refreshDuePill();
+      paintEntry(entry, ctx);
+      assert.ok(dynamicButtons['#pop-save']);
+      assert.ok(dynamicButtons['#pop-say']);
+      assert.equal(dynamicButtons['#pop-deep'], undefined);
+      assert.equal(dynamicButtons['#pop-explain'], undefined);
+
+      // Lookup-only override ready while default tutor is not -> show #pop-deep, hide #pop-explain.
+      statusPayload = { llm: { ready: false, lookup: { ready: true } } };
+      await refreshDuePill();
+      paintEntry(entry, ctx);
+      assert.ok(dynamicButtons['#pop-deep']);
+      assert.equal(dynamicButtons['#pop-explain'], undefined);
+
+      // Reset statusInfo to ready/unset so subsequent tests are unaffected.
+      statusPayload = {};
+      await refreshDuePill();
+      paintEntry(entry, ctx);
+      assert.ok(dynamicButtons['#pop-deep']);
+      assert.ok(dynamicButtons['#pop-explain']);
+    } finally {
       globalThis.document = prevDoc;
       globalThis.fetch = prevFetch;
       globalThis.window = prevWin;

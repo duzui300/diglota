@@ -2,6 +2,7 @@ import { $, announce, escapeHtml } from '../lib/dom.js';
 import { resolveReadingAidKind } from '../lib/markdown.js';
 import { speak } from '../lib/speech.js';
 import { baseTextAttrs, readingTextAttrs, targetTextAttrs } from '../lib/language.js';
+import { statusInfo } from '../lib/state.js';
 import { placePopover, setPopoverBusy } from './popover-shell.js';
 import { isAlreadySaved, isSavePending, wireSaveButton } from './popover-save.js';
 
@@ -80,10 +81,12 @@ export function renderEntryActions(
     return;
   }
   const fromCorpus = !data.model && !data.error;
+  const canDeepLookup = fromCorpus && statusInfo?.llm?.lookup?.ready !== false;
+  const canExplain = statusInfo?.llm?.ready !== false;
   $('#pop-actions').innerHTML = `${saveBtnHtml}
     <button type="button" class="btn sm ghost" id="pop-say">Hear it</button>
-    ${fromCorpus ? '<button type="button" class="btn sm ghost" id="pop-deep" title="Ask the tutor for the lemma, an example and a note">Full entry</button>' : ''}
-    <button type="button" class="btn sm ghost" id="pop-explain">Explain</button>`;
+    ${canDeepLookup ? '<button type="button" class="btn sm ghost" id="pop-deep" title="Ask the tutor for the lemma, an example and a note">Full entry</button>' : ''}
+    ${canExplain ? '<button type="button" class="btn sm ghost" id="pop-explain">Explain</button>' : ''}`;
   if (onDeepLookup) {
     $('#pop-deep')?.addEventListener('click', () => onDeepLookup());
   }
