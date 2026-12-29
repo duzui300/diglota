@@ -26,7 +26,7 @@ import {
   syncNeuralPanel,
 } from '../../packages/ui/static/js/modals/settings-tts/neural-panel.js';
 import { playPreviewBlob } from '../../packages/ui/static/js/modals/settings-tts/preview.js';
-import { bindLiveVoicesChanged } from '../../packages/ui/static/js/modals/settings-tts/voices.js';
+import { bindLiveVoicesChanged } from '../../packages/ui/static/js/modals/settings-tts/voice-controls.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -235,6 +235,24 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       'utf8',
     );
     assert.equal(modalSrc.includes('#set-tts-'), false, 'settings-modal.js must not query #set-tts-* directly');
+
+    const voicesSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/modals/settings-tts/voices.js'),
+      'utf8',
+    );
+    const voiceControlsSrc = fs.readFileSync(
+      path.join(ROOT, 'packages/ui/static/js/modals/settings-tts/voice-controls.js'),
+      'utf8',
+    );
+    assert.equal(voicesSrc.includes('resolveSavedVoice'), false, 'voices.js must delegate saved-voice lookup to speech-voices.js');
+    assert.equal(voicesSrc.includes('resolveVoiceOverride'), true);
+    assert.equal(voicesSrc.includes('populateRoleVoiceSelect'), true);
+    assert.equal(voicesSrc.includes('formatUnsupportedLangFallbackNotice'), true);
+    assert.equal(voicesSrc.includes('createVoiceProber'), false, 'probing must live in voice-controls.js');
+    assert.equal(voiceControlsSrc.includes('export function createVoiceProber'), true);
+    assert.equal(voiceControlsSrc.includes('export function wireConnectionCheck'), true);
+    assert.equal(voiceControlsSrc.includes('export function bindLiveVoicesChanged'), true);
+    assert.equal(voiceControlsSrc.includes('export function wireVoiceUtilityControls'), true);
   });
 
   it('derives all 5 neural panel states and keeps browserNeuralPanelHtml and syncNeuralPanel identical on cached st.device', () => {

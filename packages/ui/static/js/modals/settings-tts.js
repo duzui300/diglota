@@ -19,13 +19,13 @@ import {
   wireSetupCopyButtons,
 } from './settings-tts/presets.js';
 import { stopPreviewAudio, wireVoicePreviewControls } from './settings-tts/preview.js';
+import { populateVoiceSelects } from './settings-tts/voices.js';
 import {
   bindLiveVoicesChanged,
   createVoiceProber,
-  populateVoiceSelects,
   wireConnectionCheck,
   wireVoiceUtilityControls,
-} from './settings-tts/voices.js';
+} from './settings-tts/voice-controls.js';
 
 export { TTS_PRESETS, isRemoteProvider, populateVoiceSelects, stopPreviewAudio, ttsSectionHtml };
 
