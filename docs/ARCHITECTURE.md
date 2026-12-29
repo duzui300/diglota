@@ -136,7 +136,7 @@ flowchart LR
 ├── lexicons/                         # 110 prebuilt offline SQLite lexicons (*.db for all ordered pairs of all 11 built-in profiles)
 ├── tests/js/                         # Node.js built-in test runner unit tests (*.test.mjs) for UI, extension, and ui_verify.mjs
 ├── assets/                           # Brand SVG sources & README screenshots
-├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_qa.py, lexicon_seed_concepts.py, lexicon_seed_data.py, lexicon_seed_expansion.py, lexicon_seed_new_langs.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
+├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_qa.py, lexicon_seed_ar_vocalized.py, lexicon_seed_concepts.py, lexicon_seed_data.py, lexicon_seed_expansion.py, lexicon_seed_new_langs.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py
 ├── docs/                             # ARCHITECTURE.md, LANGUAGE_PAIRS.md, API.md, DEVELOPMENT.md
 ├── pyproject.toml                    # Ruff, Mypy, and pytest coverage configuration
 ├── pytest.ini                        # Pytest testpaths and pythonpath configuration
