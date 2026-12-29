@@ -63,13 +63,20 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def _safe_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _card_due_info(word: dict[str, Any], now: datetime) -> tuple[bool, datetime | None]:
     """Return ``(is_due, next_future_due_at)`` for a deck word."""
     if "due" in word and word["due"] is not None:
         return bool(word["due"]), None
-    reps = word.get("reps") or 0
-    lapses = word.get("lapses") or 0
-    if reps == 0 and lapses == 0:
+    reps = _safe_int(word.get("reps"))
+    lapses = _safe_int(word.get("lapses"))
+    if reps <= 0 and lapses <= 0:
         return False, None
     due_at = word.get("due_at")
     if not due_at:
@@ -85,9 +92,13 @@ def _card_due_info(word: dict[str, Any], now: datetime) -> tuple[bool, datetime 
     return False, parsed
 
 
-def _is_card_due(word: dict[str, Any], now: datetime) -> bool:
+def is_card_due(word: dict[str, Any], now: datetime) -> bool:
+    """Return True when a deck word is due for review at ``now``."""
     due, _ = _card_due_info(word, now)
     return due
+
+
+_is_card_due = is_card_due
 
 
 def _promote_stage(mapping: dict[str, str], key: str, stage: str) -> None:
