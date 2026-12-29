@@ -1,5 +1,4 @@
 import { $, $$, escapeHtml, isImeComposing } from './lib/dom.js';
-import { isAriaDisabled, setAriaDisabled } from './lib/busy-action.js';
 import { toast } from './lib/toast.js';
 import { api } from './lib/api.js';
 import { invalidateGlossary } from './lib/glossary-cache.js';
@@ -8,10 +7,8 @@ import { onLibraryChanged, onPairChanged, onReaderPairChanged, onVocabChanged } 
 import { hasOpenOverlay } from './lib/focus.js';
 import {
   activeReadingAids,
-  baseCode,
   getLanguagePair,
   pairLabel,
-  targetCode,
 } from './lib/language.js';
 import {
   applyPrefs,
@@ -23,8 +20,8 @@ import {
   savePref,
   setReadingAidMode,
   statusInfo,
-  switchLanguagePair,
 } from './lib/state.js';
+import { bindPairSwitcher } from './components/pair-switcher.js';
 import { syncLanguageLabels } from './components/shell.js';
 import { invalidateImportOptions } from './components/import-controls.js';
 import { closeVoicesPopover, initSpeech } from './components/read-player.js';
@@ -315,78 +312,22 @@ $('#font-down').addEventListener('click', () => savePref('size', Math.max(prefs.
 $('#btn-import').addEventListener('click', () => openImport());
 $('#btn-settings').addEventListener('click', openSettings);
 
-const pairBase = $('#pair-base');
-const pairTarget = $('#pair-target');
-const pairSwap = $('#pair-swap');
-
-let inFlightPairValues = null;
-
-async function performPairSwitch(nextPair) {
-  const controls = [pairBase, pairTarget, pairSwap].filter(Boolean);
-  if (controls.some((el) => isAriaDisabled(el))) return;
-  inFlightPairValues = {
-    base: pairBase?.value ?? null,
-    target: pairTarget?.value ?? null,
-  };
-  controls.forEach((el) => setAriaDisabled(el, true, { busy: true }));
-  try {
+bindPairSwitcher({
+  baseSelect: $('#pair-base'),
+  targetSelect: $('#pair-target'),
+  swapButton: $('#pair-swap'),
+  optimisticUpdate: false,
+  onBeforeSwitch: () => {
     invalidateImportOptions();
-    await switchLanguagePair(nextPair);
+  },
+  onAfterSwitch: () => {
     toast(`Switched to ${pairLabel()}`);
-  } catch (err) {
+  },
+  onError: (err) => {
     toast(err.message, 'err');
     syncLanguageLabels();
-  } finally {
-    inFlightPairValues = null;
-    controls.forEach((el) => setAriaDisabled(el, false, { busy: false }));
-  }
-}
-
-if (pairBase && pairTarget) {
-  pairBase.addEventListener('change', () => {
-    if (isAriaDisabled(pairBase) || isAriaDisabled(pairTarget)) {
-      pairBase.value = inFlightPairValues?.base ?? pairBase.dataset.current ?? baseCode();
-      return;
-    }
-    const prevBase = pairBase.dataset.current || baseCode();
-    const nextBase = pairBase.value;
-    let nextTarget = pairTarget.value;
-    if (nextBase === nextTarget) {
-      nextTarget = prevBase;
-      pairTarget.value = nextTarget;
-    }
-    if (nextBase && nextTarget && nextBase !== nextTarget) {
-      performPairSwitch(`${nextBase}-${nextTarget}`);
-    }
-  });
-  pairTarget.addEventListener('change', () => {
-    if (isAriaDisabled(pairTarget) || isAriaDisabled(pairBase)) {
-      pairTarget.value = inFlightPairValues?.target ?? pairTarget.dataset.current ?? targetCode();
-      return;
-    }
-    const prevTarget = pairTarget.dataset.current || targetCode();
-    const nextTarget = pairTarget.value;
-    let nextBase = pairBase.value;
-    if (nextTarget === nextBase) {
-      nextBase = prevTarget;
-      pairBase.value = nextBase;
-    }
-    if (nextBase && nextTarget && nextBase !== nextTarget) {
-      performPairSwitch(`${nextBase}-${nextTarget}`);
-    }
-  });
-}
-
-if (pairSwap) {
-  pairSwap.addEventListener('click', () => {
-    if (isAriaDisabled(pairSwap)) return;
-    const curBase = pairBase ? pairBase.value : baseCode();
-    const curTarget = pairTarget ? pairTarget.value : targetCode();
-    if (curBase && curTarget && curBase !== curTarget) {
-      performPairSwitch(`${curTarget}-${curBase}`);
-    }
-  });
-}
+  },
+});
 
 onPairChanged(() => {
   resetCardsState();
