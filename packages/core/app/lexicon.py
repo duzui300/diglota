@@ -462,10 +462,13 @@ class PairLexicon:
         hits: dict[str, Entry],
         target: LanguageProfile,
     ) -> None:
+        raw_irregulars = (target.stem_rules or {}).get("irregulars")
+        irregulars = raw_irregulars if isinstance(raw_irregulars, dict) else None
         stem_map: dict[str, list[tuple[str, str]]] = {}
         for folded, raw in remaining.items():
             stem = target.stem(raw)
-            if len(stem) >= target.min_stem_length:
+            is_irregular = bool(stem) and irregulars is not None and irregulars.get(folded) == stem
+            if len(stem) >= target.min_stem_length or is_irregular:
                 stem_map.setdefault(stem, []).append((folded, raw))
 
         stems = list(stem_map.keys())

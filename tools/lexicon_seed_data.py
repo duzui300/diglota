@@ -1757,7 +1757,10 @@ from lexicon_seed_expansion import (  # noqa: E402
 from lexicon_seed_expansion import (  # noqa: E402
     KOREAN_NATIVE_TERMS as KOREAN_NATIVE_TERMS,
 )
-from lexicon_seed_new_langs import NEW_LANG_SEED_LEXICONS  # noqa: E402
+from lexicon_seed_new_langs import (  # noqa: E402
+    NEW_LANG_COMPOSED_SEEDS,
+    NEW_LANG_SEED_LEXICONS,
+)
 
 
 def _merge_seed_rows(
@@ -2151,6 +2154,12 @@ COMPOSED_SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("are", "be", "verb", "sind"),
         ("was", "be", "verb", "war"),
         ("will", "will", "verb", "werden"),
+        ("could", "could", "verb", "könnte, konnte"),
+        ("should", "should", "verb", "sollte"),
+        ("may", "may", "verb", "dürfen, mag"),
+        ("might", "might", "verb", "könnte, dürfte"),
+        ("those", "that", "det", "jene, diese"),
+        ("both", "both", "det", "beide"),
         ("at", "at", "prep", "an, bei"),
         ("into", "into", "prep", "in ... hinein"),
         ("through", "through", "prep", "durch"),
@@ -2201,6 +2210,14 @@ COMPOSED_SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("is", "be", "verb", "es, está"),
         ("are", "be", "verb", "son, están"),
         ("was", "be", "verb", "era, estaba"),
+        ("will", "will", "verb", "futuro, va a"),
+        ("would", "would", "verb", "condicional, haría"),
+        ("could", "could", "verb", "podría, pudo"),
+        ("should", "should", "verb", "debería"),
+        ("may", "may", "verb", "poder, tal vez"),
+        ("than", "than", "conj", "que, de"),
+        ("those", "that", "det", "esos, aquellos"),
+        ("both", "both", "det", "ambos, ambas"),
         ("his", "his", "det", "su, sus"),
         ("into", "into", "prep", "en, hacia dentro"),
         ("along", "along", "prep", "a lo largo de"),
@@ -2252,6 +2269,13 @@ COMPOSED_SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("is", "be", "verb", "est"),
         ("are", "be", "verb", "sont"),
         ("will", "will", "verb", "va, futur"),
+        ("could", "could", "verb", "pourrait, a pu"),
+        ("should", "should", "verb", "devrait"),
+        ("may", "may", "verb", "pouvoir, peut-être"),
+        ("might", "might", "verb", "pourrait"),
+        ("into", "into", "prep", "dans, vers"),
+        ("than", "than", "conj", "que"),
+        ("both", "both", "det", "les deux, tous deux"),
         ("at", "at", "prep", "à"),
         ("onto", "onto", "prep", "sur"),
         ("down", "down", "adv", "en bas"),
@@ -2297,6 +2321,13 @@ COMPOSED_SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
     "ja-en": [
         ("are", "be", "verb", "である（複数）"),
         ("will", "will", "verb", "〜するだろう"),
+        ("would", "would", "verb", "〜だろう、〜したい"),
+        ("could", "could", "verb", "〜できるだろう、〜できた"),
+        ("should", "should", "verb", "〜すべきだ"),
+        ("may", "may", "verb", "〜かもしれない、〜してもよい"),
+        ("might", "might", "verb", "〜かもしれない"),
+        ("those", "that", "det", "それらの、あれらの"),
+        ("both", "both", "det", "両方の"),
         ("his", "his", "det", "彼の"),
         ("an", "a", "det", "一つの"),
         ("these", "this", "det", "これらの"),
@@ -2342,6 +2373,15 @@ COMPOSED_SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("is", "be", "verb", "~이다"),
         ("are", "be", "verb", "~이다 (복수)"),
         ("will", "will", "verb", "~할 것이다"),
+        ("would", "would", "verb", "~할 것이다, ~하곤 했다"),
+        ("could", "could", "verb", "~할 수 있다, ~할 수 있었다"),
+        ("should", "should", "verb", "~해야 한다"),
+        ("may", "may", "verb", "~일지도 모른다, ~해도 된다"),
+        ("might", "might", "verb", "~일지도 모른다"),
+        ("through", "through", "prep", "~을 통해"),
+        ("an", "a", "det", "하나의"),
+        ("those", "that", "det", "저것들, 그"),
+        ("both", "both", "det", "둘 다"),
         ("your", "your", "det", "당신의"),
         ("into", "into", "prep", "~안으로"),
         ("along", "along", "prep", "~을 따라"),
@@ -2388,6 +2428,12 @@ COMPOSED_SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("is", "be", "verb", "是"),
         ("are", "be", "verb", "是（复数）"),
         ("will", "will", "verb", "将；会"),
+        ("would", "would", "verb", "会；愿意"),
+        ("could", "could", "verb", "能够；可能"),
+        ("may", "may", "verb", "可能；可以"),
+        ("might", "might", "verb", "可能；也许"),
+        ("into", "into", "prep", "进入；到……里面"),
+        ("these", "this", "det", "这些"),
         ("an", "a", "det", "一个"),
         ("those", "that", "det", "那些"),
         ("each", "each", "det", "每个"),
@@ -2438,6 +2484,8 @@ COMPOSED_SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
         ("twenty", "twenty", "num", "二十"),
     ],
 }
+
+_merge_seed_rows(COMPOSED_SEED_LEXICONS, NEW_LANG_COMPOSED_SEEDS)
 
 COMPOSED_TERM_READING_AIDS: dict[str, dict[str, str]] = {
     "ja": {

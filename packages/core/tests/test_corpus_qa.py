@@ -427,6 +427,32 @@ def test_composed_pairs_cover_b2_and_zh_ja_core_particles():
         )
 
 
+def test_strict_segment_qa_dynamically_gates_all_starter_pairs_at_90_percent(tmp_path):
+    qa = _load_segment_qa()
+    assert not hasattr(qa, "COMPOSED_STARTER_PAIRS")
+    assert len(qa.CORE_EN_FUNCTION_WORDS) == 25
+
+    lesson = tmp_path / "ru-en-low-coverage.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Low Coverage Russian English
+- **Language Pair:** ru-en
+- **Register:** fiction
+- **Level:** A1
+- **Weave:** Mixed
+
+# Low Coverage Russian English
+
+Утром мы увидели **zqxjkvp qwrtypl mnbvcxz fghjklp asdfghj** (*неизвестные слова*).
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=True)
+    assert any("ru-en: offline lexicon hit rate" in e for e in report.errors), report.errors
+
+
+
 
 
 
