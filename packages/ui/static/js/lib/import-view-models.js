@@ -155,7 +155,7 @@ function buildLangMismatchModel(detectedLang, activePair, supportedPairs) {
   const activeBase = baseCode(activePair);
   const activeBaseSubtag = primaryLangSubtag(activeBase);
   if (!detectedSubtag || !activeBaseSubtag || detectedSubtag === activeBaseSubtag) {
-    return { html: '', note: '' };
+    return { hasMismatch: false, html: '', note: '' };
   }
   const matchingPair = findMatchingLanguagePair(detectedLang, activeBase, targetCode(activePair), supportedPairs);
   const switchBtn = matchingPair
@@ -168,11 +168,11 @@ function buildLangMismatchModel(detectedLang, activePair, supportedPairs) {
       ${switchBtn}
     </div>`;
   const note = ` Detected ${detectedLang}, which differs from your active base language ${activeBaseLabel}.`;
-  return { html, note };
+  return { hasMismatch: true, html, note };
 }
 
 function buildDuplicateNoticeModel(duplicate) {
-  if (!duplicate || !duplicate.slug) return { html: '', note: '' };
+  if (!duplicate || !duplicate.slug) return { hasDuplicate: false, html: '', note: '' };
   const title = duplicate.title || duplicate.slug;
   const html = `
     <div class="panel duplicate import-duplicate-notice">
@@ -180,7 +180,7 @@ function buildDuplicateNoticeModel(duplicate) {
       <p class="panel-sub">Matches <a href="#/read/${encodeURIComponent(duplicate.slug)}" data-import-open-duplicate>${escapeHtml(title)}</a>. You can still weave a new copy.</p>
     </div>`;
   const note = ` Already in your library: matches ${title}.`;
-  return { html, note };
+  return { hasDuplicate: true, html, note };
 }
 
 export function buildPreflightResultModel(
@@ -197,6 +197,9 @@ export function buildPreflightResultModel(
     : '';
   const mismatch = buildLangMismatchModel(inspected.lang, activePair, supportedPairs);
   const duplicate = buildDuplicateNoticeModel(inspected.duplicate);
+  const hasLangMismatch = Boolean(mismatch.hasMismatch);
+  const hasDuplicate = Boolean(duplicate.hasDuplicate);
+  const requiresConfirmation = hasLangMismatch || hasDuplicate;
   const excerptHtml = inspected.excerpt
     ? `<p class="import-preflight-excerpt">${escapeHtml(inspected.excerpt)}</p>`
     : '';
@@ -212,14 +215,68 @@ export function buildPreflightResultModel(
 
   const warningsNote = warnings.length ? ` ${warnings.join(' ')}` : '';
   const announcement = `${title}: ${words.toLocaleString()} words, ${paragraphs} paragraphs, ready to weave.${warningsNote}${mismatch.note}${duplicate.note}`;
+  const warningSummary = [mismatch.note.trim(), duplicate.note.trim()].filter(Boolean).join(' ');
+  const pauseAnnouncement = requiresConfirmation
+    ? `Weave paused. ${warningSummary} Review the warning or select Weave anyway to continue.`
+    : '';
 
   return {
     title,
     words,
     paragraphs,
     warnings,
+    hasLangMismatch,
+    hasDuplicate,
+    requiresConfirmation,
+    pauseAnnouncement,
     html,
     announcement,
+  };
+}
+
+function normalizeHttpSourceUrl(candidate) {
+  const cleaned = String(candidate || '').trim();
+  if (!cleaned) return null;
+  if (/^https?:\/\//i.test(cleaned)) {
+    return cleaned.length <= MAX_URL_CHARS ? cleaned : null;
+  }
+  const withScheme = `https://${cleaned}`;
+  return withScheme.length <= MAX_URL_CHARS ? withScheme : null;
+}
+
+export function buildLinkImportBody(
+  validatedUrl,
+  inspected,
+  { titleHint = '', level, ratio, weave } = {},
+) {
+  const cleanUserTitle = String(titleHint || '').trim();
+  const cleanInspectedTitle = String(inspected?.title || '').trim();
+  const extractedText = typeof inspected?.plain_text === 'string' ? inspected.plain_text.trim() : '';
+  const canReuseText = Boolean(extractedText) && extractedText.length <= MAX_TEXT_CHARS;
+
+  if (canReuseText) {
+    const resolvedSourceUrl = normalizeHttpSourceUrl(inspected?.source_url)
+      || normalizeHttpSourceUrl(validatedUrl);
+    const resolvedTitleHint = (cleanUserTitle || cleanInspectedTitle).slice(0, MAX_TITLE_CHARS) || null;
+    return {
+      url: null,
+      text: extractedText,
+      source_url: resolvedSourceUrl,
+      title_hint: resolvedTitleHint,
+      level,
+      ratio,
+      weave,
+    };
+  }
+
+  return {
+    url: validatedUrl || null,
+    text: null,
+    source_url: null,
+    title_hint: cleanUserTitle || null,
+    level,
+    ratio,
+    weave,
   };
 }
 
