@@ -12,8 +12,14 @@ from typing import Any
 from .. import levels
 from ..config import Settings
 from ..fetch import blocks_from_text, extract_article, fetch_url
-from ..ingest import HtmlSource, ImportSource, TextSource, UrlSource, import_article
-from ..ingest.pipeline import extract_import_source
+from ..ingest import (
+    HtmlSource,
+    ImportSource,
+    TextSource,
+    extract_import_source,
+    import_article,
+    resolve_import_source,
+)
 from ..jobs import Job, JobManager
 from ..languages import LanguagePair, get_pair
 from ..levels import clamp_ratio, resolve_level, resolve_weave
@@ -21,6 +27,7 @@ from ..library import Library
 from ..llm import LLMError
 from ..store import Store
 from ..tutor import Tutor
+from ..vocab import is_card_due
 
 
 class ImportValidationError(ValueError):
@@ -92,28 +99,15 @@ def resolve_import_body(
     title_hint: str | None,
 ) -> ImportSource:
     """Validate mutually exclusive import payload fields and construct an ``ImportSource``."""
-    clean_url = (url or "").strip()
-    clean_html = (html or "").strip()
-    clean_text = (text or "").strip()
-    provided = sum(bool(v) for v in (clean_url, clean_html, clean_text))
-    if provided == 0:
-        raise ImportValidationError("give a link, captured html, or pasted article text")
-    if provided > 1:
-        raise ImportValidationError("give only one of url, html, or text")
-    validated_source_url = validate_source_url(source_url)
-    clean_hint = (title_hint or "").strip() or None
-    if clean_url:
-        return UrlSource(url=clean_url, title_hint=clean_hint)
-    if clean_html:
-        return HtmlSource(
-            html=html or "",
-            source_url=validated_source_url or "",
-            title_hint=clean_hint,
-        )
-    return TextSource(
-        text=text or "",
-        source_url=validated_source_url,
-        title_hint=clean_hint,
+    return resolve_import_source(
+        url=url,
+        html=html,
+        text=text,
+        source_url=source_url,
+        title_hint=title_hint,
+        strict=True,
+        validate_source_url=validate_source_url,
+        error_cls=ImportValidationError,
     )
 
 
@@ -259,18 +253,7 @@ def inspect_import_source(
 
 
 def _is_card_due(row: dict[str, Any], now: datetime) -> bool:
-    reps = int(row.get("reps") or 0)
-    lapses = int(row.get("lapses") or 0)
-    due_at = row.get("due_at")
-    if not due_at or (reps <= 0 and lapses <= 0):
-        return False
-    try:
-        parsed = datetime.fromisoformat(str(due_at))
-    except ValueError:
-        return False
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed <= now
+    return is_card_due(row, now)
 
 
 def _collect_weave_candidates(
@@ -471,6 +454,15 @@ class ImportService:
         grain = resolve_weave(weave)
         amount = clamp_ratio(ratio, chosen)
 
+        effective_source = resolve_import_source(
+            source=source,
+            url=url,
+            html=html,
+            text=text,
+            source_url=source_url,
+            title_hint=title_hint,
+        )
+
         def work(progress: Any) -> Any:
             tutor = self._get_weave_tutor()
             if tutor is None:
@@ -481,19 +473,15 @@ class ImportService:
                 pair_id=pair.id, deck=deck_snapshot
             )
             result = import_article(
-                url=url,
                 settings=self._settings,
                 tutor=tutor,
-                title_hint=title_hint,
+                title_hint=effective_source.title_hint,
                 progress=progress,
                 level_code=chosen.code,
                 ratio=amount,
                 weave=grain,
                 cache=self._weave_cache,
-                text=text,
-                html=html,
-                source=source,
-                source_url=source_url,
+                source=effective_source,
                 already_taught=known["taught"],
                 already_explained=known["explained"],
                 mature_words=mature_words,
@@ -509,26 +497,6 @@ class ImportService:
             "weave": grain.code,
             "language_pair": pair.id,
         }
-        effective_source: ImportSource
-        if source is not None:
-            effective_source = source
-        elif (html or "").strip():
-            effective_source = HtmlSource(
-                html=html or "",
-                source_url=source_url or url or "",
-                title_hint=title_hint,
-            )
-        elif (text or "").strip():
-            effective_source = TextSource(
-                text=text or "",
-                source_url=source_url,
-                title_hint=title_hint,
-            )
-        else:
-            effective_source = UrlSource(
-                url=url or "",
-                title_hint=title_hint,
-            )
         label, retry_params = _source_job_metadata(effective_source, title_hint, base_params)
 
         settings_note = f"{chosen.code}, {round(amount * 100)}% {pair.target.name}"
