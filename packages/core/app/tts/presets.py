@@ -16,6 +16,19 @@ MAX_TTS_AUDIO_BYTES = 16 * 1024 * 1024
 REMOTE_VOICES_TTL_SECONDS = 300.0
 REMOTE_VOICES_NEGATIVE_TTL_SECONDS = 15.0
 REMOTE_VOICES_MAX_ENTRIES = 64
+DEFAULT_BROWSER_NEURAL_MODEL = "onnx-community/Kokoro-82M-v1.0-ONNX"
+STATIC_VOICE_PROVIDERS: frozenset[str] = frozenset({"openai", "browser", "browser_neural"})
+
+
+def is_browser_tts_provider(provider: str | None) -> bool:
+    """Return True when ``provider`` synthesizes speech directly in the browser."""
+    return (provider or "").strip().lower() in ("browser", "browser_neural")
+
+
+def is_static_voice_provider(provider: str | None) -> bool:
+    """Return True when ``provider`` uses static or browser-local voices instead of remote probing."""
+    return (provider or "").strip().lower() in STATIC_VOICE_PROVIDERS
+
 
 TTS_PRESETS: tuple[dict[str, Any], ...] = (
     {
@@ -30,7 +43,7 @@ TTS_PRESETS: tuple[dict[str, Any], ...] = (
         "id": "browser_neural",
         "label": "Browser Neural (Kokoro)",
         "base_url": "",
-        "model": "onnx-community/Kokoro-82M-v1.0-ONNX",
+        "model": DEFAULT_BROWSER_NEURAL_MODEL,
         "local": True,
         "default_voice": "af_heart",
     },
@@ -162,6 +175,17 @@ def _norm_lang_code(lang: str | None) -> str:
     return (lang or "").strip().lower().replace("_", "-").split("-", 1)[0]
 
 
+def _match_kokoro_prefix_voice(remote_voices: list[dict[str, str]], lang_code: str) -> str | None:
+    prefixes = _KOKORO_LANG_PREFIXES.get(lang_code, ())
+    if not prefixes:
+        return None
+    for item in remote_voices:
+        vid = str(item.get("id") or "").strip()
+        if vid and vid.lower().startswith(prefixes):
+            return vid
+    return None
+
+
 def _match_remote_voice(
     remote_voices: list[dict[str, str]],
     norm_provider: str,
@@ -172,12 +196,7 @@ def _match_remote_voice(
         if vid and _norm_lang_code(item.get("lang")) == lang_code:
             return vid
     if norm_provider in ("kokoro", "browser_neural"):
-        prefixes = _KOKORO_LANG_PREFIXES.get(lang_code, ())
-        if prefixes:
-            for item in remote_voices:
-                vid = str(item.get("id") or "").strip()
-                if vid and vid.lower().startswith(prefixes):
-                    return vid
+        return _match_kokoro_prefix_voice(remote_voices, lang_code)
     return None
 
 
@@ -197,6 +216,20 @@ def is_kokoro_lang_supported(
     return False
 
 
+def _default_kokoro_voice(norm_provider: str, lang_code: str) -> str:
+    if not lang_code:
+        return "af_heart"
+    if lang_code in KOKORO_LANG_DEFAULT_VOICES:
+        return KOKORO_LANG_DEFAULT_VOICES[lang_code]
+    if norm_provider == "browser_neural":
+        return "af_heart"
+    raise TTSError(
+        f"Kokoro-FastAPI does not support language '{lang_code}' in Auto mode. "
+        "Use Browser Web Speech or choose a specific voice override.",
+        status_code=400,
+    )
+
+
 def default_voice_for_lang(
     provider: str,
     lang: str | None = None,
@@ -212,21 +245,8 @@ def default_voice_for_lang(
         if matched:
             return matched
 
-    if norm_provider == "kokoro":
-        if not lang_code:
-            return "af_heart"
-        if lang_code in KOKORO_LANG_DEFAULT_VOICES:
-            return KOKORO_LANG_DEFAULT_VOICES[lang_code]
-        raise TTSError(
-            f"Kokoro-FastAPI does not support language '{lang_code}' in Auto mode. "
-            "Use Browser Web Speech or choose a specific voice override.",
-            status_code=400,
-        )
-
-    if norm_provider == "browser_neural":
-        if lang_code and lang_code in KOKORO_LANG_DEFAULT_VOICES:
-            return KOKORO_LANG_DEFAULT_VOICES[lang_code]
-        return "af_heart"
+    if norm_provider in ("kokoro", "browser_neural"):
+        return _default_kokoro_voice(norm_provider, lang_code)
 
     for preset in TTS_PRESETS:
         if preset["id"] == norm_provider and preset.get("default_voice"):
@@ -248,23 +268,20 @@ def sample_sentence_for(lang_code: str) -> str:
     return SAMPLE_SENTENCES.get(code, SAMPLE_SENTENCES["en"])
 
 
+def _append_endpoint_suffix(base: str, *, suffix: str, replace_suffix: str | None) -> str:
+    if replace_suffix and base.endswith(replace_suffix):
+        return base[: -len(replace_suffix)] + suffix
+    if base.endswith(suffix):
+        return base
+    return f"{base}{suffix}"
+
+
 def _endpoint_url(base_url: str, *, suffix: str, replace_suffix: str | None = None) -> str:
     cleaned = (base_url or "").strip()
     parsed = urllib.parse.urlsplit(cleaned)
     if not parsed.scheme or not parsed.netloc:
-        base = cleaned.rstrip("/")
-        if replace_suffix and base.endswith(replace_suffix):
-            return base[: -len(replace_suffix)] + suffix
-        if base.endswith(suffix):
-            return base
-        return f"{base}{suffix}"
-    path = (parsed.path or "").rstrip("/")
-    if replace_suffix and path.endswith(replace_suffix):
-        new_path = path[: -len(replace_suffix)] + suffix
-    elif path.endswith(suffix):
-        new_path = path
-    else:
-        new_path = f"{path}{suffix}"
+        return _append_endpoint_suffix(cleaned.rstrip("/"), suffix=suffix, replace_suffix=replace_suffix)
+    new_path = _append_endpoint_suffix((parsed.path or "").rstrip("/"), suffix=suffix, replace_suffix=replace_suffix)
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, "", ""))
 
 

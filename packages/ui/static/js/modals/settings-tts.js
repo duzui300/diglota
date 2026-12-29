@@ -14,6 +14,8 @@ import {
   applyTtsPreset,
   isRemoteProvider,
   renderStatusHtml,
+  resolveTtsPresets,
+  resolveTtsSamples,
   ttsSectionHtml,
   updateVoicePairLabels,
   wireSetupCopyButtons,
@@ -28,8 +30,6 @@ import {
 } from './settings-tts/voice-controls.js';
 
 export { TTS_PRESETS, isRemoteProvider, populateVoiceSelects, stopPreviewAudio, ttsSectionHtml };
-
-const TTS_PRESET_MODELS = new Set(TTS_PRESETS.map((p) => p.model).filter(Boolean));
 
 function syncStatusChip(state, prober, { checking = false, neuralState = null } = {}) {
   if (!state.stateEl) return;
@@ -78,12 +78,12 @@ function readTtsSectionValues(provider, pair, remoteVoices = []) {
 }
 
 function applyPresetSelection(presetId, state, prober, onStatusChip) {
-  const preset = TTS_PRESETS.find((p) => p.id === presetId);
+  const preset = state.presets.find((p) => p.id === presetId);
   if (!preset) return;
   state.selectedProvider = preset.id;
   const button = $(`#settings-tts-presets [data-tts-preset="${presetId}"]`);
   if (button) syncToggleGroup($$('#settings-tts-presets [data-tts-preset]'), button);
-  applyTtsPreset(preset, TTS_PRESET_MODELS, state.currentPair);
+  applyTtsPreset(preset, state.presetModels, state.currentPair);
 
   if (preset.id === 'browser_neural') {
     prober.reset({ nextLatestProbe: null });
@@ -108,10 +108,14 @@ function applyPresetSelection(presetId, state, prober, onStatusChip) {
 }
 
 export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
+  const presets = resolveTtsPresets(ttsVoicesPayload);
   const state = {
     tts,
     currentPair: activePair,
     selectedProvider: tts.provider || 'browser',
+    presets,
+    presetModels: new Set(presets.map((p) => p.model).filter(Boolean)),
+    samples: resolveTtsSamples(ttsVoicesPayload),
     stateEl: $('#settings-tts-state'),
     ttsTestResult: $('#settings-tts-test-result'),
   };
@@ -157,7 +161,16 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
 
   wireNeuralModelControls({ selectPresetById, getCurrentPair });
   wireConnectionCheck({ getSelectedProvider, probeCandidateVoices: prober.probeCandidateVoices, ttsTestResult: state.ttsTestResult });
-  wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, getRemoteVoices: prober.getRemoteVoices, ttsTestResult: state.ttsTestResult });
+  wireVoicePreviewControls({
+    getSelectedProvider,
+    getCurrentPair,
+    getRemoteVoices: prober.getRemoteVoices,
+    getSamples: () => {
+      const latest = prober.getLatestProbe();
+      return latest?.samples ? resolveTtsSamples(latest) : state.samples;
+    },
+    ttsTestResult: state.ttsTestResult,
+  });
   wireVoiceUtilityControls({ tts, getSelectedProvider, getCurrentPair, getRemoteVoices: prober.getRemoteVoices, ttsTestResult: state.ttsTestResult });
 
   return {

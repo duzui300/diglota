@@ -223,7 +223,13 @@ export async function runRemoteTtsTest(provider, role, chosenVoice, langCode, sa
   });
 }
 
-export function wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, getRemoteVoices = null, ttsTestResult }) {
+export function wireVoicePreviewControls({
+  getSelectedProvider,
+  getCurrentPair,
+  getRemoteVoices = null,
+  getSamples = null,
+  ttsTestResult,
+}) {
   const ttsTestBtn = $('#settings-tts-test');
   const previewRole = async (role, triggerBtn) => {
     if (!ttsTestResult) return;
@@ -234,7 +240,8 @@ export function wireVoicePreviewControls({ getSelectedProvider, getCurrentPair, 
     const chosenVoice = selectEl?.value || '';
     const langCode = isBase ? baseCode(currentPair) : targetCode(currentPair);
     const langLabel = isBase ? baseName(currentPair) : targetName(currentPair);
-    const sampleText = TTS_SAMPLES[langCode] || TTS_SAMPLES.en;
+    const samples = (typeof getSamples === 'function' ? getSamples() : null) || TTS_SAMPLES;
+    const sampleText = samples[langCode] || samples.en || TTS_SAMPLES[langCode] || TTS_SAMPLES.en;
     const effectiveProvider = effectiveProviderForRole(role, currentPair, {
       provider,
       remoteVoices: typeof getRemoteVoices === 'function' ? getRemoteVoices() : [],
