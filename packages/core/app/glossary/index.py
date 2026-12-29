@@ -100,6 +100,15 @@ class Glossary:
     _entry_refcounts: dict[int, int] = field(default_factory=dict, init=False, repr=False, compare=False)
     _lexicon_enriched: bool = field(default=False, init=False, repr=False, compare=False)
 
+    @property
+    def is_lexicon_enriched(self) -> bool:
+        """Whether this glossary's entries have been enriched with offline lexicon donors."""
+        return self._lexicon_enriched
+
+    @is_lexicon_enriched.setter
+    def is_lexicon_enriched(self, value: bool) -> None:
+        self._lexicon_enriched = bool(value)
+
     # -- indexing --------------------------------------------------------- #
 
     @staticmethod
@@ -191,13 +200,13 @@ class Glossary:
             new_refcounts = dict(other._entry_refcounts)
             new_count = other._entry_count_cache
             new_compact = other._compact_keys_cache
-            new_lexicon_enriched = other._lexicon_enriched
+            new_lexicon_enriched = other.is_lexicon_enriched
         with self._lock:
             self.entries = new_entries
             self._entry_refcounts = new_refcounts
             self._entry_count_cache = new_count
             self._compact_keys_cache = new_compact
-            self._lexicon_enriched = new_lexicon_enriched
+            self.is_lexicon_enriched = new_lexicon_enriched
 
     # -- lookup ----------------------------------------------------------- #
 

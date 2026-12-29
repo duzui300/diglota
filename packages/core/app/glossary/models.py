@@ -5,25 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-SURFACE_AID_FIELDS = ("reading", "hanja", "ipa", "pronunciation_note")
+from ..surface_aids import (
+    SURFACE_AID_FIELDS,
+    SURFACE_PUNCT_STRIP,
+    is_exact_surface,
+    normalize_surface_term,
+    strip_surface_punctuation,
+)
+
 _DONOR_FIELDS = SURFACE_AID_FIELDS
-_SURFACE_PUNCT_STRIP = " \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-«»「」『』()。"
-
-
-def normalize_surface_term(term: str | None) -> str:
-    """Normalize a surface token for exact-surface reading-aid matching."""
-    stripped = (term or "").strip()
-    if not stripped:
-        return ""
-    cleaned = stripped.strip(_SURFACE_PUNCT_STRIP)
-    return (cleaned or stripped).replace("’", "'").lower()
-
-
-def is_exact_surface(surface: str | None, entry_term: str | None) -> bool:
-    """Return True when ``entry_term`` matches the requested ``surface`` form."""
-    norm_surface = normalize_surface_term(surface)
-    norm_entry = normalize_surface_term(entry_term)
-    return bool(norm_surface and norm_entry and norm_surface == norm_entry)
+_SURFACE_PUNCT_STRIP = SURFACE_PUNCT_STRIP
 
 
 @dataclass
@@ -59,4 +50,5 @@ __all__ = [
     "Entry",
     "is_exact_surface",
     "normalize_surface_term",
+    "strip_surface_punctuation",
 ]

@@ -30,6 +30,7 @@ from .models import (
     Entry,
     is_exact_surface,
     normalize_surface_term,
+    strip_surface_punctuation,
 )
 
 __all__ = [
@@ -46,4 +47,5 @@ __all__ = [
     "is_inflection",
     "normalise",
     "normalize_surface_term",
+    "strip_surface_punctuation",
 ]

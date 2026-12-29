@@ -5,12 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from ...glossary import SURFACE_AID_FIELDS, is_exact_surface
 from ...languages import (
-    arabic_has_tashkeel,
-    arabic_transliterate,
     deterministic_ipa,
-    deterministic_pronunciation_note,
     get_pair,
     get_pair_or_default,
     has_deterministic_ipa,
@@ -18,6 +14,7 @@ from ...languages import (
 )
 from ...lexicon import LexiconManager
 from ...library import Library
+from ...surface_aids import apply_surface_aids, is_exact_surface, strip_surface_aids
 
 
 def _iter_target_tokens(article: Any, *, target: Any, target_code: str) -> Iterator[str]:
@@ -49,38 +46,6 @@ def _collect_uncovered_article_tokens(
     return tokens, folded_to_token
 
 
-def _apply_arabic_surface_aids(payload: dict[str, Any], surface_term: str) -> None:
-    """Populate missing Arabic pronunciation note and vocalized transliteration on ``payload``."""
-    raw_note = payload.get("pronunciation_note")
-    if not (isinstance(raw_note, str) and raw_note.strip()):
-        note = deterministic_pronunciation_note(surface_term, "ar")
-        if note:
-            payload["pronunciation_note"] = note
-    raw_reading = payload.get("reading")
-    if not (isinstance(raw_reading, str) and raw_reading.strip()) and arabic_has_tashkeel(surface_term):
-        translit = arabic_transliterate(surface_term)
-        if translit:
-            payload["reading"] = translit
-
-
-def _apply_korean_surface_aids(payload: dict[str, Any], surface_term: str) -> None:
-    """Populate missing Korean Revised Romanization reading on ``payload``."""
-    raw_reading = payload.get("reading")
-    if not (isinstance(raw_reading, str) and raw_reading.strip()):
-        romanized = korean_reading_aid(surface_term)
-        if romanized:
-            payload["reading"] = romanized
-
-
-def _apply_target_surface_aids(payload: dict[str, Any], surface_term: str, target_code: str) -> None:
-    if not surface_term:
-        return
-    if target_code == "ar":
-        _apply_arabic_surface_aids(payload, surface_term)
-    elif target_code == "ko":
-        _apply_korean_surface_aids(payload, surface_term)
-
-
 def _fill_korean_reading_entries(
     out: dict[str, list[dict[str, Any]]],
     folded_to_token: Mapping[str, str],
@@ -107,15 +72,15 @@ def _format_single_lexicon_hit(
     surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
     exact = is_exact_surface(surface, entry.term) if surface else True
     if not exact:
-        for field_name in SURFACE_AID_FIELDS:
-            payload.pop(field_name, None)
+        strip_surface_aids(payload)
     surface_term = surface or entry.term
-    if include_ipa and not payload.get("ipa"):
-        det = deterministic_ipa(surface_term, target_code)
-        if det:
-            payload["ipa"] = det
-    _apply_target_surface_aids(payload, surface_term, target_code)
-    return payload
+    return apply_surface_aids(
+        payload,
+        term=surface_term,
+        target_code=target_code,
+        exact_surface=exact,
+        include_ipa=include_ipa,
+    )
 
 
 def _format_lexicon_hits(
@@ -263,7 +228,13 @@ def _format_glossary_bucket(
     formatted: list[dict[str, Any]] = []
     for item in ordered:
         item_dict = dict(item) if isinstance(item, dict) else item.to_dict()
-        _apply_target_surface_aids(item_dict, str(item_dict.get("term") or ""), target_code)
+        apply_surface_aids(
+            item_dict,
+            term=str(item_dict.get("term") or ""),
+            target_code=target_code,
+            exact_surface=True,
+            include_ipa=False,
+        )
         formatted.append(item_dict)
     return formatted
 
