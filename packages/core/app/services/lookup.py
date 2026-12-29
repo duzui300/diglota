@@ -11,6 +11,8 @@ from typing import Any
 from ..glossary import SURFACE_AID_FIELDS, Glossary, is_exact_surface
 from ..languages import (
     LanguagePair,
+    arabic_has_tashkeel,
+    arabic_transliterate,
     deterministic_pronunciation_note,
     get_pair_or_default,
     resolve_surface_ipa,
@@ -110,23 +112,30 @@ class LookupService:
         pair: LanguagePair,
         exact_surface: bool = True,
     ) -> dict[str, Any]:
+        target_code = pair.target.code
         raw_ipa = payload.get("ipa")
         resolved = resolve_surface_ipa(
             raw_ipa if isinstance(raw_ipa, str) else None,
             term=term,
-            target_code=pair.target.code,
+            target_code=target_code,
             allow_fallback=True,
         )
         if resolved:
             payload["ipa"] = resolved
         else:
             payload.pop("ipa", None)
-        if exact_surface:
+        if exact_surface or target_code == "ar":
             raw_note = payload.get("pronunciation_note")
             if not (isinstance(raw_note, str) and raw_note.strip()):
-                note = deterministic_pronunciation_note(term, pair.target.code)
+                note = deterministic_pronunciation_note(term, target_code)
                 if note:
                     payload["pronunciation_note"] = note
+        if target_code == "ar":
+            raw_reading = payload.get("reading")
+            if not (isinstance(raw_reading, str) and raw_reading.strip()) and arabic_has_tashkeel(term):
+                translit = arabic_transliterate(term)
+                if translit:
+                    payload["reading"] = translit
         return payload
 
     def _from_cache(
@@ -273,6 +282,14 @@ class LookupService:
             if not is_exact:
                 for field_name in SURFACE_AID_FIELDS:
                     out.pop(field_name, None)
+                if resolved_pair.target.code == "ar" and not arabic_has_tashkeel(term):
+                    lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
+                    if (
+                        lex_donor is not None
+                        and is_exact_surface(term, lex_donor.term)
+                        and lex_donor.reading
+                    ):
+                        out["reading"] = lex_donor.reading
             elif not getattr(glossary, "_lexicon_enriched", False) and any(
                 not out.get(field_name) for field_name in SURFACE_AID_FIELDS
             ):

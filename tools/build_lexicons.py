@@ -59,12 +59,15 @@ from lexicon_seed_data import (  # noqa: E402
 from app.languages import (  # noqa: E402
     BUILTIN_PROFILES,
     LanguagePair,
+    arabic_has_tashkeel,
+    arabic_transliterate,
     canonical_pair_id,
     create_pair,
     deterministic_ipa,
     deterministic_pronunciation_note,
     get_pair,
 )
+from app.languages.phonetics.ar import ARABIC_LETTER_RE  # noqa: E402
 
 SCHEMA_VERSION = "2"
 CANONICAL_POS_TAGS: frozenset[str] = frozenset(
@@ -695,8 +698,13 @@ def _resolve_reading_aids(
             if code == "ko":
                 if not hanja:
                     hanja = aid_val
+            elif code == "ar":
+                if not reading:
+                    reading = arabic_transliterate(aid_val) or ""
             elif not reading:
                 reading = aid_val
+    if code == "ar" and not reading and arabic_has_tashkeel(term):
+        reading = arabic_transliterate(term) or ""
     if code == "ko" and not hanja and not _is_native_korean(term, lemma):
         if base in ("ja", "") and gloss:
             hanja = _derive_ja_ko_hanja_from_gloss(term, lemma, gloss)
@@ -972,6 +980,45 @@ def verify_cjk_reading_aids(
     return errors
 
 
+def verify_arabic_reading_aids(
+    lexicons_dir: Path,
+    pairs: Sequence[str] | None = None,
+) -> list[str]:
+    """Verify compiled ``*-ar.db`` lexicons have populated Latin transliteration readings."""
+    target_pairs = list(pairs) if pairs is not None else [
+        p for p in DEFAULT_PAIRS if p.endswith("-ar")
+    ]
+    errors: list[str] = []
+    for pair_id in target_pairs:
+        db_path = Path(lexicons_dir) / f"{pair_id}.db"
+        if not db_path.is_file():
+            errors.append(f"{pair_id}: missing database {db_path}")
+            continue
+        with sqlite3.connect(str(db_path)) as conn:
+            rows = conn.execute("SELECT term, reading, pronunciation_note FROM entries").fetchall()
+        missing_reading = [t for t, r, _n in rows if ARABIC_LETTER_RE.search(t) and not (r or "").strip()]
+        if missing_reading:
+            errors.append(
+                f"{pair_id}: {len(missing_reading)} Arabic entries missing reading "
+                f"(sample: {', '.join(missing_reading[:5])})"
+            )
+        arabic_in_reading = [
+            f"{t}->{r}" for t, r, _n in rows if r and ARABIC_LETTER_RE.search(r)
+        ]
+        if arabic_in_reading:
+            errors.append(
+                f"{pair_id}: {len(arabic_in_reading)} Arabic entries have non-Latin reading "
+                f"(sample: {', '.join(arabic_in_reading[:5])})"
+            )
+        missing_note = [t for t, _r, n in rows if ARABIC_LETTER_RE.search(t) and not (n or "").strip()]
+        if missing_note:
+            errors.append(
+                f"{pair_id}: {len(missing_note)} Arabic entries missing pronunciation_note "
+                f"(sample: {', '.join(missing_note[:5])})"
+            )
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Compile compact read-only SQLite offline lexicons per language pair."
@@ -1035,12 +1082,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify_aids:
         cjk_pairs = [p for p in pair_ids if p.endswith(("-ja", "-zh", "-ko"))]
+        ar_pairs = [p for p in pair_ids if p.endswith("-ar")]
         aid_errors = verify_cjk_reading_aids(args.output_dir, cjk_pairs)
+        aid_errors.extend(verify_arabic_reading_aids(args.output_dir, ar_pairs))
         if aid_errors:
             for err in aid_errors:
                 print(f"ERROR: {err}", file=sys.stderr)
             return 1
-        print(f"verified CJK/Korean reading aids across {len(cjk_pairs)} database(s)")
+        print(
+            f"verified reading aids across {len(cjk_pairs)} CJK/Korean and "
+            f"{len(ar_pairs)} Arabic database(s)"
+        )
     return 0
 
 

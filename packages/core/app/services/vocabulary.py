@@ -11,7 +11,15 @@ from typing import Any
 from .. import vocab
 from ..cache_keys import cache_key
 from ..glossary import SURFACE_AID_FIELDS, is_exact_surface
-from ..languages import deterministic_ipa, get_pair, get_pair_or_default, has_deterministic_ipa
+from ..languages import (
+    arabic_has_tashkeel,
+    arabic_transliterate,
+    deterministic_ipa,
+    deterministic_pronunciation_note,
+    get_pair,
+    get_pair_or_default,
+    has_deterministic_ipa,
+)
 from ..lexicon import LexiconManager
 from ..library import Library
 from ..llm import LLMError
@@ -154,6 +162,20 @@ def _collect_uncovered_article_tokens(
     return tokens, folded_to_token
 
 
+def _apply_arabic_surface_aids(payload: dict[str, Any], surface_term: str) -> None:
+    """Populate missing Arabic pronunciation note and vocalized transliteration on ``payload``."""
+    raw_note = payload.get("pronunciation_note")
+    if not (isinstance(raw_note, str) and raw_note.strip()):
+        note = deterministic_pronunciation_note(surface_term, "ar")
+        if note:
+            payload["pronunciation_note"] = note
+    raw_reading = payload.get("reading")
+    if not (isinstance(raw_reading, str) and raw_reading.strip()) and arabic_has_tashkeel(surface_term):
+        translit = arabic_transliterate(surface_term)
+        if translit:
+            payload["reading"] = translit
+
+
 def _format_lexicon_hits(
     hits: Mapping[str, Any],
     folded_to_token: Mapping[str, str],
@@ -169,10 +191,13 @@ def _format_lexicon_hits(
         if not exact:
             for field_name in SURFACE_AID_FIELDS:
                 payload.pop(field_name, None)
+        surface_term = surface or entry.term
         if include_ipa and not payload.get("ipa"):
-            det = deterministic_ipa(surface or entry.term, target_code)
+            det = deterministic_ipa(surface_term, target_code)
             if det:
                 payload["ipa"] = det
+        if target_code == "ar":
+            _apply_arabic_surface_aids(payload, surface_term)
         out[key] = [payload]
     return out
 
@@ -290,10 +315,15 @@ def article_glossary_entries(
                 else 1
             ),
         )
-        out[key] = [
-            dict(item) if isinstance(item, dict) else item.to_dict()
-            for item in ordered
-        ]
+        formatted: list[dict[str, Any]] = []
+        for item in ordered:
+            item_dict = dict(item) if isinstance(item, dict) else item.to_dict()
+            if target.code == "ar":
+                item_term = str(item_dict.get("term") or "")
+                if item_term:
+                    _apply_arabic_surface_aids(item_dict, item_term)
+            formatted.append(item_dict)
+        out[key] = formatted
     return out
 
 

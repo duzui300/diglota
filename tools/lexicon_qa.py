@@ -361,6 +361,14 @@ def run_lexicon_qa(
     if cjk_pairs:
         report.errors.extend(build_lexicons.verify_cjk_reading_aids(lex_dir, cjk_pairs))
 
+    ar_pairs = [
+        pid
+        for pid in expected_pairs
+        if pid.endswith("-ar") and report.entry_counts.get(pid, 0) >= min_entries
+    ]
+    if ar_pairs:
+        report.errors.extend(build_lexicons.verify_arabic_reading_aids(lex_dir, ar_pairs))
+
     if report.wrong_pos_entries:
         sample = ", ".join(
             f"{pid}:{term}({pos})->{gloss}"
