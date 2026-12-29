@@ -24,6 +24,7 @@ import {
   targetName,
   targetTextAttrs,
 } from '../lib/language.js';
+import { resolveReadingAidMeta } from '../lib/language-reading-aids.js';
 import { resolveReadingAidKind } from '../lib/markdown.js';
 import { cardsShellHtml, dueText, leechBadgeHtml } from './study-tabs.js';
 
@@ -55,65 +56,64 @@ export function resetCardsState() {
 
 const EDITABLE_AID_FIELDS = ['reading', 'hanja', 'ipa', 'pronunciation_note'];
 
+const FALLBACK_CARD_FIELDS = [
+  { name: 'reading', label: 'Reading', placeholder: 'Reading…', lang: '' },
+  { name: 'hanja', label: 'Hanja', placeholder: 'Sino-Korean hanja (e.g. 經濟)', lang: 'zh-Hant' },
+  { name: 'ipa', label: 'IPA', placeholder: '/.../', lang: '' },
+];
+
+function cardFieldAttrs(fieldName, cardLang, value) {
+  if (cardLang) return `lang="${escapeHtml(cardLang)}"`;
+  if (fieldName === 'reading') return readingTextAttrs(value || '');
+  return '';
+}
+
 export function cardEditAidFields(card, aids = activeReadingAids()) {
-  const targetAids = (Array.isArray(aids) ? aids : []).filter((aid) => aid && aid.role !== 'base');
-  const aidIds = new Set(targetAids.map((aid) => String(aid.id || '').toLowerCase()));
-  const aidKinds = new Set(targetAids.map((aid) => String(aid.kind || '').toLowerCase()));
+  const targetAids = (Array.isArray(aids) ? aids : [])
+    .filter((aid) => aid && aid.id && aid.role !== 'base')
+    .map((aid) => resolveReadingAidMeta(aid, aid.role, aid.lang))
+    .filter(Boolean);
   const hasValue = (field) => Boolean(String(card?.[field] || '').trim());
 
-  const fields = [];
-  const wantsReading = aidIds.has('furigana')
-    || aidIds.has('pinyin')
-    || aidIds.has('tashkeel')
-    || targetAids.some((aid) => (aid.kind === 'ruby' || aid.kind === 'inline') && aid.id !== 'hanja')
-    || hasValue('reading');
-  if (wantsReading) {
-    const isTashkeel = aidIds.has('tashkeel');
-    const readingLabel = aidIds.has('pinyin')
-      ? 'Pinyin reading'
-      : aidIds.has('furigana')
-        ? 'Reading (furigana)'
-        : isTashkeel
-          ? 'Transliteration'
-          : 'Reading';
-    const readingPlaceholder = aidIds.has('pinyin')
-      ? 'Pinyin with tone marks'
-      : isTashkeel
-        ? 'Latin transliteration (e.g. kitāb)'
-        : 'Reading (hiragana, pinyin…)';
-    const readingAttrs = isTashkeel
-      ? readingTextAttrs(card?.reading || '')
-      : readingTextAttrs(card?.reading || '');
-    fields.push({
-      name: 'reading',
-      label: readingLabel,
-      value: card?.reading || '',
-      placeholder: readingPlaceholder,
-      attrs: readingAttrs,
+  const fieldsByName = new Map();
+  for (const aid of targetAids) {
+    const kind = String(aid.kind || '').toLowerCase();
+    const fieldName = aid.card_field || (kind === 'phonetic' ? 'ipa' : 'reading');
+    if (fieldsByName.has(fieldName)) continue;
+    const value = card?.[fieldName] || '';
+    const label = aid.card_label || aid.label || (fieldName === 'ipa' ? 'IPA' : 'Reading');
+    const placeholder = aid.card_placeholder || (fieldName === 'ipa' ? '/.../' : `${label}…`);
+    fieldsByName.set(fieldName, {
+      name: fieldName,
+      label,
+      value,
+      placeholder,
+      attrs: cardFieldAttrs(fieldName, aid.card_lang, value),
     });
   }
 
-  if (aidIds.has('hanja') || hasValue('hanja')) {
-    fields.push({
-      name: 'hanja',
-      label: 'Hanja',
-      value: card?.hanja || '',
-      placeholder: 'Sino-Korean hanja (e.g. 經濟)',
-      attrs: 'lang="zh-Hant"',
+  for (const fallback of FALLBACK_CARD_FIELDS) {
+    if (fieldsByName.has(fallback.name) || !hasValue(fallback.name)) continue;
+    const value = card?.[fallback.name] || '';
+    fieldsByName.set(fallback.name, {
+      name: fallback.name,
+      label: fallback.label,
+      value,
+      placeholder: fallback.placeholder,
+      attrs: cardFieldAttrs(fallback.name, fallback.lang, value),
     });
   }
 
-  if (aidIds.has('ipa') || aidKinds.has('phonetic') || hasValue('ipa')) {
-    fields.push({
-      name: 'ipa',
-      label: 'IPA',
-      value: card?.ipa || '',
-      placeholder: '/.../',
-      attrs: '',
-    });
+  const ordered = [];
+  for (const col of ['reading', 'hanja', 'ipa']) {
+    if (fieldsByName.has(col)) {
+      ordered.push(fieldsByName.get(col));
+      fieldsByName.delete(col);
+    }
   }
+  for (const extra of fieldsByName.values()) ordered.push(extra);
 
-  fields.push({
+  ordered.push({
     name: 'pronunciation_note',
     label: 'Pronunciation note',
     value: card?.pronunciation_note || '',
@@ -121,7 +121,7 @@ export function cardEditAidFields(card, aids = activeReadingAids()) {
     attrs: '',
   });
 
-  return fields;
+  return ordered;
 }
 
 export function cardEditRowHtml(card, aids = activeReadingAids()) {

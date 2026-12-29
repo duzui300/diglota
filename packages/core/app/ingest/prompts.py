@@ -220,33 +220,34 @@ def _density_and_distribution(
 
 def _reading_aid_rules(resolved: LanguagePair) -> str:
     aid_rules: list[str] = []
+    profiles_by_code = {
+        resolved.base.code: resolved.base,
+        resolved.target.code: resolved.target,
+    }
     for aid in resolved.active_reading_aids():
-        aid_kind = aid.get("kind")
+        aid_kind = str(aid.get("kind") or "").strip().lower()
         if aid_kind not in ("ruby", "inline"):
             continue
-        aid_id = aid.get("id")
-        if aid_kind == "ruby" and aid_id == "furigana":
+        explicit_rule = str(aid.get("prompt_rule") or "").strip()
+        if explicit_rule:
+            aid_rules.append(explicit_rule if explicit_rule.startswith("-") else f"- {explicit_rule}")
+            continue
+        aid_id = str(aid.get("id") or "").strip()
+        label = str(aid.get("label") or aid_id).strip()
+        hint = str(aid.get("prompt_hint") or "").strip()
+        profile = profiles_by_code.get(str(aid.get("lang") or ""))
+        lang_name = profile.name if profile is not None else "target"
+        script_name = (profile.script if profile is not None else "") or "base"
+        hint_suffix = f": {hint}" if hint else ""
+        if aid_kind == "ruby":
             aid_rules.append(
-                "- For Japanese kanji words (in either base or target text), attach inline hiragana "
-                "furigana using {kanji|kana} syntax (e.g. {市場|いちば}, {商店街|しょうてんがい}). "
-                "Do not annotate pure kana or Latin words."
+                f"- For {lang_name} words, attach inline {label} using {{{script_name}|{aid_id}}} "
+                f"syntax{hint_suffix}."
             )
-        elif aid_kind == "ruby" and aid_id == "hanja":
+        else:
             aid_rules.append(
-                "- For notable Sino-Korean compounds, you may attach inline hanja using {hangul|hanja} "
-                "syntax (e.g. {경제|經濟}). Keep native Korean words plain."
-            )
-        elif aid_kind == "ruby" and aid_id == "pinyin":
-            aid_rules.append(
-                "- For Mandarin Chinese Hanzi words (in either base or target text), attach inline "
-                "Pinyin with tone marks using {hanzi|pinyin} syntax (e.g. {市场|shìchǎng}, {茶馆|cháguǎn}). "
-                "Do not annotate Latin words."
-            )
-        elif aid_kind == "inline" and aid_id == "tashkeel":
-            aid_rules.append(
-                "- For Arabic target words, include inline vocalization marks (harakat/tashkeel: "
-                "fatha, kasra, damma, sukun, shadda, tanwin) directly on the Arabic script "
-                "(e.g. كِتَابٌ, مَرْحَباً). Do not wrap Arabic words in {base|aid} ruby brackets."
+                f"- For {lang_name} words, include inline {label} directly on the text{hint_suffix}. "
+                "Do not wrap words in {base|aid} ruby brackets."
             )
     return ("\n" + "\n".join(aid_rules)) if aid_rules else ""
 

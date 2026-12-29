@@ -46,6 +46,18 @@ def _is_thai(ch: str) -> bool:
     return "\u0e00" <= ch <= "\u0e7f"
 
 
+def _is_lao(ch: str) -> bool:
+    return "\u0e80" <= ch <= "\u0eff"
+
+
+def _is_khmer(ch: str) -> bool:
+    return "\u1780" <= ch <= "\u17ff"
+
+
+def _is_myanmar(ch: str) -> bool:
+    return "\u1000" <= ch <= "\u109f"
+
+
 def _is_hebrew(ch: str) -> bool:
     return "\u0590" <= ch <= "\u05ff"
 
@@ -68,6 +80,9 @@ _SCRIPT_PREDICATES: dict[str, Callable[[str], bool]] = {
     "greek": _is_greek,
     "devanagari": _is_devanagari,
     "thai": _is_thai,
+    "lao": _is_lao,
+    "khmer": _is_khmer,
+    "myanmar": _is_myanmar,
     "hebrew": _is_hebrew,
 }
 

@@ -16,10 +16,13 @@ const SCRIPT_PATTERNS = {
   greek: /[\u0370-\u03ff]/,
   devanagari: /[\u0900-\u097f]/,
   thai: /[\u0e00-\u0e7f]/,
+  lao: /[\u0e80-\u0eff]/,
+  khmer: /[\u1780-\u17ff]/,
+  myanmar: /[\u1000-\u109f]/,
   hebrew: /[\u0590-\u05ff]/,
 };
 
-const NON_SPACED_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+export const NON_SPACED_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 export const KANJI_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/;
 const MIXED_SCRIPT_TOKEN_RE = /([\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf\u3005\u30fc]+|[\p{Script=Latin}\p{N}\p{M}]+(?:['’-][\p{Script=Latin}\p{N}\p{M}]+)*|\s+|[^\s\p{L}\p{N}\p{M}]+|[\p{L}\p{N}\p{M}]+)/gu;
 export const TRIM_PUNCT_RE = /^[^\p{L}\p{N}\p{M}]+|[^\p{L}\p{N}\p{M}]+$/gu;
@@ -175,7 +178,14 @@ export function splitSentencePieces(text, pair = getLanguagePair()) {
 
 export function isNonSpacedProfile(profile, text = '') {
   if (profile && profile.word_spaced === false) return true;
-  if (profile && (profile.script === 'cjk' || profile.script === 'kana')) return true;
+  if (profile && (
+    profile.script === 'cjk'
+    || profile.script === 'kana'
+    || profile.script === 'thai'
+    || profile.script === 'lao'
+    || profile.script === 'khmer'
+    || profile.script === 'myanmar'
+  )) return true;
   return profile?.script !== 'hangul' && NON_SPACED_CHAR_RE.test(text);
 }
 

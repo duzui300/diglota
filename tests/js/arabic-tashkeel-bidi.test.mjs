@@ -23,7 +23,7 @@ import {
   renderRail,
   renderToc,
   sentenceContextAround,
-  stripArabicTashkeel,
+  stripInlineAid,
   targetWordsHtml,
 } from '../../packages/ui/static/js/views/reader/prose-renderer.js';
 import { cardEditAidFields, cardEditRowHtml, cardRowHtml, deckAidChipsHtml } from '../../packages/ui/static/js/views/cards.js';
@@ -143,7 +143,7 @@ describe('Data-driven reading-aid registry & RTL/bidi helpers', () => {
 describe('Inline Arabic tashkeel rendering, shell sync, and punctuation', () => {
   it('renders vocalized Arabic words with dual full/bare spans and leaves unvocalized words plain', () => {
     setLanguagePair(EN_AR);
-    assert.equal(stripArabicTashkeel('مَرْحَباً'), 'مرحبا');
+    assert.equal(stripInlineAid('مَرْحَباً', '[\\u064b-\\u065f\\u0670]'), 'مرحبا');
     const html = targetWordsHtml('مَرْحَباً مرحبا', null, null, EN_AR);
     assert.ok(html.includes('data-aid-kind="tashkeel"'));
     assert.ok(html.includes('data-vocalized="مَرْحَباً"'));

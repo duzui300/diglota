@@ -46,7 +46,7 @@ describe('text-utils.js', () => {
     assert.equal(countSelectionWords(''), 0);
     assert.equal(countSelectionWords('   '), 0);
     assert.equal(countSelectionWords('one two three four'), 4);
-    assert.equal(countSelectionWords('東京に行ったとても楽しかった'), 7);
+    assert.equal(countSelectionWords('東京に行ったとても楽しかった'), 10);
     assert.equal(countSelectionWords('a'.repeat(1200)), 240);
   });
 

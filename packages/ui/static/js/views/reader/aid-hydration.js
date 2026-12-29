@@ -5,12 +5,12 @@
 import { $, $$ } from '../../lib/dom.js';
 import { localEntry, localIpa } from '../../lib/glossary-cache.js';
 import {
-  KANJI_CHAR_RE,
   activeReadingAids,
   foldForCompare,
   registeredReadingAidIds,
   splitTargetTokens,
 } from '../../lib/language.js';
+import { compileReadingAidRegex, resolveReadingAidMeta } from '../../lib/language-reading-aids.js';
 import { syncAdaptiveRubyTriggers } from '../../components/adaptive-prose.js';
 import { createRubyElement, hasExistingRubyChild, splitTrailingOkurigana } from './aid-dom.js';
 import { isAdaptiveRubyActive } from './prose-renderer.js';
@@ -99,23 +99,38 @@ function isMatchingEntrySurface(entry, word, pair) {
   return foldForCompare(entrySurface, p) === foldForCompare(word, p);
 }
 
-function extractAidText(entry, aidId, word) {
-  const raw = aidId === 'hanja' ? entry?.hanja : entry?.reading;
+function resolveAidSpec(aidOrId, pair) {
+  if (aidOrId && typeof aidOrId === 'object' && aidOrId.id) {
+    return resolveReadingAidMeta(aidOrId, aidOrId.role, aidOrId.lang);
+  }
+  const aidId = String(aidOrId || '').trim().toLowerCase();
+  if (!aidId) return null;
+  const active = pair ? activeReadingAids(pair).find((a) => String(a.id).toLowerCase() === aidId) : null;
+  return resolveReadingAidMeta(active || { id: aidId }, active?.role, active?.lang);
+}
+
+function extractAidText(entry, aid, word) {
+  const field = aid?.card_field || '';
+  const raw = field ? entry?.[field] : (entry?.[aid?.id] ?? entry?.reading);
   const aidText = String(raw || '').trim();
   if (!aidText || aidText === String(word).trim()) return null;
   return aidText;
 }
 
-export function lookupHydrationAid(word, aidId, slug, { pair }) {
+export function lookupHydrationAid(word, aidOrId, slug, { pair }) {
   if (!word) return null;
-  if (aidId === 'furigana' && !KANJI_CHAR_RE.test(word)) return null;
+  const aid = resolveAidSpec(aidOrId, pair);
+  if (!aid) return null;
+  const scriptRe = compileReadingAidRegex(aid.hydrate_script_pattern);
+  if (scriptRe && !scriptRe.test(word)) return null;
   const entry = localEntry(word, slug, pair ? { pair } : null);
   if (!entry || !isMatchingEntrySurface(entry, word, pair)) return null;
-  return extractAidText(entry, aidId, word);
+  return extractAidText(entry, aid, word);
 }
 
-function buildRubyParts(baseText, aidText, aidId) {
-  if (aidId === 'furigana') {
+function buildRubyParts(baseText, aidText, aid, pair = null) {
+  const resolved = resolveAidSpec(aid, pair);
+  if (resolved?.split_trailing_okurigana) {
     return splitTrailingOkurigana(baseText, aidText);
   }
   return { rubyBase: baseText, rubyAid: aidText, trailingKana: '' };
@@ -125,11 +140,11 @@ function buildBaseTokenPieces(seg, baseRubyAid, slug, ctx, targetDoc) {
   if (!seg.isWord || !seg.word) {
     return { matched: false, pieces: [seg.text] };
   }
-  const aidText = lookupHydrationAid(seg.word, baseRubyAid.id, slug, ctx);
+  const aidText = lookupHydrationAid(seg.word, baseRubyAid, slug, ctx);
   if (!aidText) {
     return { matched: false, pieces: [seg.text] };
   }
-  const { rubyBase, rubyAid, trailingKana } = buildRubyParts(seg.word, aidText, baseRubyAid.id);
+  const { rubyBase, rubyAid, trailingKana } = buildRubyParts(seg.word, aidText, baseRubyAid);
   const rubyEl = ctx.buildRuby(rubyBase, rubyAid, baseRubyAid.id, targetDoc);
   if (!rubyEl) {
     return { matched: false, pieces: [seg.text] };
@@ -218,10 +233,10 @@ function appendTrailingKana(el, trailingKana, targetDoc) {
 function hydrateTargetWordNode(el, targetRubyAid, slug, lookupCtx) {
   if (hasExistingRubyChild(el)) return 0;
   const word = el.dataset?.word;
-  const aidText = lookupHydrationAid(word, targetRubyAid.id, slug, lookupCtx);
+  const aidText = lookupHydrationAid(word, targetRubyAid, slug, lookupCtx);
   if (!aidText) return 0;
   const baseText = String(el.textContent || word);
-  const { rubyBase, rubyAid, trailingKana } = buildRubyParts(baseText, aidText, targetRubyAid.id);
+  const { rubyBase, rubyAid, trailingKana } = buildRubyParts(baseText, aidText, targetRubyAid);
   const targetDoc = el.ownerDocument || lookupCtx.doc;
   const rubyEl = lookupCtx.buildRuby(rubyBase, rubyAid, targetRubyAid.id, targetDoc);
   if (!rubyEl) return 0;

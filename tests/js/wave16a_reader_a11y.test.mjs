@@ -467,10 +467,9 @@ describe('Wave 16A: reader aids accessibility, cross-pair context, and shared pe
   it('includes CSS rules for .aid-peek and top-anchored voices-popover-open toasts', () => {
     const css = fs.readFileSync(path.join(ROOT, 'packages/ui/static/style.css'), 'utf8');
     assert.ok(css.includes('body.gloss-adaptive .prose .gloss.gloss-known.aid-peek'));
-    assert.ok(css.includes('body.aid-furigana-adaptive .w.stage-mature.aid-peek ruby.aid-furigana rt'));
-    assert.ok(css.includes('body.aid-pinyin-adaptive .w.stage-mature.aid-peek ruby.aid-pinyin rt'));
-    assert.ok(css.includes('body.aid-hanja-adaptive .w.stage-mature.aid-peek ruby.aid-hanja rt'));
-    assert.ok(css.includes('body.aid-furigana-adaptive .en ruby.aid-furigana.aid-peek rt'));
+    assert.ok(css.includes('body[data-aid-ruby-target="adaptive"] .w.stage-mature.aid-peek ruby rt'));
+    assert.ok(css.includes('body[data-aid-ruby-base="adaptive"] .en ruby.aid-peek rt'));
+    assert.ok(css.includes('body[data-aid-inline="adaptive"] .w.stage-mature.aid-inline.aid-peek .aid-inline-full'));
     assert.ok(css.includes('body.voices-popover-open .toasts'));
     assert.ok(css.includes('body.is-reading.voices-popover-open .toasts'));
   });
