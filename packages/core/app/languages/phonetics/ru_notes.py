@@ -31,7 +31,7 @@ _RU_SOUND_GROUPS: tuple[RuleGroup, ...] = (
         (lambda w, _ipa: "ъ" in w, "hard sign separates glide /j/"),
         (lambda _w, ipa: "ɕː" in ipa, "щ is a long soft /ɕː/"),
         (lambda w, _ipa: "ь" in w, "soft sign palatalizes consonant"),
-        (lambda _w, ipa: "ɨ" in ipa, "ы pronounced back /ɨ/"),
+        (lambda w, ipa: "ы" in w and "ɨ" in ipa, "ы pronounced back /ɨ/"),
         (lambda _w, ipa: "ʲ" in ipa, "palatalized soft consonant"),
     ),
     (

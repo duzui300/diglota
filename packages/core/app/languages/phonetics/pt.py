@@ -66,7 +66,7 @@ _PT_STATIC_DIGRAPHS: dict[str, tuple[Token, ...]] = {
 }
 _PT_VELAR_U: dict[str, str] = {"qu": "k", "gu": "ɡ"}
 _PT_FRONT_SOFTENING: dict[str, tuple[str, str]] = {"c": ("s", "k"), "g": ("ʒ", "ɡ")}
-_PT_SIMPLE_CONS: dict[str, str] = {"ç": "s", "j": "ʒ"}
+_PT_SIMPLE_CONS: dict[str, str] = {"ç": "s", "j": "ʒ", "q": "k"}
 
 
 def _match_pt_multi(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] | None:
@@ -78,7 +78,7 @@ def _match_pt_multi(word: str, i: int, n: int) -> tuple[tuple[Token, ...], int] 
     nxt2 = word[i + 2] if i + 2 < n else ""
     if bi == "xc" and nxt2 in _FRONT:
         return (("s", False, False),), 2
-    if bi in _PT_VELAR_U:
+    if bi in _PT_VELAR_U and nxt2 in _VOWELS:
         sym = _PT_VELAR_U[bi]
         emitted: tuple[Token, ...] = ((sym, False, False),) if nxt2 in _FRONT else ((sym, False, False), ("w", False, False))
         return emitted, 2
