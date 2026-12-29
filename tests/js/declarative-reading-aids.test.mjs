@@ -108,7 +108,8 @@ describe('Declarative reading aids (synthetic inline & ruby)', () => {
     const html = targetWordsHtml('שָׁלוֹם שלום', null, null, EN_HE);
     assert.ok(html.includes('class="w aid-inline aid-niqqud"'));
     assert.ok(html.includes('data-aid-kind="niqqud"'));
-    assert.ok(html.includes('<span class="aid-inline-full">שָׁלוֹם</span><span class="aid-inline-bare" aria-hidden="true">שלום</span>'));
+    assert.ok(html.includes('<span class="aid-inline-full">שָׁלוֹם</span><span class="aid-inline-bare">שלום</span>'));
+    assert.equal(html.includes('aria-hidden="true"'), false);
     assert.ok(html.includes('data-word="שלום" tabindex="0" role="button">שלום</span>'));
 
     // Invalid regex in strip_pattern falls back gracefully to plain rendering

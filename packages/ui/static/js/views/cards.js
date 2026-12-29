@@ -25,6 +25,7 @@ import {
   targetTextAttrs,
 } from '../lib/language.js';
 import { resolveReadingAidMeta } from '../lib/language-reading-aids.js';
+import { renderInlineAidHtml } from '../lib/inline-aid.js';
 import { resolveReadingAidKind } from '../lib/markdown.js';
 import { cardsShellHtml, dueText, leechBadgeHtml } from './study-tabs.js';
 
@@ -184,13 +185,13 @@ export function cardRowHtml(card) {
     <div class="deck-word">
       <div class="deck-word-head">
         <button type="button" class="btn-link es" ${targetTextAttrs()} data-hear="${escapeHtml(card.term)}"
-                title="Hear it">${escapeHtml(card.term)}</button>
+                title="Hear it">${renderInlineAidHtml(card.term)}</button>
         ${deckAidChipsHtml(card)}
         ${leechBadgeHtml(card)}
       </div>
       ${card.pronunciation_note ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>` : ''}
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
-        <span ${targetTextAttrs()}>${escapeHtml(lemma)}</span></div>` : ''}
+        <span ${targetTextAttrs()}>${renderInlineAidHtml(lemma)}</span></div>` : ''}
       ${card.context ? `<div class="deck-context" ${contextTextAttrs()}>${escapeHtml(card.context)}</div>` : ''}
       ${card.note ? `<div class="deck-note" ${baseTextAttrs()}>Note: ${escapeHtml(card.note)}</div>` : ''}
     </div>

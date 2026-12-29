@@ -204,6 +204,9 @@ def lesson_markdown(article: Article) -> str:
             lines.append(block.plain.strip())
         elif block.kind == "date":
             lines.append(f"*{block.plain.strip()}*")
+        elif block.kind == "quote":
+            quote_text = "".join(_span_markup(s, target_lang=target_lang) for s in block.spans).strip()
+            lines.append(f"> {quote_text}")
         else:
             lines.append("".join(_span_markup(s, target_lang=target_lang) for s in block.spans).strip())
         lines.append("")
