@@ -165,10 +165,7 @@ function stripHangulDictionaryEnding(text, rules) {
     : '';
   if (!dictEnding || !text.endsWith(dictEnding)) return null;
   const candidate = text.slice(0, -dictEnding.length);
-  if (candidate.length >= 2 || (candidate.length === 1 && hasHangulJongseong(candidate[0]))) {
-    return candidate;
-  }
-  return null;
+  return candidate || null;
 }
 
 function stripHangulCompoundParticle(text, rules) {

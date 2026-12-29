@@ -189,7 +189,7 @@ def _strip_hangul_dictionary_ending(text: str, rules: Mapping[str, Any]) -> str 
     if not isinstance(dict_ending, str) or not dict_ending or not text.endswith(dict_ending):
         return None
     candidate = text[: -len(dict_ending)]
-    if len(candidate) >= 2 or (len(candidate) == 1 and _has_hangul_jongseong(candidate[0])):
+    if candidate:
         return candidate
     return None
 

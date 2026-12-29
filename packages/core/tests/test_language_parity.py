@@ -996,13 +996,16 @@ def test_hangul_stage_edge_cases_python_and_node_parity() -> None:
         ("다", "다"),
         ("에", "에"),
         ("가", "가"),
-        # 1-char stems with jongseong before -다 strip; without jongseong do not
+        # 1-char stems before -다 strip regardless of jongseong; preserved non-verbs stay intact
         ("먹다", "먹"),
         ("걷다", "걷"),
         ("읽다", "읽"),
-        ("가다", "가다"),
-        ("보다", "보다"),
-        ("자다", "자다"),
+        ("가다", "가"),
+        ("보다", "보"),
+        ("자다", "자"),
+        ("바다", "바다"),
+        ("마다", "마다"),
+        ("소다", "소다"),
         # Multi-char verb root before -다 runs before compound particle 보다
         ("바라보다", "바라보"),
         # Contracted endings without a coda restore 시; with a coda do not
@@ -1400,6 +1403,130 @@ def test_kana_godan_ichidan_and_mutated_rules_cache_safety() -> None:
     # Reassign key with a new list.
     ad_hoc_rules["godan_a_required_suffixes"] = []
     assert apply_stem_rules("食べれる", ad_hoc_rules, ja) == "食べ"
+
+
+def test_korean_cv_da_irregular_verbs_lexicon_and_node_parity() -> None:
+    """2-syllable CV+다 verbs/adjectives strip to 1-char stems matching irregulars across Python, JS, and *-ko.db."""
+    import sqlite3
+
+    from app.lexicon import LexiconManager
+
+    ko = get_profile("ko")
+    en_ko = get_pair("en-ko")
+
+    core_irregular_groups: list[tuple[str, str, tuple[str, ...]]] = [
+        ("되다", "되", ("됐다", "됐어요", "돼요", "됩니다")),
+        ("가다", "가", ("갔다", "갔어요", "가요", "갑니다")),
+        ("오다", "오", ("왔다", "왔어요", "와요", "옵니다")),
+        ("보다", "보", ("봤다", "봤어요", "봐요", "봅니다")),
+        ("하다", "하", ("했다", "했어요", "해요", "합니다")),
+        ("쓰다", "쓰", ("썼다", "썼어요", "써요", "씁니다")),
+    ]
+    regular_cv_da: list[tuple[str, str]] = [
+        ("타다", "타"),
+        ("서다", "서"),
+        ("사다", "사"),
+        ("주다", "주"),
+        ("쉬다", "쉬"),
+        ("자다", "자"),
+        ("피다", "피"),
+        ("크다", "크"),
+        ("이다", "이"),
+        ("깨다", "깨"),
+        ("내다", "내"),
+    ]
+    preserved_non_verbs: tuple[str, ...] = ("바다", "마다", "소다")
+
+    assert set(preserved_non_verbs).issubset(set(ko.stem_rules.get("preserve_words", [])))
+
+    all_words: list[str] = []
+    for lemma, _stem, forms in core_irregular_groups:
+        all_words.append(lemma)
+        all_words.extend(forms)
+    all_words.extend(lemma for lemma, _stem in regular_cv_da)
+    all_words.extend(preserved_non_verbs)
+
+    node_out = _run_node_parity_batch(
+        {
+            "pairs": [
+                {
+                    "pairId": "en-ko",
+                    "pairDict": en_ko.to_dict(),
+                    "words": all_words,
+                    "sentences": [],
+                }
+            ]
+        }
+    )
+    js_by_word = dict(zip(all_words, node_out["pairs"]["en-ko"]["stems"], strict=True))
+
+    # All 24 conjugated forms of the 6 core irregular CV+다 verbs match their dictionary headwords.
+    for lemma, expected_stem, forms in core_irregular_groups:
+        assert ko.stem(lemma) == expected_stem
+        assert js_by_word[lemma] == expected_stem
+        for form in forms:
+            assert ko.stem(form) == expected_stem, f"PY mismatch for {form!r}: {ko.stem(form)!r} != {expected_stem!r}"
+            assert js_by_word[form] == expected_stem, f"JS mismatch for {form!r}: {js_by_word[form]!r} != {expected_stem!r}"
+
+    # All 11 regular CV+다 verbs and adjectives in en-ko.db strip cleanly to 1-char stems.
+    for lemma, expected_stem in regular_cv_da:
+        assert ko.stem(lemma) == expected_stem
+        assert js_by_word[lemma] == expected_stem
+
+    # Preserved non-verbs remain unstripped in Python and JavaScript.
+    for word in preserved_non_verbs:
+        assert ko.stem(word) == word
+        assert js_by_word[word] == word
+
+    # All 10 rebuilt *-ko.db databases store 1-char stems for CV+다 verbs/adjectives and preserve 바다/마다.
+    ko_dbs = sorted((ROOT / "lexicons").glob("*-ko.db"))
+    assert len(ko_dbs) == 10
+    for db_path in ko_dbs:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT term, stem, pos FROM entries WHERE LENGTH(term) = 2 AND term LIKE '%다'"
+            ).fetchall()
+        finally:
+            conn.close()
+        cv_rows = [
+            (term, stem, pos)
+            for term, stem, pos in rows
+            if 0xAC00 <= ord(term[0]) <= 0xD7A3 and (ord(term[0]) - 0xAC00) % 28 == 0
+        ]
+        assert cv_rows, f"{db_path.name} has no 2-syllable CV+다 entries"
+        for term, stem, pos in cv_rows:
+            if term in preserved_non_verbs:
+                assert stem == term, f"{db_path.name} corrupted preserved word {term!r} -> {stem!r}"
+            else:
+                assert pos in ("verb", "adj"), f"{db_path.name} unexpected non-verb CV+다 entry {term!r} ({pos})"
+                assert stem == term[:-1], f"{db_path.name} unstripped CV+다 entry {term!r} -> {stem!r}"
+
+    # Verify offline PairLexicon resolves conjugated forms of all 6 core irregular verbs via 1-char stems.
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        for lemma, _stem, forms in core_irregular_groups:
+            for form in forms:
+                entry = mgr.lookup(form, pair=en_ko)
+                assert entry is not None, f"en-ko lookup missed {form!r} (expected {lemma!r})"
+        for lemma, forms in (
+            ("되다", ("됐다", "됐어요", "돼요", "됩니다")),
+            ("오다", ("왔다", "왔어요", "와요", "옵니다")),
+            ("보다", ("봤다", "봐요")),
+            ("하다", ("했다", "했어요", "해요", "합니다")),
+            ("쓰다", ("썼다", "썼어요", "써요", "씁니다")),
+        ):
+            for form in forms:
+                entry = mgr.lookup(form, pair=en_ko)
+                assert entry is not None and entry.lemma == lemma, (
+                    f"en-ko lookup for {form!r} returned {entry.lemma if entry else None!r}, expected {lemma!r}"
+                )
+        bada = mgr.lookup("바다", pair=en_ko)
+        assert bada is not None and bada.term == "바다"
+        mada = mgr.lookup("마다", pair=en_ko)
+        assert mada is not None and mada.term == "마다"
+    finally:
+        mgr.close()
 
 
 
