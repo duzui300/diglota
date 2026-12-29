@@ -264,7 +264,6 @@ def test_extension_post_requires_marker_and_valid_referer(ext_env):
         ("POST", "/api/quit"),
         ("DELETE", "/api/article/foo"),
         ("DELETE", "/api/jobs"),
-        ("DELETE", "/api/jobs/job123"),
         ("GET", "/api/library"),
         ("GET", "/api/words"),
         ("POST", "/api/word/save"),
@@ -281,6 +280,64 @@ def test_extension_origin_blocked_from_disallowed_routes(ext_env, method: str, p
     assert resp.status_code == 403
     assert resp.json()["detail"] == "extension access to this route is not allowed"
     assert "access-control-allow-origin" not in resp.headers
+
+
+@pytest.mark.parametrize("origin", [CHROME_ORIGIN, MOZ_ORIGIN])
+def test_extension_delete_single_job_enforces_cors_marker_and_origin(ext_env, origin: str):
+    application, client = ext_env
+    job = application.jobs.submit(kind="import", title="Clipper dismiss", work=lambda _ctx: {"ok": True})
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        rec = application.jobs.get(job.id)
+        if rec is not None and rec.status == DONE:
+            break
+        time.sleep(0.01)
+
+    preflight = client.options(
+        f"/api/jobs/{job.id}",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "X-Diglota-Request",
+        },
+    )
+    assert preflight.status_code == 204
+    assert preflight.headers["access-control-allow-origin"] == origin
+    assert "DELETE" in preflight.headers["access-control-allow-methods"]
+
+    missing_marker = client.delete(f"/api/jobs/{job.id}", headers={"Origin": origin})
+    assert missing_marker.status_code == 403
+    assert "access-control-allow-origin" not in missing_marker.headers
+
+    bad_referer = client.delete(
+        f"/api/jobs/{job.id}",
+        headers={
+            "Origin": origin,
+            "X-Diglota-Request": "1",
+            "Referer": "https://evil.example/page",
+        },
+    )
+    assert bad_referer.status_code == 403
+
+    bad_origin = client.delete(
+        f"/api/jobs/{job.id}",
+        headers={"Origin": "https://evil.example", "X-Diglota-Request": "1"},
+    )
+    assert bad_origin.status_code == 403
+
+    deleted = client.delete(
+        f"/api/jobs/{job.id}",
+        headers={
+            "Origin": origin,
+            "X-Diglota-Request": "1",
+            "Referer": f"{origin}/popup.html",
+        },
+    )
+    assert deleted.status_code == 200
+    assert deleted.json() == {"ok": True}
+    assert deleted.headers["access-control-allow-origin"] == origin
+    assert "Origin" in deleted.headers["vary"]
+    assert application.jobs.get(job.id) is None
 
 
 def test_allowed_extension_ids_allowlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

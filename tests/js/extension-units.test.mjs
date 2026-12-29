@@ -178,6 +178,76 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
     assert.equal(stub.alarms.has(POLL_ALARM), false);
   });
 
+  it('dismissJob sends DELETE /api/jobs/{id} when server URL is known and stays resilient on 404 or offline errors', async () => {
+    const stub = createChromeStub();
+    const deleteCalls = [];
+    const warnings = [];
+    let nextDeleteError = null;
+
+    const jobsMgr = createSwJobsManager({
+      chromeApi: stub.chromeApi,
+      createApiClientImpl: ({ baseUrl }) => async (path, options) => {
+        deleteCalls.push({ baseUrl, path, method: options?.method || 'GET' });
+        if (nextDeleteError) {
+          const err = nextDeleteError;
+          nextDeleteError = null;
+          throw err;
+        }
+        return { ok: true };
+      },
+      logWarnImpl: (...args) => warnings.push(args),
+    });
+
+    await jobsMgr.trackJob(
+      { id: 'job-ok', status: 'done', title: 'Done One', created_at: 10 },
+      { baseUrl: 'http://127.0.0.1:8787' },
+    );
+    await jobsMgr.trackJob(
+      { id: 'job-404', status: 'done', title: 'Already Gone', created_at: 11 },
+      { baseUrl: 'http://127.0.0.1:8787' },
+    );
+    await jobsMgr.trackJob(
+      { id: 'job-offline', status: 'failed', title: 'Offline One', created_at: 12 },
+      { baseUrl: 'http://127.0.0.1:8787' },
+    );
+
+    // 1. Happy path: removes locally and calls DELETE /api/jobs/job-ok
+    const afterOk = await jobsMgr.dismissJob('job-ok');
+    assert.deepEqual(afterOk.map((j) => j.id).sort(), ['job-404', 'job-offline']);
+    assert.deepEqual(deleteCalls[0], {
+      baseUrl: 'http://127.0.0.1:8787',
+      path: '/api/jobs/job-ok',
+      method: 'DELETE',
+    });
+    assert.equal(warnings.length, 0);
+
+    // 2. Server returns 404: still removes locally without logging a warning
+    const err404 = new Error('Not found');
+    err404.status = 404;
+    nextDeleteError = err404;
+    const after404 = await jobsMgr.dismissJob('job-404');
+    assert.deepEqual(after404.map((j) => j.id), ['job-offline']);
+    assert.equal(deleteCalls[1].path, '/api/jobs/job-404');
+    assert.equal(warnings.length, 0);
+
+    // 3. Server unreachable: still removes locally and logs a warning
+    nextDeleteError = new Error('Failed to fetch');
+    const afterOffline = await jobsMgr.dismissJob('job-offline');
+    assert.deepEqual(afterOffline, []);
+    assert.equal(deleteCalls[2].path, '/api/jobs/job-offline');
+    assert.equal(warnings.length, 1);
+
+    // 4. No server URL known: removes locally without issuing a request
+    await stub.chromeApi.storage.local.set({
+      'diglota.lastBaseUrl': '',
+      'diglota.serverUrl': '',
+      'diglota.jobs': [{ id: 'job-nourl', status: 'done', title: 'No URL' }],
+    });
+    const afterNoUrl = await jobsMgr.dismissJob('job-nourl');
+    assert.deepEqual(afterNoUrl, []);
+    assert.equal(deleteCalls.length, 3);
+  });
+
   it('registers context menus and exercises sw-jobs, sw-router, popup-capture, and popup-jobs exports', async () => {
     const stub = createChromeStub();
     registerContextMenus(stub.chromeApi);
