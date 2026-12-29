@@ -128,46 +128,26 @@ PAIR_COVERAGE_MINIMUMS: dict[str, dict[str, frozenset[str]]] = {
     "zh-ja": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
     "ko-zh": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
     "zh-ko": {"levels": COMPOSED_CEFR_LEVELS, "shelves": COMPOSED_MIN_SHELVES, "registers": COMPOSED_REGISTERS},
-    "en-it": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "en-pt": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "en-ru": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "en-ar": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "it-en": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "pt-en": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "ru-en": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "ar-en": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
+    "en-it": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-pt": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-ru": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-ar": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "it-en": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "pt-en": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "ru-en": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "ar-en": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "es-fr": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "fr-es": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "es-pt": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "pt-es": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "fr-it": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "it-fr": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "es-it": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "it-es": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "de-fr": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "fr-de": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "de-it": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "de-es": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
 }
 
 _FRONT_FIELD_RE = re.compile(r"^\s*[-*]\s+\*\*([^*]+?)\*\*\s*(.*)$")
@@ -579,6 +559,20 @@ def _audit_cjk_proficiency_label(
     return []
 
 
+def _audit_ru_stress_marks(
+    article: diglot.Article,
+    pair: LanguagePair,
+) -> list[str]:
+    """Verify en-ru lessons include combining acute stress marks (U+0301) in target spans."""
+    if pair.id != "en-ru":
+        return []
+    for block in article.blocks:
+        for span in getattr(block, "spans", ()):
+            if span.lang == pair.target.code and "\u0301" in span.text:
+                return []
+    return [f"{article.slug}: en-ru lesson is missing Russian combining acute stress marks (U+0301)"]
+
+
 def run_qa(
     corpus_path: Path | None = None,
     *,
@@ -670,6 +664,7 @@ def run_qa(
                 report.errors.extend(
                     _audit_cjk_proficiency_label(article, pair, source_by_stem.get(article.source))
                 )
+                report.errors.extend(_audit_ru_stress_marks(article, pair))
 
             if spans > 0 and (bad / spans) > TOLERANCE:
                 report.errors.append(

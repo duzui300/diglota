@@ -55,8 +55,9 @@ def _stress_cue(word: str, ipa_body: str) -> str | None:
 
 
 def _collect_ru_cues(primary: str, ipa_body: str) -> list[str]:
-    cues = _sound_cues(primary, ipa_body)
-    stress = _stress_cue(primary, ipa_body)
+    clean = primary.replace("\u0301", "")
+    cues = _sound_cues(clean, ipa_body)
+    stress = _stress_cue(clean, ipa_body)
     if stress:
         cues.append(stress)
     return cues

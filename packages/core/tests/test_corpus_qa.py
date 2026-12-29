@@ -452,6 +452,49 @@ def test_strict_segment_qa_dynamically_gates_all_starter_pairs_at_90_percent(tmp
     assert any("ru-en: offline lexicon hit rate" in e for e in report.errors), report.errors
 
 
+def test_strict_segment_qa_requires_ru_stress_marks_on_en_ru_lessons(tmp_path):
+    qa = _load_segment_qa()
+    lesson = tmp_path / "en-ru-unstressed.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Unstressed Russian Lesson
+- **Language Pair:** en-ru
+- **Register:** conversation
+- **Level:** A1
+- **Weave:** Mixed
+
+# Unstressed Russian Lesson
+
+Every morning she buys **теплый хлеб и молоко** (*warm bread and milk*) at the corner bakery.
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("missing Russian combining acute stress marks" in e for e in report.errors), report.errors
+
+
+def test_expanded_c1_pairs_and_european_composed_packs_registered_in_qa():
+    qa = _load_segment_qa()
+    expanded_c1_pairs = ("en-it", "en-pt", "en-ru", "en-ar", "it-en", "pt-en", "ru-en", "ar-en")
+    for pair_id in expanded_c1_pairs:
+        reqs = qa.PAIR_COVERAGE_MINIMUMS[pair_id]
+        assert reqs["levels"] == qa.FULL_CEFR_LEVELS, f"{pair_id} missing FULL_CEFR_LEVELS"
+        assert reqs["shelves"] == qa.ALL_SHELVES, f"{pair_id} missing ALL_SHELVES"
+        assert reqs["registers"] == qa.ALL_REGISTERS, f"{pair_id} missing ALL_REGISTERS"
+
+    european_composed_pairs = (
+        "es-fr", "fr-es", "es-pt", "pt-es", "fr-it", "it-fr",
+        "es-it", "it-es", "de-fr", "fr-de", "de-it", "de-es",
+    )
+    for pair_id in european_composed_pairs:
+        reqs = qa.PAIR_COVERAGE_MINIMUMS[pair_id]
+        assert reqs["levels"] == qa.COMPOSED_CEFR_LEVELS, f"{pair_id} missing COMPOSED_CEFR_LEVELS"
+        assert reqs["shelves"] == qa.ALL_SHELVES, f"{pair_id} missing ALL_SHELVES"
+        assert reqs["registers"] == qa.COMPOSED_REGISTERS, f"{pair_id} missing COMPOSED_REGISTERS"
+
+
+
 
 
 
