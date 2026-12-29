@@ -302,7 +302,7 @@ assert.equal(proseDirection('fade'), 'ltr');
 assert.equal(proseDirection('target'), 'rtl');
 assert.equal(targetDirAttr(), ' dir="rtl"');
 
-// RTL base + LTR target -> rtl in Diglot/Fade/Target
+// RTL base + LTR target -> rtl in Diglot/Fade, ltr in Target-only
 setLanguagePair({
   id: 'ar-en',
   base: { code: 'ar', name: 'Arabic', direction: 'rtl' },
@@ -310,7 +310,7 @@ setLanguagePair({
 });
 assert.equal(proseDirection('bilingual'), 'rtl');
 assert.equal(proseDirection('fade'), 'rtl');
-assert.equal(proseDirection('target'), 'rtl');
+assert.equal(proseDirection('target'), 'ltr');
 assert.equal(targetDirAttr(), '');
 
 console.log('proseDirection unit checks passed');

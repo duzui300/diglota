@@ -140,12 +140,21 @@ describe('language-reading-aids pure helpers', () => {
 describe('language-bidi pure helpers', () => {
   it('builds RTL/LTR attributes, wrapBdi, DOM setters, and deduplicated accentChars', () => {
     const enAr = { id: 'en-ar', base: EN, target: AR };
+    const arEn = { id: 'ar-en', base: AR, target: EN };
+    const arJa = { id: 'ar-ja', base: AR, target: JA };
     const enFr = { id: 'en-fr', base: EN, target: FR };
 
     assert.equal(targetDirAttr(enAr), ' dir="rtl"');
     assert.equal(targetDirAttr(enFr), '');
     assert.equal(proseDirection('target', enAr), 'rtl');
     assert.equal(proseDirection('bilingual', enAr), 'ltr');
+    assert.equal(proseDirection('fade', enAr), 'ltr');
+    assert.equal(proseDirection('target', arEn), 'ltr');
+    assert.equal(proseDirection('bilingual', arEn), 'rtl');
+    assert.equal(proseDirection('fade', arEn), 'rtl');
+    assert.equal(proseDirection('target', arJa), 'ltr');
+    assert.equal(proseDirection('bilingual', arJa), 'rtl');
+    assert.equal(proseDirection('fade', arJa), 'rtl');
     assert.equal(targetLangAttr(enAr), 'lang="ar"');
     assert.equal(targetTextAttrs(enAr), 'lang="ar" dir="rtl"');
     assert.equal(baseTextAttrs(enAr), 'lang="en" dir="ltr"');

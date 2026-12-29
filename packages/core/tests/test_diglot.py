@@ -697,3 +697,70 @@ def test_markdown_heading_empty_and_punctuation_only():
     assert [b.plain for b in headings] == ["—"]
 
 
+@pytest.mark.parametrize("line", [
+    "Wait, what?",
+    "Watch out!",
+    "كيف حالك؟",
+    '"Wait for me."',
+    "“I cannot believe it!”",
+    "She said, 'Not today.'",
+    "— Not yet",
+    "> A quoted line",
+    "- First bullet",
+    "* Second bullet",
+    "+ Third bullet",
+    "1. First step",
+])
+def test_dialogue_quotes_and_lists_are_not_headings(line):
+    assert not diglot._looks_like_heading_line(line)
+
+
+def test_blockquotes_lists_and_references_classification():
+    from app.transfer import lesson_markdown
+
+    md = (
+        "### Article Identification & Preview\n\n"
+        "- **Article Title:** Dialogue and Lists\n\n"
+        "# Dialogue and Lists\n\n"
+        '"Are you coming?"\n\n'
+        "Watch out!\n\n"
+        "> First line of quote\n"
+        ">\n"
+        "> with **la casa** (*the house*) inside.\n\n"
+        ">\n\n"
+        "- First bullet with **el libro** (*the book*)\n"
+        "- Second bullet item\n\n"
+        "1. First, take the train to **la estación** (*the station*).\n"
+        "2. Next, walk toward **el parque** (*the park*).\n\n"
+        "1. Smith, J., Understanding Language, 2022.\n"
+        "[7] Olsson, et al., Induction Heads, 2022. https://example.com/x\n"
+    )
+    article = diglot.parse_article(md, fallback_slug="dialogue-and-lists")
+    assert article is not None
+    assert [b for b in article.blocks if b.kind == "h"] == []
+
+    quotes = [b for b in article.blocks if b.kind == "quote"]
+    assert len(quotes) == 1
+    assert "First line of quote" in quotes[0].plain
+    assert any(s.lang == "es" and "casa" in s.text and s.gloss == "the house" for s in quotes[0].spans)
+
+    refs = [b for b in article.blocks if b.kind == "ref"]
+    assert len(refs) == 2
+    assert any("Smith, J." in r.plain for r in refs)
+    assert any("[7] Olsson" in r.plain for r in refs)
+
+    paragraphs = [b for b in article.blocks if b.kind == "p"]
+    assert any('"Are you coming?"' in p.plain for p in paragraphs)
+    assert any("Watch out!" in p.plain for p in paragraphs)
+    assert any("- First bullet" in p.plain and any(s.lang == "es" and "libro" in s.text for s in p.spans) for p in paragraphs)
+    assert any("- Second bullet item" in p.plain for p in paragraphs)
+    assert any("1. First, take the train" in p.plain and any(s.lang == "es" and "estación" in s.text for s in p.spans) for p in paragraphs)
+
+    exported = lesson_markdown(article)
+    assert "> First line of quote with **la casa** (*the house*) inside." in exported
+    reparsed = diglot.parse_article(f"# Dialogue and Lists\n\n{exported}", fallback_slug="dialogue-and-lists")
+    assert reparsed is not None
+    assert len([b for b in reparsed.blocks if b.kind == "quote"]) == 1
+
+
+

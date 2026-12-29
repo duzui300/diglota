@@ -1,4 +1,5 @@
 import { $, announce, escapeHtml } from '../lib/dom.js';
+import { renderInlineAidHtml } from '../lib/inline-aid.js';
 import { resolveReadingAidKind } from '../lib/markdown.js';
 import { speak } from '../lib/speech.js';
 import { baseTextAttrs, readingTextAttrs, targetTextAttrs } from '../lib/language.js';
@@ -44,13 +45,13 @@ export function buildEntryBodyHtml(data, provisional, pair = null) {
   if (data.example) {
     bits.push(`<div class="popover-example-block" style="margin-top:10px">
       <div class="popover-example-row">
-        <div class="ex" ${langDir}>${escapeHtml(data.example)}</div>
+        <div class="ex" ${langDir}>${renderInlineAidHtml(data.example, p)}</div>
         <button type="button" class="btn ghost xs pop-ex-hear" id="pop-ex-say" aria-label="Hear example sentence" title="Hear example sentence">Hear</button>
       </div>
       <div class="ex-en" ${baseAttrs}>${escapeHtml(data.example_en || '')}</div></div>`);
   }
   if (data.related && data.related.length) {
-    bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map((term) => `<span ${langDir}>${escapeHtml(term)}</span>`).join(', ')}</div>`);
+    bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map((term) => `<span ${langDir}>${renderInlineAidHtml(term, p)}</span>`).join(', ')}</div>`);
   }
   if (provisional) {
     bits.push('<div class="loading" style="margin-top:8px"><span class="spinner" aria-hidden="true"></span> full entry</div>');

@@ -38,7 +38,16 @@ _ITALIC_DATE_RE = re.compile(r"^[A-Z][a-z]+ \d{1,2},? \d{4}$")
 
 _FRONT_MATTER_HEADINGS = ("article identification", "article confirmation", "article preview", "article info")
 _ANCHOR_HEADINGS = ("post-reading anchors", "post reading anchors", "anchors")
-_REFERENCE_RE = re.compile(r"^\s*(?:\[\d+\]|\[\w+\]|\d+\.\s+[A-Z][a-z]+,)|https?://\S+\s*$")
+_REFERENCE_RE = re.compile(
+    r"^\s*(?:\[\d+\]|\[\w+\])"
+    r"|^\s*\d+\.\s+[A-Z][a-z]+,.*(?:\b(?:19|20)\d{2}\b|\bet\s+al\.|https?://|\bdoi:|\bpp?\.\s*\d)"
+    r"|https?://\S+\s*$"
+)
+_BLOCKQUOTE_RE = re.compile(r"^\s*>")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)")
+_HEADING_REJECT_START = "\"'“‘«「『—–―>"
+_HEADING_END_PUNCT = ".,;:!?؟—–-。！？、」』"
+_CLOSING_QUOTES = "\"'”’»」』"
 _FURNITURE_RE = re.compile(
     r"^(posted|published|updated|revised|reviewed|edited|written|last\s+update)\b"
     r"|\breviewed by\b|\bfact[- ]checked\b|\bmin(ute)? read\b",
@@ -56,6 +65,8 @@ _DATE_ONLY_RE = re.compile(
 
 def _looks_like_reference(text: str) -> bool:
     """Bibliography and footnote lines set apart and muted rather than woven into prose."""
+    if _BOLD_RE.search(text):
+        return False
     return bool(_REFERENCE_RE.search(text))
 
 
@@ -67,12 +78,17 @@ def _is_page_furniture(plain: str) -> bool:
 def _looks_like_heading_line(text: str, *, pair: LanguagePair | None = None) -> bool:
     """Detect unmarked subheadings (short, no closing punctuation, no target-language text)."""
     resolved = pair or EN_ES_PAIR
+    raw = text.lstrip()
+    if not raw or _BLOCKQUOTE_RE.match(raw) or _LIST_ITEM_RE.match(raw):
+        return False
     plain = _strip_ruby(_ITALIC_RE.sub(r"\1", _BOLD_RE.sub(r"\1", text))).strip()
-    if not plain or len(plain) > 64:
+    if not plain or len(plain) > 64 or plain[0] in _HEADING_REJECT_START:
         return False
     if resolved.base.count_units(plain) > 9 or len(resolved.target.word_re.findall(plain)) > 9:
         return False
-    if plain[-1] in ".,;:—–-。！？、」』":
+    if plain[-1] in _HEADING_END_PUNCT:
+        return False
+    if len(plain) >= 2 and plain[-1] in _CLOSING_QUOTES and plain[-2] in _HEADING_END_PUNCT:
         return False
     return not _has_target_language(plain, pair=resolved) and not _is_page_furniture(plain)
 
@@ -156,6 +172,7 @@ class _ArticleParseState:
     grammar_lines: list[str] = field(default_factory=list)
     section: Literal["front", "body", "anchors", "vocab", "grammar"] = "body"
     paragraph: list[str] = field(default_factory=list)
+    quote: list[str] = field(default_factory=list)
     in_anchors: bool = False
     saw_vocab: bool = False
 
@@ -170,6 +187,23 @@ def _flush_paragraph(state: _ArticleParseState) -> None:
     spans = parse_spans(raw, pair=state.resolved_pair)
     if spans:
         state.body.append(Block(kind="p", spans=spans))
+
+
+def _flush_quote(state: _ArticleParseState) -> None:
+    if not state.quote:
+        return
+    raw = " ".join(state.quote).strip()
+    state.quote = []
+    if not raw:
+        return
+    spans = parse_spans(raw, pair=state.resolved_pair)
+    if spans:
+        state.body.append(Block(kind="quote", spans=spans))
+
+
+def _flush_open_blocks(state: _ArticleParseState) -> None:
+    _flush_paragraph(state)
+    _flush_quote(state)
 
 
 def _resolve_front_matter_pair(state: _ArticleParseState, raw_value: str) -> None:
@@ -209,7 +243,7 @@ def _apply_front_matter_field(state: _ArticleParseState, key: str, value: str) -
 
 
 def _handle_heading(state: _ArticleParseState, depth: int, text: str) -> None:
-    _flush_paragraph(state)
+    _flush_open_blocks(state)
     low = text.lower()
     if any(h in low for h in _ANCHOR_HEADINGS):
         state.in_anchors = True
@@ -294,8 +328,15 @@ def _handle_bold_body_line(state: _ArticleParseState, inner: str) -> bool:
 
 def _handle_body_line(state: _ArticleParseState, stripped: str) -> None:
     if not stripped:
-        _flush_paragraph(state)
+        _flush_open_blocks(state)
         return
+    if _BLOCKQUOTE_RE.match(stripped):
+        _flush_paragraph(state)
+        inner = re.sub(r"^>+\s*", "", stripped).strip()
+        if inner:
+            state.quote.append(inner)
+        return
+    _flush_quote(state)
     byline = _BOLD_RE.fullmatch(stripped)
     if byline and _handle_bold_body_line(state, byline.group(1)):
         return
@@ -306,16 +347,22 @@ def _handle_body_line(state: _ArticleParseState, stripped: str) -> None:
             _flush_paragraph(state)
             state.body.append(Block(kind="date", spans=[Span(lang=base_code, text=inner)]))
             return
+    if _looks_like_reference(stripped):
+        _flush_paragraph(state)
+        state.body.append(Block(kind="ref", spans=[Span(lang=base_code, text=_clean(stripped).strip())]))
+        return
+    if _LIST_ITEM_RE.match(stripped):
+        _flush_paragraph(state)
+        spans = parse_spans(stripped, pair=state.resolved_pair)
+        if spans:
+            state.body.append(Block(kind="p", spans=spans))
+        return
     if not state.paragraph and _looks_like_heading_line(stripped, pair=state.resolved_pair):
         _flush_paragraph(state)
         heading_text, heading_anns = _extract_annotations(_clean(stripped).strip())
         state.body.append(
             Block(kind="h", level=3, spans=[Span(lang=base_code, text=heading_text, annotations=heading_anns)])
         )
-        return
-    if _looks_like_reference(stripped):
-        _flush_paragraph(state)
-        state.body.append(Block(kind="ref", spans=[Span(lang=base_code, text=_clean(stripped).strip())]))
         return
     state.paragraph.append(stripped)
 
@@ -330,7 +377,7 @@ def _process_line(state: _ArticleParseState, raw_line: str) -> None:
         _handle_heading(state, len(heading.group(1)), heading.group(2).strip())
         return
     if _HR_RE.match(line):
-        _flush_paragraph(state)
+        _flush_open_blocks(state)
         return
     if state.in_anchors:
         _handle_anchor_line(state, line, stripped)
@@ -365,7 +412,7 @@ def parse_article(
     state = _ArticleParseState(resolved_pair=resolved_pair, fallback_slug=fallback_slug, day=day)
     for raw_line in source.splitlines():
         _process_line(state, raw_line)
-    _flush_paragraph(state)
+    _flush_open_blocks(state)
 
     title = _resolve_title(state)
     if not state.body or title is None:

@@ -42,9 +42,8 @@ export function targetDirAttr(pair) {
 }
 
 export function proseDirection(readingMode = 'bilingual', pair) {
-  if (baseDirection(pair) === 'rtl') return 'rtl';
-  if (readingMode === 'target' && targetDirection(pair) === 'rtl') return 'rtl';
-  return 'ltr';
+  if (readingMode === 'target') return targetDirection(pair);
+  return baseDirection(pair);
 }
 
 export const targetLangAttr = (pair) => `lang="${escapeHtml(targetCode(pair))}"`;

@@ -540,6 +540,12 @@ h4[tabindex="-1"]:focus {
   border-inline-start: 1px solid var(--line);
   padding-inline-start: 12px;
 }
+.prose blockquote {
+  margin: 0 0 1.2em;
+  border-inline-start: 3px solid var(--line);
+  padding-inline-start: 16px;
+  color: var(--ink-2);
+}
 .prose .byline-line {
   margin-bottom: 1.6em;
   font-family: var(--sans);
@@ -3073,6 +3079,9 @@ body[data-aid-ruby-base="adaptive"] .en ruby.aid-peek rt {
   opacity: 1;
 }
 .aid-inline-bare { display: none; }
+body[data-aid-inline="off"] .reading-aid:not(.aid-ipa),
+body[data-aid-inline="off"] .popover-aid:not(.aid-ipa),
+body[data-aid-inline="off"] .deck-aid:not(.aid-ipa),
 body[data-aid-inline="off"] .aid-inline .aid-inline-full,
 body[data-aid-inline="adaptive"] .w.stage-mature.aid-inline .aid-inline-full { display: none; }
 body[data-aid-inline="off"] .aid-inline .aid-inline-bare,
