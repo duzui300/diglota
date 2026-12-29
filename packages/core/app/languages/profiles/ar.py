@@ -12,7 +12,6 @@ AR_WORD_PATTERN = r"[\u0621-\u064a\u0671-\u06d3][\u0621-\u064a\u064b-\u065f\u067
 _AR_PROCLITICS = (
     "وبال", "فبال", "وكال", "ولل", "فلل",
     "وال", "بال", "كال", "فال", "لل", "ال",
-    "و", "ب", "ف", "ي",
 )
 
 # Short or invariant words that start with "ال" and should not lose their prefix.
@@ -32,6 +31,7 @@ _AR_STEM_RULES = {
     "pre_replacements": [["أ", "ا"], ["إ", "ا"], ["آ", "ا"], ["ٱ", "ا"], ["ى", "ي"], ["ة", "ه"]],
     "preserve_words": list(_AR_PRESERVE_WORDS),
     "strip_proclitics": list(_AR_PROCLITICS),
+    "min_proclitic_stem": 2,
     "suffixes": list(_AR_SUFFIXES),
     "min_stem": 3,
     "min_word_len_for_suffix": 4,
@@ -123,8 +123,8 @@ AR_PROFILE = LanguageProfile(
     sentence_punct=".!?…؟؛،\"'“‘«»-–—(",
     abbreviations=("د", "أ", "م", "ص", "ج", "إلخ", "هـ"),
     min_word_length=2,
-    min_stem_length=3,
-    min_source_length=3,
+    min_stem_length=2,
+    min_source_length=2,
     tts_locales=("ar-SA", "ar-EG", "ar-AE", "ar"),
     tts_rate=0.92,
     reading_aids=(
