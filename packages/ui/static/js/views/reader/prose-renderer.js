@@ -1,6 +1,6 @@
 import { extractContextRuns } from '../../lib/bilingual-runs.js';
 import { STRIP_AID_SELECTOR, escapeHtml } from '../../lib/dom.js';
-import { mdInline, resolveReadingAidKind } from '../../lib/markdown.js';
+import { mdInline, resolveReadingAidKind, resolveRubyAidKind } from '../../lib/markdown.js';
 import {
   SENTENCE_END,
   TRIM_PUNCT_RE,
@@ -133,7 +133,7 @@ function normalizeAnnotations(annotations, textLength) {
   return nonOverlapping;
 }
 
-function projectUnitRubyHtml(unitText, unitStart, unitAnns, aidKind) {
+function projectUnitRubyHtml(unitText, unitStart, unitAnns, aidKind, pair = null) {
   if (!unitAnns.length) return escapeHtml(unitText);
   const parts = [];
   let cursor = 0;
@@ -143,7 +143,8 @@ function projectUnitRubyHtml(unitText, unitStart, unitAnns, aidKind) {
     if (relEnd <= relStart) continue;
     if (relStart > cursor) parts.push(escapeHtml(unitText.slice(cursor, relStart)));
     const baseText = unitText.slice(relStart, relEnd);
-    parts.push(buildRubyHtml(baseText, ann.aid, aidKind));
+    const resolvedKind = pair ? resolveRubyAidKind(baseText, ann.aid, pair) : aidKind;
+    parts.push(buildRubyHtml(baseText, ann.aid, resolvedKind || aidKind));
     cursor = relEnd;
   }
   if (cursor < unitText.length) parts.push(escapeHtml(unitText.slice(cursor)));
@@ -202,7 +203,7 @@ function renderAnnotatedTargetText(text, validAnns, {
     annIdx = a;
 
     const unitText = text.slice(uStart, uEnd);
-    const innerHtml = projectUnitRubyHtml(unitText, uStart, unitAnns, aidKind);
+    const innerHtml = projectUnitRubyHtml(unitText, uStart, unitAnns, aidKind, p);
     const hasAnns = unitAnns.length > 0;
     const cleanWord = hasAnns
       ? (unitText.replace(TRIM_PUNCT_RE, '') || unitText.trim())
@@ -230,18 +231,20 @@ export function renderAnnotatedText(text, annotations, {
       aidKind, knownStages, savedSet, pair, precomputedTokens,
     });
   }
-  const adaptiveBaseRuby = isAdaptiveRubyActive(aidKind);
-  const escapedAidKind = escapeHtml(aidKind);
   const parts = [];
   let cursor = 0;
   for (const ann of validAnns) {
     if (ann.start > cursor) parts.push(escapeHtml(text.slice(cursor, ann.start)));
     const baseText = text.slice(ann.start, ann.end);
+    const resolvedKind = pair ? resolveRubyAidKind(baseText, ann.aid, pair) : aidKind;
+    const effectiveKind = resolvedKind || aidKind;
+    const adaptiveBaseRuby = isAdaptiveRubyActive(effectiveKind);
+    const escapedAidKind = escapeHtml(effectiveKind);
     const escapedBase = escapeHtml(baseText);
     const triggerAttrs = adaptiveBaseRuby
       ? ` data-aid-base="${escapedBase}" tabindex="0" role="button" aria-expanded="false" aria-label="Toggle ${escapedAidKind} reading for ${escapedBase}"`
       : ` data-aid-base="${escapedBase}"`;
-    parts.push(buildRubyHtml(baseText, ann.aid, aidKind, triggerAttrs));
+    parts.push(buildRubyHtml(baseText, ann.aid, effectiveKind, triggerAttrs));
     cursor = ann.end;
   }
   if (cursor < text.length) parts.push(escapeHtml(text.slice(cursor)));

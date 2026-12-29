@@ -9,7 +9,14 @@ from typing import Any
 
 from .cache_keys import PROMPT_VERSION as PROMPT_VERSION
 from .cache_keys import cache_key as cache_key
-from .languages import DEFAULT_PAIR, LanguagePair, arabic_transliterate, deterministic_ipa, normalize_ipa
+from .languages import (
+    DEFAULT_PAIR,
+    LanguagePair,
+    arabic_transliterate,
+    deterministic_ipa,
+    korean_reading_aid,
+    normalize_ipa,
+)
 from .llm import LLMClient, LLMError
 
 log = logging.getLogger("diglot.tutor")
@@ -110,6 +117,10 @@ class Tutor:
                 "Latin transliteration for Arabic terms (e.g. kitāb, marḥaban); "
                 "include vocalization marks (harakat/tashkeel) in display and lemma"
             )
+        elif "romanization" in aid_map:
+            reading_guidance = (
+                "Revised Romanization of Korean for Hangul terms (e.g. hangugeo), or empty string"
+            )
         else:
             reading_guidance = "phonetic or script reading if helpful, otherwise empty string"
         if "hanja" in aid_map:
@@ -159,6 +170,14 @@ class Tutor:
             fallback_reading = (
                 arabic_transliterate(display_val if isinstance(display_val, str) else "")
                 or arabic_transliterate(word)
+            )
+            if fallback_reading:
+                result["reading"] = fallback_reading
+        elif "romanization" in aid_map and not str(result.get("reading") or "").strip():
+            display_val = result.get("display")
+            fallback_reading = (
+                korean_reading_aid(display_val if isinstance(display_val, str) else "")
+                or korean_reading_aid(word)
             )
             if fallback_reading:
                 result["reading"] = fallback_reading

@@ -19,6 +19,7 @@ from ..languages import (
     get_pair,
     get_pair_or_default,
     has_deterministic_ipa,
+    korean_reading_aid,
 )
 from ..lexicon import LexiconManager
 from ..library import Library
@@ -176,6 +177,29 @@ def _apply_arabic_surface_aids(payload: dict[str, Any], surface_term: str) -> No
             payload["reading"] = translit
 
 
+def _apply_korean_surface_aids(payload: dict[str, Any], surface_term: str) -> None:
+    """Populate missing Korean Revised Romanization reading on ``payload``."""
+    raw_reading = payload.get("reading")
+    if not (isinstance(raw_reading, str) and raw_reading.strip()):
+        romanized = korean_reading_aid(surface_term)
+        if romanized:
+            payload["reading"] = romanized
+
+
+def _fill_korean_reading_entries(
+    out: dict[str, list[dict[str, Any]]],
+    folded_to_token: Mapping[str, str],
+) -> None:
+    """Synthesize deterministic Korean romanization entries for Hangul tokens absent from ``out``."""
+    for folded, token in folded_to_token.items():
+        key = f"w:{folded}"
+        if key in out:
+            continue
+        romanized = korean_reading_aid(token)
+        if romanized:
+            out[key] = [{"term": token, "gloss": "", "source": "phonetics", "reading": romanized}]
+
+
 def _format_lexicon_hits(
     hits: Mapping[str, Any],
     folded_to_token: Mapping[str, str],
@@ -198,6 +222,8 @@ def _format_lexicon_hits(
                 payload["ipa"] = det
         if target_code == "ar":
             _apply_arabic_surface_aids(payload, surface_term)
+        elif target_code == "ko":
+            _apply_korean_surface_aids(payload, surface_term)
         out[key] = [payload]
     return out
 
@@ -232,11 +258,18 @@ def article_lexicon_entries(
         target_code=target_code,
         exclude_keys=exclude_keys,
     )
-    if not tokens:
-        return {}
-
-    hits = lexicons.lookup_many(tokens, pair=pair)
-    return _format_lexicon_hits(hits, folded_to_token, target_code=target.code, include_ipa=True)
+    hits = lexicons.lookup_many(tokens, pair=pair) if tokens else {}
+    out = _format_lexicon_hits(hits, folded_to_token, target_code=target.code, include_ipa=True)
+    if target.code == "ko":
+        _all_ko_tokens, all_ko_folded = _collect_uncovered_article_tokens(
+            article,
+            target=target,
+            target_code=target_code,
+            exclude_keys=exclude_keys,
+            apply_min_length=False,
+        )
+        _fill_korean_reading_entries(out, all_ko_folded)
+    return out
 
 
 def article_base_lexicon_entries(
@@ -253,24 +286,36 @@ def article_base_lexicon_entries(
     pair = get_pair_or_default(getattr(article, "language_pair", active_pair_id))
     if not _has_active_base_ruby_aid(pair):
         return {}
-    try:
-        reverse_pair = get_pair(f"{pair.target.code}-{pair.base.code}")
-    except KeyError:
-        return {}
 
     base = pair.base
     base_code = getattr(article, "base_lang", base.code)
-    tokens, folded_to_token = _collect_uncovered_article_tokens(
-        article,
-        target=base,
-        target_code=base_code,
-        exclude_keys=None,
-    )
-    if not tokens:
-        return {}
+    try:
+        reverse_pair = get_pair(f"{pair.target.code}-{pair.base.code}")
+    except KeyError:
+        reverse_pair = None
 
-    hits = lexicons.lookup_many(tokens, pair=reverse_pair)
-    return _format_lexicon_hits(hits, folded_to_token, target_code=base.code, include_ipa=False)
+    out: dict[str, list[dict[str, Any]]] = {}
+    if reverse_pair is not None:
+        tokens, folded_to_token = _collect_uncovered_article_tokens(
+            article,
+            target=base,
+            target_code=base_code,
+            exclude_keys=None,
+        )
+        if tokens:
+            hits = lexicons.lookup_many(tokens, pair=reverse_pair)
+            out = _format_lexicon_hits(hits, folded_to_token, target_code=base.code, include_ipa=False)
+
+    if base.code == "ko":
+        _all_base_tokens, all_base_folded = _collect_uncovered_article_tokens(
+            article,
+            target=base,
+            target_code=base_code,
+            exclude_keys=None,
+            apply_min_length=False,
+        )
+        _fill_korean_reading_entries(out, all_base_folded)
+    return out
 
 
 def article_glossary_entries(
@@ -322,6 +367,10 @@ def article_glossary_entries(
                 item_term = str(item_dict.get("term") or "")
                 if item_term:
                     _apply_arabic_surface_aids(item_dict, item_term)
+            elif target.code == "ko":
+                item_term = str(item_dict.get("term") or "")
+                if item_term:
+                    _apply_korean_surface_aids(item_dict, item_term)
             formatted.append(item_dict)
         out[key] = formatted
     return out
