@@ -65,7 +65,10 @@ def _parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
 @pytest.mark.parametrize("rel_path", [
     "packages/core/app/services/imports.py",
     "packages/core/app/services/library.py",
-    "packages/core/app/services/vocabulary.py",
+    *(
+        p.relative_to(REPO_ROOT).as_posix()
+        for p in sorted((REPO_ROOT / "packages" / "core" / "app" / "services" / "vocabulary").glob("*.py"))
+    ),
 ])
 def test_extracted_services_have_no_fastapi_imports(rel_path: str) -> None:
     path = REPO_ROOT / rel_path
