@@ -325,7 +325,10 @@ export const DEFAULT_PAIR = {
           "off",
           "on"
         ],
-        "prompt_hint": "broad General American or Received Pronunciation IPA in slashes; note silent letters or stress shifts"
+        "prompt_hint": "broad General American or Received Pronunciation IPA in slashes; note silent letters or stress shifts",
+        "card_field": "ipa",
+        "card_label": "IPA",
+        "card_placeholder": "/.../"
       }
     ],
     "accent_chars": "",
@@ -926,7 +929,10 @@ export const DEFAULT_PAIR = {
           "off",
           "on"
         ],
-        "prompt_hint": "Spanish broad IPA in slashes; note stressed syllable, silent h, or ll/ñ/rr"
+        "prompt_hint": "Spanish broad IPA in slashes; note stressed syllable, silent h, or ll/ñ/rr",
+        "card_field": "ipa",
+        "card_label": "IPA",
+        "card_placeholder": "/.../"
       }
     ],
     "accent_chars": "áéíñóúüÁÉÍÑÓÚÜ¡¿",
@@ -1101,6 +1107,9 @@ export const DEFAULT_PAIR = {
         "on"
       ],
       "prompt_hint": "Spanish broad IPA in slashes; note stressed syllable, silent h, or ll/ñ/rr",
+      "card_field": "ipa",
+      "card_label": "IPA",
+      "card_placeholder": "/.../",
       "lang": "es",
       "role": "target"
     }

@@ -36,6 +36,7 @@ export {
   registeredReadingAids,
   resetFullProfileCache,
   resolveLanguagePair,
+  resolveReadingAidMeta,
   setContextTextAttrs,
   setLanguagePair,
   setTargetLang,

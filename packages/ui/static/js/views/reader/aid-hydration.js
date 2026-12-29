@@ -8,9 +8,10 @@ import {
   activeReadingAids,
   foldForCompare,
   registeredReadingAidIds,
+  resolveReadingAidMeta,
   splitTargetTokens,
 } from '../../lib/language.js';
-import { compileReadingAidRegex, resolveReadingAidMeta } from '../../lib/language-reading-aids.js';
+import { compileReadingAidRegex } from '../../lib/language-reading-aids.js';
 import { syncAdaptiveRubyTriggers } from '../../components/adaptive-prose.js';
 import { createRubyElement, hasExistingRubyChild, splitTrailingOkurigana } from './aid-dom.js';
 import { isAdaptiveRubyActive } from './prose-renderer.js';
@@ -106,7 +107,9 @@ function resolveAidSpec(aidOrId, pair) {
   const aidId = String(aidOrId || '').trim().toLowerCase();
   if (!aidId) return null;
   const active = pair ? activeReadingAids(pair).find((a) => String(a.id).toLowerCase() === aidId) : null;
-  return resolveReadingAidMeta(active || { id: aidId }, active?.role, active?.lang);
+  return active
+    ? resolveReadingAidMeta(active, active.role, active.lang)
+    : resolveReadingAidMeta(aidId);
 }
 
 export function extractAidText(entry, aid, word) {

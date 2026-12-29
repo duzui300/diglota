@@ -7,8 +7,8 @@
  */
 
 import { escapeHtml } from './dom.js';
-import { compileReadingAidRegex, resolveReadingAidMeta } from './language-reading-aids.js';
-import { activeReadingAids } from './language-state.js';
+import { compileReadingAidRegex } from './language-reading-aids.js';
+import { activeReadingAids, resolveReadingAidMeta } from './language-state.js';
 
 const inlineStripCache = new Map();
 

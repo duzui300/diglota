@@ -9,8 +9,9 @@ import {
   isRegisteredReadingAid,
   registeredReadingAids,
   resolveLanguagePair,
+  resolveReadingAidMeta,
 } from './language.js';
-import { compileReadingAidRegex, defaultReadingAids, resolveReadingAidMeta } from './language-reading-aids.js';
+import { compileReadingAidRegex } from './language-reading-aids.js';
 
 const LATIN_RE = /\p{Script=Latin}/u;
 
@@ -71,9 +72,7 @@ export function resolveRubyAidKind(baseText, aidText, options = null) {
   const aid = String(aidText || '');
   const candidates = pairRubyAids.length
     ? pairRubyAids
-    : (registeredReadingAids({ kinds: ['ruby'] }).length
-      ? registeredReadingAids({ kinds: ['ruby'] })
-      : defaultReadingAids({ kinds: ['ruby'] }));
+    : registeredReadingAids({ kinds: ['ruby'] });
 
   let bestId = '';
   let bestScore = 0;
@@ -105,10 +104,9 @@ export function resolveReadingAidKind(readingText, pair = null) {
   const isLatin = LATIN_RE.test(text);
   const candidates = activeAids.length
     ? activeAids
-    : [
-      ...registeredReadingAids({ kinds: ['ruby', 'inline'] }).map((a) => resolveReadingAidMeta(a)),
-      ...defaultReadingAids({ kinds: ['ruby', 'inline'] }),
-    ].filter(Boolean);
+    : registeredReadingAids({ kinds: ['ruby', 'inline'] })
+      .map((a) => resolveReadingAidMeta(a))
+      .filter(Boolean);
   for (const candidate of candidates) {
     if ((candidate.card_field || 'reading') !== 'reading') continue;
     const aidRe = compileReadingAidRegex(candidate.aid_script_pattern);

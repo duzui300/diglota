@@ -158,6 +158,9 @@ RU_PROFILE = LanguageProfile(
                 "which is always stressed). Do not wrap Russian words in {base|aid} ruby brackets."
             ),
             strip_pattern=r"\u0301",
+            card_field="reading",
+            card_label="Stress",
+            card_placeholder="Stress…",
         ),
         ReadingAid(
             id="ipa",
@@ -167,6 +170,9 @@ RU_PROFILE = LanguageProfile(
             applies_to="target",
             modes=("off", "on"),
             prompt_hint="Russian broad IPA in slashes; mark palatalization (ʲ), stressed vowel, and word-final devoicing",
+            card_field="ipa",
+            card_label="IPA",
+            card_placeholder="/.../",
         ),
     ),
     stemmer=None,

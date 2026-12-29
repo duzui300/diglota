@@ -34,7 +34,12 @@ const JA_PROFILE = {
   tts_rate: 0.92,
   stopwords: [],
   reading_aids: [
-    { id: 'furigana', kind: 'ruby', label: 'Furigana', default_mode: 'adaptive', modes: ['adaptive', 'all', 'off'], lang: 'ja', role: 'target' },
+    {
+      id: 'furigana', kind: 'ruby', label: 'Furigana', default_mode: 'adaptive', modes: ['adaptive', 'all', 'off'],
+      lang: 'ja', role: 'target', card_field: 'reading',
+      hydrate_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3005]', split_trailing_okurigana: true,
+      aid_script_pattern: '[\\u3040-\\u309f\\u30a0-\\u30ff]',
+    },
   ],
 };
 
@@ -48,7 +53,12 @@ const KO_PROFILE = {
   tts_rate: 0.9,
   stopwords: [],
   reading_aids: [
-    { id: 'hanja', kind: 'ruby', label: 'Hanja', default_mode: 'off', modes: ['adaptive', 'all', 'off'], lang: 'ko', role: 'target' },
+    {
+      id: 'hanja', kind: 'ruby', label: 'Hanja', default_mode: 'off', modes: ['adaptive', 'all', 'off'],
+      lang: 'ko', role: 'target', card_field: 'hanja', card_lang: 'zh-Hant',
+      hydrate_script_pattern: '[\\uac00-\\ud7af]', aid_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf]',
+      base_script_pattern: '[\\uac00-\\ud7af\\u1100-\\u11ff\\u3130-\\u318f]',
+    },
   ],
 };
 
