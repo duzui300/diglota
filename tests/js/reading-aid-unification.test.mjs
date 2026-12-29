@@ -295,18 +295,21 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
     enBaseSpan.appendChild(doc.createTextNode('を食べる。'));
     proseJaEn.appendChild(enBaseSpan);
 
-    const jaEnBasePair = { ...JA_EN, target: JA_EN.base };
+    const jaEnBasePair = { ...JA_EN, id: 'en-ja', base: JA_EN.target, target: JA_EN.base };
     cacheLocalEntry('図書館', { term: '図書館', gloss: 'library', reading: 'としょかん' }, 'ja-en-story', {
       pair: jaEnBasePair,
       activePair: 'ja-en',
+      role: 'base',
     });
     cacheLocalEntry('時間', { term: '時間', gloss: 'time', reading: 'じかん' }, 'ja-en-story', {
       pair: jaEnBasePair,
       activePair: 'ja-en',
+      role: 'base',
     });
     cacheLocalEntry('食べる', { term: '食べる', gloss: 'eat', reading: 'たべる' }, 'ja-en-story', {
       pair: jaEnBasePair,
       activePair: 'ja-en',
+      role: 'base',
     });
 
     let synced = 0;
@@ -353,8 +356,9 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
       activePair: 'ja-zh',
     });
     cacheLocalEntry('図書館', { term: '図書館', gloss: 'library', reading: 'としょかん' }, 'ja-zh-story', {
-      pair: 'ja-zh',
+      pair: { ...JA_ZH, id: 'zh-ja', base: JA_ZH.target, target: JA_ZH.base },
       activePair: 'ja-zh',
+      role: 'base',
     });
 
     const countJaZh = hydrateInlineRubyAidsForState(
@@ -376,8 +380,9 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
     proseKoJa.appendChild(koBase);
 
     cacheLocalEntry('도서관', { term: '도서관', gloss: 'library', hanja: '圖書館' }, 'ko-ja-story', {
-      pair: 'ko-ja',
+      pair: { ...KO_JA, id: 'ja-ko', base: KO_JA.target, target: KO_JA.base },
       activePair: 'ko-ja',
+      role: 'base',
     });
     const countKoJa = hydrateInlineRubyAidsForState(
       'ko-ja-story',
@@ -402,7 +407,7 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
 
       // 1. ko-en: Korean base Hanja against NFKC-keyed entry (must not NFD-decompose Hangul to Jamo)
       setLanguagePair(KO_EN);
-      const koEnBasePair = { ...KO_EN, target: KO_EN.base };
+      const koEnBasePair = { ...KO_EN, id: 'en-ko', base: KO_EN.target, target: KO_EN.base };
       assert.equal(foldForCompare('한국', koEnBasePair), '한국'.normalize('NFKC'));
       assert.notEqual(foldForCompare('한국', KO_EN), '한국'.normalize('NFKC'));
 
@@ -415,6 +420,7 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
       cacheLocalEntry('한국', { term: '한국', gloss: 'Korea', hanja: '韓國' }, 'ko-en-story', {
         pair: koEnBasePair,
         activePair: 'ko-en',
+        role: 'base',
       });
 
       const countKoEn = hydrateInlineRubyAidsForState(
@@ -431,7 +437,7 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
 
       // 2. ja-en: voiced kana furigana against NFKC-keyed entries (must not NFD-strip dakuten)
       setLanguagePair(JA_EN);
-      const jaEnBasePair = { ...JA_EN, target: JA_EN.base };
+      const jaEnBasePair = { ...JA_EN, id: 'en-ja', base: JA_EN.target, target: JA_EN.base };
       assert.equal(foldForCompare('食べる', jaEnBasePair), '食べる');
       assert.equal(foldForCompare('がんばる', jaEnBasePair), 'がんばる');
       assert.notEqual(foldForCompare('食べる', JA_EN), '食べる');
@@ -446,17 +452,20 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
       cacheLocalEntry('食べる', { term: '食べる', gloss: 'eat', reading: 'たべる' }, 'ja-en-voiced', {
         pair: jaEnBasePair,
         activePair: 'ja-en',
+        role: 'base',
       });
       cacheLocalEntry('頑張る', { term: '頑張る', gloss: 'do one\'s best', reading: 'がんばる' }, 'ja-en-voiced', {
         pair: jaEnBasePair,
         activePair: 'ja-en',
+        role: 'base',
       });
       cacheLocalEntry('がんばる', { term: 'がんばる', gloss: 'do one\'s best', reading: 'がんばる' }, 'ja-en-voiced', {
         pair: jaEnBasePair,
         activePair: 'ja-en',
+        role: 'base',
       });
 
-      assert.ok(localEntry('がんばる', 'ja-en-voiced', { pair: jaEnBasePair }));
+      assert.ok(localEntry('がんばる', 'ja-en-voiced', { pair: jaEnBasePair, role: 'base' }));
       assert.equal(localEntry('がんばる', 'ja-en-voiced', { pair: JA_EN }), null);
 
       const countJaVoiced = hydrateInlineRubyAidsForState(
@@ -506,6 +515,7 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
       cacheLocalEntry('한국', { term: '한국', gloss: 'Korea', hanja: '韓國' }, 'ko-en-cross', {
         pair: koEnBasePair,
         activePair: KO_JA,
+        role: 'base',
       });
 
       const countCross = hydrateInlineRubyAidsForState(

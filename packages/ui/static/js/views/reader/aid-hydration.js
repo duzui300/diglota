@@ -109,21 +109,30 @@ function resolveAidSpec(aidOrId, pair) {
   return resolveReadingAidMeta(active || { id: aidId }, active?.role, active?.lang);
 }
 
-function extractAidText(entry, aid, word) {
-  const field = aid?.card_field || '';
-  const raw = field ? entry?.[field] : (entry?.[aid?.id] ?? entry?.reading);
+export function extractAidText(entry, aid, word) {
+  const resolved = (aid && typeof aid === 'object' && aid.aid_script_pattern && aid.card_field)
+    ? aid
+    : (resolveAidSpec(aid, null) || aid);
+  const field = resolved?.card_field || '';
+  const raw = field ? entry?.[field] : (entry?.[resolved?.id] ?? entry?.reading);
   const aidText = String(raw || '').trim();
   if (!aidText || aidText === String(word).trim()) return null;
+  const aidScriptRe = compileReadingAidRegex(resolved?.aid_script_pattern);
+  if (aidScriptRe && !aidScriptRe.test(aidText)) return null;
   return aidText;
 }
 
-export function lookupHydrationAid(word, aidOrId, slug, { pair }) {
+export function lookupHydrationAid(word, aidOrId, slug, { pair, role } = {}) {
   if (!word) return null;
   const aid = resolveAidSpec(aidOrId, pair);
   if (!aid) return null;
   const scriptRe = compileReadingAidRegex(aid.hydrate_script_pattern);
   if (scriptRe && !scriptRe.test(word)) return null;
-  const entry = localEntry(word, slug, pair ? { pair } : null);
+  const resolvedRole = role || (aid.role === 'base' ? 'base' : '');
+  const cacheOpts = pair || resolvedRole
+    ? { ...(pair ? { pair } : {}), ...(resolvedRole ? { role: resolvedRole } : {}) }
+    : null;
+  const entry = localEntry(word, slug, cacheOpts);
   if (!entry || !isMatchingEntrySurface(entry, word, pair)) return null;
   return extractAidText(entry, aid, word);
 }
@@ -257,8 +266,16 @@ function hydrateTargetRubyNodes(prose, targetRubyAid, slug, lookupCtx, options) 
 
 function hydrateBaseRubyNodes(prose, baseRubyAid, pair, slug, lookupCtx, options) {
   const baseNodes = Array.isArray(options.baseNodes) ? options.baseNodes : $$('.en', prose);
-  const basePair = { ...pair, target: pair.base };
-  const baseLookupCtx = { ...lookupCtx, pair: basePair };
+  const baseCode = pair?.base?.code || '';
+  const targetCode = pair?.target?.code || '';
+  const reversePairId = (targetCode && baseCode) ? `${targetCode}-${baseCode}` : pair?.id;
+  const basePair = {
+    ...pair,
+    ...(reversePairId ? { id: reversePairId } : {}),
+    base: pair.target,
+    target: pair.base,
+  };
+  const baseLookupCtx = { ...lookupCtx, pair: basePair, role: 'base' };
   let hydrated = 0;
   baseNodes.forEach((baseEl) => {
     const textNodes = collectUnannotatedTextNodes(baseEl);

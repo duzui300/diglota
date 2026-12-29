@@ -180,6 +180,7 @@ class GlossaryResponse(BaseModel):
 class ArticleGlossaryResponse(BaseModel):
     slug: str
     entries: dict[str, list[GlossaryEntryItem]]
+    base_entries: dict[str, list[GlossaryEntryItem]] = Field(default_factory=dict)
     count: int
     ipa: dict[str, str] = Field(default_factory=dict)
 
