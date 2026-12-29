@@ -72,11 +72,21 @@ def test_g2p_common_and_notes_common_edge_cases() -> None:
     assert _g2p_common.match_prefix_table("abc", (("xy", "z"),)) is None
 
     assert _notes_common.format_note_cues([]) is None
+    assert _notes_common.format_note_cues(["   ", ""]) is None
     long_cue = " ".join(f"w{i}" for i in range(15)) + ";"
     formatted = _notes_common.format_note_cues([long_cue])
     assert formatted is not None
     assert len(formatted.split()) == 12
     assert not formatted.endswith((";", ","))
+    packed = _notes_common.format_note_cues(
+        [
+            "soft sign palatalizes consonant",
+            "unstressed о reduces to /ɐ/ or /ə/",
+            "stress on marked syllable",
+        ]
+    )
+    assert packed == "Soft sign palatalizes consonant; unstressed о reduces to /ɐ/ or /ə/"
+    assert len(packed.split()) <= _notes_common.DEFAULT_MAX_NOTE_WORDS
     assert _notes_common.prepare_ipa_note_inputs(
         "hello",
         non_script_re=non_latin,

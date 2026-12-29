@@ -21,7 +21,7 @@ _IT_SOUND_GROUPS: tuple[RuleGroup, ...] = (
     (
         (lambda _w, ipa: "ʎ" in ipa, "gli pronounced /ʎ/"),
         (lambda _w, ipa: "ɲ" in ipa, "gn pronounced /ɲ/"),
-        (lambda _w, ipa: "ʃ" in ipa, "sc before e/i pronounced /ʃ/"),
+        (lambda _w, ipa: "ʃ" in ipa.replace("tʃ", ""), "sc before e/i pronounced /ʃ/"),
         (lambda _w, ipa: "ttʃ" in ipa or "ddʒ" in ipa, "double affricate held longer"),
         (lambda _w, ipa: "tʃ" in ipa, "soft c (/tʃ/) before e/i"),
         (lambda _w, ipa: "dʒ" in ipa, "soft g (/dʒ/) before e/i"),

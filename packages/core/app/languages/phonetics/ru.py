@@ -169,15 +169,40 @@ def _syllabify_ru(tokens: list[Token]) -> list[list[Token]]:
     return syllabify_maximal_onset(tokens, nuclei)
 
 
+_RU_STEM_SUFFIX_MAP: tuple[tuple[tuple[str, ...], tuple[str, ...], int], ...] = (
+    (("ая", "ое", "ые", "ого", "ому", "ую", "ыми"), ("ый", "ой"), 2),
+    (("яя", "ее", "ие", "его", "ему", "юю", "ими"), ("ий",), 2),
+    (("ия", "ию", "ием", "иям", "иями", "иях"), ("ие",), 3),
+)
+
+
+def _resolve_ru_stem_stress(word: str, table: dict[str, int], num_syllables: int) -> int | None:
+    """Resolve stress for regular two-syllable inflections from their lemma in ``table``."""
+    for endings, bases, min_stem in _RU_STEM_SUFFIX_MAP:
+        for end in endings:
+            if len(word) - len(end) >= min_stem and word.endswith(end):
+                stem = word[: -len(end)]
+                for base in bases:
+                    idx = table.get(stem + base)
+                    if idx is not None and 0 <= idx < num_syllables:
+                        return idx
+                return None
+    return None
+
+
 def _resolve_ru_stress(word: str, syllables: list[list[Token]]) -> int:
     if len(syllables) <= 1:
         return 0
     for idx, syl in enumerate(syllables):
         if any(orig == "ё" for _, is_v, orig, _ in syl if is_v):
             return idx
-    lex_idx = load_ru_stress_table().get(word)
+    table = load_ru_stress_table()
+    lex_idx = table.get(word)
     if lex_idx is not None and 0 <= lex_idx < len(syllables):
         return lex_idx
+    stem_idx = _resolve_ru_stem_stress(word, table, len(syllables))
+    if stem_idx is not None:
+        return stem_idx
     return max(0, len(syllables) - 2)
 
 
