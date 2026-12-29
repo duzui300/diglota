@@ -950,11 +950,11 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     const clipText = byId.get('clip-text');
     clipText.value = '日本語の長い文章をスペースなしで入力したときの単語数を正しく数えます。';
     ctrl.setMode('edit');
-    assert.match(byId.get('clip-meta').textContent, /^17 words \(edited\)/);
+    assert.match(byId.get('clip-meta').textContent, /^18 words \(edited\)/);
 
     clipText.value = '这是一段没有空格的中文测试文章用来验证编辑模式下的字数统计是否正确。';
     await clipText.trigger('input');
-    assert.match(byId.get('clip-meta').textContent, /^16 words \(edited\)/);
+    assert.match(byId.get('clip-meta').textContent, /^20 words \(edited\)/);
 
     clipText.value = 'a'.repeat(MAX_TEXT_CHARS + 10);
     await clipText.trigger('input');

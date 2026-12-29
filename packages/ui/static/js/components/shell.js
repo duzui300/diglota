@@ -77,58 +77,58 @@ function collectBodyDataAidAttrs() {
 
 function syncReadingAidControls(aid, mode) {
   const segBtns = $$(`#reader-aids [data-aid-id="${aid.id}"][data-aid-lang="${aid.lang}"][data-aid-mode]`);
-  if (segBtns.length) {
-    syncToggleGroup(segBtns, (btn) => btn.dataset.aidMode === mode);
-  }
+  if (segBtns.length) syncToggleGroup(segBtns, (btn) => btn.dataset.aidMode === mode);
   const toggleBtn = $(`#reader-aids [data-aid-toggle="${aid.id}"][data-aid-lang="${aid.lang}"]`);
   if (toggleBtn) {
-    const on = mode === 'on';
-    toggleBtn.classList.toggle('active', on);
-    toggleBtn.setAttribute('aria-pressed', String(on));
+    toggleBtn.classList.toggle('active', mode === 'on');
+    toggleBtn.setAttribute('aria-pressed', String(mode === 'on'));
   }
 }
+
+const MODE_PRIORITY = { off: 0, adaptive: 1, all: 2, on: 2 };
 
 function syncReadingAids(readingAids, getReadingAidMode) {
   clearStaleReadingAidClasses(readingAids);
   const activeDataAidAttrs = collectBodyDataAidAttrs();
-
   let rubyActive = false;
+  const roleModes = new Map();
+  const trackRole = (attr, mode) => {
+    const prev = roleModes.get(attr);
+    if (!prev || (MODE_PRIORITY[mode] ?? 0) >= (MODE_PRIORITY[prev] ?? 0)) roleModes.set(attr, mode);
+  };
   for (const aid of readingAids) {
     const mode = getReadingAidMode(aid);
     const aidId = String(aid?.id || '').trim().toLowerCase();
     const aidKind = String(aid?.kind || 'ruby').trim().toLowerCase();
+    const aidRole = String(aid?.role || 'target').trim().toLowerCase() === 'base' ? 'base' : 'target';
     if (aidId) {
-      const dataAttr = `data-aid-${aidId}`;
-      activeDataAidAttrs.delete(dataAttr);
-      setAttrIfChanged(document.body, dataAttr, mode);
+      activeDataAidAttrs.delete(`data-aid-${aidId}`);
+      setAttrIfChanged(document.body, `data-aid-${aidId}`, mode);
       if (aidKind === 'phonetic') {
         document.body.classList.toggle(`aid-${aidId}-on`, mode === 'on');
+        trackRole('data-aid-phonetic', mode);
       } else if (aidKind === 'ruby' || aidKind === 'inline') {
         document.body.classList.add(`aid-${aidId}-${mode}`);
         if (aidKind === 'ruby' && mode !== 'off') rubyActive = true;
+        trackRole(aidKind === 'ruby' ? `data-aid-ruby-${aidRole}` : 'data-aid-inline', mode);
       }
     }
     syncReadingAidControls(aid, mode);
   }
-  for (const staleAttr of activeDataAidAttrs) {
-    removeAttrIfPresent(document.body, staleAttr);
+  for (const [attr, mode] of roleModes.entries()) {
+    activeDataAidAttrs.delete(attr);
+    setAttrIfChanged(document.body, attr, mode);
   }
+  for (const staleAttr of activeDataAidAttrs) removeAttrIfPresent(document.body, staleAttr);
   document.body.classList.toggle('has-ruby-active', rubyActive);
 }
 
 export function syncShellPrefs({
-  theme,
-  size,
-  readingMode,
-  glossMode,
-  readingAids = [],
-  getReadingAidMode = () => 'off',
+  theme, size, readingMode, glossMode, readingAids = [], getReadingAidMode = () => 'off',
 }) {
   if (typeof document === 'undefined') return;
-
   const prevAdaptiveGloss = isAdaptiveGlossActive(document.body.classList);
   const prevAdaptiveKey = currentAdaptiveRubyKey(document.body.classList);
-
   syncThemeAndReadingMode(theme, size, readingMode, glossMode);
   syncReadingAids(readingAids, getReadingAidMode);
   syncAdaptiveProseTriggers(prevAdaptiveKey, prevAdaptiveGloss);

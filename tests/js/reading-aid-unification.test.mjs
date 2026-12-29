@@ -269,12 +269,11 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
     assert.ok(rowHtml.includes('class="deck-aid deck-aid-ipa aid-ipa"'));
 
     const css = fs.readFileSync(new URL('../../packages/ui/static/style.css', import.meta.url), 'utf8');
-    for (const kind of ['furigana', 'pinyin', 'hanja']) {
-      assert.ok(css.includes(`body.aid-${kind}-off ruby.aid-${kind} rt`), `missing ruby off rule for ${kind}`);
-      assert.ok(css.includes(`body.aid-${kind}-off .reading-aid.aid-${kind}`), `missing rail off rule for ${kind}`);
-      assert.ok(css.includes(`body.aid-${kind}-off .popover-aid.aid-${kind}`), `missing popover off rule for ${kind}`);
-      assert.ok(css.includes(`body.aid-${kind}-off .deck-aid.aid-${kind}`), `missing deck off rule for ${kind}`);
-    }
+    assert.ok(css.includes('body[data-aid-ruby-target="off"] .es ruby rt'), 'missing generic target ruby off rule');
+    assert.ok(css.includes('body[data-aid-ruby-target="off"] .reading-aid:not(.aid-ipa)'), 'missing generic rail off rule');
+    assert.ok(css.includes('body[data-aid-ruby-target="off"] .popover-aid:not(.aid-ipa)'), 'missing generic popover off rule');
+    assert.ok(css.includes('body[data-aid-ruby-target="off"] .deck-aid:not(.aid-ipa)'), 'missing generic deck off rule');
+    assert.ok(css.includes('body[data-aid-ruby-base="off"] .en ruby rt'), 'missing generic base ruby off rule');
     assert.ok(css.includes('body.aid-ipa-on .ipa-cue'));
     assert.ok(css.includes('body.aid-ipa-on .deck-aid.aid-ipa'));
     assert.ok(css.includes('body.aid-ipa-on .popover-aid.aid-ipa'));

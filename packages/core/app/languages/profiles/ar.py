@@ -136,6 +136,15 @@ AR_PROFILE = LanguageProfile(
             applies_to="target",
             modes=("adaptive", "all", "off"),
             prompt_hint="Inline Arabic vocalization marks (harakat/tashkeel) directly on Arabic words (e.g. كِتَابٌ, مَرْحَباً)",
+            prompt_rule=(
+                "- For Arabic target words, include inline vocalization marks (harakat/tashkeel: "
+                "fatha, kasra, damma, sukun, shadda, tanwin) directly on the Arabic script "
+                "(e.g. كِتَابٌ, مَرْحَباً). Do not wrap Arabic words in {base|aid} ruby brackets."
+            ),
+            strip_pattern=r"[\u064b-\u065f\u0670]",
+            card_field="reading",
+            card_label="Transliteration",
+            card_placeholder="Latin transliteration (e.g. kitāb)",
         ),
     ),
     stemmer=None,

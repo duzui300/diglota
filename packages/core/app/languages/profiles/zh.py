@@ -283,6 +283,16 @@ ZH_PROFILE = LanguageProfile(
             applies_to="both",
             modes=("adaptive", "all", "off"),
             prompt_hint="Mandarin Pinyin with tone marks for Hanzi words (e.g. {市场|shìchǎng})",
+            prompt_rule=(
+                "- For Mandarin Chinese Hanzi words (in either base or target text), attach inline "
+                "Pinyin with tone marks using {hanzi|pinyin} syntax (e.g. {市场|shìchǎng}, {茶馆|cháguǎn}). "
+                "Do not annotate Latin words."
+            ),
+            card_field="reading",
+            card_label="Pinyin reading",
+            card_placeholder="Pinyin with tone marks",
+            aid_script_pattern=r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]",
+            base_script_pattern=r"[\u4e00-\u9fff\u3400-\u4dbf]",
         ),
     ),
     tokenizer=chinese_tokenize,

@@ -13,6 +13,7 @@ import {
   targetTextAttrs,
   tokensFromOffsets,
 } from '../../lib/language.js';
+import { compileReadingAidRegex, resolveReadingAidMeta } from '../../lib/language-reading-aids.js';
 import { adaptiveGlossTriggerAttrString, isAdaptiveGlossActive } from '../../components/adaptive-prose.js';
 import { buildRubyHtml, createRubyElement } from './aid-dom.js';
 import { focusSaveButtonState, isFocusTermSaved, isSpanMature, wordMastery } from './vocab-state.js';
@@ -48,16 +49,38 @@ export function groupSentences(runs) {
   return sentences.length ? sentences : [runs];
 }
 
-const ARABIC_TASHKEEL_RE = /[\u064b-\u065f\u0670]/g;
+const inlineStripCache = new Map();
 
-export function stripArabicTashkeel(text) {
-  return String(text ?? '').replace(ARABIC_TASHKEEL_RE, '');
+function inlineStripRegexForAid(aid) {
+  const aidId = String(aid?.id || '').trim().toLowerCase();
+  const pattern = typeof aid?.strip_pattern === 'string' ? aid.strip_pattern.trim() : '';
+  if (!pattern) return null;
+  const cacheKey = `${aidId}:${pattern}`;
+  if (inlineStripCache.has(cacheKey)) return inlineStripCache.get(cacheKey);
+  const compiled = compileReadingAidRegex(pattern, 'gu');
+  inlineStripCache.set(cacheKey, compiled);
+  return compiled;
 }
 
-function hasInlineTashkeelAid(pair = null) {
-  return activeReadingAids(pair || undefined).some(
-    (aid) => aid.kind === 'inline' && aid.id === 'tashkeel' && aid.role !== 'base',
-  );
+export function stripInlineAid(text, patternOrAid) {
+  const raw = String(text ?? '');
+  if (!raw) return raw;
+  const re = typeof patternOrAid === 'string'
+    ? compileReadingAidRegex(patternOrAid, 'gu')
+    : inlineStripRegexForAid(patternOrAid);
+  if (!re) return raw;
+  re.lastIndex = 0;
+  return raw.replace(re, '');
+}
+
+function activeInlineStripAid(pair = null) {
+  for (const rawAid of activeReadingAids(pair || undefined)) {
+    const aid = resolveReadingAidMeta(rawAid, rawAid.role, rawAid.lang);
+    if (aid && aid.kind === 'inline' && aid.role !== 'base' && inlineStripRegexForAid(aid)) {
+      return aid;
+    }
+  }
+  return null;
 }
 
 function wordSpanHtml(word, innerHtml, knownStages, savedSet, pair = null, { rawText = null, hasRuby = false } = {}) {
@@ -68,12 +91,14 @@ function wordSpanHtml(word, innerHtml, knownStages, savedSet, pair = null, { raw
   const stageAttr = stage ? ` data-stage="${escapeHtml(stage)}"` : '';
   let inlineAttrs = '';
   let contentHtml = innerHtml;
-  if (!hasRuby && hasInlineTashkeelAid(pair)) {
+  const inlineAid = !hasRuby ? activeInlineStripAid(pair) : null;
+  if (inlineAid) {
     const surface = rawText !== null ? String(rawText) : String(word ?? '');
-    const stripped = stripArabicTashkeel(surface);
+    const stripped = stripInlineAid(surface, inlineAid);
     if (stripped && stripped !== surface) {
-      classes.push('aid-inline', 'aid-tashkeel');
-      inlineAttrs = ` data-aid-kind="tashkeel" data-vocalized="${escapeHtml(surface)}" data-stripped="${escapeHtml(stripped)}"`;
+      const aidId = escapeHtml(inlineAid.id);
+      classes.push('aid-inline', `aid-${inlineAid.id}`);
+      inlineAttrs = ` data-aid-kind="${aidId}" data-vocalized="${escapeHtml(surface)}" data-stripped="${escapeHtml(stripped)}"`;
       contentHtml = `<span class="aid-inline-full">${escapeHtml(surface)}</span><span class="aid-inline-bare" aria-hidden="true">${escapeHtml(stripped)}</span>`;
     }
   }

@@ -22,6 +22,7 @@ from typing import Any, Literal, Protocol
 from .morphology import DEFAULT_LATIN_LEXICON_RULES, EMPTY_LEXICON_RULES, LexiconMorphologyRules
 from .prompts import translation_system_prompt as _translation_system_prompt
 from .prompts import tutor_system_prompt as _tutor_system_prompt
+from .reading_aids import ReadingAid
 from .scripts import script_predicate
 from .segmenters import (
     CrossScriptSegmenter,
@@ -83,32 +84,6 @@ class TokenMatch:
     def group(self, group: int = 0, /) -> str:
         self._check_group(group)
         return self._text
-
-
-@dataclass(frozen=True)
-class ReadingAid:
-    """Declarative script or phonetic reading-aid capability for a language."""
-
-    id: str
-    label: str
-    kind: str  # "ruby" | "inline" | "phonetic"
-    default_mode: str = "off"  # "adaptive" | "all" | "off" | "on"
-    applies_to: str = "target"  # "base" | "target" | "both"
-    modes: tuple[str, ...] = ("adaptive", "all", "off")
-    prompt_hint: str = ""
-
-    def to_summary_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id, "label": self.label, "kind": self.kind,
-            "default_mode": self.default_mode, "applies_to": self.applies_to,
-            "modes": list(self.modes),
-        }
-
-    def to_dict(self) -> dict[str, Any]:
-        out = self.to_summary_dict()
-        if self.prompt_hint:
-            out["prompt_hint"] = self.prompt_hint
-        return out
 
 
 @dataclass(frozen=True)
