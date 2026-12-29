@@ -185,14 +185,17 @@ def test_jobs_and_glossary_have_zero_deferred_imports_and_no_lexicon_cycle() -> 
                 f"{[ast.dump(n) for n in deferred]}"
             )
 
-    # Verify lexicon.py imports Entry from app.glossary.models (leaf) and glossary/index.py
+    # Verify app/lexicon/ imports Entry from app.glossary.models (leaf) and glossary/index.py
     # never imports LexiconManager, keeping app.lexicon <-> app.glossary acyclic even under TYPE_CHECKING.
-    lexicon_tree = ast.parse((APP_DIR / "lexicon.py").read_text(encoding="utf-8"))
-    for node in ast.walk(lexicon_tree):
-        if isinstance(node, ast.ImportFrom) and node.module and "glossary" in node.module:
-            assert node.module == "glossary.models", (
-                f"lexicon.py must import from .glossary.models, got {node.module!r}"
-            )
+    lexicon_files = sorted((APP_DIR / "lexicon").glob("*.py"))
+    assert lexicon_files, "expected packages/core/app/lexicon/*.py modules"
+    for lexicon_file in lexicon_files:
+        lexicon_tree = ast.parse(lexicon_file.read_text(encoding="utf-8"), filename=str(lexicon_file))
+        for node in ast.walk(lexicon_tree):
+            if isinstance(node, ast.ImportFrom) and node.module and "glossary" in node.module:
+                assert node.module == "glossary.models", (
+                    f"{lexicon_file.name} must import from ..glossary.models, got {node.module!r}"
+                )
 
     index_tree = ast.parse((APP_DIR / "glossary" / "index.py").read_text(encoding="utf-8"))
     for node in ast.walk(index_tree):

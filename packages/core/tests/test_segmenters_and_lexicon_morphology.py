@@ -53,8 +53,10 @@ from app.languages.segmenters import (  # noqa: E402
     HanVocabSet,
     SameScriptHMMSegmenter,
     build_han_vocab_set,
+    build_han_vocab_with_fallbacks,
     default_han_vocab_set,
     get_default_han_vocab_provider,
+    is_pure_han_compound,
     set_default_han_vocab_provider,
     split_han_run,
     split_han_unit,
@@ -72,7 +74,7 @@ from app.lexicon import (  # noqa: E402
 from app.runtime import App  # noqa: E402
 
 SEGMENTERS_DIR = CORE / "app" / "languages" / "segmenters"
-LEXICON_FILE = CORE / "app" / "lexicon.py"
+LEXICON_DIR = CORE / "app" / "lexicon"
 
 
 def _cyclomatic_complexity(node: ast.AST) -> int:
@@ -121,10 +123,15 @@ def test_segmenters_package_structure_exports_purity_and_complexity() -> None:
         "SameScriptHMMSegmenter",
         "CrossScriptSegmenter",
         "HanOverlapSegmenter",
+        "build_han_vocab_with_fallbacks",
+        "is_pure_han_compound",
         "split_han_run",
         "split_han_unit",
     ):
         assert hasattr(lang_segmenters, symbol), f"missing export {symbol!r}"
+
+    private_exports = [name for name in lang_segmenters.__all__ if name.startswith("_")]
+    assert private_exports == [], f"segmenters/__init__.py exports private symbols: {private_exports}"
 
     # Verify protocol/runtime symbols are exported identically.
     assert lang_segmenters.DiglotSegmenter is DiglotSegmenter
@@ -260,20 +267,49 @@ def test_sqlite_han_vocab_loader_logs_warnings_and_app_wires_provider(
 # ------------------------------------------------------------------ Lexicon morphology & parity --
 
 
-def test_lexicon_has_zero_language_code_branches_low_cc_and_leaf_entry_import() -> None:
-    source = LEXICON_FILE.read_text(encoding="utf-8")
-    assert "target.code" not in source
+def test_public_han_vocab_helpers() -> None:
+    assert is_pure_han_compound("星际迷航") is True
+    assert is_pure_han_compound("星") is False
+    assert is_pure_han_compound("星", min_len=1) is True
+    assert is_pure_han_compound("星a") is False
+    assert is_pure_han_compound("") is False
 
-    tree = ast.parse(source, filename="lexicon.py")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module and "glossary" in node.module:
-            assert node.module == "glossary.models"
-        if isinstance(node, ast.FunctionDef) and node.name in (
-            "_stem_pos_compatible",
-            "_singular_candidates",
-        ):
-            cc = _cyclomatic_complexity(node)
-            assert cc < 10, f"lexicon.py:{node.name} has CC={cc} (>= 10)"
+    vocab = build_han_vocab_with_fallbacks(["星际飞船"], ["宇宙戦艦"])
+    assert "星际飞船" in vocab.zh_exclusive
+    assert "宇宙戦艦" in vocab.ja_exclusive
+    assert "茶馆" in vocab.zh_exclusive
+    assert "喫茶店" in vocab.ja_exclusive
+
+
+def test_lexicon_has_zero_language_code_branches_low_cc_and_leaf_entry_import() -> None:
+    expected_modules = {"__init__.py", "morphology.py", "han_vocab.py", "reader.py", "manager.py"}
+    assert not (CORE / "app" / "lexicon.py").exists()
+    lexicon_files = sorted(LEXICON_DIR.glob("*.py"))
+    assert expected_modules.issubset({p.name for p in lexicon_files})
+
+    for py_file in lexicon_files:
+        source = py_file.read_text(encoding="utf-8")
+        loc = len(source.splitlines())
+        assert loc < 250, f"lexicon/{py_file.name} has {loc} LOC (>= 250)"
+        assert "target.code" not in source, f"target.code branch found in lexicon/{py_file.name}"
+
+        tree = ast.parse(source, filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                if "glossary" in node.module:
+                    assert node.module == "glossary.models", (
+                        f"lexicon/{py_file.name} must import from glossary.models, got {node.module!r}"
+                    )
+                if "segmenters" in node.module:
+                    private_imports = [
+                        alias.name for alias in node.names if alias.name.startswith("_")
+                    ]
+                    assert private_imports == [], (
+                        f"lexicon/{py_file.name} imports private segmenter symbols: {private_imports}"
+                    )
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                cc = _cyclomatic_complexity(node)
+                assert cc < 10, f"lexicon/{py_file.name}:{node.name} has CC={cc} (>= 10)"
 
 
 def test_language_profiles_define_server_side_lexicon_rules_omitted_from_to_dict() -> None:
