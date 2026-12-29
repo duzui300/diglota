@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from ...config.panel import parse_tts_voices
 from ...tts import (
     TTS_PRESETS,
+    default_model_for_provider,
     probe_remote_voices,
     resolve_voice,
     sample_sentence_for,
@@ -145,8 +146,13 @@ def tts_voices_probe(body: TTSVoicesProbeBody) -> dict[str, Any]:
     application = get_app()
     saved = application.settings.resolve_tts()
 
-    eff_provider = (body.provider or saved.provider or "browser").strip().lower()
-    eff_model = saved.model
+    saved_provider = (saved.provider or "browser").strip().lower()
+    eff_provider = (body.provider or "").strip().lower() or saved_provider
+    eff_model = (
+        saved.model
+        if eff_provider == saved_provider
+        else default_model_for_provider(eff_provider)
+    )
     eff_base_url = saved.base_url
     eff_api_key = saved.api_key
     eff_ready = saved.ready
@@ -263,7 +269,8 @@ def tts_test(body: TTSTestBody) -> Response:
     """Synthesize a short sample sentence to verify a TTS endpoint before or after saving."""
     application = get_app()
     saved = application.settings.resolve_tts()
-    provider = (body.provider or saved.provider or "openai_compat").strip().lower()
+    saved_provider = (saved.provider or "browser").strip().lower()
+    provider = (body.provider or "").strip().lower() or saved_provider or "openai_compat"
     if provider == "browser":
         raise HTTPException(400, "Browser Web Speech is tested directly in your browser.")
     if provider == "browser_neural":
@@ -278,7 +285,12 @@ def tts_test(body: TTSTestBody) -> Response:
         missing_key_detail="Enter a TTS API key (keys are optional only for localhost or LAN endpoints).",
     )
 
-    model = (body.model or "").strip() or saved.model
+    fallback_model = (
+        saved.model
+        if provider == saved_provider
+        else default_model_for_provider(provider)
+    )
+    model = (body.model or "").strip() or fallback_model or default_model_for_provider(provider)
     role_key = "base" if body.role == "base" else "target"
     default_lang = (
         application.active_pair.base.code if role_key == "base" else application.active_pair.target.code

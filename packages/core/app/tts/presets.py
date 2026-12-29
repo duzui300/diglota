@@ -106,6 +106,7 @@ SAMPLE_SENTENCES: dict[str, str] = {
     "ja": "こんにちは、これはバイリンガル読書の音声テストです。",
     "ko": "안녕하세요, 이중 언어 읽기 음성 테스트입니다.",
     "zh": "你好，这是双语阅读的语音测试。",
+    "hi": "नमस्ते, यह आपके द्विभाषी पठन सत्र के लिए एक आवाज़ नमूना है।",
     "ru": "Привет, это проверка голоса для вашего двуязычного чтения.",
 }
 
@@ -230,6 +231,15 @@ def default_voice_for_lang(
         if preset["id"] == norm_provider and preset.get("default_voice"):
             return str(preset["default_voice"])
     return "alloy"
+
+
+def default_model_for_provider(provider: str) -> str:
+    """Return the default model configured for a TTS provider preset."""
+    norm_provider = (provider or "").strip().lower()
+    for preset in TTS_PRESETS:
+        if preset["id"] == norm_provider:
+            return str(preset.get("model") or "")
+    return "tts-1"
 
 
 def sample_sentence_for(lang_code: str) -> str:
