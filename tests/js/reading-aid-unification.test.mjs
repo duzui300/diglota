@@ -28,7 +28,10 @@ const EN_PROFILE = {
   direction: 'ltr',
   word_spaced: true,
   reading_aids: [
-    { id: 'ipa', kind: 'phonetic', label: 'IPA', default_mode: 'off', applies_to: 'target', modes: ['off', 'on'] },
+    {
+      id: 'ipa', kind: 'phonetic', label: 'IPA', default_mode: 'off', applies_to: 'target', modes: ['off', 'on'],
+      card_field: 'ipa', card_label: 'IPA', card_placeholder: '/.../',
+    },
   ],
 };
 
@@ -39,7 +42,12 @@ const JA_PROFILE = {
   direction: 'ltr',
   word_spaced: false,
   reading_aids: [
-    { id: 'furigana', kind: 'ruby', label: 'Furigana', default_mode: 'all', applies_to: 'both', modes: ['off', 'adaptive', 'all'] },
+    {
+      id: 'furigana', kind: 'ruby', label: 'Furigana', default_mode: 'all', applies_to: 'both', modes: ['off', 'adaptive', 'all'],
+      card_field: 'reading', card_label: 'Reading (furigana)', card_placeholder: 'Reading (hiragana, pinyin…)',
+      hydrate_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3005]', split_trailing_okurigana: true,
+      aid_script_pattern: '[\\u3040-\\u309f\\u30a0-\\u30ff]',
+    },
   ],
 };
 
@@ -50,7 +58,11 @@ const ZH_PROFILE = {
   direction: 'ltr',
   word_spaced: false,
   reading_aids: [
-    { id: 'pinyin', kind: 'ruby', label: 'Pinyin', default_mode: 'all', applies_to: 'both', modes: ['off', 'adaptive', 'all'] },
+    {
+      id: 'pinyin', kind: 'ruby', label: 'Pinyin', default_mode: 'all', applies_to: 'both', modes: ['off', 'adaptive', 'all'],
+      card_field: 'reading', card_label: 'Pinyin reading', card_placeholder: 'Pinyin with tone marks',
+      aid_script_pattern: '[A-Za-z\\u00c0-\\u024f\\u1e00-\\u1eff]', base_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf]',
+    },
   ],
 };
 
@@ -61,7 +73,12 @@ const KO_PROFILE = {
   direction: 'ltr',
   word_spaced: true,
   reading_aids: [
-    { id: 'hanja', kind: 'ruby', label: 'Hanja', default_mode: 'adaptive', applies_to: 'both', modes: ['off', 'adaptive', 'all'] },
+    {
+      id: 'hanja', kind: 'ruby', label: 'Hanja', default_mode: 'adaptive', applies_to: 'both', modes: ['off', 'adaptive', 'all'],
+      card_field: 'hanja', card_label: 'Hanja', card_placeholder: 'Sino-Korean hanja (e.g. 經濟)',
+      card_lang: 'zh-Hant', hydrate_script_pattern: '[\\uac00-\\ud7af]',
+      aid_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf]', base_script_pattern: '[\\uac00-\\ud7af\\u1100-\\u11ff\\u3130-\\u318f]',
+    },
   ],
 };
 

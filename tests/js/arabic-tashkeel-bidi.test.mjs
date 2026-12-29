@@ -66,6 +66,10 @@ const AR_PROFILE = {
       default_mode: 'adaptive',
       applies_to: 'target',
       modes: ['adaptive', 'all', 'off'],
+      strip_pattern: '[\\u064b-\\u065f\\u0670]',
+      card_field: 'reading',
+      card_label: 'Transliteration',
+      card_placeholder: 'Latin transliteration (e.g. kitāb)',
     },
   ],
 };
@@ -85,6 +89,12 @@ const JA_PROFILE = {
       default_mode: 'adaptive',
       applies_to: 'both',
       modes: ['adaptive', 'all', 'off'],
+      card_field: 'reading',
+      card_label: 'Reading (furigana)',
+      card_placeholder: 'Reading (hiragana, pinyin…)',
+      hydrate_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3005]',
+      split_trailing_okurigana: true,
+      aid_script_pattern: '[\\u3040-\\u309f\\u30a0-\\u30ff]',
     },
   ],
 };

@@ -1,50 +1,3 @@
-const BUILTIN_READING_AID_DEFAULTS = Object.freeze({
-  furigana: Object.freeze({
-    kind: 'ruby',
-    label: 'Furigana',
-    card_field: 'reading',
-    card_label: 'Reading (furigana)',
-    card_placeholder: 'Reading (hiragana, pinyin…)',
-    hydrate_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3005]',
-    split_trailing_okurigana: true,
-    aid_script_pattern: '[\\u3040-\\u309f\\u30a0-\\u30ff]',
-  }),
-  pinyin: Object.freeze({
-    kind: 'ruby',
-    label: 'Pinyin',
-    card_field: 'reading',
-    card_label: 'Pinyin reading',
-    card_placeholder: 'Pinyin with tone marks',
-    aid_script_pattern: '[A-Za-z\\u00c0-\\u024f\\u1e00-\\u1eff]',
-    base_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf]',
-  }),
-  hanja: Object.freeze({
-    kind: 'ruby',
-    label: 'Hanja',
-    card_field: 'hanja',
-    card_label: 'Hanja',
-    card_placeholder: 'Sino-Korean hanja (e.g. 經濟)',
-    card_lang: 'zh-Hant',
-    aid_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf]',
-    base_script_pattern: '[\\uac00-\\ud7af\\u1100-\\u11ff\\u3130-\\u318f]',
-  }),
-  tashkeel: Object.freeze({
-    kind: 'inline',
-    label: 'Tashkeel',
-    strip_pattern: '[\\u064b-\\u065f\\u0670]',
-    card_field: 'reading',
-    card_label: 'Transliteration',
-    card_placeholder: 'Latin transliteration (e.g. kitāb)',
-  }),
-  ipa: Object.freeze({
-    kind: 'phonetic',
-    label: 'IPA',
-    card_field: 'ipa',
-    card_label: 'IPA',
-    card_placeholder: '/.../',
-  }),
-});
-
 const regexCache = new Map();
 
 export function compileReadingAidRegex(pattern, flags = 'u') {
@@ -75,6 +28,19 @@ const OPTIONAL_AID_STR_FIELDS = [
   'base_script_pattern',
 ];
 
+function mergeMissingAidFields(target, source) {
+  if (!target || !source) return target;
+  for (const key of OPTIONAL_AID_STR_FIELDS) {
+    if (!target[key] && typeof source[key] === 'string' && source[key]) {
+      target[key] = source[key];
+    }
+  }
+  if (typeof target.split_trailing_okurigana !== 'boolean' && typeof source.split_trailing_okurigana === 'boolean') {
+    target.split_trailing_okurigana = source.split_trailing_okurigana;
+  }
+  return target;
+}
+
 export function normalizeReadingAid(aid, role, langCode) {
   const out = {
     id: String(aid.id),
@@ -95,30 +61,25 @@ export function normalizeReadingAid(aid, role, langCode) {
   return out;
 }
 
-export function resolveReadingAidMeta(aid, role, langCode) {
-  if (!aid || !aid.id) return null;
-  const normalized = normalizeReadingAid(aid, role, langCode);
-  const fallback = BUILTIN_READING_AID_DEFAULTS[normalized.id.trim().toLowerCase()] || null;
-  if (!fallback) return normalized;
-  const merged = { ...normalized };
-  for (const key of OPTIONAL_AID_STR_FIELDS) {
-    if (!merged[key] && typeof fallback[key] === 'string' && fallback[key]) {
-      merged[key] = fallback[key];
-    }
-  }
-  if (typeof merged.split_trailing_okurigana !== 'boolean' && fallback.split_trailing_okurigana) {
-    merged.split_trailing_okurigana = true;
-  }
-  return merged;
-}
+export function resolveReadingAidMeta(aid, role, langCode, catalogOptions = null) {
+  const isBareId = typeof aid === 'string';
+  const rawId = isBareId ? aid : aid?.id;
+  const key = String(rawId || '').trim().toLowerCase();
+  if (!key) return null;
 
-export function defaultReadingAids({ kinds = ['ruby', 'inline'] } = {}) {
-  const allowed = Array.isArray(kinds) && kinds.length
-    ? new Set(kinds.map((k) => String(k).trim().toLowerCase()))
+  const registered = catalogOptions
+    ? registeredReadingAids({ ...catalogOptions, kinds: null }).find((entry) => entry.id === key) || null
     : null;
-  return Object.entries(BUILTIN_READING_AID_DEFAULTS)
-    .map(([id, spec]) => resolveReadingAidMeta({ id, ...spec }))
-    .filter((aid) => aid && (!allowed || allowed.has(aid.kind.toLowerCase())));
+
+  if (isBareId) {
+    return registered
+      ? normalizeReadingAid(registered, role || registered.role, langCode || registered.lang)
+      : normalizeReadingAid({ id: key }, role, langCode);
+  }
+
+  const normalized = normalizeReadingAid(aid, role, langCode);
+  if (!registered) return normalized;
+  return mergeMissingAidFields({ ...normalized }, registered);
 }
 
 function appendUniqueAid(out, seen, aid, role, langCode) {
@@ -172,8 +133,11 @@ export function registeredReadingAids({
     const id = String(aid.id).trim().toLowerCase();
     const kind = String(aid.kind || 'ruby').trim().toLowerCase();
     if (!id || (allowed && !allowed.has(kind))) return;
+    const normalized = normalizeReadingAid({ ...aid, id, kind });
     if (!byId.has(id)) {
-      byId.set(id, normalizeReadingAid({ ...aid, id, kind }));
+      byId.set(id, normalized);
+    } else {
+      mergeMissingAidFields(byId.get(id), normalized);
     }
   };
   const collectProfile = (profile) => {

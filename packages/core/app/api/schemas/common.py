@@ -17,6 +17,16 @@ class ReadingAidInfo(BaseModel):
     applies_to: str
     modes: list[str]
     prompt_hint: str = ""
+    prompt_rule: str | None = None
+    strip_pattern: str | None = None
+    card_field: str | None = None
+    card_label: str | None = None
+    card_placeholder: str | None = None
+    card_lang: str | None = None
+    hydrate_script_pattern: str | None = None
+    split_trailing_okurigana: bool | None = None
+    aid_script_pattern: str | None = None
+    base_script_pattern: str | None = None
     lang: str | None = None
     role: str | None = None
 

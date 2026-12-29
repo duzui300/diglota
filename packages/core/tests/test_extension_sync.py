@@ -2350,8 +2350,25 @@ const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
 // 1. mdInline ruby rendering and XSS escaping
 {
   const { mdInline } = await importLocal('packages/ui/static/js/lib/markdown.js');
+  const enJaPair = {
+    id: 'en-ja',
+    base: { code: 'en', name: 'English', reading_aids: [] },
+    target: {
+      code: 'ja',
+      name: 'Japanese',
+      reading_aids: [{
+        id: 'furigana',
+        kind: 'ruby',
+        label: 'Furigana',
+        default_mode: 'adaptive',
+        applies_to: 'both',
+        modes: ['adaptive', 'all', 'off'],
+        aid_script_pattern: '[\\u3040-\\u309f\\u30a0-\\u30ff]',
+      }],
+    },
+  };
   assert.equal(
-    mdInline('{食|た}べる and **{経済|けいざい}**'),
+    mdInline('{食|た}べる and **{経済|けいざい}**', enJaPair),
     '<ruby class="aid-furigana">食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる and <strong><ruby class="aid-furigana">経済<rp>(</rp><rt class="reading-aid">けいざい</rt><rp>)</rp></ruby></strong>',
   );
   const xss = mdInline('{<img src=x onerror=1>|<script>alert(1)</script>}');

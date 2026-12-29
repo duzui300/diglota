@@ -8,10 +8,10 @@ import {
   foldForCompare,
   getLanguagePair,
   readingTextAttrs,
+  resolveReadingAidMeta,
   targetName,
   targetTextAttrs,
 } from '../../lib/language.js';
-import { resolveReadingAidMeta } from '../../lib/language-reading-aids.js';
 import { renderInlineAidHtml } from '../../lib/inline-aid.js';
 import { resolveReadingAidKind } from '../../lib/markdown.js';
 import { dueText, leechBadgeHtml } from '../study-tabs.js';
