@@ -8,7 +8,7 @@ Built-in and composed starter pairs out of the box (108 starter lessons total �
 - **`en-fr`** (English to French). Same-script pair with 6 starter lessons.
 - **`ja-ko`** (Japanese to Korean, alias `jp-kr`). Cross-script pair with 6 starter lessons.
 - **`en-ja`** (English to Japanese). Cross-script pair with 5 starter lessons.
-- **`en-ko`** (English to Korean). Cross-script pair with 5 starter lessons.
+- **`en-ko`** (English to Korean). Cross-script pair with 5 starter lessons and toggleable `romanization` (Revised Romanization) and `hanja` ruby reading aids.
 - **`en-de`** (English to German). Same-script pair with 5 starter lessons.
 - **`en-zh`** (English to Chinese). Cross-script pair with 5 starter lessons and inline `pinyin` ruby reading aid.
 - **`en-it`** (English to Italian). Same-script pair with 3 A1–B1 starter lessons.
@@ -31,7 +31,7 @@ Language rules are separated into single-language profiles and thin pair builder
 | [`languages/scripts.py`](../packages/core/app/languages/scripts.py) | `script_predicate()` Unicode writing-system character predicates (`latin`, `cjk`, `kana`, `hangul`, `cyrillic`, `arabic`, `greek`, `devanagari`, `thai`, `hebrew`). |
 | [`languages/stemmer.py`](../packages/core/app/languages/stemmer.py) | Declarative rule-based stemmer engine serialized to the frontend (`language-stemmer.js`) for Python–JS parity. |
 | [`languages/prompts.py`](../packages/core/app/languages/prompts.py) | `tutor_system_prompt()` and `translation_system_prompt()` parameterized by language pair. |
-| [`languages/phonetics/`](../packages/core/app/languages/phonetics/) | Deterministic broad IPA transcription and pronunciation notes (`_g2p_common.py`, `_notes_common.py`, `ar.py`, `ar_notes.py`, `de.py`, `de_notes.py`, `en.py`, `en_data.py`, `en_notes.py`, `es.py`, `es_notes.py`, `fr.py`, `fr_notes.py`, `ipa.py`, `it.py`, `it_notes.py`, `pt.py`, `pt_notes.py`, `ru.py`, `ru_data.py`, `ru_notes.py`), `deterministic_ipa()`, `normalize_ipa()`, and `resolve_surface_ipa()`. |
+| [`languages/phonetics/`](../packages/core/app/languages/phonetics/) | Deterministic broad IPA transcription, transliteration, Korean Revised Romanization, and pronunciation notes (`_g2p_common.py`, `_notes_common.py`, `ar.py`, `ar_notes.py`, `de.py`, `de_notes.py`, `en.py`, `en_data.py`, `en_notes.py`, `es.py`, `es_notes.py`, `fr.py`, `fr_notes.py`, `ipa.py`, `it.py`, `it_notes.py`, `ko.py`, `pt.py`, `pt_notes.py`, `ru.py`, `ru_data.py`, `ru_notes.py`), `deterministic_ipa()`, `korean_romanize()`, `normalize_ipa()`, and `resolve_surface_ipa()`. |
 | [`languages/profiles/`](../packages/core/app/languages/profiles/) | One file per language (`en.py`, `es.py`, `fr.py`, `ja.py`, `ko.py`, `de.py`, `zh.py`, `it.py`, `pt.py`, `ru.py`, `ar.py` — 11 profiles, including `direction="rtl"` for Arabic). Defined once and reusable as either base or target language (110 composable pairs). |
 | [`languages/builder.py`](../packages/core/app/languages/builder.py) | `build_pair(base, target, ...)` automatically picks `CrossScriptSegmenter` when `base.script != target.script` or `SameScriptHMMSegmenter` when same-script, inherits profile CEFR/weave guidance, and generates default shelves if omitted. |
 | [`languages/pairs/`](../packages/core/app/languages/pairs/) | Thin pair definitions (`en_es.py`, `en_fr.py`, `ja_ko.py`, `en_ja.py`, `en_ko.py`, `en_de.py`, `en_zh.py`, `en_it.py`, `en_pt.py`, `en_ru.py`, `en_ar.py`) holding optional custom shelves, CEFR overrides, weave examples, and aliases. |

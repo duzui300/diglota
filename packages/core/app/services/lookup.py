@@ -15,6 +15,7 @@ from ..languages import (
     arabic_transliterate,
     deterministic_pronunciation_note,
     get_pair_or_default,
+    korean_reading_aid,
     resolve_surface_ipa,
 )
 from ..lexicon import LexiconManager
@@ -136,6 +137,12 @@ class LookupService:
                 translit = arabic_transliterate(term)
                 if translit:
                     payload["reading"] = translit
+        elif target_code == "ko":
+            raw_reading = payload.get("reading")
+            if not (isinstance(raw_reading, str) and raw_reading.strip()):
+                romanized = korean_reading_aid(term)
+                if romanized:
+                    payload["reading"] = romanized
         return payload
 
     def _from_cache(

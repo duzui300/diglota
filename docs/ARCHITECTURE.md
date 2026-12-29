@@ -70,7 +70,7 @@ flowchart LR
 │   │   │   │   ├── scripts.py        # script_predicate Unicode writing-system character predicates
 │   │   │   │   ├── stemmer.py        # Shared declarative rule-based stemmer engine (synced with JS)
 │   │   │   │   ├── prompts.py        # tutor_system_prompt, translation_system_prompt
-│   │   │   │   ├── phonetics/        # _g2p_common.py, _notes_common.py, ar.py, ar_notes.py, de.py, de_notes.py, en.py, en_data.py, en_notes.py, es.py, es_notes.py, fr.py, fr_notes.py, ipa.py, it.py, it_notes.py, pt.py, pt_notes.py, ru.py, ru_data.py, ru_notes.py (deterministic IPA & normalization)
+│   │   │   │   ├── phonetics/        # _g2p_common.py, _notes_common.py, ar.py, ar_notes.py, de.py, de_notes.py, en.py, en_data.py, en_notes.py, es.py, es_notes.py, fr.py, fr_notes.py, ipa.py, it.py, it_notes.py, ko.py, pt.py, pt_notes.py, ru.py, ru_data.py, ru_notes.py (deterministic IPA, Arabic transliteration, Korean Revised Romanization & normalization)
 │   │   │   │   ├── builder.py        # build_pair() automatic segmenter & shelf assembly
 │   │   │   │   ├── registry.py       # Thread-safe LanguageRegistry with pair aliases
 │   │   │   │   ├── profiles/         # en.py, es.py, fr.py, ja.py, ko.py, de.py, zh.py, it.py, pt.py, ru.py, ar.py (11 profiles, incl. RTL ar)

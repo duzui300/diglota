@@ -286,7 +286,18 @@ function hydrateBaseRubyNodes(prose, baseRubyAid, pair, slug, lookupCtx, options
   return hydrated;
 }
 
+function syncRubyAidVisibility(prose) {
+  if (!prose || typeof document === 'undefined' || !document.body?.getAttribute) return;
+  $$('ruby', prose).forEach((ruby) => {
+    const kind = rubyKindForElement(ruby);
+    if (!kind) return;
+    const mode = document.body.getAttribute(`data-aid-${kind}`);
+    if (mode) ruby.classList?.toggle?.('aid-mode-off', mode === 'off');
+  });
+}
+
 function finalizeRubyHydration(prose, readerState, options) {
+  syncRubyAidVisibility(prose);
   if (typeof options.onSyncAdaptiveRuby === 'function') {
     options.onSyncAdaptiveRuby(prose);
   } else {

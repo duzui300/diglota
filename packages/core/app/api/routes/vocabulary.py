@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from ...languages import (
     get_pair_or_default,
+    korean_reading_aid,
     resolve_surface_ipa,
 )
 from ...runtime import DECK_PAGE_LIMIT
@@ -76,6 +77,13 @@ def glossary(slug: Annotated[str | None, Query(max_length=200)] = None) -> dict[
     application = get_app()
     index = application.ensure_glossary()
     entries = index.compact()
+    if application.active_pair.target.code == "ko":
+        for bucket in entries.values():
+            for item in bucket:
+                if not item.get("reading"):
+                    romanized = korean_reading_aid(str(item.get("term") or ""))
+                    if romanized:
+                        item["reading"] = romanized
     if slug:
         lex_entries = article_lexicon_entries(
             application.library,
