@@ -1738,6 +1738,7 @@ SEED_LEXICONS: dict[str, list[tuple[str, str, str, str]]] = {
     ],
 }
 
+from lexicon_seed_ar_vocalized import ARABIC_VOCALIZED_TERMS  # noqa: E402
 from lexicon_seed_concepts import (  # noqa: E402
     EXTRA_TERM_READING_AIDS,
     build_extra_concept_seed_additions,
@@ -1785,6 +1786,7 @@ for _lang, _extra_aids in EXTRA_TERM_READING_AIDS.items():
     _bucket = TERM_READING_AIDS.setdefault(_lang, {})
     for _term, _aid in _extra_aids.items():
         _bucket.setdefault(_term, _aid)
+TERM_READING_AIDS.setdefault("ar", {}).update(ARABIC_VOCALIZED_TERMS)
 
 # Curated direct seed overrides and grammar particle tables for composed pairs.
 # Emitted with highest priority before reverse/pivot synthesis in build_lexicons.py.
