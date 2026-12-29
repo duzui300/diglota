@@ -349,7 +349,7 @@ def test_build_reading_stats_counts_proportional_words_and_sorting() -> None:
     assert result["articles"][2]["scroll_pct"] == 0.25
 
 
-# ------------------------------------------------------------------ services/vocabulary.py --
+# ------------------------------------------------------------------ services/vocabulary/ --
 
 
 def test_csv_safe_and_format_vocabulary_csv() -> None:

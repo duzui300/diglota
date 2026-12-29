@@ -334,7 +334,7 @@ def test_language_profiles_define_server_side_lexicon_rules_omitted_from_to_dict
         assert "lexicon_rules" not in profile.to_dict()
         assert "lexicon_rules" not in profile.to_summary_dict()
 
-    # Custom Latin profile with declarative rules works without touching lexicon.py.
+    # Custom Latin profile with declarative rules works without touching app/lexicon/.
     custom = LanguageProfile(
         code="xx",
         name="Testian",

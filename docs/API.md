@@ -18,7 +18,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 | Method | Path | Tier | Description |
 |---|---|---|---|
 | `GET` | `/api/status` | Offline | App identity (`app`, `version`, `mode`), server readiness, article, word, and due counts, configured LLM role summaries, active language pair, and registered pair list. Never returns raw API keys. |
-| `GET` | `/api/languages` | Offline | Lists registered built-in language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, `en-it`, `en-pt`, `en-ru`, `en-ar`), all 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar` — composable into 110 ordered pairs, including RTL Arabic), and the active pair ID. |
+| `GET` | `/api/languages` | Offline | Lists registered built-in language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, `en-it`, `en-pt`, `en-ru`, `en-ar`), all 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar` — composable into 110 ordered pairs, including RTL Arabic and declarative `reading_aids` metadata), and the active pair ID. |
 | `GET` | `/api/settings` | Offline | Returns active pair and non-secret settings for `llm` (default), `lookup_llm`, `weave_llm`, and `tts` (`ready`, `local`, `key_set`, masked `key_hint`, `from`, `override`). |
 | `POST` | `/api/settings` | Offline | Saves overrides (`llm_*`, `lookup_llm_*`, `weave_llm_*`, `tts_*`, `active_pair`) atomically to `data/settings.json` and hot-reloads AI clients. An empty string clears an override back to `.env`. |
 | `POST` | `/api/settings/test` | Offline (probes target endpoint) | Sends a short test completion (`Reply with OK.`) against the default, lookup, or weave endpoint and returns `{ok, latency_ms, model, detail}` with secret scrubbing on errors. |
@@ -45,7 +45,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 |---|---|---|---|
 | `POST` | `/api/word/lookup` | Offline (glossary/cache) or Lookup AI model on miss / `deep=true` | Resolves a word cheapest-source-first (exact, fold, or lemma cache, then offline glossary, then stem cache, then Lookup LLM with singleflight coalescing) and logs the lookup. Accepts JSON `{term, sentence, slug, pair, deep, fresh}`; `fresh=true` bypasses cached failures. |
 | `GET` | `/api/glossary` | Offline | Compact whole-word local glossary index for zero-latency clicks in the reader (pass optional `?slug=...` to merge article-scoped offline SQLite lexicon entries). |
-| `GET` | `/api/glossary/article/{slug}` | Offline | Returns article-scoped offline SQLite lexicon entries for uncovered target words in `slug`. |
+| `GET` | `/api/glossary/article/{slug}` | Offline | Returns article-scoped offline SQLite lexicon entries and a deterministic IPA map for uncovered target words in `slug`. |
 | `GET` | `/api/lookups?minimum=2` | Offline | Frequently looked-up unsaved words for the active pair (stopword-filtered). |
 | `POST` | `/api/word/save` | Offline | Idempotently saves a word for the active language pair and creates its FSRS-4.5 recall card. |
 | `GET` | `/api/words?search=...&stage=...&sort=...&limit=...&offset=...&include_preview=...` | Offline | Lists up to `2,000` saved words for the active pair with optional `stage` filter, `sort` order, `limit`/`offset` pagination, optional `include_preview` toggle, FSRS stage, interval preview, and accent-folded search across term, gloss, lemma, POS, context, and article title. |
@@ -111,7 +111,7 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
-| `GET` | `/api/tts/voices` | Offline (probes remote TTS endpoint when configured) | Returns active saved TTS provider status, remote voice list, saved per-language (and legacy per-pair) voice overrides, built-in presets, and `data/tts_cache/` stats. |
+| `GET` | `/api/tts/voices` | Offline (probes remote TTS endpoint when configured) | Returns active saved TTS provider status, remote voice list, saved per-language (and legacy per-pair) voice overrides, built-in presets, per-language sample sentences (`samples`), reachability diagnostics, and `data/tts_cache/` stats. |
 | `POST` | `/api/tts/voices/probe` | Candidate or configured TTS endpoint (CSRF-protected) | Probes a candidate or saved TTS provider (`{provider, base_url, refresh}`) for available remote voices and reachability diagnostics. |
 | `POST` | `/api/tts/speak` | Configured TTS endpoint | Synthesizes speech through the configured OpenAI-compatible TTS endpoint with LRU disk caching in `data/tts_cache/` (`X-TTS-Cache: hit|miss`). |
 | `POST` | `/api/tts/test` | Configured TTS endpoint | Synthesizes a short sample sentence to verify a TTS endpoint before or after saving (`X-TTS-Latency-Ms`). |
