@@ -161,8 +161,8 @@ _VERIFIED_CROSS_LANGUAGE_HOMOGRAPHS: dict[tuple[str, str], frozenset[str]] = {
     ("en", "pt"): frozenset("data real social".split()),
     ("es", "fr"): frozenset("a bien mal par si sur".split()),
     ("es", "it"): frozenset("a casa forma me musica si te ti uno".split()),
-    ("es", "pt"): frozenset("a casa dar dia durante ir mal no querer saber".split()),
-    ("fr", "it"): frozenset("me non solo te tempo".split()),
+    ("es", "pt"): frozenset("a casa dar dia dos durante ir mal no querer saber semana tarde".split()),
+    ("fr", "it"): frozenset("generale me non solo te tempo".split()),
     ("fr", "pt"): frozenset("general social".split()),
     ("it", "pt"): frozenset("forma me quanto solo te".split()),
 }
@@ -347,7 +347,7 @@ def test_same_script_segmenter_subtracts_shared_folded_suffixes_symmetrically() 
     assert seg.word_score("belissimo") == 0.0
     assert seg.word_score("belíssimo") == 0.0
     assert seg.word_score("falavam") == 0.9
-    assert seg.word_score("parlerebbero") == -0.5
+    assert seg.word_score("parlerebbero") == -0.9
     assert seg.word_score("coração") == 2.5
 
 
@@ -356,16 +356,16 @@ def test_language_exclusive_suffixes_and_accent_scoring_remain_intact() -> None:
     assert get_pair("en-pt").segmenter.word_score("belíssimo") == 2.5
     assert get_pair("fr-pt").segmenter.word_score("belíssimo") == 2.5
 
-    # Exclusive suffixes still score +0.9 for target and -0.5 for base.
+    # Exclusive suffixes score symmetrically: +0.9 for target and -0.9 for base.
     assert get_pair("it-es").segmenter.word_score("hablaban") == 0.9
     assert get_pair("es-it").segmenter.word_score("parlerebbero") == 0.9
     assert get_pair("es-pt").segmenter.word_score("falavam") == 0.9
     assert get_pair("en-fr").segmenter.word_score("classique") == 0.9
     assert get_pair("en-fr").segmenter.word_score("parlaient") == 0.9
     assert get_pair("en-fr").segmenter.word_score("qualité") == 2.5
-    assert get_pair("en-fr").segmenter.word_score("walking") == -0.5
-    assert get_pair("en-fr").segmenter.word_score("through") == -0.5
-    assert get_pair("en-fr").segmenter.word_score("kindness") == -0.5
+    assert get_pair("en-fr").segmenter.word_score("walking") == -0.9
+    assert get_pair("en-fr").segmenter.word_score("through") == -0.9
+    assert get_pair("en-fr").segmenter.word_score("kindness") == -0.9
 
 
 def test_en_fr_and_fr_en_cognate_suffixes_score_neutral() -> None:
@@ -412,3 +412,141 @@ def test_en_fr_lexicon_tion_and_ment_lemmas_score_neutral() -> None:
     assert len(tion_ment_lemmas) >= 27
     offenders = [w for w in tion_ment_lemmas if en_fr.word_score(w) != 0.0]
     assert offenders == []
+
+
+# ------------------------------------------------------------------ Part 4 --
+
+
+def test_wave48f_cross_romance_homographs_score_neutral_and_stay_in_base() -> None:
+    for pair_id, word in (
+        ("es-pt", "dos"),
+        ("pt-es", "dos"),
+        ("es-pt", "semana"),
+        ("es-pt", "tarde"),
+        ("fr-it", "generale"),
+        ("fr-it", "générale"),
+        ("it-fr", "generale"),
+    ):
+        assert get_pair(pair_id).segmenter.word_score(word) == 0.0
+
+    es_pt_spans = parse_spans(
+        'Ella pone **um prato quente** (*un plato caliente*) con dos bollos dorados junto a la cesta.',
+        pair=get_pair("es-pt"),
+    )
+    es_pt_target = [s.text for s in es_pt_spans if s.lang == "pt"]
+    es_pt_base = "".join(s.text for s in es_pt_spans if s.lang == "es")
+    assert es_pt_target == ["um prato quente "]
+    assert "dos bollos dorados" in es_pt_base
+
+    fr_it_spans = parse_spans(
+        "Le rapport mentionne **la produzione locale** (*la production locale*) de manière générale. **Molti edifici** (*de nombreux bâtiments*) participent.",
+        pair=get_pair("fr-it"),
+    )
+    fr_it_unbold_target = [s.text for s in fr_it_spans if s.lang == "it" and not s.bold and any(c.isalpha() for c in s.text)]
+    fr_it_base = "".join(s.text for s in fr_it_spans if s.lang == "fr")
+    assert fr_it_unbold_target == []
+    assert "générale." in fr_it_base
+
+
+@pytest.mark.parametrize(
+    ("pair_id", "line", "expected_base_fragment"),
+    [
+        (
+            "fr-es",
+            "Le boulanger pose un plateau de **pan caliente** (*pain chaud*) sur le comptoir.",
+            "Le boulanger pose un plateau de",
+        ),
+        (
+            "es-it",
+            "Ella caminaba despacio. Marco cerró **il suo ombrello nero** (*su paraguas negro*) al entrar.",
+            "Marco cerró",
+        ),
+        (
+            "de-es",
+            "Am Morgen warteten **algunos viajeros tranquilos** (*einige ruhige Reisende*) am Gleis.",
+            "warteten",
+        ),
+        (
+            "pt-es",
+            "Marcos guardou rapidamente **su libro en la mochila** (*o seu livro na mochila*) antes de subir.",
+            "Marcos guardou rapidamente",
+        ),
+    ],
+)
+def test_wave48f_bold_target_entry_isolates_adjacent_base_words(
+    pair_id: str,
+    line: str,
+    expected_base_fragment: str,
+) -> None:
+    pair = get_pair(pair_id)
+    spans = parse_spans(line, pair=pair)
+    base_text = "".join(s.text for s in spans if s.lang == pair.base.code)
+    unbold_word_targets = [
+        s.text for s in spans if s.lang == pair.target.code and not s.bold and any(c.isalpha() for c in s.text)
+    ]
+    assert expected_base_fragment in base_text, spans
+    assert unbold_word_targets == [], spans
+
+
+def test_wave48f_balanced_suffix_min_length_four_for_base_and_target() -> None:
+    seg = SameScriptHMMSegmenter(
+        base_code="en",
+        target_code="es",
+        base_words=frozenset(),
+        target_words=frozenset(),
+        ambiguous_words=frozenset(),
+        target_accents=frozenset(),
+        base_accents=frozenset(),
+        target_suffixes=("ando",),
+        base_suffixes=("ing",),
+        word_re=re.compile(r"[A-Za-z]+"),
+    )
+    # 5-char words (> min_len 4) match symmetrically for both target and base.
+    assert seg.word_score("dando") == 0.9
+    assert seg.word_score("going") == -0.9
+    # 4-char words (<= min_len 4) stay neutral.
+    assert seg.word_score("ando") == 0.0
+    assert seg.word_score("sing") == 0.0
+
+
+def test_wave48f_segment_qa_strict_catches_leaked_neutral_base_word(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+
+    from app.diglot import spans as spans_mod
+
+    qa_path = Path(__file__).resolve().parents[3] / "tools" / "segment_qa.py"
+    spec = importlib.util.spec_from_file_location("segment_qa_wave48f", qa_path)
+    assert spec is not None and spec.loader is not None
+    qa = importlib.util.module_from_spec(spec)
+    sys.modules["segment_qa_wave48f"] = qa
+    spec.loader.exec_module(qa)
+
+    lesson = tmp_path / "de-es-leak-fixture.md"
+    lesson.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Leak Fixture
+- **Language Pair:** de-es
+- **Register:** fiction
+- **Level:** A1
+- **Weave:** Mixed
+- **Spanish:** about 40% (Gentle)
+
+# Leak Fixture
+
+Auf **el andén húmedo** (*dem feuchten Bahnsteig*) warteten **algunos viajeros tranquilos** (*einige ruhige Reisende*) in der Kälte.
+""",
+        encoding="utf-8",
+    )
+
+    # With target_enter enabled, the neutral base word 'warteten' stays in German base text.
+    clean_report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert not any("unbolded base/neutral word leaked" in e for e in clean_report.errors), clean_report.errors
+
+    # When target_enter is suppressed, 'warteten' (neutral score 0.0) leaks into target span and --strict catches it.
+    monkeypatch.setattr(spans_mod, "_target_enters", lambda units, han_overlap=False: [False] * len(units))
+    leaked_report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any("unbolded base/neutral word leaked" in e for e in leaked_report.errors), leaked_report.errors

@@ -384,7 +384,7 @@ def parse_spans(raw: str, *, pair: LanguagePair | str | None = None) -> list[Spa
     labels = resolved.segmenter.decode(
         scores, weights, _soft_breaks(units, han_overlap=han_overlap),
         base_return=_base_returns(units, han_overlap=han_overlap),
-        target_enter=_target_enters(units, han_overlap=True) if han_overlap else None,
+        target_enter=_target_enters(units, han_overlap=han_overlap),
     )
     spans = _assemble_spans(units, labels, meta, extracted, resolved)
     return _tidy(_absorb_plain_glosses(spans, pair=resolved))
