@@ -62,8 +62,8 @@ export {
 const boundJobContainers = new WeakSet();
 const containerIsDetailHost = new WeakMap();
 
-const EMPTY_ACTIVITY_HTML = `<p class="muted small" data-activity-empty="1" style="padding:20px 4px">
-      No active weaves. Lessons you weave in the background will appear here.</p>`;
+const EMPTY_ACTIVITY_HTML = `<li data-activity-empty="1"><p class="muted small" style="padding:20px 4px;margin:0">
+      No active weaves. Lessons you weave in the background will appear here.</p></li>`;
 
 let jobsInitialized = false;
 let activityPreviousFocus = null;

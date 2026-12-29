@@ -198,9 +198,13 @@ select:focus-visible {
   background: color-mix(in oklab, var(--warn) 10%, var(--surface));
 }
 
-.warn-body strong {
+.warn-body strong,
+.warn-body .warn-title {
   display: block;
+  margin: 0;
+  font-family: var(--sans);
   font-size: 13px;
+  font-weight: 600;
 }
 
 .warn-body p {
@@ -436,7 +440,8 @@ fieldset.field > legend {
   line-height: inherit;
 }
 
-.choice:disabled { opacity: 0.45; cursor: not-allowed; }
+.choice:disabled,
+.choice[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
 .choice-code { font-size: 12.5px; }
 .choice-name { font-size: 11px; }
 .choice.sm {
@@ -506,6 +511,9 @@ fieldset.field > legend {
 }
 
 .jobs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -531,6 +539,7 @@ fieldset.field > legend {
 }
 
 .job-title {
+  margin: 0;
   display: block;
   -webkit-line-clamp: unset;
   font-size: 12.5px;
@@ -638,5 +647,18 @@ body.head-is-wrapped {
   .status-pill.is-offline .status-dot {
     background: Mark;
     border-color: Mark;
+  }
+  .warn-card,
+  .lang-mismatch-box {
+    border: 1px solid CanvasText;
+    border-inline-start: 3px solid Mark;
+  }
+  .error-box {
+    border: 1px solid Mark;
+    border-inline-start: 3px solid Mark;
+  }
+  .warnings-box {
+    border: 1px solid CanvasText;
+    border-inline-start: 3px solid Mark;
   }
 }

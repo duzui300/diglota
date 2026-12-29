@@ -25,6 +25,23 @@ export function primaryLangSubtag(tag) {
 }
 
 /**
+ * Apply a valid BCP-47 primary language subtag as the `lang` attribute on `el`,
+ * or remove `lang` when the value is empty, indeterminate (`und`), or invalid.
+ * Returns the normalized subtag (or empty string if omitted).
+ */
+export function setLangAttr(el, rawLang) {
+  const subtag = primaryLangSubtag(rawLang);
+  const valid = /^[a-z]{2,3}$/.test(subtag) && subtag !== 'und' ? subtag : '';
+  if (!el) return valid;
+  if (valid) {
+    el.setAttribute?.('lang', valid);
+  } else {
+    el.removeAttribute?.('lang');
+  }
+  return valid;
+}
+
+/**
  * Estimate word count for a user text selection across spaced scripts and
  * unspaced CJK, Hangul, and Southeast Asian scripts.
  */

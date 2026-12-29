@@ -60,13 +60,13 @@ def test_static_html_landmarks_and_live_regions() -> None:
     assert '<aside id="activity" class="activity" hidden role="dialog" aria-modal="true" aria-labelledby="activity-title" tabindex="-1">' in index
     assert '<div id="selection-bar" class="selection-bar" hidden role="toolbar" aria-label="Selection actions">' in index
     assert '<div id="activity-status" class="activity-status" role="status" aria-live="polite" hidden></div>' in index
-    assert '<div class="activity-list" id="activity-list"></div>' in index
+    assert '<ul class="activity-list" id="activity-list"></ul>' in index
     assert 'id="live-polite"' in index and 'role="status"' in index and 'aria-live="polite"' in index
     assert 'id="live-assertive"' in index and 'role="alert"' in index and 'aria-live="assertive"' in index
 
     popup = POPUP_HTML.read_text(encoding="utf-8")
     status_pill_line = next(ln for ln in popup.splitlines() if 'id="status-pill"' in ln)
-    assert 'role="status"' in status_pill_line, f"missing role=status on #status-pill: {status_pill_line}"
+    assert 'role="status"' not in status_pill_line, f"#status-pill must not carry inline role=status: {status_pill_line}"
     for announced_only_id in ("capture-loading", "submit-error", "jobs-error"):
         line = next(ln for ln in popup.splitlines() if f'id="{announced_only_id}"' in ln)
         assert 'role="alert"' not in line and 'role="status"' not in line, (
@@ -384,11 +384,11 @@ def test_wave2b_browser_e2e() -> None:
                 assert page.evaluate("() => document.getElementById('view').inert") is False
                 assert page.evaluate("() => document.activeElement?.id") == "btn-settings"
 
-                # + Weave modal #import-preview has role="status" aria-live="polite"
+                # + Weave modal #import-preview routes announcements via #live-polite (no inline role="status")
                 page.locator("#btn-import").click()
                 page.wait_for_selector("#import-preview", timeout=5000)
-                assert page.locator("#import-preview").get_attribute("role") == "status"
-                assert page.locator("#import-preview").get_attribute("aria-live") == "polite"
+                assert page.locator("#import-preview").get_attribute("role") is None
+                assert page.locator("#import-preview").get_attribute("aria-live") is None
                 page.keyboard.press("Escape")
                 page.wait_for_selector("#modal", state="hidden", timeout=5000)
 

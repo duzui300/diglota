@@ -1,4 +1,6 @@
 import { $, $$ } from './vendor/dom.js';
+import { isAriaDisabled } from './vendor/busy-action.js';
+import { setLangAttr } from './vendor/text-utils.js';
 import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
 import {
@@ -35,9 +37,10 @@ export function createPopupController({
 
   const store = createPopupStore();
   const feedback = createPopupFeedback({ doc, store });
+  let isOffline = false;
 
   function isFocusableTarget(el) {
-    if (!el || typeof el.focus !== 'function' || el.disabled || el.hidden) return false;
+    if (!el || typeof el.focus !== 'function' || isAriaDisabled(el) || el.hidden) return false;
     if (el.isConnected === false) return false;
     if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
     return true;
@@ -81,6 +84,8 @@ export function createPopupController({
   async function cycleTheme() {
     const next = nextTheme(store.getTheme());
     applyTheme(next);
+    const label = THEME_LABELS[next] || 'Paper';
+    feedback.announceNow(`Theme changed to ${label}`, { politeness: 'polite' });
     await chromeApi.storage.local.set({ [THEME_STORAGE_KEY]: next });
   }
 
@@ -125,11 +130,13 @@ export function createPopupController({
     if (titleInput && title) {
       titleInput.value = title;
       if (titleInput.dataset) titleInput.dataset.edited = '1';
+      setLangAttr(titleInput, '');
     }
     const clipText = query('#clip-text');
     if (clipText && text) {
       clipText.value = text;
       if (clipText.dataset) clipText.dataset.edited = '1';
+      setLangAttr(clipText, '');
     }
     captureCtrl.setMode('edit');
     submitCtrl.updateSubmitEnabled();
@@ -184,6 +191,7 @@ export function createPopupController({
   }
 
   function renderOfflineState(discovered) {
+    isOffline = true;
     store.clearConnection();
     const isRefused = discovered?.code === 'origin_refused';
     feedback.setStatusPill({
@@ -213,14 +221,18 @@ export function createPopupController({
       api: createApiClientImpl({ baseUrl: discovered.baseUrl }),
     });
     const status = store.getStatus();
+    const offlinePanel = query('#offline-panel');
+    const wasOffline = isOffline;
+    isOffline = false;
     feedback.setStatusPill({
       online: true,
       text: `${pairCodeFromStatus(status)} · ${status?.mode || 'web'}`,
       title: `Connected to ${store.getBaseUrl()}`,
+      announcement: wasOffline ? `Connected to Diglota (${pairCodeFromStatus(status)}).` : '',
+      politeness: 'polite',
     });
-    const offlinePanel = query('#offline-panel');
     const offlineHadFocus = Boolean(offlinePanel && !offlinePanel.hidden && isFocusWithin(doc, offlinePanel));
-    offlinePanel.hidden = true;
+    if (offlinePanel) offlinePanel.hidden = true;
     feedback.clearAnnouncement('offline-panel');
     feedback.setLlmWarningVisible(!isWeaveReady(status));
     query('#capture-section').hidden = false;
@@ -367,6 +379,9 @@ export function createPopupController({
       .then(() => fn(event))
       .catch((err) => {
         logError('extension-popup', `${action} failed`, err);
+        const detail = String(err?.message || '').trim();
+        const message = detail ? `${action} failed: ${detail}` : `${action} failed.`;
+        feedback.showActionError(message);
       });
   }
 
@@ -389,19 +404,21 @@ export function createPopupController({
 
     queryAll('[data-mode]', query('#mode-chips')).forEach((btn) => {
       btn.addEventListener('click', runAsync('Switch capture mode', () => {
-        if (!btn.disabled) return captureCtrl.setMode(btn.dataset.mode);
+        if (!isAriaDisabled(btn)) return captureCtrl.setMode(btn.dataset.mode);
         return undefined;
       }));
     });
 
     query('#clip-title')?.addEventListener('input', (event) => {
       event.target.dataset.edited = '1';
+      setLangAttr(event.target, '');
       submitCtrl.updateSubmitEnabled();
     });
 
     query('#clip-text')?.addEventListener('input', (event) => {
       event.target.dataset.edited = '1';
       if (store.getMode() === 'edit') {
+        setLangAttr(event.target, '');
         captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
         submitCtrl.updateSubmitEnabled();
       }

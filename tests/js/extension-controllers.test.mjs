@@ -1825,7 +1825,8 @@ describe('Wave 24D: sw-context-menu.js, server.js, service-worker.js, and sw-rou
     assert.equal(ctrl.state.capture?.ok, true, 'probe capture must remain intact after failed lazy full capture');
     assert.equal(ctrl.state.capture?.selectionText, selectionText);
     assert.equal(ctrl.state.capture?.fullCaptured, false);
-    assert.equal(byId.get('btn-submit').disabled, true);
+    assert.equal(byId.get('btn-submit').getAttribute('aria-disabled'), 'true');
+    assert.equal(byId.get('btn-submit').disabled, false);
 
     // Switching back to Selection restores inspection and submit button
     ctrl.setMode('selection');
@@ -1833,6 +1834,7 @@ describe('Wave 24D: sw-context-menu.js, server.js, service-worker.js, and sw-rou
     assert.equal(byId.get('capture-error').hidden, true);
     assert.equal(byId.get('capture-ready').hidden, false);
     assert.equal(ctrl.state.inspect?.ok, true);
+    assert.equal(byId.get('btn-submit').getAttribute('aria-disabled'), null);
     assert.equal(byId.get('btn-submit').disabled, false);
 
     // Switching back to Whole page retries captureFullPage and succeeds
