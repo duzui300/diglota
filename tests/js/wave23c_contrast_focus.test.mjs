@@ -193,7 +193,8 @@ describe('Wave 23C: stylesheet forced-colors, shortcut, and focus-ring contracts
     assert.match(fcBlock, /\.choice\.active \.choice-name/);
     assert.match(fcBlock, /\.choice\.active \.muted/);
     assert.match(fcBlock, /color:\s*HighlightText/);
-    assert.match(fcBlock, /\.choice\.active:focus-visible[\s\S]*?\.chips \.choice\.active:focus-visible[\s\S]*?\.btn\.primary:focus-visible\s*\{[^}]*outline-color:\s*Highlight/);
+    assert.match(fcBlock, /\.choice\.active:focus-visible[\s\S]*?\.chips \.choice\.active:focus-visible[\s\S]*?\.btn\.primary:not\(:disabled\):not\(\[aria-disabled="true"\]\):focus-visible\s*\{[^}]*outline-color:\s*Highlight/);
+    assert.match(fcBlock, /\.btn:disabled,[\s\S]*?\.btn\.primary\[aria-disabled="true"\]\s*\{[^}]*color:\s*GrayText;[^}]*border-color:\s*GrayText;[^}]*opacity:\s*1;/);
   });
 
   it('fixes forced-colors filter chips, reader aids, palette active states, focus outlines, legend dots, and Kokoro progress bar across stylesheets', () => {
@@ -211,13 +212,21 @@ describe('Wave 23C: stylesheet forced-colors, shortcut, and focus-ring contracts
 
     const popupFc = popupCss.slice(popupCss.indexOf('@media (forced-colors: active)'));
     assert.match(popupFc, /\.chips \.choice\.active/);
-    assert.match(popupFc, /\.chips \.choice\.active:focus-visible[\s\S]*?\.btn\.primary:focus-visible\s*\{[^}]*outline-color:\s*Highlight/);
+    assert.match(popupFc, /\.chips \.choice\.active:focus-visible[\s\S]*?\.btn\.primary:not\(:disabled\):not\(\[aria-disabled="true"\]\):focus-visible\s*\{[^}]*outline-color:\s*Highlight/);
+    assert.match(popupFc, /\.pair-row select:disabled,[\s\S]*?\.pair-swap-btn\[aria-disabled="true"\]\s*\{[^}]*color:\s*GrayText;[^}]*border-color:\s*GrayText;[^}]*opacity:\s*1;/);
     assert.match(popupFc, /\.chips \.choice\.active \.choice-code/);
     assert.match(popupFc, /\.chips \.choice\.active \.choice-name/);
     assert.match(popupFc, /color:\s*HighlightText/);
 
     const optionsFc = optionsHtml.slice(optionsHtml.indexOf('@media (forced-colors: active)'));
-    assert.match(optionsFc, /\.btn\.primary:focus-visible\s*\{[^}]*outline-color:\s*Highlight/);
+    assert.doesNotMatch(optionsFc, /\.btn\.primary/);
+    assert.match(styleFc, /\.sent\.speaking\s*\{[^}]*outline:\s*2px solid Highlight/);
+    assert.match(styleFc, /\.sent\.speaking\.speaking-paused\s*\{[^}]*outline:\s*2px dashed Highlight/);
+    assert.match(styleFc, /\.sent\.speaking \.speaking-run\s*\{[^}]*text-decoration:/);
+    assert.match(styleFc, /\.sent\.speaking \.speaking-word\s*\{[^}]*background:\s*Highlight;[^}]*color:\s*HighlightText/);
+    assert.match(styleFc, /\.stack\s*\{[^}]*border:\s*1px solid ButtonBorder/);
+    assert.match(styleFc, /\.stack span\s*\{[^}]*background:\s*Highlight !important/);
+    assert.match(styleFc, /\.legend \.swatch\s*\{[^}]*background:\s*Highlight !important;[^}]*border:\s*1px solid CanvasText/);
   });
 
   it('enforces 24x24px minimum target size on .btn-link while preserving min-height and start alignment', () => {

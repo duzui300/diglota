@@ -166,7 +166,7 @@ document.addEventListener('keydown', (event) => {
     if (isPaletteOpen()) { closePalette(); return; }
     if (!$('#modal').hidden) { closeModal(); return; }
     if (!$('#popover').hidden) { closePopover(); return; }
-    if (!$('#selection-bar').hidden) { hideSelectionBar(); return; }
+    if (!$('#selection-bar').hidden) { hideSelectionBar({ restoreFocus: true }); return; }
     if (!$('#activity').hidden) { closeActivity(); return; }
     const voicesPopover = $('#player-voices-popover');
     if (voicesPopover && !voicesPopover.hidden) {

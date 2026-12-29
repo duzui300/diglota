@@ -3757,4 +3757,41 @@ bdi,
   .legend-dot.seg-review {
     background: CanvasText;
   }
+  .sent.speaking {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+  .sent.speaking.speaking-paused {
+    outline: 2px dashed Highlight;
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+  .sent.speaking .speaking-run {
+    text-decoration: underline 2px Highlight;
+    text-underline-offset: 3px;
+  }
+  .sent.speaking .speaking-word {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+  .stack {
+    background: Canvas;
+    border: 1px solid ButtonBorder;
+    forced-color-adjust: none;
+  }
+  .stack span {
+    background: Highlight !important;
+    border-inline-end: 1px solid Canvas;
+    forced-color-adjust: none;
+  }
+  .stack span:last-child {
+    border-inline-end: 0;
+  }
+  .legend .swatch {
+    background: Highlight !important;
+    border: 1px solid CanvasText;
+    forced-color-adjust: none;
+  }
 }
