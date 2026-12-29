@@ -390,3 +390,162 @@ def test_glossary_cache_forwards_lexicons_to_layered_glossary(tmp_path: Path) ->
     finally:
         lexicons.close()
         store.close()
+
+
+def test_is_exact_surface_handles_arabic_and_cjk_trailing_punctuation() -> None:
+    for punct in ("؟", "؛", "،"):
+        assert is_exact_surface(f"كتاب{punct}", "كتاب") is True
+        assert is_exact_surface(f"مدينة{punct}", "مدينة") is True
+    for punct in ("！", "？", "、", "，"):
+        assert is_exact_surface(f"時間{punct}", "時間") is True
+        assert is_exact_surface(f"食べる{punct}", "食べる") is True
+
+
+def test_surface_punctuation_single_source_of_truth_and_reexports() -> None:
+    from app import glossary as glossary_pkg
+    from app import surface_aids
+    from app.glossary import models as glossary_models
+    from app.lexicon import morphology as lex_morphology
+
+    # No duplicate characters (including parentheses) in SURFACE_PUNCT_STRIP
+    assert len(surface_aids.SURFACE_PUNCT_STRIP) == len(set(surface_aids.SURFACE_PUNCT_STRIP))
+    for ch in ("؟", "؛", "،", "！", "？", "、", "，"):
+        assert ch in surface_aids.SURFACE_PUNCT_STRIP
+
+    # Backward-compatible re-exports from app.glossary and app.glossary.models
+    for sym in (
+        "SURFACE_AID_FIELDS",
+        "strip_surface_punctuation",
+        "normalize_surface_term",
+        "is_exact_surface",
+    ):
+        assert getattr(glossary_models, sym) is getattr(surface_aids, sym)
+        assert getattr(glossary_pkg, sym) is getattr(surface_aids, sym)
+
+    # Lexicon cleaner shares the exact same Arabic & CJK punctuation stripping
+    assert lex_morphology._clean_term("كتاب؟") == "كتاب"
+    assert lex_morphology._clean_term("時間！") == "時間"
+    assert lex_morphology._clean_term("時間、") == "時間"
+    assert not hasattr(lex_morphology, "_PUNCT_STRIP")
+
+    # No drifted punctuation literals or private _lexicon_enriched access in services/lookup.py
+    lookup_src = (ROOT / "packages" / "core" / "app" / "services" / "lookup.py").read_text(encoding="utf-8")
+    assert '"_lexicon_enriched"' not in lookup_src
+    assert "._lexicon_enriched" not in lookup_src
+    assert "glossary.is_lexicon_enriched" in lookup_src
+    assert 'term.strip(" \\t\\r\\n' not in lookup_src
+
+
+def test_lookup_service_preserves_aids_for_arabic_and_cjk_trailing_punctuation(tmp_path: Path) -> None:
+    store = Store(tmp_path / "punct.db")
+    lib = Library(CORPUS_DIR, tmp_path / "punct_lib", pair_id="en-ar")
+    lexicons = LexiconManager(LEXICONS_DIR)
+    try:
+        empty_glossaries: dict[str, Glossary] = {}
+
+        def _empty_glossary(pair: Any = None) -> Glossary:
+            p = pair or get_pair_or_default("en-ar")
+            return empty_glossaries.setdefault(p.id, Glossary(pair=p))
+
+        svc = LookupService(
+            store=store,
+            library=lib,
+            lexicons=lexicons,
+            get_active_pair=lambda: get_pair_or_default("en-ar"),
+            get_lookup_tutor=lambda: None,
+            ensure_glossary=_empty_glossary,
+        )
+
+        # Arabic with trailing Arabic question mark retains exact-surface curated reading
+        ar_res = svc.resolve_word("مدينة؟", "مدينة؟", None, pair="en-ar")
+        assert ar_res.get("source") == "lexicon"
+        assert ar_res.get("reading") == "madīnah"
+        assert ar_res.get("pronunciation_note")
+
+        # Japanese with trailing CJK exclamation mark retains exact-surface furigana reading
+        ja_res = svc.resolve_word("時間！", "時間！", None, pair="en-ja")
+        assert ja_res.get("source") == "lexicon"
+        assert ja_res.get("reading")
+    finally:
+        lexicons.close()
+        store.close()
+
+
+def test_glossary_is_lexicon_enriched_public_property(tmp_path: Path) -> None:
+    en_fr = get_pair_or_default("en-fr")
+    plain = Glossary(pair=en_fr)
+    assert plain.is_lexicon_enriched is False
+
+    lexicons = LexiconManager(LEXICONS_DIR)
+    try:
+        layered_plain = LayeredGlossary(en_fr)
+        assert layered_plain.glossary.is_lexicon_enriched is False
+
+        layered_enriched = LayeredGlossary(en_fr, lexicons=lexicons)
+        assert layered_enriched.glossary.is_lexicon_enriched is True
+
+        target = Glossary(pair=en_fr)
+        assert target.is_lexicon_enriched is False
+        target.replace_from(layered_enriched.glossary)
+        assert target.is_lexicon_enriched is True
+    finally:
+        lexicons.close()
+
+
+def test_apply_surface_aids_and_tutor_arabic_tashkeel_and_include_ipa_guards() -> None:
+    from app.surface_aids import apply_surface_aids, strip_surface_aids
+    from app.tutor import Tutor
+
+    # strip_surface_aids removes all four aid fields while preserving gloss/term
+    payload: dict[str, Any] = {
+        "term": "abre",
+        "gloss": "opens",
+        "reading": "r",
+        "hanja": "h",
+        "ipa": "/x/",
+        "pronunciation_note": "n",
+    }
+    strip_surface_aids(payload)
+    assert payload == {"term": "abre", "gloss": "opens"}
+
+    # include_ipa=False suppresses IPA backfill (used by article_base_lexicon_entries)
+    no_ipa: dict[str, Any] = {"term": "casa", "gloss": "house"}
+    apply_surface_aids(no_ipa, term="casa", target_code="es", exact_surface=True, include_ipa=False)
+    assert "ipa" not in no_ipa
+
+    # Tutor.gloss_word guards unvocalized Arabic against consonant-skeleton transliteration
+    class _StubClient:
+        is_local = False
+
+        def __init__(self, data: dict[str, Any]) -> None:
+            self._data = data
+
+        def complete_json(self, prompt: str, *, system: str = "", **_kwargs: Any) -> tuple[dict[str, Any], None]:
+            return dict(self._data), None
+
+    en_ar = get_pair_or_default("en-ar")
+
+    # 1. Unvocalized surface + unvocalized display -> no reading guessed, but pronunciation_note backfilled
+    unvoc = Tutor(
+        _StubClient({"display": "مدينة", "lemma": "مدينة", "gloss": "city", "reading": ""}),  # type: ignore[arg-type]
+        pair=en_ar,
+    ).gloss_word(word="مدينة", sentence="مدينة جميلة", article_title="")
+    assert not unvoc.get("reading")
+    assert unvoc.get("pronunciation_note")
+
+    # 2. Unvocalized surface + exact-surface vocalized display -> transliterates vocalized display
+    voc_display = Tutor(
+        _StubClient({"display": "مَدِينَة", "lemma": "مَدِينَة", "gloss": "city", "reading": ""}),  # type: ignore[arg-type]
+        pair=en_ar,
+    ).gloss_word(word="مدينة؟", sentence="مدينة؟", article_title="")
+    assert voc_display.get("reading") == "madīnah"
+    assert voc_display.get("pronunciation_note")
+
+    # 3. Unvocalized inflected surface + mismatched vocalized lemma display -> no leaked lemma reading
+    mismatched_display = Tutor(
+        _StubClient({"display": "مَدِينَة", "lemma": "مَدِينَة", "gloss": "city", "reading": ""}),  # type: ignore[arg-type]
+        pair=en_ar,
+    ).gloss_word(word="بالمدينة", sentence="بالمدينة", article_title="")
+    assert not mismatched_display.get("reading")
+    assert mismatched_display.get("pronunciation_note")
+

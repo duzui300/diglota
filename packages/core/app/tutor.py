@@ -9,15 +9,9 @@ from typing import Any
 
 from .cache_keys import PROMPT_VERSION as PROMPT_VERSION
 from .cache_keys import cache_key as cache_key
-from .languages import (
-    DEFAULT_PAIR,
-    LanguagePair,
-    arabic_transliterate,
-    deterministic_ipa,
-    korean_reading_aid,
-    normalize_ipa,
-)
+from .languages import DEFAULT_PAIR, LanguagePair
 from .llm import LLMClient, LLMError
+from .surface_aids import apply_surface_aids
 
 log = logging.getLogger("diglot.tutor")
 
@@ -165,32 +159,17 @@ class Tutor:
             attempts=attempts,
         )
         result = _as_dict(data)
-        if "tashkeel" in aid_map and not str(result.get("reading") or "").strip():
-            display_val = result.get("display")
-            fallback_reading = (
-                arabic_transliterate(display_val if isinstance(display_val, str) else "")
-                or arabic_transliterate(word)
-            )
-            if fallback_reading:
-                result["reading"] = fallback_reading
-        elif "romanization" in aid_map and not str(result.get("reading") or "").strip():
-            display_val = result.get("display")
-            fallback_reading = (
-                korean_reading_aid(display_val if isinstance(display_val, str) else "")
-                or korean_reading_aid(word)
-            )
-            if fallback_reading:
-                result["reading"] = fallback_reading
-        raw_ipa = result.get("ipa")
-        normalized_ipa = normalize_ipa(raw_ipa if isinstance(raw_ipa, str) else None)
-        det_ipa = deterministic_ipa(word, pair.target.code)
-        if det_ipa:
-            result["ipa"] = det_ipa
-        elif normalized_ipa:
-            result["ipa"] = normalized_ipa
-        elif "ipa" in result:
-            result["ipa"] = ""
-        return result
+        display_val = result.get("display")
+        return apply_surface_aids(
+            result,
+            term=word,
+            target_code=pair.target.code,
+            exact_surface=True,
+            include_ipa=True,
+            prefer_deterministic_ipa=True,
+            keep_blank_ipa=True,
+            display=display_val if isinstance(display_val, str) else None,
+        )
 
     def _explain_prompt(self, *, text: str, sentence: str, question: str | None = None) -> str:
         target_name = self.pair.target.name

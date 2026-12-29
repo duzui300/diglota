@@ -117,6 +117,7 @@ flowchart LR
 │   │   │   ├── logging_setup.py      # Structured logging & request-ID correlation setup
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
 │   │   │   ├── glossary/             # Offline layered morphological glossary package (models, index, extract, layered, cache)
+│   │   │   ├── surface_aids.py       # Shared surface punctuation normalization, exact-surface checks, and reading-aid backfill
 │   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
 │   │   │   ├── lexicon/              # Read-only offline SQLite lexicon package (morphology, han_vocab, reader, manager)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue

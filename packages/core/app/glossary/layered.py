@@ -207,7 +207,7 @@ class LayeredGlossary:
         self.corpus = _CorpusLayer(pair)
         self.deck = _DeckLayer(pair)
         self.glossary = Glossary(pair=pair)
-        self.glossary._lexicon_enriched = lexicons is not None
+        self.glossary.is_lexicon_enriched = lexicons is not None
         self._donor_overrides: dict[int, Entry] = {}
         self._w_key_raw_ids: dict[str, set[int]] = {}
 

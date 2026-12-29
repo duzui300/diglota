@@ -12,14 +12,11 @@ from ..languages.morphology import (
     NounInflectionGuard,
     VerbInflectionGuard,
 )
-
-_PUNCT_STRIP = " \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-«»「」『』()。"
+from ..surface_aids import strip_surface_punctuation
 
 
 def _clean_term(term: str) -> str:
-    stripped = (term or "").strip()
-    cleaned = stripped.strip(_PUNCT_STRIP)
-    return cleaned or stripped
+    return strip_surface_punctuation(term)
 
 
 def _normalize_lookup_terms(terms: Iterable[str], target: LanguageProfile) -> dict[str, str]:
