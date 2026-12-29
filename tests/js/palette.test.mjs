@@ -229,10 +229,18 @@ describe('palette.js interactive DOM and state flows', () => {
       return child;
     };
 
+    const docListeners = new Map();
     const doc = {
       body,
       activeElement: null,
       documentElement: { dataset: {}, lang: 'en' },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        for (const fn of docListeners.get(type) || []) fn(event);
+      },
       createElement(tag) {
         return makeMockNode(tag);
       },
@@ -361,6 +369,60 @@ describe('palette.js interactive DOM and state flows', () => {
       assert.equal(isPaletteOpen(), false);
 
       openPalette();
+      // IME composition guard: Escape, ArrowDown, ArrowUp, Enter during composition are no-ops and do not call preventDefault
+      paletteInput.value = 'ventana';
+      paletteInput.dispatch('input');
+      const initialActiveDescendant = paletteInput.getAttribute('aria-activedescendant');
+      const triggeredBeforeIme = triggered.length;
+      let imePrevented = false;
+      let imeStopped = false;
+      const imeFlags = [
+        { isComposing: true },
+        { keyCode: 229 },
+        { which: 229 },
+      ];
+      for (const flag of imeFlags) {
+        for (const key of ['Escape', 'ArrowDown', 'ArrowUp', 'Enter']) {
+          paletteEl.dispatch('keydown', {
+            key,
+            target: paletteInput,
+            ...flag,
+            preventDefault() { imePrevented = true; },
+            stopPropagation() { imeStopped = true; },
+          });
+        }
+      }
+      paletteEl.dispatch('keydown', {
+        key: 'Process',
+        target: paletteInput,
+        preventDefault() { imePrevented = true; },
+        stopPropagation() { imeStopped = true; },
+      });
+      // Active compositionstart and Safari post-compositionend Enter
+      doc.dispatch('compositionstart');
+      for (const key of ['Escape', 'ArrowDown', 'ArrowUp', 'Enter']) {
+        paletteEl.dispatch('keydown', {
+          key,
+          target: paletteInput,
+          preventDefault() { imePrevented = true; },
+          stopPropagation() { imeStopped = true; },
+        });
+      }
+      doc.dispatch('compositionend');
+      paletteEl.dispatch('keydown', {
+        key: 'Enter',
+        isComposing: false,
+        keyCode: 13,
+        target: paletteInput,
+        preventDefault() { imePrevented = true; },
+        stopPropagation() { imeStopped = true; },
+      });
+      assert.equal(imePrevented, false);
+      assert.equal(imeStopped, false);
+      assert.equal(isPaletteOpen(), true);
+      assert.equal(paletteInput.getAttribute('aria-activedescendant'), initialActiveDescendant);
+      assert.equal(triggered.length, triggeredBeforeIme);
+
       let escStopped = false;
       paletteEl.dispatch('keydown', {
         key: 'Escape',

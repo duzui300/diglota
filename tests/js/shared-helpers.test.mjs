@@ -32,6 +32,8 @@ import {
   restoreFocusedJobControl,
 } from '../../packages/ui/static/js/lib/job-list-reconciler.js';
 import { createPoller } from '../../packages/ui/static/js/lib/poller.js';
+import { initImeTracking, isImeComposing } from '../../packages/ui/static/js/lib/dom.js';
+import { bindOverlayFocus } from '../../packages/ui/static/js/lib/focus.js';
 
 describe('text-utils.js', () => {
   it('normalizes BCP-47 tags via primaryLangSubtag', () => {
@@ -422,6 +424,155 @@ describe('job-status transitions & job-list-reconciler.js', () => {
       assert.deepEqual(captured, { jobId: 'j1', selector, cardIndex: 0 });
       restoreFocusedJobControl(container, captured);
       assert.equal(restoredTarget, selector);
+    }
+  });
+});
+
+describe('dom.js isImeComposing and focus.js bindOverlayFocus IME guard', () => {
+  function makeMockDoc() {
+    const listeners = new Map();
+    return {
+      listeners,
+      addEventListener(type, fn, capture) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push({ fn, capture });
+      },
+      dispatch(type, event = {}) {
+        for (const entry of listeners.get(type) || []) entry.fn(event);
+      },
+    };
+  }
+
+  it('detects standard composing flags, keyCode/which 229, and Process key even when document is undefined', () => {
+    const prevDoc = globalThis.document;
+    globalThis.document = undefined;
+    try {
+      assert.equal(isImeComposing(null), false);
+      assert.equal(isImeComposing(undefined), false);
+      assert.equal(isImeComposing('Enter'), false);
+      assert.equal(isImeComposing({ key: 'Enter', isComposing: false, keyCode: 13 }), false);
+      assert.equal(isImeComposing({ key: 'Escape', isComposing: false, keyCode: 27 }), false);
+      assert.equal(isImeComposing({ key: 'Enter', isComposing: true }), true);
+      assert.equal(isImeComposing({ key: 'Enter', keyCode: 229 }), true);
+      assert.equal(isImeComposing({ key: 'Enter', which: 229 }), true);
+      assert.equal(isImeComposing({ key: 'Process', isComposing: false }), true);
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
+
+  it('handles mock document without addEventListener safely', () => {
+    const prevDoc = globalThis.document;
+    globalThis.document = {};
+    try {
+      assert.equal(isImeComposing({ key: 'Enter' }), false);
+      assert.equal(isImeComposing({ key: 'Enter', isComposing: true }), true);
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  });
+
+  it('tracks document compositionstart/compositionend idempotently and handles Safari post-compositionend Enter grace window', () => {
+    const prevDoc = globalThis.document;
+    const prevNow = Date.now;
+    let fakeNow = 1000;
+    Date.now = () => fakeNow;
+    const doc = makeMockDoc();
+    globalThis.document = doc;
+    try {
+      // Idempotent initialization attaches listeners only once
+      initImeTracking(doc);
+      initImeTracking(doc);
+      assert.equal(isImeComposing({ key: 'Enter' }), false);
+      assert.equal(doc.listeners.get('compositionstart')?.length, 1);
+      assert.equal(doc.listeners.get('compositionend')?.length, 1);
+      assert.equal(doc.listeners.get('compositionstart')[0].capture, true);
+
+      // Active compositionstart blocks keydown even without event.isComposing
+      doc.dispatch('compositionstart');
+      assert.equal(isImeComposing({ key: 'Enter' }), true);
+      assert.equal(isImeComposing({ key: 'Escape' }), true);
+      assert.equal(isImeComposing({ key: 'ArrowDown' }), true);
+
+      // Safari ordering: compositionend fires immediately before confirming Enter keydown
+      doc.dispatch('compositionend');
+      // Non-Enter keys right after compositionend are not blocked
+      assert.equal(isImeComposing({ key: 'Escape' }), false);
+      assert.equal(isImeComposing({ key: 'ArrowDown' }), false);
+
+      // First confirming Enter within <= 30ms is treated as composing (and stays true for same event bubbling)
+      fakeNow += 10;
+      const safariConfirmEnter = { key: 'Enter', isComposing: false, keyCode: 13 };
+      assert.equal(isImeComposing(safariConfirmEnter), true);
+      assert.equal(isImeComposing(safariConfirmEnter), true);
+
+      // A distinct second Enter press immediately after is NOT blocked
+      const secondEnter = { key: 'Enter', isComposing: false, keyCode: 13 };
+      assert.equal(isImeComposing(secondEnter), false);
+
+      // An Enter fired after the 30ms grace window expires is NOT blocked
+      doc.dispatch('compositionstart');
+      doc.dispatch('compositionend');
+      fakeNow += 31;
+      assert.equal(isImeComposing({ key: 'Enter', isComposing: false, keyCode: 13 }), false);
+    } finally {
+      Date.now = prevNow;
+      globalThis.document = prevDoc;
+    }
+  });
+
+  it('guards bindOverlayFocus Escape callback during IME composition while preserving normal Escape and Tab trapping', () => {
+    const prevDoc = globalThis.document;
+    const doc = makeMockDoc();
+    globalThis.document = doc;
+    try {
+      initImeTracking(doc);
+      const listeners = new Map();
+      let focused = false;
+      const container = {
+        hidden: false,
+        focus() { focused = true; },
+        querySelectorAll() { return []; },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        removeEventListener(type, fn) {
+          const list = listeners.get(type);
+          if (list) listeners.set(type, list.filter((f) => f !== fn));
+        },
+        dispatch(type, event) {
+          for (const fn of listeners.get(type) || []) fn(event);
+        },
+      };
+
+      let escapeCount = 0;
+      const cleanup = bindOverlayFocus(container, {
+        onEscape: () => { escapeCount += 1; },
+      });
+
+      // Composing Escape via isComposing, keyCode 229, key Process, and active compositionstart
+      container.dispatch('keydown', { key: 'Escape', isComposing: true });
+      container.dispatch('keydown', { key: 'Escape', keyCode: 229 });
+      container.dispatch('keydown', { key: 'Process' });
+      doc.dispatch('compositionstart');
+      container.dispatch('keydown', { key: 'Escape' });
+      assert.equal(escapeCount, 0);
+      doc.dispatch('compositionend');
+
+      // Normal Tab trapping still works
+      let tabPrevented = false;
+      container.dispatch('keydown', { key: 'Tab', preventDefault() { tabPrevented = true; } });
+      assert.equal(tabPrevented, true);
+      assert.equal(focused, true);
+
+      // Normal Escape invokes onEscape
+      container.dispatch('keydown', { key: 'Escape', isComposing: false });
+      assert.equal(escapeCount, 1);
+
+      cleanup();
+    } finally {
+      globalThis.document = prevDoc;
     }
   });
 });

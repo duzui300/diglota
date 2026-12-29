@@ -1,5 +1,5 @@
 import { bindConfirmAction } from '../lib/confirm-action.js';
-import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, escapeHtml, isImeComposing, syncToggleGroup } from '../lib/dom.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { isAriaDisabled, runFocusPreservingAction, setAriaDisabled } from '../lib/busy-action.js';
@@ -349,6 +349,7 @@ function wireCardEditForms(host) {
     };
     $('[data-edit-cancel]', form)?.addEventListener('click', cancel);
     form.addEventListener('keydown', (event) => {
+      if (isImeComposing(event)) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
     });
     form.addEventListener('submit', async (event) => {

@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, isImeComposing, syncToggleGroup } from '../lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
@@ -318,6 +318,7 @@ function wireProduceInteractions(stage, card, { blank, generation }) {
     input.dataset.userTyped = '1';
   });
   input.addEventListener('keydown', (event) => {
+    if (isImeComposing(event)) return;
     if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submit(); }
   });
   $$('.diacritic-btn', stage).forEach((btn) => {

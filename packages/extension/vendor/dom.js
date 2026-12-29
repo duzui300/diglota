@@ -360,3 +360,75 @@ export function setFieldError(field, errorEl, message, { focus = true, hideOnCle
   }
 }
 
+const IME_COMPOSITION_END_GRACE_MS = 30;
+const imeStateByDocument = new WeakMap();
+
+/**
+ * Idempotently attach document-level compositionstart/compositionend listeners
+ * so active IME composition and Safari's post-compositionend confirming Enter
+ * keydown can be detected reliably across all keydown handlers.
+ */
+export function initImeTracking(doc = typeof document !== 'undefined' ? document : null) {
+  if (!doc || typeof doc !== 'object') return null;
+  const existing = imeStateByDocument.get(doc);
+  if (existing) return existing;
+  const state = {
+    composing: false,
+    lastCompositionEndAt: -Infinity,
+    graceConsumedEvent: null,
+  };
+  imeStateByDocument.set(doc, state);
+  if (typeof doc.addEventListener === 'function') {
+    doc.addEventListener('compositionstart', () => {
+      state.composing = true;
+      state.lastCompositionEndAt = -Infinity;
+      state.graceConsumedEvent = null;
+    }, true);
+    doc.addEventListener('compositionend', () => {
+      state.composing = false;
+      state.lastCompositionEndAt = Date.now();
+      state.graceConsumedEvent = null;
+    }, true);
+  }
+  return state;
+}
+
+if (typeof document !== 'undefined') {
+  initImeTracking(document);
+}
+
+/**
+ * Return true when a keydown event is part of an active CJK/IME composition
+ * session, including legacy keyCode/which 229, key === 'Process', active
+ * document compositionstart state, and Safari's post-compositionend confirming
+ * Enter keydown within a tight grace window.
+ */
+export function isImeComposing(event) {
+  if (!event || typeof event !== 'object') return false;
+  const state = initImeTracking();
+  if (
+    event.isComposing === true
+    || event.keyCode === 229
+    || event.which === 229
+    || event.key === 'Process'
+  ) {
+    return true;
+  }
+  if (!state) return false;
+  if (state.composing) return true;
+  const isEnter = event.key === 'Enter' || event.keyCode === 13 || event.which === 13;
+  if (
+    isEnter
+    && Number.isFinite(state.lastCompositionEndAt)
+    && (Date.now() - state.lastCompositionEndAt) <= IME_COMPOSITION_END_GRACE_MS
+  ) {
+    if (state.graceConsumedEvent === event) return true;
+    if (state.graceConsumedEvent === null) {
+      state.graceConsumedEvent = event;
+      return true;
+    }
+  }
+  return false;
+}
+
+

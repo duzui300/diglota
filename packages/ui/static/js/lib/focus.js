@@ -3,7 +3,7 @@
  * background inert management, and guarded focus save/restore.
  */
 
-import { $, $$ } from './dom.js';
+import { $, $$, isImeComposing } from './dom.js';
 
 export const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -34,7 +34,7 @@ export function bindOverlayFocus(container, { onEscape = null, dismissOnFocusOut
       trapTab(event, container);
       return;
     }
-    if (event.key === 'Escape' && typeof onEscape === 'function') {
+    if (event.key === 'Escape' && !isImeComposing(event) && typeof onEscape === 'function') {
       onEscape(event);
     }
   };
