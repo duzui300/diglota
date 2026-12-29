@@ -101,7 +101,7 @@ flowchart LR
 │   │   │   │   ├── library.py        # Library catalogue & article payload assembly
 │   │   │   │   ├── library_files.py  # Writable library file lifecycle helpers
 │   │   │   │   ├── lookup.py         # Offline + LLM word lookup and deep dictionary resolution
-│   │   │   │   └── vocabulary.py     # Deck save/update/delete, review, and cloze orchestration
+│   │   │   │   └── vocabulary/       # Modular vocabulary service package (article_glossary, csv_export, deck, review_cloze)
 │   │   │   ├── diglot/               # Diglot Markdown parser, anchors, inline glosses, span segmenter & corpus helpers
 │   │   │   ├── net/                  # Shared stdlib HTTP transport (pinned-DNS SSRF, redirect/auth guards, decompression caps, pool, policy)
 │   │   │   ├── fetch/                # Charset/HTML/JSON-LD readability extractor, anti-bot diagnostics, and local .epub/.txt/.md reader
