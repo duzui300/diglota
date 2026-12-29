@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
+from ...cache_keys import explain_cache_key
 from ...languages import LanguagePair, resolve_language_name
 from ...runtime import App
 from ...tutor import Tutor, cache_key, trim_answer
@@ -31,7 +32,7 @@ def _require_tutor_context(
     if tutor is None:
         raise HTTPException(
             503,
-            "the tutor is not configured; set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL",
+            "the tutor is not configured; set a default model in Settings",
         )
     return application, tutor, resolved_pair
 
@@ -68,9 +69,7 @@ def explain(body: ExplainBody) -> dict[str, Any]:
     """An on-demand grammar explanation of a selected passage."""
     application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     pair_id = pair.id
-    key = cache_key(
-        "explain", body.text.strip().lower(), (body.question or "").strip().lower(), pair=pair_id
-    )
+    key = explain_cache_key(body.text, body.sentence, body.question, pair=pair_id)
     data = application.cached(
         key,
         lambda: {
@@ -112,7 +111,7 @@ def explain_stream(body: ExplainBody) -> StreamingResponse:
     """Stream a grammar explanation token by token over SSE."""
     application, tutor, pair = _require_tutor_context(slug=body.slug, pair=body.pair)
     text = body.text.strip()
-    key = cache_key("explain", text.lower(), (body.question or "").strip().lower(), pair=pair.id)
+    key = explain_cache_key(text, body.sentence, body.question, pair=pair.id)
     return _cached_sse_stream(
         application=application,
         key=key,

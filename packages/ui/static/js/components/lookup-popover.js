@@ -50,24 +50,60 @@ function openLookupLoading(word, anchor, deep, pair = null) {
   return pop;
 }
 
+function restoreFallbackWithNotice(pop, anchor, fallbackEntry, ctx, { message, detail, retryable, onRetry }) {
+  paintEntry(fallbackEntry, { ...ctx, quiet: true });
+  const body = $('#pop-body');
+  if (body) {
+    $('#pop-lookup-notice', body)?.remove();
+    const detailHtml = detail
+      ? `<div class="muted small" style="margin-top:4px;opacity:.8">${escapeHtml(detail)}</div>`
+      : '';
+    const retryHtml = retryable
+      ? '<div style="margin-top:6px"><button type="button" class="btn sm ghost" id="pop-retry">Retry</button></div>'
+      : '';
+    const noticeHtml = `<div class="popover-lookup-notice" id="pop-lookup-notice" role="status" style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border, rgba(128,128,128,.2))"><div class="muted small">${escapeHtml(message)}</div>${detailHtml}${retryHtml}</div>`;
+    if (typeof body.insertAdjacentHTML === 'function') {
+      body.insertAdjacentHTML('beforeend', noticeHtml);
+    } else {
+      body.innerHTML += noticeHtml;
+    }
+    if (retryable && onRetry) {
+      $('#pop-retry')?.addEventListener('click', onRetry);
+    }
+  }
+  placePopover(pop, anchor);
+  announce(`Lookup failed: ${message}`, { politeness: 'assertive' });
+}
+
 export async function lookupWord(word, sentence, slug, anchor, savedTerm, options = {}) {
   const deep = options.deep === true;
   const fresh = options.fresh === true;
   const onSaved = typeof options.onSaved === 'function' ? options.onSaved : null;
   const pair = options.pair || null;
   const contextRuns = Array.isArray(options.contextRuns) && options.contextRuns.length ? options.contextRuns : null;
+  const fallbackEntry = options.fallbackEntry || null;
   const controller = startStreamController();
   const pop = openLookupLoading(word, anchor, deep, pair);
 
   const local = (deep || fresh)
     ? null
     : localEntry(word, slug, pair ? { pair } : null);
+  const deepFallback = deep
+    ? (fallbackEntry || localEntry(word, slug, pair ? { pair } : null))
+    : null;
   if (local) {
     paintEntry(local, { word, sentence, slug, anchor, savedTerm, provisional: true, onSaved, pair, contextRuns });
     placePopover(pop, anchor);
   }
 
-  const retry = () => lookupWord(word, sentence, slug, anchor, savedTerm, { deep, fresh: true, onSaved, pair, contextRuns });
+  const retry = () => lookupWord(word, sentence, slug, anchor, savedTerm, {
+    deep,
+    fresh: true,
+    onSaved,
+    pair,
+    contextRuns,
+    ...(deepFallback ? { fallbackEntry: deepFallback } : {}),
+  });
   const ctx = { word, sentence, slug, anchor, savedTerm, provisional: false, onSaved, pair, contextRuns };
   const lookupBody = { term: word, sentence: sentence || '', slug: slug || null, deep, fresh };
   if (pair?.id) lookupBody.pair = pair.id;
@@ -81,12 +117,29 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   } catch (err) {
     if (err?.name === 'AbortError' || getPopoverAnchor() !== anchor) return;
     if (local) { paintEntry(local, ctx); return; }
+    if (deepFallback) {
+      restoreFallbackWithNotice(pop, anchor, deepFallback, ctx, {
+        message: err.message,
+        retryable: true,
+        onRetry: retry,
+      });
+      return;
+    }
     renderLookupFailure(pop, anchor, { message: err.message, retryable: true, onRetry: retry });
     return;
   }
   if (getPopoverAnchor() !== anchor) return;
   if (data.error) {
     if (local) { paintEntry(local, ctx); return; }
+    if (deepFallback) {
+      restoreFallbackWithNotice(pop, anchor, deepFallback, ctx, {
+        message: data.error,
+        detail: data.detail,
+        retryable: Boolean(data.retryable),
+        onRetry: retry,
+      });
+      return;
+    }
     renderLookupFailure(pop, anchor, { message: data.error, detail: data.detail, retryable: Boolean(data.retryable), onRetry: retry });
     return;
   }
@@ -94,7 +147,7 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
 }
 
 export function paintEntry(data, ctx) {
-  const { word, sentence, slug, anchor, savedTerm, provisional, onSaved, pair = null, contextRuns = null } = ctx;
+  const { word, sentence, slug, anchor, savedTerm, provisional, onSaved, pair = null, contextRuns = null, quiet = false } = ctx;
   const pop = $('#popover');
   const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
   const focusWasInPopover = Boolean(pop && activeEl && (activeEl === pop || pop.contains(activeEl)));
@@ -118,12 +171,12 @@ export function paintEntry(data, ctx) {
 
   renderEntryActions(data, {
     ...ctx,
-    onDeepLookup: () => lookupWord(word, sentence, slug, anchor, savedTerm, { deep: true, onSaved, pair, contextRuns }),
+    onDeepLookup: () => lookupWord(word, sentence, slug, anchor, savedTerm, { deep: true, onSaved, pair, contextRuns, fallbackEntry: data }),
     onExplain: () => explainPassage(data.display || word, sentence, anchor, { slug, pair }),
   });
   placePopover(pop, anchor);
   restorePopoverFocus(pop, focusWasInPopover, activeId);
-  if (!provisional) {
+  if (!provisional && !quiet) {
     announce(data.gloss ? `${data.lemma || word}: ${data.gloss}` : `Lookup ready for ${data.lemma || word}`);
   }
 }

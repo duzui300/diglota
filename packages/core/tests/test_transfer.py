@@ -569,6 +569,7 @@ def test_api_cross_pair_word_lookup_and_explain_use_article_pair(tmp_path):
     from fastapi.testclient import TestClient
 
     from app import server
+    from app.cache_keys import explain_cache_key
     from app.config import Settings
     from app.tutor import Tutor, cache_key
 
@@ -703,7 +704,7 @@ and a quiet **chat** watched the rain.
         assert app_instance.store.lookup_count("chat", language_pair="en-es") == 0
 
         # 3. /api/explain with slug resolves en-fr tutor and isolates cache from en-es.
-        es_explain_key = cache_key("explain", "un chat", "", pair="en-es")
+        es_explain_key = explain_cache_key("un chat", "un chat regarde la pluie", "", pair="en-es")
         app_instance.store.cache_put(es_explain_key, {"explanation": "Spanish cached explain"})
         exp_resp = client.post(
             "/api/explain",
@@ -732,8 +733,18 @@ and a quiet **chat** watched the rain.
         assert "French streamed explanation." in stream_resp.text
         stream_prompts = [(sys_p, usr_p) for kind, sys_p, usr_p in prompts_seen if kind == "stream"]
         assert stream_prompts and "French" in stream_prompts[-1][0] and "French" in stream_prompts[-1][1]
-        assert app_instance.store.cache_get(cache_key("explain", "la pluie", "", pair="en-fr")) is not None
-        assert app_instance.store.cache_get(cache_key("explain", "la pluie", "", pair="en-es")) is None
+        assert (
+            app_instance.store.cache_get(
+                explain_cache_key("la pluie", "un chat regarde la pluie", "", pair="en-fr")
+            )
+            is not None
+        )
+        assert (
+            app_instance.store.cache_get(
+                explain_cache_key("la pluie", "un chat regarde la pluie", "", pair="en-es")
+            )
+            is None
+        )
 
         # Global active_pair must remain untouched throughout.
         assert app_instance.active_pair.id == "en-es"
