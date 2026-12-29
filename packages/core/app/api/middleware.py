@@ -34,6 +34,7 @@ _EXTENSION_POST_PATHS = frozenset(
     {"/api/import/preview", "/api/import/inspect", "/api/import", "/api/import/pair"}
 )
 _EXTENSION_JOB_GET_RE = re.compile(r"^/api/jobs/[^/]+$")
+_EXTENSION_JOB_DELETE_RE = _EXTENSION_JOB_GET_RE
 _EXTENSION_JOB_CANCEL_RE = re.compile(r"^/api/jobs/[^/]+/cancel$")
 
 
@@ -104,12 +105,15 @@ def _is_extension_route(method: str, path: str) -> bool:
     upper = method.upper()
     is_get = path in _EXTENSION_GET_PATHS or bool(_EXTENSION_JOB_GET_RE.match(path))
     is_post = path in _EXTENSION_POST_PATHS or bool(_EXTENSION_JOB_CANCEL_RE.match(path))
+    is_delete = bool(_EXTENSION_JOB_DELETE_RE.match(path))
     if upper == "GET":
         return is_get
     if upper == "POST":
         return is_post
+    if upper == "DELETE":
+        return is_delete
     if upper == "OPTIONS":
-        return is_get or is_post
+        return is_get or is_post or is_delete
     return False
 
 
@@ -135,7 +139,7 @@ def _csrf_refused(request: Request, detail: str, *, reason: str) -> JSONResponse
 def _extension_preflight_response(request: Request, origin: str) -> Response:
     headers = {
         "Access-Control-Allow-Origin": origin,
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, X-Diglota-Request",
         "Access-Control-Expose-Headers": "X-Request-ID",
         "Access-Control-Max-Age": "600",

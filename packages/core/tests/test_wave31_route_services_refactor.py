@@ -65,7 +65,10 @@ def _parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
 @pytest.mark.parametrize("rel_path", [
     "packages/core/app/services/imports.py",
     "packages/core/app/services/library.py",
-    "packages/core/app/services/vocabulary.py",
+    *(
+        p.relative_to(REPO_ROOT).as_posix()
+        for p in sorted((REPO_ROOT / "packages" / "core" / "app" / "services" / "vocabulary").glob("*.py"))
+    ),
 ])
 def test_extracted_services_have_no_fastapi_imports(rel_path: str) -> None:
     path = REPO_ROOT / rel_path
@@ -346,7 +349,7 @@ def test_build_reading_stats_counts_proportional_words_and_sorting() -> None:
     assert result["articles"][2]["scroll_pct"] == 0.25
 
 
-# ------------------------------------------------------------------ services/vocabulary.py --
+# ------------------------------------------------------------------ services/vocabulary/ --
 
 
 def test_csv_safe_and_format_vocabulary_csv() -> None:

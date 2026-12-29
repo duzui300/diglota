@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, fold } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, fold, isImeComposing } from '../lib/dom.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
 import { logWarn } from '../lib/diag.js';
@@ -378,6 +378,7 @@ function setActiveFromRow(target) {
 }
 
 function handlePaletteKeydown(event, el) {
+  if (isImeComposing(event)) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     event.stopPropagation();

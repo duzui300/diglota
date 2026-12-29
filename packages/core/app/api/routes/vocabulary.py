@@ -7,23 +7,20 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Path, Query
 from fastapi.responses import StreamingResponse
 
-from ...languages import (
-    get_pair_or_default,
-    resolve_surface_ipa,
-)
+from ...languages import korean_reading_aid
 from ...runtime import DECK_PAGE_LIMIT
 from ...services.vocabulary import (
-    article_glossary_entries,
-    article_ipa_map,
     article_lexicon_entries,
+    build_article_glossary_payload,
     build_vocabulary_index,
     csv_safe,
     enrich_review_cards,
     format_vocabulary_csv,
     hydrate_card_context,
-    hydrate_context_and_runs,
     list_deck_words,
     resolve_review_cloze,
+    save_vocabulary_word,
+    update_vocabulary_word,
 )
 from ...storage import UndoReviewStatus
 from ..deps import get_app
@@ -75,6 +72,13 @@ def glossary(slug: Annotated[str | None, Query(max_length=200)] = None) -> dict[
     application = get_app()
     index = application.ensure_glossary()
     entries = index.compact()
+    if application.active_pair.target.code == "ko":
+        for bucket in entries.values():
+            for item in bucket:
+                if not item.get("reading"):
+                    romanized = korean_reading_aid(str(item.get("term") or ""))
+                    if romanized:
+                        item["reading"] = romanized
     if slug:
         lex_entries = article_lexicon_entries(
             application.library,
@@ -94,38 +98,14 @@ def article_glossary(slug: str) -> dict[str, Any]:
     application = get_app()
     pair = application.pair_for_slug(slug)
     index = application.ensure_glossary(pair=pair)
-    compact_keys = index.compact_keys()
-    lex_entries = article_lexicon_entries(
+    return build_article_glossary_payload(
         application.library,
         application.lexicons,
-        pair.id,
-        slug,
-        exclude_keys=compact_keys,
+        slug=slug,
+        pair=pair,
+        active_pair_id=application.active_pair.id,
+        glossary_index=index,
     )
-    index_entries = getattr(index, "entries", None) or {}
-    is_cross_pair = pair.id != application.active_pair.id
-    if is_cross_pair:
-        glossary_article = article_glossary_entries(
-            application.library,
-            slug,
-            pair,
-            index_entries,
-        )
-        entries: dict[str, list[dict[str, Any]]] = dict(lex_entries)
-        for key, items in glossary_article.items():
-            entries[key] = [*items, *entries[key]] if key in entries else items
-        ipa_glossary: dict[str, list[Any]] = {}
-    else:
-        entries = lex_entries
-        ipa_glossary = index_entries
-    ipa_map = article_ipa_map(
-        application.library,
-        slug,
-        pair,
-        ipa_glossary,
-        entries,
-    )
-    return {"slug": slug, "entries": entries, "count": len(entries), "ipa": ipa_map}
 
 
 @router.get("/api/lookups", response_model=LookupsResponse)
@@ -143,30 +123,24 @@ def lookups(minimum: int = Query(default=2, ge=1, le=1000)) -> dict[str, Any]:
 def save_word(body: SaveWordBody) -> dict[str, Any]:
     application = get_app()
     pair = application.pair_for_slug(body.article_slug)
-    pair_id = pair.id
-    resolved_ipa = resolve_surface_ipa(
-        body.ipa,
-        term=body.term,
-        target_code=pair.target.code,
-        allow_fallback=True,
-    )
     raw_runs = [run.model_dump() for run in body.context_runs] if body.context_runs else None
-    hydrated_context, hydrated_runs = hydrate_context_and_runs(
+    return save_vocabulary_word(
+        application.store,
         application.library,
-        article_slug=body.article_slug,
+        pair=pair,
         term=body.term,
+        gloss=body.gloss,
+        lemma=body.lemma,
+        pos=body.pos,
+        note=body.note,
+        reading=body.reading,
+        hanja=body.hanja,
+        ipa=body.ipa,
+        pronunciation_note=body.pronunciation_note,
+        article_slug=body.article_slug,
         context=body.context,
         context_runs=raw_runs,
     )
-    word = application.store.add_word(
-        term=body.term, gloss=body.gloss, lemma=body.lemma, pos=body.pos,
-        note=body.note, reading=body.reading, hanja=body.hanja,
-        ipa=resolved_ipa, pronunciation_note=body.pronunciation_note,
-        article_slug=body.article_slug, context=hydrated_context,
-        context_runs=hydrated_runs,
-        language_pair=pair_id,
-    )
-    return {"word": word, "total": application.store.word_count(language_pair=pair_id)}
 
 
 @router.get("/api/words", response_model=WordsListResponse, response_model_exclude_unset=True)
@@ -196,32 +170,15 @@ def words(
 @router.patch("/api/word/{word_id}", response_model=UpdateWordResponse)
 def update_word(word_id: Annotated[int, Path(ge=1)], body: UpdateWordBody) -> dict[str, Any]:
     application = get_app()
-    existing = application.store.get_word(word_id, include_preview=False)
-    if existing is None:
+    result = update_vocabulary_word(
+        application.store,
+        application.library,
+        word_id=word_id,
+        raw_changes=body.model_dump(exclude_unset=True),
+    )
+    if result is None:
         raise HTTPException(404, f"no word {word_id}")
-    raw_changes = body.model_dump(exclude_unset=True)
-    changes = {
-        key: (value.strip() or None) if isinstance(value, str) else value
-        for key, value in raw_changes.items()
-    }
-    if "ipa" in changes:
-        raw_ipa = changes["ipa"]
-        word_pair = get_pair_or_default(existing.get("language_pair"))
-        changes["ipa"] = resolve_surface_ipa(
-            raw_ipa if isinstance(raw_ipa, str) else None,
-            term=str(existing.get("term") or ""),
-            target_code=word_pair.target.code,
-            allow_fallback=raw_ipa is not None,
-        )
-    if changes:
-        application.store.update_word(word_id, **changes)
-    updated = application.store.get_word(word_id, include_preview=False)
-    if updated is None:
-        raise HTTPException(404, f"no word {word_id}")
-    slug = updated.get("article_slug") or ""
-    entry = application.library.get(slug) if slug else None
-    updated["article_title"] = entry.article.title if entry is not None else ""
-    return {"word": updated}
+    return result
 
 
 @router.delete("/api/word/{word_id}", response_model=OkResponse)

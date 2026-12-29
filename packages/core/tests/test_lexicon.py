@@ -713,4 +713,96 @@ def test_bidirectional_is_inflection_german_case_and_false_positive_stem_rejecti
         mgr.close()
 
 
+def test_irregular_short_stems_exempt_while_heuristic_short_stems_rejected(tmp_path) -> None:
+    from app.languages import get_pair
+
+    ru_en = get_pair("ru-en")
+    db_path = _make_mini_lexicon(
+        tmp_path / "ru-en.db",
+        ru_en,
+        [
+            ("be", "be", "verb", "быть", 1),
+            ("do", "do", "verb", "делать", 2),
+            ("go", "go", "verb", "идти", 3),
+            ("zax", "zax", "noun", "dummy", 4),
+        ],
+    )
+    # Point the unrelated headword's stem column to a 2-letter non-irregular stem
+    # so we verify _batch_query_stems still enforces min_stem_length for non-irregulars.
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("UPDATE entries SET stem = 'za' WHERE folded = 'zax'")
+        conn.commit()
+
+    mgr = LexiconManager(tmp_path)
+    try:
+        expected = {
+            "is": "be",
+            "are": "be",
+            "was": "be",
+            "were": "be",
+            "does": "do",
+            "did": "do",
+            "went": "go",
+            "gone": "go",
+        }
+        for form, headword in expected.items():
+            hit = mgr.lookup(form, pair=ru_en)
+            assert hit is not None and hit.term == headword, f"{form!r} expected {headword!r}, got {hit}"
+
+        # Unrelated 2-letter non-irregular stem must still be rejected by min_stem_length=3.
+        assert mgr.lookup("za", pair=ru_en) is None
+    finally:
+        mgr.close()
+
+    # Verify Italian ('av') and Portuguese ('ir') 2-letter irregular stems in bundled DBs.
+    bundled_mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        en_it = get_pair("en-it")
+        for form in ("hai", "avevo", "avuto", "ebbi"):
+            hit = bundled_mgr.lookup(form, pair=en_it)
+            assert hit is not None and hit.gloss.strip(), f"en-it {form!r} failed to resolve"
+
+        en_pt = get_pair("en-pt")
+        for form in ("vou", "vamos", "vão", "ia", "iam"):
+            hit = bundled_mgr.lookup(form, pair=en_pt)
+            assert hit is not None and hit.term == "ir", f"en-pt {form!r} expected 'ir', got {hit}"
+    finally:
+        bundled_mgr.close()
+
+
+def test_all_reverse_english_lexicons_resolve_25_core_function_words() -> None:
+    import segment_qa
+
+    from app.languages import get_pair
+
+    core_words = segment_qa.CORE_EN_FUNCTION_WORDS
+    assert len(core_words) == 25
+
+    reverse_en_pairs = (
+        "ar-en",
+        "de-en",
+        "es-en",
+        "fr-en",
+        "it-en",
+        "ja-en",
+        "ko-en",
+        "pt-en",
+        "ru-en",
+        "zh-en",
+    )
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        for pair_id in reverse_en_pairs:
+            pair = get_pair(pair_id)
+            missing = [
+                word
+                for word in core_words
+                if (hit := mgr.lookup(word, pair=pair)) is None or not (hit.gloss or "").strip()
+            ]
+            assert not missing, f"{pair_id} missing core English function words: {missing}"
+    finally:
+        mgr.close()
+
+
+
 

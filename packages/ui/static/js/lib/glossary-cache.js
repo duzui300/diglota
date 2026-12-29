@@ -10,6 +10,7 @@ import { foldForCompare } from './language-tokenize.js';
 let glossaryIndex = null;
 let glossaryLoading = null;
 const articleLexiconIndex = new Map();
+const articleBaseLexiconIndex = new Map();
 const articleLexiconLoading = new Map();
 const articleIpaIndex = new Map();
 
@@ -45,8 +46,12 @@ function cacheKeyFor(term, pair) {
   return folded ? `w:${folded}` : '';
 }
 
+function isBaseRole(opts) {
+  return String(opts.role || '').trim().toLowerCase() === 'base';
+}
+
 function shouldSkipGlobalGlossary(opts) {
-  if (opts.skipGlobalGlossary) return true;
+  if (opts.skipGlobalGlossary || isBaseRole(opts)) return true;
   const requestedPair = normalizePairId(opts.pair);
   if (!requestedPair) return false;
   const activePair = normalizePairId(opts.activePair ?? getLanguagePair());
@@ -100,6 +105,7 @@ export function invalidateGlossary() {
   glossaryIndex = null;
   glossaryLoading = null;
   articleLexiconIndex.clear();
+  articleBaseLexiconIndex.clear();
   articleLexiconLoading.clear();
   articleIpaIndex.clear();
 }
@@ -112,8 +118,10 @@ export async function preloadArticleGlossary(slug) {
     const req = api(`/api/glossary/article/${encodeURIComponent(cleanSlug)}`)
       .then((data) => {
         const entries = (data && data.entries) || {};
+        const baseEntries = (data && data.base_entries && typeof data.base_entries === 'object') ? data.base_entries : {};
         const ipa = (data && data.ipa && typeof data.ipa === 'object') ? data.ipa : {};
         articleLexiconIndex.set(cleanSlug, entries);
+        articleBaseLexiconIndex.set(cleanSlug, baseEntries);
         articleIpaIndex.set(cleanSlug, ipa);
         return entries;
       })
@@ -172,6 +180,14 @@ export function cacheLocalEntry(term, entry, slug = null, options = null) {
   const existing = sameSurface ? null : preserveLemmaMetadata(term, slug, opts, pair);
   const record = buildCacheRecord(term, entry, slug, sameSurface, existing);
   const activeSlug = slug || currentReaderSlug();
+  if (isBaseRole(opts)) {
+    if (activeSlug) {
+      const existingBase = articleBaseLexiconIndex.get(activeSlug) || {};
+      insertBucketRecord(existingBase, key, record);
+      articleBaseLexiconIndex.set(activeSlug, existingBase);
+    }
+    return;
+  }
   if (activeSlug) {
     const existingArticle = articleLexiconIndex.get(activeSlug) || {};
     insertBucketRecord(existingArticle, key, record);
@@ -186,6 +202,13 @@ export function localEntry(term, slug, options = null) {
   const opts = normalizeOptions(options);
   const key = cacheKeyFor(term, opts.pair);
   if (!key) return null;
+  const activeSlug = slug || currentReaderSlug();
+  if (isBaseRole(opts)) {
+    const baseEntries = activeSlug ? articleBaseLexiconIndex.get(activeSlug) : null;
+    const baseCandidates = baseEntries ? baseEntries[key] : null;
+    if (baseCandidates && baseCandidates.length) return baseCandidates[0];
+    return null;
+  }
   if (!shouldSkipGlobalGlossary(opts)) {
     const candidates = glossaryIndex ? glossaryIndex[key] : null;
     if (candidates && candidates.length) {
@@ -195,7 +218,6 @@ export function localEntry(term, slug, options = null) {
       return candidates.find((entry) => entry.article && entry.article === slug) || candidates[0];
     }
   }
-  const activeSlug = slug || currentReaderSlug();
   const articleEntries = activeSlug ? articleLexiconIndex.get(activeSlug) : null;
   const lexCandidates = articleEntries ? articleEntries[key] : null;
   if (lexCandidates && lexCandidates.length) return lexCandidates[0];

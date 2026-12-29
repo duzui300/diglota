@@ -321,13 +321,13 @@ test('CSS forced-colors and sepia --good contrast rules are present', () => {
 
 test('Static HTML and view templates meet Wave 12D ARIA contracts', () => {
   const indexHtml = fs.readFileSync(path.join(ROOT, 'packages/ui/static/index.html'), 'utf8');
-  const cardsJs = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/views/cards.js'), 'utf8');
+  const cardsTemplatesJs = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/views/cards/templates.js'), 'utf8');
   const studyTabsJs = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/views/study-tabs.js'), 'utf8');
   const importModalJs = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/modals/import-modal.js'), 'utf8');
   const importPreflightJs = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/modals/import-preflight.js'), 'utf8');
 
   assert.match(indexHtml, /id="btn-activity"[^>]*aria-expanded="false"[^>]*aria-controls="activity"/);
-  assert.match(cardsJs, /<nav class="deck-pagination"/);
+  assert.match(cardsTemplatesJs, /<nav class="deck-pagination"/);
   assert.doesNotMatch(studyTabsJs, /id="card-face"[^>]*targetDirAttr/);
   assert.match(studyTabsJs, /id="card-answer"[^>]*tabindex="-1"/);
   assert.doesNotMatch(importModalJs, /id="import-link-preflight"[^>]*role="status"/);

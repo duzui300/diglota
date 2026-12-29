@@ -201,6 +201,35 @@ def test_japanese_korean_french_spanish_morphological_probes() -> None:
     assert korean_stem("바라보다") == "바라보"
     assert korean_stem("바라보다") != "바라"
     assert korean_stem("바다") == "바다"
+    assert korean_stem("마다") == "마다"
+    assert korean_stem("소다") == "소다"
+    # 2-syllable CV+다 core irregular verbs match all 24 conjugated forms
+    for lemma, stem, forms in (
+        ("되다", "되", ("됐다", "됐어요", "돼요", "됩니다")),
+        ("가다", "가", ("갔다", "갔어요", "가요", "갑니다")),
+        ("오다", "오", ("왔다", "왔어요", "와요", "옵니다")),
+        ("보다", "보", ("봤다", "봤어요", "봐요", "봅니다")),
+        ("하다", "하", ("했다", "했어요", "해요", "합니다")),
+        ("쓰다", "쓰", ("썼다", "썼어요", "써요", "씁니다")),
+    ):
+        assert korean_stem(lemma) == stem
+        for form in forms:
+            assert korean_stem(form) == stem
+    # Regular 2-syllable CV+다 verbs and adjectives strip to 1-char stems
+    for lemma, stem in (
+        ("타다", "타"),
+        ("서다", "서"),
+        ("사다", "사"),
+        ("주다", "주"),
+        ("쉬다", "쉬"),
+        ("자다", "자"),
+        ("피다", "피"),
+        ("크다", "크"),
+        ("이다", "이"),
+        ("깨다", "깨"),
+        ("내다", "내"),
+    ):
+        assert korean_stem(lemma) == stem
     assert (
         korean_stem("파악하다")
         == korean_stem("파악했다")
@@ -523,6 +552,22 @@ assert.equal(lang.stemWord('파악했다'), '파악');
 assert.equal(lang.stemWord('학생들이'), '학생');
 assert.equal(lang.stemWord('바라보다'), '바라보');
 assert.equal(lang.stemWord('바다'), '바다');
+assert.equal(lang.stemWord('마다'), '마다');
+assert.equal(lang.stemWord('소다'), '소다');
+assert.equal(lang.stemWord('되다'), '되');
+assert.equal(lang.stemWord('됐다'), '되');
+assert.equal(lang.stemWord('가다'), '가');
+assert.equal(lang.stemWord('갔어요'), '가');
+assert.equal(lang.stemWord('오다'), '오');
+assert.equal(lang.stemWord('와요'), '오');
+assert.equal(lang.stemWord('보다'), '보');
+assert.equal(lang.stemWord('봤어요'), '보');
+assert.equal(lang.stemWord('하다'), '하');
+assert.equal(lang.stemWord('합니다'), '하');
+assert.equal(lang.stemWord('쓰다'), '쓰');
+assert.equal(lang.stemWord('썼어요'), '쓰');
+assert.equal(lang.stemWord('자다'), '자');
+assert.equal(lang.stemWord('크다'), '크');
 
 // 3. French & Spanish declarative stem_rules + no Spanish stopword leakage to English.
 lang.setLanguagePair({ id: 'en-fr', base: byCode.en, target: byCode.fr });

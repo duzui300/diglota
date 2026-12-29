@@ -420,7 +420,25 @@ def test_ingest_has_zero_tutor_imports_and_meets_size_and_cc_targets() -> None:
     weave_src = (ingest_dir / "weave.py").read_text(encoding="utf-8")
     assert len(weave_src.splitlines()) < 300, f"weave.py has {len(weave_src.splitlines())} lines (must be < 300)"
 
-    for mod_name in ("weave.py", "pipeline.py", "scoring.py", "chunking.py", "concurrency.py", "salvage.py"):
+    sources_src = (ingest_dir / "sources.py").read_text(encoding="utf-8")
+    assert len(sources_src.splitlines()) < 300, f"sources.py has {len(sources_src.splitlines())} lines (must be < 300)"
+
+    finalize_src = (ingest_dir / "finalize.py").read_text(encoding="utf-8")
+    assert len(finalize_src.splitlines()) < 300, f"finalize.py has {len(finalize_src.splitlines())} lines (must be < 300)"
+
+    pipeline_src = (ingest_dir / "pipeline.py").read_text(encoding="utf-8")
+    assert len(pipeline_src.splitlines()) < 400, f"pipeline.py has {len(pipeline_src.splitlines())} lines (must be < 400)"
+
+    for mod_name in (
+        "weave.py",
+        "sources.py",
+        "pipeline.py",
+        "finalize.py",
+        "scoring.py",
+        "chunking.py",
+        "concurrency.py",
+        "salvage.py",
+    ):
         tree = ast.parse((ingest_dir / mod_name).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -694,4 +712,129 @@ def test_salvage_and_weave_chunk_populate_and_preserve_paragraph_counts(
     )
     assert woven.paragraphs == [_long_es_para("BEST")]
     assert woven.paragraph_counts == [scoring._paragraph_counts(_long_es_para("BEST"), pair=en_es)]
+
+
+# ---------------------------------------------------------------------------
+# Wave 45: Stage split, ImportSource resolution parity, and due-card parity
+# ---------------------------------------------------------------------------
+
+
+def test_import_source_resolution_parity_across_entrypoints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app import ingest
+    from app.config import Settings
+    from app.ingest import finalize, pipeline, sources
+    from app.runtime import App
+    from app.services import imports as imports_mod
+    from app.services.imports import ImportService, ImportValidationError, resolve_import_body
+
+    # Facade and backwards-compatible re-exports
+    assert ingest.extract_import_source is sources.extract_import_source
+    assert ingest.resolve_import_source is sources.resolve_import_source
+    assert pipeline.extract_import_source is sources.extract_import_source
+    assert pipeline._resolve_import_source is sources._resolve_import_source
+    assert pipeline._resolve_anchors is finalize._resolve_anchors
+    assert pipeline._save_and_verify_lesson is finalize._save_and_verify_lesson
+    assert pipeline._build_import_report is finalize._build_import_report
+    assert pipeline._prepare_import_blocks is finalize._prepare_import_blocks
+    assert pipeline._PreparedBlocks is finalize._PreparedBlocks
+
+    # Identical ImportSource construction across resolve_import_body and _resolve_import_source
+    cases = [
+        dict(url=" https://example.com/a ", html=None, text=None, source_url=None, title_hint=" Title "),
+        dict(url=None, html="<p>Hola</p>", text=None, source_url="https://example.com/p", title_hint="  "),
+        dict(url=None, html=None, text="Hola mundo.", source_url="https://example.com/s", title_hint="Nota"),
+    ]
+    for kwargs in cases:
+        strict_src = resolve_import_body(**kwargs)
+        internal_src = sources._resolve_import_source(source=None, **kwargs)
+        assert strict_src == internal_src
+
+    # Strict validation still rejects missing, multiple, and invalid source_url inputs
+    with pytest.raises(ImportValidationError, match="give a link"):
+        resolve_import_body(url=" ", html=None, text=None, source_url=None, title_hint=None)
+    with pytest.raises(ImportValidationError, match="give only one"):
+        resolve_import_body(url="https://example.com", html="<p>x</p>", text=None, source_url=None, title_hint=None)
+    with pytest.raises(ImportValidationError, match="http:// or https://"):
+        resolve_import_body(url=None, html="<p>x</p>", text=None, source_url="ftp://bad.test", title_hint=None)
+
+    # ImportService.start_import resolves ImportSource once and forwards source= without duplicate raw kwargs
+    settings = Settings(corpus_dir=tmp_path / "corpus", data_dir=tmp_path / "data")
+    application = App(settings)
+    try:
+        captured_work: list[Any] = []
+        captured_import_kwargs: list[dict[str, Any]] = []
+
+        class _CaptureJobs:
+            def submit(self, **kwargs: Any) -> Any:
+                captured_work.append(kwargs["work"])
+                return SimpleNamespace(id="job-parity", status="queued", **kwargs)
+
+        def _fake_import_article(**kwargs: Any) -> dict[str, Any]:
+            captured_import_kwargs.append(kwargs)
+            return {"slug": "ok"}
+
+        monkeypatch.setattr(imports_mod, "import_article", _fake_import_article)
+
+        svc = ImportService(
+            settings=application.settings,
+            store=application.store,
+            library=application.library,
+            jobs=_CaptureJobs(),  # type: ignore[arg-type]
+            weave_cache=application.weave_cache,
+            get_active_pair=lambda: application.active_pair,
+            get_weave_tutor=lambda: object(),  # type: ignore[arg-type]
+        )
+        svc.start_import(
+            " https://example.com/article ",
+            " Clean Title ",
+            html="<p>Body</p>",
+            source_url="https://example.com/src",
+        )
+        captured_work[0](lambda *_a, **_k: None)
+        assert len(captured_import_kwargs) == 1
+        call_kw = captured_import_kwargs[0]
+        assert call_kw["source"] == models.HtmlSource(
+            html="<p>Body</p>",
+            source_url="https://example.com/src",
+            title_hint="Clean Title",
+        )
+        assert call_kw["title_hint"] == "Clean Title"
+        for legacy_key in ("url", "html", "text", "source_url"):
+            assert legacy_key not in call_kw
+    finally:
+        application.jobs.stop()
+        application.store.close()
+
+
+def test_is_card_due_precomputed_flag_and_safe_int_coercion_parity() -> None:
+    from datetime import UTC, datetime
+
+    from app import vocab
+    from app.services.imports import _is_card_due
+
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+
+    cases: list[tuple[dict[str, Any], bool]] = [
+        # Precomputed due flag takes precedence over reps/due_at
+        ({"due": True, "reps": 0, "lapses": 0, "due_at": "2099-01-01T00:00:00+00:00"}, True),
+        ({"due": False, "reps": 5, "lapses": 2, "due_at": "2020-01-01T00:00:00+00:00"}, False),
+        # Explicit due=None falls through to reps/lapses + due_at evaluation
+        ({"due": None, "reps": 1, "lapses": 0, "due_at": "2026-05-01T00:00:00"}, True),
+        ({"due": None, "reps": 1, "lapses": 0, "due_at": "2026-07-01T00:00:00+00:00"}, False),
+        # Safe integer coercion for string and malformed reps/lapses
+        ({"reps": "2", "lapses": "0", "due_at": "2026-05-01T00:00:00+00:00"}, True),
+        ({"reps": "0", "lapses": "1", "due_at": "2026-05-01T00:00:00+00:00"}, True),
+        ({"reps": "bad", "lapses": None, "due_at": "2026-05-01T00:00:00+00:00"}, False),
+        ({"reps": -1, "lapses": 0, "due_at": "2026-05-01T00:00:00+00:00"}, False),
+    ]
+    for row, expected in cases:
+        assert vocab.is_card_due(row, now) is expected
+        assert vocab._is_card_due(row, now) is expected
+        assert _is_card_due(row, now) is expected
+
 

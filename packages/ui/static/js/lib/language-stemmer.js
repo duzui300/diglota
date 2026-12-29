@@ -1,4 +1,8 @@
-import { fold } from './dom.js';
+import {
+  applyReplacements,
+  foldOrthographyUnit,
+  normalizeApostrophes,
+} from './language-orthography.js';
 import { getLanguagePair, minStemLength } from './language-state.js';
 import {
   KANJI_CHAR_RE,
@@ -57,9 +61,9 @@ function normalizeForStem(cleaned, rules, profile) {
   if (useNfkc) {
     text = cleaned.normalize('NFKC').toLowerCase();
   } else if (mode === 'nfc') {
-    text = cleaned.normalize('NFC').toLowerCase().replace(/’/g, "'");
+    text = normalizeApostrophes(cleaned.normalize('NFC').toLowerCase());
   } else {
-    text = fold(cleaned).replace(/’/g, "'");
+    text = foldOrthographyUnit(cleaned);
   }
   return { text, useNfkc };
 }
@@ -69,17 +73,6 @@ function intRule(value, defaultValue) {
     return Math.trunc(value);
   }
   return defaultValue;
-}
-
-function applyReplacements(text, pairs) {
-  if (!Array.isArray(pairs)) return text;
-  let out = text;
-  for (const pair of pairs) {
-    if (Array.isArray(pair) && pair.length === 2 && pair[0]) {
-      out = out.split(String(pair[0])).join(String(pair[1]));
-    }
-  }
-  return out;
 }
 
 function stripProclitics(text, rules, minStem = 1) {
@@ -165,10 +158,7 @@ function stripHangulDictionaryEnding(text, rules) {
     : '';
   if (!dictEnding || !text.endsWith(dictEnding)) return null;
   const candidate = text.slice(0, -dictEnding.length);
-  if (candidate.length >= 2 || (candidate.length === 1 && hasHangulJongseong(candidate[0]))) {
-    return candidate;
-  }
-  return null;
+  return candidate || null;
 }
 
 function stripHangulCompoundParticle(text, rules) {

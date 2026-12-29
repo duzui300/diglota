@@ -68,7 +68,10 @@ describe('Wave 10E: popup.html ARIA & options.html markup invariants', () => {
     assert.match(html, /<button type="submit" class="btn primary" id="btn-save">/);
     assert.doesNotMatch(html, /id="ext-id"[^>]*aria-labelledby=/);
     assert.match(html, /id="btn-copy-id">Copy extension ID<\/button>/);
-    assert.match(html, /id="copy-status-msg"[^>]*role="status"/);
+    assert.match(html, /id="copy-status-msg"/);
+    assert.doesNotMatch(html, /id="copy-status-msg"[^>]*role="status"/);
+    assert.match(html, /id="live-polite"[^>]*role="status"[^>]*aria-live="polite"/);
+    assert.match(html, /id="live-assertive"[^>]*role="alert"[^>]*aria-live="assertive"/);
     assert.match(html, /per-profile UUID/i);
   });
 
@@ -83,7 +86,7 @@ describe('Wave 10E: popup.html ARIA & options.html markup invariants', () => {
     const fcIdx = html.indexOf('@media (forced-colors: active)');
     assert.ok(fcIdx >= 0, 'options.html must define @media (forced-colors: active)');
     const fcBlock = html.slice(fcIdx, html.indexOf('</style>', fcIdx));
-    assert.match(fcBlock, /\.btn\.primary\s*\{[^}]*background:\s*Highlight;[^}]*color:\s*HighlightText;[^}]*forced-color-adjust:\s*none;/s);
+    assert.doesNotMatch(fcBlock, /\.btn\.primary\s*\{/);
     assert.match(fcBlock, /\.card,\s*code\.id-box,\s*\.diag-item\s*\{[^}]*border-color:\s*CanvasText;/s);
     assert.match(fcBlock, /\.field input\[aria-invalid="true"\]\s*\{[^}]*border-color:\s*Mark;/s);
     assert.match(fcBlock, /\.diag-badge\.err\s*\{[^}]*Mark/s);
@@ -477,8 +480,9 @@ byId.get('btn-switch-edit').focus();
 await byId.get('btn-switch-edit').trigger('click');
 assert.equal(document.activeElement, byId.get('clip-text'), 'Switching from capture-error to edit must focus #clip-text');
 
-// 5. Failed /api/import/options renders inline role="alert" + Retry button, and clicking Retry recovers
-assert.match(byId.get('weave-controls-host').innerHTML, /role="alert"/);
+// 5. Failed /api/import/options renders error box without inline role="alert" (announces via #live-assertive) + Retry button, and clicking Retry recovers
+assert.doesNotMatch(byId.get('weave-controls-host').innerHTML, /role="alert"/);
+assert.match(byId.get('weave-controls-host').innerHTML, /Could not load weave options from Diglota\./);
 assert.ok(byId.get('btn-retry-options'), 'Retry button must render on options failure');
 await byId.get('btn-retry-options').trigger('click');
 await new Promise((r) => setTimeout(r, 30));

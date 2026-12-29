@@ -28,6 +28,17 @@ def _normalize_suffixes(suffixes: tuple[str, ...]) -> tuple[tuple[str, ...], tup
     return raw, folded
 
 
+def _exclusive_suffixes(
+    raw: tuple[str, ...],
+    folded: tuple[str, ...],
+    excluded: frozenset[str],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    return (
+        tuple(s for s in raw if fold_text(s) not in excluded),
+        _exclusive_tuple(folded, excluded),
+    )
+
+
 def _accent_score(
     word: str,
     target_only: frozenset[str],
@@ -97,6 +108,9 @@ class SameScriptHMMSegmenter:
         norm_base_proc = _normalize_proclitics(self.base_proclitics)
         raw_t_suf, folded_t_suf = _normalize_suffixes(self.target_suffixes)
         raw_b_suf, folded_b_suf = _normalize_suffixes(self.base_suffixes)
+        shared_suffixes = frozenset(folded_t_suf) & frozenset(folded_b_suf)
+        raw_t_suf, folded_t_suf = _exclusive_suffixes(raw_t_suf, folded_t_suf, shared_suffixes)
+        raw_b_suf, folded_b_suf = _exclusive_suffixes(raw_b_suf, folded_b_suf, shared_suffixes)
 
         object.__setattr__(self, "_folded_base", folded_base)
         object.__setattr__(self, "_folded_target", folded_target)

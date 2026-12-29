@@ -7,12 +7,12 @@ import {
   activeReadingAids,
   getLanguagePair,
   isRegisteredReadingAid,
+  registeredReadingAids,
   resolveLanguagePair,
+  resolveReadingAidMeta,
 } from './language.js';
+import { compileReadingAidRegex } from './language-reading-aids.js';
 
-const KANA_RE = /[\u3040-\u309f\u30a0-\u30ff]/;
-const HANGUL_RE = /[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]/;
-const CJK_IDEOGRAPH_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
 const LATIN_RE = /\p{Script=Latin}/u;
 
 function isKnownAidId(value) {
@@ -47,48 +47,74 @@ function parseMarkdownAidOptions(options) {
   return { pair: null, aidKind: '' };
 }
 
+function scoreRubyAidMatch(rawAid, baseText, aidText) {
+  const aid = resolveReadingAidMeta(rawAid, rawAid?.role, rawAid?.lang);
+  const aidRe = compileReadingAidRegex(aid?.aid_script_pattern);
+  const baseRe = compileReadingAidRegex(aid?.base_script_pattern);
+  const aidMatches = aidRe ? aidRe.test(aidText) : false;
+  const baseMatches = baseRe ? baseRe.test(baseText) : false;
+  if (aidRe && baseRe) return aidMatches && baseMatches ? 2 : 0;
+  if (aidRe) return aidMatches ? 1 : 0;
+  if (baseRe) return baseMatches ? 1 : 0;
+  return 0;
+}
+
 export function resolveRubyAidKind(baseText, aidText, options = null) {
   const { pair, aidKind } = parseMarkdownAidOptions(options);
   if (aidKind) return aidKind;
-  const rubyIds = pair
-    ? [...new Set(activeReadingAids(pair).filter((a) => a.kind === 'ruby').map((a) => a.id))]
+  const pairRubyAids = pair
+    ? activeReadingAids(pair).filter((a) => a.kind === 'ruby')
     : [];
-  if (rubyIds.length === 1) return rubyIds[0];
+  const uniquePairIds = [...new Set(pairRubyAids.map((a) => a.id))];
+  if (uniquePairIds.length === 1) return uniquePairIds[0];
 
   const base = String(baseText || '');
   const aid = String(aidText || '');
-  if (KANA_RE.test(aid) && (!rubyIds.length || rubyIds.includes('furigana'))) return 'furigana';
-  if (HANGUL_RE.test(base) && CJK_IDEOGRAPH_RE.test(aid) && (!rubyIds.length || rubyIds.includes('hanja'))) {
-    return 'hanja';
+  const candidates = pairRubyAids.length
+    ? pairRubyAids
+    : registeredReadingAids({ kinds: ['ruby'] });
+
+  let bestId = '';
+  let bestScore = 0;
+  for (const candidate of candidates) {
+    const score = scoreRubyAidMatch(candidate, base, aid);
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = candidate.id;
+    }
   }
-  if (LATIN_RE.test(aid) && (rubyIds.includes('pinyin') || (!rubyIds.length && CJK_IDEOGRAPH_RE.test(base)))) {
-    return 'pinyin';
-  }
-  return rubyIds[0] || 'ruby';
+  return bestId || uniquePairIds[0] || 'ruby';
 }
 
 export function resolveReadingAidKind(readingText, pair = null) {
   const resolvedPair = pair ? resolveLanguagePair(pair, { fallback: null }) : getLanguagePair();
-  const activeAids = resolvedPair ? activeReadingAids(resolvedPair) : [];
+  const activeAids = (resolvedPair ? activeReadingAids(resolvedPair) : [])
+    .map((a) => resolveReadingAidMeta(a, a.role, a.lang))
+    .filter(Boolean);
   const targetReadingAid = activeAids.find(
-    (a) => (a.kind === 'ruby' || a.kind === 'inline') && a.role !== 'base' && a.id !== 'hanja',
+    (a) => (a.kind === 'ruby' || a.kind === 'inline')
+      && a.role !== 'base'
+      && (a.card_field || 'reading') === 'reading',
   );
   if (targetReadingAid) return targetReadingAid.id;
 
   const text = String(readingText || '');
-  if (KANA_RE.test(text)) return 'furigana';
-  if (LATIN_RE.test(text)) {
-    const targetScript = String(resolvedPair?.target?.script || '').toLowerCase();
-    const targetCode = String(resolvedPair?.target?.code || '').toLowerCase();
-    if (
-      activeAids.some((a) => a.id === 'pinyin')
-      || targetScript === 'cjk'
-      || targetCode === 'zh'
-    ) {
-      return 'pinyin';
-    }
-    return 'reading';
+  if (!text) return 'ruby';
+
+  const isLatin = LATIN_RE.test(text);
+  const candidates = activeAids.length
+    ? activeAids
+    : registeredReadingAids({ kinds: ['ruby', 'inline'] })
+      .map((a) => resolveReadingAidMeta(a))
+      .filter(Boolean);
+  for (const candidate of candidates) {
+    if ((candidate.card_field || 'reading') !== 'reading') continue;
+    const aidRe = compileReadingAidRegex(candidate.aid_script_pattern);
+    if (!aidRe || !aidRe.test(text)) continue;
+    if (isLatin && !activeAids.some((a) => a.id === candidate.id)) continue;
+    return candidate.id;
   }
+  if (isLatin) return 'reading';
   return 'ruby';
 }
 

@@ -33,15 +33,27 @@ def collect_rule_group_cues(arg1: str, arg2: str, groups: tuple[RuleGroup, ...])
 
 
 def format_note_cues(cues: list[str], *, max_words: int = DEFAULT_MAX_NOTE_WORDS) -> str | None:
-    """Join cues with ``; ``, capitalize, and strictly enforce the word cap."""
-    note = "; ".join(cues)
-    if not note:
+    """Join whole cues with ``; ``, capitalize, and enforce the word cap without mid-clause cuts."""
+    selected: list[str] = []
+    word_count = 0
+    for raw_cue in cues:
+        cue = raw_cue.strip()
+        if not cue:
+            continue
+        words = cue.split()
+        if not selected and len(words) > max_words:
+            sliced = " ".join(words[:max_words]).rstrip(";,")
+            if sliced:
+                selected.append(sliced)
+            break
+        if word_count + len(words) > max_words:
+            break
+        selected.append(cue)
+        word_count += len(words)
+    if not selected:
         return None
-    note = note[0].upper() + note[1:]
-    parts = note.split()
-    if len(parts) > max_words:
-        note = " ".join(parts[:max_words]).rstrip(";,")
-    return note
+    note = "; ".join(selected)
+    return note[0].upper() + note[1:]
 
 
 def prepare_ipa_note_inputs(

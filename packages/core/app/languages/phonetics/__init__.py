@@ -7,6 +7,7 @@ Provides:
   ``italian_to_ipa`` (``it``), ``portuguese_to_ipa`` (``pt``), and
   ``russian_to_ipa`` (``ru``).
 - ``arabic_transliterate(text)``: deterministic Latin transliteration for Arabic.
+- ``korean_romanize(text)``: deterministic Revised Romanization for Korean Hangul.
 - ``deterministic_ipa(text, lang_code)``: registry-based dispatcher returning
   normalized ``/.../`` IPA for supported languages
   (``es``, ``fr``, ``de``, ``en``, ``it``, ``pt``, ``ru``).
@@ -36,6 +37,7 @@ from .fr_notes import french_pronunciation_note
 from .ipa import _VALID_IPA_RE, _is_valid_ipa_char, normalize_ipa
 from .it import italian_to_ipa
 from .it_notes import italian_pronunciation_note
+from .ko import korean_has_hangul, korean_reading_aid, korean_romanize
 from .pt import portuguese_to_ipa
 from .pt_notes import portuguese_pronunciation_note
 from .ru import russian_to_ipa
@@ -154,6 +156,9 @@ __all__ = [
     "has_deterministic_ipa",
     "italian_pronunciation_note",
     "italian_to_ipa",
+    "korean_has_hangul",
+    "korean_reading_aid",
+    "korean_romanize",
     "normalize_ipa",
     "portuguese_pronunciation_note",
     "portuguese_to_ipa",

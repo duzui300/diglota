@@ -78,3 +78,13 @@ export function isFocusWithin(doc, container) {
   if (!active) return false;
   return active === container || (typeof container.contains === 'function' && container.contains(active));
 }
+
+export function isFocusLost(doc) {
+  if (!doc) return false;
+  const active = doc.activeElement;
+  if (!active || active === doc.body || active === doc.documentElement) return true;
+  if (active.isConnected === false) return true;
+  if (active.hidden) return true;
+  if (typeof active.closest === 'function' && active.closest('[hidden]')) return true;
+  return false;
+}

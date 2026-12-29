@@ -11,6 +11,7 @@ import { capSourceUrl, capText, capTitleHint } from './payload.js';
 import {
   ACTIONS,
   DEFAULT_SUBMIT_LABEL,
+  isFocusWithin,
   isWeaveReady,
   targetLabelFromStatus,
 } from './contracts.js';
@@ -103,26 +104,28 @@ export function createPopupSubmitController({
   function renderWeaveOptionsError(seq) {
     const host = query('#weave-controls-host');
     if (!host) return;
+    const errorMessage = 'Could not load weave options from Diglota.';
     host.innerHTML = `<div class="error-box">
-      <p role="alert">Could not load weave options from Diglota.</p>
+      <p>${errorMessage}</p>
       <div class="row" style="margin-top:8px">
         <button type="button" class="btn sm" id="btn-retry-options">Retry</button>
       </div>
     </div>`;
+    feedback.announceNow(errorMessage, { politeness: 'assertive' });
     const retryBtn = query('#btn-retry-options', host);
     if (!retryBtn) return;
     retryBtn.addEventListener('click', () => {
       const api = store.getApi();
       if (!api) return;
-      const retryHadFocus = Boolean(doc && doc.activeElement === retryBtn);
       runFocusPreservingAction(retryBtn, async () => {
         try {
           const options = await api('/api/import/options');
           if (seq !== store.getBootSeq()) return;
           store.setOptions(options);
+          const focusOnRetry = isFocusWithin(doc, retryBtn);
           if (options) {
             renderWeaveSection();
-            if (retryHadFocus) {
+            if (focusOnRetry) {
               const firstInteractive = query(
                 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
                 host,
@@ -131,13 +134,14 @@ export function createPopupSubmitController({
             }
           } else {
             renderWeaveOptionsError(seq);
-            if (retryHadFocus) query('#btn-retry-options', host)?.focus?.();
+            if (focusOnRetry) query('#btn-retry-options', host)?.focus?.();
           }
         } catch (err) {
           logWarn('popup', 'Retry loading import options failed', err);
           if (seq !== store.getBootSeq()) return;
+          const focusOnRetry = isFocusWithin(doc, retryBtn);
           renderWeaveOptionsError(seq);
-          if (retryHadFocus) query('#btn-retry-options', host)?.focus?.();
+          if (focusOnRetry) query('#btn-retry-options', host)?.focus?.();
         }
       });
     });
@@ -177,7 +181,6 @@ export function createPopupSubmitController({
     const body = buildSubmitBody();
     if (!body) return;
 
-    const submitHadFocus = feedback.isSubmitFocused();
     store.setSubmitting(true);
     feedback.setSubmitBusy();
 
@@ -212,9 +215,6 @@ export function createPopupSubmitController({
       feedback.resetSubmitAfterError({ label: DEFAULT_SUBMIT_LABEL });
       feedback.showSubmitError(err?.message || 'Failed to start weave.');
       updateSubmitEnabled();
-      if (submitHadFocus) {
-        feedback.focusSubmitIfEnabled();
-      }
       return;
     }
 
@@ -227,7 +227,6 @@ export function createPopupSubmitController({
         () => query('[data-job-cancel]'),
         () => query('#btn-open-library'),
       ],
-      { force: submitHadFocus },
     );
     const reduced = Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     query('#jobs-section')?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });

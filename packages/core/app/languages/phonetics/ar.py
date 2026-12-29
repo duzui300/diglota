@@ -74,23 +74,77 @@ def _extract_vowel(marks: frozenset[str]) -> str:
     return ""
 
 
-def _is_definite_article(clusters: list[Cluster], idx: int) -> bool:
-    """Return True when ``clusters[idx:idx+2]`` is a word-initial definite article ``ال``."""
+_AR_WORD_BOUNDARY_CHARS = frozenset(("(", "[", '"', "'", "«", "—", "-"))
+_AR_PROCLITICS = frozenset(("و", "ب", "ف", "ك"))
+_AR_STACKED_FIRST_PROCLITICS = frozenset(("و", "ف"))
+_AR_STACKED_SECOND_PROCLITICS = frozenset(("ب", "ك"))
+
+
+def _is_word_boundary(clusters: list[Cluster], idx: int) -> bool:
+    """Return True when ``idx`` is at the start of a word."""
+    if idx <= 0:
+        return True
+    prev_base = clusters[idx - 1][0]
+    return prev_base.isspace() or prev_base in _AR_WORD_BOUNDARY_CHARS
+
+
+def _is_proclitic_before_article(clusters: list[Cluster], idx: int) -> bool:
+    """Return True when ``clusters[idx]`` is preceded by a word-initial proclitic (و/ب/ف/ك)."""
+    if idx <= 0:
+        return False
+    prev_base, prev_marks = clusters[idx - 1]
+    if prev_base not in _AR_PROCLITICS or _SHADDA in prev_marks or _SUKUN in prev_marks:
+        return False
+    if _is_word_boundary(clusters, idx - 1):
+        return True
+    # Also support stacked proclitics like وَبِالْ... / فَبِالْ... / وَكَالْ...
+    if idx >= 2 and prev_base in _AR_STACKED_SECOND_PROCLITICS:
+        prev2_base, prev2_marks = clusters[idx - 2]
+        if (
+            prev2_base in _AR_STACKED_FIRST_PROCLITICS
+            and _SHADDA not in prev2_marks
+            and _SUKUN not in prev2_marks
+            and _is_word_boundary(clusters, idx - 2)
+        ):
+            return True
+    return False
+
+
+def _definite_article_kind(clusters: list[Cluster], idx: int) -> str | None:
+    """Return ``'initial'``, ``'proclitic'``, or ``None`` for ``clusters[idx:idx+2]``."""
     if idx + 2 >= len(clusters):
-        return False
-    prev_base = clusters[idx - 1][0] if idx > 0 else " "
-    if not (prev_base.isspace() or prev_base in ("(", "[", '"', "'", "«", "—", "-")):
-        return False
+        return None
+    if _is_word_boundary(clusters, idx):
+        kind = "initial"
+    elif _is_proclitic_before_article(clusters, idx):
+        kind = "proclitic"
+    else:
+        return None
     alif_base, alif_marks = clusters[idx]
     lam_base, lam_marks = clusters[idx + 1]
     nxt_base, _ = clusters[idx + 2]
     if alif_base not in ("ا", "ٱ") or lam_base != "ل" or nxt_base not in _AR_CONSONANTS:
-        return False
+        return None
     if _SHADDA in alif_marks or _SHADDA in lam_marks:
-        return False
+        return None
+    if kind == "proclitic" and _extract_vowel(alif_marks):
+        return None
     if _extract_vowel(lam_marks):
-        return False
-    return True
+        return None
+    return kind
+
+
+def _is_definite_article(clusters: list[Cluster], idx: int) -> bool:
+    """Return True when ``clusters[idx:idx+2]`` is a definite article ``ال``."""
+    return _definite_article_kind(clusters, idx) is not None
+
+
+def _is_alif_initial_or_post_article(out: list[str]) -> bool:
+    """Return True when the current output position is word-initial or right after ``al-``."""
+    if not out:
+        return True
+    last = out[-1]
+    return last.isspace() or last.endswith("-") or last in _AR_WORD_BOUNDARY_CHARS
 
 
 def _emit_alif(marks: frozenset[str], out: list[str], prev_had_fathatan: bool) -> None:
@@ -107,6 +161,9 @@ def _emit_alif(marks: frozenset[str], out: list[str], prev_had_fathatan: bool) -
             return
         if out and out[-1] == "a":
             out[-1] = "ā"
+            return
+        if _is_alif_initial_or_post_article(out):
+            out.append("a")
             return
         out.append("ā")
         return
@@ -128,7 +185,7 @@ def _emit_alif_maqsura(vowel: str, has_shadda: bool, out: list[str]) -> None:
 def _emit_ta_marbuta(vowel: str, out: list[str]) -> None:
     if vowel:
         out.extend(("t", vowel))
-    elif out and out[-1] == "a":
+    elif out and out[-1] in ("a", "ā"):
         out.append("h")
     else:
         out.append("a")
@@ -177,6 +234,17 @@ def _emit_ar_consonant(
         out.append(vowel)
 
 
+def _emit_definite_article(article_kind: str, nxt_base: str, out: list[str]) -> bool:
+    """Emit transliteration for definite article ``ال`` and return whether to skip next shadda."""
+    elided = article_kind == "proclitic" and bool(out) and out[-1] in ("a", "i", "u")
+    prefix = "-" if elided else ("-a" if article_kind == "proclitic" else "a")
+    if nxt_base in _SUN_LETTERS:
+        out.append(f"{prefix}{_AR_CONSONANTS[nxt_base]}-")
+        return True
+    out.append(f"{prefix}l-")
+    return False
+
+
 def arabic_transliterate(text: str | None) -> str | None:
     """Deterministic DIN/ALA-LC-style Latin transliteration for Arabic reading aids.
 
@@ -197,14 +265,9 @@ def arabic_transliterate(text: str | None) -> str | None:
 
     while i < n:
         base, marks = clusters[i]
-        if _is_definite_article(clusters, i):
-            nxt_base = clusters[i + 2][0]
-            if nxt_base in _SUN_LETTERS:
-                out.append(f"a{_AR_CONSONANTS[nxt_base]}-")
-                skip_next_shadda = True
-            else:
-                out.append("al-")
-                skip_next_shadda = False
+        article_kind = _definite_article_kind(clusters, i)
+        if article_kind is not None:
+            skip_next_shadda = _emit_definite_article(article_kind, clusters[i + 2][0], out)
             prev_had_fathatan = False
             i += 2
             continue

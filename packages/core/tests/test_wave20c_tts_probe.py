@@ -13,7 +13,13 @@ from app.api import create_app
 from app.api.schemas.tts import TTSVoicesResponse
 from app.config import Settings
 from app.runtime import App
-from app.tts import clear_remote_voices_cache, resolve_voice
+from app.tts import (
+    TTSResult,
+    clear_remote_voices_cache,
+    default_model_for_provider,
+    resolve_voice,
+    sample_sentence_for,
+)
 from app.tts.voices import RemoteVoicesProbe
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -293,3 +299,233 @@ def test_resolve_voice_and_schema_support_flat_and_provider_scoped_tts_voices(tm
     assert flat_resp.saved_voices["en-es"] == {"target": "nova"}
     scoped_resp = TTSVoicesResponse(**base_fields, saved_voices=scoped_payload)
     assert scoped_resp.saved_voices["openai"] == {"en-es": {"target": "nova", "base": "alloy"}}
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected_model"),
+    [
+        ("browser", ""),
+        ("browser_neural", "onnx-community/Kokoro-82M-v1.0-ONNX"),
+        ("kokoro", "kokoro"),
+        ("openedai", "tts-1"),
+        ("openai", "tts-1"),
+        ("openai_compat", "tts-1"),
+        ("  KOKORO  ", "kokoro"),
+        ("custom_unknown", "tts-1"),
+    ],
+)
+def test_default_model_for_provider(provider: str, expected_model: str):
+    assert default_model_for_provider(provider) == expected_model
+
+
+@pytest.mark.parametrize("saved_provider", ["browser_neural", "browser"])
+@pytest.mark.parametrize(
+    ("target_provider", "base_url", "api_key", "expected_model"),
+    [
+        ("kokoro", "http://localhost:8880/v1", "", "kokoro"),
+        ("openedai", "http://localhost:8000/v1", "", "tts-1"),
+        ("openai", "https://api.openai.com/v1", "sk-probe-key", "tts-1"),
+        ("openai_compat", "http://localhost:9000/v1", "", "tts-1"),
+    ],
+)
+def test_probe_cross_provider_uses_target_preset_default_model(
+    tmp_path: Path,
+    saved_provider: str,
+    target_provider: str,
+    base_url: str,
+    api_key: str,
+    expected_model: str,
+):
+    client, _ = _make_client(tmp_path, tts_provider=saved_provider)
+
+    def fake_probe(**kwargs):
+        return RemoteVoicesProbe(
+            voices=[{"id": "af_heart", "name": "Heart", "lang": "en"}],
+            reachable=True,
+            error=None,
+            fallback_used=False,
+            latency_ms=12,
+        )
+
+    with mock.patch("app.api.routes.tts.probe_remote_voices", side_effect=fake_probe):
+        res = client.post(
+            "/api/tts/voices/probe",
+            json={
+                "provider": target_provider,
+                "base_url": base_url,
+                "api_key": api_key,
+                "refresh": True,
+            },
+            headers=CSRF_HEADERS,
+        )
+
+    assert res.status_code == 200
+    data = res.json()
+    assert data["provider"] == target_provider
+    assert data["model"] == expected_model
+
+
+def test_probe_same_provider_retains_custom_saved_model(tmp_path: Path):
+    client, _ = _make_client(
+        tmp_path,
+        tts_provider="openai",
+        tts_base_url="https://api.openai.com/v1",
+        tts_api_key="sk-saved-key",
+        tts_model="gpt-4o-mini-tts",
+    )
+
+    def fake_probe(**kwargs):
+        return RemoteVoicesProbe(
+            voices=[{"id": "alloy", "name": "Alloy", "lang": "en"}],
+            reachable=True,
+            error=None,
+            fallback_used=False,
+            latency_ms=15,
+        )
+
+    with mock.patch("app.api.routes.tts.probe_remote_voices", side_effect=fake_probe):
+        res = client.post(
+            "/api/tts/voices/probe",
+            json={"provider": "openai", "refresh": True},
+            headers=CSRF_HEADERS,
+        )
+
+    assert res.status_code == 200
+    assert res.json()["model"] == "gpt-4o-mini-tts"
+
+
+@pytest.mark.parametrize("saved_provider", ["browser_neural", "browser"])
+@pytest.mark.parametrize(
+    ("target_provider", "base_url", "api_key", "expected_model"),
+    [
+        ("kokoro", "http://localhost:8880/v1", "", "kokoro"),
+        ("openedai", "http://localhost:8000/v1", "", "tts-1"),
+        ("openai", "https://api.openai.com/v1", "sk-test-key", "tts-1"),
+        ("openai_compat", "http://localhost:9000/v1", "", "tts-1"),
+    ],
+)
+def test_tts_test_cross_provider_uses_target_preset_default_model(
+    tmp_path: Path,
+    saved_provider: str,
+    target_provider: str,
+    base_url: str,
+    api_key: str,
+    expected_model: str,
+):
+    client, _ = _make_client(tmp_path, tts_provider=saved_provider)
+    captured: list[dict[str, object]] = []
+
+    def fake_synthesize(**kwargs):
+        captured.append(kwargs)
+        return TTSResult(audio=b"ID3fake", content_type="audio/mpeg", cached=False, cache_key="k")
+
+    with (
+        mock.patch("app.api.routes.tts.synthesize_speech", side_effect=fake_synthesize),
+        mock.patch("app.api.routes.tts._load_auto_remote_voices", return_value=None),
+    ):
+        res = client.post(
+            "/api/tts/test",
+            json={
+                "provider": target_provider,
+                "base_url": base_url,
+                "api_key": api_key,
+                "model": "",
+                "lang": "en",
+            },
+            headers=CSRF_HEADERS,
+        )
+
+    assert res.status_code == 200
+    assert len(captured) == 1
+    assert captured[0]["model"] == expected_model
+
+
+def test_tts_test_cross_provider_preserves_explicit_model_override(tmp_path: Path):
+    client, _ = _make_client(tmp_path, tts_provider="browser_neural")
+    captured: list[dict[str, object]] = []
+
+    def fake_synthesize(**kwargs):
+        captured.append(kwargs)
+        return TTSResult(audio=b"ID3fake", content_type="audio/mpeg", cached=False, cache_key="k")
+
+    with (
+        mock.patch("app.api.routes.tts.synthesize_speech", side_effect=fake_synthesize),
+        mock.patch("app.api.routes.tts._load_auto_remote_voices", return_value=None),
+    ):
+        res = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "openai",
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "sk-test-key",
+                "model": "tts-1-hd",
+                "lang": "en",
+            },
+            headers=CSRF_HEADERS,
+        )
+
+    assert res.status_code == 200
+    assert len(captured) == 1
+    assert captured[0]["model"] == "tts-1-hd"
+
+
+def test_tts_test_same_provider_retains_custom_saved_model(tmp_path: Path):
+    client, _ = _make_client(
+        tmp_path,
+        tts_provider="openai",
+        tts_base_url="https://api.openai.com/v1",
+        tts_api_key="sk-saved-key",
+        tts_model="gpt-4o-mini-tts",
+    )
+    captured: list[dict[str, object]] = []
+
+    def fake_synthesize(**kwargs):
+        captured.append(kwargs)
+        return TTSResult(audio=b"ID3fake", content_type="audio/mpeg", cached=False, cache_key="k")
+
+    with (
+        mock.patch("app.api.routes.tts.synthesize_speech", side_effect=fake_synthesize),
+        mock.patch("app.api.routes.tts._load_auto_remote_voices", return_value=None),
+    ):
+        res = client.post(
+            "/api/tts/test",
+            json={"provider": "openai", "lang": "en"},
+            headers=CSRF_HEADERS,
+        )
+
+    assert res.status_code == 200
+    assert len(captured) == 1
+    assert captured[0]["model"] == "gpt-4o-mini-tts"
+
+
+def test_sample_sentence_for_hindi_and_tts_test_default_text(tmp_path: Path):
+    expected_hi = "नमस्ते, यह आपके द्विभाषी पठन सत्र के लिए एक आवाज़ नमूना है।"
+    assert sample_sentence_for("hi") == expected_hi
+    assert sample_sentence_for("hi-IN") == expected_hi
+
+    client, _ = _make_client(tmp_path, tts_provider="browser_neural")
+    captured: list[dict[str, object]] = []
+
+    def fake_synthesize(**kwargs):
+        captured.append(kwargs)
+        return TTSResult(audio=b"ID3fake", content_type="audio/mpeg", cached=False, cache_key="k")
+
+    with (
+        mock.patch("app.api.routes.tts.synthesize_speech", side_effect=fake_synthesize),
+        mock.patch("app.api.routes.tts._load_auto_remote_voices", return_value=None),
+    ):
+        res = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "kokoro",
+                "base_url": "http://localhost:8880/v1",
+                "lang": "hi-IN",
+            },
+            headers=CSRF_HEADERS,
+        )
+
+    assert res.status_code == 200
+    assert len(captured) == 1
+    assert captured[0]["model"] == "kokoro"
+    assert captured[0]["text"] == expected_hi
+

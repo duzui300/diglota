@@ -53,7 +53,7 @@ from .models import (
     log,
     resolve_weave_context,
 )
-from .pipeline import _resolve_import_source, import_article
+from .pipeline import import_article
 from .prompts import _weave_prompt, build_anchors, choose_focus_vocabulary
 from .scoring import (
     _is_quote_heavy,
@@ -62,6 +62,12 @@ from .scoring import (
     _ratio_of,
     _sentence_count,
     _spread,
+)
+from .sources import (
+    ExtractedSource,
+    _resolve_import_source,
+    extract_import_source,
+    resolve_import_source,
 )
 from .weave import weave_chunk
 
@@ -77,6 +83,7 @@ __all__ = [
     "TARGET_RATIO",
     "_INLINE_GLOSS_RE",
     "ArticleImportError",
+    "ExtractedSource",
     "FetchError",
     "HtmlSource",
     "ImportError_",
@@ -118,11 +125,13 @@ __all__ = [
     "choose_focus_vocabulary",
     "count_source_units",
     "extract_article",
+    "extract_import_source",
     "fetch_url",
     "focus_cache_key",
     "import_article",
     "level_for",
     "log",
+    "resolve_import_source",
     "resolve_weave_context",
     "slugify",
     "weave_cache_key",

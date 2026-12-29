@@ -2,7 +2,7 @@
  * Two-step destructive confirmation helper for UI action buttons.
  */
 
-import { announce } from './dom.js';
+import { announce, isImeComposing } from './dom.js';
 
 /**
  * Bind a two-step destructive confirmation to a button without an auto-disarm timer.
@@ -48,7 +48,7 @@ export function bindConfirmAction(button, {
   };
 
   const onDocKeydown = (event) => {
-    if (event.key !== 'Escape') return;
+    if (isImeComposing(event) || event.key !== 'Escape') return;
     if (button.isConnected === false || button.dataset?.armed !== '1') {
       unbindDoc();
       return;

@@ -2,7 +2,18 @@
  * Canonical pure text helpers shared by the web UI and browser extension.
  */
 
-const CJK_HANGUL_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g;
+const UNSPACED_SCRIPT_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu;
+const UNSPACED_SCRIPT_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+let cachedWordSegmenter = undefined;
+
+function getSelectionWordSegmenter() {
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
+  if (cachedWordSegmenter === undefined) {
+    cachedWordSegmenter = new Intl.Segmenter('und', { granularity: 'word' });
+  }
+  return cachedWordSegmenter;
+}
 
 /**
  * Normalize a BCP-47 language tag (e.g. "es-MX", "pt_BR") to its lowercase
@@ -15,7 +26,7 @@ export function primaryLangSubtag(tag) {
 
 /**
  * Estimate word count for a user text selection across spaced scripts and
- * unspaced CJK/Hangul prose.
+ * unspaced CJK, Hangul, and Southeast Asian scripts.
  */
 export function countSelectionWords(text) {
   const trimmed = String(text || '').trim();
@@ -24,8 +35,18 @@ export function countSelectionWords(text) {
   if (spaced.length === 1 && spaced[0].length >= 1000) {
     return Math.floor(spaced[0].length / 5);
   }
-  const cjk = (trimmed.match(CJK_HANGUL_CHAR_RE) || []).length;
-  return Math.max(spaced.length, Math.floor(cjk / 2));
+  if (UNSPACED_SCRIPT_RUN_RE.test(trimmed)) {
+    const seg = getSelectionWordSegmenter();
+    if (seg) {
+      let count = 0;
+      for (const part of seg.segment(trimmed)) {
+        if (part.isWordLike) count += 1;
+      }
+      return Math.max(spaced.length, count);
+    }
+  }
+  const unspaced = (trimmed.match(UNSPACED_SCRIPT_CHAR_RE) || []).length;
+  return Math.max(spaced.length, Math.floor(unspaced / 2));
 }
 
 /**

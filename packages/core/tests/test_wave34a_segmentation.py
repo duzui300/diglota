@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -10,8 +12,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.diglot import parse_article, parse_spans
-from app.languages import BUILTIN_PROFILES, get_pair
-from app.languages.builder import SAME_SCRIPT_AMBIGUOUS_WORDS
+from app.languages import BUILTIN_PROFILES, SameScriptHMMSegmenter, get_pair
+from app.languages.builder import (
+    FR_SUFFIXES_FOR_EN,
+    SAME_SCRIPT_AMBIGUOUS_WORDS,
+    SAME_SCRIPT_SUFFIX_OVERRIDES,
+)
 from app.languages.text import fold_text
 
 # ------------------------------------------------------------------ Part 1 --
@@ -281,3 +287,128 @@ def test_han_overlap_fallback_works_without_sqlite_lexicons(
         ("ja", "喫茶店で"),
         ("zh", "喝杯热茶。"),
     ]
+
+
+# ------------------------------------------------------------------ Part 3 --
+
+
+@pytest.mark.parametrize(
+    ("pair_id", "word"),
+    [
+        ("es-it", "lentamente"),
+        ("it-es", "lentamente"),
+        ("es-pt", "lentamente"),
+        ("pt-es", "lentamente"),
+        ("it-pt", "lentamente"),
+        ("pt-it", "lentamente"),
+        ("es-pt", "ciudades"),
+        ("pt-es", "cidades"),
+        ("it-pt", "bellissimo"),
+        ("pt-it", "belissimo"),
+    ],
+)
+def test_romance_shared_suffix_words_score_neutral(pair_id: str, word: str) -> None:
+    assert get_pair(pair_id).segmenter.word_score(word) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("pair_id", "sentence"),
+    [
+        ("es-it", "Ella camina lentamente por la calle hoy."),
+        ("it-es", "Lei cammina lentamente per la strada oggi."),
+        ("es-pt", "Ella camina lentamente por las ciudades hoy."),
+        ("pt-es", "Ela caminha lentamente pelas cidades hoje."),
+        ("it-pt", "Il giardino era bellissimo e camminava lentamente."),
+        ("pt-it", "O jardim era belissimo e caminhava lentamente."),
+    ],
+)
+def test_romance_pure_base_sentences_with_shared_suffixes_have_no_target_language(
+    pair_id: str,
+    sentence: str,
+) -> None:
+    assert get_pair(pair_id).segmenter.has_target_language(sentence) is False
+
+
+def test_same_script_segmenter_subtracts_shared_folded_suffixes_symmetrically() -> None:
+    seg = SameScriptHMMSegmenter(
+        base_code="it",
+        target_code="pt",
+        base_words=frozenset(),
+        target_words=frozenset(),
+        ambiguous_words=frozenset(),
+        target_accents=frozenset("ãç"),
+        base_accents=frozenset("ì"),
+        target_suffixes=("mente", "íssimo", "ção", "avam"),
+        base_suffixes=("mente", "issimo", "zione", "rebbero"),
+        word_re=re.compile(r"[A-Za-zÀ-ÿ]+"),
+    )
+    assert seg.word_score("lentamente") == 0.0
+    assert seg.word_score("bellissimo") == 0.0
+    assert seg.word_score("belissimo") == 0.0
+    assert seg.word_score("belíssimo") == 0.0
+    assert seg.word_score("falavam") == 0.9
+    assert seg.word_score("parlerebbero") == -0.5
+    assert seg.word_score("coração") == 2.5
+
+
+def test_language_exclusive_suffixes_and_accent_scoring_remain_intact() -> None:
+    # Accent-based scoring for Portuguese belíssimo still runs before suffix scoring.
+    assert get_pair("en-pt").segmenter.word_score("belíssimo") == 2.5
+    assert get_pair("fr-pt").segmenter.word_score("belíssimo") == 2.5
+
+    # Exclusive suffixes still score +0.9 for target and -0.5 for base.
+    assert get_pair("it-es").segmenter.word_score("hablaban") == 0.9
+    assert get_pair("es-it").segmenter.word_score("parlerebbero") == 0.9
+    assert get_pair("es-pt").segmenter.word_score("falavam") == 0.9
+    assert get_pair("en-fr").segmenter.word_score("classique") == 0.9
+    assert get_pair("en-fr").segmenter.word_score("parlaient") == 0.9
+    assert get_pair("en-fr").segmenter.word_score("qualité") == 2.5
+    assert get_pair("en-fr").segmenter.word_score("walking") == -0.5
+    assert get_pair("en-fr").segmenter.word_score("through") == -0.5
+    assert get_pair("en-fr").segmenter.word_score("kindness") == -0.5
+
+
+def test_en_fr_and_fr_en_cognate_suffixes_score_neutral() -> None:
+    assert SAME_SCRIPT_SUFFIX_OVERRIDES[("en", "fr")]["fr"] == FR_SUFFIXES_FOR_EN
+    for shared in ("tion", "tions", "ment", "ments"):
+        assert shared not in FR_SUFFIXES_FOR_EN
+
+    en_fr = get_pair("en-fr").segmenter
+    fr_en = get_pair("fr-en").segmenter
+
+    for word in ("station", "stations", "direction", "tradition", "moment", "moments", "environment"):
+        assert en_fr.word_score(word) == 0.0, f"en-fr scored {word!r} non-zero"
+        assert fr_en.word_score(word) == 0.0, f"fr-en scored {word!r} non-zero"
+
+    pure_en = "The station near the monument preserved the direction and tradition of the environment."
+    assert en_fr.has_target_language(pure_en) is False
+
+    mixed_en_fr = "We walked to the station pour voir les amis pendant le moment calme."
+    spans = _article_spans(mixed_en_fr, "en-fr")
+    base_text = "".join(text for lang, text in spans if lang == "en")
+    target_text = "".join(text for lang, text in spans if lang == "fr")
+    assert "station" in base_text, spans
+    assert "voir les amis pendant le moment calme" in target_text, spans
+
+
+def test_en_fr_lexicon_tion_and_ment_lemmas_score_neutral() -> None:
+    lexicon_path = Path(__file__).resolve().parents[3] / "lexicons" / "fr-en.db"
+    assert lexicon_path.is_file(), f"Missing lexicon: {lexicon_path}"
+
+    conn = sqlite3.connect(lexicon_path)
+    try:
+        rows = conn.execute("SELECT DISTINCT lemma FROM entries").fetchall()
+    finally:
+        conn.close()
+
+    en_fr = get_pair("en-fr").segmenter
+    tion_ment_lemmas = [
+        lemma.strip()
+        for (lemma,) in rows
+        if lemma
+        and " " not in lemma.strip()
+        and lemma.strip().lower().endswith(("tion", "tions", "ment", "ments"))
+    ]
+    assert len(tion_ment_lemmas) >= 27
+    offenders = [w for w in tion_ment_lemmas if en_fr.word_score(w) != 0.0]
+    assert offenders == []

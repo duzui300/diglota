@@ -1,12 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { extractPlainText } from '../../packages/ui/static/js/lib/dom.js';
+import { renderInlineAidHtml } from '../../packages/ui/static/js/lib/inline-aid.js';
 import {
   baseTextAttrs,
   contextTextAttrs,
   hydrateLanguage,
   isRegisteredReadingAid,
+  proseDirection,
   readingTextAttrs,
   registeredReadingAidIds,
   registeredReadingAids,
@@ -16,14 +21,16 @@ import {
 } from '../../packages/ui/static/js/lib/language.js';
 import { resolveReadingAidKind } from '../../packages/ui/static/js/lib/markdown.js';
 import { currentAdaptiveRubyKey } from '../../packages/ui/static/js/components/adaptive-prose.js';
+import { buildEntryBodyHtml } from '../../packages/ui/static/js/components/lookup-entry-view.js';
 import { syncShellPrefs } from '../../packages/ui/static/js/components/shell.js';
 import {
   defaultFocusItemHtml,
+  renderBlock,
   renderParagraph,
   renderRail,
   renderToc,
   sentenceContextAround,
-  stripArabicTashkeel,
+  stripInlineAid,
   targetWordsHtml,
 } from '../../packages/ui/static/js/views/reader/prose-renderer.js';
 import { cardEditAidFields, cardEditRowHtml, cardRowHtml, deckAidChipsHtml } from '../../packages/ui/static/js/views/cards.js';
@@ -59,6 +66,10 @@ const AR_PROFILE = {
       default_mode: 'adaptive',
       applies_to: 'target',
       modes: ['adaptive', 'all', 'off'],
+      strip_pattern: '[\\u064b-\\u065f\\u0670]',
+      card_field: 'reading',
+      card_label: 'Transliteration',
+      card_placeholder: 'Latin transliteration (e.g. kitāb)',
     },
   ],
 };
@@ -78,6 +89,12 @@ const JA_PROFILE = {
       default_mode: 'adaptive',
       applies_to: 'both',
       modes: ['adaptive', 'all', 'off'],
+      card_field: 'reading',
+      card_label: 'Reading (furigana)',
+      card_placeholder: 'Reading (hiragana, pinyin…)',
+      hydrate_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3005]',
+      split_trailing_okurigana: true,
+      aid_script_pattern: '[\\u3040-\\u309f\\u30a0-\\u30ff]',
     },
   ],
 };
@@ -143,12 +160,13 @@ describe('Data-driven reading-aid registry & RTL/bidi helpers', () => {
 describe('Inline Arabic tashkeel rendering, shell sync, and punctuation', () => {
   it('renders vocalized Arabic words with dual full/bare spans and leaves unvocalized words plain', () => {
     setLanguagePair(EN_AR);
-    assert.equal(stripArabicTashkeel('مَرْحَباً'), 'مرحبا');
+    assert.equal(stripInlineAid('مَرْحَباً', '[\\u064b-\\u065f\\u0670]'), 'مرحبا');
     const html = targetWordsHtml('مَرْحَباً مرحبا', null, null, EN_AR);
     assert.ok(html.includes('data-aid-kind="tashkeel"'));
     assert.ok(html.includes('data-vocalized="مَرْحَباً"'));
     assert.ok(html.includes('data-stripped="مرحبا"'));
-    assert.ok(html.includes('<span class="aid-inline-full">مَرْحَباً</span><span class="aid-inline-bare" aria-hidden="true">مرحبا</span>'));
+    assert.ok(html.includes('<span class="aid-inline-full">مَرْحَباً</span><span class="aid-inline-bare">مرحبا</span>'));
+    assert.equal(html.includes('aria-hidden="true"'), false);
     // Unvocalized word should not emit dual spans
     assert.ok(html.includes('data-word="مرحبا" tabindex="0" role="button">مرحبا</span>'));
   });
@@ -433,5 +451,73 @@ describe('Arabic LTR readings, bidi markup, and native TTS samples', () => {
     assert.ok(/[\u0400-\u04ff]/.test(TTS_SAMPLES.ru));
     assert.notEqual(TTS_SAMPLES.it, TTS_SAMPLES.en);
     assert.notEqual(TTS_SAMPLES.pt, TTS_SAMPLES.en);
+  });
+
+  it('unifies Arabic inline tashkeel markup across rails, lookup popover, and saved deck without aria-hidden', () => {
+    const AR_JA = { id: 'ar-ja', base: AR_PROFILE, target: JA_PROFILE, reading_aids: [] };
+    assert.equal(proseDirection('target', AR_EN), 'ltr');
+    assert.equal(proseDirection('bilingual', AR_EN), 'rtl');
+    assert.equal(proseDirection('fade', AR_EN), 'rtl');
+    assert.equal(proseDirection('target', AR_JA), 'ltr');
+    assert.equal(proseDirection('bilingual', AR_JA), 'rtl');
+    assert.equal(proseDirection('fade', AR_JA), 'rtl');
+    assert.equal(proseDirection('target', EN_AR), 'rtl');
+    assert.equal(proseDirection('bilingual', EN_AR), 'ltr');
+    assert.equal(proseDirection('fade', EN_AR), 'ltr');
+
+    setLanguagePair(EN_AR);
+    const inlineHtml = renderInlineAidHtml('كِتَابٌ', EN_AR);
+    assert.ok(inlineHtml.includes('class="aid-inline aid-tashkeel"'));
+    assert.ok(inlineHtml.includes('<span class="aid-inline-full">كِتَابٌ</span><span class="aid-inline-bare">كتاب</span>'));
+    assert.equal(inlineHtml.includes('aria-hidden="true"'), false);
+
+    // Focus vocab rail keeps canonical data-save-term while rendering toggleable tashkeel
+    const focusHtml = defaultFocusItemHtml({ es: 'كِتَابٌ', reading: 'kitāb', en: 'book' }, 'lang="ar" dir="rtl"', false, EN_AR);
+    assert.ok(focusHtml.includes('data-save-term="كِتَابٌ"'));
+    assert.ok(focusHtml.includes('<span class="aid-inline-full">كِتَابٌ</span><span class="aid-inline-bare">كتاب</span>'));
+    assert.equal(focusHtml.includes('aria-hidden="true"'), false);
+
+    // Recycled vocab rail
+    const railHtml = renderRail(
+      { slug: 'ar-1', blocks: [], vocab: [{ term: 'مَكْتَبَةٌ', reading: 'maktaba', gloss: 'library' }] },
+      EN_AR,
+    );
+    assert.ok(railHtml.includes('<span class="aid-inline-full">مَكْتَبَةٌ</span><span class="aid-inline-bare">مكتبة</span>'));
+
+    // Lookup popover example and related terms
+    const popHtml = buildEntryBodyHtml(
+      { gloss: 'book', reading: 'kitāb', example: 'قَرَأْتُ كِتَاباً', example_en: 'I read a book', related: ['مَكْتَبَةٌ'] },
+      false,
+      EN_AR,
+    );
+    assert.ok(popHtml.includes('popover-aid popover-reading aid-tashkeel'));
+    assert.ok(popHtml.includes('<span class="aid-inline-full">قَرَأْتُ كِتَاباً</span><span class="aid-inline-bare">قرأت كتابا</span>'));
+    assert.ok(popHtml.includes('<span class="aid-inline-full">مَكْتَبَةٌ</span><span class="aid-inline-bare">مكتبة</span>'));
+    assert.equal(popHtml.includes('aria-hidden="true"'), false);
+
+    // Saved deck card keeps canonical data-hear while rendering toggleable tashkeel
+    const rowHtml = cardRowHtml({ id: 1, term: 'كِتَابٌ', lemma: 'كِتَاب', reading: 'kitāb', gloss: 'book', stage: 'new' });
+    assert.ok(rowHtml.includes('data-hear="كِتَابٌ"'));
+    assert.ok(rowHtml.includes('<span class="aid-inline-full">كِتَابٌ</span><span class="aid-inline-bare">كتاب</span>'));
+
+    // Quote block renders as <blockquote> with sentence read-aloud controls
+    const quoteHtml = renderBlock(
+      { kind: 'quote', spans: [{ lang: 'ar', text: 'السَّلَامُ عَلَيْكُمْ.' }] },
+      3,
+      null,
+      null,
+      EN_AR,
+    );
+    assert.ok(quoteHtml.startsWith('<blockquote data-block="3">'));
+    assert.ok(quoteHtml.includes('class="sent-play"'));
+    assert.ok(quoteHtml.endsWith('</blockquote>'));
+
+    // style.css hides secondary chips under data-aid-inline="off" and styles .prose blockquote
+    const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const css = fs.readFileSync(path.join(rootDir, 'packages/ui/static/style.css'), 'utf8');
+    assert.ok(css.includes('body[data-aid-inline="off"] .reading-aid:not(.aid-ipa)'));
+    assert.ok(css.includes('body[data-aid-inline="off"] .popover-aid:not(.aid-ipa)'));
+    assert.ok(css.includes('body[data-aid-inline="off"] .deck-aid:not(.aid-ipa)'));
+    assert.ok(css.includes('.prose blockquote'));
   });
 });

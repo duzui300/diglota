@@ -5,7 +5,16 @@
  */
 
 import { escapeHtml } from './dom.js';
-import { getPreferOnlineBrowserVoices, normalizeLocaleTag } from './language.js';
+import {
+  baseCode,
+  baseName,
+  buildBrowserVoiceGroups,
+  getPreferOnlineBrowserVoices,
+  normalizeLocaleTag,
+  partitionVoicesFor,
+  targetCode,
+  targetName,
+} from './language.js';
 export { effectiveProviderForRole } from './speech-neural.js';
 
 const KOKORO_PROVIDER_IDS = new Set(['browser_neural', 'kokoro', 'kokoro_local']);
@@ -197,4 +206,94 @@ export function fillGroupedSelect(
     if (sel.dataset) sel.dataset.sig = nextSig;
   }
   sel.value = isUnknown && !allowUnknown ? '' : normalizedVal;
+}
+
+export function populateRoleVoiceSelect(
+  selectEl,
+  {
+    role = 'target',
+    pair = null,
+    provider = 'browser',
+    neuralVoices = [],
+    browserVoices = [],
+    selectedValue = '',
+    autoLabel = '',
+    browserAutoLabel: browserAutoLabelOpt = '',
+    neuralAutoLabel = '',
+    labelPrefix = '',
+    allowUnknown,
+    formatUnknownLabel = null,
+    preferOnline,
+  } = {},
+) {
+  const normalizedProvider = String(provider || 'browser').trim().toLowerCase() || 'browser';
+  const isBrowser = normalizedProvider === 'browser';
+  if (!selectEl) return { isBrowser, partitioned: null };
+
+  const isBase = role === 'base';
+  const langLabel = isBase ? baseName(pair) : targetName(pair);
+  const langCode = isBase ? baseCode(pair) : targetCode(pair);
+
+  if (isBrowser) {
+    const partOpts = { pair };
+    if (typeof preferOnline === 'boolean') partOpts.preferOnline = preferOnline;
+    const partitioned = partitionVoicesFor(browserVoices, role, partOpts);
+    const groupOpts = typeof preferOnline === 'boolean' ? { preferOnline } : undefined;
+    const resolvedAutoLabel = autoLabel || browserAutoLabelOpt || browserAutoLabel();
+    fillGroupedSelect(
+      selectEl,
+      {
+        autoLabel: resolvedAutoLabel,
+        groups: buildBrowserVoiceGroups(partitioned, langLabel, groupOpts),
+        formatUnknownLabel,
+        ...(typeof allowUnknown === 'boolean' ? { allowUnknown } : {}),
+      },
+      selectedValue,
+    );
+    return { isBrowser: true, partitioned };
+  }
+
+  const resolvedAutoLabel = autoLabel
+    || neuralAutoLabel
+    || (normalizedProvider === 'browser_neural' ? 'Auto (language-matched Kokoro)' : 'Auto (language-matched)');
+  fillGroupedSelect(
+    selectEl,
+    {
+      autoLabel: resolvedAutoLabel,
+      ...buildNeuralVoiceSelectOptions(neuralVoices, {
+        langCode,
+        langLabel,
+        provider: normalizedProvider,
+        labelPrefix,
+      }),
+      formatUnknownLabel,
+      ...(typeof allowUnknown === 'boolean' ? { allowUnknown } : {}),
+    },
+    selectedValue,
+  );
+  return { isBrowser: false, partitioned: null };
+}
+
+export function formatUnsupportedLangFallbackNotice({
+  providerLabel = '',
+  targetName: tName = '',
+  baseName: bName = '',
+  targetUnsupported = false,
+  baseUnsupported = false,
+  context = 'settings',
+} = {}) {
+  const unsupportedNames = [];
+  if (targetUnsupported && tName) unsupportedNames.push(tName);
+  if (baseUnsupported && bName) unsupportedNames.push(bName);
+  if (!unsupportedNames.length) return '';
+
+  const label = String(providerLabel || 'This provider').trim();
+  const joined = unsupportedNames.join(' or ');
+  if (context === 'player') {
+    return `${label} does not support ${joined}; using Browser Web Speech.`;
+  }
+  if (unsupportedNames.length > 1) {
+    return `${label} does not support ${joined}. Both voices will fall back to Browser Web Speech.`;
+  }
+  return `${label} does not support ${joined}. ${joined} will fall back to Browser Web Speech.`;
 }

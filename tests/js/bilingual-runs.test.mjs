@@ -26,7 +26,18 @@ const EN_JA_PAIR = {
   id: 'en-ja',
   label: 'English → Japanese',
   base: { code: 'en', name: 'English', script: 'latin', word_spaced: true },
-  target: { code: 'ja', name: 'Japanese', script: 'kana', word_spaced: false },
+  target: {
+    code: 'ja',
+    name: 'Japanese',
+    script: 'kana',
+    word_spaced: false,
+    reading_aids: [{
+      id: 'furigana', kind: 'ruby', label: 'Furigana', default_mode: 'adaptive',
+      applies_to: 'both', modes: ['adaptive', 'all', 'off'], card_field: 'reading',
+      hydrate_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3005]', split_trailing_okurigana: true,
+      aid_script_pattern: '[\\u3040-\\u309f\\u30a0-\\u30ff]',
+    }],
+  },
 };
 
 const EN_ZH_PAIR = {
@@ -451,7 +462,7 @@ describe('bilingual-runs.js unified run extraction', () => {
     assert.equal('bindConfirmAction' in domMod, false);
 
     assert.equal(
-      mdInline('{食|た}べる **será** *volverse* `code`'),
+      mdInline('{食|た}べる **será** *volverse* `code`', EN_JA_PAIR),
       '<ruby class="aid-furigana">食<rp>(</rp><rt class="reading-aid">た</rt><rp>)</rp></ruby>べる <strong>será</strong> <em>volverse</em> <code>code</code>',
     );
     assert.equal(

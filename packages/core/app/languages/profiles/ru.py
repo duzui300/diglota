@@ -5,7 +5,9 @@ from __future__ import annotations
 from ..types import LanguageProfile, ReadingAid
 
 RU_ACCENTS = frozenset("ёЁ")
-RU_WORD_PATTERN = r"[А-Яа-яЁё]+"
+# Cyrillic letters with optional combining acute stress mark (U+0301) kept attached
+# to their base letters so stressed words stay single tokens (mirroring AR_WORD_PATTERN).
+RU_WORD_PATTERN = r"[А-Яа-яЁё][А-Яа-яЁё\u0301]*"
 
 _RU_IRREGULARS: dict[str, str] = {
     "быть": "быт", "был": "быт", "была": "быт", "было": "быт", "были": "быт", "буду": "быт", "будет": "быт", "будут": "быт", "есть": "быт",
@@ -41,7 +43,7 @@ _RU_SUFFIXES = (
 
 _RU_STEM_RULES = {
     "normalize": "nfc",
-    "pre_replacements": [["ё", "е"]],
+    "pre_replacements": [["\u0301", ""], ["ё", "е"]],
     "irregulars": dict(_RU_IRREGULARS),
     "suffixes": list(_RU_SUFFIXES),
     "min_stem": 3,
@@ -143,6 +145,24 @@ RU_PROFILE = LanguageProfile(
     tts_rate=0.94,
     reading_aids=(
         ReadingAid(
+            id="stress",
+            label="Stress",
+            kind="inline",
+            default_mode="adaptive",
+            applies_to="target",
+            modes=("adaptive", "all", "off"),
+            prompt_hint="Inline Cyrillic acute stress marks (U+0301) directly on stressed vowels (e.g. пека́рня, пого́да)",
+            prompt_rule=(
+                "- For Russian target words, include inline combining acute stress marks (U+0301) "
+                "directly on the stressed vowel of polysyllabic words (e.g. пека́рня, пого́да; omit on ё "
+                "which is always stressed). Do not wrap Russian words in {base|aid} ruby brackets."
+            ),
+            strip_pattern=r"\u0301",
+            card_field="reading",
+            card_label="Stress",
+            card_placeholder="Stress…",
+        ),
+        ReadingAid(
             id="ipa",
             label="IPA",
             kind="phonetic",
@@ -150,6 +170,9 @@ RU_PROFILE = LanguageProfile(
             applies_to="target",
             modes=("off", "on"),
             prompt_hint="Russian broad IPA in slashes; mark palatalization (ʲ), stressed vowel, and word-final devoicing",
+            card_field="ipa",
+            card_label="IPA",
+            card_placeholder="/.../",
         ),
     ),
     stemmer=None,

@@ -44,12 +44,13 @@ def test_reading_aids_profiles_and_pairs() -> None:
     assert [a["id"] for a in en_ja.to_dict()["reading_aids"]] == ["furigana"]
 
     en_ko = get_pair("en-ko")
-    assert [a["id"] for a in en_ko.to_dict()["reading_aids"]] == ["hanja"]
+    assert [a["id"] for a in en_ko.to_dict()["reading_aids"]] == ["romanization", "hanja"]
 
     ja_ko = get_pair("ja-ko")
     ja_ko_aids = ja_ko.to_dict()["reading_aids"]
     assert [(a["id"], a["lang"], a["role"]) for a in ja_ko_aids] == [
         ("furigana", "ja", "base"),
+        ("romanization", "ko", "target"),
         ("hanja", "ko", "target"),
     ]
 

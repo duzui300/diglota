@@ -8,9 +8,14 @@ import {
   engineLabelFor,
   fillGroupedSelect,
   formatNeuralVoiceLabel,
+  formatUnsupportedLangFallbackNotice,
   inferNeuralVoiceLang,
+  populateRoleVoiceSelect,
 } from '../../packages/ui/static/js/lib/voice-picker.js';
-import { setPreferOnlineBrowserVoices } from '../../packages/ui/static/js/lib/language.js';
+import {
+  resolveVoiceOverride,
+  setPreferOnlineBrowserVoices,
+} from '../../packages/ui/static/js/lib/language.js';
 import { runWebSpeechUtterance } from '../../packages/ui/static/js/lib/speech-web.js';
 
 function makeMockSelect() {
@@ -163,6 +168,183 @@ test('voice-picker: buildNeuralVoiceSelectOptions groups matching language first
   });
   assert.deepEqual(openaiOpts.groups, []);
   assert.equal(openaiOpts.flatOptions.length, DEFAULT_REMOTE_VOICES.length);
+});
+
+test('voice-picker: resolveVoiceOverride resolves provider buckets, legacy pair maps, and flat maps without mutating global state', () => {
+  const enJa = {
+    id: 'en-ja',
+    base: { code: 'en', name: 'English' },
+    target: { code: 'ja', name: 'Japanese' },
+  };
+  const enEs = {
+    id: 'en-es',
+    base: { code: 'en', name: 'English' },
+    target: { code: 'es', name: 'Spanish' },
+  };
+
+  // Provider-bucketed language map
+  const byProvider = {
+    kokoro: { es: 'ef_dora', en: 'af_heart' },
+    browser: { ja: 'Kyoko' },
+  };
+  assert.equal(resolveVoiceOverride(byProvider, 'target', enEs, 'kokoro'), 'ef_dora');
+  assert.equal(resolveVoiceOverride(byProvider, 'base', enEs, 'kokoro'), 'af_heart');
+  assert.equal(resolveVoiceOverride(byProvider, 'target', enJa, 'browser'), 'Kyoko');
+  assert.equal(resolveVoiceOverride(byProvider, 'target', enJa, 'kokoro'), '');
+
+  // Legacy pair-keyed bucket inside a provider, with direct language key taking precedence
+  const mixedBucket = {
+    browser: {
+      'en-ja': { target: 'Kyoko', base: 'Samantha' },
+      en: 'Alex',
+    },
+  };
+  assert.equal(resolveVoiceOverride(mixedBucket, 'target', enJa, 'browser'), 'Kyoko');
+  assert.equal(resolveVoiceOverride(mixedBucket, 'base', enJa, 'browser'), 'Alex');
+
+  // Legacy flat pair map and flat language map
+  assert.equal(
+    resolveVoiceOverride({ 'en-es': { target: 'ef_dora', base: 'af_heart' } }, 'target', enEs, 'kokoro'),
+    'ef_dora',
+  );
+  assert.equal(
+    resolveVoiceOverride({ es: 'ef_dora', en: 'af_heart' }, 'base', enEs, 'kokoro'),
+    'af_heart',
+  );
+
+  // Empty / invalid inputs
+  assert.equal(resolveVoiceOverride(null, 'target', enEs, 'kokoro'), '');
+  assert.equal(resolveVoiceOverride([], 'target', enEs, 'kokoro'), '');
+  assert.equal(resolveVoiceOverride({}, 'target', enEs, 'kokoro'), '');
+});
+
+test('voice-picker: populateRoleVoiceSelect handles neural vs browser branching, unknown labels, and prefixes', () => {
+  const enJa = {
+    id: 'en-ja',
+    base: { code: 'en', name: 'English', tts_locales: ['en-US'] },
+    target: { code: 'ja', name: 'Japanese', tts_locales: ['ja-JP'] },
+  };
+  const browserVoices = [
+    { name: 'Kyoko', voiceURI: 'Kyoko', lang: 'ja-JP', localService: true },
+    { name: 'Google 日本語', voiceURI: 'Google 日本語', lang: 'ja-JP', localService: false },
+    { name: 'Samantha', voiceURI: 'Samantha', lang: 'en-US', localService: true },
+  ];
+  const neuralVoices = [
+    { id: 'af_heart', name: 'Heart', lang: 'en' },
+    { id: 'ef_dora', name: 'Dora', lang: 'es' },
+  ];
+
+  // Null select returns cleanly without throwing
+  assert.deepEqual(populateRoleVoiceSelect(null, { provider: 'browser' }), { isBrowser: true, partitioned: null });
+
+  // Browser branch with custom autoLabel and preferOnline=true
+  const browserSel = makeTrackedSelect();
+  const browserRes = populateRoleVoiceSelect(browserSel, {
+    role: 'target',
+    pair: enJa,
+    provider: 'browser',
+    browserVoices,
+    selectedValue: 'Kyoko',
+    browserAutoLabel: 'Browser fallback (Kyoko)',
+    preferOnline: true,
+    allowUnknown: false,
+  });
+  assert.equal(browserRes.isBrowser, true);
+  assert.equal(browserRes.partitioned.matching.length, 2);
+  assert.equal(browserSel.value, 'Kyoko');
+  assert.match(browserSel.innerHTML, /Browser fallback \(Kyoko\)/);
+  assert.ok(
+    browserSel.innerHTML.indexOf('Japanese voices (Online)') < browserSel.innerHTML.indexOf('Japanese voices (Local)'),
+    'preferOnline=true places online group before local group',
+  );
+
+  // Neural branch in player mode (labelPrefix + allowUnknown: false clears unknown value)
+  const playerSel = makeTrackedSelect();
+  const playerRes = populateRoleVoiceSelect(playerSel, {
+    role: 'base',
+    pair: enJa,
+    provider: 'browser_neural',
+    neuralVoices,
+    selectedValue: 'missing-voice',
+    neuralAutoLabel: 'Kokoro ONNX: Auto',
+    labelPrefix: 'Kokoro ONNX: ',
+    allowUnknown: false,
+  });
+  assert.equal(playerRes.isBrowser, false);
+  assert.equal(playerRes.partitioned, null);
+  assert.equal(playerSel.value, '');
+  assert.match(playerSel.innerHTML, /Kokoro ONNX: Heart \(en\)/);
+
+  // Neural branch in settings mode preserves unknown value via formatUnknownLabel
+  const settingsSel = makeTrackedSelect();
+  populateRoleVoiceSelect(settingsSel, {
+    role: 'base',
+    pair: enJa,
+    provider: 'kokoro',
+    neuralVoices,
+    selectedValue: 'saved_custom',
+    formatUnknownLabel: (val) => `${val} (saved, unavailable)`,
+  });
+  assert.equal(settingsSel.value, 'saved_custom');
+  assert.match(settingsSel.innerHTML, /saved_custom \(saved, unavailable\)/);
+});
+
+test('voice-picker: formatUnsupportedLangFallbackNotice formats single and dual notices for settings and player', () => {
+  assert.equal(
+    formatUnsupportedLangFallbackNotice({
+      providerLabel: 'Kokoro-FastAPI',
+      targetName: 'German',
+      baseName: 'English',
+      targetUnsupported: false,
+      baseUnsupported: false,
+      context: 'settings',
+    }),
+    '',
+  );
+  assert.equal(
+    formatUnsupportedLangFallbackNotice({
+      providerLabel: 'Kokoro-FastAPI',
+      targetName: 'German',
+      baseName: 'English',
+      targetUnsupported: true,
+      baseUnsupported: false,
+      context: 'settings',
+    }),
+    'Kokoro-FastAPI does not support German. German will fall back to Browser Web Speech.',
+  );
+  assert.equal(
+    formatUnsupportedLangFallbackNotice({
+      providerLabel: 'Browser Neural (Kokoro)',
+      targetName: 'Japanese',
+      baseName: 'German',
+      targetUnsupported: true,
+      baseUnsupported: true,
+      context: 'settings',
+    }),
+    'Browser Neural (Kokoro) does not support Japanese or German. Both voices will fall back to Browser Web Speech.',
+  );
+  assert.equal(
+    formatUnsupportedLangFallbackNotice({
+      providerLabel: 'Kokoro ONNX',
+      targetName: 'Japanese',
+      baseName: 'English',
+      targetUnsupported: true,
+      baseUnsupported: false,
+      context: 'player',
+    }),
+    'Kokoro ONNX does not support Japanese; using Browser Web Speech.',
+  );
+  assert.equal(
+    formatUnsupportedLangFallbackNotice({
+      providerLabel: 'Kokoro ONNX',
+      targetName: 'Japanese',
+      baseName: 'German',
+      targetUnsupported: true,
+      baseUnsupported: true,
+      context: 'player',
+    }),
+    'Kokoro ONNX does not support Japanese or German; using Browser Web Speech.',
+  );
 });
 
 test('speech-web: runWebSpeechUtterance retries with local fallback voice on synthesis-failed', async () => {

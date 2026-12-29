@@ -15,19 +15,15 @@ import {
 } from '../lib/browser-neural-tts.js';
 import {
   DEFAULT_REMOTE_VOICES,
-  buildNeuralVoiceSelectOptions,
   engineLabelFor,
-  fillGroupedSelect,
+  formatUnsupportedLangFallbackNotice,
+  populateRoleVoiceSelect,
 } from '../lib/voice-picker.js';
 import {
-  baseCode,
   baseName,
-  buildBrowserVoiceGroups,
   getVoiceOverride,
   isOnlineBrowserVoice,
-  partitionVoicesFor,
   setVoiceOverride,
-  targetCode,
   targetName,
 } from '../lib/language.js';
 import {
@@ -148,44 +144,27 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
   select.setAttribute('aria-label', `${langLabel} voice`);
 
   const savedVoice = getVoiceOverride(role, pair, provider);
-
-  if (provider !== 'browser') {
-    const engineLabel = engineLabelFor(provider);
-    const langCode = isBase ? baseCode(pair) : targetCode(pair);
-    const list = ttsConfig.remoteVoices.length
-      ? ttsConfig.remoteVoices
-      : (provider === 'browser_neural' ? KOKORO_BROWSER_VOICES : DEFAULT_REMOTE_VOICES);
-    fillGroupedSelect(
-      select,
-      {
-        autoLabel: `${engineLabel}: Auto`,
-        ...buildNeuralVoiceSelectOptions(list, {
-          langCode,
-          langLabel,
-          provider,
-          labelPrefix: `${engineLabel}: `,
-        }),
-        allowUnknown: false,
-      },
-      savedVoice,
-    );
-    return false;
-  }
-
-  const partitioned = partitionVoicesFor(allBrowserVoices, role, { pair });
+  const engineLabel = engineLabelFor(provider);
   const pickedVoice = isBase ? getBaseVoice() : getTargetVoice();
-  const autoLabel = pickedVoice
+  const browserAuto = pickedVoice
     ? `${isFallback ? 'Browser fallback' : 'Auto'} (${pickedVoice.name}${isOnlineBrowserVoice(pickedVoice) ? ' · Online' : ''})`
     : (isFallback ? 'Auto (Browser fallback)' : 'Auto (Browser)');
-  fillGroupedSelect(
-    select,
-    {
-      autoLabel,
-      groups: buildBrowserVoiceGroups(partitioned, langLabel),
-      allowUnknown: false,
-    },
-    savedVoice,
-  );
+  const neuralVoices = ttsConfig.remoteVoices.length
+    ? ttsConfig.remoteVoices
+    : (provider === 'browser_neural' ? KOKORO_BROWSER_VOICES : DEFAULT_REMOTE_VOICES);
+
+  populateRoleVoiceSelect(select, {
+    role,
+    pair,
+    provider,
+    neuralVoices,
+    browserVoices: allBrowserVoices,
+    selectedValue: savedVoice,
+    browserAutoLabel: browserAuto,
+    neuralAutoLabel: `${engineLabel}: Auto`,
+    labelPrefix: `${engineLabel}: `,
+    allowUnknown: false,
+  });
   return isFallback;
 }
 
@@ -236,17 +215,16 @@ export function syncPlayerVoiceOptions() {
   const baseFallback = populateRoleSelect(baseSel, 'base', { ttsConfig, pair, allBrowserVoices });
   const noteEl = $('#player-voices-note');
   if (noteEl) {
-    if (targetFallback || baseFallback) {
-      const engineLabel = engineLabelFor(ttsConfig.provider);
-      const names = [];
-      if (targetFallback) names.push(targetName(pair));
-      if (baseFallback) names.push(baseName(pair));
-      noteEl.hidden = false;
-      noteEl.textContent = `${engineLabel} does not support ${names.join(' or ')}; using Browser Web Speech.`;
-    } else {
-      noteEl.hidden = true;
-      noteEl.textContent = '';
-    }
+    const notice = formatUnsupportedLangFallbackNotice({
+      providerLabel: engineLabelFor(ttsConfig.provider),
+      targetName: targetName(pair),
+      baseName: baseName(pair),
+      targetUnsupported: targetFallback,
+      baseUnsupported: baseFallback,
+      context: 'player',
+    });
+    noteEl.hidden = !notice;
+    noteEl.textContent = notice;
   }
 }
 

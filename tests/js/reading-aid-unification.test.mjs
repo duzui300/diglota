@@ -28,7 +28,10 @@ const EN_PROFILE = {
   direction: 'ltr',
   word_spaced: true,
   reading_aids: [
-    { id: 'ipa', kind: 'phonetic', label: 'IPA', default_mode: 'off', applies_to: 'target', modes: ['off', 'on'] },
+    {
+      id: 'ipa', kind: 'phonetic', label: 'IPA', default_mode: 'off', applies_to: 'target', modes: ['off', 'on'],
+      card_field: 'ipa', card_label: 'IPA', card_placeholder: '/.../',
+    },
   ],
 };
 
@@ -39,7 +42,12 @@ const JA_PROFILE = {
   direction: 'ltr',
   word_spaced: false,
   reading_aids: [
-    { id: 'furigana', kind: 'ruby', label: 'Furigana', default_mode: 'all', applies_to: 'both', modes: ['off', 'adaptive', 'all'] },
+    {
+      id: 'furigana', kind: 'ruby', label: 'Furigana', default_mode: 'all', applies_to: 'both', modes: ['off', 'adaptive', 'all'],
+      card_field: 'reading', card_label: 'Reading (furigana)', card_placeholder: 'Reading (hiragana, pinyin…)',
+      hydrate_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf\\u3005]', split_trailing_okurigana: true,
+      aid_script_pattern: '[\\u3040-\\u309f\\u30a0-\\u30ff]',
+    },
   ],
 };
 
@@ -50,7 +58,11 @@ const ZH_PROFILE = {
   direction: 'ltr',
   word_spaced: false,
   reading_aids: [
-    { id: 'pinyin', kind: 'ruby', label: 'Pinyin', default_mode: 'all', applies_to: 'both', modes: ['off', 'adaptive', 'all'] },
+    {
+      id: 'pinyin', kind: 'ruby', label: 'Pinyin', default_mode: 'all', applies_to: 'both', modes: ['off', 'adaptive', 'all'],
+      card_field: 'reading', card_label: 'Pinyin reading', card_placeholder: 'Pinyin with tone marks',
+      aid_script_pattern: '[A-Za-z\\u00c0-\\u024f\\u1e00-\\u1eff]', base_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf]',
+    },
   ],
 };
 
@@ -61,7 +73,12 @@ const KO_PROFILE = {
   direction: 'ltr',
   word_spaced: true,
   reading_aids: [
-    { id: 'hanja', kind: 'ruby', label: 'Hanja', default_mode: 'adaptive', applies_to: 'both', modes: ['off', 'adaptive', 'all'] },
+    {
+      id: 'hanja', kind: 'ruby', label: 'Hanja', default_mode: 'adaptive', applies_to: 'both', modes: ['off', 'adaptive', 'all'],
+      card_field: 'hanja', card_label: 'Hanja', card_placeholder: 'Sino-Korean hanja (e.g. 經濟)',
+      card_lang: 'zh-Hant', hydrate_script_pattern: '[\\uac00-\\ud7af]',
+      aid_script_pattern: '[\\u4e00-\\u9fff\\u3400-\\u4dbf]', base_script_pattern: '[\\uac00-\\ud7af\\u1100-\\u11ff\\u3130-\\u318f]',
+    },
   ],
 };
 
@@ -269,12 +286,11 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
     assert.ok(rowHtml.includes('class="deck-aid deck-aid-ipa aid-ipa"'));
 
     const css = fs.readFileSync(new URL('../../packages/ui/static/style.css', import.meta.url), 'utf8');
-    for (const kind of ['furigana', 'pinyin', 'hanja']) {
-      assert.ok(css.includes(`body.aid-${kind}-off ruby.aid-${kind} rt`), `missing ruby off rule for ${kind}`);
-      assert.ok(css.includes(`body.aid-${kind}-off .reading-aid.aid-${kind}`), `missing rail off rule for ${kind}`);
-      assert.ok(css.includes(`body.aid-${kind}-off .popover-aid.aid-${kind}`), `missing popover off rule for ${kind}`);
-      assert.ok(css.includes(`body.aid-${kind}-off .deck-aid.aid-${kind}`), `missing deck off rule for ${kind}`);
-    }
+    assert.ok(css.includes('body[data-aid-ruby-target="off"] .es ruby rt'), 'missing generic target ruby off rule');
+    assert.ok(css.includes('body[data-aid-ruby-target="off"] .reading-aid:not(.aid-ipa)'), 'missing generic rail off rule');
+    assert.ok(css.includes('body[data-aid-ruby-target="off"] .popover-aid:not(.aid-ipa)'), 'missing generic popover off rule');
+    assert.ok(css.includes('body[data-aid-ruby-target="off"] .deck-aid:not(.aid-ipa)'), 'missing generic deck off rule');
+    assert.ok(css.includes('body[data-aid-ruby-base="off"] .en ruby rt'), 'missing generic base ruby off rule');
     assert.ok(css.includes('body.aid-ipa-on .ipa-cue'));
     assert.ok(css.includes('body.aid-ipa-on .deck-aid.aid-ipa'));
     assert.ok(css.includes('body.aid-ipa-on .popover-aid.aid-ipa'));
@@ -296,18 +312,21 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
     enBaseSpan.appendChild(doc.createTextNode('を食べる。'));
     proseJaEn.appendChild(enBaseSpan);
 
-    const jaEnBasePair = { ...JA_EN, target: JA_EN.base };
+    const jaEnBasePair = { ...JA_EN, id: 'en-ja', base: JA_EN.target, target: JA_EN.base };
     cacheLocalEntry('図書館', { term: '図書館', gloss: 'library', reading: 'としょかん' }, 'ja-en-story', {
       pair: jaEnBasePair,
       activePair: 'ja-en',
+      role: 'base',
     });
     cacheLocalEntry('時間', { term: '時間', gloss: 'time', reading: 'じかん' }, 'ja-en-story', {
       pair: jaEnBasePair,
       activePair: 'ja-en',
+      role: 'base',
     });
     cacheLocalEntry('食べる', { term: '食べる', gloss: 'eat', reading: 'たべる' }, 'ja-en-story', {
       pair: jaEnBasePair,
       activePair: 'ja-en',
+      role: 'base',
     });
 
     let synced = 0;
@@ -354,8 +373,9 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
       activePair: 'ja-zh',
     });
     cacheLocalEntry('図書館', { term: '図書館', gloss: 'library', reading: 'としょかん' }, 'ja-zh-story', {
-      pair: 'ja-zh',
+      pair: { ...JA_ZH, id: 'zh-ja', base: JA_ZH.target, target: JA_ZH.base },
       activePair: 'ja-zh',
+      role: 'base',
     });
 
     const countJaZh = hydrateInlineRubyAidsForState(
@@ -377,8 +397,9 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
     proseKoJa.appendChild(koBase);
 
     cacheLocalEntry('도서관', { term: '도서관', gloss: 'library', hanja: '圖書館' }, 'ko-ja-story', {
-      pair: 'ko-ja',
+      pair: { ...KO_JA, id: 'ja-ko', base: KO_JA.target, target: KO_JA.base },
       activePair: 'ko-ja',
+      role: 'base',
     });
     const countKoJa = hydrateInlineRubyAidsForState(
       'ko-ja-story',
@@ -403,7 +424,7 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
 
       // 1. ko-en: Korean base Hanja against NFKC-keyed entry (must not NFD-decompose Hangul to Jamo)
       setLanguagePair(KO_EN);
-      const koEnBasePair = { ...KO_EN, target: KO_EN.base };
+      const koEnBasePair = { ...KO_EN, id: 'en-ko', base: KO_EN.target, target: KO_EN.base };
       assert.equal(foldForCompare('한국', koEnBasePair), '한국'.normalize('NFKC'));
       assert.notEqual(foldForCompare('한국', KO_EN), '한국'.normalize('NFKC'));
 
@@ -416,6 +437,7 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
       cacheLocalEntry('한국', { term: '한국', gloss: 'Korea', hanja: '韓國' }, 'ko-en-story', {
         pair: koEnBasePair,
         activePair: 'ko-en',
+        role: 'base',
       });
 
       const countKoEn = hydrateInlineRubyAidsForState(
@@ -432,7 +454,7 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
 
       // 2. ja-en: voiced kana furigana against NFKC-keyed entries (must not NFD-strip dakuten)
       setLanguagePair(JA_EN);
-      const jaEnBasePair = { ...JA_EN, target: JA_EN.base };
+      const jaEnBasePair = { ...JA_EN, id: 'en-ja', base: JA_EN.target, target: JA_EN.base };
       assert.equal(foldForCompare('食べる', jaEnBasePair), '食べる');
       assert.equal(foldForCompare('がんばる', jaEnBasePair), 'がんばる');
       assert.notEqual(foldForCompare('食べる', JA_EN), '食べる');
@@ -447,17 +469,20 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
       cacheLocalEntry('食べる', { term: '食べる', gloss: 'eat', reading: 'たべる' }, 'ja-en-voiced', {
         pair: jaEnBasePair,
         activePair: 'ja-en',
+        role: 'base',
       });
       cacheLocalEntry('頑張る', { term: '頑張る', gloss: 'do one\'s best', reading: 'がんばる' }, 'ja-en-voiced', {
         pair: jaEnBasePair,
         activePair: 'ja-en',
+        role: 'base',
       });
       cacheLocalEntry('がんばる', { term: 'がんばる', gloss: 'do one\'s best', reading: 'がんばる' }, 'ja-en-voiced', {
         pair: jaEnBasePair,
         activePair: 'ja-en',
+        role: 'base',
       });
 
-      assert.ok(localEntry('がんばる', 'ja-en-voiced', { pair: jaEnBasePair }));
+      assert.ok(localEntry('がんばる', 'ja-en-voiced', { pair: jaEnBasePair, role: 'base' }));
       assert.equal(localEntry('がんばる', 'ja-en-voiced', { pair: JA_EN }), null);
 
       const countJaVoiced = hydrateInlineRubyAidsForState(
@@ -507,6 +532,7 @@ describe('Unified reading-aid toggles, heading annotations, and base-language hy
       cacheLocalEntry('한국', { term: '한국', gloss: 'Korea', hanja: '韓國' }, 'ko-en-cross', {
         pair: koEnBasePair,
         activePair: KO_JA,
+        role: 'base',
       });
 
       const countCross = hydrateInlineRubyAidsForState(

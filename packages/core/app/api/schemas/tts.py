@@ -67,6 +67,7 @@ class TTSVoicesResponse(BaseModel):
     voices: list[TTSVoiceItem]
     saved_voices: dict[str, dict[str, str] | dict[str, dict[str, str]]]
     presets: list[TTSPresetItem]
+    samples: dict[str, str] = Field(default_factory=dict)
     cache: TTSCacheStats
     reachable: bool = True
     error: str | None = None

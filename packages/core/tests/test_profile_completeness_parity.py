@@ -3,7 +3,7 @@
 Blocks any future language profile added to ``BUILTIN_PROFILES`` from shipping
 without synchronized seed lexicon entries, compiled SQLite databases across all
 directed pairs, curated starter corpus lessons, and native base-language starter
-presets in ``packages/ui/static/js/views/library/templates.js``.
+presets in ``packages/ui/static/js/views/library/starter-presets.js``.
 
 Also validates Russian Cyrillic and Arabic non-Latin inflection + diacritic-tolerant
 lookup matching against ``LexiconManager`` so stemmed lookups match true inflections
@@ -25,8 +25,8 @@ from app.lexicon import LexiconManager
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LEXICONS_DIR = REPO_ROOT / "lexicons"
-TEMPLATES_JS_PATH = (
-    REPO_ROOT / "packages" / "ui" / "static" / "js" / "views" / "library" / "templates.js"
+STARTER_PRESETS_JS_PATH = (
+    REPO_ROOT / "packages" / "ui" / "static" / "js" / "views" / "library" / "starter-presets.js"
 )
 TOOLS_DIR = REPO_ROOT / "tools"
 REQUIRED_STARTER_LEVELS = frozenset({"A1", "A2", "B1"})
@@ -51,7 +51,7 @@ def _extract_starter_preset_base_codes(js_source: str) -> set[str]:
         js_source,
         re.DOTALL,
     )
-    assert match is not None, "STARTER_PRESETS_BY_BASE definition not found in templates.js"
+    assert match is not None, "STARTER_PRESETS_BY_BASE definition not found in starter-presets.js"
     body = match.group(1)
     return set(re.findall(r"^\s{2}([a-z]{2,3}):\s*\[", body, re.MULTILINE))
 
@@ -95,11 +95,11 @@ def test_every_directed_profile_pair_has_compiled_sqlite_lexicon() -> None:
 
 
 def test_every_builtin_profile_has_native_starter_presets() -> None:
-    js_source = TEMPLATES_JS_PATH.read_text(encoding="utf-8")
+    js_source = STARTER_PRESETS_JS_PATH.read_text(encoding="utf-8")
     preset_codes = _extract_starter_preset_base_codes(js_source)
     missing = sorted(profile.code for profile in BUILTIN_PROFILES if profile.code not in preset_codes)
     assert not missing, (
-        f"STARTER_PRESETS_BY_BASE in templates.js is missing native base presets for: {missing}"
+        f"STARTER_PRESETS_BY_BASE in starter-presets.js is missing native base presets for: {missing}"
     )
 
 

@@ -8,17 +8,23 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from ..glossary import SURFACE_AID_FIELDS, Glossary, is_exact_surface
+from ..glossary import Glossary
 from ..languages import (
     LanguagePair,
-    deterministic_pronunciation_note,
+    arabic_has_tashkeel,
     get_pair_or_default,
-    resolve_surface_ipa,
 )
 from ..lexicon import LexiconManager
 from ..library import Library
 from ..llm import LLMError
 from ..store import Store
+from ..surface_aids import (
+    SURFACE_AID_FIELDS,
+    apply_surface_aids,
+    is_exact_surface,
+    strip_surface_aids,
+    strip_surface_punctuation,
+)
 from ..tutor import Tutor, cache_key
 
 log = logging.getLogger("diglot")
@@ -102,33 +108,6 @@ class LookupService:
             return refreshed
         return hit
 
-    @staticmethod
-    def _apply_surface_ipa(
-        payload: dict[str, Any],
-        *,
-        term: str,
-        pair: LanguagePair,
-        exact_surface: bool = True,
-    ) -> dict[str, Any]:
-        raw_ipa = payload.get("ipa")
-        resolved = resolve_surface_ipa(
-            raw_ipa if isinstance(raw_ipa, str) else None,
-            term=term,
-            target_code=pair.target.code,
-            allow_fallback=True,
-        )
-        if resolved:
-            payload["ipa"] = resolved
-        else:
-            payload.pop("ipa", None)
-        if exact_surface:
-            raw_note = payload.get("pronunciation_note")
-            if not (isinstance(raw_note, str) and raw_note.strip()):
-                note = deterministic_pronunciation_note(term, pair.target.code)
-                if note:
-                    payload["pronunciation_note"] = note
-        return payload
-
     def _from_cache(
         self,
         term: str,
@@ -161,11 +140,15 @@ class LookupService:
             else:
                 out.pop("ipa", None)
                 out.pop("pronunciation_note", None)
-        return self._apply_surface_ipa(out, term=term, pair=pair, exact_surface=is_exact)
+        return apply_surface_aids(
+            out,
+            term=term,
+            target_code=pair.target.code,
+            exact_surface=is_exact,
+        )
 
     def _normalize_term(self, term: str, *, pair: LanguagePair | None = None) -> tuple[str, str]:
-        cleaned = term.strip(" \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-؟؛،«»。！？「」『』、，")
-        lower = (cleaned or term.strip()).lower()
+        lower = strip_surface_punctuation(term).lower()
         folded = (pair or self._get_active_pair()).target.fold(lower)
         return lower, folded
 
@@ -249,6 +232,79 @@ class LookupService:
                 return answer
         return None
 
+    def _backfill_lexicon_donor_aids(
+        self,
+        out: dict[str, Any],
+        *,
+        term: str,
+        resolved_pair: LanguagePair,
+        exact_surface: bool,
+        glossary_enriched: bool,
+    ) -> None:
+        if not exact_surface:
+            if resolved_pair.target.code == "ar" and not arabic_has_tashkeel(term):
+                lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
+                if lex_donor is not None and is_exact_surface(term, lex_donor.term) and lex_donor.reading:
+                    out["reading"] = lex_donor.reading
+            return
+        if glossary_enriched or all(out.get(field_name) for field_name in SURFACE_AID_FIELDS):
+            return
+        lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
+        if lex_donor is None or not is_exact_surface(term, lex_donor.term):
+            return
+        for field_name in SURFACE_AID_FIELDS:
+            if not out.get(field_name):
+                donor_val = getattr(lex_donor, field_name, None)
+                if donor_val:
+                    out[field_name] = donor_val
+
+    def _lookup_glossary_hit(
+        self,
+        term: str,
+        slug: str | None,
+        *,
+        resolved_pair: LanguagePair,
+    ) -> dict[str, Any] | None:
+        glossary = self._glossary_for(resolved_pair)
+        entry = glossary.lookup(term, article=slug, pair=resolved_pair)
+        if entry is None:
+            return None
+        out = {"term": term, **entry.to_dict(), "instant": True, "model": False}
+        is_exact = is_exact_surface(term, entry.term)
+        if not is_exact:
+            strip_surface_aids(out)
+        self._backfill_lexicon_donor_aids(
+            out,
+            term=term,
+            resolved_pair=resolved_pair,
+            exact_surface=is_exact,
+            glossary_enriched=glossary.is_lexicon_enriched,
+        )
+        return apply_surface_aids(
+            out,
+            term=term,
+            target_code=resolved_pair.target.code,
+            exact_surface=is_exact,
+        )
+
+    def _format_lexicon_hit(
+        self,
+        term: str,
+        lex_entry: Any,
+        *,
+        resolved_pair: LanguagePair,
+    ) -> dict[str, Any]:
+        out = {"term": term, **lex_entry.to_dict(), "instant": True, "model": False}
+        is_exact = is_exact_surface(term, lex_entry.term)
+        if not is_exact:
+            strip_surface_aids(out)
+        return apply_surface_aids(
+            out,
+            term=term,
+            target_code=resolved_pair.target.code,
+            exact_surface=is_exact,
+        )
+
     def _lookup_local_sources(
         self,
         term: str,
@@ -265,34 +321,13 @@ class LookupService:
         if cached is not None:
             return cached
 
-        glossary = self._glossary_for(resolved_pair)
-        entry = glossary.lookup(term, article=slug, pair=resolved_pair)
-        if entry is not None:
-            out = {"term": term, **entry.to_dict(), "instant": True, "model": False}
-            is_exact = is_exact_surface(term, entry.term)
-            if not is_exact:
-                for field_name in SURFACE_AID_FIELDS:
-                    out.pop(field_name, None)
-            elif not getattr(glossary, "_lexicon_enriched", False) and any(
-                not out.get(field_name) for field_name in SURFACE_AID_FIELDS
-            ):
-                lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
-                if lex_donor is not None and is_exact_surface(term, lex_donor.term):
-                    for field_name in SURFACE_AID_FIELDS:
-                        if not out.get(field_name):
-                            donor_val = getattr(lex_donor, field_name, None)
-                            if donor_val:
-                                out[field_name] = donor_val
-            return self._apply_surface_ipa(out, term=term, pair=resolved_pair, exact_surface=is_exact)
+        glossary_hit = self._lookup_glossary_hit(term, slug, resolved_pair=resolved_pair)
+        if glossary_hit is not None:
+            return glossary_hit
 
         lex_entry = self._lexicons.lookup(term, pair=resolved_pair)
         if lex_entry is not None:
-            out = {"term": term, **lex_entry.to_dict(), "instant": True, "model": False}
-            is_exact = is_exact_surface(term, lex_entry.term)
-            if not is_exact:
-                for field_name in SURFACE_AID_FIELDS:
-                    out.pop(field_name, None)
-            return self._apply_surface_ipa(out, term=term, pair=resolved_pair, exact_surface=is_exact)
+            return self._format_lexicon_hit(term, lex_entry, resolved_pair=resolved_pair)
 
         return self._lookup_cached_stem(term, resolved_pair=resolved_pair, allow_failed=allow_failed)
 
@@ -354,10 +389,15 @@ class LookupService:
         resolved_pair = pair or self._resolve_pair(slug)
         tutor = self._tutor_for(resolved_pair)
         if tutor is None:
+            error_msg = (
+                "full entry requires an AI model; configure a default or lookup model in Settings"
+                if preserve_existing_cache
+                else "not in the glossary, and the lookup model is not configured; configure a default or lookup model in Settings"
+            )
             out = {
                 "term": term,
                 "gloss": None,
-                "error": "not in the glossary, and the lookup model is not configured",
+                "error": error_msg,
             }
             self._maybe_log_lookup(
                 log_lookup=log_lookup,
@@ -550,7 +590,7 @@ class LookupService:
                 log_lookup=log_lookup,
             )
 
-        data = self._apply_surface_ipa(dict(data), term=term, pair=resolved_pair)
+        data = apply_surface_aids(dict(data), term=term, target_code=resolved_pair.target.code)
         cache_entries, lemma_key, lemma_same_surface, cached_data = self._build_tutor_cache_entries(
             key=key, term=term, lower=lower, folded=folded, data=data, pair=resolved_pair
         )

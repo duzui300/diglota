@@ -71,14 +71,8 @@ _CJK_PROFICIENCY_RE_BY_TARGET: dict[str, re.Pattern[str]] = {
     "ko": re.compile(r"\bTOPIK\s+(?:I-[12]|II-[3-6])\b"),
     "zh": re.compile(r"\bHSK\s+[1-6]\b"),
 }
-COMPOSED_STARTER_PAIRS: frozenset[str] = frozenset(
+_CJK_PROFICIENCY_PAIRS: frozenset[str] = frozenset(
     {
-        "es-en",
-        "fr-en",
-        "de-en",
-        "ja-en",
-        "ko-en",
-        "zh-en",
         "ko-ja",
         "ja-zh",
         "zh-ja",
@@ -87,6 +81,33 @@ COMPOSED_STARTER_PAIRS: frozenset[str] = frozenset(
     }
 )
 ZH_JA_REQUIRED_PARTICLES: tuple[str, ...] = ("が", "を", "は", "で")
+CORE_EN_FUNCTION_WORDS: tuple[str, ...] = (
+    "is",
+    "are",
+    "was",
+    "were",
+    "does",
+    "did",
+    "went",
+    "gone",
+    "will",
+    "would",
+    "can",
+    "could",
+    "should",
+    "may",
+    "might",
+    "into",
+    "through",
+    "than",
+    "much",
+    "an",
+    "these",
+    "those",
+    "both",
+    "thank",
+    "whole",
+)
 
 PAIR_COVERAGE_MINIMUMS: dict[str, dict[str, frozenset[str]]] = {
     "en-es": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
@@ -107,46 +128,26 @@ PAIR_COVERAGE_MINIMUMS: dict[str, dict[str, frozenset[str]]] = {
     "zh-ja": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
     "ko-zh": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
     "zh-ko": {"levels": COMPOSED_CEFR_LEVELS, "shelves": COMPOSED_MIN_SHELVES, "registers": COMPOSED_REGISTERS},
-    "en-it": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "en-pt": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "en-ru": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "en-ar": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "it-en": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "pt-en": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "ru-en": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
-    "ar-en": {
-        "levels": STARTER_CEFR_LEVELS,
-        "shelves": frozenset({"gentle", "steady", "immersion"}),
-        "registers": frozenset({"conversation", "fiction", "essay"}),
-    },
+    "en-it": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-pt": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-ru": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "en-ar": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "it-en": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "pt-en": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "ru-en": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "ar-en": {"levels": FULL_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": ALL_REGISTERS},
+    "es-fr": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "fr-es": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "es-pt": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "pt-es": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "fr-it": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "it-fr": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "es-it": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "it-es": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "de-fr": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "fr-de": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "de-it": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
+    "de-es": {"levels": COMPOSED_CEFR_LEVELS, "shelves": ALL_SHELVES, "registers": COMPOSED_REGISTERS},
 }
 
 _FRONT_FIELD_RE = re.compile(r"^\s*[-*]\s+\*\*([^*]+?)\*\*\s*(.*)$")
@@ -542,7 +543,7 @@ def _audit_cjk_proficiency_label(
     source_text: str | None,
 ) -> list[str]:
     """Verify CJK-target composed lessons declare a valid JLPT, TOPIK, or HSK proficiency label."""
-    if source_text is None or pair.id not in COMPOSED_STARTER_PAIRS:
+    if source_text is None or pair.id not in _CJK_PROFICIENCY_PAIRS:
         return []
     pattern = _CJK_PROFICIENCY_RE_BY_TARGET.get(pair.target.code)
     if pattern is None:
@@ -556,6 +557,20 @@ def _audit_cjk_proficiency_label(
             f"(expected {expected}, got {prof_val!r})"
         ]
     return []
+
+
+def _audit_ru_stress_marks(
+    article: diglot.Article,
+    pair: LanguagePair,
+) -> list[str]:
+    """Verify en-ru lessons include combining acute stress marks (U+0301) in target spans."""
+    if pair.id != "en-ru":
+        return []
+    for block in article.blocks:
+        for span in getattr(block, "spans", ()):
+            if span.lang == pair.target.code and "\u0301" in span.text:
+                return []
+    return [f"{article.slug}: en-ru lesson is missing Russian combining acute stress marks (U+0301)"]
 
 
 def run_qa(
@@ -624,7 +639,7 @@ def run_qa(
                         report.offenders.append(
                             (article.slug, pair.id, span.lang, span.text.strip()[:110], ratio)
                         )
-                    if strict and is_target and pair.id in COMPOSED_STARTER_PAIRS:
+                    if strict and is_target:
                         for tok in pair.target.tokenize(span.text):
                             folded = pair.target.fold(tok)
                             if not folded:
@@ -649,6 +664,7 @@ def run_qa(
                 report.errors.extend(
                     _audit_cjk_proficiency_label(article, pair, source_by_stem.get(article.source))
                 )
+                report.errors.extend(_audit_ru_stress_marks(article, pair))
 
             if spans > 0 and (bad / spans) > TOLERANCE:
                 report.errors.append(
@@ -707,7 +723,7 @@ def run_qa(
             if "fiction" not in registers_by_pair_level.get(("en-fr", "C1"), set()):
                 report.errors.append("en-fr: missing C1 fiction lesson")
 
-            for pair_id in sorted(COMPOSED_STARTER_PAIRS):
+            for pair_id in sorted(lexicon_token_totals):
                 total_tok = lexicon_token_totals.get(pair_id, 0)
                 if total_tok <= 0:
                     continue
@@ -718,6 +734,21 @@ def run_qa(
                         f"{pair_id}: offline lexicon hit rate {hits_tok}/{total_tok} "
                         f"({hit_rate:.1%}) is below {MIN_COMPOSED_LEXICON_HIT_RATE:.0%}"
                     )
+            for pair_id in sorted(p for p in PAIR_COVERAGE_MINIMUMS if p.endswith("-en")):
+                en_lex = _open_pair_lexicon(pair_id)
+                if en_lex is None:
+                    report.errors.append(f"{pair_id}: missing offline lexicon database")
+                    continue
+                try:
+                    en_pair = get_pair_or_default(pair_id)
+                    for word in CORE_EN_FUNCTION_WORDS:
+                        entry = en_lex.lookup(word, pair=en_pair)
+                        if entry is None or not (entry.gloss or "").strip():
+                            report.errors.append(
+                                f"{pair_id}: missing offline lexicon gloss for core English word {word!r}"
+                            )
+                finally:
+                    en_lex.close()
             zh_ja_lex = _open_pair_lexicon("zh-ja")
             if zh_ja_lex is not None:
                 try:

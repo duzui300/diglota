@@ -7,8 +7,8 @@ import re
 from ._g2p_common import make_ipa_transcriber, syllabify_maximal_onset, transcribe_phrase
 from .ru_data import load_ru_stress_table
 
-RU_WORD_RE = re.compile(r"[А-Яа-яЁё]+")
-RU_NON_CYRILLIC_RE = re.compile(r"[^\sА-Яа-яЁё.,;:!?…\"'«»“”‘’()—–\-]")
+RU_WORD_RE = re.compile(r"[А-Яа-яЁё][А-Яа-яЁё\u0301]*")
+RU_NON_CYRILLIC_RE = re.compile(r"[^\sА-Яа-яЁё\u0301.,;:!?…\"'«»“”‘’()—–\-]")
 _RU_WORD_RE = RU_WORD_RE
 _NON_RU_RE = RU_NON_CYRILLIC_RE
 
@@ -169,15 +169,40 @@ def _syllabify_ru(tokens: list[Token]) -> list[list[Token]]:
     return syllabify_maximal_onset(tokens, nuclei)
 
 
+_RU_STEM_SUFFIX_MAP: tuple[tuple[tuple[str, ...], tuple[str, ...], int], ...] = (
+    (("ая", "ое", "ые", "ого", "ому", "ую", "ыми"), ("ый", "ой"), 2),
+    (("яя", "ее", "ие", "его", "ему", "юю", "ими"), ("ий",), 2),
+    (("ия", "ию", "ием", "иям", "иями", "иях"), ("ие",), 3),
+)
+
+
+def _resolve_ru_stem_stress(word: str, table: dict[str, int], num_syllables: int) -> int | None:
+    """Resolve stress for regular two-syllable inflections from their lemma in ``table``."""
+    for endings, bases, min_stem in _RU_STEM_SUFFIX_MAP:
+        for end in endings:
+            if len(word) - len(end) >= min_stem and word.endswith(end):
+                stem = word[: -len(end)]
+                for base in bases:
+                    idx = table.get(stem + base)
+                    if idx is not None and 0 <= idx < num_syllables:
+                        return idx
+                return None
+    return None
+
+
 def _resolve_ru_stress(word: str, syllables: list[list[Token]]) -> int:
     if len(syllables) <= 1:
         return 0
     for idx, syl in enumerate(syllables):
         if any(orig == "ё" for _, is_v, orig, _ in syl if is_v):
             return idx
-    lex_idx = load_ru_stress_table().get(word)
+    table = load_ru_stress_table()
+    lex_idx = table.get(word)
     if lex_idx is not None and 0 <= lex_idx < len(syllables):
         return lex_idx
+    stem_idx = _resolve_ru_stem_stress(word, table, len(syllables))
+    if stem_idx is not None:
+        return stem_idx
     return max(0, len(syllables) - 2)
 
 
@@ -232,17 +257,39 @@ def _reduce_unstressed_vowels(syllables: list[list[Token]], stress_idx: int) -> 
     return out
 
 
+def _extract_explicit_stress(word: str) -> tuple[str, int | None]:
+    """Strip combining acute stress marks (U+0301) and return ``(bare_word, vowel_syllable_idx)``."""
+    if "\u0301" not in word:
+        return word, None
+    syllable_idx = -1
+    explicit_idx: int | None = None
+    out: list[str] = []
+    for ch in word:
+        if ch == "\u0301":
+            if syllable_idx >= 0 and explicit_idx is None:
+                explicit_idx = syllable_idx
+            continue
+        if ch in _VOWELS:
+            syllable_idx += 1
+        out.append(ch)
+    return "".join(out), explicit_idx
+
+
 def _transcribe_russian_word(word: str) -> str:
-    override = _RU_OVERRIDES.get(word)
+    bare_word, explicit_stress = _extract_explicit_stress(word)
+    override = _RU_OVERRIDES.get(bare_word)
     if override is not None:
         return override
-    tokens = _tokenize_ru_word(word)
+    tokens = _tokenize_ru_word(bare_word)
     syllables = _syllabify_ru(tokens)
     if not syllables:
         return ""
-    if len(syllables) == 1 and word in _RU_UNSTRESSED:
+    if len(syllables) == 1 and bare_word in _RU_UNSTRESSED:
         return "".join(sym for sym, _, _, _ in syllables[0])
-    stress_idx = _resolve_ru_stress(word, syllables)
+    if explicit_stress is not None and 0 <= explicit_stress < len(syllables):
+        stress_idx = explicit_stress
+    else:
+        stress_idx = _resolve_ru_stress(bare_word, syllables)
     reduced = _reduce_unstressed_vowels(syllables, stress_idx)
     rendered = ["".join(sym for sym, _, _, _ in syl) for syl in reduced]
     rendered[stress_idx] = "ˈ" + rendered[stress_idx]

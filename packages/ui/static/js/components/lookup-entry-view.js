@@ -1,7 +1,9 @@
 import { $, announce, escapeHtml } from '../lib/dom.js';
+import { renderInlineAidHtml } from '../lib/inline-aid.js';
 import { resolveReadingAidKind } from '../lib/markdown.js';
 import { speak } from '../lib/speech.js';
 import { baseTextAttrs, readingTextAttrs, targetTextAttrs } from '../lib/language.js';
+import { statusInfo } from '../lib/state.js';
 import { placePopover, setPopoverBusy } from './popover-shell.js';
 import { isAlreadySaved, isSavePending, wireSaveButton } from './popover-save.js';
 
@@ -43,13 +45,13 @@ export function buildEntryBodyHtml(data, provisional, pair = null) {
   if (data.example) {
     bits.push(`<div class="popover-example-block" style="margin-top:10px">
       <div class="popover-example-row">
-        <div class="ex" ${langDir}>${escapeHtml(data.example)}</div>
+        <div class="ex" ${langDir}>${renderInlineAidHtml(data.example, p)}</div>
         <button type="button" class="btn ghost xs pop-ex-hear" id="pop-ex-say" aria-label="Hear example sentence" title="Hear example sentence">Hear</button>
       </div>
       <div class="ex-en" ${baseAttrs}>${escapeHtml(data.example_en || '')}</div></div>`);
   }
   if (data.related && data.related.length) {
-    bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map((term) => `<span ${langDir}>${escapeHtml(term)}</span>`).join(', ')}</div>`);
+    bits.push(`<div style="margin-top:9px" class="small muted">also: ${data.related.map((term) => `<span ${langDir}>${renderInlineAidHtml(term, p)}</span>`).join(', ')}</div>`);
   }
   if (provisional) {
     bits.push('<div class="loading" style="margin-top:8px"><span class="spinner" aria-hidden="true"></span> full entry</div>');
@@ -80,10 +82,12 @@ export function renderEntryActions(
     return;
   }
   const fromCorpus = !data.model && !data.error;
+  const canDeepLookup = fromCorpus && statusInfo?.llm?.lookup?.ready !== false;
+  const canExplain = statusInfo?.llm?.ready !== false;
   $('#pop-actions').innerHTML = `${saveBtnHtml}
     <button type="button" class="btn sm ghost" id="pop-say">Hear it</button>
-    ${fromCorpus ? '<button type="button" class="btn sm ghost" id="pop-deep" title="Ask the tutor for the lemma, an example and a note">Full entry</button>' : ''}
-    <button type="button" class="btn sm ghost" id="pop-explain">Explain</button>`;
+    ${canDeepLookup ? '<button type="button" class="btn sm ghost" id="pop-deep" title="Ask the tutor for the lemma, an example and a note">Full entry</button>' : ''}
+    ${canExplain ? '<button type="button" class="btn sm ghost" id="pop-explain">Explain</button>' : ''}`;
   if (onDeepLookup) {
     $('#pop-deep')?.addEventListener('click', () => onDeepLookup());
   }
