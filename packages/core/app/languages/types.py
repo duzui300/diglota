@@ -113,6 +113,7 @@ class LanguageProfile:
     stopwords: frozenset[str] = frozenset()
     function_words: frozenset[str] = frozenset()
     derived_suffixes: tuple[str, ...] = ()
+    derived_suffix_families: tuple[tuple[str, ...], ...] = ()
     hmm_words: frozenset[str] = frozenset()
     hmm_suffixes: tuple[str, ...] = ()
     hmm_proclitics: tuple[str, ...] = ()
@@ -144,17 +145,32 @@ class LanguageProfile:
     _abbrev_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
     _folded_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
     _folded_function_words: frozenset[str] = field(init=False, repr=False, compare=False)
+    _folded_derived_suffix_families: tuple[tuple[str, ...], ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.lexicon_rules is None:
             default_rules = DEFAULT_LATIN_LEXICON_RULES if self.script == "latin" else EMPTY_LEXICON_RULES
             object.__setattr__(self, "lexicon_rules", default_rules)
+        if self.derived_suffix_families and not self.derived_suffixes:
+            flat_suffixes = tuple(
+                dict.fromkeys(variant for family in self.derived_suffix_families for variant in family if variant)
+            )
+            object.__setattr__(self, "derived_suffixes", flat_suffixes)
+        elif self.derived_suffixes and not self.derived_suffix_families:
+            families = tuple((suffix,) for suffix in self.derived_suffixes if suffix)
+            object.__setattr__(self, "derived_suffix_families", families)
         object.__setattr__(self, "_word_re", re.compile(self.word_pattern))
         object.__setattr__(self, "_sentence_end_re", re.compile(self.sentence_end_pattern))
         object.__setattr__(self, "_sentence_boundary_re", _compile_sentence_boundary_re((self.sentence_end_pattern,)))
         object.__setattr__(self, "_abbrev_re", _build_abbrev_re(self.abbreviations))
         object.__setattr__(self, "_folded_stopwords", frozenset(self.fold(w) for w in self.stopwords if w))
         object.__setattr__(self, "_folded_function_words", frozenset(self.fold(w) for w in self.function_words if w))
+        folded_families = tuple(
+            folded_family
+            for family in self.derived_suffix_families
+            if (folded_family := tuple(dict.fromkeys(self.fold(v) for v in family if self.fold(v))))
+        )
+        object.__setattr__(self, "_folded_derived_suffix_families", folded_families)
 
     @property
     def word_re(self) -> re.Pattern[str]:
@@ -246,16 +262,25 @@ class LanguageProfile:
             return False
         return word[:1].isupper() and not at_sentence_start
 
-    def _has_derived_suffix(self, word: str, suffix: str) -> bool:
-        cands: list[str] = [suffix]
-        if self.script == "latin":
-            cands.extend(suffix + e for e in (("e", "en", "er", "es", "em", "s") if self.code == "de" else ("s", "es")))
-            if self.code in ("es", "fr", "it", "pt") and suffix[-1] in ("o", "a"):
-                alt = suffix[:-1] + ("a" if suffix[-1] == "o" else "o")
-                cands.extend((alt, alt + "s"))
-            elif self.code == "es" and suffix == "ador":
-                cands.extend((suffix + "a", suffix + "as"))
-        return any(word.endswith(c) and len(word) - len(c) >= self.min_stem_length for c in cands)
+    def _matched_suffix_families(self, word: str) -> frozenset[int]:
+        """Return indices of the longest-matching derived suffix families for ``word``."""
+        best_len = 0
+        matched: set[int] = set()
+        for idx, family in enumerate(self._folded_derived_suffix_families):
+            fam_len = max(
+                (
+                    len(variant)
+                    for variant in family
+                    if word.endswith(variant) and len(word) - len(variant) >= self.min_stem_length
+                ),
+                default=0,
+            )
+            if fam_len > best_len:
+                best_len = fam_len
+                matched = {idx}
+            elif fam_len == best_len and fam_len > 0:
+                matched.add(idx)
+        return frozenset(matched)
 
     def is_inflection(self, form: str, term: str) -> bool:
         """Whether ``form`` is likely an inflection of ``term`` rather than a derivation."""
@@ -268,7 +293,7 @@ class LanguageProfile:
         irregulars = (self.stem_rules or {}).get("irregulars")
         if isinstance(irregulars, dict) and irregulars.get(f) == self.stem(raw_t):
             return True
-        return not any(self._has_derived_suffix(f, s) != self._has_derived_suffix(t, s) for s in self.derived_suffixes)
+        return self._matched_suffix_families(f) == self._matched_suffix_families(t)
 
     def count_units(self, text: str) -> int:
         """Count lexical units (words for spaced scripts, tokens or 2-char chunks for CJK)."""

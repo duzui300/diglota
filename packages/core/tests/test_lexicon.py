@@ -804,5 +804,140 @@ def test_all_reverse_english_lexicons_resolve_25_core_function_words() -> None:
         mgr.close()
 
 
+def test_derived_suffix_families_accept_inflections_and_reject_derivations_across_languages() -> None:
+    from app.languages import (
+        AR_PROFILE,
+        DE_PROFILE,
+        EN_PROFILE,
+        ES_PROFILE,
+        FR_PROFILE,
+        IT_PROFILE,
+        PT_PROFILE,
+        RU_PROFILE,
+        LanguageProfile,
+    )
+
+    accepted_cases = [
+        # Arabic sound plurals, duals, and nisba inflections
+        (AR_PROFILE, "المعلمون", "معلم"),
+        (AR_PROFILE, "معلمين", "معلم"),
+        (AR_PROFILE, "الكلمات", "كلمة"),
+        (AR_PROFILE, "طالبان", "طالب"),
+        (AR_PROFILE, "حريات", "حرية"),
+        (AR_PROFILE, "عربيون", "عربية"),
+        # Russian case, gender, and number inflections of derived words
+        (RU_PROFILE, "совреме́нная", "современный"),
+        (RU_PROFILE, "современного", "современный"),
+        (RU_PROFILE, "современные", "современный"),
+        (RU_PROFILE, "значе́нием", "значение"),
+        (RU_PROFILE, "значений", "значение"),
+        (RU_PROFILE, "развитие", "развитием"),
+        (RU_PROFILE, "скоростью", "скорость"),
+        (RU_PROFILE, "электрические", "электрический"),
+        (RU_PROFILE, "учителя", "учитель"),
+        (RU_PROFILE, "обществами", "общество"),
+        # Portuguese plurals and gender inflections
+        (PT_PROFILE, "informações", "informação"),
+        (PT_PROFILE, "decisões", "decisão"),
+        (PT_PROFILE, "movimentos", "movimento"),
+        (PT_PROFILE, "possíveis", "possível"),
+        (PT_PROFILE, "prováveis", "provável"),
+        (PT_PROFILE, "perigosas", "perigoso"),
+        (PT_PROFILE, "trabalhadoras", "trabalhador"),
+        # Spanish plurals and gender inflections
+        (ES_PROFILE, "movimientos", "movimiento"),
+        (ES_PROFILE, "posibles", "posible"),
+        (ES_PROFILE, "amables", "amable"),
+        (ES_PROFILE, "hermosas", "hermoso"),
+        (ES_PROFILE, "trabajadoras", "trabajador"),
+        (ES_PROFILE, "informaciones", "información"),
+        # Italian plurals and gender inflections (including overlapping -menti/-enti, -ista/-ta, -etta/-ta)
+        (IT_PROFILE, "possibili", "possibile"),
+        (IT_PROFILE, "informazioni", "informazione"),
+        (IT_PROFILE, "appartamenti", "appartamento"),
+        (IT_PROFILE, "artisti", "artista"),
+        (IT_PROFILE, "casette", "casetta"),
+        (IT_PROFILE, "scrittrice", "scrittore"),
+        (IT_PROFILE, "pericolose", "pericoloso"),
+        # French feminines and plurals (including shared -euse across -eur/-eux and -teur/-trice)
+        (FR_PROFILE, "chanteuse", "chanteur"),
+        (FR_PROFILE, "chanteuses", "chanteur"),
+        (FR_PROFILE, "heureuse", "heureux"),
+        (FR_PROFILE, "actrice", "acteur"),
+        (FR_PROFILE, "informations", "information"),
+        (FR_PROFILE, "possibles", "possible"),
+        # German and English migrated declarative families
+        (DE_PROFILE, "Wohnungen", "Wohnung"),
+        (DE_PROFILE, "freundlichen", "freundlich"),
+        (DE_PROFILE, "Universitäten", "Universität"),
+        (DE_PROFILE, "Organismen", "Organismus"),
+        (EN_PROFILE, "universities", "university"),
+        (EN_PROFILE, "information", "informations"),
+        (EN_PROFILE, "organized", "organize"),
+    ]
+    for profile, form, term in accepted_cases:
+        assert profile.is_inflection(form, term) is True, f"{profile.code}: expected True for ({form!r}, {term!r})"
+        assert profile.is_inflection(term, form) is True, f"{profile.code}: expected symmetric True for ({term!r}, {form!r})"
+
+    rejected_cases = [
+        # Arabic genuine nisba derivation
+        (AR_PROFILE, "حرية", "حر"),
+        (AR_PROFILE, "إنسانية", "إنسان"),
+        # Russian genuine derivations
+        (RU_PROFILE, "учитель", "учить"),
+        (RU_PROFILE, "скорость", "скорый"),
+        (RU_PROFILE, "движение", "двигать"),
+        (RU_PROFILE, "современный", "современность"),
+        # Portuguese, Spanish, Italian, French, German, English derivations
+        (PT_PROFILE, "livraria", "livros"),
+        (PT_PROFILE, "rapidamente", "rápido"),
+        (ES_PROFILE, "librería", "libros"),
+        (ES_PROFILE, "hospitalidad", "hospitales"),
+        (IT_PROFILE, "libreria", "libri"),
+        (IT_PROFILE, "velocemente", "veloce"),
+        (FR_PROFILE, "profondeur", "profond"),
+        (FR_PROFILE, "lentement", "lent"),
+        (DE_PROFILE, "Freundlichkeit", "freundlich"),
+        (DE_PROFILE, "Wohnung", "wohnen"),
+        (EN_PROFILE, "happiness", "happy"),
+        (EN_PROFILE, "movement", "move"),
+    ]
+    for profile, form, term in rejected_cases:
+        assert profile.is_inflection(form, term) is False, f"{profile.code}: expected False for ({form!r}, {term!r})"
+        assert profile.is_inflection(term, form) is False, f"{profile.code}: expected symmetric False for ({term!r}, {form!r})"
+
+    # Backward compatibility: to_dict()["derived_suffixes"] stays a flat list[str]
+    for profile in (AR_PROFILE, RU_PROFILE, PT_PROFILE, ES_PROFILE, IT_PROFILE, FR_PROFILE, DE_PROFILE, EN_PROFILE):
+        exported = profile.to_dict()["derived_suffixes"]
+        assert isinstance(exported, list) and exported and all(isinstance(item, str) for item in exported), profile.code
+        assert profile.derived_suffix_families, profile.code
+
+    # Custom profiles passing flat derived_suffixes continue to work
+    custom = LanguageProfile(code="xx", name="Test", native_name="Test", derived_suffixes=("ness",))
+    assert custom.derived_suffix_families == (("ness",),)
+    assert custom.is_inflection("kindness", "kind") is False
+    assert custom.is_inflection("kindness", "kindness") is True
+
+
+def test_bundled_lexicon_lookup_accepts_arabic_russian_and_italian_inflections() -> None:
+    from app.languages import get_pair
+
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        cases = [
+            ("en-ar", "المعلمون", "معلم"),
+            ("en-ar", "الكلمات", "كلمة"),
+            ("en-ru", "совреме́нная", "современный"),
+            ("en-ru", "значе́нием", "значение"),
+            ("en-it", "possibili", "possibile"),
+        ]
+        for pair_id, form, expected_term in cases:
+            hit = mgr.lookup(form, pair=get_pair(pair_id))
+            assert hit is not None and hit.term == expected_term, f"{pair_id} {form!r} -> {hit}"
+    finally:
+        mgr.close()
+
+
+
 
 

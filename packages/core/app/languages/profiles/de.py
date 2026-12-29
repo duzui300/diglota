@@ -71,9 +71,30 @@ _DE_STEM_RULES = {
     "max_len": 0,
 }
 
-_DE_DERIVED_SUFFIXES = (
-    "ung", "heit", "keit", "schaft", "lich", "isch",
-    "bar", "sam", "los", "voll", "tion", "sion", "tat", "ismus", "ist", "erei",
+_DE_DERIVED_ENDINGS = ("", "e", "en", "er", "es", "em", "s")
+
+
+def _de_family(base: str) -> tuple[str, ...]:
+    return tuple(base + ending for ending in _DE_DERIVED_ENDINGS)
+
+
+_DE_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    _de_family("ung"),
+    _de_family("heit"),
+    _de_family("keit"),
+    _de_family("schaft"),
+    _de_family("lich"),
+    _de_family("isch"),
+    _de_family("bar"),
+    _de_family("sam"),
+    _de_family("los"),
+    _de_family("voll"),
+    _de_family("tion"),
+    _de_family("sion"),
+    _de_family("tat"),
+    ("ismus", "ismen"),
+    ("ist", "isten", "ists", "istin", "istinnen"),
+    _de_family("erei"),
 )
 
 _DE_CORE_STOP = frozenset(
@@ -208,7 +229,7 @@ DE_PROFILE = LanguageProfile(
     accent_chars=DE_ACCENTS,
     stopwords=_DE_FUNCTION_WORDS,
     function_words=_DE_FUNCTION_WORDS,
-    derived_suffixes=_DE_DERIVED_SUFFIXES,
+    derived_suffix_families=_DE_DERIVED_SUFFIX_FAMILIES,
     hmm_words=DE_HMM_WORDS,
     hmm_suffixes=DE_HMM_SUFFIXES,
     sentence_punct=".!?…„“\"'“‘-–—(",
