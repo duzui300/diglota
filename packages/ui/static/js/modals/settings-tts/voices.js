@@ -164,21 +164,29 @@ function providerUsesBrowserVoices(provider, pair, remoteVoices = []) {
     || effectiveProviderForRole('base', pair, cfg) === 'browser';
 }
 
+const formatUnavailableVoiceLabel = (val) => `${val} (saved, unavailable)`;
+
 function resolveInitialRoleValues({ tts, provider, activePair, remoteVoices = [], preserveSelection, targetSel, baseSel }) {
   const cfg = { provider, remoteVoices };
   const targetProvider = effectiveProviderForRole('target', activePair, cfg);
   const baseProvider = effectiveProviderForRole('base', activePair, cfg);
-  const savedTarget = (preserveSelection && targetSel.value)
+  const canPreserveTarget = preserveSelection
+    && Boolean(targetSel.value)
+    && targetSel.dataset?.effectiveProvider === targetProvider;
+  const canPreserveBase = preserveSelection
+    && Boolean(baseSel.value)
+    && baseSel.dataset?.effectiveProvider === baseProvider;
+  const savedTarget = canPreserveTarget
     ? targetSel.value
     : (resolveSavedVoice(tts?.voices, targetProvider, 'target', activePair)
       || getVoiceOverride('target', activePair, targetProvider)
       || '');
-  const savedBase = (preserveSelection && baseSel.value)
+  const savedBase = canPreserveBase
     ? baseSel.value
     : (resolveSavedVoice(tts?.voices, baseProvider, 'base', activePair)
       || getVoiceOverride('base', activePair, baseProvider)
       || '');
-  return { savedTarget, savedBase };
+  return { savedTarget, savedBase, targetProvider, baseProvider };
 }
 
 function fillBrowserRoleSelect(selectEl, voices, role, activePair, selectedValue) {
@@ -189,6 +197,7 @@ function fillBrowserRoleSelect(selectEl, voices, role, activePair, selectedValue
     {
       autoLabel: browserAutoLabel(),
       groups: buildBrowserVoiceGroups(part, label),
+      formatUnknownLabel: formatUnavailableVoiceLabel,
     },
     selectedValue,
   );
@@ -258,6 +267,7 @@ async function populateBrowserNeuralSelects({ targetSel, baseSel, noteEl, active
           langLabel: targetName(activePair),
           provider: 'browser_neural',
         }),
+        formatUnknownLabel: formatUnavailableVoiceLabel,
       },
       savedTarget,
     );
@@ -275,6 +285,7 @@ async function populateBrowserNeuralSelects({ targetSel, baseSel, noteEl, active
           langLabel: baseName(activePair),
           provider: 'browser_neural',
         }),
+        formatUnknownLabel: formatUnavailableVoiceLabel,
       },
       savedBase,
     );
@@ -302,7 +313,7 @@ export async function populateVoiceSelects(
   if (checkBtn) checkBtn.hidden = !isRemoteProvider(provider);
   if (browserOptsEl) browserOptsEl.hidden = !usesBrowserVoices;
 
-  const { savedTarget, savedBase } = resolveInitialRoleValues({
+  const { savedTarget, savedBase, targetProvider, baseProvider } = resolveInitialRoleValues({
     tts,
     provider,
     activePair,
@@ -311,6 +322,8 @@ export async function populateVoiceSelects(
     targetSel,
     baseSel,
   });
+  if (targetSel.dataset) targetSel.dataset.effectiveProvider = targetProvider;
+  if (baseSel.dataset) baseSel.dataset.effectiveProvider = baseProvider;
 
   if (provider === 'browser') {
     return populateBrowserSelects({
@@ -340,8 +353,8 @@ export async function populateVoiceSelects(
 
   updateRemoteVoiceNote(noteEl, probe, { provider, pair: activePair, remoteVoices });
   const serverList = Array.isArray(remoteVoices) && remoteVoices.length ? remoteVoices : DEFAULT_REMOTE_VOICES;
-  const targetUsesBrowser = effectiveProviderForRole('target', activePair, { provider, remoteVoices }) === 'browser';
-  const baseUsesBrowser = effectiveProviderForRole('base', activePair, { provider, remoteVoices }) === 'browser';
+  const targetUsesBrowser = targetProvider === 'browser';
+  const baseUsesBrowser = baseProvider === 'browser';
   const browserVoices = (targetUsesBrowser || baseUsesBrowser)
     ? await loadBrowserVoicesForFallback(waitForVoices, timeoutMs)
     : [];
@@ -358,6 +371,7 @@ export async function populateVoiceSelects(
           langLabel: targetName(activePair),
           provider,
         }),
+        formatUnknownLabel: formatUnavailableVoiceLabel,
       },
       savedTarget,
     );
@@ -375,6 +389,7 @@ export async function populateVoiceSelects(
           langLabel: baseName(activePair),
           provider,
         }),
+        formatUnknownLabel: formatUnavailableVoiceLabel,
       },
       savedBase,
     );

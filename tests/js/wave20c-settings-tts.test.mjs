@@ -378,7 +378,7 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       audioInstances[0].onended();
       assert.deepEqual(revokedUrls, ['blob:test-1']);
 
-      // play() rejection logs warning via diag.js
+      // play() rejection logs warning via diag.js, shows error banner, and revokes URL immediately
       clearRecentErrors();
       playShouldReject = true;
       await playPreviewBlob({
@@ -388,8 +388,11 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
         playbackWarnMessage: 'Playback blocked',
       });
       assert.ok(getRecentErrors().some((e) => e.scope === 'settings-tts' && e.message === 'Playback blocked'));
-      audioInstances[1].onerror();
-      assert.equal(revokedUrls.includes('blob:test-2'), true);
+      assert.equal(resultEl.className, 'settings-test-result err');
+      assert.equal(resultEl.textContent, '✗ autoplay blocked');
+      assert.equal(audioInstances[1].paused, true);
+      assert.deepEqual(revokedUrls, ['blob:test-1', 'blob:test-2']);
+      assert.equal(audioInstances[1].onerror, null);
 
       // loadBlob error sets error status and restores button
       await playPreviewBlob({
@@ -872,6 +875,326 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       globalThis.window = prevWin;
       globalThis.fetch = prevFetch;
       globalThis.SpeechSynthesisUtterance = prevUtter;
+      setVoiceOverrides({}, { persist: false });
+    }
+  });
+
+  it('cancels in-flight preview synthesis on stopPreviewAudio and supersedes overlapping previews without ghost audio', async () => {
+    const prevDoc = globalThis.document;
+    const prevAudio = globalThis.Audio;
+    const prevCreate = URL.createObjectURL;
+    const prevRevoke = URL.revokeObjectURL;
+    const prevFetch = globalThis.fetch;
+
+    const livePolite = createNode('div', { id: 'live-polite' });
+    const liveAssertive = createNode('div', { id: 'live-assertive' });
+    const fake = createFakeTtsDom({ provider: 'kokoro', baseUrl: 'http://localhost:8880/v1', model: 'kokoro' });
+    globalThis.document = fake.doc;
+
+    const createdUrls = [];
+    const revokedUrls = [];
+    URL.createObjectURL = () => {
+      const u = `blob:cancel-test-${createdUrls.length + 1}`;
+      createdUrls.push(u);
+      return u;
+    };
+    URL.revokeObjectURL = (u) => { revokedUrls.push(u); };
+
+    const audioInstances = [];
+    globalThis.Audio = class FakeAudio {
+      constructor(url) {
+        this.url = url;
+        this.onended = null;
+        this.onerror = null;
+        this.paused = false;
+        this.played = false;
+        audioInstances.push(this);
+      }
+      pause() { this.paused = true; }
+      play() { this.played = true; return Promise.resolve(); }
+    };
+
+    try {
+      // 1. stopPreviewAudio aborts in-flight loadBlob and prevents late ghost audio or error banners
+      clearRecentErrors();
+      const btn1 = createNode('button', { textContent: 'Preview 1' });
+      const resultEl = createNode('div', { hidden: true });
+      let receivedSignal1 = null;
+      let resolveFirst = null;
+      const p1 = playPreviewBlob({
+        triggerBtn: btn1,
+        resultEl,
+        pendingText: 'Loading 1…',
+        loadBlob: ({ signal }) => {
+          receivedSignal1 = signal;
+          return new Promise((resolve) => { resolveFirst = resolve; });
+        },
+        formatSuccess: () => '✓ First OK',
+      });
+      assert.ok(receivedSignal1 instanceof AbortSignal);
+      assert.equal(receivedSignal1.aborted, false);
+      stopPreviewAudio();
+      assert.equal(receivedSignal1.aborted, true);
+      resolveFirst(new Blob(['stale']));
+      await p1;
+      assert.equal(audioInstances.length, 0);
+      assert.equal(createdUrls.length, 0);
+      assert.equal(resultEl.textContent, 'Loading 1…');
+      assert.equal(getRecentErrors().length, 0);
+
+      // 2. AbortError rejection during stopPreviewAudio produces no error banner or warning
+      const abortErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      let rejectAborted = null;
+      const pAbort = playPreviewBlob({
+        triggerBtn: btn1,
+        resultEl,
+        pendingText: 'Loading abort…',
+        loadBlob: ({ signal }) => new Promise((_resolve, reject) => {
+          rejectAborted = () => reject(abortErr);
+          signal.addEventListener('abort', () => reject(abortErr), { once: true });
+        }),
+      });
+      stopPreviewAudio();
+      rejectAborted();
+      await pAbort;
+      assert.equal(resultEl.textContent, 'Loading abort…');
+      assert.equal(getRecentErrors().length, 0);
+
+      // 3. Overlapping previews supersede earlier request without ghost audio
+      const btnA = createNode('button', { textContent: 'Preview target' });
+      const btnB = createNode('button', { textContent: 'Preview base' });
+      let signalA = null;
+      let resolveA = null;
+      let resolveB = null;
+      const pA = playPreviewBlob({
+        triggerBtn: btnA,
+        resultEl,
+        pendingText: 'Loading A…',
+        loadBlob: ({ signal }) => {
+          signalA = signal;
+          return new Promise((resolve) => { resolveA = resolve; });
+        },
+        formatSuccess: () => '✓ A OK',
+      });
+      const pB = playPreviewBlob({
+        triggerBtn: btnB,
+        resultEl,
+        pendingText: 'Loading B…',
+        loadBlob: () => new Promise((resolve) => { resolveB = resolve; }),
+        formatSuccess: () => '✓ B OK',
+      });
+      assert.equal(signalA.aborted, true);
+      resolveA(new Blob(['stale-a']));
+      await pA;
+      assert.equal(audioInstances.length, 0);
+      resolveB(new Blob(['fresh-b']));
+      await pB;
+      assert.equal(audioInstances.length, 1);
+      assert.equal(audioInstances[0].played, true);
+      assert.equal(resultEl.className, 'settings-test-result ok');
+      assert.equal(resultEl.textContent, '✓ B OK');
+      audioInstances[0].onended();
+      assert.deepEqual(revokedUrls, ['blob:cancel-test-1']);
+
+      // 4. Remote TTS test forwards AbortSignal to fetch('/api/tts/test') and cancels cleanly on cleanup
+      let fetchSignal = null;
+      globalThis.fetch = (_url, opts = {}) => {
+        fetchSignal = opts.signal;
+        return new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => reject(abortErr), { once: true });
+        });
+      };
+      const handle = wireTtsSection({
+        tts: { provider: 'kokoro', base_url: 'http://localhost:8880/v1', model: 'kokoro', ready: true, voices: {} },
+        activePair: DEFAULT_PAIR,
+        ttsVoicesPayload: { provider: 'kokoro', ready: true, reachable: true, voices: [{ id: 'ef_dora', name: 'Dora', lang: 'es' }] },
+      });
+      const previewPromise = fake.previewTargetBtn.trigger('click');
+      assert.ok(fetchSignal instanceof AbortSignal);
+      assert.equal(fetchSignal.aborted, false);
+      handle.cleanup();
+      assert.equal(fetchSignal.aborted, true);
+      await previewPromise;
+      assert.equal(audioInstances.length, 1);
+    } finally {
+      stopPreviewAudio();
+      globalThis.document = prevDoc;
+      globalThis.Audio = prevAudio;
+      URL.createObjectURL = prevCreate;
+      URL.revokeObjectURL = prevRevoke;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('preserves unavailable saved voices across offline remote servers, pre-voiceschanged loads, Auto clear, and probe provider transitions', async () => {
+    hydrateLanguage({ active: 'en-es', pairs: [DEFAULT_PAIR, EN_DE_PAIR] });
+    setVoiceOverrides({}, { persist: false });
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+
+    try {
+      // 1. Offline remote Kokoro server preserves saved custom voice overrides on save, and Auto clears them
+      const fakeRemote = createFakeTtsDom({ provider: 'kokoro', baseUrl: 'http://localhost:8880/v1', model: 'kokoro' });
+      globalThis.document = fakeRemote.doc;
+      globalThis.window = new EventTarget();
+      const offlineHandle = wireTtsSection({
+        tts: {
+          provider: 'kokoro',
+          base_url: 'http://localhost:8880/v1',
+          model: 'kokoro',
+          ready: true,
+          voices: { kokoro: { es: 'ef_dora', en: 'af_heart' } },
+        },
+        activePair: DEFAULT_PAIR,
+        ttsVoicesPayload: { provider: 'kokoro', ready: true, reachable: false, fallback_used: true, voices: [] },
+      });
+      await populateVoiceSelects('kokoro', {
+        tts: { provider: 'kokoro', voices: { kokoro: { es: 'ef_dora', en: 'af_heart' } } },
+        activePair: DEFAULT_PAIR,
+        remoteVoices: [],
+        probe: { reachable: false, fallback_used: true },
+        waitForVoices: false,
+      });
+      assert.equal(fakeRemote.targetSel.value, 'ef_dora');
+      assert.match(fakeRemote.targetSel.innerHTML, /ef_dora \(saved, unavailable\)/);
+      assert.equal(fakeRemote.baseSel.value, 'af_heart');
+      assert.match(fakeRemote.baseSel.innerHTML, /af_heart \(saved, unavailable\)/);
+
+      const savedOffline = offlineHandle.readValues(DEFAULT_PAIR);
+      assert.equal(savedOffline.tts_voices.kokoro.es, 'ef_dora');
+      assert.equal(savedOffline.tts_voices.kokoro.en, 'af_heart');
+
+      // Explicitly selecting Auto ('') clears the unavailable voice override
+      fakeRemote.targetSel.value = '';
+      const clearedTarget = offlineHandle.readValues(DEFAULT_PAIR);
+      assert.equal(clearedTarget.tts_voices.kokoro.es, undefined);
+      assert.equal(clearedTarget.tts_voices.kokoro.en, 'af_heart');
+      offlineHandle.cleanup();
+
+      // 2. Saving before browser voiceschanged fires preserves saved browser voice, and voiceschanged promotes live option
+      setVoiceOverrides({}, { persist: false });
+      const fakeBrowser = createFakeTtsDom({ provider: 'browser' });
+      globalThis.document = fakeBrowser.doc;
+      let browserVoices = [];
+      const voicesChangedListeners = new Set();
+      globalThis.window = Object.assign(new EventTarget(), {
+        speechSynthesis: {
+          getVoices: () => browserVoices,
+          speak: () => {},
+          cancel: () => {},
+          addEventListener: (evt, fn) => { if (evt === 'voiceschanged') voicesChangedListeners.add(fn); },
+          removeEventListener: (evt, fn) => { if (evt === 'voiceschanged') voicesChangedListeners.delete(fn); },
+        },
+      });
+      const browserTts = {
+        provider: 'browser',
+        ready: true,
+        voices: { browser: { es: 'monica-local', en: 'samantha-local' } },
+      };
+      const browserHandle = wireTtsSection({
+        tts: browserTts,
+        activePair: DEFAULT_PAIR,
+        ttsVoicesPayload: null,
+      });
+      assert.equal(fakeBrowser.targetSel.value, 'monica-local');
+      assert.match(fakeBrowser.targetSel.innerHTML, /monica-local \(saved, unavailable\)/);
+      const savedBeforeLoad = browserHandle.readValues(DEFAULT_PAIR);
+      assert.equal(savedBeforeLoad.tts_voices.browser.es, 'monica-local');
+      assert.equal(savedBeforeLoad.tts_voices.browser.en, 'samantha-local');
+
+      // Now voiceschanged supplies Monica and Samantha -> temporary unavailable option is replaced by live voice
+      browserVoices = [
+        { name: 'Monica', voiceURI: 'monica-local', lang: 'es-ES', localService: true },
+        { name: 'Samantha', voiceURI: 'samantha-local', lang: 'en-US', localService: true },
+      ];
+      for (const fn of [...voicesChangedListeners]) fn();
+      await populateVoiceSelects('browser', {
+        tts: browserTts,
+        activePair: DEFAULT_PAIR,
+        remoteVoices: [],
+        waitForVoices: false,
+        preserveSelection: true,
+      });
+      assert.equal(fakeBrowser.targetSel.value, 'monica-local');
+      assert.equal(fakeBrowser.targetSel.innerHTML.includes('(saved, unavailable)'), false);
+      browserHandle.cleanup();
+
+      // 3. Switching from browser fallback to remote Kokoro after successful probe restores saved Kokoro voice
+      setVoiceOverrides({}, { persist: false });
+      hydrateLanguage({ active: 'en-de', pairs: [DEFAULT_PAIR, EN_DE_PAIR] });
+      const fakeProbe = createFakeTtsDom({ provider: 'kokoro', baseUrl: 'http://localhost:8880/v1', model: 'kokoro' });
+      globalThis.document = fakeProbe.doc;
+      globalThis.window = Object.assign(new EventTarget(), {
+        speechSynthesis: {
+          getVoices: () => [{ name: 'Anna', voiceURI: 'Anna', lang: 'de-DE', localService: true }],
+          speak: () => {},
+          cancel: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+      });
+      globalThis.fetch = async (url) => {
+        if (url === '/api/tts/voices/probe') {
+          const payload = {
+            provider: 'kokoro',
+            ready: true,
+            reachable: true,
+            latency_ms: 12,
+            voices: [
+              { id: 'gf_custom', name: 'Custom DE', lang: 'de-DE' },
+              { id: 'bm_george', name: 'George', lang: 'en' },
+            ],
+          };
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => payload,
+            text: async () => JSON.stringify(payload),
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}), text: async () => '{}' };
+      };
+      const probeTts = {
+        provider: 'kokoro',
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro',
+        ready: true,
+        voices: {
+          browser: { de: 'Anna' },
+          kokoro: { de: 'gf_custom', en: 'bm_george' },
+        },
+      };
+      const probeHandle = wireTtsSection({
+        tts: probeTts,
+        activePair: EN_DE_PAIR,
+        ttsVoicesPayload: { provider: 'kokoro', ready: true, reachable: false, fallback_used: true, voices: [] },
+      });
+      await populateVoiceSelects('kokoro', {
+        tts: probeTts,
+        activePair: EN_DE_PAIR,
+        remoteVoices: [],
+        waitForVoices: false,
+      });
+      // Before probe: German falls back to browser ('Anna'), English is Kokoro ('bm_george')
+      assert.equal(fakeProbe.targetSel.dataset.effectiveProvider, 'browser');
+      assert.equal(fakeProbe.targetSel.value, 'Anna');
+      assert.equal(fakeProbe.baseSel.dataset.effectiveProvider, 'kokoro');
+      assert.equal(fakeProbe.baseSel.value, 'bm_george');
+
+      // Probe succeeds with a German Kokoro voice -> target switches to 'kokoro' and restores 'gf_custom'
+      await fakeProbe.checkConnBtn.trigger('click');
+      assert.equal(fakeProbe.targetSel.dataset.effectiveProvider, 'kokoro');
+      assert.equal(fakeProbe.targetSel.value, 'gf_custom');
+      assert.equal(fakeProbe.baseSel.dataset.effectiveProvider, 'kokoro');
+      assert.equal(fakeProbe.baseSel.value, 'bm_george');
+      probeHandle.cleanup();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.fetch = prevFetch;
       setVoiceOverrides({}, { persist: false });
     }
   });

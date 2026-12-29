@@ -9,12 +9,24 @@ import { readImmediateBrowserVoices } from './voices.js';
 
 let activePreviewAudio = null;
 let activePreviewUrl = '';
+let activePreviewController = null;
+let previewGeneration = 0;
+
+function isAbortError(err) {
+  return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+}
 
 export function stopPreviewAudio() {
+  previewGeneration += 1;
+  const controller = activePreviewController;
   const audio = activePreviewAudio;
   const url = activePreviewUrl;
+  activePreviewController = null;
   activePreviewAudio = null;
   activePreviewUrl = '';
+  if (controller) {
+    try { controller.abort(); } catch {}
+  }
   if (audio) {
     audio.onended = null;
     audio.onerror = null;
@@ -41,22 +53,25 @@ export async function playPreviewBlob({
     triggerBtn,
     async () => {
       stopPreviewAudio();
+      const generation = previewGeneration;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      activePreviewController = controller;
+      const isStale = () => generation !== previewGeneration || Boolean(controller?.signal?.aborted);
       if (resultEl) {
         setTtsTestResult(resultEl, pendingText, { politeness: 'polite' });
       }
       try {
-        const loaded = await loadBlob();
+        const loaded = await loadBlob({ signal: controller?.signal });
+        if (isStale()) return;
         const blob = (loaded && typeof loaded === 'object' && 'blob' in loaded) ? loaded.blob : loaded;
         const url = URL.createObjectURL(blob);
-        stopPreviewAudio();
         const audio = new Audio(url);
         activePreviewAudio = audio;
         activePreviewUrl = url;
         const clearActive = () => {
-          if (activePreviewAudio === audio) {
-            activePreviewAudio = null;
-            activePreviewUrl = '';
-          }
+          if (activePreviewAudio !== audio) return;
+          activePreviewAudio = null;
+          activePreviewUrl = '';
           try { URL.revokeObjectURL(url); } catch {}
         };
         audio.onended = () => {
@@ -67,16 +82,40 @@ export async function playPreviewBlob({
           clearActive();
           announce(errorAnnouncement, { politeness: 'assertive' });
         };
-        await audio.play().catch((err) => {
-          logWarn('settings-tts', playbackWarnMessage, err);
-        });
+        try {
+          await audio.play();
+        } catch (playErr) {
+          audio.onended = null;
+          audio.onerror = null;
+          try { audio.pause?.(); } catch {}
+          clearActive();
+          if (isStale() || isAbortError(playErr)) return;
+          logWarn('settings-tts', playbackWarnMessage, playErr);
+          const errText = playErr?.message || errorAnnouncement || fallbackError;
+          if (resultEl) {
+            setTtsTestResult(resultEl, `✗ ${errText}`, { kind: 'err', politeness: 'assertive', spokenText: errText });
+          }
+          return;
+        }
+        if (isStale()) {
+          audio.onended = null;
+          audio.onerror = null;
+          try { audio.pause?.(); } catch {}
+          clearActive();
+          return;
+        }
         if (resultEl) {
           setTtsTestResult(resultEl, formatSuccess(loaded), { kind: 'ok', politeness: 'polite' });
         }
       } catch (err) {
+        if (isStale() || isAbortError(err)) return;
         logWarn('settings-tts', 'Voice preview failed', err);
         const errText = err?.message || fallbackError;
         setTtsTestResult(resultEl, `✗ ${errText}`, { kind: 'err', politeness: 'assertive', spokenText: errText });
+      } finally {
+        if (activePreviewController === controller) {
+          activePreviewController = null;
+        }
       }
     },
     { busyHtml: '<span class="spinner" aria-hidden="true"></span> testing…', restoreLabel: originalLabel },
@@ -117,9 +156,9 @@ export async function previewBrowserNeuralRole({ chosenVoice, langCode, langLabe
     triggerBtn,
     resultEl: ttsTestResult,
     pendingText: `Synthesizing ${langLabel} sample locally…`,
-    loadBlob: async () => {
+    loadBlob: async ({ signal } = {}) => {
       const started = performance.now();
-      const blob = await synthesizeBrowserNeural(sampleText, { voice: chosenVoice, lang: langCode });
+      const blob = await synthesizeBrowserNeural(sampleText, { voice: chosenVoice, lang: langCode, signal });
       return { blob, elapsed: Math.round(performance.now() - started) };
     },
     formatSuccess: ({ elapsed }) => `✓ Sample synthesized locally in ${elapsed} ms`,
@@ -135,7 +174,7 @@ export async function runRemoteTtsTest(provider, role, chosenVoice, langCode, sa
     triggerBtn: ttsTestBtn,
     resultEl: ttsTestResult,
     pendingText: 'Synthesizing sample…',
-    loadBlob: async () => {
+    loadBlob: async ({ signal } = {}) => {
       const payload = {
         provider,
         base_url: $('#set-tts-base-url')?.value.trim() || null,
@@ -152,6 +191,7 @@ export async function runRemoteTtsTest(provider, role, chosenVoice, langCode, sa
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Diglota-Request': '1' },
         body: JSON.stringify(payload),
+        signal,
       });
       if (!res.ok) {
         let detail = `HTTP ${res.status}`;
