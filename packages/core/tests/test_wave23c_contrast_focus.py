@@ -101,6 +101,35 @@ def test_style_and_popup_forced_colors_and_focus_rules() -> None:
     assert ".settings-neural-progress-bar" in style_fc
     assert ".settings-neural-progress-fill" in style_fc
 
+    # Pair switcher hover must not strip focus-visible outline in forced-colors mode
+    pair_select_hover = re.search(r"\.pair-select:hover\s*\{[^}]*\}", style)
+    assert pair_select_hover is not None
+    assert "outline: none" not in pair_select_hover.group(0)
+
+    pair_swap_hover = re.search(r"\.pair-swap:hover[^{]*\{[^}]*\}", style)
+    assert pair_swap_hover is not None
+    assert "outline: none" not in pair_swap_hover.group(0)
+
+    # Pair switcher forced-colors disabled GrayText + busy focus-visible Highlight outline
+    assert re.search(
+        r"\.pair-select:disabled,\s*"
+        r"\.pair-select\[aria-disabled=\"true\"\],\s*"
+        r"\.pair-swap:disabled,\s*"
+        r"\.pair-swap\[aria-disabled=\"true\"\]\s*\{[^}]*"
+        r"background:\s*Canvas;[^}]*"
+        r"color:\s*GrayText;[^}]*"
+        r"border-color:\s*GrayText;[^}]*"
+        r"opacity:\s*1;[^}]*"
+        r"forced-color-adjust:\s*none;",
+        style_fc,
+    )
+    assert re.search(
+        r"\.pair-select\[aria-disabled=\"true\"\]:focus-visible,\s*"
+        r"\.pair-swap\[aria-disabled=\"true\"\]:focus-visible\s*\{[^}]*"
+        r"outline-color:\s*Highlight;",
+        style_fc,
+    )
+
     # Forced-colors in popup.css
     popup_fc = popup[popup.index("@media (forced-colors: active)") :]
     assert ".chips .choice.active" in popup_fc
@@ -187,6 +216,20 @@ def test_browser_forced_colors_shortcuts_and_focus_rings() -> None:
                 <div class="settings-neural-progress-bar" id="neural-bar">
                   <div class="settings-neural-progress-fill" id="neural-fill" style="width:60%"></div>
                 </div>
+                <div class="pair-control" id="pair-active">
+                  <select class="pair-select" id="pair-base"><option>English</option></select>
+                  <button type="button" class="pair-swap" id="pair-swap">⇄</button>
+                  <select class="pair-select" id="pair-target"><option>Spanish</option></select>
+                </div>
+                <div class="pair-control" id="pair-disabled">
+                  <select class="pair-select" id="pair-base-dis" disabled><option>English</option></select>
+                  <button type="button" class="pair-swap" id="pair-swap-dis" disabled>⇄</button>
+                </div>
+                <div class="pair-control" id="pair-busy">
+                  <select class="pair-select" id="pair-base-busy" aria-disabled="true"><option>English</option></select>
+                  <button type="button" class="pair-swap" id="pair-swap-busy" aria-disabled="true">⇄</button>
+                </div>
+                <button type="button" class="btn" id="ref-btn-dis" disabled>Disabled</button>
                 </body></html>"""
             )
             fc_styles = page.evaluate(
@@ -206,6 +249,18 @@ def test_browser_forced_colors_shortcuts_and_focus_rings() -> None:
                     neuralBarBg: cs('neural-bar').backgroundColor,
                     neuralBarBorder: cs('neural-bar').borderTopWidth,
                     neuralFillBg: cs('neural-fill').backgroundColor,
+                    refDisFg: cs('ref-btn-dis').color,
+                    refDisBg: cs('ref-btn-dis').backgroundColor,
+                    pairBaseDisFg: cs('pair-base-dis').color,
+                    pairBaseDisBg: cs('pair-base-dis').backgroundColor,
+                    pairBaseDisOpacity: cs('pair-base-dis').opacity,
+                    pairSwapDisFg: cs('pair-swap-dis').color,
+                    pairSwapDisBg: cs('pair-swap-dis').backgroundColor,
+                    pairSwapDisOpacity: cs('pair-swap-dis').opacity,
+                    pairBaseBusyFg: cs('pair-base-busy').color,
+                    pairBaseBusyOpacity: cs('pair-base-busy').opacity,
+                    pairSwapBusyFg: cs('pair-swap-busy').color,
+                    pairSwapBusyOpacity: cs('pair-swap-busy').opacity,
                   };
                 }"""
             )
@@ -220,6 +275,70 @@ def test_browser_forced_colors_shortcuts_and_focus_rings() -> None:
             assert fc_styles["neuralBarBorder"] == "1px"
             assert fc_styles["neuralFillBg"] == fc_styles["chipBg"]
             assert fc_styles["neuralBarBg"] != fc_styles["neuralFillBg"]
+
+            # Forced-colors disabled and aria-disabled pair switcher controls use GrayText and opacity 1
+            assert fc_styles["pairBaseDisFg"] == fc_styles["refDisFg"]
+            assert fc_styles["pairBaseDisBg"] == fc_styles["refDisBg"]
+            assert fc_styles["pairBaseDisOpacity"] == "1"
+            assert fc_styles["pairSwapDisFg"] == fc_styles["refDisFg"]
+            assert fc_styles["pairSwapDisBg"] == fc_styles["refDisBg"]
+            assert fc_styles["pairSwapDisOpacity"] == "1"
+            assert fc_styles["pairBaseBusyFg"] == fc_styles["refDisFg"]
+            assert fc_styles["pairBaseBusyOpacity"] == "1"
+            assert fc_styles["pairSwapBusyFg"] == fc_styles["refDisFg"]
+            assert fc_styles["pairSwapBusyOpacity"] == "1"
+
+            # Keyboard focus + hover on .pair-select and .pair-swap must retain 2px solid outline
+            page.locator("#filter-chip").focus()
+            page.keyboard.press("Tab")
+            assert page.evaluate("() => document.activeElement.id") == "pair-base"
+            page.locator("#pair-base").hover()
+            base_focus_hover = page.evaluate(
+                """() => {
+                  const cs = getComputedStyle(document.getElementById('pair-base'));
+                  return { style: cs.outlineStyle, width: cs.outlineWidth };
+                }"""
+            )
+            assert base_focus_hover["style"] == "solid"
+            assert base_focus_hover["width"] == "2px"
+
+            page.keyboard.press("Tab")
+            assert page.evaluate("() => document.activeElement.id") == "pair-swap"
+            page.locator("#pair-swap").hover()
+            swap_focus_hover = page.evaluate(
+                """() => {
+                  const cs = getComputedStyle(document.getElementById('pair-swap'));
+                  return { style: cs.outlineStyle, width: cs.outlineWidth };
+                }"""
+            )
+            assert swap_focus_hover["style"] == "solid"
+            assert swap_focus_hover["width"] == "2px"
+
+            # Keyboard focus on aria-disabled="true" controls must show Highlight outline
+            page.keyboard.press("Tab")  # #pair-target
+            page.keyboard.press("Tab")  # #pair-base-busy
+            assert page.evaluate("() => document.activeElement.id") == "pair-base-busy"
+            busy_base_focus = page.evaluate(
+                """() => {
+                  const cs = getComputedStyle(document.getElementById('pair-base-busy'));
+                  return { style: cs.outlineStyle, width: cs.outlineWidth, color: cs.outlineColor };
+                }"""
+            )
+            assert busy_base_focus["style"] == "solid"
+            assert busy_base_focus["width"] == "2px"
+            assert busy_base_focus["color"] == fc_styles["chipBg"]
+
+            page.keyboard.press("Tab")  # #pair-swap-busy
+            assert page.evaluate("() => document.activeElement.id") == "pair-swap-busy"
+            busy_swap_focus = page.evaluate(
+                """() => {
+                  const cs = getComputedStyle(document.getElementById('pair-swap-busy'));
+                  return { style: cs.outlineStyle, width: cs.outlineWidth, color: cs.outlineColor };
+                }"""
+            )
+            assert busy_swap_focus["style"] == "solid"
+            assert busy_swap_focus["width"] == "2px"
+            assert busy_swap_focus["color"] == fc_styles["chipBg"]
 
             # 2. Forced-colors verification on extension popup chips
             ext_page = ctx_fc.new_page()
