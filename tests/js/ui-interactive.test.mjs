@@ -1388,6 +1388,142 @@ describe('lib/job-store.js EventSource stream, snapshot fallback, and settlement
       else globalThis.EventSource = prevES;
     }
   });
+
+  it('prunes removed jobs, handles live deleted events, and runs settlement hooks on SSE reconnect snapshots without cold-load duplicate toasts', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+    const prevES = globalThis.EventSource;
+
+    const {
+      connectJobStream,
+      jobState,
+      loadJobs,
+      notifiedJobs,
+      onJobUpdate,
+      reconcileJobSnapshot,
+      registerJobUiHooks,
+      stopPolling,
+    } = await import('../../packages/ui/static/js/lib/job-store.js');
+    const {
+      cacheLocalEntry,
+      localEntry,
+    } = await import('../../packages/ui/static/js/lib/glossary-cache.js');
+
+    const toastHost = makeEl('toasts');
+    toastHost.append = (...nodes) => { toastHost.children.push(...nodes); };
+    const srLive = makeEl('sr-live');
+    globalThis.document = {
+      body: makeEl('body'),
+      querySelector: (sel) => (sel === '#toasts' ? toastHost : sel === '#sr-live' ? srLive : null),
+      getElementById: (id) => (id === 'sr-live' ? srLive : null),
+      createElement: (tag) => makeEl(tag),
+    };
+
+    const instances = [];
+    class FakeEventSource {
+      constructor(url) {
+        this.url = url;
+        this.closed = false;
+        instances.push(this);
+      }
+      close() { this.closed = true; }
+    }
+    globalThis.EventSource = FakeEventSource;
+    globalThis.window = { EventSource: FakeEventSource };
+
+    let pollJobsResponse = [];
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({ jobs: pollJobsResponse }),
+    });
+
+    const hookCalls = { renderActivity: 0, refreshJobPill: 0, renderAllJobDetails: 0 };
+    registerJobUiHooks({
+      renderActivity: () => { hookCalls.renderActivity += 1; },
+      renderJobDetail: () => {},
+      renderAllJobDetails: () => { hookCalls.renderAllJobDetails += 1; },
+      refreshJobPill: () => { hookCalls.refreshJobPill += 1; },
+      syncDegradedBanner: () => {},
+    });
+
+    const listenerEvents = [];
+    const unsub = onJobUpdate((job, meta) => {
+      listenerEvents.push({ id: job.id, status: job.status, justSettled: meta.justSettled });
+    });
+
+    try {
+      jobState.clear();
+      notifiedJobs.clear();
+      toastHost.children.length = 0;
+
+      // 1. Cold page load with an already-settled job must NOT fire a settlement toast or listener
+      pollJobsResponse = [
+        { id: 'j-old', status: 'done', kind: 'import', title: 'Old Lesson', result: { words: 200, target_ratio: 0.25 } },
+        { id: 'j-active', status: 'running', kind: 'import', title: 'Live Lesson' },
+      ];
+      await loadJobs();
+      assert.equal(jobState.size, 2);
+      assert.equal(notifiedJobs.has('j-old'), true);
+      assert.equal(toastHost.children.length, 0, 'cold load must not toast already-settled jobs');
+      assert.equal(listenerEvents.length, 0);
+
+      // Seed glossary cache so we can verify invalidation on reconnect settlement
+      cacheLocalEntry('hola', { gloss: 'hello' }, 'demo-lesson');
+      assert.ok(localEntry('hola', 'demo-lesson'));
+
+      // 2. SSE reconnect snapshot: j-old is absent (pruned), j-active is now done (settled!)
+      connectJobStream({ snapshotTimeoutMs: 5000 });
+      const es = instances[0];
+      const detailsBefore = hookCalls.renderAllJobDetails;
+      es.onmessage({
+        data: JSON.stringify({
+          type: 'snapshot',
+          jobs: [
+            { id: 'j-active', status: 'done', kind: 'import', title: 'Live Lesson', result: { words: 350, target_ratio: 0.3 } },
+          ],
+        }),
+      });
+
+      assert.equal(jobState.has('j-old'), false, 'absent job must be pruned by snapshot');
+      assert.equal(notifiedJobs.has('j-old'), false);
+      assert.equal(jobState.get('j-active')?.status, 'done');
+      assert.equal(hookCalls.renderAllJobDetails, detailsBefore + 1);
+      assert.equal(localEntry('hola', 'demo-lesson'), null, 'completed import on reconnect must invalidate glossary cache');
+      assert.equal(toastHost.children.length, 1, 'reconnect settlement must toast once');
+      assert.deepEqual(listenerEvents, [{ id: 'j-active', status: 'done', justSettled: true }]);
+
+      // 3. Stale snapshot claiming j-active is still running must NOT regress settled state or re-toast
+      reconcileJobSnapshot([{ id: 'j-active', status: 'running', kind: 'import', title: 'Live Lesson' }]);
+      assert.equal(jobState.get('j-active')?.status, 'done');
+      assert.equal(toastHost.children.length, 1);
+
+      // 4. Live SSE deleted event removes j-active and refreshes activity, pill, and open detail hosts
+      const activityBefore = hookCalls.renderActivity;
+      const pillBefore = hookCalls.refreshJobPill;
+      const detailsBeforeDelete = hookCalls.renderAllJobDetails;
+      es.onmessage({
+        data: JSON.stringify({ type: 'deleted', job_ids: ['j-active'] }),
+      });
+      assert.equal(jobState.has('j-active'), false);
+      assert.equal(notifiedJobs.has('j-active'), false);
+      assert.equal(hookCalls.renderActivity, activityBefore + 1);
+      assert.equal(hookCalls.refreshJobPill, pillBefore + 1);
+      assert.equal(hookCalls.renderAllJobDetails, detailsBeforeDelete + 1);
+    } finally {
+      unsub();
+      stopPolling();
+      jobState.clear();
+      notifiedJobs.clear();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.fetch = prevFetch;
+      if (prevES === undefined) delete globalThis.EventSource;
+      else globalThis.EventSource = prevES;
+    }
+  });
 });
 
 describe('modals/share-modal.js downloadShare and openSharedLesson interactive flows', () => {

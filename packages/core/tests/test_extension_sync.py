@@ -646,7 +646,14 @@ const { bindWeaveControls } = await importLocal('packages/ui/static/js/lib/weave
   let allStartedResolve;
   const allStarted = new Promise((r) => { allStartedResolve = r; });
 
-  fetchHandler = async (url) => {
+  fetchHandler = async (url, init) => {
+    if (init && init.method === 'DELETE' && url.includes('/api/jobs/job-2')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true }),
+      };
+    }
     if (url.includes('/api/jobs/job-1') || url.includes('/api/jobs/job-2')) {
       pollFetchStarted += 1;
       if (pollFetchStarted >= 2) allStartedResolve();

@@ -9,7 +9,7 @@ import queue
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from ..logging_setup import get_request_id, reset_request_id, set_request_id
@@ -140,6 +140,7 @@ class JobManager:
             self._work[job.id] = work
             evicted = self._trim_locked()
         self._prune_store(evicted)
+        self.publish_deleted(evicted)
         self._persist(job)
         self.publish(job)
         self._queue.put(job.id)
@@ -167,6 +168,7 @@ class JobManager:
         with self._lock:
             evicted = self._trim_locked()
         self._prune_store(evicted)
+        self.publish_deleted(evicted)
 
     # -- worker loop ------------------------------------------------------ #
 
@@ -309,18 +311,21 @@ class JobManager:
             self._jobs.pop(job_id, None)
             self._order.remove(job_id)
         self._persistence.delete(job_id)
+        self.publish_deleted([job_id])
         return True
 
     def clear_finished(self) -> None:
         with self._lock:
-            for job_id in [
+            removed = [
                 jid
                 for jid in self._order
                 if jid in self._jobs and not self._jobs[jid].running
-            ]:
+            ]
+            for job_id in removed:
                 self._jobs.pop(job_id, None)
                 self._order.remove(job_id)
         self._persistence.clear_finished()
+        self.publish_deleted(removed)
 
     @property
     def active(self) -> int:
@@ -362,3 +367,11 @@ class JobManager:
             payload = json.dumps({"type": "job", "job": job.to_dict()}, ensure_ascii=False)
             job_id = job.id
         self._events.publish(payload, job_id=job_id)
+
+    def publish_deleted(self, job_ids: Sequence[str]) -> None:
+        """Tell every listener about removed jobs. Never blocks a worker."""
+        removed = [str(jid) for jid in job_ids if jid]
+        if not removed:
+            return
+        payload = json.dumps({"type": "deleted", "job_ids": removed}, ensure_ascii=False)
+        self._events.publish(payload, job_id=removed[0])

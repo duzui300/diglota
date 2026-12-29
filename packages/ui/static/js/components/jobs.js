@@ -12,6 +12,7 @@ import {
 import {
   SNAPSHOT_TIMEOUT_MS,
   activeJobCount,
+  applyJobDeletions,
   classifyJobTransition,
   clearJobStreamDegraded,
   collectFinishedJobIds,
@@ -177,7 +178,7 @@ async function handleJobContainerClick(container, event) {
     await runFocusPreservingAction(dismissBtn, async () => {
       try {
         await api(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        jobState.delete(id);
+        applyJobDeletions([id], { render: false });
         if (isDetailHost) {
           reconcileJobCards(container, [], { isDetailHost: true, fallbackFocus: detailFallbackFocus, focusInfo });
         }
@@ -270,7 +271,13 @@ export function renderJobDetail(jobId) {
   const host = $$('[data-job-detail]').find((el) => el.dataset.jobDetail === String(jobId));
   if (!host) return;
   const job = jobState.get(jobId);
-  if (!job) return;
+  if (!job) {
+    reconcileJobCards(host, [], {
+      isDetailHost: true,
+      fallbackFocus: detailFallbackFocus,
+    });
+    return;
+  }
   reconcileJobCards(host, [{ id: String(job.id), job, html: jobCard(job) }], {
     isDetailHost: true,
     fallbackFocus: detailFallbackFocus,
@@ -356,12 +363,11 @@ export function initJobs() {
     try {
       await api('/api/jobs', { method: 'DELETE' });
       const finishedIds = collectFinishedJobIds(jobState);
-      for (const id of finishedIds) {
-        jobState.delete(id);
-      }
+      applyJobDeletions(finishedIds, { render: false });
       const removed = finishedIds.length;
       renderActivity();
       refreshJobPill();
+      renderAllJobDetails();
       if (removed > 0) {
         announce(removed === 1 ? 'Cleared 1 finished job.' : `Cleared ${removed} finished jobs.`, { politeness: 'polite' });
       }

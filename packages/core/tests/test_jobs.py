@@ -675,3 +675,73 @@ def test_job_persistence_store_errors_are_non_fatal(caplog):
     assert any("clear finished jobs" in m for m in messages)
 
 
+def test_dismiss_clear_finished_and_trim_publish_deleted_events(manager):
+    import json
+
+    from app.jobs import HISTORY_LIMIT
+
+    channel = manager.subscribe()
+    try:
+        # 1. dismiss() publishes a deleted event for a finished job (and not for running/missing)
+        release = threading.Event()
+        running = manager.submit(kind="test", title="running", work=lambda p: release.wait(2) or {})
+        finished = manager.submit(kind="test", title="finished", work=lambda p: {})
+        assert wait_for(lambda: manager.get(running.id).status == RUNNING)
+        assert wait_for(lambda: manager.get(finished.id).status == DONE)
+
+        # Drain submission/progress events
+        while not channel.empty():
+            channel.get_nowait()
+
+        assert manager.dismiss("missing-id") is False
+        assert manager.dismiss(running.id) is False
+        assert channel.empty()
+
+        assert manager.dismiss(finished.id) is True
+        event = json.loads(channel.get_nowait())
+        assert event == {"type": "deleted", "job_ids": [finished.id]}
+
+        # 2. clear_finished() publishes all removed finished IDs and skips running jobs
+        done_a = manager.submit(kind="test", title="done-a", work=lambda p: {})
+        done_b = manager.submit(kind="test", title="done-b", work=lambda p: {})
+        assert wait_for(
+            lambda: manager.get(done_a.id).status == DONE and manager.get(done_b.id).status == DONE
+        )
+        while not channel.empty():
+            channel.get_nowait()
+
+        manager.clear_finished()
+        cleared = json.loads(channel.get_nowait())
+        assert cleared["type"] == "deleted"
+        assert set(cleared["job_ids"]) == {done_a.id, done_b.id}
+
+        # Calling clear_finished when nothing is finished emits no deleted event
+        manager.clear_finished()
+        assert channel.empty()
+
+        release.set()
+        assert wait_for(lambda: manager.get(running.id).status == DONE)
+        manager.clear_finished()
+        while not channel.empty():
+            channel.get_nowait()
+
+        # 3. _trim_locked() eviction beyond HISTORY_LIMIT publishes evicted IDs
+        created = []
+        for idx in range(HISTORY_LIMIT + 2):
+            job = manager.submit(kind="test", title=f"hist-{idx}", work=lambda p: {})
+            assert wait_for(lambda jid=job.id: manager.get(jid) is None or manager.get(jid).status == DONE)
+            created.append(job.id)
+        manager._trim()
+
+        deleted_ids: list[str] = []
+        while not channel.empty():
+            payload = json.loads(channel.get_nowait())
+            if payload.get("type") == "deleted":
+                deleted_ids.extend(payload.get("job_ids", []))
+        assert created[0] in deleted_ids
+        assert created[1] in deleted_ids
+    finally:
+        manager.unsubscribe(channel)
+
+
+
