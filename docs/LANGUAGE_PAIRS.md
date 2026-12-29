@@ -2,7 +2,7 @@
 
 Diglota uses a modular profile-first language architecture in [`packages/core/app/languages/`](../packages/core/app/languages/) paired with a lightweight client helper in [`packages/ui/static/js/lib/language.js`](../packages/ui/static/js/lib/language.js).
 
-Built-in and composed starter pairs out of the box (108 starter lessons total — 52 across the 11 built-in pairs plus 56 A1–B2/A1–B1 lessons across 10 reverse-to-English and 5 cross-CJK pairs):
+Built-in and composed starter pairs out of the box (172 starter lessons total — 60 across the 11 built-in pairs plus 112 A1–C1/A1–B2 lessons across 10 reverse-to-English, 5 cross-CJK, and 12 European pairs):
 
 - **`en-es`** (English to Spanish). Default same-script pair with 8 starter lessons.
 - **`en-fr`** (English to French). Same-script pair with 6 starter lessons.
@@ -11,10 +11,10 @@ Built-in and composed starter pairs out of the box (108 starter lessons total �
 - **`en-ko`** (English to Korean). Cross-script pair with 5 starter lessons and toggleable `romanization` (Revised Romanization) and `hanja` ruby reading aids.
 - **`en-de`** (English to German). Same-script pair with 5 starter lessons.
 - **`en-zh`** (English to Chinese). Cross-script pair with 5 starter lessons and inline `pinyin` ruby reading aid.
-- **`en-it`** (English to Italian). Same-script pair with 3 A1–B1 starter lessons.
-- **`en-pt`** (English to Portuguese). Same-script pair with 3 A1–B1 starter lessons.
-- **`en-ru`** (English to Russian). Cross-script Cyrillic pair with 3 A1–B1 starter lessons.
-- **`en-ar`** (English to Arabic). Cross-script RTL pair with 3 A1–B1 starter lessons and diacritic-tolerant lookup folding.
+- **`en-it`** (English to Italian). Same-script pair with 5 A1–C1 starter lessons.
+- **`en-pt`** (English to Portuguese). Same-script pair with 5 A1–C1 starter lessons.
+- **`en-ru`** (English to Russian). Cross-script Cyrillic pair with 5 A1–C1 starter lessons and toggleable inline `stress` (`U+0301`) reading aid (`adaptive`, `all`, `off`).
+- **`en-ar`** (English to Arabic). Cross-script RTL pair with 5 A1–C1 starter lessons and diacritic-tolerant lookup folding.
 
 ---
 

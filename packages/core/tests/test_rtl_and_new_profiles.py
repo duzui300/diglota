@@ -497,3 +497,49 @@ process.stdout.write(JSON.stringify(out));
         }
 
 
+def test_russian_combining_acute_stress_marks_and_inline_reading_aid() -> None:
+    from app.lexicon import LexiconManager
+
+    # RU_PROFILE declares inline stress ReadingAid matching Arabic tashkeel modes
+    stress_aids = [aid for aid in RU_PROFILE.reading_aids if aid.id == "stress"]
+    assert len(stress_aids) == 1
+    aid = stress_aids[0]
+    assert aid.kind == "inline"
+    assert aid.applies_to == "target"
+    assert aid.default_mode == "adaptive"
+    assert aid.modes == ("adaptive", "all", "off")
+    assert aid.strip_pattern == r"\u0301"
+
+    # Tokenization preserves combining acute U+0301 without splitting words
+    assert RU_PROFILE.tokenize("молоко\u0301, у\u0301тром и трамва\u0301й!") == [
+        "молоко\u0301",
+        "у\u0301тром",
+        "и",
+        "трамва\u0301й",
+    ]
+
+    # Folding strips U+0301; NFC stemmer strips U+0301 while preserving й distinct from и
+    assert RU_PROFILE.fold("молоко\u0301") == "молоко"
+    assert RU_PROFILE.fold("за\u0301мок") == "замок"
+    assert RU_PROFILE.fold("замо\u0301к") == "замок"
+    assert RU_PROFILE.stem("трамва\u0301й") == "трамва" or "й" in RU_PROFILE.stem("ма\u0301й")
+    assert RU_PROFILE.stem("ма\u0301й") == "май"
+    assert RU_PROFILE.stem("ма\u0301й") != RU_PROFILE.stem("ма\u0301и")
+
+    # Explicit U+0301 stress marks are honored by russian_to_ipa (e.g. замок homograph)
+    ipa_castle = russian_to_ipa("за\u0301мок")
+    ipa_lock = russian_to_ipa("замо\u0301к")
+    assert ipa_castle is not None and ipa_lock is not None
+    assert ipa_castle != ipa_lock
+
+    # Offline en-ru lexicon resolves stressed Cyrillic surface forms
+    en_ru = get_pair("en-ru")
+    mgr = LexiconManager(ROOT / "lexicons")
+    try:
+        for surface in ("молоко\u0301", "у\u0301тро", "библиоте\u0301ка", "трамва\u0301й"):
+            assert mgr.lookup(surface, pair=en_ru) is not None, f"en-ru lexicon missed {surface!r}"
+    finally:
+        mgr.close()
+
+
+

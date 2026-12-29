@@ -119,7 +119,7 @@ def test_en_ar_starter_lessons_offline_lookup_and_preloading_coverage(tmp_path: 
     lexicons = LexiconManager(LEXICONS_DIR)
     try:
         articles = [entry.article for entry in lib.all(pair_id="en-ar")]
-        assert len(articles) == 3
+        assert len(articles) == 5
 
         layered = LayeredGlossary(EN_AR_PAIR, lexicons=lexicons)
         layered.sync_corpus(articles)
