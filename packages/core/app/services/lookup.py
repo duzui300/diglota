@@ -316,7 +316,7 @@ class LookupService:
         allow_failed: bool,
     ) -> dict[str, Any] | None:
         cached = self._lookup_cached_exact(
-            term, lower, folded, resolved_pair=resolved_pair, allow_failed=allow_failed
+            term, lower, folded, resolved_pair=resolved_pair, allow_failed=False
         )
         if cached is not None:
             return cached
@@ -329,7 +329,22 @@ class LookupService:
         if lex_entry is not None:
             return self._format_lexicon_hit(term, lex_entry, resolved_pair=resolved_pair)
 
-        return self._lookup_cached_stem(term, resolved_pair=resolved_pair, allow_failed=allow_failed)
+        cached_stem = self._lookup_cached_stem(
+            term, resolved_pair=resolved_pair, allow_failed=False
+        )
+        if cached_stem is not None:
+            return cached_stem
+
+        if not allow_failed:
+            return None
+
+        cached_failure = self._lookup_cached_exact(
+            term, lower, folded, resolved_pair=resolved_pair, allow_failed=True
+        )
+        if cached_failure is not None:
+            return cached_failure
+
+        return self._lookup_cached_stem(term, resolved_pair=resolved_pair, allow_failed=True)
 
     def resolve_word(
         self,
@@ -475,18 +490,18 @@ class LookupService:
             "detail": detail,
             "retryable": True,
         }
-        with self._store.write():
-            existing = self._store.cache_get(key) if preserve_existing_cache else None
-            if not (existing and not existing.get("failed")):
-                self._store.cache_put(key, {"gloss": None, "failed": True, "detail": detail})
-            self._maybe_log_lookup(
-                log_lookup=log_lookup,
-                term=term,
-                result=error_result,
-                sentence=sentence,
-                slug=slug,
-                pair_id=pair_id,
-            )
+        if not preserve_existing_cache or log_lookup:
+            with self._store.write():
+                if not preserve_existing_cache:
+                    self._store.cache_put(key, {"gloss": None, "failed": True, "detail": detail})
+                self._maybe_log_lookup(
+                    log_lookup=log_lookup,
+                    term=term,
+                    result=error_result,
+                    sentence=sentence,
+                    slug=slug,
+                    pair_id=pair_id,
+                )
         return error_result
 
     def _build_tutor_cache_entries(
