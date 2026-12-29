@@ -11,7 +11,7 @@ from typing import Any
 from .. import vocab
 from ..cache_keys import cache_key
 from ..glossary import SURFACE_AID_FIELDS, is_exact_surface
-from ..languages import deterministic_ipa, get_pair_or_default, has_deterministic_ipa
+from ..languages import deterministic_ipa, get_pair, get_pair_or_default, has_deterministic_ipa
 from ..lexicon import LexiconManager
 from ..library import Library
 from ..llm import LLMError
@@ -154,6 +154,36 @@ def _collect_uncovered_article_tokens(
     return tokens, folded_to_token
 
 
+def _format_lexicon_hits(
+    hits: Mapping[str, Any],
+    folded_to_token: Mapping[str, str],
+    *,
+    target_code: str,
+    include_ipa: bool = True,
+) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for key, entry in hits.items():
+        payload = entry.to_dict()
+        surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
+        exact = is_exact_surface(surface, entry.term) if surface else True
+        if not exact:
+            for field_name in SURFACE_AID_FIELDS:
+                payload.pop(field_name, None)
+        if include_ipa and not payload.get("ipa"):
+            det = deterministic_ipa(surface or entry.term, target_code)
+            if det:
+                payload["ipa"] = det
+        out[key] = [payload]
+    return out
+
+
+def _has_active_base_ruby_aid(pair: Any) -> bool:
+    return any(
+        getattr(aid, "kind", None) == "ruby" and getattr(aid, "applies_to", None) in ("base", "both")
+        for aid in getattr(pair.base, "reading_aids", ())
+    )
+
+
 def article_lexicon_entries(
     library: Library,
     lexicons: LexiconManager,
@@ -181,20 +211,41 @@ def article_lexicon_entries(
         return {}
 
     hits = lexicons.lookup_many(tokens, pair=pair)
-    out: dict[str, list[dict[str, Any]]] = {}
-    for key, entry in hits.items():
-        payload = entry.to_dict()
-        surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
-        exact = is_exact_surface(surface, entry.term) if surface else True
-        if not exact:
-            for field_name in SURFACE_AID_FIELDS:
-                payload.pop(field_name, None)
-        if not payload.get("ipa"):
-            det = deterministic_ipa(surface or entry.term, target.code)
-            if det:
-                payload["ipa"] = det
-        out[key] = [payload]
-    return out
+    return _format_lexicon_hits(hits, folded_to_token, target_code=target.code, include_ipa=True)
+
+
+def article_base_lexicon_entries(
+    library: Library,
+    lexicons: LexiconManager,
+    active_pair_id: str,
+    slug: str,
+) -> dict[str, list[dict[str, Any]]]:
+    """Resolve base-language tokens in ``slug`` via the reverse pair's offline SQLite lexicon."""
+    lib_entry = library.get(slug)
+    if lib_entry is None:
+        return {}
+    article = lib_entry.article
+    pair = get_pair_or_default(getattr(article, "language_pair", active_pair_id))
+    if not _has_active_base_ruby_aid(pair):
+        return {}
+    try:
+        reverse_pair = get_pair(f"{pair.target.code}-{pair.base.code}")
+    except KeyError:
+        return {}
+
+    base = pair.base
+    base_code = getattr(article, "base_lang", base.code)
+    tokens, folded_to_token = _collect_uncovered_article_tokens(
+        article,
+        target=base,
+        target_code=base_code,
+        exclude_keys=None,
+    )
+    if not tokens:
+        return {}
+
+    hits = lexicons.lookup_many(tokens, pair=reverse_pair)
+    return _format_lexicon_hits(hits, folded_to_token, target_code=base.code, include_ipa=False)
 
 
 def article_glossary_entries(

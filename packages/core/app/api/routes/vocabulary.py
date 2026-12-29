@@ -13,6 +13,7 @@ from ...languages import (
 )
 from ...runtime import DECK_PAGE_LIMIT
 from ...services.vocabulary import (
+    article_base_lexicon_entries,
     article_glossary_entries,
     article_ipa_map,
     article_lexicon_entries,
@@ -125,7 +126,19 @@ def article_glossary(slug: str) -> dict[str, Any]:
         ipa_glossary,
         entries,
     )
-    return {"slug": slug, "entries": entries, "count": len(entries), "ipa": ipa_map}
+    base_entries = article_base_lexicon_entries(
+        application.library,
+        application.lexicons,
+        pair.id,
+        slug,
+    )
+    return {
+        "slug": slug,
+        "entries": entries,
+        "base_entries": base_entries,
+        "count": len(entries),
+        "ipa": ipa_map,
+    }
 
 
 @router.get("/api/lookups", response_model=LookupsResponse)
