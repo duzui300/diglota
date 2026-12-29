@@ -343,6 +343,20 @@ bdi,
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .choice {
+    transition: none;
+  }
+  .btn:active,
+  .btn:active:not(:disabled):not([aria-disabled="true"]) {
+    transform: none;
+  }
+  .spinner {
+    animation: none;
+  }
+}
+
 @media (forced-colors: active) {
   .bar {
     background: Canvas;
@@ -355,7 +369,7 @@ bdi,
   }
   .choice.active,
   .chips .choice.active,
-  .btn.primary {
+  .btn.primary:not(:disabled):not([aria-disabled="true"]) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -363,8 +377,18 @@ bdi,
   }
   .choice.active:focus-visible,
   .chips .choice.active:focus-visible,
-  .btn.primary:focus-visible {
+  .btn.primary:not(:disabled):not([aria-disabled="true"]):focus-visible {
     outline-color: Highlight;
+  }
+  .btn:disabled,
+  .btn[aria-disabled="true"],
+  .btn.primary:disabled,
+  .btn.primary[aria-disabled="true"] {
+    background: Canvas;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+    forced-color-adjust: none;
   }
   .choice.active *,
   .choice.active .choice-code,

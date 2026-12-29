@@ -65,14 +65,13 @@ def test_static_html_landmarks_and_live_regions() -> None:
     assert 'id="live-assertive"' in index and 'role="alert"' in index and 'aria-live="assertive"' in index
 
     popup = POPUP_HTML.read_text(encoding="utf-8")
-    for status_id in ("status-pill", "capture-loading"):
-        assert f'id="{status_id}"' in popup
-        # Verify role="status" appears on the same tag
-        line = next(ln for ln in popup.splitlines() if f'id="{status_id}"' in ln)
-        assert 'role="status"' in line, f"missing role=status on #{status_id}: {line}"
-    for alert_id in ("submit-error", "jobs-error"):
-        line = next(ln for ln in popup.splitlines() if f'id="{alert_id}"' in ln)
-        assert 'role="alert"' in line, f"missing role=alert on #{alert_id}: {line}"
+    status_pill_line = next(ln for ln in popup.splitlines() if 'id="status-pill"' in ln)
+    assert 'role="status"' in status_pill_line, f"missing role=status on #status-pill: {status_pill_line}"
+    for announced_only_id in ("capture-loading", "submit-error", "jobs-error"):
+        line = next(ln for ln in popup.splitlines() if f'id="{announced_only_id}"' in ln)
+        assert 'role="alert"' not in line and 'role="status"' not in line, (
+            f"announced container #{announced_only_id} must not carry duplicate inline live-region role: {line}"
+        )
     for interactive_panel_id in ("offline-panel", "llm-warning", "capture-error", "clip-lang-mismatch", "clip-warnings"):
         line = next(ln for ln in popup.splitlines() if f'id="{interactive_panel_id}"' in ln)
         assert 'role="alert"' not in line and 'role="status"' not in line, (

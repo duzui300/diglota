@@ -267,15 +267,17 @@ export function createPopupJobsController({
     if (!section || !list) return;
 
     if (!jobs.length) {
-      moveFocusIfLost(section, [
-        () => query('#btn-submit'),
-        () => query('#clip-title'),
-        () => query('[data-mode].active', query('#mode-chips')),
-        () => query('[data-mode]', query('#mode-chips')),
-        () => query('#btn-retry'),
-        () => query('#btn-offline-options'),
-        () => query('#btn-options'),
-      ], { force: Boolean(focusInfo) });
+      if (!section.hidden || focusInfo) {
+        moveFocusIfLost(section, [
+          () => query('#btn-submit'),
+          () => query('#clip-title'),
+          () => query('[data-mode].active', query('#mode-chips')),
+          () => query('[data-mode]', query('#mode-chips')),
+          () => query('#btn-retry'),
+          () => query('#btn-offline-options'),
+          () => query('#btn-options'),
+        ]);
+      }
       section.hidden = true;
       clearJobCardCache(list);
       lastJobsListHtml = '';

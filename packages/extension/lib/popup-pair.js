@@ -237,7 +237,6 @@ export function createPopupPairController({
       moveFocusIfLost(
         intent.sourceControl,
         [() => query(selector), () => query('#clip-title')],
-        { force: true },
       );
       return;
     }
@@ -249,7 +248,6 @@ export function createPopupPairController({
           () => query('[data-mode].active', query('#mode-chips')),
           () => query('[data-mode]', query('#mode-chips')),
         ],
-        { force: true },
       );
     }
   }

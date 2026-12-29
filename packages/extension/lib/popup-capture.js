@@ -14,6 +14,7 @@ import {
 } from './payload.js';
 import {
   DEFAULT_SUBMIT_LABEL,
+  isFocusLost,
   isFocusWithin,
   isUnsupportedUrl,
   MIN_SELECTION_WORDS,
@@ -37,15 +38,6 @@ export function createPopupCaptureController({
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   const queryAll = (sel, root = doc) => (root ? $$(sel, root) : []);
   let pendingFocusRestore = false;
-
-  function isFocusDropped() {
-    if (!doc) return false;
-    const active = doc.activeElement;
-    if (!active || active === doc.body) return true;
-    if (active.hidden) return true;
-    if (typeof active.closest === 'function' && active.closest('[hidden]')) return true;
-    return false;
-  }
 
   function notifyCaptureStateChange(payload) {
     store.emit(POPUP_EVENTS.CAPTURE_STATE_CHANGED, payload);
@@ -110,12 +102,13 @@ export function createPopupCaptureController({
     if (ready && !ready.hidden && isFocusWithin(doc, ready)) {
       pendingFocusRestore = true;
     }
-    const shouldRestore = pendingFocusRestore && isFocusDropped();
+    const shouldRestore = pendingFocusRestore && isFocusLost(doc);
     pendingFocusRestore = false;
     if (loading) loading.hidden = true;
     if (ready) ready.hidden = true;
     if (errorBox) errorBox.hidden = false;
     if (errorText) errorText.textContent = message;
+    feedback.clearAnnouncement('capture-loading');
     feedback.announceOnce('capture-error', message, { politeness: 'assertive' });
     if (shouldRestore) {
       moveFocusIfLost(
@@ -125,7 +118,6 @@ export function createPopupCaptureController({
           () => query('[data-mode].active', query('#mode-chips')),
           () => query('[data-mode]', query('#mode-chips')),
         ],
-        { force: true },
       );
     }
     notifyCaptureStateChange({ updateMismatch: false });
@@ -135,11 +127,12 @@ export function createPopupCaptureController({
     const loading = query('#capture-loading');
     const errorBox = query('#capture-error');
     const ready = query('#capture-ready');
-    const shouldRestore = pendingFocusRestore && isFocusDropped();
+    const shouldRestore = pendingFocusRestore && isFocusLost(doc);
     pendingFocusRestore = false;
     if (loading) loading.hidden = true;
     if (errorBox) errorBox.hidden = true;
     if (ready) ready.hidden = false;
+    feedback.clearAnnouncement('capture-loading');
     feedback.clearAnnouncement('capture-error');
     if (shouldRestore) {
       moveFocusIfLost(
@@ -149,7 +142,6 @@ export function createPopupCaptureController({
           () => query('[data-mode].active', query('#mode-chips')),
           () => query('[data-mode]', query('#mode-chips')),
         ],
-        { force: true },
       );
     }
     notifyCaptureStateChange({ updateMismatch: false });
@@ -313,6 +305,7 @@ export function createPopupCaptureController({
     if (loading) loading.hidden = false;
     if (errorBox) errorBox.hidden = true;
     if (ready) ready.hidden = true;
+    feedback.announceOnce('capture-loading', 'Reading current page…', { politeness: 'polite' });
   }
 
   async function captureFullPage(tabId) {
@@ -426,7 +419,7 @@ export function createPopupCaptureController({
     feedback.resetSubmitLabelIfIdle(store.isSubmitting(), DEFAULT_SUBMIT_LABEL);
     inspectCurrentMode();
     if (mode === 'edit' && captureErrorHadFocus) {
-      moveFocusIfLost(captureError, [() => query('#clip-text'), () => query('#clip-title')], { force: true });
+      moveFocusIfLost(captureError, [() => query('#clip-text'), () => query('#clip-title')]);
     }
   }
 

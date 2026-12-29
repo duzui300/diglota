@@ -1,5 +1,6 @@
 import { extractSelectionBilingual } from '../lib/bilingual-runs.js';
 import { $, $$, announce, escapeHtml, extractPlainText } from '../lib/dom.js';
+import { restoreFocus, saveFocus } from '../lib/focus.js';
 import { mdBlock } from '../lib/markdown.js';
 import { speak, speakBilingualText } from '../lib/speech.js';
 import { baseName, baseTextAttrs, minWordLength, selectionTarget, targetName, targetTextAttrs } from '../lib/language.js';
@@ -22,6 +23,18 @@ let cachedSelectionSentence = '';
 let cachedSelectionRect = null;
 let selectionSlug = null;
 let selectionPair = null;
+let selectionBarPreviousFocus = null;
+
+function isUsablePreviousFocus(el, bar) {
+  if (!el) return false;
+  if (typeof document !== 'undefined' && (el === document.body || el === document.documentElement)) {
+    return false;
+  }
+  if (bar && typeof bar.contains === 'function' && bar.contains(el)) {
+    return false;
+  }
+  return true;
+}
 
 export function resolveSelectionTranslateTarget(text, runs, pair = undefined) {
   if (Array.isArray(runs) && runs.length) {
@@ -144,7 +157,7 @@ export async function streamSelectionTranslate(text, target, anchor, pair = null
   });
 }
 
-export function hideSelectionBar() {
+export function hideSelectionBar({ restoreFocus: shouldRestoreFocus = false } = {}) {
   clearTimeout(selectionBarTimer);
   selectionBarTimer = null;
   clearTimeout(pointerReleaseTimer);
@@ -154,12 +167,19 @@ export function hideSelectionBar() {
   }
   scrollRafId = null;
   const bar = $('#selection-bar');
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const focusWasInBar = Boolean(bar && active && typeof bar.contains === 'function' && bar.contains(active));
+  const savedEl = selectionBarPreviousFocus;
+  selectionBarPreviousFocus = null;
   if (bar) bar.hidden = true;
   cachedSelectionText = '';
   cachedSelectionRuns = [];
   cachedSelectionSentence = '';
   cachedSelectionRect = null;
   interactingWithSelectionBar = false;
+  if (shouldRestoreFocus && focusWasInBar) {
+    restoreFocus(savedEl, $('#prose'));
+  }
 }
 
 export function focusSelectionBar() {
@@ -167,6 +187,10 @@ export function focusSelectionBar() {
   if (!bar || bar.hidden) return false;
   const firstBtn = $('button:not([disabled])', bar);
   if (!firstBtn) return false;
+  const active = saveFocus();
+  if (isUsablePreviousFocus(active, bar)) {
+    selectionBarPreviousFocus = active;
+  }
   interactingWithSelectionBar = true;
   firstBtn.focus();
   return true;
@@ -294,7 +318,13 @@ function wireBarFocusAndKeys(bar) {
   bar.addEventListener('mousedown', beginBarInteraction);
   bar.addEventListener('pointerdown', beginBarInteraction);
   bar.addEventListener('touchstart', beginBarInteraction, { passive: true });
-  bar.addEventListener('focusin', beginBarInteraction);
+  bar.addEventListener('focusin', (event) => {
+    const prev = event?.relatedTarget || null;
+    if (isUsablePreviousFocus(prev, bar)) {
+      selectionBarPreviousFocus = prev;
+    }
+    beginBarInteraction();
+  });
   bar.addEventListener('focusout', (event) => {
     if (event.relatedTarget && bar.contains(event.relatedTarget)) return;
     interactingWithSelectionBar = false;
@@ -339,7 +369,7 @@ export function wireSelectionBar(slug = null, pair = null) {
       const runs = extracted.text ? extracted.runs : cachedSelectionRuns;
       const sentence = captureSelectionSentence(activeSelection) || cachedSelectionSentence || text;
       const anchorRect = captureSelectionRect() || cachedSelectionRect;
-      hideSelectionBar();
+      hideSelectionBar({ restoreFocus: true });
       if (!text) return;
       if (button.dataset.sel === 'speak') {
         if (runs.length) {

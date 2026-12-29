@@ -1,4 +1,4 @@
-import { $, clearFieldError, setFieldError } from './vendor/dom.js';
+import { $, clearFieldError, setFieldError, setStatusBanner } from './vendor/dom.js';
 import { runFocusPreservingAction } from './vendor/busy-action.js';
 import {
   clearRecentErrors,
@@ -52,9 +52,11 @@ export function createOptionsController({
   function setStatus(message, kind = '', selector = '#status-msg') {
     const el = query(selector) || query('#status-msg');
     if (!el) return;
-    el.hidden = false;
-    el.textContent = message;
-    el.className = `status ${kind}`.trim();
+    setStatusBanner(el, message, {
+      baseClass: 'status',
+      kind,
+      politeness: kind === 'err' ? 'assertive' : 'polite',
+    });
   }
 
   async function init() {

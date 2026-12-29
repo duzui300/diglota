@@ -10,6 +10,7 @@ import {
 } from './vendor/theme.js';
 import {
   ACTIONS,
+  isFocusLost,
   isFocusWithin,
   isWeaveReady,
   pairCodeFromStatus,
@@ -37,13 +38,14 @@ export function createPopupController({
 
   function isFocusableTarget(el) {
     if (!el || typeof el.focus !== 'function' || el.disabled || el.hidden) return false;
+    if (el.isConnected === false) return false;
     if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
     return true;
   }
 
-  function moveFocusIfLost(sourceEl, fallbackTargets = [], { force = false } = {}) {
+  function moveFocusIfLost(sourceEl, fallbackTargets = []) {
     if (!doc) return false;
-    if (!force && !isFocusWithin(doc, sourceEl)) return false;
+    if (!isFocusWithin(doc, sourceEl) && !isFocusLost(doc)) return false;
     for (const candidate of fallbackTargets) {
       const target = typeof candidate === 'function' ? candidate() : candidate;
       if (isFocusableTarget(target)) {
@@ -228,7 +230,6 @@ export function createPopupController({
           () => query('[data-mode].active', query('#mode-chips')),
           () => query('[data-mode]', query('#mode-chips')),
         ],
-        { force: true },
       );
     }
     pairCtrl.renderPairSelector();
