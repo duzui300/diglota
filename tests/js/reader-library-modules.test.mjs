@@ -493,11 +493,13 @@ describe('views/library sub-modules', () => {
   it('removes circular #/library link when candidate is null and renders pair-aware presets for zero-starter pairs', async () => {
     const {
       emptyLibraryHtml,
-      isZeroStarterPair,
       onboardingStripHtml,
+    } = await import('../../packages/ui/static/js/views/library/templates.js');
+    const {
+      isZeroStarterPair,
       recommendedStarterPairId,
       starterPresetsForPair,
-    } = await import('../../packages/ui/static/js/views/library/templates.js');
+    } = await import('../../packages/ui/static/js/views/library/starter-presets.js');
     const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
 
     hydrateLanguage({
@@ -531,7 +533,7 @@ describe('views/library sub-modules', () => {
   });
 
   it('serves native A1-B1 starter presets for it, pt, ru, and ar without English fallback', async () => {
-    const { starterPresetsForPair } = await import('../../packages/ui/static/js/views/library/templates.js');
+    const { starterPresetsForPair } = await import('../../packages/ui/static/js/views/library/starter-presets.js');
     const checks = [
       { id: 'it-ja', base: { code: 'it', name: 'Italian' }, target: { code: 'ja', name: 'Japanese' }, prefix: 'it-', pattern: /mattina|forno|stazione|treno|mercati/i },
       { id: 'pt-ko', base: { code: 'pt', name: 'Portuguese' }, target: { code: 'ko', name: 'Korean' }, prefix: 'pt-', pattern: /padaria|elétrico|paragem|mercados/i },
@@ -548,5 +550,78 @@ describe('views/library sub-modules', () => {
         assert.match(preset.text, check.pattern, `${check.id} preset text must be written in native base language`);
       }
     }
+  });
+
+  it('renders shared vocab and reading progress bars consistently across articleCard and featuredLessonHtml', async () => {
+    const { articleCard, featuredLessonHtml } = await import('../../packages/ui/static/js/views/library/templates.js');
+    const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
+
+    hydrateLanguage({
+      active: 'en-es',
+      pairs: [
+        { id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+      ],
+    });
+
+    const startedArticle = {
+      slug: 'started-story',
+      title: 'Café & Rain',
+      author: 'Ana',
+      preview: 'A short preview.',
+      level: 'A2',
+      stats: { words: 240, target_ratio: 0.35 },
+      coverage: {
+        band: 'comfort',
+        advice: 'Comfortable read for your deck.',
+        text: { types: 12, token_ratio: 1.05 },
+      },
+      progress: { position: 0.42, completed: false },
+    };
+
+    const startedCard = articleCard(startedArticle);
+    assert.ok(startedCard.includes('<div class="bar thin band-comfort" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"'));
+    assert.ok(startedCard.includes('aria-label="Spanish vocabulary known for Café &amp; Rain"'));
+    assert.ok(startedCard.includes('title="105% of the Spanish words in this article are already in your deck"'));
+    assert.ok(startedCard.includes('<i style="width:100%" aria-hidden="true"></i></div>'));
+    assert.ok(startedCard.includes('<div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" aria-label="Reading progress for Café &amp; Rain" title="Where you left off"><i style="width:42%" aria-hidden="true"></i></div>'));
+
+    const startedFeatured = featuredLessonHtml(startedArticle, false);
+    assert.ok(startedFeatured.includes('<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" aria-label="Reading progress for Café &amp; Rain" title="Where you left off"><i style="width:42%" aria-hidden="true"></i></span>'));
+    assert.ok(startedFeatured.includes('<span class="bar band-comfort" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" aria-label="Spanish vocabulary known for Café &amp; Rain" title="Comfortable read for your deck."><i style="width:100%" aria-hidden="true"></i></span>'));
+
+    const completedArticle = {
+      ...startedArticle,
+      slug: 'completed-story',
+      coverage: {
+        band: 'stretch',
+        advice: 'Good stretch lesson.',
+        text: { types: 10, token_ratio: 0.64 },
+      },
+      progress: { position: 0.95, completed: true },
+    };
+
+    const completedCard = articleCard(completedArticle);
+    assert.ok(completedCard.includes('<span class="complete-tick">Read</span>'));
+    assert.ok(completedCard.includes('class="bar thin band-stretch"'));
+    assert.ok(!completedCard.includes('Reading progress for'));
+
+    const completedFeatured = featuredLessonHtml(completedArticle, true);
+    assert.ok(completedFeatured.includes('<span class="complete-tick">Read</span>'));
+    assert.ok(completedFeatured.includes('class="bar band-stretch"'));
+    assert.ok(!completedFeatured.includes('Reading progress for'));
+
+    const zeroDeckArticle = {
+      slug: 'zero-deck-story',
+      title: 'Fresh Start',
+      stats: { words: 120, target_ratio: 0.2 },
+      coverage: { band: 'immersion', text: { types: 0, token_ratio: 0 } },
+      progress: { position: 0.02, completed: false },
+    };
+
+    const zeroDeckCard = articleCard(zeroDeckArticle);
+    assert.ok(!zeroDeckCard.includes('role="progressbar"'));
+
+    const zeroDeckFeatured = featuredLessonHtml(zeroDeckArticle, false);
+    assert.ok(!zeroDeckFeatured.includes('role="progressbar"'));
   });
 });

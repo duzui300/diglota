@@ -22,9 +22,9 @@ import {
   libraryShelvesHtml,
   libraryToolbarHtml,
   onboardingStripHtml,
-  starterPresetsForPair,
   worthSavingPanelHtml,
 } from './library/templates.js';
+import { starterPresetsForPair } from './library/starter-presets.js';
 import { captureLibraryFocus, restoreLibraryFocus } from './library/focus.js';
 import {
   focusDismissFallback,

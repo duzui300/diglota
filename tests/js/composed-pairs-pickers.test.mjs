@@ -14,7 +14,7 @@ import { targetLabelForJob } from '../../packages/ui/static/js/lib/job-store.js'
 import {
   isZeroStarterPair,
   recommendedStarterPairId,
-} from '../../packages/ui/static/js/views/library/templates.js';
+} from '../../packages/ui/static/js/views/library/starter-presets.js';
 import { syncLanguageLabels } from '../../packages/ui/static/js/components/shell.js';
 
 const SEVEN_PROFILES = [
@@ -160,7 +160,7 @@ describe('shell #pair-switcher composed pair grouping', () => {
   });
 });
 
-describe('dynamic starter-pair detection in library/templates.js', () => {
+describe('dynamic starter-pair detection in library/starter-presets.js', () => {
   beforeEach(() => {
     hydrateAllSeven('es-en');
   });
