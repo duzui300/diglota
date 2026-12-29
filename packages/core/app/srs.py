@@ -1,4 +1,4 @@
-"""Pure-Python FSRS-4.5 spaced-repetition scheduler.
+"""Pure-Python FSRS-5 spaced-repetition scheduler.
 
 Zero external dependencies. All scheduling functions are pure with respect to
 time (accepting ``now``) so the scheduler is deterministic and trivially
@@ -14,11 +14,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 DEFAULT_WEIGHTS: tuple[float, ...] = (
-    0.4872, 1.4003, 3.7145, 13.8206,
-    5.1618, 1.2298, 0.8975, 0.031,
-    1.6474, 0.1367, 1.0461, 2.1072,
-    0.0793, 0.3246, 1.587, 0.2272,
-    2.8755,
+    0.40255, 1.18385, 3.173, 15.69105,
+    7.1949, 0.5345, 1.4604, 0.0046,
+    1.54575, 0.1192, 1.01925, 1.9395,
+    0.11, 0.29605, 2.2698, 0.2315,
+    2.9898, 0.51655, 0.6621,
 )
 
 DEFAULT_RETENTION = 0.9
@@ -30,6 +30,7 @@ MIN_DIFFICULTY = 1.0
 MAX_DIFFICULTY = 10.0
 MAX_INTERVAL_DAYS = 365.0
 RELEARN_MINUTES = 10
+RELEARN_INTERVAL_DAYS = RELEARN_MINUTES / (60.0 * 24.0)
 LEECH_LAPSES = 4
 FUZZ_FRACTION = 0.05
 FUZZ_MIN_INTERVAL = 3.0
@@ -62,7 +63,7 @@ NAME_TO_RATING: dict[str, int] = {name: code for code, name in RATING_NAMES.item
 
 @dataclass(frozen=True)
 class CardState:
-    """FSRS-4.5 memory state for one flashcard."""
+    """FSRS-5 memory state for one flashcard."""
 
     stability: float = 0.0
     difficulty: float = 0.0
@@ -114,8 +115,37 @@ def _clamp_difficulty(value: float) -> float:
     return min(max(value, MIN_DIFFICULTY), MAX_DIFFICULTY)
 
 
+def _elapsed_days(card: CardState, now_dt: datetime) -> float:
+    if card.last_review:
+        return max(0.0, (now_dt - _parse_iso(card.last_review)).total_seconds() / 86400.0)
+    return max(0.0, card.interval_days)
+
+
+def _init_difficulty(rating: int, weights: Sequence[float]) -> float:
+    """FSRS-5 exponential initial difficulty D0(G) = w4 - exp(w5 * (G - 1)) + 1."""
+    return _clamp_difficulty(weights[4] - math.exp(weights[5] * (rating - 1)) + 1.0)
+
+
+def _next_difficulty(difficulty: float, rating: int, weights: Sequence[float]) -> float:
+    """FSRS-5 linear-damped difficulty update with mean reversion toward D0(Easy)."""
+    d0_easy = _init_difficulty(RATING_EASY, weights)
+    delta_d = -weights[6] * (rating - 3)
+    damped_d = difficulty + delta_d * (10.0 - difficulty) / 9.0
+    return _clamp_difficulty(weights[7] * d0_easy + (1.0 - weights[7]) * damped_d)
+
+
+def _short_term_stability(stability: float, rating: int, weights: Sequence[float]) -> float:
+    """FSRS-5 same-day short-term stability update S'(S, G) = S * exp(w17 * (G - 3 + w18))."""
+    w17 = weights[17] if len(weights) > 17 else DEFAULT_WEIGHTS[17]
+    w18 = weights[18] if len(weights) > 18 else DEFAULT_WEIGHTS[18]
+    s_inc = math.exp(w17 * (rating - 3 + w18))
+    if rating >= RATING_GOOD:
+        s_inc = max(s_inc, 1.0)
+    return max(MIN_STABILITY, stability * s_inc)
+
+
 def forgetting_curve(elapsed_days: float, stability: float) -> float:
-    """FSRS-4.5 power-law forgetting curve R(t, S) = (1 + (19/81) * t / S)^(-0.5)."""
+    """FSRS-5 power-law forgetting curve R(t, S) = (1 + (19/81) * t / S)^(-0.5)."""
     if stability <= 0.0:
         return 0.0
     t = max(0.0, elapsed_days)
@@ -137,11 +167,7 @@ def retrievability(card: CardState, now: datetime | None = None) -> float:
     if card.state == STATE_NEW or card.stability <= 0.0:
         return 0.0
     now_dt = _ensure_utc(now)
-    if card.last_review:
-        elapsed = max(0.0, (now_dt - _parse_iso(card.last_review)).total_seconds() / 86400.0)
-    else:
-        elapsed = max(0.0, card.interval_days)
-    return forgetting_curve(elapsed, card.stability)
+    return forgetting_curve(_elapsed_days(card, now_dt), card.stability)
 
 
 def _apply_fuzz(interval: float) -> float:
@@ -159,7 +185,7 @@ def review(
     retention: float = DEFAULT_RETENTION,
     weights: Sequence[float] = DEFAULT_WEIGHTS,
 ) -> CardState:
-    """Apply one FSRS-4.5 review and return the updated :class:`CardState`."""
+    """Apply one FSRS-5 review and return the updated :class:`CardState`."""
     g = normalize_rating(rating)
     now_dt = _ensure_utc(now)
     now_iso = now_dt.isoformat(timespec="seconds")
@@ -167,41 +193,43 @@ def review(
 
     if is_new:
         new_s = max(MIN_STABILITY, float(weights[g - 1]))
-        new_d = _clamp_difficulty(weights[4] - (g - 3) * weights[5])
+        new_d = _init_difficulty(g, weights)
     else:
-        r = retrievability(card, now_dt)
-        d0_good = _clamp_difficulty(weights[4])
-        next_d = card.difficulty - weights[6] * (g - 3)
-        new_d = _clamp_difficulty(weights[7] * d0_good + (1.0 - weights[7]) * next_d)
-        if g == RATING_AGAIN:
-            s_forget = (
-                weights[11]
-                * (new_d ** -weights[12])
-                * (((card.stability + 1.0) ** weights[13]) - 1.0)
-                * math.exp(weights[14] * (1.0 - r))
-            )
-            new_s = max(MIN_STABILITY, min(s_forget, card.stability))
+        elapsed = _elapsed_days(card, now_dt)
+        new_d = _next_difficulty(card.difficulty, g, weights)
+        if elapsed < 1.0:
+            new_s = _short_term_stability(card.stability, g, weights)
         else:
-            hard_penalty = weights[15] if g == RATING_HARD else 1.0
-            easy_bonus = weights[16] if g == RATING_EASY else 1.0
-            s_inc = (
-                math.exp(weights[8])
-                * (11.0 - new_d)
-                * (card.stability ** -weights[9])
-                * (math.exp(weights[10] * (1.0 - r)) - 1.0)
-                * hard_penalty
-                * easy_bonus
-            )
-            new_s = max(MIN_STABILITY, card.stability * (1.0 + s_inc))
+            r = forgetting_curve(elapsed, card.stability)
+            if g == RATING_AGAIN:
+                s_forget = (
+                    weights[11]
+                    * (new_d ** -weights[12])
+                    * (((card.stability + 1.0) ** weights[13]) - 1.0)
+                    * math.exp(weights[14] * (1.0 - r))
+                )
+                new_s = max(MIN_STABILITY, min(s_forget, card.stability))
+            else:
+                hard_penalty = weights[15] if g == RATING_HARD else 1.0
+                easy_bonus = weights[16] if g == RATING_EASY else 1.0
+                s_inc = (
+                    math.exp(weights[8])
+                    * (11.0 - new_d)
+                    * (card.stability ** -weights[9])
+                    * (math.exp(weights[10] * (1.0 - r)) - 1.0)
+                    * hard_penalty
+                    * easy_bonus
+                )
+                new_s = max(MIN_STABILITY, card.stability * (1.0 + s_inc))
 
     if g == RATING_AGAIN:
         new_state = STATE_RELEARNING
-        interval = RELEARN_MINUTES / (60.0 * 24.0)
+        interval = RELEARN_INTERVAL_DAYS
         due_dt = now_dt + timedelta(minutes=RELEARN_MINUTES)
         lapses = card.lapses + 1
     else:
         new_state = STATE_REVIEW
-        interval = max(1.0, next_interval(new_s, retention=retention))
+        interval = max(RELEARN_INTERVAL_DAYS, next_interval(new_s, retention=retention))
         if fuzz and interval >= FUZZ_MIN_INTERVAL:
             interval = _apply_fuzz(interval)
         due_dt = now_dt + timedelta(days=interval)

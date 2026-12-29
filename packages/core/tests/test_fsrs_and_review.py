@@ -1,4 +1,4 @@
-"""Tests for pure-Python FSRS-4.5 scheduling, review undo, leech flags, and cloze API."""
+"""Tests for pure-Python FSRS-5 scheduling, review undo, leech flags, and cloze API."""
 
 from __future__ import annotations
 
@@ -122,6 +122,66 @@ def test_fsrs_fuzz_is_bounded_and_only_applies_at_three_or_more_days():
     assert len({round(v, 4) for v in samples}) > 1
 
 
+def test_fsrs5_default_weights_count_and_same_day_new_card_requeue():
+    assert len(srs.DEFAULT_WEIGHTS) == 19
+
+    # New card graded Again, then previewed and graded at zero elapsed time.
+    requeued = srs.review(srs.CardState(), srs.RATING_AGAIN, NOW)
+    assert requeued.state == srs.STATE_RELEARNING
+    assert requeued.stability == pytest.approx(srs.DEFAULT_WEIGHTS[0])
+
+    again = srs.review(requeued, srs.RATING_AGAIN, NOW)
+    hard = srs.review(requeued, srs.RATING_HARD, NOW)
+    good = srs.review(requeued, srs.RATING_GOOD, NOW)
+    easy = srs.review(requeued, srs.RATING_EASY, NOW)
+
+    assert again.stability < hard.stability < good.stability < easy.stability
+    assert again.interval_days < hard.interval_days < good.interval_days < easy.interval_days
+    assert hard.interval_days < 1.0
+
+    labels = srs.preview(requeued, NOW)
+    assert labels[srs.RATING_AGAIN] == "10m"
+    assert len({labels[code] for code in (1, 2, 3, 4)}) == 4
+
+
+def test_fsrs5_same_day_mature_card_requeue_produces_distinct_intervals():
+    mature = srs.CardState(
+        stability=30.0,
+        difficulty=5.0,
+        state=srs.STATE_REVIEW,
+        interval_days=30.0,
+        reps=5,
+        lapses=0,
+        last_review=(NOW - timedelta(days=30)).isoformat(timespec="seconds"),
+        due_at=NOW.isoformat(timespec="seconds"),
+    )
+    lapsed = srs.review(mature, srs.RATING_AGAIN, NOW)
+    assert lapsed.state == srs.STATE_RELEARNING
+    assert lapsed.stability < mature.stability
+
+    requeue_time = NOW + timedelta(seconds=45)
+    again = srs.review(lapsed, srs.RATING_AGAIN, requeue_time)
+    hard = srs.review(lapsed, srs.RATING_HARD, requeue_time)
+    good = srs.review(lapsed, srs.RATING_GOOD, requeue_time)
+    easy = srs.review(lapsed, srs.RATING_EASY, requeue_time)
+
+    assert again.stability < hard.stability < good.stability < easy.stability
+    assert again.interval_days < hard.interval_days < good.interval_days < easy.interval_days
+
+    labels = srs.preview(lapsed, requeue_time)
+    assert labels[srs.RATING_AGAIN] == "10m"
+    assert len({labels[code] for code in (2, 3, 4)}) == 3
+
+
+def test_fsrs5_17_weight_sequence_remains_backward_compatible():
+    legacy_weights = srs.DEFAULT_WEIGHTS[:17]
+    requeued = srs.review(srs.CardState(), srs.RATING_AGAIN, NOW, weights=legacy_weights)
+    hard = srs.review(requeued, srs.RATING_HARD, NOW + timedelta(minutes=2), weights=legacy_weights)
+    good = srs.review(requeued, srs.RATING_GOOD, NOW + timedelta(minutes=2), weights=legacy_weights)
+    easy = srs.review(requeued, srs.RATING_EASY, NOW + timedelta(minutes=2), weights=legacy_weights)
+    assert hard.interval_days < good.interval_days < easy.interval_days
+
+
 @pytest.fixture()
 def review_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for var in (
@@ -226,6 +286,65 @@ def test_review_and_undo_restores_exact_prior_card_atomically(review_client):
 
     second_undo = client.post("/api/review/undo", json={"review_id": review_id})
     assert second_undo.status_code == 404
+
+
+def test_review_card_again_returns_distinct_preview_labels_and_supports_undo(review_client):
+    application, client = review_client
+    new_word = application.store.add_word(
+        term="esperanza",
+        lemma="esperanza",
+        gloss="hope",
+        context="La esperanza nunca muere.",
+        article_slug="demo-slug",
+    )
+    mature_word = application.store.add_word(
+        term="madrugada",
+        lemma="madrugada",
+        gloss="dawn",
+        context="Salimos de madrugada.",
+        article_slug="demo-slug",
+    )
+    past = (datetime.now(UTC) - timedelta(days=30)).isoformat(timespec="seconds")
+    with application.store.write() as conn:
+        new_card_id = conn.execute(
+            "SELECT id FROM cards WHERE word_id = ?", (new_word["id"],)
+        ).fetchone()[0]
+        mature_card_id = conn.execute(
+            "SELECT id FROM cards WHERE word_id = ?", (mature_word["id"],)
+        ).fetchone()[0]
+        conn.execute(
+            """UPDATE cards
+                  SET stability = 30.0, difficulty = 5.0, state = 'review',
+                      interval_days = 30.0, reps = 5, lapses = 0,
+                      last_review = ?, due_at = ?
+                WHERE id = ?""",
+            (past, past, mature_card_id),
+        )
+
+    # New card rated Again: Hard, Good, Easy preview labels must not collapse.
+    new_again = application.store.review_card(new_card_id, "again")
+    new_preview = new_again["preview"]
+    assert new_preview["again"] == "10m"
+    assert len({new_preview["hard"], new_preview["good"], new_preview["easy"]}) == 3
+
+    # Mature card rated Again: Hard, Good, Easy preview labels must not collapse.
+    mature_again = application.store.review_card(mature_card_id, "again")
+    mature_preview = mature_again["preview"]
+    assert mature_preview["again"] == "10m"
+    assert len({mature_preview["hard"], mature_preview["good"], mature_preview["easy"]}) == 3
+
+    # Grading the requeued mature card Good and then undoing restores the lapsed state atomically.
+    requeue_good = client.post(f"/api/review/{mature_card_id}", json={"rating": "good"})
+    assert requeue_good.status_code == 200
+    good_data = requeue_good.json()
+    assert good_data["stability"] > mature_again["stability"]
+
+    undone = client.post("/api/review/undo", json={"review_id": good_data["review_id"]})
+    assert undone.status_code == 200
+    restored = undone.json()["card"]
+    assert restored["state"] == srs.STATE_RELEARNING
+    assert restored["stability"] == pytest.approx(mature_again["stability"], rel=1e-3)
+    assert restored["lapses"] == 1
 
 
 def test_review_cloze_endpoint_uses_tutor_and_caches_result(review_client):
