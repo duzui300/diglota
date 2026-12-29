@@ -24,8 +24,28 @@ import {
   registerContextMenus,
 } from '../../packages/extension/lib/sw-context-menu.js';
 import { ACTIONS } from '../../packages/extension/lib/contracts.js';
+import { createPopupStore, POPUP_EVENTS } from '../../packages/extension/lib/popup-store.js';
 import { createPopupCaptureController } from '../../packages/extension/lib/popup-capture.js';
+import {
+  buildDuplicateNoticeHtml,
+  buildDuplicateUrl,
+  createPopupCaptureView,
+  describeSelectionHint,
+  formatEditModeMetaText,
+  formatInspectMetaText,
+} from '../../packages/extension/lib/popup-capture-view.js';
+import {
+  buildInspectRequest,
+  mergeFullPageCapture,
+  needsLazyFullPageCapture,
+} from '../../packages/extension/lib/popup-capture-request.js';
 import { createPopupPairController } from '../../packages/extension/lib/popup-pair.js';
+import {
+  mergePairSwitchStatus,
+  resolveActiveCodes,
+  resolveMismatchPairForStatus,
+  resolveSelectChangePair,
+} from '../../packages/extension/lib/popup-pair-helpers.js';
 import { createPopupJobsController } from '../../packages/extension/lib/popup-jobs.js';
 import { createPopupController } from '../../packages/extension/popup.js';
 
@@ -573,11 +593,11 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
     assert.equal(elements['#jobs-error'].hidden, true);
   });
 
-  it('re-runs preflight inspection on same-base pair switches, clears stale duplicates, and preserves edit mode', async () => {
+  it('re-runs preflight inspection on same-base pair switches, clears stale duplicates via event bus, preserves non-duplicate warnings, and preserves edit mode', async () => {
     const stub = createChromeStub();
     const warningsEl = {
-      hidden: false,
-      innerHTML: '<div class="clip-duplicate-notice">Already in your library: <a href="http://127.0.0.1:8787/#/read/es-dup" data-open-duplicate-lesson="es-dup">Spanish Copy</a>. You can still weave a new copy.</div>',
+      hidden: true,
+      innerHTML: '',
       querySelector: () => null,
     };
     const metaEl = { textContent: '' };
@@ -633,6 +653,7 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
         lang: 'en',
         words: 120,
         paragraphs: 2,
+        warnings: ['Article was truncated.'],
         duplicate: { slug: 'es-dup', title: 'Spanish Copy' },
       },
       inspectSeq: 0,
@@ -666,8 +687,10 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
       },
     };
 
+    const store = createPopupStore({ backingState: state });
+
     const captureCtrl = createPopupCaptureController({
-      state,
+      store,
       doc,
       chromeApi: stub.chromeApi,
       announceOnce: () => {},
@@ -675,23 +698,39 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
       onStateChange: () => {},
     });
 
+    // Seed initial warnings and duplicate notice through the designated #clip-warnings owner
+    captureCtrl.renderInspectMeta(state.inspect, state.capture.url);
+    assert.equal(warningsEl.hidden, false);
+    assert.match(warningsEl.innerHTML, /es-dup/);
+    assert.match(warningsEl.innerHTML, /Article was truncated\./);
+
+    store.on(POPUP_EVENTS.DUPLICATE_CLEARED, () => {
+      captureCtrl.clearDuplicateNotice();
+    });
+
     let inspectPromise = null;
     let duplicateClearedBeforeInspect = false;
+    let nonDuplicateWarningPreserved = false;
+    let duplicateCallbackInvoked = 0;
     const pairCtrl = createPopupPairController({
-      state,
+      store,
       doc,
       announceOnce: () => {},
       moveFocusIfLost: () => false,
       onStatusRefreshed: () => {},
+      onDuplicateCleared: () => {
+        duplicateCallbackInvoked += 1;
+      },
       onInspectNeeded: () => {
         duplicateClearedBeforeInspect = state.inspect?.duplicate == null
-          && !warningsEl.innerHTML.includes('es-dup')
-          && warningsEl.hidden === true;
+          && !warningsEl.innerHTML.includes('es-dup');
+        nonDuplicateWarningPreserved = warningsEl.hidden === false
+          && warningsEl.innerHTML.includes('Article was truncated.');
         inspectPromise = captureCtrl.inspectCurrentMode();
       },
     });
 
-    // 1. Same-base target switch en-es -> en-fr clears stale duplicate and renders new en-fr duplicate
+    // 1. Same-base target switch en-es -> en-fr clears stale duplicate via event bus while keeping non-duplicate warning
     nextInspectResponse = {
       ok: true,
       title: 'Story',
@@ -703,13 +742,15 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
     await pairCtrl.handlePairChange('en-fr', { source: 'target' });
     await inspectPromise;
 
+    assert.equal(duplicateCallbackInvoked, 1, 'onDuplicateCleared callback must fire for isolated callers');
     assert.equal(duplicateClearedBeforeInspect, true, 'stale duplicate banner must clear before re-inspection');
+    assert.equal(nonDuplicateWarningPreserved, true, 'non-duplicate warnings must remain visible when duplicate clears');
     assert.equal(inspectCalls, 1, 'same-base target switch must re-run preflight inspection');
     assert.equal(warningsEl.hidden, false);
     assert.match(warningsEl.innerHTML, /fr-dup/);
     assert.doesNotMatch(warningsEl.innerHTML, /es-dup/);
 
-    // 2. Switching back to en-es when offline/inspect fails shows capture error instead of stale fr-dup banner
+    // 2. Switching back to en-es when offline/inspect fails hides warnings box instead of leaving stale fr-dup banner
     nextInspectResponse = new Error('Network offline');
     await pairCtrl.handlePairChange('en-es', { source: 'target' });
     await inspectPromise;
@@ -718,6 +759,7 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
     assert.equal(captureError.hidden, false);
     assert.match(captureErrorText.textContent, /Network offline/);
     assert.equal(state.inspect, null);
+    assert.equal(warningsEl.hidden, true);
     assert.doesNotMatch(warningsEl.innerHTML, /fr-dup/);
 
     // 3. Edit-mode pair switch must NOT trigger /api/import/inspect
@@ -725,6 +767,124 @@ describe('extension/service-worker.js and sw-* / popup-* modules', () => {
     await pairCtrl.handlePairChange('en-fr', { source: 'target' });
     assert.equal(inspectCalls, 2, 'edit-mode pair switch must not call inspect');
     assert.equal(mismatchEl.hidden, true);
+  });
+
+  it('unit-tests extracted popup-capture-view, popup-capture-request, and popup-pair-helpers modules', () => {
+    // popup-capture-view.js pure formatters
+    assert.equal(buildDuplicateUrl('http://127.0.0.1:8787/', 'my lesson'), 'http://127.0.0.1:8787/#/read/my%20lesson');
+    assert.equal(buildDuplicateUrl('', 'slug-1'), '#/read/slug-1');
+    assert.equal(buildDuplicateNoticeHtml(null, 'http://127.0.0.1:8787'), null);
+    const dupInfo = buildDuplicateNoticeHtml({ slug: 's1', title: 'A < B' }, 'http://127.0.0.1:8787');
+    assert.match(dupInfo.html, /clip-duplicate-notice/);
+    assert.match(dupInfo.html, /A &lt; B/);
+    assert.equal(
+      formatInspectMetaText({ words: 250, paragraphs: 4, source_url: 'https://example.com/a' }),
+      '250 words · 4 paragraphs · example.com',
+    );
+    assert.equal(
+      formatEditModeMetaText('one two three', 'https://example.com/a'),
+      '3 words (edited) · example.com',
+    );
+    assert.equal(formatEditModeMetaText('one two', ''), '2 words (edited)');
+
+    const shortSel = describeSelectionHint({ ok: true, selectionText: 'one two', selectionCharCount: 7 });
+    assert.equal(shortSel.hasSelection, false);
+    assert.equal(shortSel.hasShortSelection, true);
+    assert.match(shortSel.hintText, /Selection has 2 words/);
+
+    const validSel = describeSelectionHint({ ok: true, selectionText: 'word '.repeat(120).trim() });
+    assert.equal(validSel.hasSelection, true);
+    assert.equal(validSel.hasShortSelection, false);
+    assert.equal(validSel.hintText, '');
+
+    // popup-capture-view.js clearDuplicateNotice preserves active warnings without regex
+    const warningsEl = { hidden: true, innerHTML: '', querySelector: () => null };
+    const clearedKeys = [];
+    const viewStore = createPopupStore();
+    viewStore.setBaseUrl('http://127.0.0.1:8787');
+    const view = createPopupCaptureView({
+      doc: { querySelector: (sel) => (sel === '#clip-warnings' ? warningsEl : null) },
+      store: viewStore,
+      feedback: {
+        announceOnce: () => {},
+        clearAnnouncement: (key) => clearedKeys.push(key),
+      },
+    });
+    view.renderWarnings(['Truncated content'], { slug: 'dup-1', title: 'Old Copy' });
+    assert.match(warningsEl.innerHTML, /Truncated content/);
+    assert.match(warningsEl.innerHTML, /dup-1/);
+    view.clearDuplicateNotice();
+    assert.equal(warningsEl.hidden, false);
+    assert.match(warningsEl.innerHTML, /Truncated content/);
+    assert.doesNotMatch(warningsEl.innerHTML, /dup-1/);
+    assert.equal(clearedKeys.includes('clip-duplicate'), true);
+
+    // popup-capture-request.js payload builders & lazy capture predicates
+    const shortReq = buildInspectRequest({
+      mode: 'selection',
+      capture: { url: 'https://example.com', selectionText: 'too short' },
+    });
+    assert.match(shortReq.error, /Select at least/);
+
+    const htmlReq = buildInspectRequest({
+      mode: 'page',
+      capture: { url: 'https://example.com', html: '<p>Hello</p>', truncated: true },
+      titleValue: 'Custom',
+      titleEdited: true,
+    });
+    assert.equal(htmlReq.body.html, '<p>Hello</p>');
+    assert.equal(htmlReq.body.title_hint, 'Custom');
+    assert.deepEqual(htmlReq.extraWarnings, [TRUNCATION_WARNINGS.page]);
+
+    const emptyReq = buildInspectRequest({ mode: 'page', capture: { url: 'https://example.com' } });
+    assert.equal(emptyReq.error, 'No readable content found on this page.');
+
+    assert.equal(needsLazyFullPageCapture('page', { ok: true, tabId: 7, fullCaptured: false }), true);
+    assert.equal(needsLazyFullPageCapture('selection', { ok: true, tabId: 7, fullCaptured: false }), false);
+    assert.equal(needsLazyFullPageCapture('page', { ok: true, tabId: 7, html: '<p>x</p>' }), false);
+
+    const merged = mergeFullPageCapture(
+      { ok: true, selectionText: 'kept selection', selectionCharCount: 14 },
+      { ok: true, html: '<p>Full</p>' },
+    );
+    assert.equal(merged.fullCaptured, true);
+    assert.equal(merged.selectionText, 'kept selection');
+    assert.equal(merged.html, '<p>Full</p>');
+
+    // popup-pair-helpers.js pure pair resolution helpers
+    assert.deepEqual(resolveActiveCodes({ active_pair: 'ja-en' }), { activeBase: 'ja', activeTarget: 'en' });
+    assert.deepEqual(
+      resolveSelectChangePair({
+        role: 'base',
+        primaryValue: 'es',
+        otherValue: 'es',
+        primaryCurrent: 'en',
+        activeBase: 'en',
+        activeTarget: 'es',
+      }),
+      { pairId: 'es-en', swapOtherTo: 'en' },
+    );
+    const mismatchPair = resolveMismatchPairForStatus(
+      {
+        active_pair: 'en-es',
+        language: { base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
+        profiles: [
+          { code: 'en', name: 'English' },
+          { code: 'es', name: 'Spanish' },
+          { code: 'fr', name: 'French' },
+        ],
+      },
+      'fr-FR',
+    );
+    assert.equal(mismatchPair?.id, 'fr-es');
+    assert.equal(mergePairSwitchStatus({ mode: 'web' }, { active_pair: 'en-fr' }), null);
+    assert.equal(
+      mergePairSwitchStatus(
+        { mode: 'web' },
+        { active_pair: 'en-fr', language: { base: { code: 'en' }, target: { code: 'fr' } }, weave_ready: true },
+      )?.weave_ready,
+      true,
+    );
   });
 });
 

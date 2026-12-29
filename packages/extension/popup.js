@@ -156,6 +156,9 @@ export function createPopupController({
 
   store.on(POPUP_EVENTS.SWITCH_TO_PASTE, handleSwitchToPaste);
   store.on(POPUP_EVENTS.STATUS_REFRESHED, onStatusRefreshed);
+  store.on(POPUP_EVENTS.DUPLICATE_CLEARED, () => {
+    captureCtrl.clearDuplicateNotice();
+  });
   store.on(POPUP_EVENTS.INSPECT_NEEDED, (opts) => {
     captureCtrl.inspectCurrentMode(opts);
   });

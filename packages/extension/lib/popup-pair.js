@@ -1,50 +1,47 @@
 /**
- * Popup language-pair resolution, dual base/target picker rendering,
+ * Popup language-pair controller: dual base/target picker rendering,
  * mismatch banner recovery, and consolidated pair switching.
  */
 
 import { $, escapeHtml } from '../vendor/dom.js';
 import { isAriaDisabled, setAriaDisabled } from '../vendor/busy-action.js';
 import { logWarn } from '../vendor/diag.js';
-import { findMatchingLanguagePair, primaryLangSubtag } from '../vendor/text-utils.js';
-import { reconcileChoiceLevel } from '../vendor/weave-controls.js';
-import { ACTIONS, isFocusWithin } from './contracts.js';
+import { primaryLangSubtag } from '../vendor/text-utils.js';
+import { isFocusWithin } from './contracts.js';
 import { ensurePopupStore, POPUP_EVENTS } from './popup-store.js';
 import { ensurePopupFeedback } from './popup-feedback.js';
+import {
+  buildPairOptionsHtml,
+  collectAvailableProfiles,
+  mergePairSwitchStatus,
+  reconcilePairChoice,
+  resolveActiveCodes,
+  resolveMismatchPairForStatus,
+  resolveSelectChangePair,
+} from './popup-pair-helpers.js';
 
-export function collectAvailableProfiles(status) {
-  const profileMap = new Map();
-  const addProfile = (prof) => {
-    const code = primaryLangSubtag(prof?.code);
-    if (!code || profileMap.has(code)) return;
-    profileMap.set(code, { code, name: prof?.name || code.toUpperCase() });
-  };
-  if (Array.isArray(status?.profiles)) {
-    for (const prof of status.profiles) addProfile(prof);
-  }
-  if (Array.isArray(status?.languages)) {
-    for (const pair of status.languages) {
-      addProfile(pair?.base);
-      addProfile(pair?.target);
-    }
-  }
-  addProfile(status?.language?.base);
-  addProfile(status?.language?.target);
-  return [...profileMap.values()];
+export { collectAvailableProfiles, resolveActiveCodes };
+
+function buildMismatchMarkup(detectedLang, baseName, matchingPair) {
+  const switchBtn = matchingPair
+    ? `<div class="lang-mismatch-actions"><button type="button" class="btn sm" data-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(matchingPair.label || matchingPair.id)}</button></div>`
+    : '';
+  return `<div>Detected source language <strong>${escapeHtml(detectedLang)}</strong>, but active pair expects <strong>${escapeHtml(baseName)}</strong>. You can still weave as-is.</div>${switchBtn}`;
 }
 
-export function resolveActiveCodes(status) {
-  let activeBase = primaryLangSubtag(status?.language?.base?.code);
-  let activeTarget = primaryLangSubtag(status?.language?.target?.code);
-  if (!activeBase || !activeTarget) {
-    const rawId = String(status?.active_pair || status?.language_pair || '').trim().toLowerCase();
-    const parts = rawId.split('-').filter(Boolean);
-    if (parts.length >= 2) {
-      if (!activeBase) activeBase = parts[0];
-      if (!activeTarget) activeTarget = parts[parts.length - 1];
-    }
-  }
-  return { activeBase, activeTarget };
+function syncSelectOptions(baseSelect, targetSelect, profiles) {
+  const { desired, html } = buildPairOptionsHtml(profiles);
+  const needsUpdate = baseSelect.dataset?.profiles !== desired || targetSelect.dataset?.profiles !== desired;
+  if (!needsUpdate) return;
+  baseSelect.innerHTML = html;
+  targetSelect.innerHTML = html;
+  if (baseSelect.dataset) baseSelect.dataset.profiles = desired;
+  if (targetSelect.dataset) targetSelect.dataset.profiles = desired;
+}
+
+function applySelectCodes(selectEl, code) {
+  if (code) selectEl.value = code;
+  if (selectEl.dataset) selectEl.dataset.current = code;
 }
 
 export function createPopupPairController({
@@ -57,43 +54,47 @@ export function createPopupPairController({
   moveFocusIfLost = () => false,
   onStatusRefreshed = null,
   onInspectNeeded = null,
+  onDuplicateCleared = null,
 } = {}) {
   const store = ensurePopupStore(rawStore, state);
   const feedback = ensurePopupFeedback(rawFeedback, { doc, store, announceOnce });
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   let inFlightPairValues = null;
 
-  function resolveMismatchTargetPair(detectedLang) {
-    const status = store.getStatus();
-    const detected = primaryLangSubtag(detectedLang);
-    const { activeBase, activeTarget } = resolveActiveCodes(status);
-    if (!detected || !activeBase || detected === activeBase) return null;
+  function getPairControls() {
+    const baseSelect = query('#clip-pair-base');
+    const targetSelect = query('#clip-pair-target');
+    const swapBtn = query('#clip-pair-swap');
+    return {
+      baseSelect,
+      targetSelect,
+      swapBtn,
+      list: [baseSelect, targetSelect, swapBtn].filter(Boolean),
+    };
+  }
 
-    const pairs = Array.isArray(status?.languages) ? status.languages : [];
-    const preferredTarget = activeTarget && activeTarget !== detected ? activeTarget : activeBase;
+  function arePairControlsBusy(controls) {
+    return controls.some((ctrl) => isAriaDisabled(ctrl));
+  }
 
-    if (preferredTarget && preferredTarget !== detected) {
-      const exactPair = pairs.find(
-        (p) => p
-          && primaryLangSubtag(p.base?.code || p.base_code) === detected
-          && primaryLangSubtag(p.target?.code || p.target_code) === preferredTarget,
-      );
-      if (exactPair) return exactPair;
-
-      const profiles = collectAvailableProfiles(status);
-      const detectedProfile = profiles.find((p) => p.code === detected);
-      const targetProfile = profiles.find((p) => p.code === preferredTarget);
-      if (detectedProfile && targetProfile) {
-        return {
-          id: `${detectedProfile.code}-${targetProfile.code}`,
-          label: `${detectedProfile.name} → ${targetProfile.name}`,
-          base: detectedProfile,
-          target: targetProfile,
-        };
-      }
+  function setPairControlsBusy(controls, busy) {
+    for (const ctrl of controls) {
+      setAriaDisabled(ctrl, busy, { busy });
     }
+  }
 
-    return findMatchingLanguagePair(detectedLang, activeBase, activeTarget, pairs);
+  function resolveMismatchTargetPair(detectedLang) {
+    return resolveMismatchPairForStatus(store.getStatus(), detectedLang);
+  }
+
+  function clearLangMismatch(box) {
+    box.hidden = true;
+    box.innerHTML = '';
+    feedback.clearAnnouncement('lang-mismatch');
+  }
+
+  function shouldShowMismatch(detected, baseCode) {
+    return Boolean(detected && baseCode && detected !== baseCode && store.getMode() !== 'edit');
   }
 
   function renderLangMismatch(inspect) {
@@ -102,18 +103,14 @@ export function createPopupPairController({
     const status = store.getStatus();
     const detected = primaryLangSubtag(inspect?.lang);
     const { activeBase: baseCode } = resolveActiveCodes(status);
-    if (!detected || !baseCode || detected === baseCode || store.getMode() === 'edit') {
-      box.hidden = true;
-      box.innerHTML = '';
-      feedback.clearAnnouncement('lang-mismatch');
+    if (!shouldShowMismatch(detected, baseCode)) {
+      clearLangMismatch(box);
       return;
     }
+
     const baseName = status?.language?.base?.name || baseCode.toUpperCase();
     const matchingPair = resolveMismatchTargetPair(inspect?.lang);
-    const switchBtn = matchingPair
-      ? `<div class="lang-mismatch-actions"><button type="button" class="btn sm" data-switch-pair="${escapeHtml(matchingPair.id)}">Switch to ${escapeHtml(matchingPair.label || matchingPair.id)}</button></div>`
-      : '';
-    box.innerHTML = `<div>Detected source language <strong>${escapeHtml(inspect.lang)}</strong>, but active pair expects <strong>${escapeHtml(baseName)}</strong>. You can still weave as-is.</div>${switchBtn}`;
+    box.innerHTML = buildMismatchMarkup(inspect.lang, baseName, matchingPair);
     box.hidden = false;
     feedback.announceOnce(
       'lang-mismatch',
@@ -131,28 +128,26 @@ export function createPopupPairController({
     const baseSelect = query('#clip-pair-base');
     const targetSelect = query('#clip-pair-target');
     if (!row || !baseSelect || !targetSelect) return;
+
     const status = store.getStatus();
     const profiles = collectAvailableProfiles(status);
     if (profiles.length < 2) {
       row.hidden = true;
       return;
     }
+
     const { activeBase, activeTarget } = resolveActiveCodes(status);
-    const desired = profiles.map((p) => `${p.code}:${p.name}`).join('|');
-    if (baseSelect.dataset?.profiles !== desired || targetSelect.dataset?.profiles !== desired) {
-      const optionsHtml = profiles
-        .map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.name)}</option>`)
-        .join('');
-      baseSelect.innerHTML = optionsHtml;
-      targetSelect.innerHTML = optionsHtml;
-      if (baseSelect.dataset) baseSelect.dataset.profiles = desired;
-      if (targetSelect.dataset) targetSelect.dataset.profiles = desired;
-    }
-    if (activeBase) baseSelect.value = activeBase;
-    if (activeTarget) targetSelect.value = activeTarget;
-    if (baseSelect.dataset) baseSelect.dataset.current = activeBase;
-    if (targetSelect.dataset) targetSelect.dataset.current = activeTarget;
+    syncSelectOptions(baseSelect, targetSelect, profiles);
+    applySelectCodes(baseSelect, activeBase);
+    applySelectCodes(targetSelect, activeTarget);
     row.hidden = false;
+  }
+
+  function revertBusySelect(isBase, primaryEl, activeBase, activeTarget) {
+    const inFlightCode = isBase ? inFlightPairValues?.base : inFlightPairValues?.target;
+    const fallbackCode = isBase ? activeBase : activeTarget;
+    const revertCode = inFlightCode ?? primaryEl.dataset?.current ?? fallbackCode;
+    if (revertCode) primaryEl.value = revertCode;
   }
 
   function handleSelectChange(role) {
@@ -164,28 +159,22 @@ export function createPopupPairController({
     const primaryEl = isBase ? baseSelect : targetSelect;
     const otherEl = isBase ? targetSelect : baseSelect;
     const { activeBase, activeTarget } = resolveActiveCodes(store.getStatus());
-    if (isAriaDisabled(baseSelect) || isAriaDisabled(targetSelect)) {
-      const revertCode = (isBase ? inFlightPairValues?.base : inFlightPairValues?.target)
-        ?? primaryEl.dataset?.current
-        ?? (isBase ? activeBase : activeTarget);
-      if (revertCode) primaryEl.value = revertCode;
+
+    if (arePairControlsBusy([baseSelect, targetSelect])) {
+      revertBusySelect(isBase, primaryEl, activeBase, activeTarget);
       return Promise.resolve();
     }
-    const prevPrimary = primaryLangSubtag(primaryEl.dataset?.current || (isBase ? activeBase : activeTarget));
-    const nextPrimary = primaryLangSubtag(primaryEl.value);
-    let nextOther = primaryLangSubtag(otherEl.value);
 
-    if (nextPrimary && nextPrimary === nextOther && prevPrimary && prevPrimary !== nextPrimary) {
-      nextOther = prevPrimary;
-      otherEl.value = nextOther;
-    }
-
-    const nextBase = isBase ? nextPrimary : nextOther;
-    const nextTarget = isBase ? nextOther : nextPrimary;
-    if (nextBase && nextTarget && nextBase !== nextTarget) {
-      return handlePairChange(`${nextBase}-${nextTarget}`, { source: role });
-    }
-    return Promise.resolve();
+    const { pairId, swapOtherTo } = resolveSelectChangePair({
+      role,
+      primaryValue: primaryEl.value,
+      otherValue: otherEl.value,
+      primaryCurrent: primaryEl.dataset?.current,
+      activeBase,
+      activeTarget,
+    });
+    if (swapOtherTo) otherEl.value = swapOtherTo;
+    return pairId ? handlePairChange(pairId, { source: role }) : Promise.resolve();
   }
 
   function handleBaseChange() {
@@ -197,12 +186,9 @@ export function createPopupPairController({
   }
 
   function handleSwapPair() {
-    const baseSelect = query('#clip-pair-base');
-    const targetSelect = query('#clip-pair-target');
-    const swapBtn = query('#clip-pair-swap');
-    if (isAriaDisabled(swapBtn) || isAriaDisabled(baseSelect) || isAriaDisabled(targetSelect)) {
-      return Promise.resolve();
-    }
+    const { baseSelect, targetSelect, list } = getPairControls();
+    if (arePairControlsBusy(list)) return Promise.resolve();
+
     const { activeBase, activeTarget } = resolveActiveCodes(store.getStatus());
     const curBase = primaryLangSubtag(baseSelect?.value || activeBase);
     const curTarget = primaryLangSubtag(targetSelect?.value || activeTarget);
@@ -252,60 +238,39 @@ export function createPopupPairController({
     }
   }
 
+  async function refreshStatusAfterSwitch(api, res) {
+    const merged = mergePairSwitchStatus(store.getStatus(), res);
+    store.setStatus(merged || await api('/api/status'));
+  }
+
+  async function refreshOptionsAfterSwitch(api, res) {
+    if (res && res.options) {
+      store.setOptions(res.options);
+      return;
+    }
+    const freshOptions = await api('/api/import/options').catch((err) => {
+      logWarn('popup', 'Failed to refresh import options after pair switch', err);
+      return null;
+    });
+    if (freshOptions) store.setOptions(freshOptions);
+  }
+
   async function commitPairSwitch(pairId) {
     const api = store.getApi();
     const choice = store.getChoice();
-    const pairBody = {
-      active_pair: pairId,
-      level: choice.level ?? null,
-      ratio: choice.ratio ?? null,
-      weave: choice.weave ?? null,
-    };
     const res = await api('/api/import/pair', {
       method: 'POST',
-      body: pairBody,
+      body: {
+        active_pair: pairId,
+        level: choice.level ?? null,
+        ratio: choice.ratio ?? null,
+        weave: choice.weave ?? null,
+      },
     });
 
-    if (res && res.active_pair && res.language) {
-      const mergedStatus = {
-        ...(store.getStatus() || {}),
-        active_pair: res.active_pair,
-        language: res.language,
-      };
-      if (typeof res.weave_ready === 'boolean') {
-        mergedStatus.weave_ready = res.weave_ready;
-      }
-      store.setStatus(mergedStatus);
-    } else {
-      store.setStatus(await api('/api/status'));
-    }
-
-    if (res && res.options) {
-      store.setOptions(res.options);
-    } else {
-      const freshOptions = await api('/api/import/options').catch((err) => {
-        logWarn('popup', 'Failed to refresh import options after pair switch', err);
-        return null;
-      });
-      if (freshOptions) store.setOptions(freshOptions);
-    }
-
-    const nextOptions = store.getOptions();
-    let choiceReconciled = false;
-    if (nextOptions && Array.isArray(nextOptions.levels) && nextOptions.levels.length > 0) {
-      const nextChoice = store.getChoice();
-      const { changed } = reconcileChoiceLevel(nextChoice, nextOptions);
-      if (changed) {
-        store.setChoice(nextChoice);
-        choiceReconciled = true;
-        if (typeof sendBg === 'function') {
-          Promise.resolve(sendBg({ action: ACTIONS.SAVE_CHOICE, choice: { ...nextChoice } })).catch((err) => {
-            logWarn('popup', 'Failed to persist weave choice', err);
-          });
-        }
-      }
-    }
-
+    await refreshStatusAfterSwitch(api, res);
+    await refreshOptionsAfterSwitch(api, res);
+    const choiceReconciled = reconcilePairChoice(store, sendBg);
     return { initialPreview: choiceReconciled ? null : (res?.preview || null) };
   }
 
@@ -316,72 +281,75 @@ export function createPopupPairController({
 
   function clearStaleDuplicateNotice() {
     store.clearInspectDuplicate();
-    feedback.clearAnnouncement('clip-duplicate');
-    const warningsEl = query('#clip-warnings');
-    if (!warningsEl) return;
-    const dupEl = query('.clip-duplicate-notice', warningsEl);
-    if (dupEl && typeof dupEl.remove === 'function') {
-      dupEl.remove();
-      if (!String(warningsEl.innerHTML || '').trim()) {
-        warningsEl.hidden = true;
-      }
-    } else if (typeof warningsEl.innerHTML === 'string' && warningsEl.innerHTML.includes('clip-duplicate-notice')) {
-      warningsEl.innerHTML = warningsEl.innerHTML.replace(
-        /<div class="clip-duplicate-notice">[\s\S]*?<\/div>/g,
-        '',
-      );
-      if (!warningsEl.innerHTML.trim()) {
-        warningsEl.hidden = true;
-      }
+    store.emit(POPUP_EVENTS.DUPLICATE_CLEARED);
+    if (typeof onDuplicateCleared === 'function') {
+      onDuplicateCleared();
+    }
+  }
+
+  function notifyStatusRefreshed(payload) {
+    store.emit(POPUP_EVENTS.STATUS_REFRESHED, payload);
+    if (typeof onStatusRefreshed === 'function') {
+      onStatusRefreshed(payload);
+    }
+  }
+
+  function notifyInspectNeeded(inspectOpts) {
+    store.emit(POPUP_EVENTS.INSPECT_NEEDED, inspectOpts);
+    if (typeof onInspectNeeded === 'function') {
+      onInspectNeeded(inspectOpts);
+    }
+  }
+
+  async function executePairSwitch(pairId) {
+    const { initialPreview } = await commitPairSwitch(pairId);
+    renderPairSelector();
+    notifyStatusRefreshed({ initialPreview });
+
+    if (store.getMode() === 'edit') {
+      renderLangMismatch(null);
+      return false;
+    }
+    clearStaleDuplicateNotice();
+    return true;
+  }
+
+  function beginPairSwitch(controls) {
+    feedback.clearSubmitError();
+    inFlightPairValues = {
+      base: controls.baseSelect?.value ?? null,
+      target: controls.targetSelect?.value ?? null,
+    };
+    setPairControlsBusy(controls.list, true);
+  }
+
+  function finalizePairSwitch(controls, shouldInspect, focusIntent) {
+    inFlightPairValues = null;
+    setPairControlsBusy(controls.list, false);
+    if (!(shouldInspect && focusIntent.shouldRestoreMismatch)) {
+      restoreFocusIntent(focusIntent);
     }
   }
 
   async function handlePairChange(pairId, { source = 'base' } = {}) {
     if (!store.getApi() || !pairId) return;
-    const baseSelect = query('#clip-pair-base');
-    const targetSelect = query('#clip-pair-target');
-    const swapBtn = query('#clip-pair-swap');
-    const pairControls = [baseSelect, targetSelect, swapBtn].filter(Boolean);
-    if (pairControls.some((ctrl) => isAriaDisabled(ctrl))) return;
-    const focusIntent = captureFocusIntent(source, { baseSelect, targetSelect, swapBtn });
+    const controls = getPairControls();
+    if (arePairControlsBusy(controls.list)) return;
 
-    feedback.clearSubmitError();
-    inFlightPairValues = {
-      base: baseSelect?.value ?? null,
-      target: targetSelect?.value ?? null,
-    };
-    for (const ctrl of pairControls) setAriaDisabled(ctrl, true, { busy: true });
+    const focusIntent = captureFocusIntent(source, controls);
+    beginPairSwitch(controls);
+
     let shouldInspect = false;
     try {
-      const { initialPreview } = await commitPairSwitch(pairId);
-      renderPairSelector();
-      store.emit(POPUP_EVENTS.STATUS_REFRESHED, { initialPreview });
-      if (typeof onStatusRefreshed === 'function') {
-        onStatusRefreshed({ initialPreview });
-      }
-
-      if (store.getMode() === 'edit') {
-        renderLangMismatch(null);
-      } else {
-        clearStaleDuplicateNotice();
-        shouldInspect = true;
-      }
+      shouldInspect = await executePairSwitch(pairId);
     } catch (err) {
       showPairError(err);
     } finally {
-      inFlightPairValues = null;
-      for (const ctrl of pairControls) setAriaDisabled(ctrl, false, { busy: false });
-      if (!(shouldInspect && focusIntent.shouldRestoreMismatch)) {
-        restoreFocusIntent(focusIntent);
-      }
+      finalizePairSwitch(controls, shouldInspect, focusIntent);
     }
 
     if (shouldInspect) {
-      const inspectOpts = focusIntent.shouldRestoreMismatch ? { restoreFocus: true } : undefined;
-      store.emit(POPUP_EVENTS.INSPECT_NEEDED, inspectOpts);
-      if (typeof onInspectNeeded === 'function') {
-        onInspectNeeded(inspectOpts);
-      }
+      notifyInspectNeeded(focusIntent.shouldRestoreMismatch ? { restoreFocus: true } : undefined);
     }
   }
 
