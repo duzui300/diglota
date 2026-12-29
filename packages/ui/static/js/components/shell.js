@@ -7,13 +7,14 @@ import { $, $$, escapeHtml, syncToggleGroup } from '../lib/dom.js';
 import { getEffectiveReadingAidPair, registerShellHooks } from '../lib/state.js';
 import { applyThemeToDocument } from '../lib/theme.js';
 import {
-  baseCode, baseName, getAllSupportedPairs, getAvailablePairs, getAvailableProfiles,
-  getLanguagePair, pairLabel, registeredReadingAidIds, targetCode, targetName,
+  baseName, getAllSupportedPairs, getAvailablePairs, getAvailableProfiles,
+  getLanguagePair, pairLabel, registeredReadingAidIds, targetName,
 } from '../lib/language.js';
 import {
   currentAdaptiveRubyKey, isAdaptiveGlossActive, removeAttrIfPresent,
   setAttrIfChanged, syncAdaptiveProseTriggers,
 } from './adaptive-prose.js';
+import { syncProfileSelectElements } from './pair-switcher.js';
 
 export function clearReadingModeClasses() {
   if (typeof document === 'undefined' || !document.body?.classList) return;
@@ -188,46 +189,15 @@ function syncModeButtonLabels(bName, tName) {
   setButtonLabel('player-target-only', `${tName} only`, `Read only ${tName} phrases aloud`);
 }
 
-function addProfileIfMissing(profileMap, prof) {
-  if (prof?.code && !profileMap.has(prof.code)) {
-    profileMap.set(prof.code, prof);
-  }
-}
-
-function collectShellProfiles(availableProfiles, availablePairs, activePair) {
-  const profileMap = new Map();
-  for (const prof of availableProfiles) {
-    if (prof && prof.code) profileMap.set(prof.code, prof);
-  }
-  for (const pair of availablePairs) {
-    addProfileIfMissing(profileMap, pair?.base);
-    addProfileIfMissing(profileMap, pair?.target);
-  }
-  addProfileIfMissing(profileMap, activePair?.base);
-  addProfileIfMissing(profileMap, activePair?.target);
-  return [...profileMap.values()];
-}
-
-function syncProfileSelects(availableProfiles, availablePairs, activePair) {
-  const baseSelect = document.getElementById('pair-base');
-  const targetSelect = document.getElementById('pair-target');
-  if (!baseSelect || !targetSelect) return;
-
-  const profiles = collectShellProfiles(availableProfiles, availablePairs, activePair);
-  const desired = profiles.map((p) => `${p.code}:${p.name}`).join('|');
-  if (baseSelect.dataset.profiles !== desired) {
-    const optionsHtml = profiles
-      .map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.name)}</option>`)
-      .join('');
-    baseSelect.innerHTML = optionsHtml;
-    targetSelect.innerHTML = optionsHtml;
-    baseSelect.dataset.profiles = desired;
-    targetSelect.dataset.profiles = desired;
-  }
-  baseSelect.value = baseCode();
-  targetSelect.value = targetCode();
-  baseSelect.dataset.current = baseCode();
-  targetSelect.dataset.current = targetCode();
+function syncProfileSelects(availableProfiles, availablePairs, supportedPairs, activePair) {
+  syncProfileSelectElements({
+    baseSelect: document.getElementById('pair-base'),
+    targetSelect: document.getElementById('pair-target'),
+    availableProfiles,
+    availablePairs,
+    supportedPairs,
+    activePair,
+  });
 }
 
 function renderPairSwitcherOptions(pairs) {
@@ -282,7 +252,7 @@ export function syncLanguageLabels() {
   }
 
   syncModeButtonLabels(bName, tName);
-  syncProfileSelects(availableProfiles, availablePairs, activePair);
+  syncProfileSelects(availableProfiles, availablePairs, supportedPairs, activePair);
   syncPairSwitcher(supportedPairs, activePair);
 }
 
