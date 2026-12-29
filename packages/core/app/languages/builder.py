@@ -104,6 +104,7 @@ IT_PT_AMBIGUOUS = frozenset(
 )
 
 EN_SUFFIXES_FOR_FR: tuple[str, ...] = ("ing", "ough", "ness", "ship", "ight", "ould")
+FR_SUFFIXES_FOR_EN: tuple[str, ...] = ("ique", "iques", "eur", "euse", "aient", "ité", "ités")
 
 SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
     ("en", "es"): EN_ES_AMBIGUOUS,
@@ -124,7 +125,7 @@ SAME_SCRIPT_AMBIGUOUS_WORDS: dict[tuple[str, str], frozenset[str]] = {
 }
 
 SAME_SCRIPT_SUFFIX_OVERRIDES: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
-    ("en", "fr"): {"en": EN_SUFFIXES_FOR_FR},
+    ("en", "fr"): {"en": EN_SUFFIXES_FOR_FR, "fr": FR_SUFFIXES_FOR_EN},
 }
 
 
