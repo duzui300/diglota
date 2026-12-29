@@ -29,8 +29,15 @@ DE_INSEPARABLE_PREFIX_IPA: dict[str, str] = {
 _DE_INSEPARABLE_PREFIXES = DE_INSEPARABLE_PREFIXES
 _DE_INSEPARABLE_PREFIX_IPA = DE_INSEPARABLE_PREFIX_IPA
 _DE_IEREN_SUFFIXES: tuple[tuple[str, str], ...] = (
-    ("ieren", "ˈiːʁən"), ("ierte", "ˈiːɐtə"), ("ierten", "ˈiːɐtən"), ("iert", "ˈiːɐt"),
+    ("ierung", "iːʁʊŋ"),
+    ("ierten", "iːɐtən"),
+    ("ieren", "iːʁən"),
+    ("ierte", "iːɐtə"),
+    ("ierst", "iːɐst"),
+    ("iere", "iːʁə"),
+    ("iert", "iːɐt"),
 )
+_DE_IPA_VOWEL_CHARS = frozenset("aeiouyɛɔɪʊʏøœəɐ")
 _DE_NON_PREFIX_STARTS = (
     "bei", "beu", "gei", "geu",
     "berg", "bess", "bett", "gegen", "generat", "gestern", "geld", "gelb", "gern", "erde",
@@ -241,11 +248,18 @@ def _match_de_multi(word: str, i: int, rem: str, prev: str) -> tuple[str, int] |
     )
 
 
+def _is_de_schwa_e(word: str, i: int, nxt: str, has_prev_vowel: bool) -> bool:
+    if not has_prev_vowel or word[i] != "e" or i == 0 or i + 1 >= len(word):
+        return False
+    if nxt in "rnlms" and i >= len(word) - 2:
+        return True
+    return nxt in "rnl" and _is_de_long_vowel(word, i)
+
+
 def _transcribe_de_vowel(word: str, i: int, nxt: str, *, has_prev_vowel: bool = True) -> str:
     """Transcribe a single German vowel at ``word[i]``."""
     ch = word[i]
-    n = len(word)
-    if has_prev_vowel and ch == "e" and i + 1 < n and nxt in "rnlms" and i > 0 and i >= n - 2:
+    if _is_de_schwa_e(word, i, nxt, has_prev_vowel):
         return "ə"
     if _is_de_long_vowel(word, i):
         return _DE_LONG_VOWEL[ch]
@@ -287,52 +301,48 @@ def _apply_de_final_devoicing(out: list[str]) -> None:
         out[-2] = _DE_DEVOICE[out[-2]]
 
 
-def _transcribe_de_segment(word: str) -> str:
-    """Transcribe a single lowercase German word without hyphens (no stress yet)."""
-    n = len(word)
+def _step_de_token(
+    word: str, i: int, limit: int, *, has_vowel: bool, allow_final: bool
+) -> tuple[str, int, bool]:
+    ch = word[i]
+    rem = word[i:limit]
+    prev = word[i - 1] if i > 0 else ""
+    nxt = word[i + 1] if i + 1 < len(word) else ""
+
+    if allow_final and (suf := _match_de_final_suffix(word, i, rem, has_vowel)) is not None:
+        return suf[0], suf[1], True
+    if (multi := _match_de_multi(word, i, rem, prev)) is not None:
+        ipa_part, step = multi
+        return ipa_part, step, has_vowel or any(c in _DE_VOWELS for c in word[i : i + step])
+    if i + 1 < limit and nxt == ch and ch not in _DE_VOWELS:
+        return "", 1, has_vowel
+    if ch in _DE_VOWELS:
+        return _transcribe_de_vowel(word, i, nxt, has_prev_vowel=has_vowel), 1, True
+    return _transcribe_de_consonant(word, i, prev, nxt), 1, has_vowel
+
+
+def _transcribe_de_tokens(word: str, *, end: int | None = None) -> list[str]:
+    """Transcribe ``word[:end]`` into IPA tokens using full-word lookahead (no final devoicing)."""
+    limit = len(word) if end is None else end
+    allow_final = end is None
     out: list[str] = []
     i = 0
     has_vowel = False
 
-    while i < n:
-        ch = word[i]
-        rem = word[i:]
-        prev = word[i - 1] if i > 0 else ""
-        nxt = word[i + 1] if i + 1 < n else ""
+    while i < limit:
+        token, step, has_vowel = _step_de_token(
+            word, i, limit, has_vowel=has_vowel, allow_final=allow_final
+        )
+        if token:
+            out.append(token)
+        i += step
 
-        suf = _match_de_final_suffix(word, i, rem, has_vowel)
-        if suf is not None:
-            out.append(suf[0])
-            i += suf[1]
-            has_vowel = True
-            continue
+    return out
 
-        multi = _match_de_multi(word, i, rem, prev)
-        if multi is not None:
-            ipa_part, step = multi
-            out.append(ipa_part)
-            if any(c in _DE_VOWELS for c in word[i : i + step]):
-                has_vowel = True
-            i += step
-            continue
 
-        # Double consonants collapse
-        if nxt == ch and ch not in _DE_VOWELS:
-            i += 1
-            continue
-
-        if ch in _DE_VOWELS:
-            had_vowel = has_vowel
-            has_vowel = True
-            out.append(_transcribe_de_vowel(word, i, nxt, has_prev_vowel=had_vowel))
-            i += 1
-            continue
-
-        cons = _transcribe_de_consonant(word, i, prev, nxt)
-        if cons:
-            out.append(cons)
-        i += 1
-
+def _transcribe_de_segment(word: str) -> str:
+    """Transcribe a single lowercase German word without hyphens (no stress yet)."""
+    out = _transcribe_de_tokens(word)
     _apply_de_final_devoicing(out)
     return "".join(out)
 
@@ -364,16 +374,31 @@ def _transcribe_de_prefixed(word: str) -> str | None:
             rest = word[len(pref) :]
             if _is_valid_de_prefix_split(word, rest):
                 rest_ipa = _transcribe_german_word(rest, allow_prefix=False)
-                if rest_ipa and not rest_ipa.startswith("ˈ"):
+                if rest_ipa and "ˈ" not in rest_ipa:
                     rest_ipa = "ˈ" + rest_ipa
                 return DE_INSEPARABLE_PREFIX_IPA[pref] + rest_ipa
     return None
 
 
+def _pop_de_onset(tokens: list[str]) -> str:
+    if not tokens:
+        return ""
+    last = tokens[-1]
+    if not any(ch in _DE_IPA_VOWEL_CHARS for ch in last):
+        return tokens.pop()
+    if last[-1] not in _DE_IPA_VOWEL_CHARS:
+        tokens[-1] = last[:-1]
+        return last[-1]
+    return ""
+
+
 def _transcribe_de_ieren(word: str) -> str | None:
     for suf, suf_ipa in _DE_IEREN_SUFFIXES:
-        if word.endswith(suf) and len(word) > len(suf) + 1:
-            return _transcribe_de_segment(word[: -len(suf)]) + suf_ipa
+        stem_len = len(word) - len(suf)
+        if word.endswith(suf) and stem_len > 1 and any(c in DE_VOWELS for c in word[:stem_len]):
+            tokens = [tok.replace("ː", "") for tok in _transcribe_de_tokens(word, end=stem_len)]
+            onset = _pop_de_onset(tokens)
+            return "".join(tokens) + "ˈ" + onset + suf_ipa
     return None
 
 

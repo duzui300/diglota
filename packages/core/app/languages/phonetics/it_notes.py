@@ -8,7 +8,6 @@ from ._notes_common import (
     RuleGroup,
     build_ipa_note,
     collect_rule_group_cues,
-    orthographic_accent_stress_cue,
 )
 from .it import IT_ACCENTED_VOWELS, IT_NON_LATIN_RE, IT_WORD_RE, italian_to_ipa
 
@@ -38,12 +37,18 @@ def _sound_cues(word: str, ipa_body: str) -> list[str]:
 
 
 def _stress_cue(word: str, ipa_body: str) -> str | None:
-    return orthographic_accent_stress_cue(
-        word,
-        ipa_body,
-        vowel_re=_IT_IPA_VOWEL_RE,
-        accented_vowels=IT_ACCENTED_VOWELS,
-    )
+    target = ipa_body.split(" ")[-1]
+    if len(_IT_IPA_VOWEL_RE.findall(target)) < 2:
+        return None
+    if any(ch in IT_ACCENTED_VOWELS for ch in word):
+        return "stress on accented syllable"
+    if "ˈ" in target:
+        vowels_from_end = len(_IT_IPA_VOWEL_RE.findall(target.split("ˈ", 1)[1]))
+        if vowels_from_end >= 3:
+            return "antepenultimate-syllable stress"
+        if vowels_from_end == 1:
+            return "final-syllable stress"
+    return "penultimate-syllable stress"
 
 
 def _collect_it_cues(primary: str, ipa_body: str) -> list[str]:

@@ -913,7 +913,7 @@ We ordered **bonjour** (*hello*) and **mémoire** (*memory*). Nous aimons la lec
         ("nicht", ("nɪçt",)),
         ("ich", ("ɪç",)),
         ("verstehen", ("fɛɐˈ",)),
-        ("studieren", ("ˈiːʁən",)),
+        ("studieren", ("ˈdiːʁən",)),
         ("Bäckerei", ("bɛkəˈʁaɪ",)),
     ],
 )
