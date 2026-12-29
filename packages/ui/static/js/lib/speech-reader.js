@@ -60,10 +60,10 @@ function cancelSuspendedAudio() {
 const restartIfEngaged = () => { if (reader.engaged && reader.node) readAloud(reader.node, { startRun: reader.runIndex }); };
 
 export function syncTtsConfig(config) {
-  const { config: nextConfig, providerChanged, configChanged } = engine.updateTtsConfig(config);
+  const { config: nextConfig, configChanged } = engine.updateTtsConfig(config);
   notifyPlayerVoices();
   if (configChanged && engine.hasSuspendedAudio()) engine.cancelActiveSpeech();
-  if (providerChanged) restartIfEngaged();
+  if (configChanged) restartIfEngaged();
   return nextConfig;
 }
 
@@ -225,7 +225,14 @@ function updateRunLoadingState(ctx, run) {
 }
 
 function handleRunPlaybackOutcome(result, sentence) {
-  if (result.status === 'canceled') return false;
+  if (result.status === 'canceled') {
+    if (reader.engaged) {
+      reader.state = 'paused';
+      highlight(sentence, { paused: true });
+      notifyPlayerUi();
+    }
+    return false;
+  }
   if (result.status !== 'autoplay-blocked' && result.status !== 'error' && result.status !== 'timeout') return true;
   reader.state = 'paused';
   highlight(sentence, { paused: true });

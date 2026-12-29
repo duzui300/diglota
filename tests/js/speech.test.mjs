@@ -4422,5 +4422,206 @@ describe('Wave 24D: Kokoro worker resilience and eSpeak asset parity', () => {
   });
 });
 
+describe('Wave 39: syncTtsConfig same-provider restarts and external cancel guard', () => {
+  it('restarts active neural read-aloud on same-provider voice, model, and base_url saves without restarting on unchanged duplicates', async () => {
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+
+    const origFetch = globalThis.fetch;
+    const origAudio = globalThis.Audio;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+
+    const pendingFetches = [];
+    globalThis.fetch = (url, opts = {}) => {
+      if (url === '/api/tts/speak') {
+        const body = JSON.parse(opts.body);
+        return new Promise((resolve, reject) => {
+          const entry = {
+            body,
+            signal: opts.signal,
+            resolve: () => resolve({
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              blob: async () => new Blob(['audio']),
+            }),
+          };
+          pendingFetches.push(entry);
+          opts.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          }, { once: true });
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, headers: new Headers(), json: async () => ({}) });
+    };
+    const audioInstances = [];
+    globalThis.Audio = class {
+      constructor(src) { this.src = src; this.playbackRate = 1; audioInstances.push(this); }
+      play() { return Promise.resolve(); }
+      pause() {}
+    };
+    URL.createObjectURL = () => 'blob:sync-tts-test';
+    URL.revokeObjectURL = () => {};
+
+    try {
+      setLanguagePair(EN_ES_PAIR);
+      engine.setSpeechPair(EN_ES_PAIR);
+      readerMod.syncTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro',
+        voices: { kokoro: { es: 'ef_dora', en: 'af_heart' } },
+      });
+
+      const s1 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Hola mundo')]);
+      proseSentences = [s1];
+
+      const readPromise = readerMod.readAloud(s1);
+      assert.equal(pendingFetches.length, 1);
+      assert.equal(pendingFetches[0].body.voice, 'ef_dora');
+      assert.equal(reader.engaged, true);
+
+      // 1. Same-provider voice change aborts in-flight fetch and restarts at current run
+      readerMod.syncTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro',
+        voices: { kokoro: { es: 'em_alex', en: 'af_heart' } },
+      });
+      await readPromise;
+      assert.equal(pendingFetches[0].signal.aborted, true);
+      assert.equal(pendingFetches.length, 2);
+      assert.equal(pendingFetches[1].body.voice, 'em_alex');
+      assert.equal(reader.engaged, true);
+
+      // 2. Duplicate unchanged syncTtsConfig call does NOT restart playback
+      readerMod.syncTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro',
+        voices: { kokoro: { es: 'em_alex', en: 'af_heart' } },
+      });
+      assert.equal(pendingFetches.length, 2);
+      assert.equal(pendingFetches[1].signal.aborted, false);
+
+      // 3. Same-provider model change restarts playback
+      readerMod.syncTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro-v2',
+        voices: { kokoro: { es: 'em_alex', en: 'af_heart' } },
+      });
+      assert.equal(pendingFetches[1].signal.aborted, true);
+      assert.equal(pendingFetches.length, 3);
+      assert.equal(reader.engaged, true);
+
+      // 4. Same-provider base_url change restarts playback
+      readerMod.syncTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        base_url: 'http://localhost:9999/v1',
+        model: 'kokoro-v2',
+        voices: { kokoro: { es: 'em_alex', en: 'af_heart' } },
+      });
+      assert.equal(pendingFetches[2].signal.aborted, true);
+      assert.equal(pendingFetches.length, 4);
+      assert.equal(reader.engaged, true);
+
+      // Resolve latest fetch and finish playback cleanly
+      pendingFetches[3].resolve();
+      for (let i = 0; i < 20 && audioInstances.length === 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      assert.equal(audioInstances.length, 1);
+      audioInstances[0].onended?.();
+      for (let i = 0; i < 40 && reader.state !== 'idle'; i += 1) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal(reader.state, 'idle');
+    } finally {
+      readerMod.stopReading({ announceStatus: false });
+      engine.clearPrefetchCache();
+      readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      globalThis.fetch = origFetch;
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+  });
+
+  it('pauses reader and notifies player UI when external clearPrefetchCache aborts an active synthesis request', async () => {
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+
+    const origFetch = globalThis.fetch;
+    const origAudio = globalThis.Audio;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+
+    let uiSyncCount = 0;
+    readerMod.registerPlayerHooks({ onUiSync: () => { uiSyncCount += 1; } });
+
+    const fetchSignals = [];
+    globalThis.fetch = (url, opts = {}) => {
+      if (url === '/api/tts/speak') {
+        fetchSignals.push(opts.signal);
+        return new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          }, { once: true });
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, headers: new Headers(), json: async () => ({}) });
+    };
+    globalThis.Audio = class {
+      constructor(src) { this.src = src; this.playbackRate = 1; }
+      play() { return Promise.resolve(); }
+      pause() {}
+    };
+    URL.createObjectURL = () => 'blob:external-cancel-test';
+    URL.revokeObjectURL = () => {};
+
+    try {
+      setLanguagePair(EN_ES_PAIR);
+      engine.setSpeechPair(EN_ES_PAIR);
+      readerMod.syncTtsConfig({
+        provider: 'kokoro',
+        ready: true,
+        base_url: 'http://localhost:8880/v1',
+        model: 'kokoro',
+      });
+
+      const s1 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Buenos días')]);
+      proseSentences = [s1];
+
+      const readPromise = readerMod.readAloud(s1);
+      assert.equal(fetchSignals.length, 1);
+      assert.equal(reader.engaged, true);
+
+      const syncsBefore = uiSyncCount;
+      engine.clearPrefetchCache();
+      await readPromise;
+
+      assert.equal(fetchSignals[0].aborted, true);
+      assert.equal(reader.state, 'paused');
+      assert.equal(s1.classList.contains('speaking-paused'), true);
+      assert.ok(uiSyncCount > syncsBefore, 'player UI must be notified when external cancel pauses playback');
+    } finally {
+      readerMod.stopReading({ announceStatus: false });
+      engine.clearPrefetchCache();
+      readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      globalThis.fetch = origFetch;
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+  });
+});
+
 
 
