@@ -1,8 +1,8 @@
+import { foldOrthography, normalizeApostrophes } from '../../lib/language-orthography.js';
 import { getLanguagePair } from '../../lib/language-state.js';
 import { foldForCompare } from '../../lib/language-tokenize.js';
 
 const EDGE_PUNCT_RE = /^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu;
-const APOSTROPHE_RE = /[\u2018\u2019\u02BC]/g;
 const LATIN_SCRIPT_RE = /\p{Script=Latin}/u;
 const ARABIC_COMBINING_MARKS_RE = /(?<=\p{Script=Arabic})\p{M}+/gu;
 const PINYIN_TONE_DIGIT_RE = /(?<=\p{Script=Latin})[1-5](?![0-9])/gu;
@@ -22,9 +22,7 @@ function foldOptionalExactMarks(text, pair) {
 }
 
 export function normalizeProduceAnswer(value) {
-  return String(value ?? '')
-    .normalize('NFKC')
-    .replace(APOSTROPHE_RE, "'")
+  return normalizeApostrophes(String(value ?? '').normalize('NFKC'))
     .replace(EDGE_PUNCT_RE, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -64,7 +62,10 @@ export function foldProduceForCompare(text, pair = null, { isReading = false } =
   if (script === 'cjk') {
     return String(text ?? '').replace(/\s+/g, '');
   }
-  return foldForCompare(text, pair);
+  if (script === 'hangul') {
+    return foldForCompare(text, pair);
+  }
+  return foldOrthography(String(text ?? '').trim(), pair);
 }
 
 export function evaluateProduceAnswer(answer, card, pair = null, options = null) {

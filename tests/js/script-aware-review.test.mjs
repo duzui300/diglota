@@ -2,6 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { getLanguagePair, setLanguagePair } from '../../packages/ui/static/js/lib/language-state.js';
+import {
+  applyReplacements,
+  foldOrthography,
+  foldOrthographyWithMap,
+  getPreReplacements,
+  normalizeApostrophes,
+} from '../../packages/ui/static/js/lib/language-orthography.js';
+import { stemWord } from '../../packages/ui/static/js/lib/language-stemmer.js';
 import { blankOut, highlightIn } from '../../packages/ui/static/js/lib/study-text.js';
 import { evaluateProduceAnswer } from '../../packages/ui/static/js/views/review/produce-grading.js';
 import { buildCardStageHtml } from '../../packages/ui/static/js/views/study-tabs.js';
@@ -153,7 +161,26 @@ const JA_PAIR = {
     direction: 'ltr',
     word_spaced: false,
     cased: false,
-    stopwords: [],
+    stopwords: ['こと', 'が', 'の', 'は', 'を', 'に', 'で'],
+    abbreviations: [],
+    accent_chars: '',
+    stem_rules: {},
+  },
+};
+
+const KO_PAIR = {
+  id: 'en-ko',
+  label: 'English → Korean',
+  base: EN_BASE,
+  target: {
+    code: 'ko',
+    name: 'Korean',
+    native_name: '한국어',
+    script: 'hangul',
+    direction: 'ltr',
+    word_spaced: true,
+    cased: false,
+    stopwords: ['수', '것', '및'],
     abbreviations: [],
     accent_chars: '',
     stem_rules: {},
@@ -305,6 +332,153 @@ describe('script-aware cloze and highlight folding', () => {
         surface: '学校',
       });
       assert.equal(highlightIn('私は毎日学校へ行きます。', '学校'), '私は毎日<b>学校</b>へ行きます。');
+    } finally {
+      setLanguagePair(prev);
+    }
+  });
+
+  it('normalizes apostrophe variants, combining marks, and pre_replacements via shared language-orthography helper', () => {
+    assert.equal(normalizeApostrophes('l\u2018eau l\u2019eau l\u02BCeau'), "l'eau l'eau l'eau");
+    assert.deepEqual(getPreReplacements(DE_PAIR), [['ß', 'ss']]);
+    assert.equal(foldOrthography('Straße', DE_PAIR), 'strasse');
+    assert.equal(foldOrthography('مَدْرَسَة', AR_PAIR), 'مدرسه');
+    assert.equal(foldOrthography('عَلَى', AR_PAIR), 'علي');
+    assert.equal(applyReplacements('straße', [['ß', 'ss']]), 'strasse');
+
+    const mapped = foldOrthographyWithMap('Aujourd’hui Straße', DE_PAIR);
+    assert.equal(mapped.folded, "aujourd'hui strasse");
+    assert.equal(mapped.starts.length, mapped.folded.length);
+    assert.equal(mapped.ends.length, mapped.folded.length);
+
+    assert.equal(stemWord("l'eau", FR_PAIR), stemWord('l\u2019eau', FR_PAIR));
+    assert.equal(stemWord("l'eau", FR_PAIR), stemWord('l\u2018eau', FR_PAIR));
+    assert.equal(stemWord("l'eau", FR_PAIR), stemWord('l\u02BCeau', FR_PAIR));
+    assert.equal(stemWord('Straße', DE_PAIR), stemWord('Strasse', DE_PAIR));
+  });
+
+  it('blanks and highlights French apostrophized words and elided contractions in full', () => {
+    const prev = getLanguagePair();
+    try {
+      setLanguagePair(FR_PAIR);
+
+      assert.deepEqual(blankOut('Aujourd’hui il fait beau.', "aujourd'hui"), {
+        sentence: '_____ il fait beau.',
+        kind: 'word',
+        surface: 'Aujourd’hui',
+      });
+      assert.deepEqual(blankOut('Aujourd\u02BChui il fait beau.', "aujourd'hui"), {
+        sentence: '_____ il fait beau.',
+        kind: 'word',
+        surface: 'Aujourd\u02BChui',
+      });
+      assert.deepEqual(blankOut('J’aime l’eau fraîche.', "l'eau"), {
+        sentence: 'J’aime _____ fraîche.',
+        kind: 'word',
+        surface: 'l’eau',
+      });
+      assert.deepEqual(blankOut('J’aime l’eau fraîche.', 'eau'), {
+        sentence: 'J’aime _____ fraîche.',
+        kind: 'word',
+        surface: 'l’eau',
+      });
+
+      assert.equal(
+        highlightIn('Aujourd’hui il fait beau.', "aujourd'hui"),
+        '<b>Aujourd’hui</b> il fait beau.',
+      );
+      assert.equal(
+        highlightIn('J’aime l’eau fraîche.', "l'eau"),
+        'J’aime <b>l’eau</b> fraîche.',
+      );
+    } finally {
+      setLanguagePair(prev);
+    }
+  });
+
+  it('guards non-spaced and Hangul fallback blanking against isolated single characters and stopwords', () => {
+    const prev = getLanguagePair();
+    try {
+      setLanguagePair(KO_PAIR);
+      assert.equal(blankOut('한국어를 잘 할 수 있어요.', '할 수 있다'), null);
+      assert.deepEqual(blankOut('한국어를 잘 할 수 있다.', '할 수 있다'), {
+        sentence: '한국어를 잘 _____.',
+        kind: 'phrase',
+        surface: '할 수 있다',
+      });
+
+      setLanguagePair(JA_PAIR);
+      assert.equal(blankOut('それは本のことです。', 'ことができる'), null);
+      assert.deepEqual(blankOut('彼は日本語を話すことができる。', 'ことができる'), {
+        sentence: '彼は日本語を話す_____。',
+        kind: 'word',
+        surface: 'ことができる',
+      });
+
+      // Even with an empty stopword list, contiguous kana phrase fragments are not blanked.
+      setLanguagePair({ ...JA_PAIR, target: { ...JA_PAIR.target, stopwords: [] } });
+      assert.equal(blankOut('それは本のことです。', 'ことができる'), null);
+    } finally {
+      setLanguagePair(prev);
+    }
+  });
+
+  it('highlights full spaced-script phrases, prioritizes exact before prefix, and enforces prefix min length 4', () => {
+    const prev = getLanguagePair();
+    try {
+      setLanguagePair(ES_PAIR);
+
+      // Bilingual sentences with multi-word phrases must highlight the full phrase, not unrelated prefixes
+      assert.equal(
+        highlightIn('Always I go a veces al parque.', 'a veces'),
+        'Always I go <b>a veces</b> al parque.',
+      );
+      assert.equal(
+        highlightIn('He decided de repente to leave.', 'de repente'),
+        'He decided <b>de repente</b> to leave.',
+      );
+      assert.equal(
+        highlightIn('En realidad, the plan worked.', 'en realidad'),
+        '<b>En realidad</b>, the plan worked.',
+      );
+      assert.equal(
+        highlightIn('Sin embargo, she stayed calm.', 'sin embargo'),
+        '<b>Sin embargo</b>, she stayed calm.',
+      );
+      assert.equal(
+        highlightIn('Under the table sits un gato negro.', 'un gato'),
+        'Under the table sits <b>un gato</b> negro.',
+      );
+
+      // Short words (< 4 chars) must not prefix-match unrelated words
+      assert.equal(
+        highlightIn('Iron is heavy, voy a ir mañana.', 'ir'),
+        'Iron is heavy, voy a <b>ir</b> mañana.',
+      );
+      assert.equal(
+        highlightIn('Iron is heavy, fui ayer.', 'ir'),
+        'Iron is heavy, fui ayer.',
+      );
+
+      // Exact token match takes priority over earlier prefix match
+      assert.equal(
+        highlightIn('Los hablantes quieren hablar hoy.', 'hablar'),
+        'Los hablantes quieren <b>hablar</b> hoy.',
+      );
+
+      // Recognise card falls back to card.lemma when short card.term does not match
+      const html = buildCardStageHtml(
+        {
+          id: 2,
+          term: 'ir',
+          lemma: 'fui',
+          gloss: 'to go',
+          context: 'Iron is heavy, fui ayer.',
+          stage: 'learning',
+        },
+        { isProduce: false, blank: null, langLabel: 'Spanish', index: 0, total: 1 },
+      );
+      assert.ok(html.includes('Iron is heavy, <b>fui</b> ayer.'), `expected lemma fallback highlight in: ${html}`);
+      assert.ok(!html.includes('<b>Iron</b>'), `must not highlight unrelated prefix in: ${html}`);
     } finally {
       setLanguagePair(prev);
     }
@@ -524,5 +698,19 @@ describe('produce answer grading for Arabic, Russian, and Latin scripts', () => 
 
     assert.deepEqual(evaluateProduceAnswer('uber', { term: 'über' }, DE_PAIR), { kind: 'close' });
     assert.deepEqual(evaluateProduceAnswer('über', { term: 'über' }, DE_PAIR), { kind: 'exact' });
+  });
+
+  it('grades German ß/ss and Arabic ة/ه and ى/ي variants as close while preserving exact strictness', () => {
+    assert.deepEqual(evaluateProduceAnswer('Strasse', { term: 'Straße' }, DE_PAIR), { kind: 'close' });
+    assert.deepEqual(evaluateProduceAnswer('Straße', { term: 'Straße' }, DE_PAIR), { kind: 'exact' });
+
+    assert.deepEqual(evaluateProduceAnswer('مدرسه', { term: 'مَدْرَسَة' }, AR_PAIR), { kind: 'close' });
+    assert.deepEqual(evaluateProduceAnswer('مدرسة', { term: 'مَدْرَسَة' }, AR_PAIR), { kind: 'exact' });
+
+    assert.deepEqual(evaluateProduceAnswer('علي', { term: 'عَلَى' }, AR_PAIR), { kind: 'close' });
+    assert.deepEqual(evaluateProduceAnswer('على', { term: 'عَلَى' }, AR_PAIR), { kind: 'exact' });
+
+    assert.deepEqual(evaluateProduceAnswer("aujourd'hui", { term: 'aujourd’hui' }, FR_PAIR), { kind: 'exact' });
+    assert.deepEqual(evaluateProduceAnswer('l\u02BCeau', { term: "l'eau" }, FR_PAIR), { kind: 'exact' });
   });
 });

@@ -1,6 +1,8 @@
 import { escapeHtml, escapeRegExp } from './dom.js';
+import { foldOrthography, foldOrthographyWithMap } from './language-orthography.js';
 import { baseDirection, getLanguagePair, targetDirection, targetTextAttrs } from './language-state.js';
 import {
+  KANJI_CHAR_RE,
   TRIM_PUNCT_RE,
   foldForCompare,
   getTargetStopwordSet,
@@ -9,114 +11,18 @@ import {
 } from './language-tokenize.js';
 
 const SPACED_CLEAN_PUNCT_RE = /[.,;:!?¡¿؟؛،।॥"“”]/g;
-const COMBINING_MARK_RE = /^\p{M}$/u;
-const STRIP_COMBINING_RE = /\p{M}/gu;
-const FOLDED_WORD_TOKEN_RE = /[\p{L}\p{N}]+/gu;
+const EDGE_APOSTROPHE_RE = /^['\u2018\u2019\u02BC]+|['\u2018\u2019\u02BC]+$/g;
+const FOLDED_WORD_TOKEN_RE = /[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)*/gu;
 const PHRASE_BREAK_RE = /[.!?。！？؟؛।॥]/;
 
 function cleanSpacedWord(word) {
-  return word.replace(SPACED_CLEAN_PUNCT_RE, '');
-}
-
-function foldCharUnit(text) {
-  return String(text ?? '').toLowerCase().normalize('NFD').replace(STRIP_COMBINING_RE, '');
-}
-
-function getPreReplacements(active) {
-  const raw = active?.target?.stem_rules?.pre_replacements;
-  if (!Array.isArray(raw) || !raw.length) return [];
-  const out = [];
-  for (const pair of raw) {
-    if (!Array.isArray(pair) || pair.length !== 2) continue;
-    const from = foldCharUnit(pair[0]);
-    const to = foldCharUnit(pair[1]);
-    if (from && from !== to) out.push([from, to]);
-  }
-  return out;
-}
-
-function applyMappedReplacements(folded, starts, ends, replacements) {
-  let curFolded = folded;
-  let curStarts = starts;
-  let curEnds = ends;
-
-  for (const [from, to] of replacements) {
-    if (!curFolded.includes(from)) continue;
-    let nextFolded = '';
-    const nextStarts = [];
-    const nextEnds = [];
-    let i = 0;
-    while (i < curFolded.length) {
-      const idx = curFolded.indexOf(from, i);
-      if (idx === -1) {
-        nextFolded += curFolded.slice(i);
-        for (let k = i; k < curFolded.length; k += 1) {
-          nextStarts.push(curStarts[k]);
-          nextEnds.push(curEnds[k]);
-        }
-        break;
-      }
-      if (idx > i) {
-        nextFolded += curFolded.slice(i, idx);
-        for (let k = i; k < idx; k += 1) {
-          nextStarts.push(curStarts[k]);
-          nextEnds.push(curEnds[k]);
-        }
-      }
-      const spanStart = curStarts[idx];
-      const spanEnd = curEnds[idx + from.length - 1];
-      nextFolded += to;
-      for (let k = 0; k < to.length; k += 1) {
-        nextStarts.push(spanStart);
-        nextEnds.push(spanEnd);
-      }
-      i = idx + from.length;
-    }
-    curFolded = nextFolded;
-    curStarts = nextStarts;
-    curEnds = nextEnds;
-  }
-
-  return { folded: curFolded, starts: curStarts, ends: curEnds };
-}
-
-function foldWithMap(raw, active) {
-  const source = String(raw ?? '');
-  let folded = '';
-  const starts = [];
-  const ends = [];
-
-  for (let i = 0; i < source.length;) {
-    const cp = source.codePointAt(i);
-    const chLen = cp > 0xffff ? 2 : 1;
-    const ch = source.slice(i, i + chLen);
-    if (COMBINING_MARK_RE.test(ch)) {
-      i += chLen;
-      continue;
-    }
-    let end = i + chLen;
-    while (end < source.length) {
-      const nextCp = source.codePointAt(end);
-      const nextLen = nextCp > 0xffff ? 2 : 1;
-      if (!COMBINING_MARK_RE.test(source.slice(end, end + nextLen))) break;
-      end += nextLen;
-    }
-    const foldedCh = foldCharUnit(ch);
-    for (let k = 0; k < foldedCh.length; k += 1) {
-      folded += foldedCh[k];
-      starts.push(i);
-      ends.push(end);
-    }
-    i = end;
-  }
-
-  const replacements = getPreReplacements(active);
-  if (!replacements.length) return { folded, starts, ends };
-  return applyMappedReplacements(folded, starts, ends, replacements);
+  return String(word ?? '')
+    .replace(SPACED_CLEAN_PUNCT_RE, '')
+    .replace(EDGE_APOSTROPHE_RE, '');
 }
 
 function foldTermText(text, active) {
-  return foldWithMap(text, active).folded;
+  return foldOrthography(text, active);
 }
 
 function getStemMatchConfig(active) {
@@ -180,7 +86,7 @@ function buildBlankResult(text, span, kind) {
   };
 }
 
-function blankOutNonSpaced(text, targetTerm) {
+function blankOutNonSpaced(text, targetTerm, active) {
   const cleanTerm = targetTerm.replace(TRIM_PUNCT_RE, '');
   if (cleanTerm && text.includes(cleanTerm)) {
     return {
@@ -189,13 +95,19 @@ function blankOutNonSpaced(text, targetTerm) {
       surface: cleanTerm,
     };
   }
-  const tokens = tokenizeWords(targetTerm, 'target');
-  if (tokens.length >= 2) {
+  const tokens = tokenizeWords(targetTerm, 'target', active);
+  const isMultiToken = tokens.length >= 2;
+  if (isMultiToken) {
     const pattern = new RegExp(`(${escapeRegExp(tokens[0])}[^。！？.!?]{0,24}?${escapeRegExp(tokens[tokens.length - 1])})`, 'u');
     const match = pattern.exec(text);
     if (match) return { sentence: text.replace(pattern, '_____'), kind: 'phrase', surface: match[1] };
   }
+  const stopwords = getTargetStopwordSet(active);
+  const isContiguousPhrase = isMultiToken && !/\s/.test(cleanTerm);
   for (const candidate of tokens) {
+    if (candidate.length < 2) continue;
+    if (stopwords.has(foldForCompare(candidate, active))) continue;
+    if (isContiguousPhrase && !KANJI_CHAR_RE.test(candidate) && candidate.length < 3) continue;
     if (text.includes(candidate)) {
       return { sentence: text.replace(candidate, '_____'), kind: 'word', surface: candidate };
     }
@@ -222,7 +134,7 @@ function tokenMatchesEndpoint(tokText, foldedCand, config) {
   return false;
 }
 
-function blankOutSpacedPhrase(text, map, tokens, content, active, config) {
+function findSpacedPhraseSpan(map, tokens, content, active, config) {
   const first = foldTermText(content[0], active);
   const last = foldTermText(content[content.length - 1], active);
   if (!first || !last) return null;
@@ -236,14 +148,14 @@ function blankOutSpacedPhrase(text, map, tokens, content, active, config) {
       if (gap.length > 42 || PHRASE_BREAK_RE.test(gap)) break;
       if (tokenMatchesEndpoint(t2.text, last, config)) {
         const span = rawSpanFromFolded(map, t1.start, t2.end);
-        if (span) return buildBlankResult(text, span, 'phrase');
+        if (span) return { span, kind: 'phrase' };
       }
     }
   }
   return null;
 }
 
-function blankOutSpacedCandidate(text, map, tokens, candidates, active, config) {
+function findSpacedCandidateSpan(map, tokens, candidates, active, config) {
   for (const candidate of candidates) {
     const foldedCand = foldTermText(candidate, active);
     if (!foldedCand) continue;
@@ -253,7 +165,7 @@ function blankOutSpacedCandidate(text, map, tokens, candidates, active, config) 
     for (const tok of tokens) {
       if (tok.text === foldedCand) {
         const span = rawSpanFromFolded(map, tok.start, tok.end);
-        if (span) return buildBlankResult(text, span, 'word');
+        if (span) return { span, kind: 'word' };
       }
     }
 
@@ -263,7 +175,7 @@ function blankOutSpacedCandidate(text, map, tokens, candidates, active, config) 
         const strippedTok = stripProclitic(tok.text, config);
         if (strippedTok === foldedCand || tok.text === strippedCand || strippedTok === strippedCand) {
           const span = rawSpanFromFolded(map, tok.start, tok.end);
-          if (span) return buildBlankResult(text, span, 'word');
+          if (span) return { span, kind: 'word' };
         }
       }
     }
@@ -281,28 +193,28 @@ function blankOutSpacedCandidate(text, map, tokens, candidates, active, config) 
         || (strippedHead && (tok.text.startsWith(strippedHead) || strippedTok.startsWith(strippedHead)))
       ) {
         const span = rawSpanFromFolded(map, tok.start, tok.end);
-        if (span) return buildBlankResult(text, span, 'word');
+        if (span) return { span, kind: 'word' };
       }
     }
   }
   return null;
 }
 
-function blankOutSpaced(text, targetTerm, active) {
-  const map = foldWithMap(text, active);
+function findSpacedTermSpan(text, targetTerm, active) {
+  const map = foldOrthographyWithMap(text, active);
   const trimmedTerm = cleanSpacedWord(targetTerm).trim();
   if (trimmedTerm) {
     const foldedParts = trimmedTerm.split(/\s+/).map((part) => foldTermText(part, active)).filter(Boolean);
     if (foldedParts.length) {
       const exactTermPattern = new RegExp(
-        `(?<![\\p{L}\\p{N}])(${foldedParts.map(escapeRegExp).join('\\s+')})(?![\\p{L}\\p{N}])`,
+        `(?<![\\p{L}\\p{N}])(?<![\\p{L}\\p{N}]')(${foldedParts.map(escapeRegExp).join('\\s+')})(?![\\p{L}\\p{N}])(?!'[\\p{L}\\p{N}])`,
         'u',
       );
       const exactTermMatch = exactTermPattern.exec(map.folded);
       if (exactTermMatch) {
         const span = rawSpanFromFolded(map, exactTermMatch.index, exactTermMatch.index + exactTermMatch[1].length);
         if (span) {
-          return buildBlankResult(text, span, trimmedTerm.includes(' ') ? 'phrase' : 'word');
+          return { span, kind: trimmedTerm.includes(' ') ? 'phrase' : 'word' };
         }
       }
     }
@@ -315,12 +227,17 @@ function blankOutSpaced(text, targetTerm, active) {
   const content = words.filter((w) => w.length >= 2 && !stopwords.has(foldForCompare(w, active)));
 
   if (content.length >= 2) {
-    const phraseResult = blankOutSpacedPhrase(text, map, tokens, content, active, config);
-    if (phraseResult) return phraseResult;
+    const phraseMatch = findSpacedPhraseSpan(map, tokens, content, active, config);
+    if (phraseMatch) return phraseMatch;
   }
 
   const candidates = content.length ? content : [...words].sort((a, b) => b.length - a.length);
-  return blankOutSpacedCandidate(text, map, tokens, candidates, active, config);
+  return findSpacedCandidateSpan(map, tokens, candidates, active, config);
+}
+
+function blankOutSpaced(text, targetTerm, active) {
+  const match = findSpacedTermSpan(text, targetTerm, active);
+  return match ? buildBlankResult(text, match.span, match.kind) : null;
 }
 
 export function blankOut(sentence, term) {
@@ -330,7 +247,7 @@ export function blankOut(sentence, term) {
   if (!text || !targetTerm) return null;
 
   if (hasNonSpacedOrHangul(active.target, targetTerm)) {
-    return blankOutNonSpaced(text, targetTerm);
+    return blankOutNonSpaced(text, targetTerm, active);
   }
 
   return blankOutSpaced(text, targetTerm, active);
@@ -344,57 +261,21 @@ export function dictionaryForm(card) {
   return `<div class="form-of">${escapeHtml(label)} <b ${targetTextAttrs()}>${escapeHtml(lemma)}</b></div>`;
 }
 
-function findSpacedHighlightSpan(raw, stem, active) {
-  const foldedStem = foldTermText(stem, active);
-  if (!foldedStem) return null;
-  const map = foldWithMap(raw, active);
-  const tokens = scanFoldedTokens(map.folded);
-  const config = getStemMatchConfig(active);
-  const strippedStem = stripProclitic(foldedStem, config);
-
-  // 1. Direct token exact or prefix match.
-  for (const tok of tokens) {
-    if (tok.text === foldedStem || tok.text.startsWith(foldedStem)) {
-      return rawSpanFromFolded(map, tok.start, tok.end);
-    }
-  }
-
-  // 2. Proclitic-stripped token exact or prefix match (respecting preserve_words).
-  if (config.proclitics.length) {
-    for (const tok of tokens) {
-      const strippedTok = stripProclitic(tok.text, config);
-      if (
-        strippedTok === foldedStem
-        || strippedTok.startsWith(foldedStem)
-        || (strippedStem !== foldedStem && (
-          tok.text === strippedStem
-          || tok.text.startsWith(strippedStem)
-          || strippedTok === strippedStem
-          || strippedTok.startsWith(strippedStem)
-        ))
-      ) {
-        return rawSpanFromFolded(map, tok.start, tok.end);
-      }
-    }
-  }
-
-  return null;
-}
-
 export function highlightIn(sentence, term) {
   const active = getLanguagePair();
   const raw = String(sentence ?? '');
-  const head = String(term ?? '').trim().split(/\s+/)[0] || '';
-  const stem = head.replace(TRIM_PUNCT_RE, '');
-  if (!stem) return escapeHtml(raw);
+  const targetTerm = String(term ?? '').trim();
+  const cleanedTerm = targetTerm.replace(TRIM_PUNCT_RE, '');
+  if (!cleanedTerm) return escapeHtml(raw);
 
   let span = null;
-  if (hasNonSpacedOrHangul(active.target, stem)) {
-    const pattern = new RegExp(`(${escapeRegExp(stem)})`, 'iu');
+  if (hasNonSpacedOrHangul(active.target, targetTerm)) {
+    const pattern = new RegExp(`(${escapeRegExp(cleanedTerm)})`, 'iu');
     const match = pattern.exec(raw);
     if (match) span = { start: match.index, end: match.index + match[0].length };
   } else {
-    span = findSpacedHighlightSpan(raw, stem, active);
+    const match = findSpacedTermSpan(raw, targetTerm, active);
+    if (match) span = match.span;
   }
 
   if (!span) return escapeHtml(raw);
