@@ -763,4 +763,17 @@ def test_blockquotes_lists_and_references_classification():
     assert len([b for b in reparsed.blocks if b.kind == "quote"]) == 1
 
 
+def test_leading_front_matter_fields_without_identification_heading():
+    article = diglot.parse_article(
+        "- **Article Title:** Short Title\n- **Level:** B1\n\nEl arte de la pintura y el **genoma** humano.\n",
+        fallback_slug="short-title",
+    )
+    assert article is not None
+    assert article.title == "Short Title"
+    assert article.level == "B1"
+    assert len(article.blocks) == 1
+    assert article.blocks[0].kind == "p"
+
+
+
 

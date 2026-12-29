@@ -224,7 +224,7 @@ _SIMPLE_FRONT_FIELDS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
-def _apply_front_matter_field(state: _ArticleParseState, key: str, value: str) -> None:
+def _apply_front_matter_field(state: _ArticleParseState, key: str, value: str) -> bool:
     if key.startswith("article title") or key == "title":
         state.title = _strip_ruby(_BOLD_RE.sub(r"\1", value)).strip()
     elif key.startswith("author"):
@@ -239,7 +239,9 @@ def _apply_front_matter_field(state: _ArticleParseState, key: str, value: str) -
         for keywords, attr in _SIMPLE_FRONT_FIELDS:
             if any(token in key for token in keywords):
                 setattr(state, attr, value)
-                return
+                return True
+        return False
+    return True
 
 
 def _handle_heading(state: _ArticleParseState, depth: int, text: str) -> None:
@@ -289,9 +291,12 @@ def _handle_front_matter_line(state: _ArticleParseState, line: str, stripped: st
     field_match = _FIELD_RE.match(line)
     if field_match:
         key = field_match.group(1).strip().lower().rstrip(":")
-        _apply_front_matter_field(state, key, _clean(field_match.group(2)).strip())
-        return True
-    if not stripped:
+        matched = _apply_front_matter_field(state, key, _clean(field_match.group(2)).strip())
+        if state.section == "front" or matched:
+            state.section = "front"
+            return True
+        return False
+    if state.section == "front" and not stripped:
         return True
     state.section = "body"
     return False
@@ -382,7 +387,9 @@ def _process_line(state: _ArticleParseState, raw_line: str) -> None:
     if state.in_anchors:
         _handle_anchor_line(state, line, stripped)
         return
-    if state.section == "front" and _handle_front_matter_line(state, line, stripped):
+    if (state.section == "front" or not (state.body or state.paragraph or state.quote)) and _handle_front_matter_line(
+        state, line, stripped
+    ):
         return
     _handle_body_line(state, stripped)
 
