@@ -1216,4 +1216,114 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       setVoiceOverrides({}, { persist: false });
     }
   });
+
+  it('renders presets and previews samples from ttsVoicesPayload with aligned fallbacks', async () => {
+    const enEsPair = { id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } };
+    const customPresets = [
+      { id: 'browser', label: 'API Browser Speech', base_url: '', model: '', local: true, default_voice: '' },
+      {
+        id: 'kokoro',
+        label: 'API Kokoro Custom',
+        base_url: 'http://localhost:9999/v1',
+        model: 'kokoro-v2',
+        local: true,
+        default_voice: 'ef_dora',
+      },
+    ];
+    const customSamples = {
+      es: 'Texto de prueba desde API.',
+      en: 'Sample text from API.',
+    };
+    const htmlFromPayload = ttsSectionHtml(
+      { provider: 'browser', ready: true },
+      { provider: 'browser', ready: true, presets: customPresets, samples: customSamples, voices: [] },
+      enEsPair,
+    );
+    assert.ok(htmlFromPayload.includes('API Browser Speech'));
+    assert.ok(htmlFromPayload.includes('API Kokoro Custom'));
+    assert.ok(!htmlFromPayload.includes('data-tts-preset="openedai"'));
+
+    const htmlFallback = ttsSectionHtml({ provider: 'browser', ready: true }, null, enEsPair);
+    assert.ok(htmlFallback.includes('Browser Web Speech'));
+    assert.ok(htmlFallback.includes('data-tts-preset="openedai"'));
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+    const prevAudio = globalThis.Audio;
+    const prevCreateObjectURL = URL.createObjectURL;
+    const prevRevokeObjectURL = URL.revokeObjectURL;
+    const capturedBodies = [];
+    try {
+      const fake = createFakeTtsDom({
+        provider: 'browser',
+        baseUrl: '',
+        model: '',
+      });
+      globalThis.document = fake.doc;
+      globalThis.window = {
+        speechSynthesis: {
+          getVoices: () => [{ name: 'Mock Spanish', lang: 'es-ES', localService: true }],
+          addEventListener() {},
+          removeEventListener() {},
+          cancel() {},
+        },
+      };
+      globalThis.Audio = class FakeAudio {
+        constructor() { this.onended = null; this.onerror = null; }
+        play() { return Promise.resolve(); }
+        pause() {}
+      };
+      URL.createObjectURL = () => 'blob:mock';
+      URL.revokeObjectURL = () => {};
+      globalThis.fetch = async (url, init = {}) => {
+        if (String(url).includes('/api/tts/test')) {
+          capturedBodies.push(JSON.parse(init.body));
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'X-TTS-Latency-Ms': '15' }),
+            blob: async () => new Blob(['audio']),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ provider: 'kokoro', ready: true, reachable: true, voices: [{ id: 'ef_dora', lang: 'es' }] }),
+          text: async () => JSON.stringify({ provider: 'kokoro', ready: true, reachable: true, voices: [{ id: 'ef_dora', lang: 'es' }] }),
+        };
+      };
+
+      const handle = wireTtsSection({
+        tts: { provider: 'browser', base_url: '', model: '', ready: true },
+        activePair: enEsPair,
+        ttsVoicesPayload: {
+          provider: 'browser',
+          ready: true,
+          reachable: true,
+          voices: [],
+          presets: customPresets,
+          samples: customSamples,
+        },
+      });
+      await fake.presetButtons.find((b) => b.dataset.ttsPreset === 'kokoro').trigger('click');
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(fake.baseUrlInput.value, 'http://localhost:9999/v1');
+      assert.equal(fake.modelInput.value, 'kokoro-v2');
+
+      const testBtn = fake.elements['#settings-tts-test'];
+      await testBtn.trigger('click');
+      assert.equal(capturedBodies.length, 1);
+      assert.equal(capturedBodies[0].text, 'Texto de prueba desde API.');
+      handle.cleanup();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.fetch = prevFetch;
+      globalThis.Audio = prevAudio;
+      URL.createObjectURL = prevCreateObjectURL;
+      URL.revokeObjectURL = prevRevokeObjectURL;
+    }
+  });
 });
