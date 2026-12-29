@@ -144,6 +144,7 @@ def test_shared_modules_have_zero_hardcoded_aid_id_branches() -> None:
         ROOT / "packages/ui/static/style.css",
         ROOT / "packages/ui/static/js/views/reader/prose-renderer.js",
         ROOT / "packages/ui/static/js/views/cards.js",
+        ROOT / "packages/ui/static/js/views/cards/templates.js",
         ROOT / "packages/ui/static/js/lib/markdown.js",
         ROOT / "packages/ui/static/js/views/reader/aid-hydration.js",
     ]
