@@ -68,6 +68,7 @@ export {
   normalizeLocaleTag,
   partitionVoicesFor,
   pickVoiceFor,
+  resolveVoiceOverride,
   scoreVoice,
   setActiveVoiceProvider,
   setPreferOnlineBrowserVoices,
