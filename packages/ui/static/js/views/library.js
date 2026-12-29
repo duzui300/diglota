@@ -1,4 +1,4 @@
-import { $, $$, announce, escapeHtml, syncToggleGroup } from '../lib/dom.js';
+import { $, $$, announce, escapeHtml, isImeComposing, syncToggleGroup } from '../lib/dom.js';
 import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
@@ -208,6 +208,7 @@ function wireLibraryControls(view, data, counts, wireCards, initialShelfKey = ''
       }, SEARCH_DEBOUNCE_MS);
     });
     search.addEventListener('keydown', (event) => {
+      if (isImeComposing(event)) return;
       if (event.key !== 'Escape') return;
       event.stopPropagation();
       setQuery('');

@@ -1,4 +1,4 @@
-import { $, $$, escapeHtml } from './lib/dom.js';
+import { $, $$, escapeHtml, isImeComposing } from './lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from './lib/busy-action.js';
 import { toast } from './lib/toast.js';
 import { api } from './lib/api.js';
@@ -163,6 +163,7 @@ document.addEventListener('keydown', (event) => {
     || Boolean(event.target && event.target.isContentEditable);
 
   if (event.key === 'Escape') {
+    if (isImeComposing(event)) return;
     if (isPaletteOpen()) { closePalette(); return; }
     if (!$('#modal').hidden) { closeModal(); return; }
     if (!$('#popover').hidden) { closePopover(); return; }

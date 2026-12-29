@@ -2023,4 +2023,481 @@ describe('lib/language-stemmer.js multilingual stemming rules', () => {
   });
 });
 
+describe('IME composition guard across review, cards, library, and main.js', () => {
+  function makeInteractiveDoc(byId, extra = {}) {
+    const docListeners = new Map();
+    return {
+      activeElement: null,
+      body: makeEl('body'),
+      documentElement: { dataset: {}, lang: 'en', style: { setProperty() {} } },
+      title: '',
+      querySelector: (sel) => byId.get(sel) || null,
+      querySelectorAll: () => [],
+      getElementById: (id) => byId.get(`#${id}`) || null,
+      createElement: (tag) => makeEl(tag),
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = docListeners.get(type);
+        if (list) docListeners.set(type, list.filter((f) => f !== fn));
+      },
+      dispatch(type, event = {}) {
+        for (const fn of docListeners.get(type) || []) fn(event);
+      },
+      ...extra,
+    };
+  }
+
+  it('guards #cloze-answer Enter during IME composition and Safari post-compositionend in review.js', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevLoc = globalThis.location;
+    const prevFetch = globalThis.fetch;
+    const prevNow = Date.now;
+
+    const { viewReview } = await import('../../packages/ui/static/js/views/review.js');
+    const { initImeTracking } = await import('../../packages/ui/static/js/lib/dom.js');
+    const { runRouteCleanups } = await import('../../packages/ui/static/js/lib/state.js');
+
+    const view = makeEl('view');
+    const stage = makeEl('review-stage');
+    const cardAnswer = makeEl('card-answer');
+    const cardGrades = makeEl('card-grades');
+    const modeRecognize = makeEl('mode-rec', { dataset: { mode: 'recognize' } });
+    const modeProduce = makeEl('mode-prod', { dataset: { mode: 'produce' } });
+    const clozeInput = makeEl('cloze-answer', {
+      value: '',
+      selectionStart: 0,
+      selectionEnd: 0,
+      blur() {},
+      setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
+    });
+    const clozeCheck = makeEl('cloze-check');
+    const producePrompt = makeEl('produce-prompt');
+    const cardHear = makeEl('card-hear');
+    const byId = new Map([
+      ['#view', view],
+      ['#reader-bar', makeEl('reader-bar')],
+      ['#reader-controls', makeEl('reader-controls')],
+      ['#review-stage', stage],
+      ['#card-answer', cardAnswer],
+      ['#card-grades', cardGrades],
+      ['#review-undo', makeEl('review-undo')],
+      ['#review-auto-audio', makeEl('review-auto-audio', { checked: false })],
+      ['#card-hear', cardHear],
+      ['#review-reveal', makeEl('review-reveal')],
+      ['#card-face', makeEl('card-face')],
+      ['#cloze-answer', clozeInput],
+      ['#cloze-check', clozeCheck],
+      ['#produce-prompt', producePrompt],
+      ['#toast-host', makeEl('toast-host')],
+      ['#sr-live', makeEl('sr-live')],
+    ]);
+
+    view.querySelector = (sel) => byId.get(sel) || null;
+    view.querySelectorAll = (sel) => (sel === '[data-mode]' ? [modeRecognize, modeProduce] : []);
+    Object.defineProperty(stage, 'innerHTML', {
+      get() { return this._html || ''; },
+      set(v) {
+        this._html = String(v);
+        clozeInput.clearListeners();
+        clozeCheck.clearListeners();
+        cardHear.clearListeners();
+      },
+    });
+    stage.querySelector = (sel) => byId.get(sel) || null;
+    stage.querySelectorAll = () => [];
+
+    const doc = makeInteractiveDoc(byId, {
+      querySelectorAll: (sel) => (sel === '[data-mode]' ? [modeRecognize, modeProduce] : []),
+    });
+    globalThis.document = doc;
+    globalThis.window = {
+      dispatchEvent() {},
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false }),
+    };
+    globalThis.location = { hash: '#/review' };
+    globalThis.fetch = async (url) => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify(
+        String(url).startsWith('/api/review')
+          ? {
+            cards: [{ id: 20, card_id: 20, term: '学校', gloss: 'school', context: '学校へ行く。', stage: 'learning', previews: { 1: '1m', 3: '1d' } }],
+            counts: { due: 1, new_ready: 0, total: 1 },
+            status: { due: 1, new_ready: 0, llm: { ready: false } },
+          }
+          : { due: 1, new_ready: 0 },
+      ),
+    });
+
+    let fakeNow = 5000;
+    Date.now = () => fakeNow;
+
+    try {
+      initImeTracking(doc);
+      hydrateLanguage({
+        active: 'en-ja',
+        pairs: [{ id: 'en-ja', base: { code: 'en', name: 'English', script: 'latin' }, target: { code: 'ja', name: 'Japanese', script: 'kana' } }],
+      });
+
+      await viewReview();
+      modeProduce.dispatch('click');
+      clozeInput.value = '学校';
+
+      let prevented = false;
+      let stopped = false;
+      const mkEnter = (extra = {}) => ({
+        key: 'Enter',
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; },
+        ...extra,
+      });
+
+      // Standard isComposing, legacy keyCode 229, active compositionstart, and Safari post-compositionend Enter
+      clozeInput.dispatch('keydown', mkEnter({ isComposing: true }));
+      clozeInput.dispatch('keydown', mkEnter({ keyCode: 229 }));
+      doc.dispatch('compositionstart');
+      clozeInput.dispatch('keydown', mkEnter());
+      doc.dispatch('compositionend');
+      fakeNow += 12;
+      clozeInput.dispatch('keydown', mkEnter({ isComposing: false, keyCode: 13 }));
+
+      assert.equal(prevented, false);
+      assert.equal(stopped, false);
+      assert.equal(cardAnswer.innerHTML, '');
+
+      // Normal second Enter submits and grades the completed answer
+      clozeInput.dispatch('keydown', mkEnter({ isComposing: false, keyCode: 13 }));
+      assert.equal(prevented, true);
+      assert.equal(stopped, true);
+      assert.match(cardAnswer.innerHTML, /Exact match/);
+
+      runRouteCleanups();
+    } finally {
+      Date.now = prevNow;
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('guards [data-edit-form] Escape during IME composition in cards.js', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevLoc = globalThis.location;
+    const prevFetch = globalThis.fetch;
+    const prevCss = globalThis.CSS;
+
+    const { viewCards } = await import('../../packages/ui/static/js/views/cards.js');
+    const { initImeTracking } = await import('../../packages/ui/static/js/lib/dom.js');
+    const { runRouteCleanups } = await import('../../packages/ui/static/js/lib/state.js');
+
+    const view = makeEl('view');
+    const cardsList = makeEl('cards-list');
+    const editBtn = makeEl('edit-1', { dataset: { editCard: '1' } });
+    const editForm = makeEl('edit-form-1', { dataset: { editForm: '1' } });
+    const editCancel = makeEl('edit-cancel-1');
+    const editGloss = makeEl('edit-gloss-1');
+    Object.defineProperty(cardsList, 'innerHTML', {
+      get() { return this._html || ''; },
+      set(v) {
+        this._html = String(v);
+        editBtn.clearListeners();
+        editForm.clearListeners();
+        editCancel.clearListeners();
+      },
+    });
+    editForm.querySelector = (sel) => (sel === '[data-edit-cancel]' ? editCancel : null);
+    cardsList.querySelectorAll = (sel) => {
+      if (sel === '[data-edit-card]') return [editBtn];
+      if (sel === '[data-edit-form]') return [editForm];
+      return [];
+    };
+    cardsList.querySelector = (sel) => {
+      if (sel === '#edit-gloss-1') return editGloss;
+      if (sel === '[data-edit-card="1"]') return editBtn;
+      return null;
+    };
+
+    const byId = new Map([
+      ['#view', view],
+      ['#reader-bar', makeEl('reader-bar')],
+      ['#reader-controls', makeEl('reader-controls')],
+      ['#cards-list', cardsList],
+      ['#cards-summary', makeEl('cards-summary')],
+      ['#cards-search', makeEl('cards-search')],
+      ['#cards-sort', makeEl('cards-sort')],
+      ['#cards-pagination', makeEl('cards-pagination')],
+      ['#toast-host', makeEl('toast-host')],
+      ['#sr-live', makeEl('sr-live')],
+    ]);
+    view.querySelector = (sel) => byId.get(sel) || null;
+    view.querySelectorAll = () => [];
+
+    const doc = makeInteractiveDoc(byId);
+    globalThis.document = doc;
+    globalThis.CSS = { escape: (s) => String(s) };
+    globalThis.window = {
+      dispatchEvent() {},
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false }),
+    };
+    globalThis.location = { hash: '#/cards' };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({
+        words: [{ id: 1, term: '学校', gloss: 'school', stage: 'learning', pos: 'noun', context: '' }],
+        total: 1,
+        matched: 1,
+        limit: 100,
+        offset: 0,
+        stages: { learning: 1 },
+      }),
+    });
+
+    try {
+      initImeTracking(doc);
+      hydrateLanguage({
+        active: 'en-ja',
+        pairs: [{ id: 'en-ja', base: { code: 'en', name: 'English' }, target: { code: 'ja', name: 'Japanese' } }],
+      });
+
+      await viewCards('');
+      editBtn.dispatch('click');
+      assert.match(cardsList.innerHTML, /data-edit-form="1"/);
+
+      let prevented = false;
+      let stopped = false;
+      const mkEsc = (extra = {}) => ({
+        key: 'Escape',
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; },
+        ...extra,
+      });
+
+      editForm.dispatch('keydown', mkEsc({ isComposing: true }));
+      editForm.dispatch('keydown', mkEsc({ keyCode: 229 }));
+      doc.dispatch('compositionstart');
+      editForm.dispatch('keydown', mkEsc());
+      assert.equal(prevented, false);
+      assert.equal(stopped, false);
+      assert.match(cardsList.innerHTML, /data-edit-form="1"/);
+
+      doc.dispatch('compositionend');
+      editForm.dispatch('keydown', mkEsc({ isComposing: false }));
+      assert.equal(prevented, true);
+      assert.equal(stopped, true);
+      assert.doesNotMatch(cardsList.innerHTML, /data-edit-form="1"/);
+
+      runRouteCleanups();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.fetch = prevFetch;
+      globalThis.CSS = prevCss;
+    }
+  });
+
+  it('guards #library-search Escape during IME composition in library.js', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevLoc = globalThis.location;
+    const prevFetch = globalThis.fetch;
+
+    const { viewLibrary } = await import('../../packages/ui/static/js/views/library.js');
+    const { initImeTracking } = await import('../../packages/ui/static/js/lib/dom.js');
+    const { runRouteCleanups } = await import('../../packages/ui/static/js/lib/state.js');
+
+    const view = makeEl('view');
+    const search = makeEl('library-search', { value: '' });
+    const searchClear = makeEl('library-search-clear', { hidden: true });
+    const shelves = makeEl('library-shelves');
+    const featureWrap = makeEl('library-feature-wrap');
+    const matchCount = makeEl('library-match-count');
+    const sortEl = makeEl('library-sort', { value: 'difficulty' });
+
+    const byId = new Map([
+      ['#view', view],
+      ['#reader-bar', makeEl('reader-bar')],
+      ['#reader-controls', makeEl('reader-controls')],
+      ['#library-search', search],
+      ['#library-search-clear', searchClear],
+      ['#library-shelves', shelves],
+      ['#library-feature-wrap', featureWrap],
+      ['#library-match-count', matchCount],
+      ['#library-sort', sortEl],
+      ['#toast-host', makeEl('toast-host')],
+      ['#sr-live', makeEl('sr-live')],
+    ]);
+    view.querySelector = (sel) => byId.get(sel) || null;
+    view.querySelectorAll = () => [];
+
+    const doc = makeInteractiveDoc(byId);
+    globalThis.document = doc;
+    globalThis.window = {
+      dispatchEvent() {},
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false }),
+    };
+    globalThis.location = { hash: '#/library' };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({
+        articles: [{ slug: 'lesson-1', title: '東京の朝', level: 'A2', stats: { words: 120, target_ratio: 0.3 } }],
+        words: 5,
+        worth_saving: [],
+      }),
+    });
+
+    try {
+      initImeTracking(doc);
+      hydrateLanguage({
+        active: 'en-ja',
+        pairs: [{ id: 'en-ja', base: { code: 'en', name: 'English' }, target: { code: 'ja', name: 'Japanese' } }],
+      });
+
+      await viewLibrary({ force: true });
+      search.value = '東京';
+      search.dispatch('input');
+
+      let stopped = false;
+      const mkEsc = (extra = {}) => ({
+        key: 'Escape',
+        stopPropagation() { stopped = true; },
+        ...extra,
+      });
+
+      search.dispatch('keydown', mkEsc({ isComposing: true }));
+      search.dispatch('keydown', mkEsc({ keyCode: 229 }));
+      doc.dispatch('compositionstart');
+      search.dispatch('keydown', mkEsc());
+      assert.equal(stopped, false);
+      assert.equal(search.value, '東京');
+
+      doc.dispatch('compositionend');
+      search.dispatch('keydown', mkEsc({ isComposing: false }));
+      assert.equal(stopped, true);
+      assert.equal(search.value, '');
+
+      runRouteCleanups();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('guards main.js global Escape handler during IME composition without closing open modal', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevLoc = globalThis.location;
+    const prevFetch = globalThis.fetch;
+    const prevSetInterval = globalThis.setInterval;
+    const prevEventSource = globalThis.EventSource;
+
+    const { stopPolling } = await import('../../packages/ui/static/js/lib/job-store.js');
+    const { initImeTracking } = await import('../../packages/ui/static/js/lib/dom.js');
+
+    const modal = makeEl('modal', { hidden: false });
+    const popover = makeEl('popover', { hidden: true });
+    const selectionBar = makeEl('selection-bar', { hidden: true });
+    const activity = makeEl('activity', { hidden: true });
+    const voicesPopover = makeEl('player-voices-popover', { hidden: true });
+    const byId = new Map([
+      ['#view', makeEl('view')],
+      ['#modal', modal],
+      ['#popover', popover],
+      ['#selection-bar', selectionBar],
+      ['#activity', activity],
+      ['#player-voices-popover', voicesPopover],
+      ['#toast-host', makeEl('toast-host')],
+      ['#sr-live', makeEl('sr-live')],
+      ['#reader-bar', makeEl('reader-bar', { getBoundingClientRect: () => ({ height: 48 }) })],
+      ['#reader-controls', makeEl('reader-controls')],
+    ]);
+
+    const doc = makeInteractiveDoc(byId, {
+      querySelector(sel) {
+        if (byId.has(sel)) return byId.get(sel);
+        if (sel.startsWith('#') || sel.startsWith('.')) {
+          const el = makeEl(sel.slice(1), { getBoundingClientRect: () => ({ height: 48 }) });
+          byId.set(sel, el);
+          return el;
+        }
+        return null;
+      },
+    });
+    globalThis.document = doc;
+    globalThis.window = {
+      scrollTo() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+      matchMedia: () => ({ matches: false }),
+    };
+    globalThis.location = { hash: '#/stats' };
+    globalThis.setInterval = () => 1;
+    globalThis.EventSource = class {
+      addEventListener() {}
+      close() {}
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({
+        due_today: 0,
+        articles: [],
+        stages: { new: 0, learning: 0, young: 0, mature: 0 },
+        activity_30d: [],
+        frequent_lookups: [],
+        language: { active: 'en-es', pairs: [{ id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } }] },
+        llm: { ready: false },
+        tts: { provider: 'browser', ready: true, voices: {} },
+      }),
+    });
+
+    try {
+      initImeTracking(doc);
+      await import(`../../packages/ui/static/js/main.js?ime=${Date.now()}`);
+      modal.hidden = false;
+
+      const inputTarget = { tagName: 'INPUT' };
+      doc.dispatch('keydown', { key: 'Escape', target: inputTarget, isComposing: true });
+      doc.dispatch('keydown', { key: 'Escape', target: inputTarget, keyCode: 229 });
+      doc.dispatch('compositionstart');
+      doc.dispatch('keydown', { key: 'Escape', target: inputTarget });
+      assert.equal(modal.hidden, false);
+
+      doc.dispatch('compositionend');
+      doc.dispatch('keydown', { key: 'Escape', target: inputTarget, isComposing: false });
+      assert.equal(modal.hidden, true);
+    } finally {
+      stopPolling();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.fetch = prevFetch;
+      globalThis.setInterval = prevSetInterval;
+      globalThis.EventSource = prevEventSource;
+    }
+  });
+});
+
+
 
