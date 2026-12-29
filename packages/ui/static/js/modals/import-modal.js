@@ -25,7 +25,7 @@ import {
   loadImportOptions,
   wireImportControls,
 } from '../components/import-controls.js';
-import { validateImportInputValues } from '../lib/import-view-models.js';
+import { buildLinkImportBody, validateImportInputValues } from '../lib/import-view-models.js';
 import { openSettings } from './settings-modal.js';
 import {
   createFileImportController,
@@ -272,6 +272,7 @@ function createPairSwitcher(
         wireImportControls();
       }
       applyImportMode(importMode, { focusInput: false });
+      preflightState.awaitingConfirmKey = '';
       resetSubmitButton();
       getFileCtrl()?.refreshPairState?.();
       if (preflightState.lastData) {
@@ -282,10 +283,11 @@ function createPairSwitcher(
         if (shouldReinspect && typeof runPreflight === 'function') {
           await runPreflight(lastMode);
         } else {
-          renderPreflightResult(lastMode, preflightState.lastData.inspected, {
+          const model = renderPreflightResult(lastMode, preflightState.lastData.inspected, {
             silent: true,
             onSwitchPair: (pairId) => switchImportPair(pairId, { source: 'preflight' }),
           });
+          preflightState.lastData = { ...preflightState.lastData, model };
         }
       }
       announce(`Active language pair switched to ${pairLabel(getLanguagePair())}`);
@@ -400,27 +402,52 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
   setAriaDisabled(button, true, { busy: true });
   button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
   try {
-    if (validated.link && preflightState.lastKey !== `link:${validated.url}`) {
+    const linkPreflightKey = validated.link ? `link:${validated.url}` : '';
+    const hasFreshLinkPreflight = validated.link
+      && preflightState.lastKey === linkPreflightKey
+      && preflightState.lastData?.mode === 'link';
+    if (validated.link && !hasFreshLinkPreflight) {
       button.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…';
       const inspected = await runPreflight('link', { fromSubmit: true });
       if (!inspected) {
+        preflightState.awaitingConfirmKey = '';
         preflightState.submitting = false;
         resetSubmitButton();
         return;
       }
+      const model = preflightState.lastData?.model;
+      if (model?.requiresConfirmation) {
+        preflightState.awaitingConfirmKey = linkPreflightKey;
+        preflightState.submitting = false;
+        resetSubmitButton();
+        if (model.pauseAnnouncement) {
+          announce(model.pauseAnnouncement, { politeness: 'polite' });
+        }
+        return;
+      }
       button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
     }
-    const response = await api('/api/import', {
-      method: 'POST',
-      body: {
-        url: validated.url || null,
-        text: validated.text || null,
-        source_url: importMode === 'paste' ? ($('#import-source-url').value.trim() || null) : null,
-        title_hint: $('#import-title').value.trim() || null,
+    preflightState.awaitingConfirmKey = '';
+    const titleHint = $('#import-title').value.trim();
+    const requestBody = validated.link
+      ? buildLinkImportBody(validated.url, preflightState.lastData?.inspected, {
+        titleHint,
         level: importChoice.level,
         ratio: importChoice.ratio,
         weave: importChoice.weave,
-      },
+      })
+      : {
+        url: null,
+        text: validated.text || null,
+        source_url: importMode === 'paste' ? ($('#import-source-url').value.trim() || null) : null,
+        title_hint: titleHint || null,
+        level: importChoice.level,
+        ratio: importChoice.ratio,
+        weave: importChoice.weave,
+      };
+    const response = await api('/api/import', {
+      method: 'POST',
+      body: requestBody,
     });
     $('#import-job').innerHTML = `<div data-job-detail="${escapeHtml(response.job_id)}" style="margin-top:16px"></div>`;
     const job = await api(`/api/jobs/${encodeURIComponent(response.job_id)}`);
@@ -457,7 +484,13 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     importMode = 'link';
   }
   const weaveReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
-  const preflightState = { inFlight: false, submitting: false, lastKey: '', lastData: null };
+  const preflightState = {
+    inFlight: false,
+    submitting: false,
+    lastKey: '',
+    lastData: null,
+    awaitingConfirmKey: '',
+  };
   const noticeHtml = weaveReady ? '' : `
     <div class="llm-notice-banner" id="import-llm-banner">
       <div>
@@ -489,8 +522,12 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
       setAriaDisabled(button, true, { busy: true });
       return;
     }
+    const currentLinkKey = `link:${$('#import-url')?.value.trim() || ''}`;
+    const isPausedLinkConfirm = importMode === 'link'
+      && Boolean(preflightState.awaitingConfirmKey)
+      && preflightState.awaitingConfirmKey === currentLinkKey;
     button.classList.add('primary');
-    button.textContent = `Weave into ${targetName()}`;
+    button.textContent = isPausedLinkConfirm ? 'Weave anyway' : `Weave into ${targetName()}`;
     setAriaDisabled(button, preflightState.inFlight || isFileBlocked(), { busy: false });
   };
 
@@ -509,10 +546,15 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     onSwitchPair,
   });
 
-  $('#import-preview-btn')?.addEventListener('click', () => runPreflight('link'));
+  $('#import-preview-btn')?.addEventListener('click', () => {
+    preflightState.awaitingConfirmKey = '';
+    resetSubmitButton();
+    return runPreflight('link');
+  });
   $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
 
   $$('[data-way]').forEach((button) => button.addEventListener('click', () => {
+    preflightState.awaitingConfirmKey = '';
     applyImportMode(button.dataset.way);
     resetSubmitButton();
   }));
@@ -522,6 +564,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     runPreflight.cancel?.();
     preflightState.lastKey = '';
     preflightState.lastData = null;
+    preflightState.awaitingConfirmKey = '';
     const host = $(hostSel);
     if (host) { host.innerHTML = ''; }
     resetSubmitButton();
