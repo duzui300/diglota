@@ -33,7 +33,12 @@ import {
   readCacheCompletionMarker,
   writeCacheCompletionMarker,
 } from '../../packages/ui/static/js/lib/browser-neural-cache.js';
-import { getLanguagePair } from '../../packages/ui/static/js/lib/language.js';
+import {
+  getLanguagePair,
+  setVoiceOverrides,
+} from '../../packages/ui/static/js/lib/language.js';
+import * as speechNeural from '../../packages/ui/static/js/lib/speech-neural.js';
+import { applyAudioPlaybackRate } from '../../packages/ui/static/js/lib/speech-audio-player.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -276,11 +281,235 @@ describe('browser-neural-cache.js Cache Storage and marker helpers', () => {
   });
 });
 
+describe('speech-neural, speech-audio-player, and speech-prefetch behavior', () => {
+  const origAudio = globalThis.Audio;
+  const origFetch = globalThis.fetch;
+  const origURL = globalThis.URL;
+  const origLocalStorage = globalThis.localStorage;
+
+  const EN_DE_PAIR = {
+    id: 'en-de',
+    base: { code: 'en', name: 'English', script: 'latin', word_spaced: true },
+    target: { code: 'de', name: 'German', script: 'latin', word_spaced: true },
+  };
+
+  afterEach(() => {
+    speechNeural.cancelNeuralSpeech({ audio: true });
+    speechNeural.clearPrefetchCache();
+    speechNeural.registerNeuralSpeechPairGetter(() => getLanguagePair());
+    speechNeural.updateTtsConfig({ provider: 'browser', ready: true, model: '', base_url: '', voices: [] });
+    globalThis.Audio = origAudio;
+    globalThis.fetch = origFetch;
+    globalThis.URL = origURL;
+    if (origLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = origLocalStorage;
+  });
+
+  it('preserves all 24 public named exports on speech-neural.js', () => {
+    const expectedExports = [
+      'abortAllTtsControllers',
+      'abortTtsController',
+      'cancelNeuralSpeech',
+      'clearPrefetchCache',
+      'effectiveProviderForRole',
+      'fetchTtsAudioUrl',
+      'getFallbackWarned',
+      'getTtsConfig',
+      'hasActiveAudio',
+      'hasCachedTtsAudio',
+      'hasSuspendedAudio',
+      'isAbortError',
+      'isNeuralRoleSupported',
+      'markFallbackWarned',
+      'playAudioUrl',
+      'prefetchKey',
+      'registerNeuralSpeechPairGetter',
+      'registerNeuralVoiceRefreshHook',
+      'resumeActiveAudio',
+      'setActiveAudioRate',
+      'stopActiveAudio',
+      'suspendActiveAudio',
+      'updateTtsConfig',
+      'useNeuralTts',
+    ];
+    for (const name of expectedExports) {
+      assert.equal(typeof speechNeural[name], 'function', `Expected speech-neural.js to export function ${name}`);
+    }
+  });
+
+  it('resolves the same effective provider for getVoiceOverride in prefetchKey and fetchTtsAudioUrl on fallback', async () => {
+    const store = new Map();
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+      removeItem: (k) => { store.delete(k); },
+    };
+
+    let urlCounter = 0;
+    globalThis.Audio = class FakeAudio {
+      constructor(src) { this.src = src; this.preservesPitch = false; }
+      play() { return Promise.resolve(); }
+      pause() {}
+    };
+    globalThis.URL = {
+      createObjectURL: () => `blob:test-${++urlCounter}`,
+      revokeObjectURL: () => {},
+    };
+
+    const requests = [];
+    globalThis.fetch = async (_url, opts) => {
+      requests.push(JSON.parse(opts.body));
+      return {
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['audio-bytes']),
+      };
+    };
+
+    // Configure remote Kokoro with only English voices so German falls back to browser.
+    speechNeural.updateTtsConfig({
+      provider: 'kokoro',
+      ready: true,
+      base_url: 'http://kokoro.local',
+      model: 'kokoro-v1',
+      voices: [{ id: 'af_heart', lang: 'en' }],
+    });
+    setVoiceOverrides({ de: 'kokoro-de-override' }, { persist: false, provider: 'kokoro' });
+    setVoiceOverrides({ de: 'browser-de-override' }, { persist: false, provider: 'browser' });
+
+    assert.equal(speechNeural.effectiveProviderForRole('target', EN_DE_PAIR), 'browser');
+    assert.equal(speechNeural.effectiveProviderForRole('base', EN_DE_PAIR), 'kokoro');
+
+    const key = speechNeural.prefetchKey('Hallo Welt', 'target', 1.0, EN_DE_PAIR);
+    assert.ok(key.startsWith('browser|http://kokoro.local|kokoro-v1|de|browser-de-override|'));
+    assert.equal(key.includes('kokoro-de-override'), false);
+
+    const blobUrl = await speechNeural.fetchTtsAudioUrl('Hallo Welt', 'target', 1.0, { pair: EN_DE_PAIR });
+    assert.equal(blobUrl, 'blob:test-1');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].voice, 'browser-de-override');
+    assert.equal(speechNeural.hasCachedTtsAudio('Hallo Welt', 'target', 1.0, EN_DE_PAIR), true);
+  });
+
+  it('sets preservesPitch only when supported and clamps playback rate without dead branches', () => {
+    const withPitch = {
+      playbackRate: 1.0,
+      preservesPitch: false,
+      mozPreservesPitch: false,
+      webkitPreservesPitch: false,
+    };
+    applyAudioPlaybackRate(withPitch, 'target', 1.5, EN_DE_PAIR);
+    assert.equal(withPitch.preservesPitch, true);
+    assert.equal(withPitch.mozPreservesPitch, true);
+    assert.equal(withPitch.webkitPreservesPitch, true);
+    assert.ok(withPitch.playbackRate >= 0.5 && withPitch.playbackRate <= 2.0);
+
+    const withoutPitch = { playbackRate: 1.0 };
+    applyAudioPlaybackRate(withoutPitch, 'base', 10.0, EN_DE_PAIR);
+    assert.equal(withoutPitch.playbackRate, 2.0);
+    assert.equal('preservesPitch' in withoutPitch, false);
+
+    const audioPlayerSrc = fs.readFileSync(path.join(UI_JS, 'lib/speech-audio-player.js'), 'utf8');
+    assert.equal(/if\s*\(\s*['"]preservesPitch['"]\s+in\s+audio\s*\)[^{]*\belse\b/.test(audioPlayerSrc), false);
+  });
+
+  it('protects active blob URLs during cache eviction and clearing, and revokes uncached URLs on stop', async () => {
+    const revoked = [];
+    let urlCounter = 0;
+
+    globalThis.Audio = class FakeAudio {
+      constructor(src) {
+        this.src = src;
+        this.preservesPitch = false;
+        this.playbackRate = 1.0;
+        this.paused = false;
+      }
+      play() { return Promise.resolve(); }
+      pause() { this.paused = true; }
+    };
+    globalThis.URL = {
+      createObjectURL: () => `blob:audio-${++urlCounter}`,
+      revokeObjectURL: (u) => { revoked.push(u); },
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['audio']),
+    });
+
+    speechNeural.updateTtsConfig({
+      provider: 'kokoro',
+      ready: true,
+      base_url: 'http://kokoro.local',
+      model: 'kokoro-v1',
+      voices: [{ id: 'af_heart', lang: 'en' }],
+    });
+
+    // 1. Uncached URL is revoked on stopActiveAudio().
+    const uncachedPromise = speechNeural.playAudioUrl('blob:uncached-1', () => true, { role: 'base', pair: EN_DE_PAIR });
+    assert.equal(speechNeural.hasActiveAudio(), true);
+    speechNeural.cancelNeuralSpeech({ audio: true });
+    assert.deepEqual(await uncachedPromise, { status: 'canceled' });
+    assert.deepEqual(revoked, ['blob:uncached-1']);
+    revoked.length = 0;
+
+    // 2. Cached URL is NOT revoked by stopActiveAudio() while still cached.
+    const url1 = await speechNeural.fetchTtsAudioUrl('Sentence 1', 'base', 1.0, { pair: EN_DE_PAIR });
+    const play1 = speechNeural.playAudioUrl(url1, () => true, { role: 'base', pair: EN_DE_PAIR });
+    speechNeural.cancelNeuralSpeech({ audio: true });
+    assert.deepEqual(await play1, { status: 'canceled' });
+    assert.deepEqual(revoked, []);
+
+    // 3. Evicting url1 while it is actively playing skips revoking url1 until playback stops.
+    const playActive = speechNeural.playAudioUrl(url1, () => true, { role: 'base', pair: EN_DE_PAIR });
+    for (let i = 2; i <= 7; i += 1) {
+      await speechNeural.fetchTtsAudioUrl(`Sentence ${i}`, 'base', 1.0, { pair: EN_DE_PAIR });
+    }
+    assert.equal(revoked.includes(url1), false);
+    assert.equal(speechNeural.hasCachedTtsAudio('Sentence 1', 'base', 1.0, EN_DE_PAIR), false);
+
+    // Stopping active audio now revokes url1 because it was evicted from cache.
+    speechNeural.cancelNeuralSpeech({ audio: true });
+    assert.deepEqual(await playActive, { status: 'canceled' });
+    assert.equal(revoked.includes(url1), true);
+    revoked.length = 0;
+
+    // 4. clearPrefetchCache() skips revoking the currently active URL, then stopActiveAudio() revokes it.
+    const url2 = await speechNeural.fetchTtsAudioUrl('Sentence 2', 'base', 1.0, { pair: EN_DE_PAIR });
+    const play2 = speechNeural.playAudioUrl(url2, () => true, { role: 'base', pair: EN_DE_PAIR });
+    speechNeural.clearPrefetchCache();
+    assert.equal(revoked.includes(url2), false);
+    assert.ok(revoked.length >= 4);
+
+    speechNeural.cancelNeuralSpeech({ audio: true });
+    assert.deepEqual(await play2, { status: 'canceled' });
+    assert.equal(revoked.includes(url2), true);
+  });
+
+  it('handles explicit provider overrides and fallbacks in effectiveProviderForRole', () => {
+    assert.equal(speechNeural.effectiveProviderForRole('target', EN_DE_PAIR, 'browser'), 'browser');
+    assert.equal(speechNeural.effectiveProviderForRole('target', EN_DE_PAIR, { provider: 'kokoro', ready: false }), 'browser');
+    assert.equal(speechNeural.effectiveProviderForRole('base', EN_DE_PAIR, 'browser_neural'), 'browser_neural');
+    assert.equal(speechNeural.effectiveProviderForRole('target', EN_DE_PAIR, 'browser_neural'), 'browser');
+    assert.equal(
+      speechNeural.effectiveProviderForRole('base', EN_DE_PAIR, { provider: 'kokoro', remoteVoices: [{ id: 'af_heart', lang: 'en' }] }),
+      'kokoro',
+    );
+    assert.equal(
+      speechNeural.effectiveProviderForRole('target', EN_DE_PAIR, { provider: 'kokoro', voices: [{ id: 'af_heart', lang: 'en' }] }),
+      'browser',
+    );
+    assert.equal(speechNeural.effectiveProviderForRole('target', EN_DE_PAIR, 'openai'), 'openai');
+  });
+});
+
 describe('speech transport module boundaries and size guardrails', () => {
-  it('removes toast coupling from speech-web.js and speech-web.js import from speech-neural.js', () => {
+  it('removes toast coupling from speech-web.js and keeps neural modules cleanly decoupled', () => {
     const speechWebSrc = fs.readFileSync(path.join(UI_JS, 'lib/speech-web.js'), 'utf8');
     const speechWebVoicesSrc = fs.readFileSync(path.join(UI_JS, 'lib/speech-web-voices.js'), 'utf8');
     const speechNeuralSrc = fs.readFileSync(path.join(UI_JS, 'lib/speech-neural.js'), 'utf8');
+    const speechAudioPlayerSrc = fs.readFileSync(path.join(UI_JS, 'lib/speech-audio-player.js'), 'utf8');
+    const speechPrefetchSrc = fs.readFileSync(path.join(UI_JS, 'lib/speech-prefetch.js'), 'utf8');
     const settingsVoicesSrc = fs.readFileSync(path.join(UI_JS, 'modals/settings-tts/voices.js'), 'utf8');
 
     assert.equal(speechWebSrc.includes('toast.js'), false);
@@ -289,7 +518,17 @@ describe('speech transport module boundaries and size guardrails', () => {
     assert.equal(/\btoast\s*\(/.test(speechWebVoicesSrc), false);
 
     assert.equal(speechNeuralSrc.includes('speech-web.js'), false);
-    assert.equal(speechNeuralSrc.includes('./speech-text.js'), true);
+    assert.equal(speechAudioPlayerSrc.includes('speech-web.js'), false);
+    assert.equal(speechPrefetchSrc.includes('speech-web.js'), false);
+
+    assert.equal(speechPrefetchSrc.includes('./speech-text.js'), true);
+    assert.equal(speechNeuralSrc.includes('./speech-text.js'), false);
+    assert.equal(speechAudioPlayerSrc.includes('./speech-text.js'), false);
+
+    assert.equal(speechAudioPlayerSrc.includes('speech-prefetch.js'), false);
+    assert.equal(speechAudioPlayerSrc.includes('speech-neural.js'), false);
+    assert.equal(speechPrefetchSrc.includes('speech-audio-player.js'), false);
+    assert.equal(speechPrefetchSrc.includes('speech-neural.js'), false);
 
     assert.equal(settingsVoicesSrc.includes('kokoro-catalog.js'), true);
     assert.equal(settingsVoicesSrc.includes('browser-neural-tts.js'), false);
@@ -300,6 +539,9 @@ describe('speech transport module boundaries and size guardrails', () => {
       'lib/speech-text.js',
       'lib/speech-web-voices.js',
       'lib/speech-web.js',
+      'lib/speech-neural.js',
+      'lib/speech-audio-player.js',
+      'lib/speech-prefetch.js',
       'lib/kokoro-catalog.js',
       'lib/kokoro-chunking.js',
       'lib/kokoro-audio.js',
