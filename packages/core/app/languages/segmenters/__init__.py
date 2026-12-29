@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from .cross_script import CrossScriptSegmenter
 from .han_overlap import (
-    _HAN_FULL_RE,
-    _JA_FALLBACK_KANJI_WORDS,
-    _SHARED_SINO_JA_WORDS,
-    _ZH_FALLBACK_WORDS,
     HanOverlapSegmenter,
+    build_han_vocab_with_fallbacks,
     default_han_vocab_set,
     get_default_han_vocab_provider,
+    is_pure_han_compound,
     set_default_han_vocab_provider,
     split_han_run,
     split_han_unit,
@@ -25,10 +23,6 @@ from .same_script import SameScriptHMMSegmenter
 from .viterbi import viterbi_decode
 
 __all__ = [
-    "_HAN_FULL_RE",
-    "_JA_FALLBACK_KANJI_WORDS",
-    "_SHARED_SINO_JA_WORDS",
-    "_ZH_FALLBACK_WORDS",
     "CrossScriptSegmenter",
     "DiglotSegmenter",
     "HanOverlapSegmenter",
@@ -36,8 +30,10 @@ __all__ = [
     "HanVocabSet",
     "SameScriptHMMSegmenter",
     "build_han_vocab_set",
+    "build_han_vocab_with_fallbacks",
     "default_han_vocab_set",
     "get_default_han_vocab_provider",
+    "is_pure_han_compound",
     "set_default_han_vocab_provider",
     "split_han_run",
     "split_han_unit",

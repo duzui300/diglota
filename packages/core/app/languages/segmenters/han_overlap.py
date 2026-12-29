@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 from ..scripts import is_pure_kana, script_predicate
@@ -37,14 +37,27 @@ _JA_FALLBACK_KANJI_WORDS: frozenset[str] = frozenset(
 _DEFAULT_HAN_VOCAB_PROVIDER: HanVocabProvider | None = None
 
 
+def is_pure_han_compound(term: str, *, min_len: int = 2) -> bool:
+    """Return whether ``term`` is a pure-Han string of at least ``min_len`` characters."""
+    return len(term) >= min_len and bool(_HAN_FULL_RE.match(term))
+
+
+def build_han_vocab_with_fallbacks(
+    zh_words: Iterable[str],
+    ja_words: Iterable[str],
+) -> HanVocabSet:
+    """Build a :class:`HanVocabSet` merged with the built-in ZH/JA fallback vocabularies."""
+    return build_han_vocab_set(
+        _ZH_FALLBACK_WORDS.union(zh_words),
+        _JA_FALLBACK_KANJI_WORDS.union(ja_words),
+        shared_words=_SHARED_SINO_JA_WORDS,
+    )
+
+
 @functools.lru_cache(maxsize=1)
 def default_han_vocab_set() -> HanVocabSet:
     """Return the pure in-memory fallback Han vocabulary set."""
-    return build_han_vocab_set(
-        _ZH_FALLBACK_WORDS,
-        _JA_FALLBACK_KANJI_WORDS,
-        shared_words=_SHARED_SINO_JA_WORDS,
-    )
+    return build_han_vocab_with_fallbacks((), ())
 
 
 def set_default_han_vocab_provider(provider: HanVocabProvider | None) -> None:

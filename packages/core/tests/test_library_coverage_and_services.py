@@ -218,10 +218,9 @@ def test_zero_circular_imports_in_core_app() -> None:
 
     # Domain and service layers must never import from the HTTP API layer.
     for mod, deps in graph.items():
-        if mod.startswith(("app.services", "app.tts", "app.ingest", "app.glossary")) or mod in (
+        if mod.startswith(("app.services", "app.tts", "app.ingest", "app.glossary", "app.lexicon")) or mod in (
             "app.library",
             "app.library_coverage",
-            "app.lexicon",
             "app.tutor",
         ):
             assert not any(d == "app.api" or d.startswith("app.api.") for d in deps), (

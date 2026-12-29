@@ -118,7 +118,7 @@ flowchart LR
 │   │   │   ├── vocab.py              # Stemming, known-stage mapping, and text vocabulary coverage
 │   │   │   ├── glossary/             # Offline layered morphological glossary package (models, index, extract, layered, cache)
 │   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
-│   │   │   ├── lexicon.py            # Read-only offline SQLite lexicon loader (lexicons/*.db)
+│   │   │   ├── lexicon/              # Read-only offline SQLite lexicon package (morphology, han_vocab, reader, manager)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
 │   │   │   ├── library_coverage.py   # Per-article vocabulary coverage & next-lesson helpers
 │   │   │   ├── model_registry.py     # Thread-safe hot-reloadable LLM/TTS client registry
