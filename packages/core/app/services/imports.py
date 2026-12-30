@@ -97,6 +97,7 @@ def resolve_import_body(
     text: str | None,
     source_url: str | None,
     title_hint: str | None,
+    byline_hint: str | None = None,
 ) -> ImportSource:
     """Validate mutually exclusive import payload fields and construct an ``ImportSource``."""
     return resolve_import_source(
@@ -105,6 +106,7 @@ def resolve_import_body(
         text=text,
         source_url=source_url,
         title_hint=title_hint,
+        byline_hint=byline_hint,
         strict=True,
         validate_source_url=validate_source_url,
         error_cls=ImportValidationError,
@@ -316,16 +318,23 @@ def _source_job_metadata(
     hint = title_hint or source.title_hint
     if isinstance(source, TextSource):
         label = hint or paste_title(source.text)
-        retry = (
-            {
+        retry: dict[str, Any] | None
+        if len(source.text) <= _MAX_RETRY_TEXT_CHARS:
+            retry = {
                 "text": source.text,
                 "source_url": source.source_url,
                 "title_hint": hint,
+                **({"byline_hint": source.byline_hint} if source.byline_hint else {}),
                 **base_params,
             }
-            if len(source.text) <= _MAX_RETRY_TEXT_CHARS
-            else None
-        )
+        elif source.source_url and source.source_url.strip():
+            retry = {
+                "url": source.source_url.strip(),
+                "title_hint": hint,
+                **base_params,
+            }
+        else:
+            retry = None
         return label, retry
 
     if isinstance(source, HtmlSource):
@@ -445,6 +454,7 @@ class ImportService:
         html: str | None = None,
         source: ImportSource | None = None,
         language_pair: str | None = None,
+        byline_hint: str | None = None,
     ) -> Job:
         if self._get_weave_tutor() is None:
             raise LLMError("the weave model is not configured")
@@ -461,6 +471,7 @@ class ImportService:
             text=text,
             source_url=source_url,
             title_hint=title_hint,
+            byline_hint=byline_hint,
         )
 
         def work(progress: Any) -> Any:

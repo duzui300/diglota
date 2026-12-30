@@ -115,6 +115,7 @@ async function retryJobById(jobId, host = null) {
       text: rp.text || null,
       source_url: rp.source_url || null,
       title_hint: rp.title_hint || null,
+      ...(rp.byline_hint ? { byline_hint: rp.byline_hint } : {}),
       level: rp.level || null,
       ratio: rp.ratio ?? null,
       weave: rp.weave || null,
