@@ -6,7 +6,7 @@
 - **Preview:** Mesmo quando quase tudo pode ser encomendado pelo telemóvel em segundos, os mercados de bairro preservam fruta fresca da estação, conversas breves e confiança comunitária.
 - **Language Pair:** pt-en
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **English:** about 88% (Immersion)
 - **Weave:** Mixed, as it reads best
 

@@ -6,7 +6,7 @@
 - **Preview:** Ein städtischer Bericht untersucht, wie gemeinschaftliche Solaranlagen auf Schulen und öffentlichen Gebäuden die Stromrechnung senken und das lokale Netz entlasten.
 - **Language Pair:** de-es
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Spanish:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

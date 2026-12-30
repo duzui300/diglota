@@ -3,11 +3,11 @@
 - **Article Title:** 조용한 전기 버스와 가로수가 바꾸는 도시
 - **Author:** Diglota Editorial
 - **Source:** curated starter lesson for Diglota
-- **Preview:** 지방 도시들이 전기 버스와 가로수, 빗물 정원을 결합해 여름철 열기를 낮추고 통근 환경을 개선하는 소식을 다룬 B2 일본어 뉴스 기사입니다.
+- **Preview:** 지방 도시들이 전기 버스와 가로수, 빗물 정원을 결합해 여름철 열기를 낮추고 통근 환경을 개선하는 소식을 다룬 B1 일본어 뉴스 기사입니다.
 - **Language Pair:** ko-ja
 - **Register:** news
-- **Level:** B2
-- **Proficiency:** JLPT N2
+- **Level:** B1
+- **Proficiency:** JLPT N3
 - **Japanese:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

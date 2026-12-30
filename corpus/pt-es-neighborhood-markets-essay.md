@@ -6,7 +6,7 @@
 - **Preview:** Um ensaio em alta imersão espanhola sobre como os mercados semanais fortalecem a confiança local, preservam o ritmo das estações e aproximam gerações.
 - **Language Pair:** pt-es
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Spanish:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

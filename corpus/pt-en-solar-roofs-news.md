@@ -6,7 +6,7 @@
 - **Preview:** Engenheiros locais e grupos de bairro ligam projetos de energia limpa e grandes parques verdes para reduzir custos de luz e proteger as ruas urbanas no verão.
 - **Language Pair:** pt-en
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **English:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

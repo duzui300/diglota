@@ -6,7 +6,7 @@
 - **Preview:** Un essai en immersion italienne sur la façon dont les marchés hebdomadaires renforcent la fiducia locale, conservent le rythme des saisons et relient les générations.
 - **Language Pair:** fr-it
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Italian:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

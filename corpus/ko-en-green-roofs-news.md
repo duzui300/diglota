@@ -3,10 +3,10 @@
 - **Article Title:** 녹색 지붕과 조용한 거리가 바꾸는 여름 도시
 - **Author:** Diglota Editorial
 - **Source:** curated starter lesson for Diglota
-- **Preview:** 옥상 녹화와 가로수, 조용한 전기 버스로 여름 더위를 낮추고 쾌적한 거리를 만드는 도시 계획을 다룬 B2 영어 뉴스 기사입니다.
+- **Preview:** 옥상 녹화와 가로수, 조용한 전기 버스로 여름 더위를 낮추고 쾌적한 거리를 만드는 도시 계획을 다룬 B1 영어 뉴스 기사입니다.
 - **Language Pair:** ko-en
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **English:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

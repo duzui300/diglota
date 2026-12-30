@@ -6,7 +6,7 @@
 - **Preview:** Local engineers and neighborhood groups across Amman, Rabat, and Tunis are linking clean energy projects with green parks to lower household costs and protect city streets in summer.
 - **Language Pair:** en-ar
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Arabic:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

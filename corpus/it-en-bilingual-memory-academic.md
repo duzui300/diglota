@@ -7,7 +7,7 @@
 - **Language Pair:** it-en
 - **Register:** academic
 - **Level:** C1
-- **English:** about 86% (Immersion)
+- **English:** about 91% (Immersion)
 - **Weave:** Mixed, as it reads best
 
 # Come la lettura contestuale rafforza la memoria bilingue
