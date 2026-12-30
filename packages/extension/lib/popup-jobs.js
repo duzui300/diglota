@@ -47,6 +47,34 @@ export function createPopupJobsController({
 
   let jobsListBound = false;
   let lastJobsListHtml = '';
+  let lastJobsRevision = null;
+
+  function recordJobsRevision(res) {
+    if (res && (typeof res.revision === 'string' || typeof res.revision === 'number')) {
+      lastJobsRevision = res.revision;
+    }
+  }
+
+  function refreshLocalActiveElapsed() {
+    const jobs = store.getJobs();
+    if (!jobs.length || !jobs.some((job) => isActiveJobStatus(job.status))) {
+      stopPopupPolling();
+      return;
+    }
+    const list = query('#jobs-list');
+    const cards = list && list.children ? Array.from(list.children) : [];
+    const nowSec = Date.now() / 1000;
+    for (const job of jobs) {
+      if (!isActiveJobStatus(job.status)) continue;
+      job.elapsed = Number.isFinite(job.created_at)
+        ? Math.max(0, Math.round((nowSec - job.created_at) * 10) / 10)
+        : (Number.isFinite(job.elapsed) ? Math.round((job.elapsed + 1.5) * 10) / 10 : 0);
+      const card = cards.find((el) => el?.dataset?.jobId === String(job.id || ''));
+      if (card) {
+        patchActiveJobCard(card, job);
+      }
+    }
+  }
 
   function targetLabelForJob(job) {
     const status = store.getStatus();
@@ -60,10 +88,17 @@ export function createPopupJobsController({
 
   const popupPoller = createPollerImpl(
     async () => {
-      const res = await sendBg({ action: ACTIONS.POLL_NOW });
-      if (popupPoller.isActive() && res && Array.isArray(res.jobs)) {
+      const payload = lastJobsRevision === null
+        ? { action: ACTIONS.POLL_NOW }
+        : { action: ACTIONS.POLL_NOW, revision: lastJobsRevision };
+      const res = await sendBg(payload);
+      if (!popupPoller.isActive() || !res) return;
+      recordJobsRevision(res);
+      if (Array.isArray(res.jobs)) {
         store.setJobs(res.jobs);
         renderJobs();
+      } else if (res.ok && res.changed === false) {
+        refreshLocalActiveElapsed();
       }
     },
     {
@@ -100,6 +135,7 @@ export function createPopupJobsController({
         if (!res || !res.ok) {
           throw new Error(res?.error || 'Could not cancel job.');
         }
+        recordJobsRevision(res);
         if (Array.isArray(res.jobs)) {
           store.setJobs(res.jobs);
           renderJobs({ focusInfo });
@@ -115,6 +151,7 @@ export function createPopupJobsController({
     const focusInfo = captureFocusedJobControl(list, { doc });
     await runFocusPreservingAction(btn, async () => {
       const res = await sendBg({ action: ACTIONS.DISMISS_JOB, jobId: btn.dataset.jobDismiss });
+      recordJobsRevision(res);
       if (res && Array.isArray(res.jobs)) {
         store.setJobs(res.jobs);
         renderJobs({ focusInfo });
@@ -167,6 +204,7 @@ export function createPopupJobsController({
               baseUrl: opts.baseUrl,
               targetLabel: opts.targetLabel,
             });
+            recordJobsRevision(trackRes);
             return trackRes && Array.isArray(trackRes.jobs) ? trackRes.jobs : null;
           },
           onJobsUpdate: (jobs) => {

@@ -23,9 +23,11 @@ export function createMessageRouter({
         STORAGE_KEYS.serverUrl,
         STORAGE_KEYS.lastBaseUrl,
       ]);
+      const revision = jobsManager.getJobsRevision?.();
       return {
         ok: true,
         jobs: Array.isArray(data[STORAGE_KEYS.jobs]) ? data[STORAGE_KEYS.jobs] : [],
+        ...(revision !== undefined ? { revision } : {}),
         choice: {
           ...DEFAULT_CHOICE,
           ...(data[STORAGE_KEYS.choice] || {}),
@@ -39,19 +41,33 @@ export function createMessageRouter({
         baseUrl: message.baseUrl,
         targetLabel: message.targetLabel,
       });
-      return { ok: true, jobs };
+      const revision = jobsManager.getJobsRevision?.();
+      return { ok: true, jobs, ...(revision !== undefined ? { revision } : {}) };
     }
     if (action === ACTIONS.POLL_NOW) {
+      if (typeof jobsManager.pollJobsDetailed === 'function') {
+        const { jobs, changed, revision } = await jobsManager.pollJobsDetailed();
+        const clientRevision = message?.revision;
+        const revisionMismatch = clientRevision !== undefined
+          && clientRevision !== null
+          && clientRevision !== revision;
+        if (!changed && !revisionMismatch) {
+          return { ok: true, changed: false, revision };
+        }
+        return { ok: true, changed: true, revision, jobs };
+      }
       const jobs = await jobsManager.pollJobsNow();
       return { ok: true, jobs };
     }
     if (action === ACTIONS.CANCEL_JOB) {
       const refreshed = await jobsManager.cancelJob(message.jobId, message.baseUrl);
-      return { ok: true, jobs: refreshed };
+      const revision = jobsManager.getJobsRevision?.();
+      return { ok: true, jobs: refreshed, ...(revision !== undefined ? { revision } : {}) };
     }
     if (action === ACTIONS.DISMISS_JOB) {
       const saved = await jobsManager.dismissJob(message.jobId);
-      return { ok: true, jobs: saved };
+      const revision = jobsManager.getJobsRevision?.();
+      return { ok: true, jobs: saved, ...(revision !== undefined ? { revision } : {}) };
     }
     if (action === ACTIONS.OPEN_LESSON) {
       const data = await jobsManager.readStorage([STORAGE_KEYS.lastBaseUrl]);
