@@ -2,7 +2,7 @@
  * Reader inline IPA/ruby hydration and adaptive reading-aid peek helpers.
  */
 
-import { $, $$ } from '../../lib/dom.js';
+import { $, $$, extractPlainText } from '../../lib/dom.js';
 import { localEntry, localIpa } from '../../lib/glossary-cache.js';
 import {
   activeReadingAids,
@@ -220,17 +220,52 @@ export function hydrateBaseTextNode(textNode, baseRubyAid, basePair, slug, ctx) 
 
 function resolveRubyAidsForPair(pair) {
   const rubyAids = activeReadingAids(pair).filter((aid) => aid.kind === 'ruby');
-  if (!rubyAids.length) return { targetRubyAid: null, baseRubyAid: null };
+  if (!rubyAids.length) return { targetRubyAids: [], baseRubyAids: [] };
   const targetLang = pair?.target?.code || '';
   const baseLang = pair?.base?.code || '';
-  const targetRubyAid = rubyAids.find(
+  const targetRubyAids = rubyAids.filter(
     (aid) => aid.role === 'target' || (targetLang && aid.lang === targetLang),
-  ) || null;
-  const baseRubyAid = rubyAids.find(
+  );
+  const baseRubyAids = rubyAids.filter(
     (aid) => (aid.role === 'base' || (baseLang && aid.lang === baseLang && aid.lang !== targetLang))
       && (aid.applies_to === 'both' || aid.applies_to === 'base'),
-  ) || null;
-  return { targetRubyAid, baseRubyAid };
+  );
+  return { targetRubyAids, baseRubyAids };
+}
+
+function collectRubyDescendants(el, out = []) {
+  if (!el) return out;
+  if (typeof el.querySelectorAll === 'function') {
+    const found = [...el.querySelectorAll('ruby')];
+    if (found.length) {
+      out.push(...found);
+      return out;
+    }
+  }
+  const children = el.childNodes || el.children;
+  if (children && typeof children[Symbol.iterator] === 'function') {
+    for (const child of children) {
+      if (String(child?.tagName || '').toUpperCase() === 'RUBY') {
+        out.push(child);
+      }
+      collectRubyDescendants(child, out);
+    }
+    if (out.length) return out;
+  }
+  if (typeof el.querySelector === 'function') {
+    const first = el.querySelector('ruby');
+    if (first) out.push(first);
+  }
+  return out;
+}
+
+function hasExistingRubyAid(el, aidId) {
+  const targetId = String(aidId || '').trim().toLowerCase();
+  if (!targetId) return hasExistingRubyChild(el);
+  if (String(el?.tagName || '').toUpperCase() === 'RUBY' && rubyKindForElement(el) === targetId) {
+    return true;
+  }
+  return collectRubyDescendants(el).some((ruby) => rubyKindForElement(ruby) === targetId);
 }
 
 function appendTrailingKana(el, trailingKana, targetDoc) {
@@ -242,14 +277,50 @@ function appendTrailingKana(el, trailingKana, targetDoc) {
   }
 }
 
+function buildWrapperRubyElement(aidText, aidId, targetDoc) {
+  if (!targetDoc || typeof targetDoc.createElement !== 'function') return null;
+  const ruby = targetDoc.createElement('ruby');
+  ruby.className = `aid-${aidId || 'ruby'}`;
+  const rpOpen = targetDoc.createElement('rp');
+  rpOpen.textContent = '(';
+  const rt = targetDoc.createElement('rt');
+  rt.className = 'reading-aid';
+  rt.textContent = String(aidText ?? '');
+  const rpClose = targetDoc.createElement('rp');
+  rpClose.textContent = ')';
+  return { ruby, rpOpen, rt, rpClose };
+}
+
+function wrapWordChildrenInRuby(el, aidText, aidId, targetDoc) {
+  const existingChildren = [...(el.childNodes || el.children || [])];
+  if (!existingChildren.length) return false;
+  const parts = buildWrapperRubyElement(aidText, aidId, targetDoc);
+  if (!parts) return false;
+  const { ruby, rpOpen, rt, rpClose } = parts;
+  for (const child of existingChildren) {
+    el.removeChild?.(child);
+    ruby.appendChild?.(child);
+  }
+  if (!el.removeChild && Array.isArray(el.childNodes)) el.childNodes = [];
+  if (!el.removeChild && Array.isArray(el.children)) el.children = [];
+  ruby.appendChild?.(rpOpen);
+  ruby.appendChild?.(rt);
+  ruby.appendChild?.(rpClose);
+  el.appendChild?.(ruby);
+  return true;
+}
+
 function hydrateTargetWordNode(el, targetRubyAid, slug, lookupCtx) {
-  if (hasExistingRubyChild(el)) return 0;
+  if (hasExistingRubyAid(el, targetRubyAid.id)) return 0;
   const word = el.dataset?.word;
   const aidText = lookupHydrationAid(word, targetRubyAid, slug, lookupCtx);
   if (!aidText) return 0;
+  const targetDoc = el.ownerDocument || lookupCtx.doc;
+  if (hasExistingRubyChild(el)) {
+    return wrapWordChildrenInRuby(el, aidText, targetRubyAid.id, targetDoc) ? 1 : 0;
+  }
   const baseText = String(el.textContent || word);
   const { rubyBase, rubyAid, trailingKana } = buildRubyParts(baseText, aidText, targetRubyAid);
-  const targetDoc = el.ownerDocument || lookupCtx.doc;
   const rubyEl = lookupCtx.buildRuby(rubyBase, rubyAid, targetRubyAid.id, targetDoc);
   if (!rubyEl) return 0;
   el.textContent = '';
@@ -258,16 +329,56 @@ function hydrateTargetWordNode(el, targetRubyAid, slug, lookupCtx) {
   return 1;
 }
 
-function hydrateTargetRubyNodes(prose, targetRubyAid, slug, lookupCtx, options) {
+function hydrateTargetRubyNodes(prose, targetRubyAids, slug, lookupCtx, options) {
   const wordNodes = Array.isArray(options.nodes) ? options.nodes : $$('.w', prose);
   let hydrated = 0;
   wordNodes.forEach((el) => {
-    hydrated += hydrateTargetWordNode(el, targetRubyAid, slug, lookupCtx);
+    for (const targetRubyAid of targetRubyAids) {
+      hydrated += hydrateTargetWordNode(el, targetRubyAid, slug, lookupCtx);
+    }
   });
   return hydrated;
 }
 
-function hydrateBaseRubyNodes(prose, baseRubyAid, pair, slug, lookupCtx, options) {
+function collectTopLevelRubies(node, out = []) {
+  if (!node) return out;
+  const children = node.childNodes || node.children;
+  if (!children || typeof children[Symbol.iterator] !== 'function') return out;
+  for (const child of [...children]) {
+    const tag = String(child?.tagName || '').toUpperCase();
+    if (tag === 'RUBY') {
+      out.push(child);
+    } else if (tag !== 'RT' && tag !== 'RP') {
+      collectTopLevelRubies(child, out);
+    }
+  }
+  return out;
+}
+
+function wrapBaseRubyNode(rubyEl, baseRubyAid, slug, baseLookupCtx) {
+  if (hasExistingRubyAid(rubyEl, baseRubyAid.id)) return 0;
+  const baseWord = String(rubyEl.dataset?.aidBase || extractPlainText(rubyEl) || '').trim();
+  if (!baseWord) return 0;
+  const aidText = lookupHydrationAid(baseWord, baseRubyAid, slug, baseLookupCtx);
+  if (!aidText) return 0;
+  const parent = rubyEl.parentNode;
+  if (!parent || typeof parent.insertBefore !== 'function') return 0;
+  const targetDoc = rubyEl.ownerDocument || baseLookupCtx.doc;
+  const parts = buildWrapperRubyElement(aidText, baseRubyAid.id, targetDoc);
+  if (!parts) return 0;
+  const { ruby, rpOpen, rt, rpClose } = parts;
+  if (ruby.dataset) ruby.dataset.aidBase = baseWord;
+  else ruby.setAttribute?.('data-aid-base', baseWord);
+  parent.insertBefore(ruby, rubyEl);
+  parent.removeChild?.(rubyEl);
+  ruby.appendChild?.(rubyEl);
+  ruby.appendChild?.(rpOpen);
+  ruby.appendChild?.(rt);
+  ruby.appendChild?.(rpClose);
+  return 1;
+}
+
+function hydrateBaseRubyNodes(prose, baseRubyAids, pair, slug, lookupCtx, options) {
   const baseNodes = Array.isArray(options.baseNodes) ? options.baseNodes : $$('.en', prose);
   const baseCode = pair?.base?.code || '';
   const targetCode = pair?.target?.code || '';
@@ -281,26 +392,21 @@ function hydrateBaseRubyNodes(prose, baseRubyAid, pair, slug, lookupCtx, options
   const baseLookupCtx = { ...lookupCtx, pair: basePair, role: 'base' };
   let hydrated = 0;
   baseNodes.forEach((baseEl) => {
-    const textNodes = collectUnannotatedTextNodes(baseEl);
-    for (const textNode of textNodes) {
-      hydrated += hydrateBaseTextNode(textNode, baseRubyAid, basePair, slug, baseLookupCtx);
+    for (const baseRubyAid of baseRubyAids) {
+      const existingRubies = collectTopLevelRubies(baseEl);
+      for (const rubyEl of existingRubies) {
+        hydrated += wrapBaseRubyNode(rubyEl, baseRubyAid, slug, baseLookupCtx);
+      }
+      const textNodes = collectUnannotatedTextNodes(baseEl);
+      for (const textNode of textNodes) {
+        hydrated += hydrateBaseTextNode(textNode, baseRubyAid, basePair, slug, baseLookupCtx);
+      }
     }
   });
   return hydrated;
 }
 
-function syncRubyAidVisibility(prose) {
-  if (!prose || typeof document === 'undefined' || !document.body?.getAttribute) return;
-  $$('ruby', prose).forEach((ruby) => {
-    const kind = rubyKindForElement(ruby);
-    if (!kind) return;
-    const mode = document.body.getAttribute(`data-aid-${kind}`);
-    if (mode) ruby.classList?.toggle?.('aid-mode-off', mode === 'off');
-  });
-}
-
 function finalizeRubyHydration(prose, readerState, options) {
-  syncRubyAidVisibility(prose);
   if (typeof options.onSyncAdaptiveRuby === 'function') {
     options.onSyncAdaptiveRuby(prose);
   } else {
@@ -316,8 +422,8 @@ function finalizeRubyHydration(prose, readerState, options) {
 export function hydrateInlineRubyAidsForState(slug, readerState, options = {}) {
   const pair = options.pair || readerState?.pair || null;
   if (!pair) return 0;
-  const { targetRubyAid, baseRubyAid } = resolveRubyAidsForPair(pair);
-  if (!targetRubyAid && !baseRubyAid) return 0;
+  const { targetRubyAids, baseRubyAids } = resolveRubyAidsForPair(pair);
+  if (!targetRubyAids.length && !baseRubyAids.length) return 0;
 
   const prose = resolveHydrationProse(slug, readerState, options);
   if (!prose) return 0;
@@ -328,11 +434,11 @@ export function hydrateInlineRubyAidsForState(slug, readerState, options = {}) {
   const lookupCtx = { pair, doc, buildRuby };
 
   let hydrated = 0;
-  if (targetRubyAid) {
-    hydrated += hydrateTargetRubyNodes(prose, targetRubyAid, slug, lookupCtx, options);
+  if (targetRubyAids.length) {
+    hydrated += hydrateTargetRubyNodes(prose, targetRubyAids, slug, lookupCtx, options);
   }
-  if (baseRubyAid && pair.base) {
-    hydrated += hydrateBaseRubyNodes(prose, baseRubyAid, pair, slug, lookupCtx, options);
+  if (baseRubyAids.length && pair.base) {
+    hydrated += hydrateBaseRubyNodes(prose, baseRubyAids, pair, slug, lookupCtx, options);
   }
   if (hydrated > 0) {
     finalizeRubyHydration(prose, readerState, options);
@@ -388,6 +494,14 @@ export function rubyKindForElement(el) {
       if (classList.contains?.(`aid-${kind}`)) return kind;
     }
   }
+  if (typeof el.className === 'string' && el.className) {
+    for (const cls of el.className.split(/\s+/)) {
+      const match = cls.match(AID_CLASS_RE);
+      if (match && !NON_AID_ID_CLASSES.has(match[1].toLowerCase())) {
+        return match[1].toLowerCase();
+      }
+    }
+  }
   return '';
 }
 
@@ -396,7 +510,5 @@ export function hasHiddenAdaptiveRuby(wordEl) {
   if (wordEl.classList?.contains?.('aid-peek')) return false;
   const inlineKind = wordEl.dataset?.aidKind || '';
   if (inlineKind && isAdaptiveRubyActive(inlineKind)) return true;
-  const ruby = wordEl.querySelector?.('ruby');
-  const kind = rubyKindForElement(ruby);
-  return isAdaptiveRubyActive(kind);
+  return collectRubyDescendants(wordEl).some((ruby) => isAdaptiveRubyActive(rubyKindForElement(ruby)));
 }

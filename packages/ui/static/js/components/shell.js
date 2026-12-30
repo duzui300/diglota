@@ -112,9 +112,6 @@ function syncReadingAids(readingAids, getReadingAidMode) {
         document.body.classList.add(`aid-${aidId}-${mode}`);
         if (aidKind === 'ruby' && mode !== 'off') rubyActive = true;
         trackRole(aidKind === 'ruby' ? `data-aid-ruby-${aidRole}` : 'data-aid-inline', mode);
-        if (aidKind === 'ruby') {
-          $$(`.aid-${aidId}`).forEach((el) => el.classList?.toggle?.('aid-mode-off', mode === 'off'));
-        }
       }
     }
     syncReadingAidControls(aid, mode);
