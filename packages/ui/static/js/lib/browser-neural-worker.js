@@ -3,7 +3,7 @@
  * in-browser Kokoro ONNX neural TTS.
  */
 
-import { logError, logWarn } from './diag.js';
+import { logError, logWarn, recordExternalEntry } from './diag.js';
 import { clearCacheCompletionMarker, writeCacheCompletionMarker } from './browser-neural-cache.js';
 import {
   getBrowserNeuralState,
@@ -189,6 +189,12 @@ function settleWorkerRequest(entry, msg) {
 
 function handleWorkerMessage(event) {
   const msg = event?.data || {};
+  if (msg.type === 'diag') {
+    if (msg.entry && typeof msg.entry === 'object') {
+      recordExternalEntry(msg.entry);
+    }
+    return;
+  }
   if (msg.type === 'progress') {
     handleProgressMessage(msg);
     return;

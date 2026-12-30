@@ -45,6 +45,18 @@ export function formatErrorDetail(detail, status) {
   return detail ? String(detail) : `HTTP ${status}`;
 }
 
+function attachErrorMetadata(error, response, data) {
+  error.status = response.status;
+  error.data = data;
+  const bodyRequestId = data && typeof data.request_id === 'string' ? data.request_id.trim() : '';
+  const headerRequestId = typeof response.headers?.get === 'function'
+    ? String(response.headers.get('X-Request-ID') || '').trim()
+    : '';
+  const requestId = bodyRequestId || headerRequestId;
+  if (requestId) error.requestId = requestId;
+  return error;
+}
+
 export function createApiClient({ baseUrl = '', extraHeaders = {}, fetchImpl } = {}) {
   return async function request(path, options = {}) {
     const fetchFn = fetchImpl || fetch;
@@ -65,18 +77,47 @@ export function createApiClient({ baseUrl = '', extraHeaders = {}, fetchImpl } =
     if (!response.ok) {
       const detail = (data && (data.detail ?? data.error)) || `HTTP ${response.status}`;
       const error = new Error(formatErrorDetail(detail, response.status));
-      error.status = response.status;
-      error.data = data;
-      const bodyRequestId = data && typeof data.request_id === 'string' ? data.request_id.trim() : '';
-      const headerRequestId = typeof response.headers?.get === 'function'
-        ? String(response.headers.get('X-Request-ID') || '').trim()
-        : '';
-      const requestId = bodyRequestId || headerRequestId;
-      if (requestId) error.requestId = requestId;
-      throw error;
+      throw attachErrorMetadata(error, response, data);
     }
     return data;
   };
+}
+
+export async function apiBlob(path, options = {}) {
+  const { fetchImpl, baseUrl = '', extraHeaders = {}, ...fetchOptions } = options;
+  const fetchFn = fetchImpl || fetch;
+  const headers = {
+    'X-Diglota-Request': '1',
+    ...extraHeaders,
+    ...(fetchOptions.headers || {}),
+  };
+  const init = { ...fetchOptions, headers };
+  if (
+    fetchOptions.body !== undefined
+    && typeof fetchOptions.body !== 'string'
+    && !(typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData)
+    && !(typeof Blob !== 'undefined' && fetchOptions.body instanceof Blob)
+  ) {
+    if (!headers['Content-Type'] && !headers['content-type']) {
+      headers['Content-Type'] = 'application/json';
+    }
+    init.body = JSON.stringify(fetchOptions.body);
+  }
+  const response = await fetchFn(joinBaseUrl(baseUrl, path), init);
+  if (!response.ok) {
+    let data = null;
+    if (typeof response.text === 'function') {
+      const text = await response.text();
+      try { data = text ? JSON.parse(text) : null; } catch { data = text ? { detail: text } : null; }
+    } else if (typeof response.json === 'function') {
+      try { data = await response.json(); } catch { data = null; }
+    }
+    const detail = (data && (data.detail ?? data.error)) || response.statusText || `HTTP ${response.status}`;
+    const error = new Error(formatErrorDetail(detail, response.status));
+    throw attachErrorMetadata(error, response, data);
+  }
+  const blob = await response.blob();
+  return { blob, headers: response.headers, status: response.status, response };
 }
 
 export const api = createApiClient();

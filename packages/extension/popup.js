@@ -13,6 +13,7 @@ import {
 } from './vendor/theme.js';
 import {
   ACTIONS,
+  installExtensionDiagnosticsSink,
   isFocusLost,
   isFocusWithin,
   isWeaveReady,
@@ -27,15 +28,26 @@ import { createPopupCaptureController } from './lib/popup-capture.js';
 import { createPopupPairController } from './lib/popup-pair.js';
 import { isSupportedPairForStatus, resolveActiveCodes } from './lib/popup-pair-helpers.js';
 
+export const EDIT_META_DEBOUNCE_MS = 180;
+
 export function createPopupController({
   doc = typeof document !== 'undefined' ? document : null,
   win = typeof window !== 'undefined' ? window : null,
   chromeApi = typeof chrome !== 'undefined' ? chrome : null,
   createApiClientImpl = createApiClient,
   submitImportAndTrackImpl = submitImportAndTrack,
+  editMetaDebounceMs = EDIT_META_DEBOUNCE_MS,
+  setTimeoutImpl = null,
+  clearTimeoutImpl = null,
 } = {}) {
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   const queryAll = (sel, root = doc) => (root ? $$(sel, root) : []);
+  const scheduleTimeout = typeof setTimeoutImpl === 'function'
+    ? setTimeoutImpl
+    : (typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout);
+  const cancelTimeout = typeof clearTimeoutImpl === 'function'
+    ? clearTimeoutImpl
+    : (typeof win?.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout);
 
   const store = createPopupStore();
   const feedback = createPopupFeedback({ doc, store });
@@ -127,6 +139,49 @@ export function createPopupController({
     moveFocusIfLost,
   });
 
+  let editMetaTimer = null;
+
+  function cancelEditModeMetaUpdate() {
+    if (editMetaTimer !== null) {
+      cancelTimeout(editMetaTimer);
+      editMetaTimer = null;
+    }
+  }
+
+  function flushEditModeMetaUpdate() {
+    if (editMetaTimer === null) return;
+    cancelEditModeMetaUpdate();
+    if (store.getMode() === 'edit') {
+      captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
+    }
+  }
+
+  function scheduleEditModeMetaUpdate() {
+    cancelEditModeMetaUpdate();
+    if (!(editMetaDebounceMs > 0)) {
+      if (store.getMode() === 'edit') {
+        captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
+      }
+      return;
+    }
+    editMetaTimer = scheduleTimeout(() => {
+      editMetaTimer = null;
+      if (store.getMode() === 'edit') {
+        captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
+      }
+    }, editMetaDebounceMs);
+  }
+
+  function setMode(mode) {
+    cancelEditModeMetaUpdate();
+    return captureCtrl.setMode(mode);
+  }
+
+  function handleSubmit() {
+    flushEditModeMetaUpdate();
+    return submitCtrl.handleSubmit();
+  }
+
   function resolveRecoveryTargetPairId(languagePair) {
     const clean = String(languagePair || '').trim().toLowerCase();
     if (!clean) return '';
@@ -162,7 +217,7 @@ export function createPopupController({
       if (clipText.dataset) clipText.dataset.edited = '1';
       setLangAttr(clipText, '');
     }
-    captureCtrl.setMode('edit');
+    setMode('edit');
     submitCtrl.updateSubmitEnabled();
     if (clipText && typeof clipText.focus === 'function') {
       clipText.focus();
@@ -306,8 +361,8 @@ export function createPopupController({
     return capturePromise.then((captured) => {
       if (seq !== store.getBootSeq()) return;
       store.setCapture(captured);
-      if (captureCtrl.updateSelectionHint(captured)) captureCtrl.setMode('selection');
-      else if (captured?.ok) captureCtrl.setMode('page');
+      if (captureCtrl.updateSelectionHint(captured)) setMode('selection');
+      else if (captured?.ok) setMode('page');
       else captureCtrl.showCaptureError(captured?.reason || 'Cannot capture this page.');
     });
   }
@@ -435,15 +490,15 @@ export function createPopupController({
     query('#btn-open-library')?.addEventListener('click', runAsync('Open library', () => (
       sendBg({ action: ACTIONS.OPEN_APP, baseUrl: store.getBaseUrl(), hash: '#/library' })
     )));
-    query('#btn-switch-edit')?.addEventListener('click', runAsync('Switch edit mode', () => captureCtrl.setMode('edit')));
-    query('#btn-submit')?.addEventListener('click', runAsync('Submit import', () => submitCtrl.handleSubmit()));
+    query('#btn-switch-edit')?.addEventListener('click', runAsync('Switch edit mode', () => setMode('edit')));
+    query('#btn-submit')?.addEventListener('click', runAsync('Submit import', () => handleSubmit()));
     query('#clip-pair-base')?.addEventListener('change', runAsync('Change base language', () => pairCtrl.handleBaseChange()));
     query('#clip-pair-target')?.addEventListener('change', runAsync('Change target language', () => pairCtrl.handleTargetChange()));
     query('#clip-pair-swap')?.addEventListener('click', runAsync('Swap language pair', () => pairCtrl.handleSwapPair()));
 
     queryAll('[data-mode]', query('#mode-chips')).forEach((btn) => {
       btn.addEventListener('click', runAsync('Switch capture mode', () => {
-        if (!isAriaDisabled(btn)) return captureCtrl.setMode(btn.dataset.mode);
+        if (!isAriaDisabled(btn)) return setMode(btn.dataset.mode);
         return undefined;
       }));
     });
@@ -458,13 +513,14 @@ export function createPopupController({
       event.target.dataset.edited = '1';
       if (store.getMode() === 'edit') {
         setLangAttr(event.target, '');
-        captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
+        scheduleEditModeMetaUpdate();
         submitCtrl.updateSubmitEnabled();
       }
     });
 
     observeHeaderLayout();
     win?.addEventListener?.('unload', () => {
+      cancelEditModeMetaUpdate();
       jobsCtrl.stopPopupPolling();
       headObserver?.disconnect?.();
       headObserver = null;
@@ -478,9 +534,9 @@ export function createPopupController({
     boot,
     bind,
     syncHeaderLayout,
-    handleSubmit: submitCtrl.handleSubmit,
+    handleSubmit,
     cycleTheme,
-    setMode: captureCtrl.setMode,
+    setMode,
     renderPairSelector: pairCtrl.renderPairSelector,
     handleBaseChange: pairCtrl.handleBaseChange,
     handleTargetChange: pairCtrl.handleTargetChange,
@@ -494,6 +550,7 @@ export function createPopupController({
 }
 
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome?.runtime?.sendMessage) {
+  installExtensionDiagnosticsSink(chrome);
   installGlobalErrorHandlers('extension-popup');
   const controller = createPopupController();
   controller.bind();

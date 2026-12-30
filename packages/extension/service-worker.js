@@ -1,5 +1,6 @@
 import { createApiClient } from './vendor/api.js';
 import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
+import { installExtensionDiagnosticsSink } from './lib/contracts.js';
 import { discoverServer, normalizeServerUrl } from './lib/server.js';
 import { submitImportAndTrack } from './lib/import-pipeline.js';
 import { createSwJobsManager, POLL_ALARM } from './lib/sw-jobs.js';
@@ -82,6 +83,7 @@ export function createServiceWorkerController({
 }
 
 if (typeof chrome !== 'undefined' && chrome?.runtime?.onMessage) {
+  installExtensionDiagnosticsSink(chrome);
   installGlobalErrorHandlers('extension-sw');
   const controller = createServiceWorkerController();
   controller.bind();

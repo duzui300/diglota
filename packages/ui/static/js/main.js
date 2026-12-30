@@ -1,7 +1,7 @@
 import { $, $$, escapeHtml, isImeComposing } from './lib/dom.js';
 import { toast } from './lib/toast.js';
 import { api } from './lib/api.js';
-import { invalidateDeckGlossary, invalidateGlossary } from './lib/glossary-cache.js';
+import { cacheSavedWord, invalidateDeckGlossary, invalidateGlossary } from './lib/glossary-cache.js';
 import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
 import { onLibraryChanged, onPairChanged, onReaderPairChanged, onVocabChanged } from './lib/events.js';
 import { hasOpenOverlay } from './lib/focus.js';
@@ -357,12 +357,7 @@ onVocabChanged((event) => {
   const detail = event?.detail || {};
   const action = detail.action || '';
   if (action === 'save') {
-    const hasReaderCacheUpdate = Boolean(
-      detail.source === 'reader'
-      || detail.entry
-      || detail.word,
-    );
-    if (detail.source === 'stats' || !hasReaderCacheUpdate) {
+    if (!cacheSavedWord(detail)) {
       invalidateDeckGlossary();
     }
   } else if (action === 'edit' || action === 'delete' || detail.scope === 'deck') {

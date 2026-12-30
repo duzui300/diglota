@@ -346,6 +346,7 @@ function createPairSwitcher(
         logWarn('import-modal', 'Failed to switch language pair during recovery', err);
         return;
       }
+      logWarn('import-modal', 'Failed to switch language pair in import modal', err, meta?.source ? { source: meta.source } : null);
       toast(err.message, 'err');
     },
     onFinally: ({ meta }) => {
@@ -470,6 +471,7 @@ async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmi
     button.classList.remove('primary');
     setAriaDisabled(button, true, { busy: false });
   } catch (err) {
+    logWarn('import-modal', 'Failed to submit lesson import', err, { mode: submitMode });
     toast(err.message, 'err');
     preflightState.submitting = false;
     resetSubmitButton();
@@ -497,6 +499,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   try {
     options = await loadImportOptions();
   } catch (err) {
+    logWarn('import-modal', 'Failed to load import options', err);
     const msg = err?.message || 'Failed to load import options.';
     $('#import-form').innerHTML = `<p class="small" role="alert" style="color:var(--bad)">${escapeHtml(msg)}</p>`;
     announce(msg, { politeness: 'assertive' });

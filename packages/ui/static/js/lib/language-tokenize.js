@@ -1,7 +1,6 @@
 import { escapeRegExp, fold } from './dom.js';
 import {
   getLanguagePair,
-  onLanguagePairChange,
   targetCode,
   ttsProfile,
 } from './language-state.js';
@@ -32,19 +31,11 @@ const DEFAULT_SPACED_SENTENCE_END = '[.!?…؟؛।॥]+["”\'’)\\]]*';
 const SENTENCE_BOUNDARY_RE = /(?<cjk>[。！？]+[」』"”'’)\]]*)|(?<latin>[.!?…؟؛।॥]+["”'’)\]]*)(?=\s+|$)/gu;
 const INITIAL_ABBREV_RE = /(?:^|[^\p{L}\p{N}_])[A-Z]\.$/u;
 
-let cachedAbbrevMatcher = undefined;
-let cachedSentenceBoundaryRe = undefined;
-let cachedTargetStopwords = null;
-let cachedSelectionMatcher = undefined;
+const targetStopwordsByPair = new WeakMap();
+const abbrevMatcherByPair = new WeakMap();
+const sentenceBoundaryReByPair = new WeakMap();
 const selectionMatcherByPair = new WeakMap();
 const segmenterCache = new Map();
-
-onLanguagePairChange(() => {
-  cachedAbbrevMatcher = undefined;
-  cachedSentenceBoundaryRe = undefined;
-  cachedTargetStopwords = null;
-  cachedSelectionMatcher = undefined;
-});
 
 function getWordSegmenter(locale) {
   if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
@@ -77,11 +68,16 @@ function buildTargetStopwordSet(pair) {
 }
 
 export function getTargetStopwordSet(pair = getLanguagePair()) {
-  const active = getLanguagePair();
-  const p = pair || active;
-  if (p !== active) return buildTargetStopwordSet(p);
-  if (cachedTargetStopwords === null) cachedTargetStopwords = buildTargetStopwordSet(active);
-  return cachedTargetStopwords;
+  const p = pair || getLanguagePair();
+  if (p && typeof p === 'object') {
+    let stop = targetStopwordsByPair.get(p);
+    if (!stop) {
+      stop = buildTargetStopwordSet(p);
+      targetStopwordsByPair.set(p, stop);
+    }
+    return stop;
+  }
+  return buildTargetStopwordSet(p);
 }
 
 function buildAbbrevMatcher(abbreviations) {
@@ -101,16 +97,15 @@ function buildAbbrevMatcher(abbreviations) {
 }
 
 function getAbbrevMatcher(pair = getLanguagePair()) {
-  const active = getLanguagePair();
-  const p = pair || active;
-  if (p === active) {
-    if (cachedAbbrevMatcher === undefined) {
-      cachedAbbrevMatcher = buildAbbrevMatcher([
-        ...(active?.base?.abbreviations || []),
-        ...(active?.target?.abbreviations || []),
-      ]);
-    }
-    return cachedAbbrevMatcher;
+  const p = pair || getLanguagePair();
+  if (p && typeof p === 'object') {
+    if (abbrevMatcherByPair.has(p)) return abbrevMatcherByPair.get(p);
+    const matcher = buildAbbrevMatcher([
+      ...(p?.base?.abbreviations || []),
+      ...(p?.target?.abbreviations || []),
+    ]);
+    abbrevMatcherByPair.set(p, matcher);
+    return matcher;
   }
   return buildAbbrevMatcher([
     ...(p?.base?.abbreviations || []),
@@ -137,13 +132,14 @@ function buildSentenceBoundaryRe(pair) {
 }
 
 function getSentenceBoundaryRe(pair = getLanguagePair()) {
-  const active = getLanguagePair();
-  const p = pair || active;
-  if (p === active) {
-    if (cachedSentenceBoundaryRe === undefined) {
-      cachedSentenceBoundaryRe = buildSentenceBoundaryRe(active);
+  const p = pair || getLanguagePair();
+  if (p && typeof p === 'object') {
+    let re = sentenceBoundaryReByPair.get(p);
+    if (!re) {
+      re = buildSentenceBoundaryRe(p);
+      sentenceBoundaryReByPair.set(p, re);
     }
-    return cachedSentenceBoundaryRe;
+    return re;
   }
   return buildSentenceBoundaryRe(p);
 }
@@ -369,14 +365,7 @@ function buildSelectionMatcher(pair) {
 }
 
 function getSelectionMatcher(pair = getLanguagePair()) {
-  const active = getLanguagePair();
-  const p = pair || active;
-  if (p === active) {
-    if (cachedSelectionMatcher === undefined) {
-      cachedSelectionMatcher = buildSelectionMatcher(active);
-    }
-    return cachedSelectionMatcher;
-  }
+  const p = pair || getLanguagePair();
   if (p && typeof p === 'object') {
     let matcher = selectionMatcherByPair.get(p);
     if (!matcher) {

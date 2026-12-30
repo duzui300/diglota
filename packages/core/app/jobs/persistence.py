@@ -101,7 +101,7 @@ class JobPersistence:
         if self._store is None:
             return
         try:
-            record = job.to_dict()
+            record = job.to_dict(include_retry_params=True)
             record.update(overrides)
             if isinstance(record.get("error"), str) and record["error"]:
                 record["error"] = self._redact_text(record["error"])

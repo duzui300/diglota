@@ -8,9 +8,18 @@
 
 import { escapeHtml } from './dom.js';
 import { compileReadingAidRegex } from './language-reading-aids.js';
-import { activeReadingAids, resolveReadingAidMeta } from './language-state.js';
+import {
+  activeReadingAids,
+  getCatalogVersion,
+  getLanguagePair,
+  resolveReadingAidMeta,
+} from './language-state.js';
 
 const inlineStripCache = new Map();
+const inlineAidByPair = new WeakMap();
+let defaultInlineAidVersion = -1;
+let defaultInlineAidPair = null;
+let defaultInlineAidValue = undefined;
 
 function inlineStripRegexForAid(aid) {
   const aidId = String(aid?.id || '').trim().toLowerCase();
@@ -34,14 +43,50 @@ export function stripInlineAid(text, patternOrAid) {
   return raw.replace(re, '');
 }
 
-export function activeInlineStripAid(pair = null) {
-  for (const rawAid of activeReadingAids(pair || undefined)) {
+function freezeInlineAid(aid) {
+  if (!aid) return null;
+  if (Array.isArray(aid.modes)) Object.freeze(aid.modes);
+  return Object.freeze(aid);
+}
+
+function computeActiveInlineStripAid(pair) {
+  for (const rawAid of activeReadingAids(pair)) {
     const aid = resolveReadingAidMeta(rawAid, rawAid.role, rawAid.lang);
     if (aid && aid.kind === 'inline' && aid.role !== 'base' && inlineStripRegexForAid(aid)) {
-      return aid;
+      return freezeInlineAid(aid);
     }
   }
   return null;
+}
+
+export function activeInlineStripAid(pair = null) {
+  const version = getCatalogVersion();
+  const active = getLanguagePair();
+  const resolved = pair || active;
+  if (!resolved || typeof resolved !== 'object') {
+    return computeActiveInlineStripAid(undefined);
+  }
+  if (resolved === active) {
+    if (
+      defaultInlineAidVersion === version
+      && defaultInlineAidPair === active
+      && defaultInlineAidValue !== undefined
+    ) {
+      return defaultInlineAidValue;
+    }
+    const value = computeActiveInlineStripAid(active);
+    defaultInlineAidVersion = version;
+    defaultInlineAidPair = active;
+    defaultInlineAidValue = value;
+    return value;
+  }
+  const cached = inlineAidByPair.get(resolved);
+  if (cached && cached.version === version) {
+    return cached.value;
+  }
+  const value = computeActiveInlineStripAid(resolved);
+  inlineAidByPair.set(resolved, { version, value });
+  return value;
 }
 
 export function buildInlineAidData(text, pair = null) {
