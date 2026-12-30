@@ -941,6 +941,77 @@ def test_bundled_lexicon_lookup_accepts_arabic_russian_and_italian_inflections()
         mgr.close()
 
 
+def test_lookup_exact_many_parity_and_no_fallback_stages(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from app.glossary.models import normalize_surface_term
+    from app.languages import get_pair
+
+    test_pairs = ("en-es", "en-ko", "en-ja", "en-zh", "en-ar", "en-ru")
+    lex_dir = ROOT / "lexicons"
+    mgr = LexiconManager(lex_dir)
+    try:
+        for pair_id in test_pairs:
+            pair = get_pair(pair_id)
+            reader = mgr.get(pair_id)
+            assert reader is not None
+            with sqlite3.connect(str(lex_dir / f"{pair_id}.db")) as conn:
+                sample_terms = [
+                    r[0] for r in conn.execute("SELECT DISTINCT term FROM entries LIMIT 40").fetchall()
+                ]
+            queries = [*sample_terms, "zzznonexistent1", "zzznonexistent2"]
+            query_surfaces = {normalize_surface_term(t) for t in queries}
+
+            full_hits = reader.lookup_many(queries, pair=pair)
+            expected_exact = {
+                normalize_surface_term(entry.term): entry
+                for entry in full_hits.values()
+                if normalize_surface_term(entry.term) in query_surfaces
+            }
+
+            # Ensure fallback stages and lemma_folded are never invoked by lookup_exact_many.
+            def _forbid(*_args, **_kwargs):
+                raise AssertionError("fallback stage must not be called by lookup_exact_many")
+
+            orig_batch_col = reader._batch_query_column
+
+            def _only_folded(column: str, remaining, hits, _orig=orig_batch_col):
+                assert column == "folded", f"unexpected column {column!r} in lookup_exact_many"
+                return _orig(column, remaining, hits)
+
+            with monkeypatch.context() as mp:
+                mp.setattr(reader, "_batch_query_column", _only_folded)
+                mp.setattr(reader, "_batch_query_proclitics", _forbid)
+                mp.setattr(reader, "_batch_query_singulars", _forbid)
+                mp.setattr(reader, "_batch_query_stems", _forbid)
+                exact_hits = mgr.lookup_exact_many(queries, pair=pair)
+
+            actual_exact = {
+                normalize_surface_term(entry.term): entry
+                for entry in exact_hits.values()
+                if normalize_surface_term(entry.term) in query_surfaces
+            }
+            assert actual_exact == expected_exact, f"exact-surface mismatch for {pair_id}"
+            assert reader.lookup_exact_many([], pair=pair) == {}
+
+        # Missing DB and SQLite error handling in LexiconManager.lookup_exact_many
+        empty_mgr = LexiconManager(tmp_path)
+        try:
+            assert empty_mgr.lookup_exact_many(["plaza"], pair=EN_ES_PAIR) == {}
+        finally:
+            empty_mgr.close()
+
+        es_reader = mgr.get("en-es")
+        assert es_reader is not None
+
+        def _raise_sqlite(*_args, **_kwargs):
+            raise sqlite3.OperationalError("simulated read error")
+
+        monkeypatch.setattr(es_reader, "lookup_exact_many", _raise_sqlite)
+        assert mgr.lookup_exact_many(["plaza"], pair=EN_ES_PAIR) == {}
+    finally:
+        mgr.close()
+
+
+
 
 
 
