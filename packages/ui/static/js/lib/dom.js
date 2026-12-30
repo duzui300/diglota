@@ -275,10 +275,55 @@ function removeDescribedBy(field, errorId) {
   }
 }
 
+function normalizeClassTokens(classes) {
+  if (!classes) return [];
+  const raw = Array.isArray(classes) ? classes : [classes];
+  return raw
+    .flatMap((item) => String(item || '').trim().split(/\s+/))
+    .filter(Boolean);
+}
+
+function addElementClasses(el, classes) {
+  const tokens = normalizeClassTokens(classes);
+  if (!el || !tokens.length) return;
+  if (el.classList && typeof el.classList.add === 'function') {
+    el.classList.add(...tokens);
+    return;
+  }
+  if (typeof el.className === 'string') {
+    const existing = el.className.trim().split(/\s+/).filter(Boolean);
+    for (const token of tokens) {
+      if (!existing.includes(token)) existing.push(token);
+    }
+    el.className = existing.join(' ');
+  }
+}
+
+function removeElementClasses(el, classes) {
+  const tokens = normalizeClassTokens(classes);
+  if (!el || !tokens.length) return;
+  if (el.classList && typeof el.classList.remove === 'function') {
+    el.classList.remove(...tokens);
+    return;
+  }
+  if (typeof el.className === 'string') {
+    const removeSet = new Set(tokens);
+    el.className = el.className
+      .trim()
+      .split(/\s+/)
+      .filter((token) => token && !removeSet.has(token))
+      .join(' ');
+  }
+}
+
 /**
  * Clear inline validation error state from a form field and its associated error element.
  */
-export function clearFieldError(field, errorEl, { hide = true, clearText = true } = {}) {
+export function clearFieldError(
+  field,
+  errorEl,
+  { hide = true, clearText = true, errorClass = '', clearClasses = null } = {},
+) {
   const errorId = errorEl && errorEl.id ? String(errorEl.id) : '';
   if (field) {
     if (typeof field.removeAttribute === 'function') {
@@ -295,6 +340,7 @@ export function clearFieldError(field, errorEl, { hide = true, clearText = true 
     fieldErrorClearers.delete(field);
   }
   if (errorEl) {
+    removeElementClasses(errorEl, clearClasses ?? errorClass);
     if (clearText) errorEl.textContent = '';
     if (hide) errorEl.hidden = true;
   }
@@ -326,11 +372,26 @@ function supportsAriaInvalid(el) {
 
 /**
  * Mark a form field invalid, link its inline error message via `aria-describedby`,
- * optionally focus the field, and automatically clear the invalid state on user input.
+ * optionally announce the error via the shared live region, optionally focus the
+ * field, and automatically clear the invalid state on user input.
  */
-export function setFieldError(field, errorEl, message, { focus = true, hideOnClear = true, clearTextOnClear = true } = {}) {
+export function setFieldError(
+  field,
+  errorEl,
+  message,
+  {
+    focus = true,
+    hideOnClear = true,
+    clearTextOnClear = true,
+    politeness = 'assertive',
+    errorClass = '',
+    clearClasses = null,
+  } = {},
+) {
   const text = String(message ?? '').trim();
+  const classesToClear = clearClasses ?? errorClass;
   if (errorEl) {
+    addElementClasses(errorEl, errorClass);
     errorEl.textContent = text;
     errorEl.hidden = false;
   }
@@ -348,7 +409,11 @@ export function setFieldError(field, errorEl, message, { focus = true, hideOnCle
     }
     if (typeof field.addEventListener === 'function') {
       const onEdit = () => {
-        clearFieldError(field, errorEl, { hide: hideOnClear, clearText: clearTextOnClear });
+        clearFieldError(field, errorEl, {
+          hide: hideOnClear,
+          clearText: clearTextOnClear,
+          clearClasses: classesToClear,
+        });
       };
       fieldErrorClearers.set(field, onEdit);
       field.addEventListener('input', onEdit);
@@ -357,6 +422,9 @@ export function setFieldError(field, errorEl, message, { focus = true, hideOnCle
     if (focus && typeof field.focus === 'function') {
       field.focus();
     }
+  }
+  if (text && politeness) {
+    announce(text, { politeness });
   }
 }
 

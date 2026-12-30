@@ -96,17 +96,17 @@ export function createOptionsController({
           input,
           statusEl,
           'Enter a valid local loopback URL such as http://127.0.0.1:8787.',
-          { hideOnClear: false },
+          { hideOnClear: false, clearClasses: 'err' },
         );
         return;
       }
-      clearFieldError(input, statusEl, { hide: false, clearText: false });
+      clearFieldError(input, statusEl, { hide: false, clearText: false, clearClasses: 'err' });
       input.value = normalized;
       await chromeApi.storage.local.set({ [STORAGE_SERVER_KEY]: normalized });
       setStatus(`Saved custom server: ${normalized}`, 'ok');
       return;
     }
-    clearFieldError(input, statusEl, { hide: false, clearText: false });
+    clearFieldError(input, statusEl, { hide: false, clearText: false, clearClasses: 'err' });
     await chromeApi.storage.local.set({ [STORAGE_SERVER_KEY]: '' });
     setStatus('Saved. Using automatic local server discovery.', 'ok');
   }
@@ -116,7 +116,7 @@ export function createOptionsController({
     const statusEl = query('#status-msg');
     const testBtn = query('#btn-test');
     const runProbe = async () => {
-      clearFieldError(input, statusEl, { hide: false, clearText: false });
+      clearFieldError(input, statusEl, { hide: false, clearText: false, clearClasses: 'err' });
       const raw = (input?.value || '').trim();
       setStatus('Checking connection…');
       if (raw) {
@@ -130,7 +130,7 @@ export function createOptionsController({
             ? formatOriginRefusedMessage(res.error)
             : (res.error || 'Could not reach Diglota at that address.');
           if (statusEl) statusEl.className = 'status err';
-          setFieldError(input, statusEl, message, { hideOnClear: false });
+          setFieldError(input, statusEl, message, { hideOnClear: false, clearClasses: 'err' });
         }
         return;
       }
@@ -155,14 +155,17 @@ export function createOptionsController({
   async function handleReset() {
     const input = query('#server-url');
     if (input) input.value = '';
-    clearFieldError(input, query('#status-msg'), { hide: false, clearText: false });
+    clearFieldError(input, query('#status-msg'), { hide: false, clearText: false, clearClasses: 'err' });
     await chromeApi.storage.local.set({ [STORAGE_SERVER_KEY]: '' });
     setStatus('Reset to automatic discovery.', 'ok');
   }
 
   async function handleCopyId() {
     const id = resolveExtensionId(chromeApi);
-    if (!id) return;
+    if (!id) {
+      setStatus('Extension ID is unavailable in this browser context.', 'err', '#copy-status-msg');
+      return;
+    }
     try {
       await nav.clipboard.writeText(id);
       setStatus('Copied extension ID to clipboard.', 'ok', '#copy-status-msg');

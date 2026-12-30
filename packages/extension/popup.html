@@ -16,7 +16,7 @@
       <h1 class="brand-name">Diglota</h1>
     </div>
     <div class="head-right">
-      <span class="status-pill" id="status-pill" role="status" title="Connection status">
+      <span class="status-pill" id="status-pill" title="Connection status">
         <span class="status-dot" id="status-dot" aria-hidden="true"></span>
         <span class="sr-only" id="status-sr"></span>
         <span id="status-text">Connecting…</span>
@@ -27,7 +27,7 @@
   </header>
 
   <main class="main" id="main">
-    <section class="card notice" id="offline-panel" hidden>
+    <section class="card notice" id="offline-panel" aria-labelledby="offline-title" hidden>
       <h2 class="card-title" id="offline-title">Diglota is not running</h2>
       <p class="small muted" id="offline-desc">Start the Diglota web server or Windows desktop app on this machine, then retry.</p>
       <div class="row">
@@ -36,19 +36,20 @@
       </div>
     </section>
 
-    <section class="card warn-card" id="llm-warning" hidden>
+    <section class="card warn-card" id="llm-warning" aria-labelledby="llm-warning-title" hidden>
       <div class="warn-body">
-        <strong>Connect an AI model to weave pages</strong>
+        <h2 class="card-title warn-title" id="llm-warning-title">Connect an AI model to weave pages</h2>
         <p class="small muted">Diglota is connected, but no weaving model is configured yet.</p>
       </div>
       <button type="button" class="btn sm" id="btn-open-app-settings">Open Diglota</button>
     </section>
 
-    <section class="card" id="capture-section" hidden>
+    <section class="card" id="capture-section" aria-labelledby="capture-heading" hidden>
+      <h2 class="sr-only" id="capture-heading">Capture content</h2>
       <div class="section-head">
         <div class="chips" id="mode-chips" role="group" aria-label="Capture mode">
           <button type="button" class="choice sm active" data-mode="page" aria-pressed="true">Whole page</button>
-          <button type="button" class="choice sm" data-mode="selection" aria-pressed="false" disabled>Selection</button>
+          <button type="button" class="choice sm" data-mode="selection" aria-pressed="false" aria-disabled="true">Selection</button>
           <button type="button" class="choice sm" data-mode="edit" aria-pressed="false">Edit text</button>
         </div>
         <p class="small muted" id="selection-hint" hidden></p>
@@ -88,7 +89,8 @@
       </div>
     </section>
 
-    <section class="card" id="weave-section" hidden>
+    <section class="card" id="weave-section" aria-labelledby="weave-heading" hidden>
+      <h2 class="sr-only" id="weave-heading">Weave options</h2>
       <div class="pair-row" id="clip-pair-row" role="group" aria-label="Language pair" hidden>
         <span class="pair-row-label" id="clip-pair-label">Pair</span>
         <div class="pair-pickers">
@@ -104,13 +106,13 @@
       <p class="small error-inline" id="submit-error" hidden></p>
     </section>
 
-    <section class="card" id="jobs-section" hidden>
+    <section class="card" id="jobs-section" aria-labelledby="jobs-heading" hidden>
       <div class="jobs-head">
-        <h2 class="card-title">Weaving jobs</h2>
+        <h2 class="card-title" id="jobs-heading">Weaving jobs</h2>
         <button type="button" class="btn ghost xs" id="btn-open-library">Open library</button>
       </div>
       <p class="small error-inline" id="jobs-error" hidden></p>
-      <div class="jobs-list" id="jobs-list"></div>
+      <ul class="jobs-list" id="jobs-list"></ul>
     </section>
   </main>
 

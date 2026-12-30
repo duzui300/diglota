@@ -1,4 +1,5 @@
 import { escapeHtml } from './dom.js';
+import { setLangAttr } from './text-utils.js';
 
 export const JOB_STATUS = {
   running: 'Weaving…',
@@ -148,13 +149,15 @@ function renderJobBodyAndRecovery(job, { cleanedTitle, ariaTitle, pct, targetLab
 
 export function renderJobCardHtml(
   job,
-  { targetLabel = 'target language', openLabel = 'Read it', showDismiss = true, showRecovery = true } = {},
+  { targetLabel = 'target language', openLabel = 'Read it', showDismiss = true, showRecovery = true, titleLang = '' } = {},
 ) {
   const pct = computeJobPercent(job);
   const running = job.status === 'running' || job.status === 'queued';
   const slug = job.result && job.result.slug;
   const cleanedTitle = cleanJobTitle(job.title).trim();
   const ariaTitle = cleanedTitle || 'this job';
+  const resolvedLang = setLangAttr(null, titleLang || job?.title_lang || job?.lang || job?.source_lang || '');
+  const langAttr = resolvedLang ? ` lang="${escapeHtml(resolvedLang)}"` : '';
 
   const { body, recoveryHtml } = renderJobBodyAndRecovery(job, {
     cleanedTitle,
@@ -170,9 +173,9 @@ export function renderJobCardHtml(
       ? `<button type="button" class="icon-btn" data-job-dismiss="${escapeHtml(job.id)}" title="Dismiss ${escapeHtml(ariaTitle)}" aria-label="Dismiss ${escapeHtml(ariaTitle)}">×</button>`
       : '');
 
-  return `<div class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}" data-job-status="${escapeHtml(job.status)}">
+  return `<li class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}" data-job-status="${escapeHtml(job.status)}">
     <div class="job-head">
-      <span class="job-title" dir="auto" title="${escapeHtml(cleanedTitle)}"><bdi>${escapeHtml(cleanedTitle.slice(0, 90))}</bdi></span>
+      <h3 class="job-title" dir="auto"${langAttr}><bdi>${escapeHtml(cleanedTitle)}</bdi></h3>
       <span class="spacer"></span>
       <span class="job-kind ${escapeHtml(job.status)}">${escapeHtml(JOB_STATUS[job.status] || job.status)}</span>
       ${actionButton}
@@ -183,7 +186,7 @@ export function renderJobCardHtml(
       <button type="button" class="btn primary sm" data-job-open="${escapeHtml(slug)}" aria-label="${escapeHtml(openLabel)}: ${escapeHtml(ariaTitle)}">${escapeHtml(openLabel)}</button>
       <span class="small muted" data-job-elapsed>${elapsedText(job.elapsed)}</span></div>`
       : `<div class="small muted" style="margin-top:4px" data-job-elapsed>${elapsedText(job.elapsed)}</div>`}
-  </div>`;
+  </li>`;
 }
 
 export function patchActiveJobCard(cardNode, job) {

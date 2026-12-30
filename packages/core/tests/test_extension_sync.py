@@ -1565,8 +1565,9 @@ globalThis.fetch = async (url, init) => {
 await importLocal('packages/extension/popup.js');
 await new Promise((r) => setTimeout(r, 40));
 
-// Short selection (<120 words) must disable Selection mode and stay on Page mode
-assert.equal(modeSel.disabled, true);
+// Short selection (<120 words) must aria-disable Selection mode (preserving focus) and stay on Page mode
+assert.equal(modeSel.getAttribute('aria-disabled'), 'true');
+assert.equal(modeSel.disabled, false);
 assert.equal(modePage.classList.contains('active'), true);
 
 // Theme button aria-label must match visible theme label

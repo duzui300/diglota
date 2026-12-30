@@ -5,6 +5,7 @@
 
 import { $, $$, syncToggleGroup } from '../vendor/dom.js';
 import { logWarn } from '../vendor/diag.js';
+import { setLangAttr } from '../vendor/text-utils.js';
 import { TRUNCATION_WARNINGS, capTextWithMeta } from './payload.js';
 import { DEFAULT_SUBMIT_LABEL, isFocusLost, isFocusWithin } from './contracts.js';
 import { ensurePopupStore, POPUP_EVENTS } from './popup-store.js';
@@ -143,6 +144,8 @@ export function createPopupCaptureController({
     view.clearExcerpt();
     const textarea = query('#clip-text');
     seedEditTextarea(textarea);
+    const detectedLang = !textarea?.dataset?.edited ? store.getInspect()?.lang : '';
+    setLangAttr(textarea, detectedLang);
     showCaptureReady();
     updateEditModeMeta(textarea?.value || '');
     notifyCaptureStateChange({ inspect: null, updateMismatch: true });
@@ -154,10 +157,12 @@ export function createPopupCaptureController({
     const titleInput = query('#clip-title');
     if (titleInput && !titleInput.dataset?.edited) {
       titleInput.value = inspected.title || capture.title || '';
+      setLangAttr(titleInput, inspected.lang);
     }
     const textarea = query('#clip-text');
     if (textarea && inspected.plain_text && !textarea.dataset?.edited) {
       textarea.value = inspected.plain_text;
+      setLangAttr(textarea, inspected.lang);
     }
     renderInspectMeta(inspected, capture.url, extraWarnings);
     showCaptureReady();
