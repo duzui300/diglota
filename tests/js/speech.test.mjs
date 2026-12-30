@@ -44,6 +44,7 @@ class FakeEl {
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
+  removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(evt, fn) { (this._listeners[evt] ||= []).push(fn); }
   dispatchEvent(evt) {
     const type = typeof evt === 'string' ? evt : evt?.type;
@@ -4671,8 +4672,7 @@ describe('Wave 49A: unified loading state for all neural TTS providers', () => {
     neural.preloadBrowserNeuralModel().catch(() => {});
     await new Promise((r) => setTimeout(r, 15));
 
-    let resolveFetch = null;
-    let rejectFetch = null;
+    const pendingFetches = [];
     let aborted = false;
     let fetchMode = 'manual';
     let lastAudio = null;
@@ -4682,14 +4682,19 @@ describe('Wave 49A: unified loading state for all neural TTS providers', () => {
         if (fetchMode === 'fail') {
           return Promise.resolve({ ok: false, status: 500, headers: new Headers(), text: async () => 'err' });
         }
+        let text = '';
+        try { text = JSON.parse(opts.body || '{}').text || ''; } catch {}
         return new Promise((resolve, reject) => {
-          resolveFetch = () => resolve({
-            ok: true,
-            status: 200,
-            headers: new Headers({ 'content-type': 'audio/mpeg' }),
-            blob: async () => new Blob(['audio']),
+          pendingFetches.push({
+            text,
+            resolve: () => resolve({
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'content-type': 'audio/mpeg' }),
+              blob: async () => new Blob(['audio']),
+            }),
+            reject,
           });
-          rejectFetch = reject;
           opts.signal?.addEventListener('abort', () => {
             aborted = true;
             reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
@@ -4739,8 +4744,10 @@ describe('Wave 49A: unified loading state for all neural TTS providers', () => {
       assert.equal(prevBtn.getAttribute('aria-disabled'), 'true');
       assert.equal(nextBtn.getAttribute('aria-disabled'), 'true');
 
-      // Resolving fetch transitions to playing and clears loading UI
-      resolveFetch();
+      // Resolving the active sentence fetch transitions to playing and clears loading UI
+      const s1Fetch = pendingFetches.find((f) => f.text === 'Hola mundo');
+      assert.ok(s1Fetch, 'expected active /api/tts/speak request for first sentence');
+      s1Fetch.resolve();
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(readerMod.reader.state, 'playing');
       assert.equal(headerBtn.textContent, 'Pause');
@@ -4780,7 +4787,6 @@ describe('Wave 49A: unified loading state for all neural TTS providers', () => {
       assert.ok(synthState.spoken.length >= 1);
       readerMod.stopReading({ announceStatus: false });
       await pFallback;
-      void rejectFetch;
       void lastAudio;
     } finally {
       readerMod.stopReading({ announceStatus: false });
