@@ -251,17 +251,17 @@ function wireRailAndActions(slug, pair) {
     let saved = false;
     runFocusPreservingAction(button, async () => {
       const term = button.dataset.saveTerm;
-      const gloss = button.dataset.saveGloss || null;
-      const reading = button.dataset.saveReading || null;
-      const hanja = button.dataset.saveHanja || null;
+      const focusMeta = {
+        gloss: button.dataset.saveGloss || null,
+        reading: button.dataset.saveReading || null,
+        hanja: button.dataset.saveHanja || null,
+      };
       const res = await saveWordToDeck({
         term,
-        gloss,
-        reading,
-        hanja,
+        ...focusMeta,
         article_slug: slug,
       }, {
-        detail: term ? { term, lemma: term, word: term, gloss, reading, hanja, stage: 'new', source: 'reader' } : null,
+        detail: term ? { term, lemma: term, word: term, ...focusMeta, stage: 'new', source: 'reader' } : null,
         onApplied: (detail) => applySavedWordToProse(detail),
         onSaved: () => applyFocusSaveButtonState(button, term, true),
         formatToast: (result) => `Saved “${term}”. Your deck now holds ${result.total} words.`,
