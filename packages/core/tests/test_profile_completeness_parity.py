@@ -80,27 +80,45 @@ def test_every_directed_profile_pair_has_compiled_sqlite_lexicon() -> None:
     expected_pairs = [f"{base}-{target}" for base in codes for target in codes if base != target]
     assert len(expected_pairs) == len(codes) * (len(codes) - 1)
 
-    for pair_id in expected_pairs:
-        db_path = LEXICONS_DIR / f"{pair_id}.db"
-        assert db_path.is_file(), f"Missing compiled lexicon DB for {pair_id}: {db_path}"
-        with sqlite3.connect(str(db_path)) as conn:
-            ver_row = conn.execute(
-                "SELECT value FROM meta WHERE key = 'schema_version'"
-            ).fetchone()
-            assert ver_row is not None and ver_row[0] == "2", (
-                f"{pair_id}.db expected schema_version=2, got {ver_row}"
-            )
-            count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-            assert count >= 500, f"{pair_id}.db has only {count} entries (expected >= 500)"
+    pivot_path = LEXICONS_DIR / "pivot.db"
+    assert pivot_path.is_file(), f"Missing unified concept-pivot lexicon DB: {pivot_path}"
+    with sqlite3.connect(str(pivot_path)) as conn:
+        ver_row = conn.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+        assert ver_row is not None and ver_row[0] == "3", (
+            f"pivot.db expected schema_version=3, got {ver_row}"
+        )
+        for code in codes:
+            count = conn.execute(f"SELECT COUNT(*) FROM terms_{code}").fetchone()[0]
+            assert count >= 500, f"pivot.db terms_{code} has only {count} entries (expected >= 500)"
+
+    mgr = LexiconManager(LEXICONS_DIR)
+    try:
+        for pair_id in expected_pairs:
+            assert mgr.get(pair_id) is not None, f"LexiconManager could not resolve {pair_id}"
+    finally:
+        mgr.close()
 
 
 def test_every_builtin_profile_has_native_starter_presets() -> None:
     js_source = STARTER_PRESETS_JS_PATH.read_text(encoding="utf-8")
-    preset_codes = _extract_starter_preset_base_codes(js_source)
-    missing = sorted(profile.code for profile in BUILTIN_PROFILES if profile.code not in preset_codes)
-    assert not missing, (
-        f"STARTER_PRESETS_BY_BASE in starter-presets.js is missing native base presets for: {missing}"
+    assert "STARTER_PRESETS_BY_BASE" not in js_source, (
+        "starter-presets.js must not hardcode STARTER_PRESETS_BY_BASE"
     )
+    assert "FALLBACK_STARTER_PAIR_IDS" not in js_source, (
+        "starter-presets.js must not hardcode FALLBACK_STARTER_PAIR_IDS"
+    )
+    for profile in BUILTIN_PROFILES:
+        presets = profile.starter_presets
+        assert len(presets) >= 3, (
+            f"Profile {profile.code!r} must define at least 3 native starter_presets"
+        )
+        levels = {item["level"] for item in presets}
+        assert REQUIRED_STARTER_LEVELS.issubset(levels), (
+            f"Profile {profile.code!r} starter_presets missing CEFR levels: "
+            f"{sorted(REQUIRED_STARTER_LEVELS - levels)}"
+        )
 
 
 def test_every_non_english_profile_has_bidirectional_a1_to_b1_starter_corpus() -> None:

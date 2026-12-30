@@ -7,6 +7,8 @@ from ..morphology import (
     DEFAULT_LATIN_PLURAL_RULES,
     LexiconMorphologyRules,
 )
+from ..phonetics.de import german_to_ipa
+from ..phonetics.de_notes import german_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 DE_ACCENTS = frozenset("äöüßÄÖÜ")
@@ -323,4 +325,57 @@ DE_PROFILE = LanguageProfile(
     explain_headings=("Bedeutung", "Grammatik", "Achtung"),
     byline_prefix="Von ",
     fallback_vocab_example="Suche **{term}** in der Lektion und lies es im Kontext.",
+    tts_sample_sentence="Hallo, dies ist eine Stimmprobe für dein zweisprachiges Lesen.",
+    detect_strong_words=frozenset({
+        "der", "die", "das", "und", "den", "dem", "ein", "eine", "einer", "einem",
+        "einen", "eines", "ist", "sind", "war", "waren", "wird", "werden", "wurde",
+        "wurden", "nicht", "auch", "sich", "mit", "auf", "für", "von", "aus",
+        "bei", "nach", "über", "unter", "durch", "gegen", "ohne", "oder", "aber",
+        "wenn", "dass", "weil", "wie", "noch", "nur", "schon", "mehr", "sehr",
+        "kann", "können", "hat", "haben", "hatte", "sein", "seine", "seiner",
+        "ihre", "ihrer", "dieser", "diese", "dieses", "zum", "zur", "vom", "beim",
+        "wir", "sie", "ich", "man", "als", "bis", "im", "am", "um",
+    }),
+    detect_common_words=frozenset({"in", "zu", "es", "er", "so", "an", "des", "da", "ob", "wo", "ab"}),
+    detect_diacritic_weights={"ß": 2.5, "ä": 0.9, "ö": 0.9, "ü": 0.7},
+    ipa_transcriber=german_to_ipa,
+    pronunciation_noter=german_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "de-a1-bakery",
+            "level": "A1",
+            "title": "Frisches Brot am Morgen",
+            "summary": "A simple morning visit to the corner bakery.",
+            "text": (
+                "Jeden Morgen gehe ich kurz nach sieben Uhr zur kleinen Bäckerei an der Ecke. "
+                "Schon vor der Tür riecht es nach warmem Brot und frischem Kaffee.\n\n"
+                "Ich kaufe zwei Brötchen und ein Stück Apfelkuchen für später. "
+                "Die Bäckerin grüßt freundlich und wünscht allen Kunden einen guten Start in den Tag."
+            ),
+        },
+        {
+            "id": "de-a2-tram",
+            "level": "A2",
+            "title": "Die Abendbahn im Regen",
+            "summary": "Riding the tram home through a rainy evening.",
+            "text": (
+                "Als am späten Nachmittag der Regen einsetzte, füllte sich die Haltestelle schnell mit bunten Schirmen. "
+                "Ich stieg in die Straßenbahn ein und fand einen Platz direkt am Fenster.\n\n"
+                "Draußen spiegelten sich die Lichter der Geschäfte auf dem nassen Pflaster. "
+                "Während die Bahn ruhig durch die Nebenstraßen fuhr, konnte ich endlich tief durchatmen und den Tag hinter mir lassen."
+            ),
+        },
+        {
+            "id": "de-b1-solar",
+            "level": "B1",
+            "title": "Warum kleine Nachbarschaftsprojekte wirken",
+            "summary": "A short essay on local community energy initiatives.",
+            "text": (
+                "Große Veränderungen wirken oft abstrakt, solange sie nur in Berichten vorkommen. "
+                "Wenn jedoch mehrere Haushalte einer Straße gemeinsam ein Dach für Solarenergie nutzen oder einen Hof begrünen, wird der Nutzen unmittelbar sichtbar.\n\n"
+                "Solche Projekte sparen nicht nur Strom und Kosten, sondern bringen auch Menschen ins Gespräch, die sonst kaum Zeit füreinander finden. "
+                "Genau diese greifbare Erfahrung motiviert viele Viertel zum Nachahmen."
+            ),
+        },
+    ),
 )

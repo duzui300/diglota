@@ -432,16 +432,16 @@ def test_all_110_compiled_lexicons_open_with_entries() -> None:
             if b.code != t.code
         ]
         assert len(expected_pairs) == 110
-        total_bytes = 0
+        pivot_path = lexicons_dir / "pivot.db"
+        assert pivot_path.is_file(), f"missing unified pivot lexicon {pivot_path}"
+        total_bytes = pivot_path.stat().st_size
+        with sqlite3.connect(str(pivot_path)) as conn:
+            for profile in BUILTIN_PROFILES:
+                count = conn.execute(f"SELECT COUNT(*) FROM terms_{profile.code}").fetchone()[0]
+                assert count >= 500, f"pivot.db terms_{profile.code} has only {count} entries (expected >= 500)"
         for pid in expected_pairs:
-            db_path = lexicons_dir / f"{pid}.db"
-            assert db_path.is_file(), f"missing compiled lexicon {db_path}"
-            total_bytes += db_path.stat().st_size
             lex = mgr.get(pid)
             assert lex is not None, f"{pid} lexicon unavailable"
-            with sqlite3.connect(str(db_path)) as conn:
-                count = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-            assert count >= 500, f"{pid} lexicon has only {count} entries (expected >= 500)"
         assert total_bytes < 25 * 1024 * 1024, f"lexicons size {total_bytes} exceeds 25 MB"
 
         # Spot-check curated, reverse, and English-pivot lookups across all 11 languages
@@ -517,12 +517,13 @@ def test_lexicon_v2_reading_aids_and_v1_backward_compatibility(tmp_path: Path) -
     finally:
         legacy_lex.close()
 
-    # 2. All 110 bundled lexicons are schema v2 and expose populated reading aids
+    # 2. Bundled pivot lexicon is schema v3 and exposes populated reading aids
     lexicons_dir = ROOT / "lexicons"
-    for db_path in sorted(lexicons_dir.glob("*.db")):
-        with sqlite3.connect(str(db_path)) as c:
-            ver = c.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-            assert ver is not None and ver[0] == "2", f"{db_path.name} expected schema_version=2, got {ver}"
+    pivot_path = lexicons_dir / "pivot.db"
+    assert pivot_path.is_file()
+    with sqlite3.connect(str(pivot_path)) as c:
+        ver = c.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        assert ver is not None and ver[0] == "3", f"{pivot_path.name} expected schema_version=3, got {ver}"
 
     mgr = LexiconManager(lexicons_dir)
     try:
@@ -953,9 +954,12 @@ def test_lookup_exact_many_parity_and_no_fallback_stages(monkeypatch: pytest.Mon
             pair = get_pair(pair_id)
             reader = mgr.get(pair_id)
             assert reader is not None
-            with sqlite3.connect(str(lex_dir / f"{pair_id}.db")) as conn:
+            with sqlite3.connect(str(lex_dir / "pivot.db")) as conn:
                 sample_terms = [
-                    r[0] for r in conn.execute("SELECT DISTINCT term FROM entries LIMIT 40").fetchall()
+                    r[0]
+                    for r in conn.execute(
+                        f"SELECT DISTINCT term FROM terms_{pair.target.code} LIMIT 40"
+                    ).fetchall()
                 ]
             queries = [*sample_terms, "zzznonexistent1", "zzznonexistent2"]
             query_surfaces = {normalize_surface_term(t) for t in queries}

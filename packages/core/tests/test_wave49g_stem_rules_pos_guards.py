@@ -111,8 +111,7 @@ def test_arabic_proclitics_imperfectives_duals_and_paradigm_hit_rate() -> None:
         "كتابان", "مدرستان", "طالبان", "معلمان",
         "يكون", "تكون", "يقول", "تقول",
     ]
-    lex = PairLexicon(LEXICONS_DIR / "en-ar.db")
-    try:
+    with _open_lex("en-ar") as lex:
         hits = lex.lookup_many(paradigm, pair=EN_AR_PAIR)
         matched = sum(1 for w in paradigm if f"w:{AR_PROFILE.fold(w)}" in hits)
         assert matched / len(paradigm) >= 0.85, f"Arabic paradigm hit rate {matched}/{len(paradigm)} < 85%"
@@ -121,8 +120,6 @@ def test_arabic_proclitics_imperfectives_duals_and_paradigm_hit_rate() -> None:
         assert AR_PROFILE.fold(hits[f"w:{AR_PROFILE.fold('وبهدوء')}"].term) == "هدوء"
         assert AR_PROFILE.fold(hits[f"w:{AR_PROFILE.fold('كتابان')}"].term) == "كتاب"
         assert AR_PROFILE.fold(hits[f"w:{AR_PROFILE.fold('مدرستان')}"].term) == "مدرسة"
-    finally:
-        lex.close()
 
 
 def test_german_past_participles_and_preservation_guards() -> None:
@@ -138,8 +135,7 @@ def test_german_past_participles_and_preservation_guards() -> None:
     assert DE_PROFILE.stem("gut") == "gut"
     assert DE_PROFILE.stem("Gesicht") == "gesicht"
 
-    lex = PairLexicon(LEXICONS_DIR / "en-de.db")
-    try:
+    with _open_lex("en-de") as lex:
         participles = {
             "gemacht": "machen",
             "gesagt": "sagen",
@@ -150,10 +146,8 @@ def test_german_past_participles_and_preservation_guards() -> None:
         hits = lex.lookup_many(participles.keys(), pair=EN_DE_PAIR)
         for form, expected_lemma in participles.items():
             entry = hits.get(f"w:{DE_PROFILE.fold(form)}")
-            assert entry is not None, f"en-de.db missed {form!r}"
+            assert entry is not None, f"en-de missed {form!r}"
             assert entry.lemma == expected_lemma
-    finally:
-        lex.close()
 
 
 def test_french_spanish_and_portuguese_irregulars_modals_and_plurals() -> None:
@@ -161,35 +155,28 @@ def test_french_spanish_and_portuguese_irregulars_modals_and_plurals() -> None:
     assert FR_PROFILE.stem("est") == FR_PROFILE.stem("c'est") == FR_PROFILE.stem("n'est") == "etr"
     assert FR_PROFILE.stem("ai") == "avo"
     assert FR_PROFILE.stem("va") == "all"
-    fr_lex = PairLexicon(LEXICONS_DIR / "en-fr.db")
-    try:
+    with _open_lex("en-fr") as fr_lex:
         fr_hits = fr_lex.lookup_many(["est", "c'est", "n'est", "ai", "va", "peut", "peuvent"], pair=EN_FR_PAIR)
         for form in ("est", "c'est", "n'est", "ai", "va", "peut", "peuvent"):
-            assert f"w:{FR_PROFILE.fold(form)}" in fr_hits, f"en-fr.db missed {form!r}"
+            assert f"w:{FR_PROFILE.fold(form)}" in fr_hits, f"en-fr missed {form!r}"
         assert fr_hits["w:peut"].lemma == "pouvoir"
         assert fr_hits["w:peut"].pos == "verb"
         assert fr_hits["w:peuvent"].lemma == "pouvoir"
-    finally:
-        fr_lex.close()
 
     # Spanish irregulars
     assert ES_PROFILE.stem("es") == ES_PROFILE.stem("siendo") == ES_PROFILE.stem("son") == "ser"
     assert ES_PROFILE.stem("va") == ES_PROFILE.stem("van") == "ir"
-    es_lex = PairLexicon(LEXICONS_DIR / "en-es.db")
-    try:
+    with _open_lex("en-es") as es_lex:
         es_hits = es_lex.lookup_many(["es", "siendo", "son", "va", "van"], pair=EN_ES_PAIR)
         for form, expected in (("es", "ser"), ("siendo", "ser"), ("son", "ser"), ("va", "ir"), ("van", "ir")):
             entry = es_hits.get(f"w:{ES_PROFILE.fold(form)}")
             assert entry is not None and entry.lemma == expected
-    finally:
-        es_lex.close()
 
     # Portuguese plurals & modal verb poder
     assert _stem_pos_compatible("jornais", "jornal", "noun", PT_PROFILE) is True
     assert _stem_pos_compatible("locais", "local", "adj", PT_PROFILE) is True
     assert _stem_pos_compatible("corações", "coração", "noun", PT_PROFILE) is True
-    pt_lex = PairLexicon(LEXICONS_DIR / "en-pt.db")
-    try:
+    with _open_lex("en-pt") as pt_lex:
         pt_hits = pt_lex.lookup_many(["jornais", "locais", "corações", "pode", "podem"], pair=EN_PT_PAIR)
         assert pt_hits["w:jornais"].lemma == "jornal"
         assert pt_hits["w:locais"].lemma == "local"
@@ -197,8 +184,6 @@ def test_french_spanish_and_portuguese_irregulars_modals_and_plurals() -> None:
         assert pt_hits["w:pode"].lemma == "poder"
         assert pt_hits["w:pode"].pos == "verb"
         assert pt_hits["w:podem"].lemma == "poder"
-    finally:
-        pt_lex.close()
 
 
 def test_cross_pos_stem_collisions_blocked() -> None:
@@ -213,9 +198,9 @@ def test_cross_pos_stem_collisions_blocked() -> None:
     assert _stem_pos_compatible("食べない", "食べ物", "noun", JA_PROFILE) is False
     assert _stem_pos_compatible("食べました", "食べる", "verb", JA_PROFILE) is True
 
-    # End-to-end PairLexicon.lookup_many checks
+    # End-to-end lexicon lookup_many checks
     es_en = get_pair("es-en")
-    with PairLexicon(LEXICONS_DIR / "es-en.db") if hasattr(PairLexicon, "__enter__") else _open_lex("es-en") as lex:
+    with _open_lex("es-en") as lex:
         assert "w:not" not in lex.lookup_many(["not"], pair=es_en)
 
     with _open_lex("en-pt") as lex:
@@ -235,13 +220,18 @@ def test_cross_pos_stem_collisions_blocked() -> None:
 
 class _open_lex:
     def __init__(self, pair_id: str) -> None:
-        self._lex = PairLexicon(LEXICONS_DIR / f"{pair_id}.db")
+        from app.lexicon import LexiconManager
+
+        self._mgr = LexiconManager(LEXICONS_DIR)
+        reader = self._mgr.get(pair_id)
+        assert reader is not None, f"missing lexicon reader for {pair_id}"
+        self._lex = reader
 
     def __enter__(self) -> PairLexicon:
         return self._lex
 
     def __exit__(self, *_args: object) -> None:
-        self._lex.close()
+        self._mgr.close()
 
 
 def test_python_and_node_parity_for_wave49g_rules() -> None:

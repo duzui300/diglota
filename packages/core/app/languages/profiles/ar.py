@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..phonetics.ar import arabic_to_ipa
+from ..phonetics.ar_notes import arabic_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 # Arabic letters (base + alef forms) with optional combining harakat/tashkeel marks
@@ -200,4 +202,46 @@ AR_PROFILE = LanguageProfile(
     explain_headings=("المعنى", "القواعد", "انتبه"),
     byline_prefix="بقلم ",
     fallback_vocab_example="ابحث عن **{term}** في الدرس واقرأه في السياق.",
+    tts_sample_sentence="مرحبًا، هذه عينة صوتية لجلسة القراءة ثنائية اللغة.",
+    detect_exclude_chars=frozenset("پچژگٹڈڑںےھکگی"),
+    ipa_transcriber=arabic_to_ipa,
+    pronunciation_noter=arabic_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "ar-a1-makhbaz",
+            "level": "A1",
+            "title": "خبز دافئ في مخبز الحي",
+            "summary": "A calm morning visit to the neighborhood bakery in Arabic.",
+            "text": (
+                "في كل صباح أمشي في الشارع الهادئ إلى المخبز الصغير عند الزاوية قبل أن تزدحم المدينة. "
+                "يفتح الخباز الباب مبكرا وتنتشر رائحة الخبز الطازج في الهواء البارد.\n\n"
+                "أشتري رغيفا دافئا وكوبا من الشاي، ثم أجلس دقائق قليلة قرب النافذة وأحيي الجيران. "
+                "إنها بداية بسيطة تجعل اليوم أكثر هدوءا وصفاء."
+            ),
+        },
+        {
+            "id": "ar-a2-mahatta",
+            "level": "A2",
+            "title": "قطار المساء تحت المطر",
+            "summary": "Waiting for the evening train on a rainy platform in Arabic.",
+            "text": (
+                "عندما بدأ المطر يتساقط فوق المحطة في المساء، امتلأ الرصيف بالمظلات الداكنة والخطوات السريعة. "
+                "صعدت إلى القطار الهادئ ووجدت مقعدا فارغا بجانب النافذة.\n\n"
+                "كانت أضواء المتاجر تنعكس على الشوارع المبللة بينما يبتعد القطار ببطء عن وسط المدينة. "
+                "حول صوت السكة المنتظم رحلة العودة اليومية إلى استراحة مريحة."
+            ),
+        },
+        {
+            "id": "ar-b1-suq",
+            "level": "B1",
+            "title": "لماذا تبقى أسواق الأحياء نابضة بالحياة",
+            "summary": "A short essay on why neighborhood markets remain vital.",
+            "text": (
+                "رغم سهولة طلب معظم الاحتياجات اليومية عبر الهاتف خلال دقائق، تحافظ أسواق الأحياء على حضور يصعب تعويضه. "
+                "لا يزور الناس هذه الأسواق لاختيار الفاكهة الموسمية فحسب، بل للحفاظ على شبكة يومية من التحيات السريعة والنصائح الصادقة.\n\n"
+                "يتذكر البائعون ما تفضله كل أسرة ويخبرون الجيران حين يصل محصول جديد مميز. "
+                "هذه الثقة المتراكمة تحول التسوق المعتاد إلى جزء حي من حياة المجتمع."
+            ),
+        },
+    ),
 )

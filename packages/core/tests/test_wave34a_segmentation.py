@@ -392,12 +392,12 @@ def test_en_fr_and_fr_en_cognate_suffixes_score_neutral() -> None:
 
 
 def test_en_fr_lexicon_tion_and_ment_lemmas_score_neutral() -> None:
-    lexicon_path = Path(__file__).resolve().parents[3] / "lexicons" / "fr-en.db"
+    lexicon_path = Path(__file__).resolve().parents[3] / "lexicons" / "pivot.db"
     assert lexicon_path.is_file(), f"Missing lexicon: {lexicon_path}"
 
-    conn = sqlite3.connect(lexicon_path)
+    conn = sqlite3.connect(f"file:{lexicon_path}?mode=ro", uri=True)
     try:
-        rows = conn.execute("SELECT DISTINCT lemma FROM entries").fetchall()
+        rows = conn.execute("SELECT DISTINCT lemma FROM terms_en").fetchall()
     finally:
         conn.close()
 

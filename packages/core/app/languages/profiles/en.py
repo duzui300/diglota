@@ -10,6 +10,8 @@ from ..morphology import (
     StemTailPair,
     VerbInflectionGuard,
 )
+from ..phonetics.en import english_to_ipa
+from ..phonetics.en_notes import english_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 EN_WORD_PATTERN = r"[A-Za-z]+(?:['’][A-Za-z]+)*"
@@ -319,4 +321,56 @@ EN_PROFILE = LanguageProfile(
     explain_headings=("Means", "Grammar", "Watch out"),
     byline_prefix="By ",
     fallback_vocab_example="Search the lesson for **{term}** and read it in place.",
+    kokoro_default_voice="af_heart",
+    kokoro_voice_prefixes=("af_", "am_", "bf_", "bm_"),
+    tts_sample_sentence="Hello, this is a voice sample for your bilingual reading session.",
+    detect_strong_words=frozenset({
+        "the", "and", "that", "for", "with", "this", "from", "have", "are", "was",
+        "were", "been", "will", "would", "which", "their", "about", "into", "they",
+        "not", "but", "you", "your", "can", "has", "had", "its", "our", "more",
+        "than", "when", "what", "who", "all", "also", "only", "other", "such",
+        "these", "those", "because", "through", "between", "during", "without",
+        "however", "while", "where", "there", "here", "after", "before", "could",
+        "should", "each", "many", "most", "some", "them", "then", "does", "did",
+    }),
+    detect_common_words=frozenset({
+        "a", "an", "in", "on", "to", "of", "is", "it", "be", "as", "at", "by", "or", "if", "we", "he", "no",
+    }),
+    ipa_transcriber=english_to_ipa,
+    pronunciation_noter=english_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "en-a1-bakery",
+            "level": "A1",
+            "title": "Warm bread at the corner bakery",
+            "summary": "A short everyday morning bakery scene.",
+            "text": (
+                "Every morning I walk to the small bakery on the corner before the street gets busy. "
+                "Warm bread sits near the window and the baker greets each neighbor by name.\n\n"
+                "I buy a loaf and a cup of coffee, then sit on a park bench for ten quiet minutes before starting my day."
+            ),
+        },
+        {
+            "id": "en-a2-train",
+            "level": "A2",
+            "title": "The evening train in the rain",
+            "summary": "An evening commute home through a rainy city.",
+            "text": (
+                "When the evening rain began, commuters gathered under the station roof with dark umbrellas. "
+                "I boarded the quiet local train and found a window seat.\n\n"
+                "Shop lights reflected along the wet streets outside, turning an ordinary ride home into a calm pause at the end of the afternoon."
+            ),
+        },
+        {
+            "id": "en-b1-reading",
+            "level": "B1",
+            "title": "Why slow reading sticks",
+            "summary": "A short essay on the value of unhurried reading.",
+            "text": (
+                "Even when short summaries are everywhere, a few uninterrupted paragraphs still teach more than a dozen quick headlines. "
+                "Following one idea across a scene gives new words real context.\n\n"
+                "When you return to those phrases a day later, the memory of the story helps the vocabulary surface naturally."
+            ),
+        },
+    ),
 )

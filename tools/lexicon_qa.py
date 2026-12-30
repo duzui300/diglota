@@ -34,7 +34,8 @@ from lexicon_seed_data import SEED_LEXICONS  # noqa: E402
 
 from app import diglot  # noqa: E402
 from app.config import corpus_dir  # noqa: E402
-from app.languages import BUILTIN_PAIRS, get_pair  # noqa: E402
+from app.languages import BUILTIN_PAIRS, get_pair, list_profiles  # noqa: E402
+from app.languages.phonetics import deterministic_pronunciation_note  # noqa: E402
 from app.languages.phonetics.cues import CUE_CATALOG, CUES_EN  # noqa: E402
 from app.lexicon import LexiconManager  # noqa: E402
 
@@ -278,6 +279,184 @@ def _audit_lookup_regressions(
                 )
 
 
+def _audit_pivot_db(
+    pivot_path: Path,
+    report: LexiconQAReport,
+    *,
+    strict: bool,
+    min_entries: int,
+    check_sync: bool,
+) -> dict[str, int]:
+    """Audit the shared concept-pivot SQLite database and return per-language term counts."""
+    lang_counts: dict[str, int] = {}
+    report.total_bytes += pivot_path.stat().st_size
+    expected_langs = [p.code for p in list_profiles()]
+
+    try:
+        with sqlite3.connect(str(pivot_path)) as conn:
+            ver_row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'schema_version'"
+            ).fetchone()
+            if ver_row is None or ver_row[0] != build_lexicons.PIVOT_SCHEMA_VERSION:
+                report.errors.append(
+                    f"{pivot_path.name}: expected schema_version={build_lexicons.PIVOT_SCHEMA_VERSION}, "
+                    f"got {ver_row}"
+                )
+
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            for lang in expected_langs:
+                table = f"terms_{lang}"
+                if table not in tables:
+                    report.errors.append(f"{pivot_path.name}: missing table {table}")
+                    continue
+                count = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+                lang_counts[lang] = count
+                if count < min_entries:
+                    report.errors.append(
+                        f"{pivot_path.name}({lang}): entry count {count} is below minimum {min_entries}"
+                    )
+
+                bad_pos = [
+                    row[0]
+                    for row in conn.execute(
+                        f"SELECT DISTINCT pos FROM {table} WHERE pos != ''"
+                    ).fetchall()
+                    if row[0] not in build_lexicons.CANONICAL_POS_TAGS
+                ]
+                if bad_pos:
+                    report.errors.append(
+                        f"{pivot_path.name}({lang}): non-canonical POS tag(s): {', '.join(sorted(bad_pos))}"
+                    )
+
+                fw_bad = [
+                    row[0]
+                    for row in conn.execute(f"SELECT term FROM {table}").fetchall()
+                    if _FULLWIDTH_DELIM_RE.search(row[0])
+                ]
+                if fw_bad:
+                    report.errors.append(
+                        f"{pivot_path.name}({lang}): {len(fw_bad)} headword(s) contain fullwidth delimiters "
+                        f"(sample: {', '.join(fw_bad[:5])})"
+                    )
+
+                if lang in LATIN_TARGET_LANGS:
+                    empty_ipa = [
+                        row[0]
+                        for row in conn.execute(
+                            f"SELECT term FROM {table} WHERE ipa = ''"
+                        ).fetchall()
+                    ]
+                    if empty_ipa:
+                        report.errors.append(
+                            f"{pivot_path.name}({lang}): {len(empty_ipa)} Latin-target entry(ies) missing IPA "
+                            f"(sample: {', '.join(empty_ipa[:5])})"
+                        )
+
+                if strict and check_sync:
+                    actual_rows = {
+                        (r[0], r[1]): (r[2], r[3])
+                        for r in conn.execute(
+                            f"SELECT folded, lemma_folded, pos, en_gloss FROM {table}"
+                        ).fetchall()
+                    }
+                    if lang == "en":
+                        exp_list, _ = build_lexicons._collect_pivot_en_rows(expected_langs)
+                    else:
+                        exp_list, _ = build_lexicons._collect_pivot_lang_rows(lang)
+                    expected_rows = {
+                        (r[2], r[4]): (r[6], r[11]) for r in exp_list
+                    }
+                    if actual_rows != expected_rows:
+                        report.errors.append(
+                            f"{pivot_path.name}({lang}): compiled pivot table is out of sync with seed data "
+                            f"(actual={len(actual_rows)}, expected={len(expected_rows)}); "
+                            "run `python tools/build_lexicons.py`"
+                        )
+
+            if "pair_overrides" in tables:
+                bad_po_pos = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT DISTINCT pos FROM pair_overrides WHERE pos != ''"
+                    ).fetchall()
+                    if row[0] not in build_lexicons.CANONICAL_POS_TAGS
+                ]
+                if bad_po_pos:
+                    report.errors.append(
+                        f"{pivot_path.name}(pair_overrides): non-canonical POS tag(s): {', '.join(sorted(bad_po_pos))}"
+                    )
+                fw_po_bad = [
+                    row[0]
+                    for row in conn.execute("SELECT term FROM pair_overrides").fetchall()
+                    if _FULLWIDTH_DELIM_RE.search(row[0])
+                ]
+                if fw_po_bad:
+                    report.errors.append(
+                        f"{pivot_path.name}(pair_overrides): {len(fw_po_bad)} headword(s) contain fullwidth delimiters "
+                        f"(sample: {', '.join(fw_po_bad[:5])})"
+                    )
+                if strict and check_sync:
+                    actual_po = {
+                        (r[0], r[1], r[2]): (r[3], r[4])
+                        for r in conn.execute(
+                            "SELECT pair_id, folded, lemma_folded, pos, gloss FROM pair_overrides"
+                        ).fetchall()
+                    }
+                    exp_po_list = build_lexicons._collect_pivot_pair_overrides(frozenset(expected_langs))
+                    expected_po = {
+                        (r[0], r[2], r[4]): (r[7], r[6]) for r in exp_po_list
+                    }
+                    if actual_po != expected_po:
+                        report.errors.append(
+                            f"{pivot_path.name}(pair_overrides): out of sync with seed data "
+                            f"(actual={len(actual_po)}, expected={len(expected_po)}); "
+                            "run `python tools/build_lexicons.py`"
+                        )
+
+            # Verify localized pronunciation notes for non-English bases have no untranslated English prose.
+            for lang in expected_langs:
+                if lang not in PRONUNCIATION_NOTE_TARGET_LANGS or f"terms_{lang}" not in tables:
+                    continue
+                sample_terms = [
+                    row[0] for row in conn.execute(f"SELECT term FROM terms_{lang}").fetchall()
+                ]
+                for base_code in expected_langs:
+                    if base_code == "en" or base_code == lang:
+                        continue
+                    base_catalog = CUE_CATALOG.get(base_code, {})
+                    en_only_clauses = {
+                        en_val.lower()
+                        for cue_id, en_val in CUES_EN.items()
+                        if base_catalog.get(cue_id, "").lower() != en_val.lower()
+                    }
+                    en_note_bad: list[str] = []
+                    for term in sample_terms:
+                        note = deterministic_pronunciation_note(term, lang, base_code=base_code) or ""
+                        if not note:
+                            continue
+                        clauses = [
+                            c.strip().lower()
+                            for c in _NOTE_CLAUSE_SPLIT_RE.split(note)
+                            if c.strip()
+                        ]
+                        if any(clause in en_only_clauses for clause in clauses):
+                            en_note_bad.append(f"{term}->{note}")
+                    if en_note_bad:
+                        report.errors.append(
+                            f"{base_code}-{lang}: {len(en_note_bad)} entry(ies) have untranslated English "
+                            f"pronunciation_note prose (sample: {', '.join(en_note_bad[:3])})"
+                        )
+    except sqlite3.DatabaseError as exc:
+        report.errors.append(f"{pivot_path.name}: SQLite error reading pivot DB: {exc}")
+
+    return lang_counts
+
+
 def run_lexicon_qa(
     lexicons_dir: Path | None = None,
     corpus_path: Path | None = None,
@@ -288,7 +467,7 @@ def run_lexicon_qa(
     max_total_bytes: int = MAX_TOTAL_BYTES,
     check_sync: bool = True,
 ) -> LexiconQAReport:
-    """Run lexicon QA checks across all 42 compiled databases and starter corpus."""
+    """Run lexicon QA checks across compiled databases (pivot.db or per-pair DBs) and starter corpus."""
     lex_dir = Path(lexicons_dir) if lexicons_dir is not None else DEFAULT_LEXICONS_DIR
     corp_dir = Path(corpus_path) if corpus_path is not None else DEFAULT_CORPUS_DIR
     report = LexiconQAReport()
@@ -297,9 +476,25 @@ def run_lexicon_qa(
     pivoted_set = set(_pivoted_pair_ids())
     base_pos_cache: dict[str, dict[str, set[str]]] = {}
 
+    pivot_path = lex_dir / build_lexicons.PIVOT_DB_FILENAME
+    pivot_lang_counts: dict[str, int] = {}
+    if pivot_path.is_file():
+        pivot_lang_counts = _audit_pivot_db(
+            pivot_path,
+            report,
+            strict=strict,
+            min_entries=min_entries,
+            check_sync=check_sync,
+        )
+
     for pair_id in expected_pairs:
         db_path = lex_dir / f"{pair_id}.db"
         if not db_path.is_file():
+            base_code, target_code = pair_id.split("-", 1)
+            if base_code in pivot_lang_counts and target_code in pivot_lang_counts:
+                report.db_count += 1
+                report.entry_counts[pair_id] = pivot_lang_counts[target_code]
+                continue
             report.errors.append(f"{pair_id}: missing compiled lexicon database {db_path.name}")
             continue
 

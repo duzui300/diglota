@@ -135,17 +135,25 @@ class LanguageProfile:
 
     tts_locales: tuple[str, ...] = ()
     tts_rate: float = 1.0
+    kokoro_default_voice: str = ""
+    kokoro_voice_prefixes: tuple[str, ...] = ()
+    tts_sample_sentence: str = ""
     reading_aids: tuple[ReadingAid, ...] = ()
     explain_headings: tuple[str, str, str] = ("Means", "Grammar", "Watch out")
     byline_prefix: str = "By "
     fallback_vocab_example: str = "Search the lesson for **{term}** and read it in place."
 
-    # Optional pluggable callables for language-specific NLP.
+    detect_strong_words: frozenset[str] = frozenset()
+    detect_common_words: frozenset[str] = frozenset()
+    detect_elision_prefixes: frozenset[str] = frozenset()
+    detect_diacritic_weights: dict[str, float] = field(default_factory=dict, repr=False, compare=False)
+    detect_exclude_chars: frozenset[str] = frozenset()
+    starter_presets: tuple[dict[str, str], ...] = field(default=(), repr=False, compare=False)
     stemmer: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
     tokenizer: Callable[[str], list[str]] | None = field(default=None, repr=False, compare=False)
     folder: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
-
-    # Compiled regexes & pre-folded sets cached at construction.
+    ipa_transcriber: Callable[[str | None], str | None] | None = field(default=None, repr=False, compare=False)
+    pronunciation_noter: Callable[..., str | None] | None = field(default=None, repr=False, compare=False)
     _word_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _sentence_end_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _sentence_boundary_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
@@ -184,24 +192,15 @@ class LanguageProfile:
         object.__setattr__(self, "_suffix_family_index", build_suffix_family_index(folded_families))
 
     @property
-    def word_re(self) -> re.Pattern[str]:
-        return self._word_re
-
+    def word_re(self) -> re.Pattern[str]: return self._word_re
     @property
-    def sentence_end_re(self) -> re.Pattern[str]:
-        return self._sentence_end_re
-
+    def sentence_end_re(self) -> re.Pattern[str]: return self._sentence_end_re
     @property
-    def abbrev_re(self) -> re.Pattern[str] | None:
-        return self._abbrev_re
-
+    def abbrev_re(self) -> re.Pattern[str] | None: return self._abbrev_re
     @property
-    def folded_stopwords(self) -> frozenset[str]:
-        return self._folded_stopwords
-
+    def folded_stopwords(self) -> frozenset[str]: return self._folded_stopwords
     @property
-    def folded_function_words(self) -> frozenset[str]:
-        return self._folded_function_words
+    def folded_function_words(self) -> frozenset[str]: return self._folded_function_words
 
     def fold(self, text: str) -> str:
         if self.folder is not None:

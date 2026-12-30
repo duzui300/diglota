@@ -69,9 +69,10 @@ class App:
         )
         self.jobs = JobManager(store=self.store, redactor=self.settings.redact_secrets)
         if settings.lexicons_dir.is_dir():
-            if any(settings.lexicons_dir.glob("*-zh.db")):
+            has_pivot = (settings.lexicons_dir / "pivot.db").is_file()
+            if has_pivot or any(settings.lexicons_dir.glob("*-zh.db")):
                 set_zh_lexicons_dir(settings.lexicons_dir)
-            if any(settings.lexicons_dir.glob("*-ja.db")):
+            if has_pivot or any(settings.lexicons_dir.glob("*-ja.db")):
                 set_ja_lexicons_dir(settings.lexicons_dir)
             set_default_han_vocab_provider(make_han_vocab_provider(settings.lexicons_dir))
         self.lexicons = LexiconManager(settings.lexicons_dir, settings.user_lexicons_dir)

@@ -8,6 +8,8 @@ from ..morphology import (
     PluralRule,
     StemTailPair,
 )
+from ..phonetics.pt import portuguese_to_ipa
+from ..phonetics.pt_notes import portuguese_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 PT_ACCENTS = frozenset("áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ")
@@ -245,4 +247,66 @@ PT_PROFILE = LanguageProfile(
     explain_headings=("Significado", "Gramática", "Atenção"),
     byline_prefix="Por ",
     fallback_vocab_example="Procure **{term}** na lição e leia no contexto.",
+    kokoro_default_voice="pf_dora",
+    kokoro_voice_prefixes=("pf_", "pm_"),
+    tts_sample_sentence="Olá, esta é uma amostra de voz para a sua leitura bilíngue.",
+    detect_strong_words=frozenset({
+        "os", "as", "dos", "das", "uma", "uns", "umas", "não", "mais", "mas",
+        "foi", "foram", "são", "está", "estão", "também", "até", "sem", "muito",
+        "muita", "muitos", "muitas", "pode", "podem", "tem", "têm", "tinha",
+        "fazer", "feito", "embora", "enquanto", "depois", "anos", "isso", "isto",
+        "tudo", "outro", "outros", "outra", "outras", "pelo", "pela", "pelos",
+        "pelas", "num", "numa", "aos", "às", "ao", "à", "nos", "nas", "do", "da",
+        "em", "um", "você", "eles", "elas", "seu", "sua", "seus", "suas", "já",
+        "ainda", "só", "bem", "essa", "esse", "essas", "esses", "esta", "este",
+    }),
+    detect_common_words=frozenset({
+        "de", "a", "o", "e", "ou", "que", "em", "no", "na", "para", "com", "por",
+        "como", "se", "sobre", "entre", "quando", "onde", "desde", "antes", "porque",
+        "todo", "todos", "toda", "todas", "ser", "era", "é",
+    }),
+    detect_diacritic_weights={
+        "ã": 2.4, "õ": 2.4, "ç": 0.7, "ê": 0.5, "ô": 0.5, "á": 0.25, "é": 0.25,
+        "í": 0.25, "ó": 0.25, "ú": 0.25, "à": 0.35,
+    },
+    ipa_transcriber=portuguese_to_ipa,
+    pronunciation_noter=portuguese_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "pt-a1-padaria",
+            "level": "A1",
+            "title": "Pão quente na padaria da esquina",
+            "summary": "A simple morning visit to the corner bakery in Portuguese.",
+            "text": (
+                "Todas as manhãs caminho pela rua tranquila até à pequena padaria da esquina antes de o bairro acordar. "
+                "A porta abre às sete e o cheiro a pão quente espalha-se logo pelo passeio.\n\n"
+                "Peço um café e dois pães frescos, cumprimento o padeiro e sento-me alguns minutos perto da janela. "
+                "É um hábito simples que traz calma ao início do dia."
+            ),
+        },
+        {
+            "id": "pt-a2-eletrico",
+            "level": "A2",
+            "title": "O elétrico da tarde sob a chuva",
+            "summary": "Riding the tram home through a rainy neighborhood.",
+            "text": (
+                "Quando a chuva começou a cair ao fim da tarde, a paragem encheu-se depressa de guarda-chuvas escuros. "
+                "Entrei no elétrico antigo e encontrei um lugar livre junto à janela embaciada.\n\n"
+                "Lá fora, as luzes das lojas brilhavam nas pedras molhadas da calçada. "
+                "Enquanto o elétrico subia devagar a colina, o som constante dos carris ajudou-me a deixar o cansaço para trás."
+            ),
+        },
+        {
+            "id": "pt-b1-mercado",
+            "level": "B1",
+            "title": "Porque os mercados locais continuam essenciais",
+            "summary": "A short essay on why local neighborhood markets endure.",
+            "text": (
+                "Mesmo numa época em que é possível encomendar quase tudo através do telemóvel, os mercados de bairro mantêm um valor que vai além da conveniência. "
+                "Quem visita as bancas procura produtos frescos da estação, mas encontra também conversas breves e recomendações de confiança.\n\n"
+                "Os vendedores conhecem os gostos habituais dos vizinhos e partilham receitas simples para cada ingrediente. "
+                "Esse contacto diário transforma uma compra rotineira num ponto de encontro vivo da cidade."
+            ),
+        },
+    ),
 )

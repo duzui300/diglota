@@ -96,28 +96,32 @@ def _load_ja_vocab(lexicons_dir: str) -> tuple[frozenset[str], int]:
     words: set[str] = set(_JA_CORE_WORDS)
     base = Path(lexicons_dir)
     if base.is_dir():
-        for db_path in sorted(base.glob("*-ja.db")):
+        def _add_rows(rows: list[tuple[str | None, str | None]]) -> None:
+            for term, lemma in rows:
+                for cand in (term, lemma):
+                    if cand and len(cand) >= 2 and not cand.startswith("を") and _JA_HIRA_RUN_RE.match(cand):
+                        words.add(cand)
+
+        pivot_path = base / "pivot.db"
+        if pivot_path.is_file():
             try:
-                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            except sqlite3.Error:
-                continue
-            try:
-                for term, lemma in conn.execute("SELECT term, lemma FROM entries"):
-                    for candidate in (term, lemma):
-                        if (
-                            candidate
-                            and len(candidate) >= 2
-                            and not candidate.startswith("を")
-                            and _JA_HIRA_RUN_RE.match(candidate)
-                        ):
-                            words.add(candidate)
+                with sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True) as conn:
+                    _add_rows(conn.execute("SELECT term, lemma FROM terms_ja").fetchall())
+                    _add_rows(
+                        conn.execute(
+                            "SELECT term, lemma FROM pair_overrides WHERE pair_id LIKE '%-ja'"
+                        ).fetchall()
+                    )
             except sqlite3.Error:
                 pass
-            finally:
-                conn.close()
+        for db_path in sorted(base.glob("*-ja.db")):
+            try:
+                with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+                    _add_rows(conn.execute("SELECT term, lemma FROM entries").fetchall())
+            except sqlite3.Error:
+                pass
     vocab = frozenset(words)
-    max_len = max((len(w) for w in vocab), default=1)
-    return vocab, max_len
+    return vocab, max((len(w) for w in vocab), default=1)
 
 
 def _ja_fmm_segment(run: str, vocab: frozenset[str], max_len: int) -> list[str]:
@@ -398,4 +402,40 @@ JA_PROFILE = LanguageProfile(
     explain_headings=("意味", "文法", "注意点"),
     byline_prefix="著者: ",
     fallback_vocab_example="レッスン内で **{term}** を探して文脈の中で読んでみましょう。",
+    kokoro_default_voice="jf_alpha",
+    kokoro_voice_prefixes=("jf_", "jm_"),
+    tts_sample_sentence="こんにちは、これはバイリンガル読書の音声テストです。",
+    starter_presets=(
+        {
+            "id": "ja-a1-bakery",
+            "level": "A1",
+            "title": "朝のパン屋さん",
+            "summary": "A gentle morning visit to a local bakery.",
+            "text": (
+                "毎朝七時ごろ、家の近くの小さなパン屋さんが開きます。ドアを開けると、焼きたてのパンのあたたかい香りが広がります。\n\n"
+                "わたしはいつも食パンとあんぱんを一つずつ買います。店の人は笑顔で「おはようございます」と言ってくれて、一日の始まりが少し楽しくなります。"
+            ),
+        },
+        {
+            "id": "ja-a2-station",
+            "level": "A2",
+            "title": "雨の夕方の駅で",
+            "summary": "Waiting for a train on a rainy evening.",
+            "text": (
+                "夕方になって急に雨が降り出し、駅のホームには傘を持った人がたくさん集まりました。電光掲示板を見ると、次の電車は三分遅れているようです。\n\n"
+                "濡れた線路に駅の明かりが映って、いつもより静かな景色に見えました。温かいお茶を飲みながら待っていると、遠くから電車の光がゆっくり近づいてきました。"
+            ),
+        },
+        {
+            "id": "ja-b1-bookshop",
+            "level": "B1",
+            "title": "小さな本屋が街に残すもの",
+            "summary": "A short essay on neighborhood bookshops.",
+            "text": (
+                "インターネットで何でもすぐに注文できる時代になっても、街角の小さな本屋には独特の役割があります。"
+                "目的の一冊を探すだけでなく、棚を眺めるうちに思いがけないテーマと出会えるからです。\n\n"
+                "店主が季節に合わせて並べた本や手書きの短い紹介文は、その街の関心を静かに映し出します。ページをめくる数分間が、日常の視野を少し広げてくれます。"
+            ),
+        },
+    ),
 )
