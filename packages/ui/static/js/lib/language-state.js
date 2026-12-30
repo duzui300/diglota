@@ -11,7 +11,12 @@ let availableProfiles = [catalog.cloneProfile(DEFAULT_PAIR.base), catalog.cloneP
 const fullProfilesByCode = new Map();
 let fullProfilesLoaded = false;
 let fullProfilesPromise = null;
+let catalogVersion = 0;
+let cachedAidIndex = null;
+let cachedAidIndexVersion = -1;
 const pairChangeListeners = new Set();
+
+export const getCatalogVersion = () => catalogVersion;
 
 export function onLanguagePairChange(fn) {
   if (typeof fn === 'function') pairChangeListeners.add(fn);
@@ -27,7 +32,9 @@ function notifyPairChange() {
 function recordFullProfile(profile) {
   if (!catalog.isFullProfilePayload(profile)) return;
   const code = catalog.normalizeCode(profile.code);
-  if (code) fullProfilesByCode.set(code, catalog.cloneProfile(profile));
+  if (!code) return;
+  fullProfilesByCode.set(code, catalog.cloneProfile(profile));
+  catalogVersion += 1;
 }
 
 function hydrateProfileEntry(profile) {
@@ -57,66 +64,58 @@ function enrichProfileFromAvailable(profile) {
   return cachedFull ? catalog.mergeProfile(profile, cachedFull) : catalog.cloneProfile(profile);
 }
 
-function hydratePairFromProfiles(pair) {
-  return {
-    ...pair,
-    base: enrichProfileFromAvailable(pair.base),
-    target: enrichProfileFromAvailable(pair.target),
-    reading_aids: Array.isArray(pair.reading_aids) ? catalog.cloneAids(pair.reading_aids) : undefined,
-  };
-}
+const hydratePairFromProfiles = (pair) => ({
+  ...pair,
+  base: enrichProfileFromAvailable(pair.base),
+  target: enrichProfileFromAvailable(pair.target),
+  reading_aids: Array.isArray(pair.reading_aids) ? catalog.cloneAids(pair.reading_aids) : undefined,
+});
 
 function hydrateCatalogPayload(payload) {
   if (!payload || typeof payload !== 'object') return;
+  let mutated = false;
   if (Array.isArray(payload.profiles) && payload.profiles.length) {
     const valid = payload.profiles.filter((p) => p && typeof p === 'object' && p.code && p.name);
     if (valid.length) {
       if (valid.some(catalog.isFullProfilePayload)) fullProfilesLoaded = true;
       availableProfiles = valid.map(hydrateProfileEntry);
+      mutated = true;
     }
   }
-  const list = Array.isArray(payload.pairs)
-    ? payload.pairs
-    : (Array.isArray(payload.languages) ? payload.languages : null);
+  const list = Array.isArray(payload.pairs) ? payload.pairs : (Array.isArray(payload.languages) ? payload.languages : null);
   if (list && list.length) {
     for (const pair of list) {
       if (pair?.base) recordFullProfile(pair.base);
       if (pair?.target) recordFullProfile(pair.target);
     }
-    availablePairs = list
-      .filter((p) => p && typeof p === 'object' && p.id && p.target && p.base)
-      .map(hydratePairFromProfiles);
+    availablePairs = list.filter((p) => p && typeof p === 'object' && p.id && p.target && p.base).map(hydratePairFromProfiles);
+    mutated = true;
   } else if (availablePairs.length) {
     availablePairs = availablePairs.map(hydratePairFromProfiles);
+    mutated = true;
   }
+  if (mutated) catalogVersion += 1;
 }
 
 export const getAvailablePairs = () => availablePairs.map(catalog.clonePair);
 export const getAvailableProfiles = () => availableProfiles.map(catalog.cloneProfile);
 export const getLanguagePair = () => activePair;
-
-export function getAllSupportedPairs() {
-  return catalog.buildAllSupportedPairs({
-    availablePairs,
-    availableProfiles,
-    activePair,
-    enrichProfile: enrichProfileFromAvailable,
-  });
-}
+export const getAllSupportedPairs = () => catalog.buildAllSupportedPairs({
+  availablePairs, availableProfiles, activePair, enrichProfile: enrichProfileFromAvailable,
+});
 
 export function resetFullProfileCache() {
   fullProfilesByCode.clear();
   fullProfilesLoaded = false;
   fullProfilesPromise = null;
+  catalogVersion += 1;
 }
 
 export function hasFullLanguagePairMetadata(pairOrId) {
   const resolved = resolveLanguagePair(pairOrId, { fallback: null });
   if (!resolved || !resolved.base?.code || !resolved.target?.code) return false;
-  return (
-    fullProfilesByCode.has(catalog.normalizeCode(resolved.base.code))
-    && fullProfilesByCode.has(catalog.normalizeCode(resolved.target.code))
-  );
+  return fullProfilesByCode.has(catalog.normalizeCode(resolved.base.code))
+    && fullProfilesByCode.has(catalog.normalizeCode(resolved.target.code));
 }
 
 export async function ensureLanguagePairDetails(pairOrId, fetcher, { url = '/api/languages' } = {}) {
@@ -125,36 +124,20 @@ export async function ensureLanguagePairDetails(pairOrId, fetcher, { url = '/api
     return resolveLanguagePair(pairOrId);
   }
   if (!fullProfilesPromise) {
-    fullProfilesPromise = (async () => {
-      hydrateCatalogPayload(await fetcher(url));
-    })().catch(() => {
-      // Non-fatal: fall back to slim profile metadata when /api/languages is unavailable.
-    }).finally(() => {
-      fullProfilesPromise = null;
-    });
+    fullProfilesPromise = (async () => { hydrateCatalogPayload(await fetcher(url)); })()
+      .catch(() => { /* Non-fatal: fall back to slim profile metadata when /api/languages is unavailable. */ })
+      .finally(() => { fullProfilesPromise = null; });
   }
   await fullProfilesPromise;
   return resolveLanguagePair(pairOrId);
 }
 
-export function findPairById(pairId) {
-  return catalog.findSupportedPairById(pairId, {
-    availablePairs,
-    availableProfiles,
-    activePair,
-    enrichProfile: enrichProfileFromAvailable,
-  });
-}
-
-export function resolveLanguagePair(pairOrId, { includeActive = true, fallback = activePair } = {}) {
-  return catalog.lookupLanguagePair(pairOrId, {
-    activePair,
-    availablePairs,
-    availableProfiles,
-    includeActive,
-    fallback,
-  });
-}
+export const findPairById = (pairId) => catalog.findSupportedPairById(pairId, {
+  availablePairs, availableProfiles, activePair, enrichProfile: enrichProfileFromAvailable,
+});
+export const resolveLanguagePair = (pairOrId, { includeActive = true, fallback = activePair } = {}) => catalog.lookupLanguagePair(pairOrId, {
+  activePair, availablePairs, availableProfiles, includeActive, fallback,
+});
 
 export function setLanguagePair(pair) {
   if (!pair || typeof pair !== 'object') return activePair;
@@ -174,6 +157,7 @@ export function setLanguagePair(pair) {
     target: catalog.mergeProfile(targetDefaults, pair.target),
     reading_aids: Array.isArray(pair.reading_aids) ? catalog.cloneAids(pair.reading_aids) : undefined,
   };
+  catalogVersion += 1;
   notifyPairChange();
   return activePair;
 }
@@ -211,18 +195,29 @@ export function hydrateLanguage(payload) {
 
 export async function loadLanguagePair(fetcher, url = '/api/languages') {
   if (typeof fetcher !== 'function') return activePair;
-  try {
-    return hydrateLanguage(await fetcher(url));
-  } catch {
-    return activePair;
-  }
+  try { return hydrateLanguage(await fetcher(url)); } catch { return activePair; }
 }
 
-const readingAidCatalog = (options = {}) => ({
-  ...options,
-  pairs: options.pairs ?? [activePair, ...availablePairs],
-  profiles: options.profiles ?? [...availableProfiles, ...fullProfilesByCode.values()],
-});
+function getDefaultReadingAidIndex() {
+  if (cachedAidIndex && cachedAidIndexVersion === catalogVersion) return cachedAidIndex;
+  cachedAidIndex = aids.buildReadingAidIndex({
+    pairs: [activePair, ...availablePairs],
+    profiles: [...availableProfiles, ...fullProfilesByCode.values()],
+  });
+  cachedAidIndexVersion = catalogVersion;
+  return cachedAidIndex;
+}
+
+const readingAidCatalog = (options = {}) => {
+  const opts = options || {};
+  return (opts.pair !== undefined || opts.pairs !== undefined || opts.profiles !== undefined)
+    ? {
+        ...opts,
+        pairs: opts.pairs ?? [activePair, ...availablePairs],
+        profiles: opts.profiles ?? [...availableProfiles, ...fullProfilesByCode.values()],
+      }
+    : { ...opts, index: getDefaultReadingAidIndex() };
+};
 
 export const activeReadingAids = (pair = activePair) => aids.activeReadingAids(pair);
 export const resolveReadingAidMeta = (aid, role, langCode, options = {}) => aids.resolveReadingAidMeta(aid, role, langCode, readingAidCatalog(options));

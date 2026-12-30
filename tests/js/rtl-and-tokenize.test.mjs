@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   SENTENCE_END,
   TRIM_PUNCT_RE,
+  getTargetStopwordSet,
   splitSentencePieces,
   splitTargetTokens,
   tokenizeWords,
@@ -148,6 +149,60 @@ test('blankOut respects Arabic punctuation boundaries without swallowing ؟ or �
     assert.ok(phraseMatch, 'expected phrase match before Arabic comma');
     assert.equal(phraseMatch.surface, 'الكتاب القديم');
     assert.equal(phraseMatch.sentence, 'قرأت _____، ثم نمت.');
+  } finally {
+    setLanguagePair(prev);
+  }
+});
+
+test('WeakMap tokenizer caches reuse Stopword Sets across active, cloned, stale, and synthetic pairs while staying isolated', () => {
+  const prev = getLanguagePair();
+  try {
+    const esPair = {
+      id: 'en-es',
+      base: { code: 'en', name: 'English', script: 'latin', stopwords: ['the', 'and'], abbreviations: ['Mr'] },
+      target: { code: 'es', name: 'Spanish', script: 'latin', stopwords: ['el', 'la', 'más'], abbreviations: ['Sr'] },
+    };
+    const frPair = {
+      id: 'en-fr',
+      base: { code: 'en', name: 'English', script: 'latin', stopwords: ['the'], abbreviations: ['Mr'] },
+      target: { code: 'fr', name: 'French', script: 'latin', stopwords: ['le', 'la', 'les'], abbreviations: ['M'] },
+    };
+
+    const activeEs = setLanguagePair(esPair);
+    const activeSet1 = getTargetStopwordSet();
+    const activeSet2 = getTargetStopwordSet(activeEs);
+    assert.equal(activeSet1, activeSet2, 'active pair should reuse cached Set instance');
+    assert.equal(activeSet1.has('mas'), true);
+
+    // Cloned non-active pair object reuses its own cached Set across repeated calls
+    const clonedFr = structuredClone(frPair);
+    const frSet1 = getTargetStopwordSet(clonedFr);
+    const frSet2 = getTargetStopwordSet(clonedFr);
+    assert.equal(frSet1, frSet2, 'cloned non-active pair should reuse cached Set instance');
+    assert.notEqual(frSet1, activeSet1, 'distinct pair objects must remain isolated');
+    assert.equal(frSet1.has('les'), true);
+    assert.equal(frSet1.has('mas'), false);
+
+    // Stale active pair reference still hits WeakMap after setLanguagePair allocates a new activePair
+    setLanguagePair(frPair);
+    const staleEsSet = getTargetStopwordSet(activeEs);
+    assert.equal(staleEsSet, activeSet1, 'stale pair reference should continue hitting WeakMap cache');
+
+    // Synthetic reverse pair object caches its own Set
+    const syntheticReverse = { id: 'fr-en', base: frPair.target, target: frPair.base };
+    const revSet1 = getTargetStopwordSet(syntheticReverse);
+    const revSet2 = getTargetStopwordSet(syntheticReverse);
+    assert.equal(revSet1, revSet2, 'synthetic pair should reuse cached Set instance');
+    assert.equal(revSet1.has('the'), true);
+
+    // Pair with no abbreviations caches null abbrev matcher and splits cleanly across repeated calls
+    const noAbbrevPair = {
+      id: 'en-noabbr',
+      base: { code: 'en', name: 'English', script: 'latin', abbreviations: [] },
+      target: { code: 'xx', name: 'NoAbbr', script: 'latin', abbreviations: [] },
+    };
+    assert.deepEqual(splitSentencePieces('One sentence. Two sentence.', noAbbrevPair), ['One sentence.', 'Two sentence.']);
+    assert.deepEqual(splitSentencePieces('Dr. Smith arrived. Next.', noAbbrevPair), ['Dr.', 'Smith arrived.', 'Next.']);
   } finally {
     setLanguagePair(prev);
   }
