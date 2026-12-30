@@ -138,10 +138,13 @@ function populateRoleSelect(select, role, { ttsConfig, pair, allBrowserVoices })
     && ttsConfig.ready !== false
     && provider === 'browser',
   );
+  const labelText = isFallback ? `${langLabel} voice (Browser fallback)` : `${langLabel} voice`;
   if (labelEl) {
-    labelEl.textContent = isFallback ? `${langLabel} voice (Browser fallback)` : `${langLabel} voice`;
+    labelEl.textContent = labelText;
+    select.removeAttribute?.('aria-label');
+  } else {
+    select.setAttribute('aria-label', labelText);
   }
-  select.setAttribute('aria-label', `${langLabel} voice`);
 
   const savedVoice = getVoiceOverride(role, pair, provider);
   const engineLabel = engineLabelFor(provider);
@@ -229,6 +232,7 @@ export function syncPlayerVoiceOptions() {
 }
 
 function getDownloadingPercent() {
+  if (getTtsConfig().provider !== 'browser_neural') return null;
   const st = neuralState || getBrowserNeuralState();
   const pct = Number.isFinite(Number(st?.progress)) ? Math.round(Number(st.progress)) : 0;
   return (st?.status === 'downloading' && pct > 0 && pct < 100) ? pct : null;

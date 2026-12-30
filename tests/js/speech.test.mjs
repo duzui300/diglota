@@ -3809,7 +3809,7 @@ describe('Wave 26E: Kokoro per-request cancellation and Web Speech fallback rate
       readerMod.stopReading({ announceStatus: false });
       await readLoadPromise;
 
-      // 3. In-flight remote neural fetch (reader.active === true, activeAudio === null) -> must NOT cancel fetch
+      // 3. In-flight remote neural fetch (reader.state === 'loading', activeAudio === null) -> must NOT cancel fetch
       let fetchCount = 0;
       let fetchAborted = false;
       globalThis.fetch = (_url, opts) => {
@@ -3832,11 +3832,12 @@ describe('Wave 26E: Kokoro per-request cancellation and Web Speech fallback rate
       });
       const readRemotePromise = readerMod.readAloud(sent);
       await new Promise((r) => setTimeout(r, 20));
-      assert.equal(readerMod.reader.state, 'playing');
+      assert.equal(readerMod.reader.state, 'loading');
       assert.equal(fetchCount, 1);
 
       readerMod.stepReadRate(1);
       await new Promise((r) => setTimeout(r, 20));
+      assert.equal(readerMod.reader.state, 'loading');
       assert.equal(fetchCount, 1, 'speed change during in-flight remote neural fetch must not restart fetch');
       assert.equal(fetchAborted, false, 'speed change during in-flight remote neural fetch must not abort fetch');
 
@@ -4615,6 +4616,178 @@ describe('Wave 39: syncTtsConfig same-provider restarts and external cancel guar
       readerMod.stopReading({ announceStatus: false });
       engine.clearPrefetchCache();
       readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      globalThis.fetch = origFetch;
+      globalThis.Audio = origAudio;
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+    }
+  });
+});
+
+describe('Wave 49A: unified loading state for all neural TTS providers', () => {
+  it('enters loading state for uncached remote neural providers, gates download percent, transitions on ready/fallback, skips cached runs, and cancels on toggle', async () => {
+    const engine = await import('../../packages/ui/static/js/lib/speech-engine.js');
+    const readerMod = await import('../../packages/ui/static/js/lib/speech-reader.js');
+    const readPlayerMod = await import('../../packages/ui/static/js/components/read-player.js');
+    const neural = await import('../../packages/ui/static/js/lib/browser-neural-tts.js');
+
+    const origFetch = globalThis.fetch;
+    const origAudio = globalThis.Audio;
+    const origSynth = window.speechSynthesis;
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+
+    const bar = new FakeEl('div');
+    bar.hidden = true;
+    const headerBtn = new FakeEl('button', [], 'Read aloud');
+    const toggleBtn = new FakeEl('button', [], 'Pause');
+    const posEl = new FakeEl('span');
+    const prevBtn = new FakeEl('button');
+    const nextBtn = new FakeEl('button');
+    mockElements.set('#read-player', bar);
+    mockElements.set('#btn-read-aloud', headerBtn);
+    mockElements.set('#player-toggle', toggleBtn);
+    mockElements.set('#player-pos', posEl);
+    mockElements.set('#player-prev', prevBtn);
+    mockElements.set('#player-next', nextBtn);
+    readerMod.registerPlayerHooks({ onUiSync: readPlayerMod.syncPlayerUi });
+
+    const { synth, state: synthState } = createMockSynth([
+      { name: 'Spanish Local', lang: 'es-ES', voiceURI: 'es-1', localService: true },
+    ]);
+    window.speechSynthesis = synth;
+
+    // Put browser_neural in a downloading state to verify remote providers do NOT show ONNX download %
+    neural.setBrowserNeuralWorkerFactory(() => ({
+      addEventListener(type, fn) {
+        if (type === 'message') {
+          setTimeout(() => fn({ data: { type: 'status', status: 'downloading', progress: 42 } }), 0);
+        }
+      },
+      removeEventListener() {},
+      postMessage() {},
+      terminate() {},
+    }));
+    neural.preloadBrowserNeural().catch(() => {});
+    await new Promise((r) => setTimeout(r, 15));
+
+    let resolveFetch = null;
+    let rejectFetch = null;
+    let aborted = false;
+    let fetchMode = 'manual';
+    let lastAudio = null;
+
+    globalThis.fetch = (url, opts = {}) => {
+      if (url === '/api/tts/speak') {
+        if (fetchMode === 'fail') {
+          return Promise.resolve({ ok: false, status: 500, headers: new Headers(), text: async () => 'err' });
+        }
+        return new Promise((resolve, reject) => {
+          resolveFetch = () => resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'audio/mpeg' }),
+            blob: async () => new Blob(['audio']),
+          });
+          rejectFetch = reject;
+          opts.signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          }, { once: true });
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, headers: new Headers(), json: async () => ({}) });
+    };
+    globalThis.Audio = class FakeAudio {
+      constructor(src) {
+        this.src = src;
+        this.playbackRate = 1;
+        this.onended = null;
+        this.onerror = null;
+        lastAudio = this;
+      }
+      play() { return Promise.resolve(); }
+      pause() {}
+    };
+    URL.createObjectURL = () => 'blob:wave49a-remote';
+    URL.revokeObjectURL = () => {};
+
+    try {
+      setLanguagePair(EN_ES_PAIR);
+      engine.setSpeechPair(EN_ES_PAIR);
+      engine.clearPrefetchCache();
+      readerMod.syncTtsConfig({
+        provider: 'openai',
+        ready: true,
+        model: 'tts-1',
+        base_url: 'https://api.openai.com/v1',
+        voices: [{ id: 'alloy', name: 'Alloy', lang: 'en' }],
+      });
+
+      const s1 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Hola mundo')]);
+      const s2 = new FakeEl('span', ['sent'], '', [new FakeEl('span', ['es'], 'Hasta luego')]);
+      proseSentences = [s1, s2];
+
+      // 1. Uncached remote neural starts in loading state with proper UI and no ONNX download %
+      const p1 = readerMod.readAloud(s1);
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(readerMod.reader.state, 'loading');
+      assert.equal(headerBtn.textContent, 'Loading…');
+      assert.equal(headerBtn.getAttribute('aria-busy'), 'true');
+      assert.equal(posEl.textContent, 'Loading voice…');
+      assert.equal(bar.classList.contains('is-loading'), true);
+      assert.equal(prevBtn.getAttribute('aria-disabled'), 'true');
+      assert.equal(nextBtn.getAttribute('aria-disabled'), 'true');
+
+      // Resolving fetch transitions to playing and clears loading UI
+      resolveFetch();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(readerMod.reader.state, 'playing');
+      assert.equal(headerBtn.textContent, 'Pause');
+      assert.equal(headerBtn.getAttribute('aria-busy'), null);
+      assert.equal(bar.classList.contains('is-loading'), false);
+      assert.equal(posEl.textContent, '1 / 2');
+
+      readerMod.stopReading({ announceStatus: false });
+      await p1;
+
+      // 2. Cached run skips loading and enters playing immediately
+      const pCached = readerMod.readAloud(s1);
+      assert.equal(readerMod.reader.state, 'playing');
+      assert.equal(bar.classList.contains('is-loading'), false);
+      readerMod.stopReading({ announceStatus: false });
+      await pCached;
+
+      // 3. Toggle while loading aborts in-flight HTTP request and returns to idle
+      engine.clearPrefetchCache();
+      aborted = false;
+      const pCancel = readerMod.readAloud(s1);
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(readerMod.reader.state, 'loading');
+      readerMod.toggleReading();
+      await pCancel;
+      assert.equal(aborted, true);
+      assert.equal(readerMod.reader.state, 'idle');
+
+      // 4. Fallback to Web Speech transitions from loading to playing
+      engine.clearPrefetchCache();
+      fetchMode = 'fail';
+      synthState.spoken.length = 0;
+      const pFallback = readerMod.readAloud(s1);
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(readerMod.reader.state, 'playing');
+      assert.equal(bar.classList.contains('is-loading'), false);
+      assert.ok(synthState.spoken.length >= 1);
+      readerMod.stopReading({ announceStatus: false });
+      await pFallback;
+      void rejectFetch;
+      void lastAudio;
+    } finally {
+      readerMod.stopReading({ announceStatus: false });
+      engine.clearPrefetchCache();
+      readerMod.syncTtsConfig({ provider: 'browser', ready: true });
+      neural.resetBrowserNeuralForTests();
+      window.speechSynthesis = origSynth;
       globalThis.fetch = origFetch;
       globalThis.Audio = origAudio;
       URL.createObjectURL = origCreateUrl;
