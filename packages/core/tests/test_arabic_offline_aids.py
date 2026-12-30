@@ -285,10 +285,10 @@ def test_build_lexicons_derives_arabic_reading_and_qa_catches_missing(tmp_path: 
     assert build_lex.verify_arabic_reading_aids(LEXICONS_DIR, ar_pairs) == []
 
     # Mutating a copy to clear reading triggers verify_arabic_reading_aids error
-    db_copy = tmp_path / "en-ar.db"
-    shutil.copy2(LEXICONS_DIR / "en-ar.db", db_copy)
+    db_copy = tmp_path / "pivot.db"
+    shutil.copy2(LEXICONS_DIR / "pivot.db", db_copy)
     with sqlite3.connect(str(db_copy)) as conn:
-        conn.execute("UPDATE entries SET reading = '' WHERE folded = 'مدينة'")
+        conn.execute("UPDATE terms_ar SET reading = '' WHERE folded = 'مدينة'")
         conn.commit()
     errors = build_lex.verify_arabic_reading_aids(tmp_path, ["en-ar"])
     assert any("en-ar: 1 Arabic entries missing reading" in err for err in errors)

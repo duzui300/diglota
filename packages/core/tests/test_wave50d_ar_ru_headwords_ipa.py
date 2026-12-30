@@ -222,62 +222,65 @@ def test_all_compiled_ar_and_ru_lexicons_meet_wave50d_invariants() -> None:
     assert build_lex.verify_arabic_reading_aids(LEXICONS_DIR, ar_pairs) == []
     assert build_lex.verify_russian_reading_aids(LEXICONS_DIR, ru_pairs) == []
 
-    for pair_id in ar_pairs:
-        with sqlite3.connect(str(LEXICONS_DIR / f"{pair_id}.db")) as conn:
-            rows = conn.execute(
-                "SELECT term, folded, reading, ipa, pronunciation_note FROM entries"
-            ).fetchall()
-        assert len(rows) >= 500
-        for term, folded, reading, ipa, note in rows:
-            if ARABIC_LETTER_RE.search(term):
-                assert arabic_has_tashkeel(term), f"{pair_id}: unvocalized {term!r}"
-                assert not arabic_has_tashkeel(folded), f"{pair_id}: folded still has tashkeel {folded!r}"
-                assert reading
-                assert ipa and normalize_ipa(ipa) == ipa
-                assert "unvocalized; short vowels unwritten" not in note.lower()
+    pivot_path = LEXICONS_DIR / "pivot.db"
+    assert pivot_path.is_file()
+    with sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True) as conn:
+        ar_rows = conn.execute("SELECT term, folded, reading, ipa FROM terms_ar").fetchall()
+        ru_rows = conn.execute("SELECT term, folded, ipa FROM terms_ru").fetchall()
 
-    for pair_id in ru_pairs:
-        with sqlite3.connect(str(LEXICONS_DIR / f"{pair_id}.db")) as conn:
-            rows = conn.execute(
-                "SELECT term, folded, ipa, pronunciation_note FROM entries"
-            ).fetchall()
-        assert len(rows) >= 500
-        for term, folded, ipa, note in rows:
-            assert "\u0301" not in folded, f"{pair_id}: folded still has acute {folded!r}"
-            for word in RU_WORD_RE.findall(term):
-                low = word.lower()
-                if "ё" not in low and sum(1 for c in low if c in _RU_VOWELS) >= 2:
-                    assert "\u0301" in word, f"{pair_id}: missing U+0301 on {term!r}"
-            if "\u0301" not in term:
-                assert "stress on marked syllable" not in note.lower(), (
-                    f"{pair_id}: unmarked {term!r} has stale stress note {note!r}"
-                )
+    assert len(ar_rows) >= 500
+    for term, folded, reading, ipa in ar_rows:
+        if ARABIC_LETTER_RE.search(term):
+            assert arabic_has_tashkeel(term), f"terms_ar: unvocalized {term!r}"
+            assert not arabic_has_tashkeel(folded), f"terms_ar: folded still has tashkeel {folded!r}"
+            assert reading
             assert ipa and normalize_ipa(ipa) == ipa
+            note = arabic_pronunciation_note(term) or ""
+            assert "unvocalized; short vowels unwritten" not in note.lower()
+
+    assert len(ru_rows) >= 500
+    for term, folded, ipa in ru_rows:
+        assert "\u0301" not in folded, f"terms_ru: folded still has acute {folded!r}"
+        for word in RU_WORD_RE.findall(term):
+            low = word.lower()
+            if "ё" not in low and sum(1 for c in low if c in _RU_VOWELS) >= 2:
+                assert "\u0301" in word, f"terms_ru: missing U+0301 on {term!r}"
+        note = russian_pronunciation_note(term) or ""
+        if "\u0301" not in term:
+            assert "stress on marked syllable" not in note.lower(), (
+                f"terms_ru: unmarked {term!r} has stale stress note {note!r}"
+            )
+        assert ipa and normalize_ipa(ipa) == ipa
 
 
 def test_qa_helpers_catch_unvocalized_ar_missing_ipa_and_unstressed_ru(tmp_path: Path) -> None:
     build_lex = _load_tool_module("build_lexicons")
 
-    ar_copy = tmp_path / "en-ar.db"
-    shutil.copy2(LEXICONS_DIR / "en-ar.db", ar_copy)
-    with sqlite3.connect(str(ar_copy)) as conn:
+    pivot_copy = tmp_path / "pivot.db"
+    shutil.copy2(LEXICONS_DIR / "pivot.db", pivot_copy)
+    with sqlite3.connect(str(pivot_copy)) as conn:
         conn.execute(
-            "UPDATE entries SET term = 'مدينة', ipa = '', pronunciation_note = 'Unvocalized; short vowels unwritten' "
-            "WHERE folded = 'مدينة'"
+            "UPDATE terms_ar SET term = 'مدينة', ipa = '' WHERE folded = 'مدينة'"
+        )
+        conn.execute(
+            "UPDATE terms_ru SET term = 'молоко' WHERE folded = 'молоко'"
         )
         conn.commit()
     ar_errors = build_lex.verify_arabic_reading_aids(tmp_path, ["en-ar"])
     assert any("missing tashkeel" in e for e in ar_errors)
     assert any("missing or invalid IPA" in e for e in ar_errors)
 
-    ru_copy = tmp_path / "en-ru.db"
-    shutil.copy2(LEXICONS_DIR / "en-ru.db", ru_copy)
-    with sqlite3.connect(str(ru_copy)) as conn:
-        conn.execute(
-            "UPDATE entries SET term = 'молоко', pronunciation_note = 'Stress on marked syllable' "
-            "WHERE folded = 'молоко'"
-        )
-        conn.commit()
     ru_errors = build_lex.verify_russian_reading_aids(tmp_path, ["en-ru"])
     assert any("missing U+0301 stress" in e for e in ru_errors)
-    assert any("stress on marked syllable" in e for e in ru_errors)
+
+    # Also verify stale 'stress on marked syllable' detection on per-pair override DBs
+    ru_override = tmp_path / "en-ru.db"
+    with sqlite3.connect(str(ru_override)) as conn:
+        conn.execute("CREATE TABLE entries (term TEXT, ipa TEXT, pronunciation_note TEXT)")
+        conn.execute(
+            "INSERT INTO entries (term, ipa, pronunciation_note) VALUES (?, ?, ?)",
+            ("молоко", "/məɫɐˈko/", "Stress on marked syllable"),
+        )
+        conn.commit()
+    override_errors = build_lex.verify_russian_reading_aids(tmp_path, ["en-ru"])
+    assert any("stress on marked syllable" in e for e in override_errors)

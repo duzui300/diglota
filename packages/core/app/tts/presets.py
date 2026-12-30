@@ -175,8 +175,33 @@ def _norm_lang_code(lang: str | None) -> str:
     return (lang or "").strip().lower().replace("_", "-").split("-", 1)[0]
 
 
+def _registered_profile(lang_code: str) -> Any | None:
+    if not lang_code:
+        return None
+    from ..languages.registry import get_registry
+
+    try:
+        return get_registry().get_profile(lang_code)
+    except KeyError:
+        return None
+
+
+def _kokoro_default_voice_for(lang_code: str) -> str | None:
+    profile = _registered_profile(lang_code)
+    if profile is not None and profile.kokoro_default_voice:
+        return str(profile.kokoro_default_voice)
+    return KOKORO_LANG_DEFAULT_VOICES.get(lang_code)
+
+
+def _kokoro_prefixes_for(lang_code: str) -> tuple[str, ...]:
+    profile = _registered_profile(lang_code)
+    if profile is not None and profile.kokoro_voice_prefixes:
+        return tuple(profile.kokoro_voice_prefixes)
+    return _KOKORO_LANG_PREFIXES.get(lang_code, ())
+
+
 def _match_kokoro_prefix_voice(remote_voices: list[dict[str, str]], lang_code: str) -> str | None:
-    prefixes = _KOKORO_LANG_PREFIXES.get(lang_code, ())
+    prefixes = _kokoro_prefixes_for(lang_code)
     if not prefixes:
         return None
     for item in remote_voices:
@@ -209,7 +234,7 @@ def is_kokoro_lang_supported(
     lang_code = _norm_lang_code(lang)
     if not lang_code:
         return True
-    if lang_code in KOKORO_LANG_DEFAULT_VOICES:
+    if _kokoro_default_voice_for(lang_code):
         return True
     if remote_voices and _match_remote_voice(remote_voices, "kokoro", lang_code):
         return True
@@ -219,8 +244,9 @@ def is_kokoro_lang_supported(
 def _default_kokoro_voice(norm_provider: str, lang_code: str) -> str:
     if not lang_code:
         return "af_heart"
-    if lang_code in KOKORO_LANG_DEFAULT_VOICES:
-        return KOKORO_LANG_DEFAULT_VOICES[lang_code]
+    voice = _kokoro_default_voice_for(lang_code)
+    if voice:
+        return voice
     if norm_provider == "browser_neural":
         return "af_heart"
     raise TTSError(
@@ -264,7 +290,10 @@ def default_model_for_provider(provider: str) -> str:
 
 
 def sample_sentence_for(lang_code: str) -> str:
-    code = (lang_code or "en").strip().lower().split("-")[0]
+    code = _norm_lang_code(lang_code) or "en"
+    profile = _registered_profile(code)
+    if profile is not None and profile.tts_sample_sentence:
+        return str(profile.tts_sample_sentence)
     return SAMPLE_SENTENCES.get(code, SAMPLE_SENTENCES["en"])
 
 

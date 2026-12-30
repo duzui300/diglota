@@ -278,4 +278,38 @@ KO_PROFILE = LanguageProfile(
     explain_headings=("의미", "문법", "주의"),
     byline_prefix="작성: ",
     fallback_vocab_example="레슨에서 **{term}**을(를) 찾아 문맥 속에서 읽어 보세요.",
+    tts_sample_sentence="안녕하세요, 이중 언어 읽기 음성 테스트입니다.",
+    starter_presets=(
+        {
+            "id": "ko-a1-cafe",
+            "level": "A1",
+            "title": "동네 작은 카페의 아침",
+            "summary": "A calm morning routine at a neighborhood café.",
+            "text": (
+                "매일 아침 여덟 시가 되면 집 앞 작은 카페의 문이 열립니다. 안으로 들어가면 고소한 커피 향과 따뜻한 빵 냄새가 가득합니다.\n\n"
+                "나는 창가 자리에 앉아 따뜻한 차를 마시며 오늘 할 일을 천천히 적습니다. 창밖으로 출근하는 사람들이 지나가고, 조용한 음악이 아침 시간을 편안하게 만들어 줍니다."
+            ),
+        },
+        {
+            "id": "ko-a2-river",
+            "level": "A2",
+            "title": "저녁 강변 산책길",
+            "summary": "An evening walk along the river after work.",
+            "text": (
+                "해가 지기 시작할 무렵 강변 산책로에는 바람이 선선하게 불어옵니다. 자전거를 타는 사람들과 천천히 걷는 가족들이 길 위에서 자연스럽게 어우러집니다.\n\n"
+                "다리 위의 불빛이 물결에 길게 비치는 모습을 바라보고 있으면 하루 동안 쌓였던 피로가 조금씩 사라집니다. 짧은 산책이지만 내일을 준비하는 좋은 쉼표가 됩니다."
+            ),
+        },
+        {
+            "id": "ko-b1-market",
+            "level": "B1",
+            "title": "동네 서점이 오래 사랑받는 이유",
+            "summary": "A short essay on why independent bookshops endure.",
+            "text": (
+                "온라인으로 원하는 책을 몇 초 만에 주문할 수 있는 시대에도 동네 서점을 찾는 발길은 쉽게 끊기지 않습니다. "
+                "서점 안에서는 검색창에 입력하지 않았던 낯선 제목과 우연히 마주칠 수 있기 때문입니다.\n\n"
+                "서점 주인이 직접 고른 책과 짧은 메모는 독자에게 대화를 건네는 역할을 합니다. 잠시 머물며 책장을 넘기는 경험은 바쁜 일상 속에서 생각을 정리할 여유를 선물합니다."
+            ),
+        },
+    ),
 )

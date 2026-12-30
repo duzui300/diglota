@@ -18,13 +18,17 @@ If no database file exists for a language pair, lookups gracefully return
 from __future__ import annotations
 
 from .han_vocab import _load_han_vocab_cached, load_han_vocab_set, make_han_vocab_provider
-from .manager import LexiconManager
+from .manager import PIVOT_DB_FILENAME, LexiconManager
 from .morphology import _singular_candidates, _stem_pos_compatible
+from .pivot import PivotLexicon, PivotPairView
 from .reader import PairLexicon
 
 __all__ = [
+    "PIVOT_DB_FILENAME",
     "LexiconManager",
     "PairLexicon",
+    "PivotLexicon",
+    "PivotPairView",
     "_load_han_vocab_cached",
     "_singular_candidates",
     "_stem_pos_compatible",

@@ -27,10 +27,11 @@ from app.diglot.spans import _ITALIC_GLOSS_RE, _clean_gloss
 from app.languages import LanguagePair, get_pair_or_default, script_predicate
 from app.languages.builder import SAME_SCRIPT_AMBIGUOUS_WORDS, _pair_key
 from app.languages.segmenters import set_default_han_vocab_provider
-from app.lexicon import PairLexicon, make_han_vocab_provider
+from app.lexicon import LexiconManager, PairLexicon, make_han_vocab_provider
 
 CORPUS = corpus_dir()
 LEXICONS = Path(__file__).resolve().parents[1] / "lexicons"
+_LEXICON_MANAGER: LexiconManager | None = LexiconManager(LEXICONS) if LEXICONS.is_dir() else None
 if LEXICONS.is_dir():
     set_default_han_vocab_provider(make_han_vocab_provider(LEXICONS))
 SAME_SCRIPT_MIN_WORDS = 1
@@ -182,11 +183,10 @@ def _span_words(text: str, pair: LanguagePair) -> list[str]:
 
 
 def _open_pair_lexicon(pair_id: str) -> PairLexicon | None:
-    db_path = LEXICONS / f"{pair_id}.db"
-    if not db_path.is_file():
+    if _LEXICON_MANAGER is None:
         return None
     try:
-        return PairLexicon(db_path)
+        return _LEXICON_MANAGER.get(pair_id)
     except Exception:
         return None
 

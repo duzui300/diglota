@@ -428,11 +428,11 @@ def test_arabic_definite_indefinite_stemming_and_two_letter_guards() -> None:
     assert "s:حي" in Glossary.keys_for("حي", pair=en_ar)
     assert "s:حي" in Glossary.keys_for("الْحَي", pair=en_ar)
 
-    # Rebuilt en-ar.db matches updated stems and resolves all 6 starter lesson bolded definite tokens
-    db_path = ROOT / "lexicons" / "en-ar.db"
-    conn = sqlite3.connect(str(db_path))
+    # Rebuilt pivot.db terms_ar matches updated stems and resolves all 6 starter lesson bolded definite tokens
+    db_path = ROOT / "lexicons" / "pivot.db"
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        rows = conn.execute("SELECT term, stem FROM entries").fetchall()
+        rows = conn.execute("SELECT term, stem FROM terms_ar").fetchall()
     finally:
         conn.close()
     stems_by_term = {AR_PROFILE.fold(term): stem for term, stem in rows}

@@ -136,30 +136,28 @@ def test_compiled_lexicons_polysemous_pivot_and_localized_notes() -> None:
         assert resto is not None and "Wandel" not in resto.gloss and (
             "Wechselgeld" in resto.gloss or "Rest" in resto.gloss
         )
+        # Spot-check non-English-base pairs return localized pronunciation notes via LexiconManager
+        for pair_id, term in (("ja-ru", "приве́т"), ("zh-es", "niño"), ("ar-de", "Zeit")):
+            hit = mgr.lookup(term, pair=get_pair(pair_id))
+            assert hit is not None and hit.pronunciation_note
+            base_code, target_code = pair_id.split("-", 1)
+            assert hit.pronunciation_note == deterministic_pronunciation_note(
+                term, target_code, base_code=base_code
+            )
+            assert hit.pronunciation_note != deterministic_pronunciation_note(
+                term, target_code, base_code="en"
+            )
     finally:
         mgr.close()
-
-    # Spot-check non-English-base DBs have localized pronunciation notes
-    for pair_id, term in (("ja-ru", "приве́т"), ("zh-es", "niño"), ("ar-de", "Zeit")):
-        with sqlite3.connect(str(lex_dir / f"{pair_id}.db")) as conn:
-            row = conn.execute(
-                "SELECT pronunciation_note FROM entries WHERE term = ?",
-                (term,),
-            ).fetchone()
-        assert row is not None and row[0]
-        base_code, target_code = pair_id.split("-", 1)
-        assert row[0] == deterministic_pronunciation_note(term, target_code, base_code=base_code)
-        assert row[0] != deterministic_pronunciation_note(term, target_code, base_code="en")
 
 
 def test_lexicon_qa_detects_english_note_leakage(tmp_path: Path) -> None:
     db_path = tmp_path / "zh-es.db"
-    src_db = REPO_ROOT / "lexicons" / "zh-es.db"
-    db_path.write_bytes(src_db.read_bytes())
     with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("CREATE TABLE entries (term TEXT, pronunciation_note TEXT)")
         conn.execute(
-            "UPDATE entries SET pronunciation_note = 'Ñ pronounced /ɲ/; penultimate-syllable stress' "
-            "WHERE term = 'niño'"
+            "INSERT INTO entries (term, pronunciation_note) VALUES (?, ?)",
+            ("niño", "Ñ pronounced /ɲ/; penultimate-syllable stress"),
         )
         conn.commit()
 

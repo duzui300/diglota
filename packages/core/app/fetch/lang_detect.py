@@ -1,21 +1,23 @@
 """Pure-Python script and function-word content language detector.
 
-Detects Diglota's 11 built-in languages (en, es, fr, de, it, pt, ru, ar, ja,
-ko, zh) offline with zero third-party dependencies, reusing the Unicode script
-predicates in ``app.languages.scripts``.
+Detects all languages registered in ``app.languages.registry`` offline with zero
+third-party dependencies, reusing the Unicode script predicates in
+``app.languages.scripts`` and detection metadata from ``LanguageProfile``.
 """
 
 from __future__ import annotations
 
 import re
+import threading
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
+from ..languages.registry import get_registry, list_profiles
 from ..languages.scripts import is_pure_kana, script_predicate
+from ..languages.types import LanguageProfile
 
-SUPPORTED_LANGS: frozenset[str] = frozenset(
-    {"en", "es", "fr", "de", "it", "pt", "ru", "ar", "ja", "ko", "zh"}
-)
+SUPPORTED_LANGS: frozenset[str] = frozenset(profile.code for profile in list_profiles())
 
 MAX_SAMPLE_CHARS = 4000
 
@@ -33,132 +35,17 @@ _HIGH_CONF_LATIN_WORDS = 15
 _HIGH_CONF_LATIN_DENSITY = 0.30
 _HIGH_CONF_LATIN_MARGIN = 0.40
 
-_IS_CJK = script_predicate("cjk")
-_IS_HANGUL = script_predicate("hangul")
-_IS_CYRILLIC = script_predicate("cyrillic")
-_IS_ARABIC = script_predicate("arabic")
 _IS_LATIN = script_predicate("latin")
-
-_NON_RUSSIAN_CYRILLIC = frozenset("їєґіђјљњћџқғүұөәһў")
-_NON_ARABIC_PERSO_URDU = frozenset("پچژگٹڈڑںےھکگی")
-_FOREIGN_LATIN_DIACRITICS = frozenset(
-    "łąęśźżćńğşıčřěůőűășțåøđơưệộảắằẳẵặấầẩẫậẻẽếềểễệỉĩỏốồổỗộớờởỡợủũứừửữựỳỷỹ"
-)
 
 _APOSTROPHE_TRANSLATION: dict[int, int] = str.maketrans("\u2019\u2018\u02bc", "'''")
 _LATIN_WORD_RE = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+(?:'[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+)?")
 _PRIMARY_SUBTAG_RE = re.compile(r"^[A-Za-z]{2,3}")
-
-# Distinctive function words (weight 2.0) and shared/secondary function words (weight 1.0).
-_STRONG_WORDS: dict[str, frozenset[str]] = {
-    "en": frozenset({
-        "the", "and", "that", "for", "with", "this", "from", "have", "are", "was",
-        "were", "been", "will", "would", "which", "their", "about", "into", "they",
-        "not", "but", "you", "your", "can", "has", "had", "its", "our", "more",
-        "than", "when", "what", "who", "all", "also", "only", "other", "such",
-        "these", "those", "because", "through", "between", "during", "without",
-        "however", "while", "where", "there", "here", "after", "before", "could",
-        "should", "each", "many", "most", "some", "them", "then", "does", "did",
-    }),
-    "es": frozenset({
-        "los", "las", "del", "por", "pero", "más", "sus", "está", "están",
-        "también", "sobre", "cuando", "donde", "desde", "hasta", "hacia", "según",
-        "sin", "muy", "puede", "pueden", "tiene", "tienen", "fueron", "sido",
-        "hacer", "aunque", "mientras", "después", "años", "estos", "estas",
-        "unos", "unas", "hay", "era", "al", "el", "y", "ese", "esa", "esos",
-        "esas", "otros", "otras", "otro", "otra", "todos", "todas", "todo", "toda",
-        "cual", "quien", "quienes", "nuestro", "nuestra", "sino", "además",
-    }),
-    "fr": frozenset({
-        "les", "des", "dans", "pour", "avec", "sur", "pas", "plus", "par", "mais",
-        "aux", "est", "sont", "être", "avoir", "fait", "cette", "ces", "tout",
-        "tous", "toute", "toutes", "aussi", "nous", "vous", "ils", "elles", "leur",
-        "leurs", "dont", "où", "très", "peut", "peuvent", "après", "avant", "sans",
-        "sous", "chez", "donc", "encore", "même", "bien", "alors", "depuis",
-        "pendant", "ainsi", "autre", "autres", "du", "au", "et", "c'est", "n'est",
-        "d'un", "d'une", "qu'il", "qu'elle", "l'on", "quel", "quelle", "cet",
-    }),
-    "de": frozenset({
-        "der", "die", "das", "und", "den", "dem", "ein", "eine", "einer", "einem",
-        "einen", "eines", "ist", "sind", "war", "waren", "wird", "werden", "wurde",
-        "wurden", "nicht", "auch", "sich", "mit", "auf", "für", "von", "aus",
-        "bei", "nach", "über", "unter", "durch", "gegen", "ohne", "oder", "aber",
-        "wenn", "dass", "weil", "wie", "noch", "nur", "schon", "mehr", "sehr",
-        "kann", "können", "hat", "haben", "hatte", "sein", "seine", "seiner",
-        "ihre", "ihrer", "dieser", "diese", "dieses", "zum", "zur", "vom", "beim",
-        "wir", "sie", "ich", "man", "als", "bis", "im", "am", "um",
-    }),
-    "it": frozenset({
-        "gli", "della", "delle", "dello", "degli", "dei", "nel", "nella", "nelle",
-        "nello", "negli", "nei", "dal", "dalla", "dalle", "dallo", "dagli", "dai",
-        "sul", "sulla", "sulle", "sullo", "sugli", "sui", "che", "non", "sono",
-        "essere", "stato", "stata", "stati", "state", "anche", "più", "molto",
-        "tutto", "tutti", "tutta", "tutte", "questo", "questa", "questi", "queste",
-        "quello", "quella", "quelli", "quelle", "perché", "mentre", "dopo", "prima",
-        "senza", "verso", "attraverso", "tra", "fra", "cui", "suo", "sua", "suoi",
-        "sue", "loro", "può", "possono", "hanno", "aveva", "fatto", "fare", "ogni",
-        "altro", "altra", "altri", "altre", "il", "lo", "ed", "all", "dell",
-        "nell", "sull", "dall",
-    }),
-    "pt": frozenset({
-        "os", "as", "dos", "das", "uma", "uns", "umas", "não", "mais", "mas",
-        "foi", "foram", "são", "está", "estão", "também", "até", "sem", "muito",
-        "muita", "muitos", "muitas", "pode", "podem", "tem", "têm", "tinha",
-        "fazer", "feito", "embora", "enquanto", "depois", "anos", "isso", "isto",
-        "tudo", "outro", "outros", "outra", "outras", "pelo", "pela", "pelos",
-        "pelas", "num", "numa", "aos", "às", "ao", "à", "nos", "nas", "do", "da",
-        "em", "um", "você", "eles", "elas", "seu", "sua", "seus", "suas", "já",
-        "ainda", "só", "bem", "essa", "esse", "essas", "esses", "esta", "este",
-    }),
-}
-
-_COMMON_WORDS: dict[str, frozenset[str]] = {
-    "en": frozenset({"a", "an", "in", "on", "to", "of", "is", "it", "be", "as", "at", "by", "or", "if", "we", "he", "no"}),
-    "es": frozenset({"de", "la", "en", "a", "que", "un", "una", "con", "para", "como", "se", "su", "es", "no", "o", "lo", "le", "me", "te", "si", "entre", "antes", "porque", "este", "esta", "uno", "son", "ser"}),
-    "fr": frozenset({"de", "la", "le", "en", "a", "à", "un", "une", "que", "qui", "se", "sa", "son", "ne", "ou", "on", "je", "tu", "il", "elle", "ce", "si", "comme", "entre"}),
-    "de": frozenset({"in", "zu", "es", "er", "so", "an", "des", "da", "ob", "wo", "ab"}),
-    "it": frozenset({"di", "la", "le", "in", "a", "e", "o", "un", "una", "per", "con", "da", "su", "si", "se", "ci", "vi", "ne", "come", "quando", "dove", "al", "alla", "alle", "allo", "agli", "ai"}),
-    "pt": frozenset({"de", "a", "o", "e", "ou", "que", "em", "no", "na", "para", "com", "por", "como", "se", "sobre", "entre", "quando", "onde", "desde", "antes", "porque", "todo", "todos", "toda", "todas", "ser", "era", "é"}),
-}
-
-_ELISION_PREFIXES: dict[str, frozenset[str]] = {
-    "fr": frozenset({"l", "d", "c", "n", "s", "j", "m", "t", "qu", "jusqu", "lorsqu", "puisqu"}),
-    "it": frozenset({"l", "d", "un", "all", "dell", "nell", "sull", "dall", "quest", "quell", "c"}),
-}
-
-_DIACRITIC_WEIGHTS: dict[str, dict[str, float]] = {
-    "de": {"ß": 2.5, "ä": 0.9, "ö": 0.9, "ü": 0.7},
-    "pt": {"ã": 2.4, "õ": 2.4, "ç": 0.7, "ê": 0.5, "ô": 0.5, "á": 0.25, "é": 0.25, "í": 0.25, "ó": 0.25, "ú": 0.25, "à": 0.35},
-    "es": {"ñ": 2.5, "¿": 2.5, "¡": 2.5, "á": 0.3, "é": 0.3, "í": 0.3, "ó": 0.3, "ú": 0.3},
-    "fr": {"œ": 2.5, "æ": 1.5, "ç": 0.7, "ê": 0.5, "î": 0.6, "ô": 0.4, "û": 0.7, "è": 0.6, "à": 0.35, "é": 0.4, "ù": 0.5, "ë": 0.5, "ï": 0.5},
-    "it": {"ì": 1.2, "ò": 1.2, "ù": 1.0, "è": 0.6, "à": 0.35, "é": 0.25},
-    "en": {},
-}
-
-_LATIN_LANGS = ("en", "es", "fr", "de", "it", "pt")
+_CJK_SCRIPTS = frozenset({"kana", "cjk", "hangul"})
 
 
-def _build_word_weights() -> dict[str, tuple[tuple[str, float], ...]]:
-    merged: dict[str, list[tuple[str, float]]] = {}
-    for lang in _LATIN_LANGS:
-        for word in _STRONG_WORDS[lang]:
-            merged.setdefault(word, []).append((lang, 2.0))
-        for word in _COMMON_WORDS[lang]:
-            if word not in _STRONG_WORDS[lang]:
-                merged.setdefault(word, []).append((lang, 1.0))
-    return {word: tuple(entries) for word, entries in merged.items()}
-
-
-def _build_elision_weights() -> dict[str, tuple[str, ...]]:
-    merged: dict[str, list[str]] = {}
-    for lang, prefixes in _ELISION_PREFIXES.items():
-        for prefix in prefixes:
-            merged.setdefault(prefix, []).append(lang)
-    return {prefix: tuple(langs) for prefix, langs in merged.items()}
-
-
-_WORD_WEIGHTS: dict[str, tuple[tuple[str, float], ...]] = _build_word_weights()
-_ELISION_WEIGHTS: dict[str, tuple[str, ...]] = _build_elision_weights()
+def supported_langs() -> frozenset[str]:
+    """Return the set of language codes currently registered in ``LanguageRegistry``."""
+    return frozenset(profile.code for profile in list_profiles())
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,21 +59,96 @@ class LangDetection:
 
 
 @dataclass(frozen=True, slots=True)
+class _DetectionIndex:
+    version: int
+    profiles_by_script: dict[str, tuple[LanguageProfile, ...]]
+    non_latin_predicates: tuple[tuple[str, Callable[[str], bool]], ...]
+    latin_langs: tuple[str, ...]
+    word_weights: dict[str, tuple[tuple[str, float], ...]]
+    elision_weights: dict[str, tuple[str, ...]]
+    diacritic_weights: dict[str, dict[str, float]]
+    registered_latin_diacritics: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class _ScriptCounts:
-    cjk: int
-    kana: int
-    hangul: int
-    cyrillic: int
-    arabic: int
+    by_script: dict[str, int]
     latin: int
     other_alpha: int
-    non_russian_cyr: int
-    non_arabic_ar: int
     foreign_latin: int
 
     @property
     def total(self) -> int:
-        return self.cjk + self.kana + self.hangul + self.cyrillic + self.arabic + self.latin + self.other_alpha
+        return sum(self.by_script.values()) + self.latin + self.other_alpha
+
+
+_INDEX_LOCK = threading.RLock()
+_CACHED_INDEX: _DetectionIndex | None = None
+
+
+def _build_detection_index(version: int, profiles: list[LanguageProfile]) -> _DetectionIndex:
+    by_script_mut: dict[str, list[LanguageProfile]] = {}
+    for profile in profiles:
+        by_script_mut.setdefault(profile.script, []).append(profile)
+    profiles_by_script = {script: tuple(items) for script, items in by_script_mut.items()}
+
+    # Order non-Latin script predicates deterministically (excluding "kana", which uses
+    # is_pure_kana so shared Han characters are counted under "cjk" rather than "kana").
+    ordered_scripts = sorted(s for s in profiles_by_script if s not in ("latin", "kana"))
+    non_latin_predicates = tuple((script, script_predicate(script)) for script in ordered_scripts)
+
+    latin_profiles = profiles_by_script.get("latin", ())
+    latin_langs = tuple(p.code for p in latin_profiles)
+
+    merged_words: dict[str, list[tuple[str, float]]] = {}
+    merged_elisions: dict[str, list[str]] = {}
+    diacritic_weights: dict[str, dict[str, float]] = {}
+    registered_diacritics: set[str] = set()
+
+    for profile in latin_profiles:
+        code = profile.code
+        strong_src = profile.detect_strong_words
+        common_src = profile.detect_common_words
+        if not strong_src and not common_src and profile.function_words:
+            strong_src = profile.function_words
+        strong_lower = {w.lower() for w in strong_src}
+        for word in strong_lower:
+            merged_words.setdefault(word, []).append((code, 2.0))
+        for word in common_src:
+            low = word.lower()
+            if low not in strong_lower:
+                merged_words.setdefault(low, []).append((code, 1.0))
+
+        for prefix in profile.detect_elision_prefixes:
+            merged_elisions.setdefault(prefix.lower(), []).append(code)
+
+        d_weights = {ch.lower(): float(wt) for ch, wt in profile.detect_diacritic_weights.items()}
+        diacritic_weights[code] = d_weights
+        for ch in profile.accent_chars:
+            registered_diacritics.add(ch.lower())
+        for ch in d_weights:
+            registered_diacritics.add(ch)
+
+    return _DetectionIndex(
+        version=version,
+        profiles_by_script=profiles_by_script,
+        non_latin_predicates=non_latin_predicates,
+        latin_langs=latin_langs,
+        word_weights={w: tuple(entries) for w, entries in merged_words.items()},
+        elision_weights={p: tuple(langs) for p, langs in merged_elisions.items()},
+        diacritic_weights=diacritic_weights,
+        registered_latin_diacritics=frozenset(registered_diacritics),
+    )
+
+
+def _get_detection_index() -> _DetectionIndex:
+    global _CACHED_INDEX
+    reg = get_registry()
+    version = reg.version
+    with _INDEX_LOCK:
+        if _CACHED_INDEX is None or _CACHED_INDEX.version != version:
+            _CACHED_INDEX = _build_detection_index(version, reg.list_profiles())
+        return _CACHED_INDEX
 
 
 def primary_lang_subtag(lang: str | None) -> str:
@@ -198,103 +160,127 @@ def primary_lang_subtag(lang: str | None) -> str:
     return match.group(0).lower() if match else ""
 
 
-def _count_scripts(char_counts: Counter[str]) -> _ScriptCounts:
-    cjk = kana = hangul = cyrillic = arabic = latin = other_alpha = 0
-    non_russian_cyr = non_arabic_ar = foreign_latin = 0
+def _count_scripts(char_counts: Counter[str], index: _DetectionIndex) -> _ScriptCounts:
+    by_script: dict[str, int] = {}
+    latin = other_alpha = foreign_latin = 0
+    has_kana = "kana" in index.profiles_by_script
 
     for ch, count in char_counts.items():
         if _IS_LATIN(ch):
             latin += count
-            if ch.lower() in _FOREIGN_LATIN_DIACRITICS:
+            if ord(ch) > 127 and ch.lower() not in index.registered_latin_diacritics:
                 foreign_latin += count
-        elif is_pure_kana(ch):
-            kana += count
-        elif _IS_CJK(ch):
-            cjk += count
-        elif _IS_HANGUL(ch):
-            hangul += count
-        elif _IS_CYRILLIC(ch):
-            cyrillic += count
-            if ch.lower() in _NON_RUSSIAN_CYRILLIC:
-                non_russian_cyr += count
-        elif _IS_ARABIC(ch):
-            arabic += count
-            if ch in _NON_ARABIC_PERSO_URDU:
-                non_arabic_ar += count
-        elif ch.isalpha():
-            other_alpha += count
+        elif has_kana and is_pure_kana(ch):
+            by_script["kana"] = by_script.get("kana", 0) + count
+        else:
+            matched_script = False
+            for script, pred in index.non_latin_predicates:
+                if pred(ch):
+                    by_script[script] = by_script.get(script, 0) + count
+                    matched_script = True
+                    break
+            if not matched_script and ch.isalpha():
+                other_alpha += count
 
     return _ScriptCounts(
-        cjk=cjk,
-        kana=kana,
-        hangul=hangul,
-        cyrillic=cyrillic,
-        arabic=arabic,
+        by_script=by_script,
         latin=latin,
         other_alpha=other_alpha,
-        non_russian_cyr=non_russian_cyr,
-        non_arabic_ar=non_arabic_ar,
         foreign_latin=foreign_latin,
     )
 
 
-def _detect_cjk_family(counts: _ScriptCounts, total: int) -> LangDetection | None:
-    ja_chars = counts.kana + counts.cjk
-    if counts.kana >= 3 and ja_chars >= _MIN_CJK_CHARS:
-        ja_ratio = ja_chars / total
-        if ja_ratio >= 0.45 and counts.kana / ja_chars >= 0.04:
-            high = ja_chars >= _HIGH_CONF_CJK_CHARS and ja_ratio >= 0.65
-            return LangDetection("ja", round(min(1.0, ja_ratio), 3), "kana", high)
+def _detect_cjk_family(counts: _ScriptCounts, total: int, index: _DetectionIndex) -> LangDetection | None:
+    kana = counts.by_script.get("kana", 0)
+    cjk = counts.by_script.get("cjk", 0)
+    hangul = counts.by_script.get("hangul", 0)
 
-    if counts.cjk >= _MIN_CJK_CHARS and counts.cjk / total >= 0.55:
-        zh_ratio = counts.cjk / total
-        high = counts.cjk >= _HIGH_CONF_CJK_CHARS and zh_ratio >= 0.70
-        return LangDetection("zh", round(min(1.0, zh_ratio), 3), "cjk", high)
+    kana_profiles = index.profiles_by_script.get("kana")
+    if kana_profiles:
+        ja_chars = kana + cjk
+        if kana >= 3 and ja_chars >= _MIN_CJK_CHARS:
+            ja_ratio = ja_chars / total
+            if ja_ratio >= 0.45 and kana / ja_chars >= 0.04:
+                high = ja_chars >= _HIGH_CONF_CJK_CHARS and ja_ratio >= 0.65
+                return LangDetection(kana_profiles[0].code, round(min(1.0, ja_ratio), 3), "kana", high)
 
-    if counts.hangul >= _MIN_CJK_CHARS and counts.hangul / total >= 0.40 and (counts.hangul + counts.cjk) / total >= 0.50:
-        ko_ratio = counts.hangul / total
-        high = counts.hangul >= _HIGH_CONF_CJK_CHARS and ko_ratio >= 0.65
-        return LangDetection("ko", round(min(1.0, ko_ratio), 3), "hangul", high)
+    cjk_profiles = index.profiles_by_script.get("cjk")
+    if cjk_profiles and cjk >= _MIN_CJK_CHARS and cjk / total >= 0.55:
+        zh_ratio = cjk / total
+        high = cjk >= _HIGH_CONF_CJK_CHARS and zh_ratio >= 0.70
+        return LangDetection(cjk_profiles[0].code, round(min(1.0, zh_ratio), 3), "cjk", high)
 
-    return None
-
-
-def _detect_cyrillic_or_arabic(counts: _ScriptCounts, total: int) -> LangDetection | None:
-    if counts.cyrillic >= _MIN_NON_LATIN_CHARS and counts.cyrillic / total >= 0.55:
-        if counts.non_russian_cyr >= 2 or counts.non_russian_cyr / counts.cyrillic > 0.015:
-            return None
-        ru_ratio = counts.cyrillic / total
-        high = counts.cyrillic >= _HIGH_CONF_NON_LATIN_CHARS and ru_ratio >= 0.75
-        return LangDetection("ru", round(min(1.0, ru_ratio), 3), "cyrillic", high)
-
-    if counts.arabic >= _MIN_NON_LATIN_CHARS and counts.arabic / total >= 0.55:
-        if counts.non_arabic_ar >= 2 or counts.non_arabic_ar / counts.arabic > 0.015:
-            return None
-        ar_ratio = counts.arabic / total
-        high = counts.arabic >= _HIGH_CONF_NON_LATIN_CHARS and ar_ratio >= 0.75
-        return LangDetection("ar", round(min(1.0, ar_ratio), 3), "arabic", high)
+    hangul_profiles = index.profiles_by_script.get("hangul")
+    if hangul_profiles and hangul >= _MIN_CJK_CHARS and hangul / total >= 0.40 and (hangul + cjk) / total >= 0.50:
+        ko_ratio = hangul / total
+        high = hangul >= _HIGH_CONF_CJK_CHARS and ko_ratio >= 0.65
+        return LangDetection(hangul_profiles[0].code, round(min(1.0, ko_ratio), 3), "hangul", high)
 
     return None
 
 
-def _detect_non_latin(counts: _ScriptCounts) -> LangDetection | None:
+def _is_excluded_for_profile(
+    profile: LanguageProfile,
+    char_counts: Counter[str],
+    script_count: int,
+) -> bool:
+    if not profile.detect_exclude_chars or script_count <= 0:
+        return False
+    excluded = sum(
+        cnt
+        for ch, cnt in char_counts.items()
+        if ch in profile.detect_exclude_chars or ch.lower() in profile.detect_exclude_chars
+    )
+    return excluded >= 2 or (excluded / script_count) > 0.015
+
+
+def _detect_other_non_latin(
+    counts: _ScriptCounts,
+    total: int,
+    char_counts: Counter[str],
+    index: _DetectionIndex,
+) -> LangDetection | None:
+    for script, _pred in index.non_latin_predicates:
+        if script in _CJK_SCRIPTS:
+            continue
+        sc = counts.by_script.get(script, 0)
+        if sc < _MIN_NON_LATIN_CHARS or sc / total < 0.55:
+            continue
+        candidates = index.profiles_by_script.get(script, ())
+        eligible = [p for p in candidates if not _is_excluded_for_profile(p, char_counts, sc)]
+        if not eligible:
+            return None
+        ratio = sc / total
+        high = sc >= _HIGH_CONF_NON_LATIN_CHARS and ratio >= 0.75
+        return LangDetection(eligible[0].code, round(min(1.0, ratio), 3), script, high)
+    return None
+
+
+def _detect_non_latin(
+    counts: _ScriptCounts,
+    char_counts: Counter[str],
+    index: _DetectionIndex,
+) -> LangDetection | None:
     total = counts.total
     if total == 0 or counts.other_alpha / total >= 0.30:
         return None
-    return _detect_cjk_family(counts, total) or _detect_cyrillic_or_arabic(counts, total)
+    return _detect_cjk_family(counts, total, index) or _detect_other_non_latin(
+        counts, total, char_counts, index
+    )
 
 
 def _score_latin_words(
     token_counts: Counter[str],
     lower_char_counts: Counter[str],
+    index: _DetectionIndex,
 ) -> tuple[dict[str, float], dict[str, int]]:
-    scores: dict[str, float] = {lang: 0.0 for lang in _LATIN_LANGS}
-    hits: dict[str, int] = {lang: 0 for lang in _LATIN_LANGS}
+    scores: dict[str, float] = {lang: 0.0 for lang in index.latin_langs}
+    hits: dict[str, int] = {lang: 0 for lang in index.latin_langs}
 
     for token, count in token_counts.items():
         if "'" in token:
             prefix, rest = token.split("'", 1)
-            elision_langs = _ELISION_WEIGHTS.get(prefix)
+            elision_langs = index.elision_weights.get(prefix)
             if elision_langs:
                 for lang in elision_langs:
                     scores[lang] += 1.6 * count
@@ -304,13 +290,13 @@ def _score_latin_words(
             check_tokens = (token,)
 
         for sub in check_tokens:
-            entries = _WORD_WEIGHTS.get(sub)
+            entries = index.word_weights.get(sub)
             if entries:
                 for lang, weight in entries:
                     scores[lang] += weight * count
                     hits[lang] += count
 
-    for lang, weights in _DIACRITIC_WEIGHTS.items():
+    for lang, weights in index.diacritic_weights.items():
         for ch, weight in weights.items():
             ch_count = lower_char_counts.get(ch, 0)
             if ch_count:
@@ -319,7 +305,9 @@ def _score_latin_words(
     return scores, hits
 
 
-def _detect_latin(sample: str, counts: _ScriptCounts) -> LangDetection | None:
+def _detect_latin(sample: str, counts: _ScriptCounts, index: _DetectionIndex) -> LangDetection | None:
+    if not index.latin_langs:
+        return None
     if counts.latin < _MIN_LATIN_CHARS or counts.latin / counts.total < 0.55:
         return None
     if counts.foreign_latin >= 2 and counts.foreign_latin / counts.latin >= 0.01:
@@ -331,10 +319,10 @@ def _detect_latin(sample: str, counts: _ScriptCounts) -> LangDetection | None:
     if word_count < _MIN_LATIN_WORDS:
         return None
 
-    scores, hits = _score_latin_words(Counter(tokens), Counter(lower_sample))
+    scores, hits = _score_latin_words(Counter(tokens), Counter(lower_sample), index)
     ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
     best_lang, best_score = ranked[0]
-    second_score = ranked[1][1]
+    second_score = ranked[1][1] if len(ranked) > 1 else 0.0
 
     if best_score <= 0 or hits[best_lang] < _MIN_LATIN_HITS:
         return None
@@ -354,19 +342,21 @@ def _detect_latin(sample: str, counts: _ScriptCounts) -> LangDetection | None:
 
 
 def detect_language_detail(text: str) -> LangDetection | None:
-    """Detect one of Diglota's 11 built-in languages with confidence metadata."""
+    """Detect any registered language with confidence metadata."""
     if not text or not text.strip():
         return None
     sample = text[:MAX_SAMPLE_CHARS]
-    counts = _count_scripts(Counter(sample))
+    index = _get_detection_index()
+    char_counts = Counter(sample)
+    counts = _count_scripts(char_counts, index)
     if counts.total == 0:
         return None
 
-    non_latin = _detect_non_latin(counts)
+    non_latin = _detect_non_latin(counts, char_counts, index)
     if non_latin is not None:
         return non_latin
 
-    return _detect_latin(sample, counts)
+    return _detect_latin(sample, counts, index)
 
 
 def detect_language(text: str) -> str | None:

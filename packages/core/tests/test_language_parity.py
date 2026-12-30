@@ -849,10 +849,10 @@ def test_japanese_lexicon_conjugation_match_rates_and_node_parity() -> None:
     import sqlite3
 
     ja = get_profile("ja")
-    db_path = ROOT / "lexicons" / "en-ja.db"
+    db_path = ROOT / "lexicons" / "pivot.db"
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        rows = conn.execute("SELECT term, pos FROM entries").fetchall()
+        rows = conn.execute("SELECT term, pos FROM terms_ja").fetchall()
     finally:
         conn.close()
 
@@ -951,24 +951,18 @@ def test_korean_lexicon_hada_verbs_one_char_stems_and_node_parity() -> None:
     assert ko.min_stem_length == 1
     assert ko.min_source_length == 1
 
-    # Zero *-ko.db rows blocked by KO_PROFILE.min_stem_length.
-    for db_path in sorted((ROOT / "lexicons").glob("*-ko.db")):
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            blocked = conn.execute(
-                "SELECT COUNT(*) FROM entries WHERE LENGTH(stem) < ?", (ko.min_stem_length,)
-            ).fetchone()[0]
-        finally:
-            conn.close()
-        assert blocked == 0, f"{db_path.name} has {blocked} rows blocked by min_stem_length"
-
-    db_path = ROOT / "lexicons" / "en-ko.db"
+    # Zero Korean rows in pivot.db blocked by KO_PROFILE.min_stem_length.
+    db_path = ROOT / "lexicons" / "pivot.db"
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
+        blocked = conn.execute(
+            "SELECT COUNT(*) FROM terms_ko WHERE LENGTH(stem) < ?", (ko.min_stem_length,)
+        ).fetchone()[0]
+        assert blocked == 0, f"pivot.db terms_ko has {blocked} rows blocked by min_stem_length"
         hada_verbs = [
             row[0]
             for row in conn.execute(
-                "SELECT term FROM entries WHERE term LIKE '%하다' AND term != '하다' AND term NOT LIKE '% %'"
+                "SELECT term FROM terms_ko WHERE term LIKE '%하다' AND term != '하다' AND term NOT LIKE '% %'"
             ).fetchall()
         ]
     finally:
@@ -1531,29 +1525,27 @@ def test_korean_cv_da_irregular_verbs_lexicon_and_node_parity() -> None:
         assert ko.stem(word) == word
         assert js_by_word[word] == word
 
-    # All 10 rebuilt *-ko.db databases store 1-char stems for CV+다 verbs/adjectives and preserve 바다/마다.
-    ko_dbs = sorted((ROOT / "lexicons").glob("*-ko.db"))
-    assert len(ko_dbs) == 10
-    for db_path in ko_dbs:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            rows = conn.execute(
-                "SELECT term, stem, pos FROM entries WHERE LENGTH(term) = 2 AND term LIKE '%다'"
-            ).fetchall()
-        finally:
-            conn.close()
-        cv_rows = [
-            (term, stem, pos)
-            for term, stem, pos in rows
-            if 0xAC00 <= ord(term[0]) <= 0xD7A3 and (ord(term[0]) - 0xAC00) % 28 == 0
-        ]
-        assert cv_rows, f"{db_path.name} has no 2-syllable CV+다 entries"
-        for term, stem, pos in cv_rows:
-            if term in preserved_non_verbs:
-                assert stem == term, f"{db_path.name} corrupted preserved word {term!r} -> {stem!r}"
-            else:
-                assert pos in ("verb", "adj"), f"{db_path.name} unexpected non-verb CV+다 entry {term!r} ({pos})"
-                assert stem == term[:-1], f"{db_path.name} unstripped CV+다 entry {term!r} -> {stem!r}"
+    # Unified pivot.db stores 1-char stems for CV+다 verbs/adjectives and preserves 바다/마다.
+    db_path = ROOT / "lexicons" / "pivot.db"
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT term, stem, pos FROM terms_ko WHERE LENGTH(term) = 2 AND term LIKE '%다'"
+        ).fetchall()
+    finally:
+        conn.close()
+    cv_rows = [
+        (term, stem, pos)
+        for term, stem, pos in rows
+        if 0xAC00 <= ord(term[0]) <= 0xD7A3 and (ord(term[0]) - 0xAC00) % 28 == 0
+    ]
+    assert cv_rows, "pivot.db terms_ko has no 2-syllable CV+다 entries"
+    for term, stem, pos in cv_rows:
+        if term in preserved_non_verbs:
+            assert stem == term, f"pivot.db corrupted preserved word {term!r} -> {stem!r}"
+        else:
+            assert pos in ("verb", "adj"), f"pivot.db unexpected non-verb CV+다 entry {term!r} ({pos})"
+            assert stem == term[:-1], f"pivot.db unstripped CV+다 entry {term!r} -> {stem!r}"
 
     # Verify offline PairLexicon resolves conjugated forms of all 6 core irregular verbs via 1-char stems.
     mgr = LexiconManager(ROOT / "lexicons")

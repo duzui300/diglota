@@ -622,12 +622,12 @@ def test_french_to_ipa_verbal_ent_aient_and_pronounced_exceptions(word: str, exp
 def test_compiled_en_fr_lexicon_has_accurate_verbal_ent_aient_ipa() -> None:
     import sqlite3
 
-    db_path = Path(__file__).resolve().parents[3] / "lexicons" / "en-fr.db"
+    db_path = Path(__file__).resolve().parents[3] / "lexicons" / "pivot.db"
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         rows = dict(
             conn.execute(
-                "SELECT term, ipa FROM entries WHERE term IN "
+                "SELECT term, ipa FROM terms_fr WHERE term IN "
                 "('lisaient', 'cédaient', 'rentraient', 'entrent', 'fournissent', 'répondent', 'souvent', 'précédent', 'récent')"
             ).fetchall()
         )
@@ -970,30 +970,24 @@ def test_english_to_ipa_returns_none_for_oov_and_non_latin() -> None:
 def test_compiled_de_and_en_lexicons_meet_ipa_coverage_targets() -> None:
     import sqlite3
 
-    lex_dir = Path(__file__).resolve().parents[3] / "lexicons"
-    de_total = de_ipa = 0
-    for db_path in sorted(lex_dir.glob("*-de.db")):
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            for (ipa,) in conn.execute("SELECT ipa FROM entries"):
-                de_total += 1
-                if ipa and normalize_ipa(ipa) == ipa:
-                    de_ipa += 1
-        finally:
-            conn.close()
-    assert de_total > 0 and de_ipa == de_total
+    pivot_path = Path(__file__).resolve().parents[3] / "lexicons" / "pivot.db"
+    conn = sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True)
+    try:
+        de_total = de_ipa = 0
+        for (ipa,) in conn.execute("SELECT ipa FROM terms_de"):
+            de_total += 1
+            if ipa and normalize_ipa(ipa) == ipa:
+                de_ipa += 1
+        assert de_total > 0 and de_ipa == de_total
 
-    en_total = en_ipa = 0
-    for db_path in sorted(lex_dir.glob("*-en.db")):
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            for (ipa,) in conn.execute("SELECT ipa FROM entries"):
-                en_total += 1
-                if ipa and normalize_ipa(ipa) == ipa:
-                    en_ipa += 1
-        finally:
-            conn.close()
-    assert en_total > 0 and (en_ipa / en_total) >= 0.95
+        en_total = en_ipa = 0
+        for (ipa,) in conn.execute("SELECT ipa FROM terms_en"):
+            en_total += 1
+            if ipa and normalize_ipa(ipa) == ipa:
+                en_ipa += 1
+        assert en_total > 0 and (en_ipa / en_total) >= 0.95
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize(
@@ -1215,25 +1209,25 @@ def test_european_pronunciation_notes_and_recompiled_lexicons() -> None:
         assert deterministic_pronunciation_note("12345", lang) is None
         assert deterministic_pronunciation_note("日本語", lang) is None
 
-    lex_dir = Path(__file__).resolve().parents[3] / "lexicons"
-    for lang in ("en", "es", "de", "fr"):
-        total = with_notes = 0
-        for db_path in sorted(lex_dir.glob(f"*-{lang}.db")):
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            try:
-                for term, ipa, note in conn.execute("SELECT term, ipa, pronunciation_note FROM entries"):
-                    total += 1
-                    assert ipa and normalize_ipa(ipa) == ipa, f"Invalid IPA in {db_path.name}: {term} -> {ipa}"
-                    if lang == "de":
-                        assert ipa.count("ˈ") <= 1, f"Double stress in {db_path.name}: {term} -> {ipa}"
-                    if note:
-                        with_notes += 1
-                        assert len(note.split()) <= 12, f"Long note in {db_path.name}: {term} -> {note}"
-            finally:
-                conn.close()
-        assert total > 0 and (with_notes / total) >= 0.95, (
-            f"Low note coverage for *-{lang}.db: {with_notes}/{total}"
-        )
+    pivot_path = Path(__file__).resolve().parents[3] / "lexicons" / "pivot.db"
+    conn = sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True)
+    try:
+        for lang in ("en", "es", "de", "fr"):
+            total = with_notes = 0
+            for term, ipa in conn.execute(f"SELECT term, ipa FROM terms_{lang}"):
+                total += 1
+                assert ipa and normalize_ipa(ipa) == ipa, f"Invalid IPA in terms_{lang}: {term} -> {ipa}"
+                if lang == "de":
+                    assert ipa.count("ˈ") <= 1, f"Double stress in terms_{lang}: {term} -> {ipa}"
+                note = deterministic_pronunciation_note(term, lang) or ""
+                if note:
+                    with_notes += 1
+                    assert len(note.split()) <= 12, f"Long note in terms_{lang}: {term} -> {note}"
+            assert total > 0 and (with_notes / total) >= 0.95, (
+                f"Low note coverage for terms_{lang}: {with_notes}/{total}"
+            )
+    finally:
+        conn.close()
 
 
 def test_en_de_fr_pronunciation_note_rule_regressions() -> None:
@@ -1302,43 +1296,35 @@ def test_en_de_fr_pronunciation_note_rule_regressions() -> None:
         assert "silent final x" in note.lower(), f"Missing silent x cue for {word!r}: {note!r}"
         assert len(note.split()) <= 12
 
-    # 4. Verify rebuilt shipped SQLite lexicons match the fixed rules
-    lex_dir = Path(__file__).resolve().parents[3] / "lexicons"
-    for db_path in sorted(lex_dir.glob("*-en.db")):
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            for term, ipa, note in conn.execute("SELECT term, ipa, pronunciation_note FROM entries"):
-                ipa_no_aff = ipa.replace("dʒ", "").replace("tʃ", "")
-                if "ʒ" not in ipa_no_aff:
-                    assert "soft /ʒ/" not in note.lower(), f"False /ʒ/ note in {db_path.name}: {term} -> {note}"
-        finally:
-            conn.close()
+    # 4. Verify rebuilt shipped SQLite pivot lexicon matches the fixed rules
+    pivot_path = Path(__file__).resolve().parents[3] / "lexicons" / "pivot.db"
+    conn = sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True)
+    try:
+        for term, ipa in conn.execute("SELECT term, ipa FROM terms_en"):
+            note = deterministic_pronunciation_note(term, "en") or ""
+            ipa_no_aff = ipa.replace("dʒ", "").replace("tʃ", "")
+            if "ʒ" not in ipa_no_aff:
+                assert "soft /ʒ/" not in note.lower(), f"False /ʒ/ note in terms_en: {term} -> {note}"
 
-    for db_path in sorted(lex_dir.glob("*-de.db")):
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            for term, _ipa, note in conn.execute("SELECT term, ipa, pronunciation_note FROM entries"):
-                low_term = term.lower()
-                low_note = note.lower()
-                if "sch pronounced /ʃ/" in low_note:
-                    assert "sch" in low_term, f"False sch note in {db_path.name}: {term} -> {note}"
-                if "z pronounced /ts/" in low_note:
-                    assert "z" in low_term, f"False z note in {db_path.name}: {term} -> {note}"
-                if low_term in ("generation", "generationen"):
-                    assert "unstressed prefix" not in low_note, f"False prefix note in {db_path.name}: {term} -> {note}"
-        finally:
-            conn.close()
+        for term, _ipa in conn.execute("SELECT term, ipa FROM terms_de"):
+            note = deterministic_pronunciation_note(term, "de") or ""
+            low_term = term.lower()
+            low_note = note.lower()
+            if "sch pronounced /ʃ/" in low_note:
+                assert "sch" in low_term, f"False sch note in terms_de: {term} -> {note}"
+            if "z pronounced /ts/" in low_note:
+                assert "z" in low_term, f"False z note in terms_de: {term} -> {note}"
+            if low_term in ("generation", "generationen"):
+                assert "unstressed prefix" not in low_note, f"False prefix note in terms_de: {term} -> {note}"
 
-    for db_path in sorted(lex_dir.glob("*-fr.db")):
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            for term, ipa, note in conn.execute("SELECT term, ipa, pronunciation_note FROM entries"):
-                if term.lower() in ("six", "dix"):
-                    assert "silent final x" not in note.lower(), (
-                        f"False silent x note in {db_path.name}: {term} ({ipa}) -> {note}"
-                    )
-        finally:
-            conn.close()
+        for term, ipa in conn.execute("SELECT term, ipa FROM terms_fr"):
+            note = deterministic_pronunciation_note(term, "fr") or ""
+            if term.lower() in ("six", "dix"):
+                assert "silent final x" not in note.lower(), (
+                    f"False silent x note in terms_fr: {term} ({ipa}) -> {note}"
+                )
+    finally:
+        conn.close()
 
 
 
