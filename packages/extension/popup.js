@@ -3,6 +3,7 @@ import { isAriaDisabled } from './vendor/busy-action.js';
 import { setLangAttr } from './vendor/text-utils.js';
 import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
+import { normalizePasteRecoveryContext } from './vendor/job-card.js';
 import {
   THEME_LABELS,
   THEME_STORAGE_KEY,
@@ -24,6 +25,7 @@ import { createPopupSubmitController } from './lib/popup-submit.js';
 import { createPopupJobsController } from './lib/popup-jobs.js';
 import { createPopupCaptureController } from './lib/popup-capture.js';
 import { createPopupPairController } from './lib/popup-pair.js';
+import { isSupportedPairForStatus, resolveActiveCodes } from './lib/popup-pair-helpers.js';
 
 export function createPopupController({
   doc = typeof document !== 'undefined' ? document : null,
@@ -125,16 +127,38 @@ export function createPopupController({
     moveFocusIfLost,
   });
 
-  function handleSwitchToPaste({ title = '', text = '' } = {}) {
+  function resolveRecoveryTargetPairId(languagePair) {
+    const clean = String(languagePair || '').trim().toLowerCase();
+    if (!clean) return '';
+    const status = store.getStatus();
+    const { activeBase, activeTarget } = resolveActiveCodes(status);
+    const activePairId = activeBase && activeTarget ? `${activeBase}-${activeTarget}` : '';
+    if (activePairId && clean === activePairId) return '';
+    return isSupportedPairForStatus(status, clean) ? clean : '';
+  }
+
+  function applyRecoveryChoice(recovery) {
+    if (!recovery.level && recovery.ratio === null && !recovery.weave) return;
+    submitCtrl.applyChoicePatch({
+      level: recovery.level,
+      ratio: recovery.ratio,
+      weave: recovery.weave,
+    });
+  }
+
+  function handleSwitchToPaste(payload = {}) {
+    const recovery = normalizePasteRecoveryContext(payload);
+    store.setRecoveryContext(recovery);
+
     const titleInput = query('#clip-title');
-    if (titleInput && title) {
-      titleInput.value = title;
+    if (titleInput) {
+      titleInput.value = recovery.title;
       if (titleInput.dataset) titleInput.dataset.edited = '1';
       setLangAttr(titleInput, '');
     }
     const clipText = query('#clip-text');
-    if (clipText && text) {
-      clipText.value = text;
+    if (clipText) {
+      clipText.value = recovery.text;
       if (clipText.dataset) clipText.dataset.edited = '1';
       setLangAttr(clipText, '');
     }
@@ -145,6 +169,21 @@ export function createPopupController({
     }
     const reduced = Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     query('#capture-section')?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+
+    const targetPairId = resolveRecoveryTargetPairId(recovery.languagePair);
+    if (targetPairId) {
+      Promise.resolve(pairCtrl.handlePairChange(targetPairId, { source: 'recovery' }))
+        .then(() => {
+          if (store.getRecoveryContext()?.jobId === recovery.jobId) {
+            applyRecoveryChoice(recovery);
+          }
+        })
+        .catch((err) => {
+          logWarn('popup', 'Failed to restore language pair during paste recovery', err);
+        });
+    } else {
+      applyRecoveryChoice(recovery);
+    }
   }
 
   function onStatusRefreshed({ initialPreview = null } = {}) {

@@ -4,7 +4,13 @@ import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { logError } from '../lib/diag.js';
 import { emitSwitchToPaste } from '../lib/events.js';
-import { canRetryJob, cleanJobTitle, patchActiveJobCard, renderJobCardHtml } from '../lib/job-card.js';
+import {
+  canRetryJob,
+  cleanJobTitle,
+  extractPasteRecoveryContext,
+  patchActiveJobCard,
+  renderJobCardHtml,
+} from '../lib/job-card.js';
 import {
   captureFocusedJobControl,
   reconcileJobCards as reconcileJobCardNodes,
@@ -130,12 +136,12 @@ async function retryJobById(jobId, host = null) {
 
 function triggerSwitchToPaste(jobId) {
   const job = jobState.get(jobId);
+  const recovery = extractPasteRecoveryContext(job, { jobId });
   closeActivity({ restore: false });
   emitSwitchToPaste({
-    jobId,
+    ...recovery,
     job: job || null,
-    url: job?.retry_params?.url || job?.retry_params?.source_url || '',
-    title: job?.retry_params?.title_hint || cleanJobTitle(job?.title || ''),
+    url: recovery.sourceUrl,
   });
 }
 
