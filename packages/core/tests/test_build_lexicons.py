@@ -526,7 +526,7 @@ def test_resolve_reading_aids_pos_aware_zh_and_korean_hada_root_stripping(
         {"zh": {("地", "part"): "de", ("地", "noun"): "dì"}},
     )
     monkeypatch.setattr(build_lexicons, "deterministic_ipa", lambda _term, _code: "")
-    monkeypatch.setattr(build_lexicons, "deterministic_pronunciation_note", lambda _term, _code: "")
+    monkeypatch.setattr(build_lexicons, "deterministic_pronunciation_note", lambda _term, _code, **_kw: "")
 
     assert build_lexicons._resolve_reading_aids("zh", "地", "地", "", "", "", "", pos="part")[0] == "de"
     assert build_lexicons._resolve_reading_aids("zh", "地", "地", "", "", "", "", pos="noun")[0] == "dì"

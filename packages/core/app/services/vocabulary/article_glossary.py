@@ -66,6 +66,7 @@ def _format_single_lexicon_hit(
     folded_to_token: Mapping[str, str],
     *,
     target_code: str,
+    base_code: str = "en",
     include_ipa: bool,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = entry.to_dict()
@@ -78,6 +79,7 @@ def _format_single_lexicon_hit(
         payload,
         term=surface_term,
         target_code=target_code,
+        base_code=base_code,
         exact_surface=exact,
         include_ipa=include_ipa,
     )
@@ -88,6 +90,7 @@ def _format_lexicon_hits(
     folded_to_token: Mapping[str, str],
     *,
     target_code: str,
+    base_code: str = "en",
     include_ipa: bool = True,
 ) -> dict[str, list[dict[str, Any]]]:
     return {
@@ -97,6 +100,7 @@ def _format_lexicon_hits(
                 entry,
                 folded_to_token,
                 target_code=target_code,
+                base_code=base_code,
                 include_ipa=include_ipa,
             )
         ]
@@ -135,7 +139,13 @@ def article_lexicon_entries(
         exclude_keys=exclude_keys,
     )
     hits = lexicons.lookup_many(tokens, pair=pair) if tokens else {}
-    out = _format_lexicon_hits(hits, folded_to_token, target_code=target.code, include_ipa=True)
+    out = _format_lexicon_hits(
+        hits,
+        folded_to_token,
+        target_code=target.code,
+        base_code=pair.base.code,
+        include_ipa=True,
+    )
     if target.code == "ko":
         _all_ko_tokens, all_ko_folded = _collect_uncovered_article_tokens(
             article,
@@ -180,7 +190,13 @@ def article_base_lexicon_entries(
         )
         if tokens:
             hits = lexicons.lookup_many(tokens, pair=reverse_pair)
-            out = _format_lexicon_hits(hits, folded_to_token, target_code=base.code, include_ipa=False)
+            out = _format_lexicon_hits(
+                hits,
+                folded_to_token,
+                target_code=base.code,
+                base_code=reverse_pair.base.code,
+                include_ipa=False,
+            )
 
     if base.code == "ko":
         _all_base_tokens, all_base_folded = _collect_uncovered_article_tokens(
@@ -223,6 +239,7 @@ def _format_glossary_bucket(
     *,
     slug: str,
     target_code: str,
+    base_code: str = "en",
 ) -> list[dict[str, Any]]:
     ordered = sorted(bucket, key=lambda item: 0 if _glossary_item_article(item) == slug else 1)
     formatted: list[dict[str, Any]] = []
@@ -232,6 +249,7 @@ def _format_glossary_bucket(
             item_dict,
             term=str(item_dict.get("term") or ""),
             target_code=target_code,
+            base_code=base_code,
             exact_surface=True,
             include_ipa=False,
         )
@@ -258,7 +276,12 @@ def article_glossary_entries(
     for key in candidate_keys:
         bucket = glossary_entries.get(key)
         if bucket:
-            out[key] = _format_glossary_bucket(bucket, slug=slug, target_code=target.code)
+            out[key] = _format_glossary_bucket(
+                bucket,
+                slug=slug,
+                target_code=target.code,
+                base_code=pair.base.code,
+            )
     return out
 
 

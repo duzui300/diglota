@@ -35,6 +35,7 @@ from lexicon_seed_data import SEED_LEXICONS  # noqa: E402
 from app import diglot  # noqa: E402
 from app.config import corpus_dir  # noqa: E402
 from app.languages import BUILTIN_PAIRS, get_pair  # noqa: E402
+from app.languages.phonetics.cues import CUE_CATALOG, CUES_EN  # noqa: E402
 from app.lexicon import LexiconManager  # noqa: E402
 
 DEFAULT_LEXICONS_DIR = ROOT / "lexicons"
@@ -55,6 +56,8 @@ MIN_PIVOTED_HIT_RATES: dict[str, float] = {
     "ar": 0.45,
 }
 LATIN_TARGET_LANGS: frozenset[str] = frozenset({"en", "es", "fr", "de", "it", "pt"})
+PRONUNCIATION_NOTE_TARGET_LANGS: frozenset[str] = frozenset({"ar", "de", "en", "es", "fr", "it", "pt", "ru"})
+_NOTE_CLAUSE_SPLIT_RE = re.compile(r"[;；؛]+")
 _FULLWIDTH_DELIM_RE = re.compile(r"[（）；]")
 MAX_TOTAL_BYTES = 25 * 1024 * 1024  # 25 MB across all 110 directed pair DBs
 
@@ -252,6 +255,28 @@ def _audit_lookup_regressions(
             got = f"{hit.term}(ipa={hit.ipa!r})" if hit else "None"
             report.errors.append(f"{pair_id}: proper noun {proper_noun!r} missing IPA, got {got}")
 
+    # Polysemous English-pivot regression assertions
+    pivot_checks: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
+        ("zh-es", "vez", ("次",), ("时间",)),
+        ("zh-es", "madera", ("木头",), ("森林",)),
+        ("zh-es", "piso", ("楼层", "地板"), ("故事",)),
+        ("de-it", "resto", ("Wechselgeld", "Rest"), ("Wandel",)),
+    )
+    for pair_id, query, expected_any, forbidden in pivot_checks:
+        if report.entry_counts.get(pair_id, 0) < min_entries:
+            continue
+        hit = mgr.lookup(query, pair=get_pair(pair_id))
+        gloss = hit.gloss if hit is not None else ""
+        if hit is None or not any(tok in gloss for tok in expected_any):
+            report.errors.append(
+                f"{pair_id}: polysemous pivot {query!r} expected one of {expected_any}, got {gloss!r}"
+            )
+        for bad in forbidden:
+            if bad in gloss:
+                report.errors.append(
+                    f"{pair_id}: polysemous pivot {query!r} must not contain {bad!r}, got {gloss!r}"
+                )
+
 
 def run_lexicon_qa(
     lexicons_dir: Path | None = None,
@@ -319,7 +344,7 @@ def run_lexicon_qa(
                         f"(sample: {', '.join(fw_bad[:5])})"
                     )
 
-                target_code = pair_id.split("-", 1)[1]
+                base_code, target_code = pair_id.split("-", 1)
                 if target_code in LATIN_TARGET_LANGS:
                     empty_ipa = [
                         row[0]
@@ -329,6 +354,30 @@ def run_lexicon_qa(
                         report.errors.append(
                             f"{pair_id}: {len(empty_ipa)} Latin-target entry(ies) missing IPA "
                             f"(sample: {', '.join(empty_ipa[:5])})"
+                        )
+
+                if base_code != "en" and target_code in PRONUNCIATION_NOTE_TARGET_LANGS:
+                    base_catalog = CUE_CATALOG.get(base_code, {})
+                    en_only_clauses = {
+                        en_val.lower()
+                        for cue_id, en_val in CUES_EN.items()
+                        if base_catalog.get(cue_id, "").lower() != en_val.lower()
+                    }
+                    en_note_bad: list[str] = []
+                    for term, note in conn.execute(
+                        "SELECT term, pronunciation_note FROM entries WHERE pronunciation_note != ''"
+                    ).fetchall():
+                        clauses = [
+                            c.strip().lower()
+                            for c in _NOTE_CLAUSE_SPLIT_RE.split(note)
+                            if c.strip()
+                        ]
+                        if any(clause in en_only_clauses for clause in clauses):
+                            en_note_bad.append(f"{term}->{note}")
+                    if en_note_bad:
+                        report.errors.append(
+                            f"{pair_id}: {len(en_note_bad)} entry(ies) have untranslated English "
+                            f"pronunciation_note prose (sample: {', '.join(en_note_bad[:3])})"
                         )
 
                 if strict and check_sync:

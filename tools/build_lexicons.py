@@ -303,8 +303,102 @@ def iter_external_entries(path: Path, fmt: str = "auto") -> Iterator[RawEntry]:
 
 
 _PAREN_RE = re.compile(r"\s*(?:\([^)]*\)|（[^）]*）)")
+_PAREN_CAPTURE_RE = re.compile(r"(?:\(([^)]*)\)|（([^）]*)）)")
+_GRAMMATICAL_PAREN_RE = re.compile(
+    r"^(?:fem|masc|neut|pl|sg|acc|dat|gen|nom|prep\.|subj|inf|imp|past|pres|fut|"
+    r"1st|2nd|3rd|formal|informal|lit|fig|coll|pol|hon|hum|particle|topic)[./\s\w]*$",
+    re.I,
+)
 _SPLIT_GLOSS_RE = re.compile(r"[,;、；]+")
 _CLEAN_EN_HEADWORD_RE = re.compile(r"^[A-Za-z][A-Za-z' -]*$")
+
+# Ambiguous polysemous English keys that must not pivot-match without a matching
+# parenthetical sense qualifier or secondary gloss key agreement.
+_POLYSEMOUS_PIVOT_KEYS: frozenset[tuple[str, str]] = frozenset({
+    ("time", "noun"),
+    ("story", "noun"),
+    ("wood", "noun"),
+    ("change", "noun"),
+    ("rest", "noun"),
+    ("light", "noun"),
+    ("light", "adj"),
+    ("right", "noun"),
+    ("right", "adj"),
+    ("spring", "noun"),
+    ("bank", "noun"),
+    ("letter", "noun"),
+    ("play", "noun"),
+    ("match", "noun"),
+    ("state", "noun"),
+    ("glass", "noun"),
+    ("table", "noun"),
+    ("line", "noun"),
+    ("point", "noun"),
+    ("order", "noun"),
+    ("figure", "noun"),
+    ("ground", "noun"),
+    ("course", "noun"),
+    ("case", "noun"),
+    ("kind", "noun"),
+    ("kind", "adj"),
+    ("well", "noun"),
+    ("bill", "noun"),
+    ("note", "noun"),
+    ("space", "noun"),
+    ("date", "noun"),
+    ("train", "noun"),
+    ("bat", "noun"),
+    ("bark", "noun"),
+    ("ring", "noun"),
+    ("tie", "noun"),
+    ("watch", "noun"),
+    ("party", "noun"),
+    ("plant", "noun"),
+    ("seal", "noun"),
+    ("board", "noun"),
+    ("club", "noun"),
+    ("second", "noun"),
+    ("second", "adj"),
+    ("mean", "adj"),
+    ("fair", "adj"),
+    ("fine", "adj"),
+    ("flat", "noun"),
+    ("flat", "adj"),
+    ("race", "noun"),
+    ("rock", "noun"),
+    ("scale", "noun"),
+    ("suit", "noun"),
+    ("wave", "noun"),
+})
+
+
+def _extract_pivot_keys(gloss: str) -> list[tuple[str, str]]:
+    """Extract ``(bare_en_key, sense_qualifier)`` pairs, retaining non-grammatical parens."""
+    if not gloss:
+        return []
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for raw_part in _SPLIT_GLOSS_RE.split(gloss):
+        quals: list[str] = []
+        for g1, g2 in _PAREN_CAPTURE_RE.findall(raw_part):
+            q = " ".join((g1 or g2 or "").strip().lower().split())
+            if q and not _GRAMMATICAL_PAREN_RE.match(q):
+                quals.append(q)
+        stripped = _PAREN_RE.sub("", raw_part).strip()
+        cand = " ".join(stripped.split())
+        if not cand or "..." in cand or "…" in cand or "/" in cand or "〜" in cand:
+            continue
+        if cand.lower().startswith("to ") and len(cand) > 3:
+            cand = cand[3:].strip()
+        if not cand or len(cand) > 24 or len(cand.split()) > 2:
+            continue
+        if not _CLEAN_EN_HEADWORD_RE.match(cand):
+            continue
+        item = (cand.lower(), " ".join(quals))
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
 
 
 def _extract_gloss_keys(gloss: str, *, english: bool = False) -> list[str]:
@@ -400,8 +494,10 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
         return []
 
     base_allowed: dict[tuple[str, str], tuple[str, int]] = {}
+    en_qual_to_base: dict[tuple[str, str], list[tuple[str, int]]] = {}
     en_exact_to_base: dict[tuple[str, str], list[tuple[str, int]]] = {}
     en_norm_to_base: dict[tuple[str, str], list[tuple[str, int]]] = {}
+    base_gloss_keys: dict[tuple[str, str], set[str]] = {}
     for rank, (term, lemma, raw_pos, gloss) in enumerate(base_rows, start=1):
         b_pos = normalize_pos(raw_pos)
         if not b_pos:
@@ -412,12 +508,22 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
         base_allowed.setdefault((display.lower(), b_pos), (display, rank))
         if term:
             base_allowed.setdefault((term.lower(), b_pos), (display, rank))
-        for en_key in _extract_gloss_keys(gloss, english=True):
+        b_key_set = base_gloss_keys.setdefault((display, b_pos), set())
+        for en_key, qual in _extract_pivot_keys(gloss):
+            if qual:
+                qual_key = f"{en_key} ({qual})"
+                qual_bucket = en_qual_to_base.setdefault((qual_key, b_pos), [])
+                if all(existing[0] != display for existing in qual_bucket):
+                    qual_bucket.append((display, rank))
+                b_key_set.add(qual_key)
+                continue
+            b_key_set.add(en_key)
             exact_bucket = en_exact_to_base.setdefault((en_key, b_pos), [])
             if all(existing[0] != display for existing in exact_bucket):
                 exact_bucket.append((display, rank))
             norm_key = normalize_en_concept_key(en_key, b_pos)
             if norm_key:
+                b_key_set.add(norm_key)
                 norm_bucket = en_norm_to_base.setdefault((norm_key, b_pos), [])
                 if all(existing[0] != display for existing in norm_bucket):
                     norm_bucket.append((display, rank))
@@ -438,7 +544,7 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
 
     # Index target-language rows for backbone concept lookup and lemma fallback.
     target_allowed: dict[tuple[str, str], bool] = {}
-    target_lemma_keys: dict[tuple[str, str], list[str]] = {}
+    target_lemma_keys: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for t_term, t_lemma, raw_t_pos, t_gloss in target_rows:
         t_pos = normalize_pos(raw_t_pos)
         if not t_pos:
@@ -449,7 +555,7 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
         if clean_lemma:
             target_allowed[(clean_lemma.lower(), t_pos)] = True
             if t_term == clean_lemma:
-                keys = _extract_gloss_keys(t_gloss, english=True)
+                keys = _extract_pivot_keys(t_gloss)
                 if keys:
                     target_lemma_keys.setdefault((clean_lemma.lower(), t_pos), []).extend(keys)
 
@@ -459,7 +565,7 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
 
     def _collect_matches(
         cids: Sequence[str],
-        en_keys: Sequence[str],
+        pivot_keys: Sequence[tuple[str, str]],
         t_pos: str,
     ) -> list[tuple[int, int, str]]:
         matches: list[tuple[int, int, str]] = []  # (tier, b_rank, base_display)
@@ -469,17 +575,48 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
                 if b_display not in seen_base:
                     seen_base.add(b_display)
                     matches.append((0, b_rank, b_display))
-        for en_key in en_keys:
-            for b_display, b_rank in en_exact_to_base.get((en_key, t_pos), ()):
-                if b_display not in seen_base:
+        if matches:
+            return matches
+
+        target_key_set: set[str] = set()
+        for bare, qual in pivot_keys:
+            if qual:
+                target_key_set.add(f"{bare} ({qual})")
+            else:
+                target_key_set.add(bare)
+                norm = normalize_en_concept_key(bare, t_pos)
+                if norm:
+                    target_key_set.add(norm)
+
+        def _is_sense_safe(bare: str, norm: str, b_display: str) -> bool:
+            if (bare, t_pos) not in _POLYSEMOUS_PIVOT_KEYS and (
+                not norm or (norm, t_pos) not in _POLYSEMOUS_PIVOT_KEYS
+            ):
+                return True
+            b_keys = base_gloss_keys.get((b_display, t_pos), set())
+            shared_other = (target_key_set & b_keys) - {bare, norm}
+            return bool(shared_other)
+
+        for bare, qual in pivot_keys:
+            if qual:
+                for b_display, b_rank in en_qual_to_base.get((f"{bare} ({qual})", t_pos), ()):
+                    if b_display not in seen_base:
+                        seen_base.add(b_display)
+                        matches.append((1, b_rank, b_display))
+                continue
+            norm = normalize_en_concept_key(bare, t_pos)
+            for b_display, b_rank in en_exact_to_base.get((bare, t_pos), ()):
+                if b_display not in seen_base and _is_sense_safe(bare, norm, b_display):
                     seen_base.add(b_display)
                     matches.append((1, b_rank, b_display))
-        for en_key in en_keys:
-            norm_key = normalize_en_concept_key(en_key, t_pos)
+        for bare, qual in pivot_keys:
+            if qual:
+                continue
+            norm_key = normalize_en_concept_key(bare, t_pos)
             if not norm_key:
                 continue
             for b_display, b_rank in en_norm_to_base.get((norm_key, t_pos), ()):
-                if b_display not in seen_base:
+                if b_display not in seen_base and _is_sense_safe(bare, norm_key, b_display):
                     seen_base.add(b_display)
                     matches.append((2, b_rank, b_display))
         return matches
@@ -490,14 +627,14 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
         if not t_pos:
             continue
         clean_lemma = t_lemma or t_term
-        en_keys = _extract_gloss_keys(t_gloss, english=True)
+        pivot_keys = _extract_pivot_keys(t_gloss)
         cids = list(target_term_cids.get((t_term.lower(), t_pos), ()))
         if clean_lemma and clean_lemma.lower() != t_term.lower():
             for cid in target_term_cids.get((clean_lemma.lower(), t_pos), ()):
                 if cid not in cids:
                     cids.append(cid)
 
-        matches = _collect_matches(cids, en_keys, t_pos)
+        matches = _collect_matches(cids, pivot_keys, t_pos)
         if not matches and clean_lemma and clean_lemma.lower() != t_term.lower():
             lemma_keys = target_lemma_keys.get((clean_lemma.lower(), t_pos), ())
             if lemma_keys:
@@ -749,7 +886,9 @@ def _resolve_reading_aids(
     if not ipa:
         ipa = deterministic_ipa(effective_term, code) or ""
     if not pronunciation_note:
-        pronunciation_note = deterministic_pronunciation_note(effective_term, code) or ""
+        pronunciation_note = (
+            deterministic_pronunciation_note(effective_term, code, base_code=base or "en") or ""
+        )
     return reading.strip(), hanja.strip(), ipa.strip(), pronunciation_note.strip()
 
 
