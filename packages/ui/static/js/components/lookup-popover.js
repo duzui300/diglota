@@ -1,9 +1,10 @@
 import { $, announce, escapeHtml } from '../lib/dom.js';
+import { renderInlineAidHtml } from '../lib/inline-aid.js';
 import { mdBlock } from '../lib/markdown.js';
 import { api } from '../lib/api.js';
 import { localEntry } from '../lib/glossary-cache.js';
 import { speak } from '../lib/speech.js';
-import { baseTextAttrs, setTargetLang } from '../lib/language.js';
+import { baseTextAttrs, setTargetLang, targetTextAttrs } from '../lib/language.js';
 import {
   focusPopover,
   getPopoverAnchor,
@@ -36,7 +37,7 @@ export {
 function openLookupLoading(word, anchor, deep, pair = null) {
   const pop = preparePopoverOpen(anchor);
   const popTerm = $('#pop-term');
-  popTerm.textContent = word;
+  popTerm.innerHTML = renderInlineAidHtml(word, pair || undefined);
   setTargetLang(popTerm, pair || undefined);
   $('#pop-sub').textContent = deep ? 'asking the tutor…' : 'looking up…';
   $('#pop-body').innerHTML = `<div class="loading"><span class="spinner" aria-hidden="true"></span>
@@ -154,12 +155,15 @@ export function paintEntry(data, ctx) {
   const activeId = focusWasInPopover && activeEl?.id ? activeEl.id : '';
 
   const popTerm = $('#pop-term');
-  popTerm.textContent = data.lemma || word;
+  popTerm.innerHTML = renderInlineAidHtml(data.lemma || word, pair || undefined);
   setTargetLang(popTerm, pair || undefined);
-  $('#pop-sub').textContent = [
-    data.pos,
-    data.display && data.display !== data.lemma ? `as “${data.display}”` : '',
-    formatEntrySource(data.source),
+  const entrySource = formatEntrySource(data.source);
+  $('#pop-sub').innerHTML = [
+    data.pos ? escapeHtml(data.pos) : '',
+    data.display && data.display !== data.lemma
+      ? `as “<span ${targetTextAttrs(pair || undefined)}>${renderInlineAidHtml(data.display, pair || undefined)}</span>”`
+      : '',
+    entrySource ? escapeHtml(entrySource) : '',
   ].filter(Boolean).join(', ');
 
   $('#pop-body').innerHTML = buildEntryBodyHtml(data, provisional, pair);
