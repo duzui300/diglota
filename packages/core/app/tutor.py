@@ -115,6 +115,11 @@ class Tutor:
             reading_guidance = (
                 "Revised Romanization of Korean for Hangul terms (e.g. hangugeo), or empty string"
             )
+        elif "stress" in aid_map:
+            reading_guidance = (
+                "stressed Cyrillic form with combining acute stress mark (U+0301) on the stressed vowel "
+                "for polysyllabic words (e.g. пека́рня, пого́да; omit on ё and monosyllables), or empty string"
+            )
         else:
             reading_guidance = "phonetic or script reading if helpful, otherwise empty string"
         if "hanja" in aid_map:

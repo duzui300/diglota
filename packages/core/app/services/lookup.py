@@ -133,9 +133,7 @@ class LookupService:
         is_exact = exact_surface
         if not exact_surface:
             cached_surface = str(hit.get("_surface") or hit.get("display") or hit.get("term") or "").strip()
-            term_lower, _ = self._normalize_term(term, pair=pair)
-            cached_lower = self._normalize_term(cached_surface, pair=pair)[0] if cached_surface else ""
-            if cached_lower and cached_lower == term_lower:
+            if cached_surface and is_exact_surface(term, cached_surface, target_code=pair.target.code):
                 is_exact = True
             else:
                 out.pop("ipa", None)
@@ -241,16 +239,21 @@ class LookupService:
         exact_surface: bool,
         glossary_enriched: bool,
     ) -> None:
+        target_code = resolved_pair.target.code
         if not exact_surface:
-            if resolved_pair.target.code == "ar" and not arabic_has_tashkeel(term):
+            if target_code == "ar" and not arabic_has_tashkeel(term):
                 lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
-                if lex_donor is not None and is_exact_surface(term, lex_donor.term) and lex_donor.reading:
+                if (
+                    lex_donor is not None
+                    and is_exact_surface(term, lex_donor.term, target_code=target_code)
+                    and lex_donor.reading
+                ):
                     out["reading"] = lex_donor.reading
             return
         if glossary_enriched or all(out.get(field_name) for field_name in SURFACE_AID_FIELDS):
             return
         lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
-        if lex_donor is None or not is_exact_surface(term, lex_donor.term):
+        if lex_donor is None or not is_exact_surface(term, lex_donor.term, target_code=target_code):
             return
         for field_name in SURFACE_AID_FIELDS:
             if not out.get(field_name):
@@ -270,7 +273,7 @@ class LookupService:
         if entry is None:
             return None
         out = {"term": term, **entry.to_dict(), "instant": True, "model": False}
-        is_exact = is_exact_surface(term, entry.term)
+        is_exact = is_exact_surface(term, entry.term, target_code=resolved_pair.target.code)
         if not is_exact:
             strip_surface_aids(out)
         self._backfill_lexicon_donor_aids(
@@ -295,7 +298,7 @@ class LookupService:
         resolved_pair: LanguagePair,
     ) -> dict[str, Any]:
         out = {"term": term, **lex_entry.to_dict(), "instant": True, "model": False}
-        is_exact = is_exact_surface(term, lex_entry.term)
+        is_exact = is_exact_surface(term, lex_entry.term, target_code=resolved_pair.target.code)
         if not is_exact:
             strip_surface_aids(out)
         return apply_surface_aids(

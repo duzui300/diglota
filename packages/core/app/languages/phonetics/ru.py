@@ -269,10 +269,44 @@ def _extract_explicit_stress(word: str) -> tuple[str, int | None]:
             if syllable_idx >= 0 and explicit_idx is None:
                 explicit_idx = syllable_idx
             continue
-        if ch in _VOWELS:
+        if ch.lower() in _VOWELS:
             syllable_idx += 1
         out.append(ch)
     return "".join(out), explicit_idx
+
+
+def _lookup_ru_table_stress(lower_bare: str, num_vowels: int) -> int | None:
+    """Resolve deterministic stress index from the offline Russian stress table."""
+    table = load_ru_stress_table()
+    lex_idx = table.get(lower_bare)
+    if lex_idx is not None and 0 <= lex_idx < num_vowels:
+        return lex_idx
+    return _resolve_ru_stem_stress(lower_bare, table, num_vowels)
+
+
+def _stress_russian_word(word: str) -> str:
+    """Attach U+0301 to a polysyllabic Russian word using explicit stress or offline table."""
+    bare, explicit_idx = _extract_explicit_stress(word)
+    vowel_positions = [idx for idx, ch in enumerate(bare) if ch.lower() in _VOWELS]
+    if len(vowel_positions) <= 1 or "ё" in bare.lower():
+        return bare
+    if explicit_idx is not None and 0 <= explicit_idx < len(vowel_positions):
+        stress_idx: int | None = explicit_idx
+    else:
+        stress_idx = _lookup_ru_table_stress(bare.lower(), len(vowel_positions))
+    if stress_idx is None:
+        return bare
+    insert_at = vowel_positions[stress_idx] + 1
+    return bare[:insert_at] + "\u0301" + bare[insert_at:]
+
+
+def russian_stress_aid(text: str | None) -> str | None:
+    """Return Russian text with combining acute (U+0301) stress marks, or None."""
+    cleaned = (text or "").strip()
+    if not cleaned or RU_NON_CYRILLIC_RE.search(cleaned) or not RU_WORD_RE.search(cleaned):
+        return None
+    stressed = RU_WORD_RE.sub(lambda match: _stress_russian_word(match.group(0)), cleaned)
+    return stressed if "\u0301" in stressed else None
 
 
 def _transcribe_russian_word(word: str) -> str:
