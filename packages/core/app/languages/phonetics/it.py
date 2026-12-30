@@ -186,10 +186,66 @@ def _tokenize_it_elided(word: str) -> list[Token]:
     return _tokenize_it_word("".join(parts))
 
 
-def _it_stress_index(syllables: list[list[Token]]) -> int:
+_IT_PENULT_ERE_ROOTS: tuple[str, ...] = (
+    "avere", "sapere", "potere", "volere", "dovere", "vedere", "tenere", "sedere",
+    "cadere", "piacere", "parere", "rimanere", "temere", "godere", "valere",
+    "dolere", "giacere", "tacere", "solere", "persuadere", "dissuadere", "ingegnere",
+)
+_IT_PENULT_ICO = frozenset({
+    "amico", "amica", "amici", "amiche",
+    "nemico", "nemica", "nemici", "nemiche",
+    "antico", "antica", "antichi", "antiche",
+    "fatica", "fatiche", "formica", "formiche",
+    "mollica", "vescica", "ortica", "lombrico", "ombelico",
+    "pudico", "pudica", "mendico", "mendica",
+    "edifici", "benefici", "uffici",
+})
+_IT_PENULT_OLO = frozenset({
+    "parola", "parole", "scuola", "scuole",
+    "spagnolo", "spagnola", "spagnoli", "spagnole",
+    "figliolo", "figliola", "figlioli", "figliole",
+    "lenzuolo", "lenzuola", "fagiolo", "fagioli",
+    "pistola", "pistole", "carriola", "usignolo", "usignoli",
+    "pignolo", "pignola", "capriolo", "cetriolo", "aiuola",
+    "consola", "sorvola",
+})
+_IT_PENULT_ANO_ONO_INO = frozenset({
+    "italiano", "lontano", "anziano", "quotidiano", "umano", "urbano",
+    "romano", "americano", "cristiano", "vulcano", "divano", "pantano",
+    "sovrano", "capitano", "artigiano", "milano",
+    "perdono", "abbandono", "patrono", "colono",
+    "bambino", "giardino", "vicino", "cittadino", "mattutino", "persino",
+    "camino", "panino", "cappuccino", "finestrino", "destino", "cammino",
+    "cugino", "mattino", "mulino", "violino", "carino", "divino", "latino",
+    "marino", "torino", "postino", "contadino", "delfino", "pinguino",
+    "scontrino", "spuntino", "magazzino", "cucino", "scalino", "tacchino",
+    "pulcino", "motorino", "tavolino", "poverino", "piccolino", "assassino",
+    "intestino", "palloncino", "tramezzino",
+})
+_IT_SDRUCCIOLE_RULES: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    (("bile", "bili"), frozenset()),
+    (("ico", "ica", "ici", "iche"), _IT_PENULT_ICO),
+    (("olo", "ola", "oli", "ole"), _IT_PENULT_OLO),
+    (("ano", "ono", "ino"), _IT_PENULT_ANO_ONO_INO),
+)
+
+
+def _is_it_antepenultimate(word: str) -> bool:
+    base = re.split(r"['’]", word, maxsplit=1)[-1]
+    if base.endswith("ere"):
+        return not base.endswith("iere") and not base.endswith(_IT_PENULT_ERE_ROOTS)
+    for suffixes, exceptions in _IT_SDRUCCIOLE_RULES:
+        if base.endswith(suffixes):
+            return base not in exceptions
+    return False
+
+
+def _it_stress_index(syllables: list[list[Token]], word: str = "") -> int:
     for idx, syl in enumerate(syllables):
         if any(acc for _, _, acc in syl):
             return idx
+    if len(syllables) >= 3 and word and _is_it_antepenultimate(word):
+        return len(syllables) - 3
     return len(syllables) - 2 if len(syllables) >= 2 else 0
 
 
@@ -202,7 +258,7 @@ def _transcribe_italian_word(word: str) -> str:
     rendered = ["".join(sym for sym, _, _ in syl) for syl in syllables]
     if not elided and len(rendered) == 1 and word in _IT_UNSTRESSED:
         return rendered[0]
-    stress_idx = _it_stress_index(syllables)
+    stress_idx = _it_stress_index(syllables, word)
     rendered[stress_idx] = "ˈ" + rendered[stress_idx]
     return "".join(rendered)
 
