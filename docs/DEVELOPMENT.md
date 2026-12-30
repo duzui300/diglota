@@ -38,7 +38,7 @@ Copy `.env.example` to `.env` for machine-level defaults. Every variable is opti
 | `WEAVE_LLM_MODEL` | *(empty)* | Optional model name for lesson weaving. |
 | `DIGLOT_CORPUS` | `./corpus` | Directory of curated Markdown lessons. |
 | `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `tts_cache/`, `backups/`, and logs. |
-| `DIGLOT_LEXICONS` | `./lexicons` | Directory of 110 prebuilt offline SQLite lexicons (`*.db` for all ordered combinations of all 11 built-in language profiles). |
+| `DIGLOT_LEXICONS` | `./lexicons` | Directory holding the prebuilt concept-pivot offline SQLite lexicon (`pivot.db`, ~6.4 MB covering all 110 ordered combinations of all 11 built-in language profiles, plus optional per-pair `<pair>.db` overrides). |
 | `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound URL fetching. Empty connects directly. |
 | `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, `en-it`, `en-pt`, `en-ru`, `en-ar`, any of the 110 composed pairs across the 11 profiles, or aliases such as `jp-kr`). |
 | `TTS_PROVIDER` | `browser` | Active TTS provider (`browser`, `browser_neural`, `kokoro`, `openedai`, `openai`, `openai_compat`). Configurable in **Settings**. |
@@ -143,10 +143,10 @@ python tools/bench_hotpaths.py
 python tools/segment_qa.py
 python tools/segment_qa.py --strict
 
-# Audit offline SQLite lexicons (POS parity, hit rates, build sync)
+# Audit offline concept-pivot SQLite lexicon (lexicons/pivot.db: POS parity, hit rates, build sync)
 python tools/lexicon_qa.py --strict
 
-# Rebuild offline SQLite lexicons under lexicons/
+# Rebuild offline concept-pivot SQLite lexicon at lexicons/pivot.db
 python tools/build_lexicons.py
 
 # Preview how app.diglot segments a single lesson

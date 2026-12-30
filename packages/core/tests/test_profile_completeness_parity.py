@@ -2,8 +2,8 @@
 
 Blocks any future language profile added to ``BUILTIN_PROFILES`` from shipping
 without synchronized seed lexicon entries, compiled SQLite databases across all
-directed pairs, curated starter corpus lessons, and native base-language starter
-presets in ``packages/ui/static/js/views/library/starter-presets.js``.
+directed pairs, curated starter corpus lessons, and native base-language
+``starter_presets`` on ``LanguageProfile``.
 
 Also validates Russian Cyrillic and Arabic non-Latin inflection + diacritic-tolerant
 lookup matching against ``LexiconManager`` so stemmed lookups match true inflections
@@ -13,7 +13,6 @@ and do not return false-positive stems.
 from __future__ import annotations
 
 import importlib.util
-import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -43,17 +42,6 @@ def _load_seed_lexicons() -> dict[str, list[tuple[str, str, str, str]]]:
     sys.modules["lexicon_seed_data"] = mod
     spec.loader.exec_module(mod)
     return mod.SEED_LEXICONS
-
-
-def _extract_starter_preset_base_codes(js_source: str) -> set[str]:
-    match = re.search(
-        r"const STARTER_PRESETS_BY_BASE\s*=\s*(?:Object\.freeze\()?\{(.*?)\n\}\)?;",
-        js_source,
-        re.DOTALL,
-    )
-    assert match is not None, "STARTER_PRESETS_BY_BASE definition not found in starter-presets.js"
-    body = match.group(1)
-    return set(re.findall(r"^\s{2}([a-z]{2,3}):\s*\[", body, re.MULTILINE))
 
 
 def test_every_builtin_profile_has_curated_pair_and_seed_lexicon() -> None:

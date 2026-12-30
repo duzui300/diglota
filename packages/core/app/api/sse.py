@@ -54,6 +54,30 @@ def _log_stream_error(
         logger.error(message, *args, exc_info=exc)
 
 
+_STREAM_END: object = object()
+
+
+def _next_chunk(iterator: Iterator[str]) -> str | object:
+    try:
+        return next(iterator)
+    except StopIteration:
+        return _STREAM_END
+
+
+async def _iterate_and_close(iterator: Iterator[str]) -> AsyncIterator[str]:
+    """Iterate a sync SSE generator in a worker thread and deterministically close it."""
+    try:
+        while True:
+            chunk = await asyncio.to_thread(_next_chunk, iterator)
+            if not isinstance(chunk, str):
+                break
+            yield chunk
+    finally:
+        close = getattr(iterator, "close", None)
+        if callable(close):
+            await asyncio.to_thread(close)
+
+
 def cached_sse_stream(
     *,
     application: App,
@@ -123,7 +147,7 @@ def cached_sse_stream(
                     close_iter()
 
     return StreamingResponse(
-        generate(),
+        _iterate_and_close(generate()),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

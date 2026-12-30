@@ -1,7 +1,9 @@
 """Offline lexicon quality assurance and CI gate.
 
-Validates all compiled ``lexicons/*.db`` SQLite databases (110 directed pairs) for:
-- Presence, SQLite schema v2, and minimum entry count (>= 500 per DB)
+Validates the compiled concept-pivot ``lexicons/pivot.db`` database (or
+optional legacy per-pair ``lexicons/<pair>.db`` overrides) across all 110
+directed pairs for:
+- Presence, SQLite schema v3 (or v2 for per-pair overrides), and minimum entry count (>= 500 per pair)
 - Total ``lexicons/`` size under 25 MB
 - Canonical POS tag compliance across all entries
 - Zero wrong-POS-only entries across all English-pivoted databases
