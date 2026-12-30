@@ -52,7 +52,8 @@ REQUIRED_FRONT_MATTER_KEYS: tuple[str, ...] = (
     "Weave",
 )
 
-FULL_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1", "B2", "C1"})
+CEFR_LEVEL_ORDER: tuple[str, ...] = ("A1", "A2", "B1", "B2", "C1")
+FULL_CEFR_LEVELS: frozenset[str] = frozenset(CEFR_LEVEL_ORDER)
 STARTER_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1"})
 COMPOSED_CEFR_LEVELS: frozenset[str] = frozenset({"A1", "A2", "B1", "B2"})
 ALL_SHELVES: frozenset[str] = frozenset({"gentle", "steady", "dense", "immersion"})
@@ -480,17 +481,11 @@ def validate_front_matter(path: Path) -> list[str]:
     return errors
 
 
-def _audit_declared_target_ratio(
-    article: diglot.Article,
-    pair: LanguagePair,
-    source_text: str | None,
-) -> list[str]:
-    """Verify declared front-matter target percentage and shelf label match parsed target_ratio."""
+def _extract_declared_target_pct(source_text: str | None) -> tuple[int | None, str]:
+    """Extract the declared target percentage and raw header value from front matter."""
     if source_text is None:
-        return []
+        return None, ""
     headers = extract_front_matter_headers(source_text)
-    declared_pct: int | None = None
-    declared_raw = ""
     for key, value in headers.items():
         if key in {
             "article title",
@@ -506,9 +501,17 @@ def _audit_declared_target_ratio(
             continue
         match = _DECLARED_PERCENT_RE.search(value)
         if match:
-            declared_pct = int(match.group(1))
-            declared_raw = value
-            break
+            return int(match.group(1)), value
+    return None, ""
+
+
+def _audit_declared_target_ratio(
+    article: diglot.Article,
+    pair: LanguagePair,
+    source_text: str | None,
+) -> list[str]:
+    """Verify declared front-matter target percentage and shelf label match parsed target_ratio."""
+    declared_pct, declared_raw = _extract_declared_target_pct(source_text)
     if declared_pct is None:
         return []
 
@@ -636,6 +639,45 @@ def _audit_ru_stress_marks(
     return [f"{article.slug}: en-ru lesson is missing Russian combining acute stress marks (U+0301)"]
 
 
+def _audit_monotonic_level_density(
+    parsed_ratios_by_pair_level: dict[tuple[str, str], list[float]],
+    declared_pcts_by_pair_level: dict[tuple[str, str], list[int]],
+) -> list[str]:
+    """Verify mean parsed target_ratio and mean declared percentage are non-decreasing across CEFR levels."""
+    errors: list[str] = []
+    pair_ids = sorted(
+        {pair_id for pair_id, _ in parsed_ratios_by_pair_level}
+        | {pair_id for pair_id, _ in declared_pcts_by_pair_level}
+    )
+    for pair_id in pair_ids:
+        prev_parsed: tuple[str, float] | None = None
+        for level in CEFR_LEVEL_ORDER:
+            ratios = parsed_ratios_by_pair_level.get((pair_id, level))
+            if not ratios:
+                continue
+            mean_ratio = sum(ratios) / len(ratios)
+            if prev_parsed is not None and mean_ratio + 1e-9 < prev_parsed[1]:
+                errors.append(
+                    f"{pair_id}: non-monotonic parsed target_ratio "
+                    f"({prev_parsed[0]} {prev_parsed[1]:.1%} > {level} {mean_ratio:.1%})"
+                )
+            prev_parsed = (level, mean_ratio)
+
+        prev_declared: tuple[str, float] | None = None
+        for level in CEFR_LEVEL_ORDER:
+            pcts = declared_pcts_by_pair_level.get((pair_id, level))
+            if not pcts:
+                continue
+            mean_pct = sum(pcts) / len(pcts)
+            if prev_declared is not None and mean_pct + 1e-9 < prev_declared[1]:
+                errors.append(
+                    f"{pair_id}: non-monotonic declared target percentage "
+                    f"({prev_declared[0]} {prev_declared[1]:.1f}% > {level} {mean_pct:.1f}%)"
+                )
+            prev_declared = (level, mean_pct)
+    return errors
+
+
 def run_qa(
     corpus_path: Path | None = None,
     *,
@@ -661,6 +703,8 @@ def run_qa(
     shelves_by_pair: dict[str, set[str]] = defaultdict(set)
     registers_by_pair: dict[str, set[str]] = defaultdict(set)
     registers_by_pair_level: dict[tuple[str, str], set[str]] = defaultdict(set)
+    parsed_ratios_by_pair_level: dict[tuple[str, str], list[float]] = defaultdict(list)
+    declared_pcts_by_pair_level: dict[tuple[str, str], list[int]] = defaultdict(list)
     lexicon_token_hits: Counter[str] = Counter()
     lexicon_token_totals: Counter[str] = Counter()
     lexicons: dict[str, PairLexicon | None] = {}
@@ -736,10 +780,15 @@ def run_qa(
                 )
 
             level_norm = (article.level or "").strip().upper()
+            parsed_ratio = float(article.stats()["target_ratio"])
             if level_norm:
                 levels_by_pair[pair.id].add(level_norm)
+                parsed_ratios_by_pair_level[(pair.id, level_norm)].append(parsed_ratio)
+                declared_pct, _ = _extract_declared_target_pct(source_by_stem.get(article.source))
+                if declared_pct is not None:
+                    declared_pcts_by_pair_level[(pair.id, level_norm)].append(declared_pct)
             shelf_name = _LEGACY_SHELF_STRADDLE_OVERRIDES.get(
-                article.slug, pair.shelf_for(article.stats()["target_ratio"])[0]
+                article.slug, pair.shelf_for(parsed_ratio)[0]
             )
             shelves_by_pair[pair.id].add(shelf_name)
             reg_norm = (article.register or "").strip().lower()
@@ -761,6 +810,12 @@ def run_qa(
                 lex.close()
 
     if strict:
+        report.errors.extend(
+            _audit_monotonic_level_density(
+                parsed_ratios_by_pair_level,
+                declared_pcts_by_pair_level,
+            )
+        )
         if report.total_spans > 0 and report.suspect_rate > TOLERANCE:
             report.errors.append(
                 f"overall suspect span rate {report.total_bad}/{report.total_spans} "

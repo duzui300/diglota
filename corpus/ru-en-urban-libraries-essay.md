@@ -6,7 +6,7 @@
 - **Preview:** Короткое эссе о том, как современные публичные библиотеки объединяют тихое чтение, бесплатные знания и живые встречи соседей в быстро меняющемся городе.
 - **Language Pair:** ru-en
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **English:** about 82% (Immersion)
 - **Weave:** Mixed, as it reads best
 

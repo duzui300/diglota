@@ -6,7 +6,7 @@
 - **Preview:** Un informe municipal analiza cómo la energía solar compartida en escuelas y edificios públicos reduce el gasto eléctrico y estabiliza la red urbana.
 - **Language Pair:** es-pt
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Portuguese:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

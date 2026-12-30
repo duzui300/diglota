@@ -3,11 +3,11 @@
 - **Article Title:** 골목 작은 서점이 남기는 것
 - **Author:** Diglota Editorial
 - **Source:** curated starter lesson for Diglota
-- **Preview:** 온라인 주문이 편리해진 시대에도 동네 작은 서점이 독자에게 선물하는 우연한 발견과 여유를 다룬 B1 일본어 에세이입니다.
+- **Preview:** 온라인 주문이 편리해진 시대에도 동네 작은 서점이 독자에게 선물하는 우연한 발견과 여유를 다룬 B2 일본어 에세이입니다.
 - **Language Pair:** ko-ja
 - **Register:** essay
-- **Level:** B1
-- **Proficiency:** JLPT N3
+- **Level:** B2
+- **Proficiency:** JLPT N2
 - **Japanese:** about 82% (Immersion)
 - **Weave:** Mixed, as it reads best
 

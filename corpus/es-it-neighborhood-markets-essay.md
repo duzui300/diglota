@@ -6,7 +6,7 @@
 - **Preview:** Un ensayo en alta inmersión italiana sobre cómo los mercados semanales fortalecen la confianza local, conservan el ritmo de las estaciones y conectan a distintas generaciones.
 - **Language Pair:** es-it
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Italian:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

@@ -3,10 +3,10 @@
 - **Article Title:** Toits végétalisés et rues calmes dans la ville moderne
 - **Author:** Diglota Editorial
 - **Source:** curated starter lesson for Diglota
-- **Preview:** Un bref article d'actualité de niveau B2 sur la manière dont les villes réduisent la chaleur estivale grâce aux toits verts, aux arbres et aux bus électriques silencieux.
+- **Preview:** Un bref article d'actualité de niveau B1 sur la manière dont les villes réduisent la chaleur estivale grâce aux toits verts, aux arbres et aux bus électriques silencieux.
 - **Language Pair:** fr-en
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **English:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

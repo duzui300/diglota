@@ -6,7 +6,7 @@
 - **Preview:** Even when everyday goods can be ordered on a phone in minutes, neighborhood markets remain vibrant community hubs built on seasonal produce, honest advice, and daily human trust.
 - **Language Pair:** en-ar
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Arabic:** about 86% (Immersion)
 - **Weave:** Mixed, as it reads best
 

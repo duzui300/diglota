@@ -6,7 +6,7 @@
 - **Preview:** Ein Essay mit hoher italienischer Immersion darüber, wie lokale Märkte Vertrauen stiften, den Rhythmus der Jahreszeiten bewahren und Generationen verbinden.
 - **Language Pair:** de-it
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Italian:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

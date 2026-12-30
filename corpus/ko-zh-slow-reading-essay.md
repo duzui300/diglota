@@ -3,11 +3,11 @@
 - **Article Title:** 천천히 읽는 시간의 가치
 - **Author:** Diglota Editorial
 - **Source:** curated starter lesson for Diglota
-- **Preview:** 정보가 빠르게 흘러가는 일상에서 한 편의 글을 차분히 끝까지 읽는 습관이 기억과 집중력에 어떤 힘을 주는지 살피는 B1 중국어 에세이입니다.
+- **Preview:** 정보가 빠르게 흘러가는 일상에서 한 편의 글을 차분히 끝까지 읽는 습관이 기억과 집중력에 어떤 힘을 주는지 살피는 B2 중국어 에세이입니다.
 - **Language Pair:** ko-zh
 - **Register:** essay
-- **Level:** B1
-- **Proficiency:** HSK 3
+- **Level:** B2
+- **Proficiency:** HSK 4
 - **Chinese:** about 80% (Immersion)
 - **Weave:** Mixed, as it reads best
 
