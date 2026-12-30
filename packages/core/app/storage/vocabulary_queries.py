@@ -15,6 +15,7 @@ from .stage_sql import is_new_card_expr, stage_case_sql, stage_sum_columns_sql
 
 _VALID_STAGES = frozenset({srs.NEW, srs.LEARNING, srs.YOUNG, srs.MATURE})
 _STAGE_CASE_SQL = stage_case_sql(alias="c", coalesce=True)
+_CARDS_STAGE_CASE_SQL = stage_case_sql(alias="c", coalesce=False)
 
 _WORD_SORT_ORDER_SQL: dict[str, str] = {
     "recent": "w.created_at DESC, w.id DESC",
@@ -25,6 +26,11 @@ _WORD_SORT_ORDER_SQL: dict[str, str] = {
 
 _CARDS_SORT_ORDER_SQL: dict[str, str] = {
     "due": f"{is_new_card_expr(alias='c')} ASC, c.due_at ASC, c.word_id DESC",
+    "stuck": "c.lapses DESC, c.interval_days ASC, c.word_id DESC",
+}
+
+_CARDS_STAGE_SORT_ORDER_SQL: dict[str, str] = {
+    "due": "c.due_at ASC, c.word_id DESC",
     "stuck": "c.lapses DESC, c.interval_days ASC, c.word_id DESC",
 }
 
@@ -159,10 +165,11 @@ class VocabularyQueries:
     ) -> bool:
         stage_key = (stage or "").strip().lower()
         has_stage_filter = bool(stage_key and stage_key != "all")
+        if has_stage_filter and stage_key not in _VALID_STAGES:
+            return False
         return bool(
             language_pair
             and sort_key in _CARDS_SORT_ORDER_SQL
-            and not has_stage_filter
             and not _has_search_filter(search, article_slugs)
             and self._all_words_have_recall_cards(language_pair)
         )
@@ -175,19 +182,28 @@ class VocabularyQueries:
         limit: int,
         offset: int,
         include_preview: bool,
+        stage: str | None = None,
     ) -> list[dict[str, Any]]:
-        cards_order = _CARDS_SORT_ORDER_SQL[sort_key]
+        stage_key = (stage or "").strip().lower()
+        if stage_key in _VALID_STAGES:
+            cards_order = _CARDS_STAGE_SORT_ORDER_SQL[sort_key]
+            stage_clause = f" AND ({_CARDS_STAGE_CASE_SQL}) = ?"
+            params: tuple[Any, ...] = (language_pair, stage_key, limit, offset)
+        else:
+            cards_order = _CARDS_SORT_ORDER_SQL[sort_key]
+            stage_clause = ""
+            params = (language_pair, limit, offset)
         sql = f"""
             SELECT w.*, c.stability, c.difficulty, c.state, c.interval_days,
                    c.reps, c.lapses, c.last_review, c.due_at
               FROM cards c
               JOIN words w ON w.id = c.word_id
-             WHERE c.language_pair = ? AND c.kind = 'recall'
+             WHERE c.language_pair = ? AND c.kind = 'recall'{stage_clause}
              ORDER BY {cards_order} LIMIT ? OFFSET ?
         """
         return [
             hydrate_word_row(row, include_preview=include_preview)
-            for row in self._db.conn.execute(sql, (language_pair, limit, offset))
+            for row in self._db.conn.execute(sql, params)
         ]
 
     def _list_words_joined(
@@ -250,6 +266,7 @@ class VocabularyQueries:
                 limit=bounded_limit,
                 offset=bounded_offset,
                 include_preview=include_preview,
+                stage=stage,
             )
         return self._list_words_joined(
             language_pair=language_pair,
