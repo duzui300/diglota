@@ -206,14 +206,13 @@ def _flush_open_blocks(state: _ArticleParseState) -> None:
     _flush_quote(state)
 
 
-def _resolve_front_matter_pair(state: _ArticleParseState, raw_value: str) -> None:
+def resolve_front_matter_pair(raw_value: str, *, fallback_slug: str) -> LanguagePair:
     raw_pair = raw_value.strip().lower()
     registry = get_registry()
     if registry.has(raw_pair):
-        state.resolved_pair = registry.get(raw_pair)
-        return
-    log.warning("unrecognized language pair %r in %s; falling back to %s", raw_pair, state.fallback_slug, DEFAULT_PAIR_ID)
-    state.resolved_pair = DEFAULT_PAIR
+        return registry.get(raw_pair)
+    log.warning("unrecognized language pair %r in %s; falling back to %s", raw_pair, fallback_slug, DEFAULT_PAIR_ID)
+    return DEFAULT_PAIR
 
 
 _SIMPLE_FRONT_FIELDS: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -234,7 +233,7 @@ def _apply_front_matter_field(state: _ArticleParseState, key: str, value: str) -
     elif "register" in key:
         state.register = value.strip().lower() or None
     elif "language pair" in key or key == "languages":
-        _resolve_front_matter_pair(state, value)
+        state.resolved_pair = resolve_front_matter_pair(value, fallback_slug=state.fallback_slug)
     else:
         for keywords, attr in _SIMPLE_FRONT_FIELDS:
             if any(token in key for token in keywords):
