@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { extractPlainText } from '../../packages/ui/static/js/lib/dom.js';
 import { cacheLocalEntry, invalidateGlossary } from '../../packages/ui/static/js/lib/glossary-cache.js';
 import { activeReadingAids, hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
-import { syncAdaptiveRubyTriggers } from '../../packages/ui/static/js/components/adaptive-prose.js';
+import {
+  buildReadingAidVisibilityCss,
+  syncAdaptiveRubyTriggers,
+} from '../../packages/ui/static/js/components/adaptive-prose.js';
 import { buildEntryBodyHtml } from '../../packages/ui/static/js/components/lookup-entry-view.js';
 import { syncShellPrefs } from '../../packages/ui/static/js/components/shell.js';
 import { deckAidChipsHtml } from '../../packages/ui/static/js/views/cards/templates.js';
@@ -342,8 +345,17 @@ describe('Wave 51A: dual nested ruby hydration and per-aid CSS visibility', () =
     const classSet = new Set();
     const bodyAttrs = new Map();
     const mutatedAidEls = [];
+    const headChildren = [];
     globalThis.document = {
       documentElement: { dataset: {}, style: { setProperty() {} }, setAttribute() {} },
+      head: {
+        appendChild: (node) => {
+          headChildren.push(node);
+          return node;
+        },
+      },
+      createElement: (tag) => ({ tagName: String(tag).toUpperCase(), id: '', textContent: '' }),
+      getElementById: (id) => headChildren.find((el) => el.id === id) || null,
       body: {
         classList: {
           add: (...cs) => cs.forEach((c) => classSet.add(c)),
@@ -385,7 +397,38 @@ describe('Wave 51A: dual nested ruby hydration and per-aid CSS visibility', () =
 
     assert.equal(bodyAttrs.get('data-aid-romanization'), 'all');
     assert.equal(bodyAttrs.get('data-aid-hanja'), 'off');
+    assert.equal(classSet.has('has-ruby-active'), true);
+    assert.equal(classSet.has('has-dual-ruby-active'), false);
     assert.equal(mutatedAidEls.length, 0, 'shell.js must not imperatively toggle .aid-mode-off');
+
+    const styleEl = headChildren.find((el) => el.id === 'diglota-reading-aid-rules');
+    assert.ok(styleEl, 'shell.js should inject declarative per-aid stylesheet');
+    for (const id of ['romanization', 'hanja']) {
+      assert.ok(styleEl.textContent.includes(`body[data-aid-${id}="off"] ruby.aid-${id} > rt`));
+      assert.ok(styleEl.textContent.includes(`body[data-aid-${id}="off"] .reading-aid.aid-${id}`));
+      assert.ok(styleEl.textContent.includes(`body[data-aid-${id}="off"] .popover-aid.aid-${id}`));
+      assert.ok(styleEl.textContent.includes(`body[data-aid-${id}="off"] .deck-aid.aid-${id}`));
+      assert.ok(styleEl.textContent.includes(`body[data-aid-${id}="adaptive"] .w.stage-mature ruby.aid-${id} > rt`));
+      assert.ok(styleEl.textContent.includes(`body[data-aid-${id}="adaptive"] .w.stage-mature.aid-peek ruby.aid-${id} > rt`));
+    }
+
+    // Enabling both target ruby aids toggles has-dual-ruby-active
+    syncShellPrefs({
+      theme: 'paper',
+      size: 18,
+      readingMode: 'bilingual',
+      glossMode: 'adaptive',
+      readingAids: aids,
+      getReadingAidMode: () => 'all',
+    });
+    assert.equal(classSet.has('has-dual-ruby-active'), true);
+
+    // Works declaratively for any ruby aid ID including synthetic aids
+    const syntheticCss = buildReadingAidVisibilityCss(['furigana', 'pinyin', 'rtgs']);
+    for (const id of ['furigana', 'pinyin', 'rtgs']) {
+      assert.ok(syntheticCss.includes(`body[data-aid-${id}="off"] ruby.aid-${id} > rt`));
+      assert.ok(syntheticCss.includes(`body[data-aid-${id}="adaptive"] .w.stage-mature ruby.aid-${id} > rt`));
+    }
 
     // Verify all study surfaces emit per-aid classes for Korean romanization and hanja
     const popoverHtml = buildEntryBodyHtml(
@@ -412,17 +455,12 @@ describe('Wave 51A: dual nested ruby hydration and per-aid CSS visibility', () =
     assert.ok(deckHtml.includes('deck-aid aid-romanization'));
     assert.ok(deckHtml.includes('deck-aid aid-hanja'));
 
-    // Verify declarative per-aid CSS selectors and dual-ruby positioning
+    // Verify style.css stays aid-ID-agnostic and provides dual-ruby layout rules
     const css = fs.readFileSync(path.join(ROOT, 'packages/ui/static/style.css'), 'utf8');
     assert.equal(css.includes('aid-mode-off'), false, 'imperative .aid-mode-off CSS rules should be removed');
-    for (const id of ['romanization', 'hanja', 'furigana', 'pinyin']) {
-      assert.ok(css.includes(`body[data-aid-${id}="off"] ruby.aid-${id} > rt`));
-      assert.ok(css.includes(`body[data-aid-${id}="off"] .reading-aid.aid-${id}`));
-      assert.ok(css.includes(`body[data-aid-${id}="off"] .popover-aid.aid-${id}`));
-      assert.ok(css.includes(`body[data-aid-${id}="off"] .deck-aid.aid-${id}`));
-      assert.ok(css.includes(`body[data-aid-${id}="adaptive"] .w.stage-mature ruby.aid-${id} > rt`));
-      assert.ok(css.includes(`body[data-aid-${id}="adaptive"] .w.stage-mature.aid-peek ruby.aid-${id} > rt`));
-    }
+    assert.equal(/body\[data-aid-(?:furigana|pinyin|hanja|tashkeel)/i.test(css), false);
+    assert.ok(css.includes('body.has-dual-ruby-active .prose { line-height: 2.5; }'));
+    assert.ok(css.includes('body.has-dual-ruby-active .prose ruby ruby'));
     assert.ok(css.includes('ruby-position: under;'));
   });
 

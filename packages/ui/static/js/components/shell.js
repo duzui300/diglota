@@ -12,7 +12,7 @@ import {
 } from '../lib/language.js';
 import {
   currentAdaptiveRubyKey, isAdaptiveGlossActive, removeAttrIfPresent,
-  setAttrIfChanged, syncAdaptiveProseTriggers,
+  setAttrIfChanged, syncAdaptiveProseTriggers, syncReadingAidStylesheet,
 } from './adaptive-prose.js';
 import { syncProfileSelectElements } from './pair-switcher.js';
 
@@ -47,7 +47,7 @@ function syncThemeAndReadingMode(theme, size, readingMode, glossMode) {
 }
 
 function clearStaleReadingAidClasses(readingAids) {
-  const classesToRemove = new Set(['has-ruby-active', 'aid-ipa-on']);
+  const classesToRemove = new Set(['has-ruby-active', 'has-dual-ruby-active', 'aid-ipa-on']);
   if (typeof document.body.classList[Symbol.iterator] === 'function') {
     for (const cls of document.body.classList) {
       if (AID_MODE_CLASS_RE.test(String(cls || ''))) classesToRemove.add(cls);
@@ -91,7 +91,8 @@ const MODE_PRIORITY = { off: 0, adaptive: 1, all: 2, on: 2 };
 function syncReadingAids(readingAids, getReadingAidMode) {
   clearStaleReadingAidClasses(readingAids);
   const activeDataAidAttrs = collectBodyDataAidAttrs();
-  let rubyActive = false;
+  const activeRubyCountByRole = { target: 0, base: 0 };
+  const rubyAidIds = [];
   const roleModes = new Map();
   const trackRole = (attr, mode) => {
     const prev = roleModes.get(attr);
@@ -110,7 +111,10 @@ function syncReadingAids(readingAids, getReadingAidMode) {
         trackRole('data-aid-phonetic', mode);
       } else if (aidKind === 'ruby' || aidKind === 'inline') {
         document.body.classList.add(`aid-${aidId}-${mode}`);
-        if (aidKind === 'ruby' && mode !== 'off') rubyActive = true;
+        if (aidKind === 'ruby') {
+          rubyAidIds.push(aidId);
+          if (mode !== 'off') activeRubyCountByRole[aidRole] += 1;
+        }
         trackRole(aidKind === 'ruby' ? `data-aid-ruby-${aidRole}` : 'data-aid-inline', mode);
       }
     }
@@ -121,7 +125,11 @@ function syncReadingAids(readingAids, getReadingAidMode) {
     setAttrIfChanged(document.body, attr, mode);
   }
   for (const staleAttr of activeDataAidAttrs) removeAttrIfPresent(document.body, staleAttr);
-  document.body.classList.toggle('has-ruby-active', rubyActive);
+  const hasRubyActive = activeRubyCountByRole.target > 0 || activeRubyCountByRole.base > 0;
+  const hasDualRubyActive = activeRubyCountByRole.target >= 2 || activeRubyCountByRole.base >= 2;
+  document.body.classList.toggle('has-ruby-active', hasRubyActive);
+  document.body.classList.toggle('has-dual-ruby-active', hasDualRubyActive);
+  syncReadingAidStylesheet(rubyAidIds);
 }
 
 export function syncShellPrefs({

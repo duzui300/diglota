@@ -331,9 +331,10 @@ function hydrateTargetWordNode(el, targetRubyAid, slug, lookupCtx) {
 
 function hydrateTargetRubyNodes(prose, targetRubyAids, slug, lookupCtx, options) {
   const wordNodes = Array.isArray(options.nodes) ? options.nodes : $$('.w', prose);
+  const orderedAids = [...targetRubyAids].reverse();
   let hydrated = 0;
   wordNodes.forEach((el) => {
-    for (const targetRubyAid of targetRubyAids) {
+    for (const targetRubyAid of orderedAids) {
       hydrated += hydrateTargetWordNode(el, targetRubyAid, slug, lookupCtx);
     }
   });
@@ -390,9 +391,10 @@ function hydrateBaseRubyNodes(prose, baseRubyAids, pair, slug, lookupCtx, option
     target: pair.base,
   };
   const baseLookupCtx = { ...lookupCtx, pair: basePair, role: 'base' };
+  const orderedAids = [...baseRubyAids].reverse();
   let hydrated = 0;
   baseNodes.forEach((baseEl) => {
-    for (const baseRubyAid of baseRubyAids) {
+    for (const baseRubyAid of orderedAids) {
       const existingRubies = collectTopLevelRubies(baseEl);
       for (const rubyEl of existingRubies) {
         hydrated += wrapBaseRubyNode(rubyEl, baseRubyAid, slug, baseLookupCtx);
