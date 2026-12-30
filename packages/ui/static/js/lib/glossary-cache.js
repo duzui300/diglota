@@ -98,9 +98,18 @@ function buildCacheRecord(term, entry, slug, sameSurface, existing) {
   };
 }
 
+function isEquivalentRecord(existing, incoming) {
+  if (existing === incoming) return true;
+  if (!existing || !incoming || typeof existing !== 'object' || typeof incoming !== 'object') return false;
+  return (existing.article || '') === (incoming.article || '')
+    && (existing.source || '') === (incoming.source || '')
+    && (existing.term || '') === (incoming.term || '')
+    && (existing.lemma || '') === (incoming.lemma || '');
+}
+
 function insertBucketRecord(bucket, key, record) {
   const prev = Array.isArray(bucket[key]) ? bucket[key] : [];
-  bucket[key] = [record, ...prev.filter((item) => item !== record)];
+  bucket[key] = [record, ...prev.filter((item) => !isEquivalentRecord(item, record))];
 }
 
 export function invalidateDeckGlossary() {
@@ -214,6 +223,58 @@ export function cacheLocalEntry(term, entry, slug = null, options = null) {
   if (!skipGlobalGlossary && glossaryIndex) {
     insertBucketRecord(glossaryIndex, key, record);
   }
+}
+
+function buildSavedEntryMeta(detail) {
+  if (detail.entry && typeof detail.entry === 'object') {
+    return { ...detail.entry, source: detail.entry.source || 'your deck' };
+  }
+  const term = detail.term || detail.word || detail.lemma || '';
+  if (!term) return null;
+  return {
+    term,
+    lemma: detail.lemma || term,
+    ...(detail.gloss ? { gloss: detail.gloss } : {}),
+    ...(detail.pos ? { pos: detail.pos } : {}),
+    ...(detail.reading ? { reading: detail.reading } : {}),
+    ...(detail.hanja ? { hanja: detail.hanja } : {}),
+    ...(detail.ipa ? { ipa: detail.ipa } : {}),
+    ...(detail.pronunciation_note ? { pronunciation_note: detail.pronunciation_note } : {}),
+    source: 'your deck',
+  };
+}
+
+export function cacheSavedWord(detail) {
+  if (!detail || typeof detail !== 'object') return false;
+  const entryMeta = buildSavedEntryMeta(detail);
+  if (!entryMeta) return false;
+  const slug = detail.slug || detail.article_slug || null;
+  const pair = detail.pair || null;
+  const resolvedPair = resolvePairForCache(pair);
+  const cacheOpts = pair ? { pair } : null;
+  const term = detail.term || entryMeta.display || entryMeta.term || '';
+  const word = detail.word || '';
+  const lemma = detail.lemma || entryMeta.lemma || '';
+  const surfaceRef = entryMeta.display || entryMeta.term || term || word || lemma;
+  const surfaceKey = surfaceRef ? foldForCompare(surfaceRef, resolvedPair) : '';
+  const cachedKeys = new Set();
+
+  for (const form of [term, word].filter(Boolean)) {
+    const formKey = foldForCompare(form, resolvedPair);
+    if (!formKey || cachedKeys.has(formKey)) continue;
+    if (!surfaceKey || formKey === surfaceKey) {
+      cacheLocalEntry(form, entryMeta, slug, cacheOpts);
+      cachedKeys.add(formKey);
+    }
+  }
+  if (lemma) {
+    const lemmaKey = foldForCompare(lemma, resolvedPair);
+    if (lemmaKey && !cachedKeys.has(lemmaKey)) {
+      cacheLocalEntry(lemma, entryMeta, slug, cacheOpts);
+      cachedKeys.add(lemmaKey);
+    }
+  }
+  return cachedKeys.size > 0;
 }
 
 export function localEntry(term, slug, options = null) {

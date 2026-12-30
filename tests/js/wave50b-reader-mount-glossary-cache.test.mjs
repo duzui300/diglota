@@ -831,13 +831,19 @@ describe('Wave 50B Part 2: Split deck/article glossary cache invalidation and in
       assert.equal(localEntry('perro', 'es-story')?.gloss, 'dog', 'Cards delete must preserve article lexicon');
       assert.equal(localIpa('perro', 'es-story'), '/ˈpero/', 'Cards delete must preserve IPA map');
 
-      // Reload deck glossary, then test Stats save (outside Reader) -> deck-only invalidation
+      // Reload deck glossary, then test Stats save (outside Reader) -> incremental deck update
       await ensureGlossary('es-story');
       assert.equal(localEntry('casa', 'es-story')?.gloss, 'house');
-      emitWordSaved({ term: 'luna', lemma: 'luna', gloss: 'moon', stage: 'new', source: 'stats' });
-      assert.equal(localEntry('casa', 'es-story'), null, 'Stats save should clear deck glossary');
+      emitWordSaved({ term: 'luna', lemma: 'luna', word: 'luna', gloss: 'moon', stage: 'new', source: 'stats' });
+      assert.equal(localEntry('casa', 'es-story')?.gloss, 'house', 'Stats save should preserve existing deck glossary');
+      assert.equal(localEntry('luna', 'es-story')?.gloss, 'moon', 'Stats save should incrementally add saved word to deck glossary');
       assert.equal(localEntry('perro', 'es-story')?.gloss, 'dog', 'Stats save must preserve article lexicon');
       assert.equal(localIpa('perro', 'es-story'), '/ˈpero/', 'Stats save must preserve IPA map');
+
+      // Empty save payload without term/word/lemma falls back to deck-only invalidation
+      emitWordSaved({ source: 'stats' });
+      assert.equal(localEntry('casa', 'es-story'), null, 'Empty save payload should fall back to deck invalidation');
+      assert.equal(localEntry('perro', 'es-story')?.gloss, 'dog', 'Fallback deck invalidation must preserve article lexicon');
 
       // Generic VOCAB_CHANGED without recognized action -> full invalidation
       emitVocabChanged({});

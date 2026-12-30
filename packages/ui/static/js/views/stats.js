@@ -9,7 +9,7 @@ import {
   refreshDuePill,
   setActiveTab,
 } from '../lib/state.js';
-import { targetName, targetTextAttrs } from '../lib/language.js';
+import { getLanguagePair, targetName, targetTextAttrs } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 
 const statsFetch = createRouteFetchGuard();
@@ -300,7 +300,10 @@ export async function viewStats() {
         emitWordSaved({
           term,
           lemma: button.dataset.saveLookup,
+          word: term,
           gloss: button.dataset.gloss || null,
+          slug: button.dataset.slug || null,
+          pair: getLanguagePair(),
           stage: 'new',
           source: 'stats',
         });

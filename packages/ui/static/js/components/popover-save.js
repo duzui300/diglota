@@ -2,6 +2,7 @@ import { $, $$ } from '../lib/dom.js';
 import { toast } from '../lib/toast.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { emitWordSaved } from '../lib/events.js';
 import { refreshDuePill } from '../lib/state.js';
 import { getPopoverAnchor } from './popover-shell.js';
@@ -103,11 +104,23 @@ export function wireSaveButton(data, { word, sentence, slug, anchor, savedTerm, 
         activeBtn.textContent = 'Saved';
         activeBtn.classList.remove('primary');
       }
-      notifyWordSaved({ term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry: data }, onSaved);
+      notifyWordSaved({
+        term: termToSave,
+        lemma: lemmaToSave,
+        word,
+        slug: slug || null,
+        pair: pair || null,
+        stage: 'new',
+        entry: data,
+      }, onSaved);
       toast(`Saved “${data.lemma || word}”. Your deck now holds ${result.total} ${result.total === 1 ? 'word' : 'words'}.`);
       refreshDuePill();
     } catch (err) {
       for (const key of pendingKeys) pendingSaveTerms.delete(key);
+      logWarn('popover-save', 'Failed to save word from popover', err, {
+        ...(slug ? { slug } : {}),
+        ...(pair?.id ? { pair: pair.id } : {}),
+      });
       const currentAnchor = getPopoverAnchor();
       if (!currentAnchor || currentAnchor === anchor) {
         const activeBtn = $('#pop-save') || saveBtn;

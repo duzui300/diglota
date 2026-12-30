@@ -2,6 +2,7 @@ import { $, announce, escapeHtml } from '../lib/dom.js';
 import { renderInlineAidHtml } from '../lib/inline-aid.js';
 import { mdBlock } from '../lib/markdown.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { localEntry } from '../lib/glossary-cache.js';
 import { speak } from '../lib/speech.js';
 import { baseTextAttrs, setTargetLang, targetTextAttrs } from '../lib/language.js';
@@ -117,6 +118,11 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
     });
   } catch (err) {
     if (err?.name === 'AbortError' || getPopoverAnchor() !== anchor) return;
+    logWarn('lookup-popover', deep ? 'Deep word lookup failed' : 'Word lookup failed', err, {
+      ...(slug ? { slug } : {}),
+      ...(pair?.id ? { pair: pair.id } : {}),
+      deep,
+    });
     if (local) { paintEntry(local, ctx); return; }
     if (deepFallback) {
       restoreFallbackWithNotice(pop, anchor, deepFallback, ctx, {
@@ -131,6 +137,15 @@ export async function lookupWord(word, sentence, slug, anchor, savedTerm, option
   }
   if (getPopoverAnchor() !== anchor) return;
   if (data.error) {
+    const lookupErr = {
+      message: data.error,
+      ...(typeof data.request_id === 'string' && data.request_id.trim() ? { requestId: data.request_id.trim() } : {}),
+    };
+    logWarn('lookup-popover', deep ? 'Deep word lookup returned error' : 'Word lookup returned error', lookupErr, {
+      ...(slug ? { slug } : {}),
+      ...(pair?.id ? { pair: pair.id } : {}),
+      deep,
+    });
     if (local) { paintEntry(local, ctx); return; }
     if (deepFallback) {
       restoreFallbackWithNotice(pop, anchor, deepFallback, ctx, {
@@ -208,6 +223,12 @@ export async function explainPassage(text, sentence, anchor, options = {}) {
     url: '/api/explain/stream',
     body: reqBody,
     anchor,
+    diagScope: 'lookup-explain',
+    diagMessage: 'Passage explanation stream failed',
+    diagMeta: {
+      ...(slug ? { slug } : {}),
+      ...(pairId ? { pair: pairId } : {}),
+    },
     onFrame(acc) { const out = $('#pop-explain-out'); if (out) out.innerHTML = mdBlock(acc, mdPair); },
     onFinish(payload, acc) {
       const finalText = (payload && typeof payload.explanation === 'string' && payload.explanation) || acc;

@@ -1,6 +1,7 @@
 import { $, announce, clearFieldError, setFieldError } from '../lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { closeModal } from '../components/overlays.js';
 import { findPairById, getAllSupportedPairs, getLanguagePair } from '../lib/language.js';
 import { primaryLangSubtag } from '../lib/text-utils.js';
@@ -247,6 +248,7 @@ export function createPreflightRunner({
       return inspected;
     } catch (err) {
       if (err?.name === 'AbortError' || seq !== runner.seq) return null;
+      logWarn('import-preflight', 'Import preflight inspection failed', err, { mode });
       preflightState.lastKey = '';
       preflightState.lastData = null;
       renderPreflightError(mode, err, inputs.url, {

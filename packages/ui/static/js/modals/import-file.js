@@ -2,6 +2,7 @@ import { $, announce, clearFieldError, escapeHtml } from '../lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
 import { getLanguagePair } from '../lib/language.js';
@@ -58,6 +59,7 @@ export async function doOfflineDiglotImport(
     emitLibraryChanged();
     location.hash = `#/read/${encodeURIComponent(res.slug)}`;
   } catch (err) {
+    logWarn('import-file', 'Failed to import shared lesson file', err, lessonPairId ? { pair: lessonPairId } : null);
     for (const item of buttons) setAriaDisabled(item, false, { busy: false });
     btn.textContent = orig;
     toast(err.message, 'err');
@@ -126,6 +128,7 @@ async function renderDiglotCallout(
     });
   } catch (err) {
     if (err?.name === 'AbortError' || !isCurrent()) return;
+    logWarn('import-file', 'Failed to inspect shared lesson file', err);
     inspectedShare = null;
   }
   if (!isCurrent()) return;
@@ -284,6 +287,7 @@ async function applyExtractedDocument(data, chosen, state, els, { resetSubmitBut
 
 function handleFileExtractionError(err, els, isCurrent) {
   if (err?.name === 'AbortError' || !isCurrent()) return;
+  logWarn('import-file', 'Failed to extract local file', err);
   if (els.fileStatus) {
     els.fileStatus.setAttribute?.('aria-live', 'off');
     els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;

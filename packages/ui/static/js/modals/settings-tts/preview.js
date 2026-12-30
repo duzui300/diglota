@@ -78,9 +78,11 @@ export async function playPreviewBlob({
           clearActive();
           announce(endedAnnouncement, { politeness: 'polite' });
         };
-        audio.onerror = () => {
+        audio.onerror = (event) => {
           clearActive();
           if (isStale()) return;
+          const mediaErr = audio.error || event?.error || new Error(errorAnnouncement || fallbackError);
+          logWarn('settings-tts', playbackWarnMessage, mediaErr);
           const errText = errorAnnouncement || fallbackError;
           if (resultEl) {
             setTtsTestResult(resultEl, `✗ ${errText}`, { kind: 'err', politeness: 'assertive', spokenText: errText });
