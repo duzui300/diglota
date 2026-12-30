@@ -127,6 +127,200 @@ async function startMockRejectingLlmServer() {
   };
 }
 
+async function startMockSseLlmServer({ chunkDelayMs = 45 } = {}) {
+  let mode = 'ok';
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      if (mode === 'error') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'mock sse llm failure' } }));
+        return;
+      }
+
+      const isExplain = /grammar|explain/i.test(rawBody);
+      const deltas = isExplain
+        ? ['Mock grammar ', 'explanation ', 'streamed cleanly.']
+        : ['Mock ', 'translated ', 'phrase.'];
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+
+      let idx = 0;
+      const sendNext = () => {
+        if (res.writableEnded || res.destroyed) return;
+        if (idx < deltas.length) {
+          const payload = {
+            id: `mock-sse-${idx + 1}`,
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: { content: deltas[idx] }, finish_reason: null }],
+          };
+          res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          idx += 1;
+          if (chunkDelayMs > 0) {
+            const timer = setTimeout(sendNext, chunkDelayMs);
+            if (typeof timer.unref === 'function') timer.unref();
+          } else {
+            sendNext();
+          }
+          return;
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
+      };
+      sendNext();
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  const addr = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+    getMode() {
+      return mode;
+    },
+    setMode(nextMode) {
+      mode = nextMode;
+    },
+    close() {
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function matchesPattern(value, pattern) {
+  if (pattern === undefined || pattern === null) return true;
+  if (typeof pattern === 'function') return Boolean(pattern(value));
+  if (pattern instanceof RegExp) return pattern.test(String(value ?? ''));
+  return String(value ?? '').includes(String(pattern));
+}
+
+function matchesStatus(status, expected) {
+  if (expected === undefined || expected === null) return true;
+  if (typeof expected === 'function') return Boolean(expected(status));
+  if (Array.isArray(expected)) return expected.includes(status);
+  return status === expected;
+}
+
+function matchesNetworkAllowlist(entry, allowlist = []) {
+  if (!entry || !Array.isArray(allowlist) || allowlist.length === 0) return false;
+  for (const rule of allowlist) {
+    if (!rule) continue;
+    if (typeof rule === 'function') {
+      if (rule(entry)) return true;
+      continue;
+    }
+    if (typeof rule !== 'object') continue;
+    if (rule.kind !== undefined && entry.kind !== rule.kind) continue;
+    if (!matchesStatus(entry.status, rule.status)) continue;
+    if (!matchesPattern(entry.url, rule.url)) continue;
+    if (!matchesPattern(entry.errorText, rule.errorText)) continue;
+    return true;
+  }
+  return false;
+}
+
+function formatNetworkError(entry) {
+  if (!entry) return 'Unknown network error';
+  const method = entry.method ? `${entry.method} ` : '';
+  const url = entry.url || '<unknown-url>';
+  if (entry.kind === 'http') {
+    const statusText = entry.statusText ? ` ${entry.statusText}` : '';
+    return `HTTP ${entry.status}${statusText} ${method}${url}`;
+  }
+  const detail = entry.errorText || 'Loading failed';
+  return `FAILED ${method}${url} (${detail}${entry.canceled ? ', canceled' : ''})`;
+}
+
+function createNetworkErrorCollector() {
+  const requests = new Map();
+  const errors = [];
+  const allowlistStack = [];
+
+  function activeAllowlist() {
+    const combined = [];
+    for (const scope of allowlistStack) {
+      combined.push(...scope);
+    }
+    return combined;
+  }
+
+  function recordIfUnexpected(entry) {
+    if (matchesNetworkAllowlist(entry, activeAllowlist())) return false;
+    errors.push(entry);
+    return true;
+  }
+
+  return {
+    errors,
+    onRequestWillBeSent(params) {
+      const requestId = params?.requestId;
+      if (!requestId) return;
+      requests.set(requestId, {
+        url: params?.request?.url || '',
+        method: params?.request?.method || 'GET',
+      });
+    },
+    onResponseReceived(params) {
+      const response = params?.response;
+      const status = Number(response?.status);
+      if (!Number.isFinite(status) || status < 400) return false;
+      const reqInfo = params?.requestId ? requests.get(params.requestId) : null;
+      const entry = {
+        kind: 'http',
+        url: response?.url || reqInfo?.url || '',
+        method: reqInfo?.method || '',
+        status,
+        statusText: response?.statusText || '',
+        errorText: response?.statusText || `HTTP ${status}`,
+        canceled: false,
+      };
+      return recordIfUnexpected(entry);
+    },
+    onLoadingFailed(params, { isNavigating = false } = {}) {
+      const requestId = params?.requestId;
+      const reqInfo = requestId ? requests.get(requestId) : null;
+      if (requestId) requests.delete(requestId);
+      const canceled = Boolean(params?.canceled);
+      if (canceled && isNavigating) return false;
+      const entry = {
+        kind: 'failed',
+        url: reqInfo?.url || params?.url || '',
+        method: reqInfo?.method || '',
+        status: 0,
+        statusText: '',
+        errorText: params?.errorText || 'Loading failed',
+        canceled,
+      };
+      return recordIfUnexpected(entry);
+    },
+    onLoadingFinished(params) {
+      if (params?.requestId) requests.delete(params.requestId);
+    },
+    async withAllowedNetworkErrors(rules, fn) {
+      const scope = Array.isArray(rules) ? rules : [rules];
+      allowlistStack.push(scope);
+      try {
+        return await fn();
+      } finally {
+        const idx = allowlistStack.lastIndexOf(scope);
+        if (idx >= 0) allowlistStack.splice(idx, 1);
+      }
+    },
+  };
+}
+
 async function waitForCdpPageTarget(port, timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAborted = null) {
   const url = `http://127.0.0.1:${port}/json/list`;
   const deadline = Date.now() + timeoutMs;
@@ -303,6 +497,8 @@ async function openCdp(port, { timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAbo
   const pending = new Map();
   const pageErrors = [];
   const consoleErrors = [];
+  const networkCollector = createNetworkErrorCollector();
+  let isNavigating = false;
   let wsClosed = false;
 
   function failAllPending(reason) {
@@ -333,6 +529,14 @@ async function openCdp(port, { timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAbo
     } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
       const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
       consoleErrors.push(text);
+    } else if (msg.method === 'Network.requestWillBeSent') {
+      networkCollector.onRequestWillBeSent(msg.params);
+    } else if (msg.method === 'Network.responseReceived') {
+      networkCollector.onResponseReceived(msg.params);
+    } else if (msg.method === 'Network.loadingFailed') {
+      networkCollector.onLoadingFailed(msg.params, { isNavigating });
+    } else if (msg.method === 'Network.loadingFinished') {
+      networkCollector.onLoadingFinished(msg.params);
     }
   });
 
@@ -381,12 +585,18 @@ async function openCdp(port, { timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAbo
   }
 
   async function goto(url) {
-    await send('Page.navigate', { url });
-    await new Promise((r) => setTimeout(r, 200));
+    isNavigating = true;
+    try {
+      await send('Page.navigate', { url });
+      await new Promise((r) => setTimeout(r, 200));
+    } finally {
+      isNavigating = false;
+    }
   }
 
   await send('Page.enable');
   await send('Runtime.enable');
+  await send('Network.enable');
 
   return {
     ws,
@@ -396,6 +606,8 @@ async function openCdp(port, { timeoutMs = DEFAULT_CDP_STARTUP_TIMEOUT_MS, isAbo
     goto,
     pageErrors,
     consoleErrors,
+    networkErrors: networkCollector.errors,
+    withAllowedNetworkErrors: networkCollector.withAllowedNetworkErrors,
     close() {
       failAllPending('CDP connection closed');
       try { ws.close(); } catch {}
@@ -508,6 +720,65 @@ async function runSuite(cdp, baseUrl) {
   check('ja-ko reader renders Korean target spans and Japanese base prose',
     jakoSample.targetWords > 10 && jakoSample.glosses > 5 && jakoSample.hasHangul && jakoSample.hasKana,
     JSON.stringify(jakoSample));
+
+  // Verify RTL Arabic (en-ar) reader rendering: dir="rtl" and Arabic glyphs.
+  await verifyPairLibrary('en', 'ar');
+  await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
+  await cdp.waitFor(`document.querySelectorAll('#prose .es .w').length > 0`, 10000, 'en-ar reader prose');
+  await cdp.evalJson(`document.querySelector('#seg-reading-mode [data-reading-mode="target"]')?.click()`);
+  await cdp.waitFor(`document.getElementById('prose')?.getAttribute('dir') === 'rtl'`, 5000, 'en-ar #prose dir="rtl" in target mode');
+  const enArSample = await cdp.evalJson(`({
+    proseDir: document.getElementById('prose')?.getAttribute('dir') || '',
+    targetSpanRtlCount: document.querySelectorAll('#prose .es[dir="rtl"]').length,
+    targetWords: document.querySelectorAll('#prose .es .w').length,
+    hasArabic: /[\\u0600-\\u06ff]/.test(document.getElementById('prose')?.textContent || ''),
+  })`);
+  await cdp.evalJson(`document.querySelector('#seg-reading-mode [data-reading-mode="bilingual"]')?.click()`);
+  check('en-ar reader renders dir="rtl" on #prose and Arabic script characters',
+    enArSample.proseDir === 'rtl'
+      && enArSample.targetSpanRtlCount > 0
+      && enArSample.targetWords > 5
+      && enArSample.hasArabic,
+    JSON.stringify(enArSample));
+
+  // Verify Chinese Pinyin (en-zh) reader rendering: Hanzi and <ruby>/<rt> Pinyin annotations.
+  await verifyPairLibrary('en', 'zh');
+  await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
+  await cdp.waitFor(
+    `document.querySelectorAll('#prose .es .w').length > 0 && document.querySelectorAll('#prose ruby rt').length > 0`,
+    10000,
+    'en-zh reader prose with ruby Pinyin annotations',
+  );
+  const enZhSample = await cdp.evalJson(`(() => {
+    const rts = Array.from(document.querySelectorAll('#prose ruby rt')).map((el) => (el.textContent || '').trim()).filter(Boolean);
+    return {
+      targetWords: document.querySelectorAll('#prose .es .w').length,
+      rubyCount: document.querySelectorAll('#prose ruby').length,
+      rtCount: rts.length,
+      hasHanzi: /[\\u4e00-\\u9fff]/.test(document.querySelector('#prose .es')?.textContent || ''),
+      hasPinyinRt: rts.some((text) => /[a-zA-Z\\u0100-\\u01ff]/.test(text)),
+    };
+  })()`);
+  check('en-zh reader renders Hanzi and <ruby>/<rt> Pinyin annotations',
+    enZhSample.targetWords > 5
+      && enZhSample.rubyCount > 0
+      && enZhSample.rtCount > 0
+      && enZhSample.hasHanzi
+      && enZhSample.hasPinyinRt,
+    JSON.stringify(enZhSample));
+
+  // Verify Cyrillic (en-ru) reader rendering: Cyrillic characters in target prose.
+  await verifyPairLibrary('en', 'ru');
+  await cdp.evalJson(`document.querySelector('.card .card-open').click()`);
+  await cdp.waitFor(`document.querySelectorAll('#prose .es .w').length > 0`, 10000, 'en-ru reader prose');
+  const enRuSample = await cdp.evalJson(`({
+    targetWords: document.querySelectorAll('#prose .es .w').length,
+    glosses: document.querySelectorAll('#prose .gloss').length,
+    hasCyrillic: /[\\u0400-\\u04ff]/.test(document.querySelector('#prose .es')?.textContent || ''),
+  })`);
+  check('en-ru reader renders Cyrillic target prose and glosses',
+    enRuSample.targetWords > 5 && enRuSample.glosses > 0 && enRuSample.hasCyrillic,
+    JSON.stringify(enRuSample));
 
   await selectPair('en', 'es');
   await cdp.waitFor(
@@ -668,6 +939,142 @@ async function runSuite(cdp, baseUrl) {
       && savedCardRuns.contextRuns.some((r) => r.role === 'target' && r.text),
     JSON.stringify(savedCardRuns));
   await cdp.evalJson(`document.getElementById('pop-close').click()`);
+
+  // Verify #selection-bar SSE streaming (/api/translate/stream and /api/explain/stream) and error fallback.
+  async function selectProseTargetWord(index = 0) {
+    const selectedText = await cdp.evalJson(`(() => {
+      const words = Array.from(document.querySelectorAll('#prose .es .w'))
+        .filter((el) => (el.dataset.word || '').trim().length >= 3);
+      const target = words[${index}] || words[0];
+      if (!target) return '';
+      target.scrollIntoView({ block: 'center' });
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      return sel.toString().trim();
+    })()`);
+    await cdp.waitFor(`!document.getElementById('selection-bar')?.hidden`, 5000, 'selection bar visible');
+    return selectedText;
+  }
+
+  const mockSseLlm = await startMockSseLlmServer();
+  try {
+    await cdp.evalJson(`fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Diglota-Request': '1' },
+      body: JSON.stringify({ llm_base_url: ${JSON.stringify(mockSseLlm.baseUrl)}, llm_model: 'mock-sse-model', llm_api_key: 'mock-key' }),
+    }).then(r => r.json())`);
+
+    const transWord = await selectProseTargetWord(0);
+    await cdp.evalJson(`(() => {
+      window.__seenPopTransOut = false;
+      window.__seenPopTransText = '';
+      const body = document.getElementById('pop-body');
+      const capture = () => {
+        const el = document.getElementById('pop-trans-out');
+        if (el && (el.textContent || '').trim()) {
+          window.__seenPopTransOut = true;
+          window.__seenPopTransText = el.textContent.trim();
+        }
+      };
+      window.__sseObserver?.disconnect();
+      window.__sseObserver = new MutationObserver(capture);
+      window.__sseObserver.observe(body, { childList: true, subtree: true, characterData: true });
+      document.querySelector('#selection-bar button[data-sel="translate"]').click();
+    })()`);
+    await cdp.waitFor(
+      `!document.getElementById('popover')?.hidden && document.getElementById('pop-body')?.getAttribute('aria-busy') === 'false' && (document.getElementById('pop-body')?.textContent || '').includes('Mock translated phrase.')`,
+      10000,
+      'selection-bar translate SSE completed',
+    );
+    const transStreamResult = await cdp.evalJson(`(() => {
+      window.__sseObserver?.disconnect();
+      return {
+        selected: ${JSON.stringify(transWord)},
+        seenStreamEl: Boolean(window.__seenPopTransOut),
+        streamedText: window.__seenPopTransText || '',
+        finalText: (document.getElementById('pop-body')?.textContent || '').trim(),
+      };
+    })()`);
+    check('selection bar Translate streams via /api/translate/stream into #pop-trans-out and #popover',
+      Boolean(transStreamResult.selected)
+        && transStreamResult.seenStreamEl
+        && transStreamResult.finalText.includes('Mock translated phrase.'),
+      JSON.stringify(transStreamResult));
+    await cdp.evalJson(`document.getElementById('pop-close').click()`);
+    await cdp.waitFor(`Boolean(document.getElementById('popover')?.hidden)`, 5000, 'popover closed after translate');
+
+    const explainWord = await selectProseTargetWord(1);
+    await cdp.evalJson(`(() => {
+      window.__seenPopStreamOut = false;
+      window.__seenPopStreamText = '';
+      const body = document.getElementById('pop-body');
+      const capture = () => {
+        const el = document.getElementById('pop-stream-out');
+        if (el && (el.textContent || '').trim()) {
+          window.__seenPopStreamOut = true;
+          window.__seenPopStreamText = el.textContent.trim();
+        }
+      };
+      window.__sseObserver?.disconnect();
+      window.__sseObserver = new MutationObserver(capture);
+      window.__sseObserver.observe(body, { childList: true, subtree: true, characterData: true });
+      document.querySelector('#selection-bar button[data-sel="explain"]').click();
+    })()`);
+    await cdp.waitFor(
+      `!document.getElementById('popover')?.hidden && document.getElementById('pop-body')?.getAttribute('aria-busy') === 'false' && (document.getElementById('pop-body')?.textContent || '').includes('Mock grammar explanation streamed cleanly.')`,
+      10000,
+      'selection-bar explain SSE completed',
+    );
+    const explainStreamResult = await cdp.evalJson(`(() => {
+      window.__sseObserver?.disconnect();
+      return {
+        selected: ${JSON.stringify(explainWord)},
+        seenStreamEl: Boolean(window.__seenPopStreamOut),
+        streamedText: window.__seenPopStreamText || '',
+        finalText: (document.getElementById('pop-body')?.textContent || '').trim(),
+      };
+    })()`);
+    check('selection bar Explain streams via /api/explain/stream into #pop-stream-out and #popover',
+      Boolean(explainStreamResult.selected)
+        && explainStreamResult.seenStreamEl
+        && explainStreamResult.finalText.includes('Mock grammar explanation streamed cleanly.'),
+      JSON.stringify(explainStreamResult));
+    await cdp.evalJson(`document.getElementById('pop-close').click()`);
+    await cdp.waitFor(`Boolean(document.getElementById('popover')?.hidden)`, 5000, 'popover closed after explain');
+
+    // Error mode: verify fallback error text renders in #popover when mock SSE LLM fails.
+    mockSseLlm.setMode('error');
+    await cdp.withAllowedNetworkErrors([{ url: '/api/translate/stream', status: [401, 500, 502, 503] }], async () => {
+      await selectProseTargetWord(2);
+      await cdp.evalJson(`document.querySelector('#selection-bar button[data-sel="translate"]').click()`);
+      await cdp.waitFor(
+        `!document.getElementById('popover')?.hidden && document.getElementById('pop-body')?.getAttribute('aria-busy') === 'false' && Boolean(document.querySelector('#pop-body .muted.small'))`,
+        10000,
+        'selection-bar error fallback rendered in #popover',
+      );
+    });
+    const sseErrorText = await cdp.evalJson(`(document.querySelector('#pop-body .muted.small')?.textContent || '').trim()`);
+    check('selection bar renders error fallback text in #popover when SSE mock fails',
+      sseErrorText.length > 0 && /mock sse llm failure|401|failed|error|unauthorized/i.test(sseErrorText),
+      `errorText=${JSON.stringify(sseErrorText)}`);
+    await cdp.evalJson(`(() => {
+      window.getSelection()?.removeAllRanges();
+      document.getElementById('pop-close')?.click();
+    })()`);
+    await cdp.waitFor(`Boolean(document.getElementById('popover')?.hidden)`, 5000, 'popover closed after SSE error');
+  } finally {
+    await cdp.evalJson(`fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Diglota-Request': '1' },
+      body: JSON.stringify({ llm_base_url: '', llm_model: '', llm_api_key: '' }),
+    }).catch(() => null)`);
+    await mockSseLlm.close();
+  }
 
   const tocFocus = await cdp.evalJson(`(() => {
     const link = document.querySelector('#toc .toc-link');
@@ -1035,6 +1442,11 @@ async function runSuite(cdp, baseUrl) {
 
   check('zero uncaught JS exceptions', cdp.pageErrors.length === 0, cdp.pageErrors.join('; '));
   check('zero console errors', cdp.consoleErrors.length === 0, cdp.consoleErrors.join('; '));
+  check(
+    'zero unexpected network errors',
+    cdp.networkErrors.length === 0,
+    cdp.networkErrors.map(formatNetworkError).join('; '),
+  );
 }
 
 async function launchBrowserWithCdp(browserBin, tempRoot, maxAttempts = DEFAULT_BROWSER_LAUNCH_ATTEMPTS) {
@@ -1174,9 +1586,13 @@ async function main() {
 export {
   buildBrowserArgs,
   createBoundedBuffer,
+  createNetworkErrorCollector,
+  formatNetworkError,
+  matchesNetworkAllowlist,
   openCdp,
   parseDevToolsPortFromStderr,
   readDevToolsPort,
+  startMockSseLlmServer,
   terminateProcessTree,
 };
 
