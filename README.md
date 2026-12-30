@@ -29,7 +29,7 @@ Reading, offline SQLite lexicons (`lexicons/pivot.db`, a concept-pivot database 
 
 Requires Windows 10 or 11 with Edge WebView2 (preinstalled on Windows 11).
 
-1. Download `Diglota-Setup-2.5.0.exe` from [GitHub Releases](https://github.com/duzui300/diglota/releases) or build it with `python packages/win/build.py --installer`.
+1. Download `Diglota-Setup-2.6.0.exe` from [GitHub Releases](https://github.com/duzui300/diglota/releases) or build it with `python packages/win/build.py --installer`.
 2. Move the executable into the folder where Diglota should live, then run it. No administrator rights are needed.
 3. Re-running the installer updates program files while keeping your database (`data/`) and lessons (`corpus/`).
 
@@ -46,7 +46,7 @@ Open `http://127.0.0.1:8787`. On Windows, you can also double-click `Open Diglot
 
 Capture logged-in or JS-rendered pages straight from Chrome, Edge, or Firefox:
 
-1. Download and unzip `diglota-extension-2.5.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases), or load `packages/extension/` from a git checkout.
+1. Download and unzip `diglota-extension-2.6.0.zip` from [GitHub Releases](https://github.com/duzui300/diglota/releases), or load `packages/extension/` from a git checkout.
 2. Load it unpacked in `chrome://extensions` (Chrome or Edge) or `about:debugging#/runtime/this-firefox` (Firefox).
 3. Start Diglota, open any page, and click the Diglota toolbar icon. See [`packages/extension/README.md`](packages/extension/README.md) for port discovery and pinning.
 
