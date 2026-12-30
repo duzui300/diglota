@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 import sys
+import urllib.parse
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 from ..languages import DEFAULT_PAIR_ID
+from ..logging_setup import refresh_redaction_secrets, register_secret_provider
 from ..net.policy import redact_secret
 from .endpoints import (
     LLMEndpoint,
@@ -39,15 +41,23 @@ def _resolve_load_env() -> Any:
     return getattr(pkg, "load_env", load_env) if pkg is not None else load_env
 
 
+def _extract_proxy_secrets(proxy: str) -> tuple[str, ...]:
+    raw = proxy.strip()
+    if not raw:
+        return ()
+    parsed = urllib.parse.urlsplit(raw if "://" in raw else f"http://{raw}")
+    userinfo = parsed.netloc.rsplit("@", 1)[0] if "@" in parsed.netloc else ""
+    parts = [p for p in (raw, userinfo, urllib.parse.unquote(userinfo), parsed.password, urllib.parse.unquote(parsed.password or "")) if p]
+    return tuple(dict.fromkeys(parts))
+
+
 @dataclass
 class Settings:
     corpus_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_CORPUS", DEFAULT_CORPUS)))
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_DATA", DEFAULT_DATA)))
     lexicons_dir: Path = field(default_factory=lambda: Path(os.environ.get("DIGLOT_LEXICONS", LEXICONS_DIR)))
     llm_base_url: str = field(default_factory=lambda: os.environ.get("LLM_BASE_URL", "").rstrip("/"))
-    # repr=False on all keys: a dataclass printed in a traceback, a log line or a
-    # failing test would otherwise put the credential in the output. Nothing should
-    # have to remember not to print them.
+    # repr=False on all credential fields prevents tracebacks/logs from leaking them.
     llm_api_key: str = field(default_factory=lambda: os.environ.get("LLM_API_KEY", ""), repr=False)
     llm_model: str = field(default_factory=lambda: os.environ.get("LLM_MODEL", ""))
     lookup_llm_base_url: str = field(default_factory=lambda: os.environ.get("LOOKUP_LLM_BASE_URL", "").rstrip("/"))
@@ -56,10 +66,8 @@ class Settings:
     weave_llm_base_url: str = field(default_factory=lambda: os.environ.get("WEAVE_LLM_BASE_URL", "").rstrip("/"))
     weave_llm_api_key: str = field(default_factory=lambda: os.environ.get("WEAVE_LLM_API_KEY", ""), repr=False)
     weave_llm_model: str = field(default_factory=lambda: os.environ.get("WEAVE_LLM_MODEL", ""))
-    # Outbound web access, for a machine that needs a proxy. **Empty means connect
-    # directly**, which is right nearly everywhere -- so it defaults to empty and a
-    # machine behind one sets DIGLOT_PROXY.
-    proxy: str = field(default_factory=lambda: os.environ.get("DIGLOT_PROXY", ""))
+    # Outbound web proxy (DIGLOT_PROXY); empty means connect directly.
+    proxy: str = field(default_factory=lambda: os.environ.get("DIGLOT_PROXY", ""), repr=False)
     active_pair: str = field(default_factory=lambda: os.environ.get("DIGLOT_PAIR", DEFAULT_PAIR_ID).strip().lower() or DEFAULT_PAIR_ID)
     tts_provider: str = field(default_factory=lambda: (os.environ.get("TTS_PROVIDER", "browser").strip().lower() or "browser"))
     tts_base_url: str = field(default_factory=lambda: os.environ.get("TTS_BASE_URL", "").rstrip("/"))
@@ -68,8 +76,7 @@ class Settings:
     tts_voices: str = field(default_factory=lambda: os.environ.get("TTS_VOICES", ""))
     allowed_extension_ids: tuple[str, ...] = field(default_factory=lambda: _parse_allowed_extension_ids(os.environ.get("DIGLOT_ALLOWED_EXTENSION_IDS", "")))
     env_path: Path | None = None
-    # The values the environment gave, kept so clearing a panel setting can put
-    # them back: the file is an overlay, and an overlay needs something to sit on.
+    # Environment baseline kept so clearing a panel setting restores the env value.
     _env: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -82,6 +89,7 @@ class Settings:
         settings = cls()
         settings.env_path = env_path
         settings.apply_saved()
+        register_secret_provider(settings.secret_values)
         return settings
 
     @property
@@ -108,6 +116,7 @@ class Settings:
             if url_key in saved and api_key not in saved:
                 if self._origin_mismatch(self._env.get(url_key, ""), saved[url_key]):
                     setattr(self, api_key, "")
+        refresh_redaction_secrets()
 
     def prepare_panel_changes(self, raw_changes: dict[str, Any]) -> dict[str, str]:
         """Validate URLs/providers and clear stale keys on origin changes for panel saves."""
@@ -135,24 +144,15 @@ class Settings:
         return build_role_settings(self, role)
 
     @property
-    def db_path(self) -> Path:
-        return self.data_dir / "diglot.db"
-
+    def db_path(self) -> Path: return self.data_dir / "diglot.db"
     @property
-    def server_file(self) -> Path:
-        return self.data_dir / "server.json"
-
+    def server_file(self) -> Path: return self.data_dir / "server.json"
     @property
-    def library_dir(self) -> Path:
-        return self.data_dir / "library"
-
+    def library_dir(self) -> Path: return self.data_dir / "library"
     @property
-    def user_lexicons_dir(self) -> Path:
-        return self.data_dir / "lexicons"
-
+    def user_lexicons_dir(self) -> Path: return self.data_dir / "lexicons"
     @property
-    def tts_cache_dir(self) -> Path:
-        return self.data_dir / "tts_cache"
+    def tts_cache_dir(self) -> Path: return self.data_dir / "tts_cache"
 
     @property
     def tts_from(self) -> str | None:
@@ -169,23 +169,19 @@ class Settings:
         return build_tts_settings(self)
 
     @property
-    def llm_ready(self) -> bool:
-        return self.resolve_llm("default").ready
-
+    def llm_ready(self) -> bool: return self.resolve_llm("default").ready
     @property
-    def lookup_llm_ready(self) -> bool:
-        return self.resolve_llm("lookup").ready
-
+    def lookup_llm_ready(self) -> bool: return self.resolve_llm("lookup").ready
     @property
-    def weave_llm_ready(self) -> bool:
-        return self.resolve_llm("weave").ready
+    def weave_llm_ready(self) -> bool: return self.resolve_llm("weave").ready
 
     def secret_values(self) -> tuple[str, ...]:
-        """Return all non-empty public ``repr=False`` string secret values."""
-        return tuple(dict.fromkeys(
-            val for f in fields(self)
-            if not f.repr and not f.name.startswith("_") and isinstance(val := getattr(self, f.name, ""), str) and val
-        ))
+        """Return all non-empty public ``repr=False`` string secret values and proxy credentials."""
+        secrets: list[str] = []
+        for f in fields(self):
+            if not f.repr and not f.name.startswith("_") and isinstance(val := getattr(self, f.name, ""), str) and val:
+                secrets.extend(_extract_proxy_secrets(val) if f.name == "proxy" else (val,))
+        return tuple(sorted(dict.fromkeys(secrets), key=len, reverse=True))
 
     def redact_secrets(self, text: str, *, default: str = "", max_len: int | None = None) -> str:
         """Redact all configured secret values from ``text``."""
