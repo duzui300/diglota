@@ -737,6 +737,7 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     const makeEl = (id, extra = {}) => {
       const listeners = new Map();
       const classes = new Set();
+      const attrs = new Map();
       const el = {
         id,
         hidden: false,
@@ -749,8 +750,9 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
           toggle(c, f) { if (f) classes.add(c); else classes.delete(c); },
           contains: (c) => classes.has(c),
         },
-        setAttribute() {},
-        removeAttribute() {},
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        removeAttribute(k) { attrs.delete(k); },
         addEventListener(t, fn) {
           if (!listeners.has(t)) listeners.set(t, []);
           listeners.get(t).push(fn);
@@ -902,12 +904,35 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
       throw new Error(`Unexpected endpoint: ${endpoint}`);
     };
 
+    const pendingTimers = new Map();
+    let nextTimerId = 1;
+    let unloadHandler = null;
     const ctrl = createPopupController({
       doc,
-      win: { matchMedia: () => ({ matches: false }), addEventListener() {} },
+      win: {
+        matchMedia: () => ({ matches: false }),
+        addEventListener(type, fn) {
+          if (type === 'unload') unloadHandler = fn;
+        },
+      },
       chromeApi,
       createApiClientImpl: () => apiClient,
+      editMetaDebounceMs: 180,
+      setTimeoutImpl: (fn, ms) => {
+        const id = nextTimerId++;
+        pendingTimers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeoutImpl: (id) => {
+        pendingTimers.delete(id);
+      },
     });
+    const flushTimers = () => {
+      for (const [id, entry] of [...pendingTimers.entries()]) {
+        pendingTimers.delete(id);
+        entry.fn();
+      }
+    };
     ctrl.bind();
     await ctrl.boot();
 
@@ -946,7 +971,7 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
     releaseInspect();
     await new Promise((r) => setTimeout(r, 10));
 
-    // 5. Edit mode CJK word counting on mode entry and input + text-cap truncation warning
+    // 5. Edit mode CJK word counting on mode entry, debounced input, flush on submit, and timer cancellation
     const clipText = byId.get('clip-text');
     clipText.value = '日本語の長い文章をスペースなしで入力したときの単語数を正しく数えます。';
     ctrl.setMode('edit');
@@ -954,17 +979,45 @@ describe('Wave 20E: probeServer, context-menu ruby/truncation, CJK Edit mode, la
 
     clipText.value = '这是一段没有空格的中文测试文章用来验证编辑模式下的字数统计是否正确。';
     await clipText.trigger('input');
+    // Debounced: metadata does not recompute synchronously on keystroke
+    assert.match(byId.get('clip-meta').textContent, /^18 words \(edited\)/);
+    assert.equal(pendingTimers.size, 1);
+    assert.equal([...pendingTimers.values()][0].ms, 180);
+    flushTimers();
     assert.match(byId.get('clip-meta').textContent, /^20 words \(edited\)/);
 
+    // Oversized text flushes pending metadata and truncation warning on submit before timer fires
     clipText.value = 'a'.repeat(MAX_TEXT_CHARS + 10);
     await clipText.trigger('input');
+    assert.equal(pendingTimers.size, 1);
+    assert.equal(byId.get('clip-warnings').hidden, true);
+    await ctrl.handleSubmit().catch(() => {});
+    assert.equal(pendingTimers.size, 0, 'handleSubmit must flush pending edit metadata timer');
     assert.equal(byId.get('clip-warnings').hidden, false);
     assert.match(byId.get('clip-warnings').innerHTML, /480,000/);
 
+    // Whitespace-only input disables submit synchronously without waiting for debounce
     clipText.value = '   ';
     await clipText.trigger('input');
+    assert.equal(byId.get('btn-submit').getAttribute('aria-disabled'), 'true');
+    flushTimers();
     assert.match(byId.get('clip-meta').textContent, /^0 words \(edited\)/);
     assert.equal(byId.get('clip-warnings').hidden, true);
+
+    // Mode change cancels pending debounce timer so stale edit metadata cannot overwrite page metadata
+    clipText.value = 'one two three';
+    await clipText.trigger('input');
+    assert.equal(pendingTimers.size, 1);
+    ctrl.setMode('page');
+    assert.equal(pendingTimers.size, 0, 'setMode must cancel pending edit metadata timer');
+
+    // Unload cancels pending debounce timer
+    ctrl.setMode('edit');
+    clipText.value = 'pending before unload';
+    await clipText.trigger('input');
+    assert.equal(pendingTimers.size, 1);
+    unloadHandler?.();
+    assert.equal(pendingTimers.size, 0, 'unload must cancel pending edit metadata timer');
   });
 });
 
