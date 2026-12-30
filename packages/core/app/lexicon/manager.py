@@ -96,6 +96,17 @@ class LexiconManager:
             log.warning("lexicon batch lookup failed for %s: %s", pair.id, exc)
             return {}
 
+    def lookup_exact_many(self, terms: Iterable[str], *, pair: LanguagePair) -> dict[str, Entry]:
+        """Batch-resolve exact folded surface matches for ``pair``; returns ``{}`` when no DB is present."""
+        reader = self.get(pair.id)
+        if reader is None:
+            return {}
+        try:
+            return reader.lookup_exact_many(terms, pair=pair)
+        except sqlite3.Error as exc:
+            log.warning("lexicon exact batch lookup failed for %s: %s", pair.id, exc)
+            return {}
+
     def close(self) -> None:
         with self._lock:
             for _, _, reader in self._readers.values():

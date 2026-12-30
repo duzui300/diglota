@@ -109,16 +109,24 @@ class PairLexicon:
             return None
         return self.lookup_many((cleaned,), pair=pair).get(f"w:{folded}")
 
+    def lookup_exact_many(self, terms: Iterable[str], *, pair: LanguagePair) -> dict[str, Entry]:
+        """Batch-resolve exact folded surface matches (Stage 1 only) for donor enrichment."""
+        folded_to_raw = _normalize_lookup_terms(terms, pair.target)
+        if not folded_to_raw:
+            return {}
+        hits: dict[str, Entry] = {}
+        with self._lock:
+            self._batch_query_column("folded", dict(folded_to_raw), hits)
+        return hits
+
     def lookup_many(self, terms: Iterable[str], *, pair: LanguagePair) -> dict[str, Entry]:
         """Batch-resolve terms for article-scoped browser preloading."""
         target = pair.target
         folded_to_raw = _normalize_lookup_terms(terms, target)
         if not folded_to_raw:
             return {}
-
         hits: dict[str, Entry] = {}
         remaining = dict(folded_to_raw)
-
         with self._lock:
             self._batch_query_column("folded", remaining, hits)
             if remaining:
