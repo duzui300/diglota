@@ -66,8 +66,10 @@ from app.languages import (  # noqa: E402
     deterministic_ipa,
     deterministic_pronunciation_note,
     get_pair,
+    normalize_ipa,
 )
 from app.languages.phonetics.ar import ARABIC_LETTER_RE  # noqa: E402
+from app.languages.phonetics.ru import RU_WORD_RE, russian_stress_aid  # noqa: E402
 
 SCHEMA_VERSION = "2"
 CANONICAL_POS_TAGS: frozenset[str] = frozenset(
@@ -674,6 +676,21 @@ def _resolve_korean_hada_hanja(term: str, lemma: str) -> str:
     return ""
 
 
+_RU_VOWELS: frozenset[str] = frozenset("аеёиоуыэюя")
+
+
+def _promote_headword(target_code: str, text: str) -> str:
+    """Promote Arabic/Russian headwords to vocalized or stressed citation forms."""
+    code = (target_code or "").strip().lower()
+    if code == "ar" and text and not arabic_has_tashkeel(text):
+        ar_map = TERM_READING_AIDS.get("ar")
+        if ar_map:
+            return ar_map.get(text) or text
+    elif code == "ru" and text and "\u0301" not in text:
+        return russian_stress_aid(text) or text
+    return text
+
+
 def _resolve_reading_aids(
     target_code: str,
     term: str,
@@ -701,6 +718,7 @@ def _resolve_reading_aids(
             elif not reading:
                 reading = pos_aid
 
+    effective_term = term
     lang_map = TERM_READING_AIDS.get(code)
     if lang_map:
         if code == "ja" and not _KANJI_RE.search(term):
@@ -712,12 +730,14 @@ def _resolve_reading_aids(
                 if not hanja:
                     hanja = aid_val
             elif code == "ar":
+                if not arabic_has_tashkeel(effective_term):
+                    effective_term = aid_val
                 if not reading:
                     reading = arabic_transliterate(aid_val) or ""
             elif not reading:
                 reading = aid_val
-    if code == "ar" and not reading and arabic_has_tashkeel(term):
-        reading = arabic_transliterate(term) or ""
+    if code == "ar" and not reading and arabic_has_tashkeel(effective_term):
+        reading = arabic_transliterate(effective_term) or ""
     if code == "ko" and not hanja and not _is_native_korean(term, lemma):
         if base in ("ja", "") and gloss:
             hanja = _derive_ja_ko_hanja_from_gloss(term, lemma, gloss)
@@ -727,9 +747,9 @@ def _resolve_reading_aids(
         if not hanja:
             hanja = _resolve_korean_hada_hanja(term, lemma)
     if not ipa:
-        ipa = deterministic_ipa(term, code) or ""
+        ipa = deterministic_ipa(effective_term, code) or ""
     if not pronunciation_note:
-        pronunciation_note = deterministic_pronunciation_note(term, code) or ""
+        pronunciation_note = deterministic_pronunciation_note(effective_term, code) or ""
     return reading.strip(), hanja.strip(), ipa.strip(), pronunciation_note.strip()
 
 
@@ -750,8 +770,8 @@ def compile_lexicon_db(
 
     for raw_row in entries:
         term, lemma, pos, gloss, freq_rank, reading, hanja, ipa, pron_note = _unpack_raw_entry(raw_row)
-        clean_term = (term or "").strip()
-        clean_lemma = (lemma or clean_term).strip()
+        clean_term = _promote_headword(target.code, (term or "").strip())
+        clean_lemma = _promote_headword(target.code, (lemma or term or "").strip())
         clean_gloss = _clean_gloss(gloss)
         if not clean_term or not clean_gloss:
             continue
@@ -997,7 +1017,7 @@ def verify_arabic_reading_aids(
     lexicons_dir: Path,
     pairs: Sequence[str] | None = None,
 ) -> list[str]:
-    """Verify compiled ``*-ar.db`` lexicons have populated Latin transliteration readings."""
+    """Verify compiled ``*-ar.db`` lexicons have tashkeel, Latin readings, valid IPA, and concrete notes."""
     target_pairs = list(pairs) if pairs is not None else [
         p for p in DEFAULT_PAIRS if p.endswith("-ar")
     ]
@@ -1008,26 +1028,118 @@ def verify_arabic_reading_aids(
             errors.append(f"{pair_id}: missing database {db_path}")
             continue
         with sqlite3.connect(str(db_path)) as conn:
-            rows = conn.execute("SELECT term, reading, pronunciation_note FROM entries").fetchall()
-        missing_reading = [t for t, r, _n in rows if ARABIC_LETTER_RE.search(t) and not (r or "").strip()]
+            rows = conn.execute(
+                "SELECT term, reading, ipa, pronunciation_note FROM entries"
+            ).fetchall()
+        missing_tashkeel = [
+            t for t, _r, _i, _n in rows if ARABIC_LETTER_RE.search(t) and not arabic_has_tashkeel(t)
+        ]
+        if missing_tashkeel:
+            errors.append(
+                f"{pair_id}: {len(missing_tashkeel)} Arabic headwords missing tashkeel "
+                f"(sample: {', '.join(missing_tashkeel[:5])})"
+            )
+        missing_reading = [
+            t for t, r, _i, _n in rows if ARABIC_LETTER_RE.search(t) and not (r or "").strip()
+        ]
         if missing_reading:
             errors.append(
                 f"{pair_id}: {len(missing_reading)} Arabic entries missing reading "
                 f"(sample: {', '.join(missing_reading[:5])})"
             )
         arabic_in_reading = [
-            f"{t}->{r}" for t, r, _n in rows if r and ARABIC_LETTER_RE.search(r)
+            f"{t}->{r}" for t, r, _i, _n in rows if r and ARABIC_LETTER_RE.search(r)
         ]
         if arabic_in_reading:
             errors.append(
                 f"{pair_id}: {len(arabic_in_reading)} Arabic entries have non-Latin reading "
                 f"(sample: {', '.join(arabic_in_reading[:5])})"
             )
-        missing_note = [t for t, _r, n in rows if ARABIC_LETTER_RE.search(t) and not (n or "").strip()]
+        bad_ipa = [
+            f"{t}->{i}"
+            for t, _r, i, _n in rows
+            if ARABIC_LETTER_RE.search(t) and (not (i or "").strip() or normalize_ipa(i) != i)
+        ]
+        if bad_ipa:
+            errors.append(
+                f"{pair_id}: {len(bad_ipa)} Arabic entries missing or invalid IPA "
+                f"(sample: {', '.join(bad_ipa[:5])})"
+            )
+        missing_note = [
+            t for t, _r, _i, n in rows if ARABIC_LETTER_RE.search(t) and not (n or "").strip()
+        ]
         if missing_note:
             errors.append(
                 f"{pair_id}: {len(missing_note)} Arabic entries missing pronunciation_note "
                 f"(sample: {', '.join(missing_note[:5])})"
+            )
+        placeholder_note = [
+            t
+            for t, _r, _i, n in rows
+            if arabic_has_tashkeel(t) and "unvocalized; short vowels unwritten" in (n or "").lower()
+        ]
+        if placeholder_note:
+            errors.append(
+                f"{pair_id}: {len(placeholder_note)} vocalized Arabic entries have unvocalized placeholder note "
+                f"(sample: {', '.join(placeholder_note[:5])})"
+            )
+    return errors
+
+
+def _ru_word_needs_stress(word: str) -> bool:
+    lower = word.lower()
+    if "ё" in lower:
+        return False
+    return sum(1 for ch in lower if ch in _RU_VOWELS) >= 2
+
+
+def verify_russian_reading_aids(
+    lexicons_dir: Path,
+    pairs: Sequence[str] | None = None,
+) -> list[str]:
+    """Verify compiled ``*-ru.db`` lexicons have headword stress marks, valid IPA, and accurate stress notes."""
+    target_pairs = list(pairs) if pairs is not None else [
+        p for p in DEFAULT_PAIRS if p.endswith("-ru")
+    ]
+    errors: list[str] = []
+    for pair_id in target_pairs:
+        db_path = Path(lexicons_dir) / f"{pair_id}.db"
+        if not db_path.is_file():
+            errors.append(f"{pair_id}: missing database {db_path}")
+            continue
+        with sqlite3.connect(str(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT term, ipa, pronunciation_note FROM entries"
+            ).fetchall()
+        missing_stress = [
+            t
+            for t, _i, _n in rows
+            if any(_ru_word_needs_stress(w) and "\u0301" not in w for w in RU_WORD_RE.findall(t))
+        ]
+        if missing_stress:
+            errors.append(
+                f"{pair_id}: {len(missing_stress)} polysyllabic Russian headwords missing U+0301 stress "
+                f"(sample: {', '.join(missing_stress[:5])})"
+            )
+        bad_ipa = [
+            f"{t}->{i}"
+            for t, i, _n in rows
+            if RU_WORD_RE.search(t) and (not (i or "").strip() or normalize_ipa(i) != i)
+        ]
+        if bad_ipa:
+            errors.append(
+                f"{pair_id}: {len(bad_ipa)} Russian entries missing or invalid IPA "
+                f"(sample: {', '.join(bad_ipa[:5])})"
+            )
+        stale_stress_note = [
+            f"{t}->{n}"
+            for t, _i, n in rows
+            if "\u0301" not in t and "stress on marked syllable" in (n or "").lower()
+        ]
+        if stale_stress_note:
+            errors.append(
+                f"{pair_id}: {len(stale_stress_note)} unmarked Russian entries have 'stress on marked syllable' note "
+                f"(sample: {', '.join(stale_stress_note[:5])})"
             )
     return errors
 
@@ -1096,15 +1208,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.verify_aids:
         cjk_pairs = [p for p in pair_ids if p.endswith(("-ja", "-zh", "-ko"))]
         ar_pairs = [p for p in pair_ids if p.endswith("-ar")]
+        ru_pairs = [p for p in pair_ids if p.endswith("-ru")]
         aid_errors = verify_cjk_reading_aids(args.output_dir, cjk_pairs)
         aid_errors.extend(verify_arabic_reading_aids(args.output_dir, ar_pairs))
+        aid_errors.extend(verify_russian_reading_aids(args.output_dir, ru_pairs))
         if aid_errors:
             for err in aid_errors:
                 print(f"ERROR: {err}", file=sys.stderr)
             return 1
         print(
-            f"verified reading aids across {len(cjk_pairs)} CJK/Korean and "
-            f"{len(ar_pairs)} Arabic database(s)"
+            f"verified reading aids across {len(cjk_pairs)} CJK/Korean, "
+            f"{len(ar_pairs)} Arabic, and {len(ru_pairs)} Russian database(s)"
         )
     return 0
 

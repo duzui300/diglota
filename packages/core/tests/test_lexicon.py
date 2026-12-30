@@ -932,8 +932,11 @@ def test_bundled_lexicon_lookup_accepts_arabic_russian_and_italian_inflections()
             ("en-it", "possibili", "possibile"),
         ]
         for pair_id, form, expected_term in cases:
-            hit = mgr.lookup(form, pair=get_pair(pair_id))
-            assert hit is not None and hit.term == expected_term, f"{pair_id} {form!r} -> {hit}"
+            pair = get_pair(pair_id)
+            hit = mgr.lookup(form, pair=pair)
+            assert hit is not None and pair.target.fold(hit.term) == pair.target.fold(expected_term), (
+                f"{pair_id} {form!r} -> {hit}"
+            )
     finally:
         mgr.close()
 

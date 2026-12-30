@@ -1,16 +1,16 @@
 """Phonetic transcription and IPA normalization package.
 
 Provides:
-- Deterministic broad phonemic IPA transcribers for all seven IPA languages:
+- Deterministic broad phonemic IPA transcribers for all eight IPA languages:
   ``spanish_to_ipa`` (``es``), ``french_to_ipa`` (``fr``),
   ``german_to_ipa`` (``de``), ``english_to_ipa`` (``en``),
-  ``italian_to_ipa`` (``it``), ``portuguese_to_ipa`` (``pt``), and
-  ``russian_to_ipa`` (``ru``).
+  ``italian_to_ipa`` (``it``), ``portuguese_to_ipa`` (``pt``),
+  ``russian_to_ipa`` (``ru``), and ``arabic_to_ipa`` (``ar``).
 - ``arabic_transliterate(text)``: deterministic Latin transliteration for Arabic.
 - ``korean_romanize(text)``: deterministic Revised Romanization for Korean Hangul.
 - ``deterministic_ipa(text, lang_code)``: registry-based dispatcher returning
   normalized ``/.../`` IPA for supported languages
-  (``es``, ``fr``, ``de``, ``en``, ``it``, ``pt``, ``ru``).
+  (``es``, ``fr``, ``de``, ``en``, ``it``, ``pt``, ``ru``, ``ar``).
 - ``has_deterministic_ipa(lang_code)``: returns ``True`` when a deterministic
   IPA transcriber is registered for ``lang_code``.
 - ``normalize_ipa(raw)``: validates and normalizes IPA strings into ``/.../``
@@ -24,7 +24,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable
 
-from .ar import arabic_has_tashkeel, arabic_strip_tashkeel, arabic_transliterate
+from .ar import arabic_has_tashkeel, arabic_strip_tashkeel, arabic_to_ipa, arabic_transliterate
 from .ar_notes import arabic_pronunciation_note
 from .de import german_to_ipa
 from .de_notes import german_pronunciation_note
@@ -53,6 +53,7 @@ _TRANSCRIBERS: dict[str, Transcriber] = {
     "it": italian_to_ipa,
     "pt": portuguese_to_ipa,
     "ru": russian_to_ipa,
+    "ar": arabic_to_ipa,
 }
 
 _PRONUNCIATION_NOTERS: dict[str, Transcriber] = {
@@ -144,6 +145,7 @@ __all__ = [
     "arabic_has_tashkeel",
     "arabic_pronunciation_note",
     "arabic_strip_tashkeel",
+    "arabic_to_ipa",
     "arabic_transliterate",
     "deterministic_ipa",
     "deterministic_pronunciation_note",
