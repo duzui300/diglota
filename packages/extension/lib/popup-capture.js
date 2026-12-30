@@ -102,8 +102,10 @@ export function createPopupCaptureController({
   }
 
   function updateEditModeMeta(rawText) {
+    const recovery = store.getRecoveryContext();
     const capture = store.getCapture();
-    view.renderMetaText(formatEditModeMetaText(rawText, capture?.url));
+    const metaUrl = recovery ? (recovery.sourceUrl || '') : (capture?.url || '');
+    view.renderMetaText(formatEditModeMetaText(rawText, metaUrl));
     const { truncated } = capTextWithMeta(rawText);
     view.renderWarnings(truncated ? [TRUNCATION_WARNINGS.text] : []);
   }
@@ -133,6 +135,7 @@ export function createPopupCaptureController({
 
   function seedEditTextarea(textarea) {
     if (!textarea || textarea.value.trim()) return;
+    if (store.getRecoveryContext()) return;
     const inspect = store.getInspect();
     const capture = store.getCapture();
     textarea.value = inspect?.plain_text || capture?.selectionText || capture?.fallbackText || '';
@@ -256,6 +259,19 @@ export function createPopupCaptureController({
   function setMode(mode) {
     const captureError = query('#capture-error');
     const captureErrorHadFocus = Boolean(captureError && !captureError.hidden && isFocusWithin(doc, captureError));
+    if ((mode === 'page' || mode === 'selection') && store.getRecoveryContext()) {
+      store.clearRecoveryContext();
+      const titleInput = query('#clip-title');
+      if (titleInput) {
+        titleInput.value = '';
+        if (titleInput.dataset) delete titleInput.dataset.edited;
+      }
+      const clipText = query('#clip-text');
+      if (clipText) {
+        clipText.value = '';
+        if (clipText.dataset) delete clipText.dataset.edited;
+      }
+    }
     store.setMode(mode);
     syncToggleGroup(queryAll('[data-mode]', query('#mode-chips')), (btn) => btn.dataset.mode === mode);
     feedback.clearSubmitError({ fieldEl: query('#clip-text') });

@@ -6,7 +6,13 @@
 import { $, $$ } from '../vendor/dom.js';
 import { runFocusPreservingAction } from '../vendor/busy-action.js';
 import { logError, logWarn } from '../vendor/diag.js';
-import { canRetryJob, cleanJobTitle, patchActiveJobCard, renderJobCardHtml } from '../vendor/job-card.js';
+import {
+  canRetryJob,
+  cleanJobTitle,
+  extractPasteRecoveryContext,
+  patchActiveJobCard,
+  renderJobCardHtml,
+} from '../vendor/job-card.js';
 import {
   captureFocusedJobControl,
   clearJobCardCache,
@@ -178,14 +184,12 @@ export function createPopupJobsController({
     const card = typeof btn.closest === 'function' ? btn.closest('[data-job-id]') : null;
     const jobId = btn.dataset?.jobPaste || card?.dataset?.jobId;
     const job = store.findJob(card?.dataset?.jobId || jobId);
-    const rp = job?.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
     feedback.clearJobsError({ includeFallback: false });
+    const recovery = extractPasteRecoveryContext(job, { jobId });
     const payload = {
-      jobId,
+      ...recovery,
       job,
-      title: rp?.title_hint || cleanJobTitle(job?.title || ''),
-      text: rp?.text || '',
-      url: rp?.url || rp?.source_url || '',
+      url: recovery.sourceUrl,
     };
     store.emit(POPUP_EVENTS.SWITCH_TO_PASTE, payload);
     if (typeof onSwitchToPaste === 'function') {

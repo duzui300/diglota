@@ -22,6 +22,7 @@ function createDefaultBackingState() {
     options: null,
     choice: { ...DEFAULT_CHOICE },
     capture: null,
+    recoveryContext: null,
     inspect: null,
     inspectSeq: 0,
     inspectController: null,
@@ -58,6 +59,9 @@ function normalizeBackingState(backingState) {
   }
   if (typeof backingState.mode !== 'string' || !backingState.mode) {
     backingState.mode = 'page';
+  }
+  if (backingState.recoveryContext === undefined) {
+    backingState.recoveryContext = null;
   }
   if (typeof backingState.theme !== 'string' || !backingState.theme) {
     backingState.theme = 'paper';
@@ -137,6 +141,13 @@ export function createPopupStore({ backingState = null } = {}) {
     getCapture: () => data.capture,
     setCapture: (capture) => {
       data.capture = capture ?? null;
+    },
+    getRecoveryContext: () => (data.recoveryContext ? { ...data.recoveryContext } : null),
+    setRecoveryContext: (ctx) => {
+      data.recoveryContext = ctx && typeof ctx === 'object' ? { ...ctx } : null;
+    },
+    clearRecoveryContext: () => {
+      data.recoveryContext = null;
     },
     getInspect: () => data.inspect,
     setInspect: (inspect) => {
@@ -219,6 +230,8 @@ export function createPopupStore({ backingState = null } = {}) {
       set choice(val) { store.setChoice(val); },
       get capture() { return store.getCapture(); },
       set capture(val) { store.setCapture(val); },
+      get recoveryContext() { return store.getRecoveryContext(); },
+      set recoveryContext(val) { store.setRecoveryContext(val); },
       get inspect() { return store.getInspect(); },
       set inspect(val) { store.setInspect(val); },
       get inspectSeq() { return store.getInspectSeq(); },

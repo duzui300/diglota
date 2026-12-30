@@ -13,6 +13,58 @@ export function cleanJobTitle(title) {
   return String(title || '').replace(/\s+·\s+/g, ', ').replace(/\s+—\s+/g, '. ');
 }
 
+function normalizeRecoveryRatio(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function extractPasteRecoveryContext(job, { jobId } = {}) {
+  const rp = job && job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
+  const resolvedJobId = String(jobId ?? job?.id ?? '').trim();
+  const titleHint = typeof rp?.title_hint === 'string' ? rp.title_hint.trim() : '';
+  const title = titleHint || cleanJobTitle(job?.title || '').trim();
+  const text = typeof rp?.text === 'string' ? rp.text : '';
+  const sourceUrl = String(rp?.url || rp?.source_url || '').trim();
+  const languagePair = String(rp?.language_pair || job?.language_pair || '').trim();
+  const level = typeof rp?.level === 'string' ? rp.level.trim() : '';
+  const ratio = normalizeRecoveryRatio(rp?.ratio);
+  const weave = typeof rp?.weave === 'string' ? rp.weave.trim() : '';
+  return {
+    jobId: resolvedJobId,
+    title,
+    text,
+    sourceUrl,
+    languagePair,
+    level,
+    ratio,
+    weave,
+  };
+}
+
+export function normalizePasteRecoveryContext(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const fromJob = src.job ? extractPasteRecoveryContext(src.job, { jobId: src.jobId }) : extractPasteRecoveryContext(null);
+  const jobId = String(src.jobId ?? fromJob.jobId ?? '').trim();
+  const title = typeof src.title === 'string' ? src.title : fromJob.title;
+  const text = typeof src.text === 'string' ? src.text : fromJob.text;
+  const sourceUrl = String(src.sourceUrl ?? src.url ?? fromJob.sourceUrl ?? '').trim();
+  const languagePair = String(src.languagePair ?? src.language_pair ?? fromJob.languagePair ?? '').trim();
+  const level = typeof src.level === 'string' ? src.level.trim() : fromJob.level;
+  const ratio = src.ratio !== undefined ? normalizeRecoveryRatio(src.ratio) : fromJob.ratio;
+  const weave = typeof src.weave === 'string' ? src.weave.trim() : fromJob.weave;
+  return {
+    jobId,
+    title,
+    text,
+    sourceUrl,
+    languagePair,
+    level,
+    ratio,
+    weave,
+  };
+}
+
 export function elapsedText(seconds) {
   const total = Math.round(seconds || 0);
   if (total < 60) return `${total}s`;
