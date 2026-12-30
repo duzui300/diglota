@@ -119,6 +119,46 @@ def _strip_proclitics(text: str, rules: Mapping[str, Any], min_stem: int = 1) ->
     return text
 
 
+def _strip_listed_prefix(
+    text: str,
+    prefixes: Any,
+    min_rem: int,
+) -> tuple[str, bool]:
+    if not isinstance(prefixes, (list, tuple)):
+        return text, False
+    req = max(1, min_rem)
+    for prefix in prefixes:
+        if isinstance(prefix, str) and prefix and text.startswith(prefix) and len(text) - len(prefix) >= req:
+            return text[len(prefix) :], True
+    return text, False
+
+
+def _strip_infixes(
+    text: str,
+    rules: Mapping[str, Any],
+    min_stem: int,
+) -> tuple[str, bool]:
+    infixes = rules.get("strip_infixes")
+    if not isinstance(infixes, (list, tuple)):
+        return text, False
+    req = max(1, _int_rule(rules.get("min_infix_stem"), min_stem))
+    for pair in infixes:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        lead, infix = str(pair[0]), str(pair[1])
+        if not lead or not infix:
+            continue
+        combined = lead + infix
+        if text.startswith(combined) and len(text) - len(combined) >= req:
+            return lead + text[len(combined) :], True
+    return text, False
+
+
+def _is_prefix_preserved(text: str, rules: Mapping[str, Any]) -> bool:
+    preserved = rules.get("prefix_preserve_words")
+    return isinstance(preserved, (list, tuple, set, frozenset)) and text in preserved
+
+
 def _strip_pre_suffixes(text: str, rules: Mapping[str, Any]) -> str:
     pre_suffixes = rules.get("pre_suffixes")
     if not isinstance(pre_suffixes, (list, tuple)) or not pre_suffixes:
@@ -413,5 +453,38 @@ def apply_stem_rules(
 
     trimmed, stripped = _strip_suffixes(text, r, script, min_stem, min_word_for_suffix)
     adjusted = _apply_post_suffix_replacements(trimmed, r, min_stem) if stripped else text
+
+    affix_stripped = False
+    if not _is_prefix_preserved(text, r) and not _is_prefix_preserved(adjusted, r):
+        bare_min = _int_rule(r.get("min_bare_proclitic_stem"), min_stem)
+        adjusted, bare_stripped = _strip_listed_prefix(adjusted, r.get("bare_proclitics"), bare_min)
+        if bare_stripped:
+            irregular = _lookup_irregular(adjusted, r)
+            if irregular is not None:
+                return irregular
+        else:
+            adjusted, infix_stripped = _strip_infixes(adjusted, r, min_stem)
+            if infix_stripped:
+                affix_stripped = True
+            else:
+                prefix_min = _int_rule(r.get("min_prefix_stem"), min_stem)
+                adjusted, prefix_stripped = _strip_listed_prefix(
+                    adjusted, r.get("strip_prefixes"), prefix_min
+                )
+                affix_stripped = prefix_stripped
+            if affix_stripped:
+                irregular = _lookup_irregular(adjusted, r)
+                if irregular is not None:
+                    return irregular
+
+    if not stripped and affix_stripped:
+        matched = _match_suffix(
+            adjusted,
+            r.get("prefix_strip_suffixes"),
+            lambda candidate, _suffix: len(candidate) >= min_stem,
+        )
+        if matched is not None:
+            adjusted = _apply_post_suffix_replacements(matched[0], r, min_stem)
+
     out = _apply_replacements(adjusted, r.get("replacements"))
     return out[:max_len] if max_len > 0 else out

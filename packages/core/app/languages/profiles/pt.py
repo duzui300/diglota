@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from ..morphology import (
+    DEFAULT_LATIN_PLURAL_RULES,
+    LexiconMorphologyRules,
+    PluralRule,
+    StemTailPair,
+)
 from ..types import LanguageProfile, ReadingAid
 
 PT_ACCENTS = frozenset("áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ")
@@ -48,6 +54,7 @@ _PT_SUFFIXES = (
 
 _PT_STEM_RULES = {
     "normalize": "fold",
+    "preserve_words": ["onde"],
     "strip_proclitics": list(_PT_PROCLITICS),
     "pre_suffixes": list(_PT_CLITICS),
     "pre_suffix_min_len": 4,
@@ -214,6 +221,27 @@ PT_PROFILE = LanguageProfile(
     ),
     stemmer=None,
     stem_rules=_PT_STEM_RULES,
+    lexicon_rules=LexiconMorphologyRules(
+        plural_rules=(
+            *DEFAULT_LATIN_PLURAL_RULES,
+            PluralRule(suffix="oes", replacement="ao"),
+            PluralRule(suffix="aes", replacement="ao"),
+            PluralRule(suffix="is", replacement="l"),
+        ),
+        non_verb_single_char_tails="",
+        non_verb_tail_pairs=(
+            StemTailPair(head_tail="l", form_tail="is", prefix_match=False),
+            StemTailPair(head_tail="ao", form_tail="oes", prefix_match=False),
+            StemTailPair(head_tail="ao", form_tail="aes", prefix_match=False),
+            StemTailPair(head_tail="o", form_tail="a", prefix_match=True),
+            StemTailPair(head_tail="o", form_tail="os", prefix_match=False),
+            StemTailPair(head_tail="a", form_tail="o", prefix_match=True),
+            StemTailPair(head_tail="a", form_tail="as", prefix_match=False),
+            StemTailPair(head_tail="e", form_tail="es", prefix_match=False),
+            StemTailPair(head_tail="z", form_tail="c", prefix_match=True),
+            StemTailPair(head_tail="f", form_tail="v", prefix_match=True),
+        ),
+    ),
     explain_headings=("Significado", "Gramática", "Atenção"),
     byline_prefix="Por ",
     fallback_vocab_example="Procure **{term}** na lição e leia no contexto.",

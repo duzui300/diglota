@@ -7,6 +7,8 @@ from ..morphology import (
     DEFAULT_LATIN_PLURAL_RULES,
     LexiconMorphologyRules,
     PluralRule,
+    StemTailPair,
+    VerbInflectionGuard,
 )
 from ..types import LanguageProfile, ReadingAid
 
@@ -109,6 +111,7 @@ def english_stem(word: str) -> str:
 
 _EN_STEM_RULES = {
     "normalize": "fold",
+    "preserve_words": ["not"],
     "irregulars": dict(_EN_IRREGULARS),
     "suffixes": list(_EN_SUFFIXES),
     "post_suffix_replacements": [list(pair) for pair in _EN_POST_SUFFIX_REPLACEMENTS],
@@ -302,8 +305,16 @@ EN_PROFILE = LanguageProfile(
     stem_rules=_EN_STEM_RULES,
     lexicon_rules=LexiconMorphologyRules(
         plural_rules=(*DEFAULT_LATIN_PLURAL_RULES, PluralRule(suffix="ies", replacement="y")),
-        non_verb_single_char_tails="aeiou",
-        non_verb_tail_pairs=DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+        non_verb_single_char_tails="",
+        non_verb_tail_pairs=(
+            *DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+            StemTailPair(head_tail="y", form_tail="i", prefix_match=True),
+        ),
+        verb_guard=VerbInflectionGuard(
+            infinitive_suffixes=("e",),
+            disallowed_form_suffix="",
+            max_head_len=12,
+        ),
     ),
     explain_headings=("Means", "Grammar", "Watch out"),
     byline_prefix="By ",

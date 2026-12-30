@@ -84,6 +84,9 @@ export const DEFAULT_PAIR = {
     ],
     "stem_rules": {
       "normalize": "fold",
+      "preserve_words": [
+        "not"
+      ],
       "irregulars": {
         "was": "be",
         "were": "be",
@@ -833,7 +836,21 @@ export const DEFAULT_PAIR = {
         "eran": "ser",
         "soy": "ser",
         "eres": "ser",
+        "es": "ser",
         "somos": "ser",
+        "son": "ser",
+        "siendo": "ser",
+        "sido": "ser",
+        "sea": "ser",
+        "sean": "ser",
+        "voy": "ir",
+        "vas": "ir",
+        "va": "ir",
+        "vamos": "ir",
+        "van": "ir",
+        "iba": "ir",
+        "iban": "ir",
+        "yendo": "ir",
         "dio": "dar",
         "di": "dar",
         "diste": "dar",
