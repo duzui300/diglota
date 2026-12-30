@@ -273,17 +273,18 @@ def test_post_api_import_writes_author_byline_and_long_text_url_retry(tmp_path: 
         )
         assert resp_short.status_code == 200
         job_id = resp_short.json()["job_id"]
-        job_data = client.get(f"/api/jobs/{job_id}").json()
-        assert job_data["retry_params"]["byline_hint"] == "Clara Vega"
-        assert job_data["retry_params"]["source_url"] == "https://example.com/short-via-api"
 
-        # Wait briefly for background job to settle before tearing down tmp_path
+        # Wait for the short background job to settle to failed; failed jobs expose retry_params
+        job_data: dict = {}
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            status = client.get(f"/api/jobs/{job_id}").json()["status"]
-            if status in ("done", "failed", "cancelled"):
+            job_data = client.get(f"/api/jobs/{job_id}").json()
+            if job_data["status"] in ("done", "failed", "cancelled"):
                 break
             time.sleep(0.02)
+        assert job_data["status"] == "failed"
+        assert job_data["retry_params"]["byline_hint"] == "Clara Vega"
+        assert job_data["retry_params"]["source_url"] == "https://example.com/short-via-api"
 
         long_body = ("This is a long web article sentence. " * 2000)
         assert _MAX_RETRY_TEXT_CHARS < len(long_body) <= 500_000
@@ -301,14 +302,14 @@ def test_post_api_import_writes_author_byline_and_long_text_url_retry(tmp_path: 
         )
         assert resp_long.status_code == 200
         long_job_id = resp_long.json()["job_id"]
+        long_job = application.jobs.get(long_job_id)
+        assert long_job is not None
         long_job_data = client.get(f"/api/jobs/{long_job_id}").json()
-        assert long_job_data["retry_params"] == {
+        if long_job_data["status"] != "failed":
+            assert long_job_data["retry_params"] is None
+        assert long_job.retry_params == {
             "url": "https://example.com/long-via-api",
-            "html": None,
-            "text": None,
-            "source_url": None,
             "title_hint": "API Long",
-            "byline_hint": None,
             "level": "B1",
             "ratio": 0.25,
             "weave": "chunk",

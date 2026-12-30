@@ -21,6 +21,42 @@ const MAX_NOTIFIED_IDS = 60;
 const TEAL_BADGE = '#1f4a3e';
 const ERROR_BADGE = '#9b3b2e';
 
+function sanitizeStoredJob(job) {
+  if (!job || typeof job !== 'object') return job;
+  if (job.status !== 'failed' && job.retry_params != null) {
+    return { ...job, retry_params: null };
+  }
+  return job;
+}
+
+function resultsEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+function hasMeaningfulJobChange(prev, next) {
+  if (!prev || !next) return prev !== next;
+  return (
+    (prev.status || '') !== (next.status || '')
+    || (prev.step || '') !== (next.step || '')
+    || (prev.done ?? 0) !== (next.done ?? 0)
+    || (prev.total ?? 0) !== (next.total ?? 0)
+    || (prev.detail || '') !== (next.detail || '')
+    || (prev.fraction ?? 0) !== (next.fraction ?? 0)
+    || (prev.error ?? null) !== (next.error ?? null)
+    || (prev.error_code ?? null) !== (next.error_code ?? null)
+    || (prev.finished_at ?? null) !== (next.finished_at ?? null)
+    || (prev.title || '') !== (next.title || '')
+    || Boolean(prev.retry_params) !== Boolean(next.retry_params)
+    || !resultsEqual(prev.result ?? null, next.result ?? null)
+  );
+}
+
 export function createSwJobsManager({
   chromeApi,
   createApiClientImpl = createApiClient,
@@ -29,6 +65,13 @@ export function createSwJobsManager({
   logWarnImpl = logWarn,
 }) {
   let storageQueue = Promise.resolve();
+  let inFlightPoll = null;
+  let jobsRevision = 0;
+  const revisionEpoch = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+  function getJobsRevision() {
+    return `${revisionEpoch}:${jobsRevision}`;
+  }
 
   function enqueueStorageOp(fn) {
     const run = storageQueue.then(fn, fn);
@@ -58,10 +101,12 @@ export function createSwJobsManager({
   }
 
   async function saveStoredJobs(jobs) {
-    const sorted = [...jobs]
+    const sorted = jobs
+      .map(sanitizeStoredJob)
       .sort((a, b) => (b.created_at || 0) - (a.created_at || 0))
       .slice(0, MAX_STORED_JOBS);
     await writeStorage({ [STORAGE_KEYS.jobs]: sorted });
+    jobsRevision += 1;
     return sorted;
   }
 
@@ -121,7 +166,7 @@ export function createSwJobsManager({
       const keepExisting = Boolean(
         existing && isSettledJobStatus(existing.status) && isActiveJobStatus(job.status),
       );
-      const entry = keepExisting
+      const entry = sanitizeStoredJob(keepExisting
         ? {
             ...job,
             ...existing,
@@ -135,7 +180,7 @@ export function createSwJobsManager({
             baseUrl: normalizedBase,
             targetLabel: targetLabel || job.targetLabel || existing?.targetLabel || '',
             created_at: job.created_at || existing?.created_at || Date.now() / 1000,
-          };
+          });
       const next = [entry, ...jobs.filter((item) => item.id !== entry.id)];
       const saved = await saveStoredJobs(next);
       if (normalizedBase) {
@@ -205,6 +250,9 @@ export function createSwJobsManager({
     }
     const client = createApiClientImpl({ baseUrl });
     await client(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+    if (inFlightPoll) {
+      await inFlightPoll.catch(() => {});
+    }
     return pollJobsNow();
   }
 
@@ -264,14 +312,18 @@ export function createSwJobsManager({
       ]);
       const currentJobs = Array.isArray(data[STORAGE_KEYS.jobs]) ? data[STORAGE_KEYS.jobs] : [];
       const notified = new Set(Array.isArray(data[STORAGE_KEYS.notified]) ? data[STORAGE_KEYS.notified] : []);
-      let badgeFlag = data[STORAGE_KEYS.badgeFlag] || '';
+      const prevNotifiedSize = notified.size;
+      const prevBadgeFlag = data[STORAGE_KEYS.badgeFlag] || '';
+      let badgeFlag = prevBadgeFlag;
       let newBadgeFlag = null;
+      let jobsChanged = false;
       const notifications = [];
 
       const mergedJobs = currentJobs.map((job) => {
         const outcome = fetched.get(job.id);
-        const merged = mergePolledJob(job, outcome, { normalizeBaseUrl: normalizeServerUrlImpl });
-        if (merged !== job && !outcome?.expired && isSettledJobStatus(merged.status) && !notified.has(merged.id)) {
+        const mergedRaw = mergePolledJob(job, outcome, { normalizeBaseUrl: normalizeServerUrlImpl });
+        const merged = sanitizeStoredJob(mergedRaw);
+        if (mergedRaw !== job && !outcome?.expired && isSettledJobStatus(merged.status) && !notified.has(merged.id)) {
           notified.add(merged.id);
           const settled = buildSettledJobNotification(merged, { cleanTitle: cleanJobTitle });
           if (settled) {
@@ -281,32 +333,51 @@ export function createSwJobsManager({
             notifications.push(settled.notification);
           }
         }
-        return merged;
+        if (merged !== job && hasMeaningfulJobChange(job, merged)) {
+          jobsChanged = true;
+          return merged;
+        }
+        return job;
       });
 
       if (newBadgeFlag) {
         badgeFlag = newBadgeFlag;
       }
 
-      const nextSaved = await saveStoredJobs(mergedJobs);
-      await writeStorage({
-        [STORAGE_KEYS.notified]: [...notified].slice(-MAX_NOTIFIED_IDS),
-        [STORAGE_KEYS.badgeFlag]: badgeFlag,
-      });
-      await syncAlarm(nextSaved);
-      await updateBadge(nextSaved, badgeFlag);
-      return { saved: nextSaved, pendingNotifications: notifications };
+      const notifiedChanged = notified.size !== prevNotifiedSize;
+      const badgeFlagChanged = badgeFlag !== prevBadgeFlag;
+      if (!jobsChanged && !notifiedChanged && !badgeFlagChanged) {
+        return { saved: currentJobs, changed: false, pendingNotifications: [] };
+      }
+
+      const nextSaved = jobsChanged ? await saveStoredJobs(mergedJobs) : currentJobs;
+      if (notifiedChanged || badgeFlagChanged) {
+        await writeStorage({
+          [STORAGE_KEYS.notified]: [...notified].slice(-MAX_NOTIFIED_IDS),
+          [STORAGE_KEYS.badgeFlag]: badgeFlag,
+        });
+      }
+      if (jobsChanged || badgeFlagChanged) {
+        await syncAlarm(nextSaved);
+        await updateBadge(nextSaved, badgeFlag);
+      }
+      return { saved: nextSaved, changed: true, pendingNotifications: notifications };
     });
   }
 
-  async function pollJobsNow() {
+  async function runPollCycle() {
+    const startRevision = jobsRevision;
     const snapshot = await collectPollTargets();
     if (snapshot.earlyJobs !== null) {
-      return snapshot.earlyJobs;
+      return {
+        jobs: snapshot.earlyJobs,
+        changed: jobsRevision !== startRevision,
+        revision: getJobsRevision(),
+      };
     }
 
     const fetched = await fetchPolledJobs(snapshot.targets);
-    const { saved, pendingNotifications } = await reconcilePolledJobs(fetched);
+    const { saved, changed, pendingNotifications } = await reconcilePolledJobs(fetched);
 
     if (pendingNotifications.length) {
       await Promise.all(
@@ -314,7 +385,25 @@ export function createSwJobsManager({
       );
     }
 
-    return saved;
+    return {
+      jobs: saved,
+      changed: changed || jobsRevision !== startRevision,
+      revision: getJobsRevision(),
+    };
+  }
+
+  function pollJobsDetailed() {
+    if (!inFlightPoll) {
+      inFlightPoll = runPollCycle().finally(() => {
+        inFlightPoll = null;
+      });
+    }
+    return inFlightPoll;
+  }
+
+  async function pollJobsNow() {
+    const { jobs } = await pollJobsDetailed();
+    return jobs;
   }
 
   async function discoverCurrentServer() {
@@ -359,7 +448,9 @@ export function createSwJobsManager({
     dismissJob,
     clearBadge,
     cancelJob,
+    pollJobsDetailed,
     pollJobsNow,
+    getJobsRevision,
     discoverCurrentServer,
     openTab,
     handleNotificationClick,

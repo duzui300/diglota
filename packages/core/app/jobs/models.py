@@ -66,7 +66,12 @@ class Job:
             return 1.0 if self.status == DONE else 0.0
         return min(self.done / self.total, 1.0)
 
-    def to_dict(self, *, include_result: bool = True) -> dict[str, Any]:
+    def to_dict(
+        self,
+        *,
+        include_result: bool = True,
+        include_retry_params: bool = False,
+    ) -> dict[str, Any]:
         data = {
             "id": self.id,
             "kind": self.kind,
@@ -82,7 +87,9 @@ class Job:
             "status_code": self.status_code,
             "retryable": self.retryable,
             "suggest_extension": self.suggest_extension,
-            "retry_params": self.retry_params,
+            "retry_params": self.retry_params
+            if (include_retry_params or self.status == FAILED)
+            else None,
             "language_pair": self.language_pair,
             "request_id": self.request_id,
             "created_at": self.created_at,
