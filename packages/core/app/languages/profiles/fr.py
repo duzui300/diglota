@@ -92,16 +92,24 @@ _FR_FUNCTION_WORDS = _FR_CORE_STOP | frozenset(
     venir vient viennent voir voit voient prendre prend prennent""".split()
 )
 
-_FR_DERIVED_SUFFIXES = (
-    "ment",
-    "tion", "sion", "ation",
-    "ite", "ete",
-    "isme", "iste",
-    "eur", "euse", "teur", "trice",
-    "able", "ible",
-    "ance", "ence",
-    "ique", "eux", "euse",
-    "age", "ure", "ette",
+_FR_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    ("ment", "ments"),
+    ("tion", "tions"),
+    ("sion", "sions"),
+    ("ation", "ations"),
+    ("ite", "ites"),
+    ("ete", "etes"),
+    ("isme", "ismes"),
+    ("iste", "istes"),
+    ("eur", "eurs", "eux", "euse", "euses", "teur", "teurs", "trice", "trices", "rice", "rices", "teuse", "teuses"),
+    ("able", "ables"),
+    ("ible", "ibles"),
+    ("ance", "ances"),
+    ("ence", "ences"),
+    ("ique", "iques"),
+    ("age", "ages"),
+    ("ure", "ures"),
+    ("ette", "ettes"),
 )
 
 FR_HMM_WORDS = _FR_FUNCTION_WORDS | frozenset(
@@ -221,7 +229,7 @@ FR_PROFILE = LanguageProfile(
     accent_chars=FR_ACCENTS,
     stopwords=_FR_FUNCTION_WORDS,
     function_words=_FR_FUNCTION_WORDS,
-    derived_suffixes=_FR_DERIVED_SUFFIXES,
+    derived_suffix_families=_FR_DERIVED_SUFFIX_FAMILIES,
     hmm_words=FR_HMM_WORDS,
     hmm_suffixes=FR_HMM_SUFFIXES,
     hmm_proclitics=_FR_PROCLITICS,

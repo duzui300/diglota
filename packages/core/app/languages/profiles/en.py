@@ -117,10 +117,26 @@ _EN_STEM_RULES = {
     "max_len": 0,
 }
 
-_EN_DERIVED_SUFFIXES = (
-    "tion", "sion", "ment", "ness", "ity", "able", "ible",
-    "ful", "less", "ous", "ive", "ize", "ise",
-    "ship", "hood", "ism", "ist", "ance", "ence",
+_EN_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    ("tion", "tions"),
+    ("sion", "sions"),
+    ("ment", "ments"),
+    ("ness", "nesses"),
+    ("ity", "ities"),
+    ("able", "ables"),
+    ("ible", "ibles"),
+    ("ful", "fuls"),
+    ("less",),
+    ("ous",),
+    ("ive", "ives"),
+    ("ize", "izes", "ized", "izing"),
+    ("ise", "ises", "ised", "ising"),
+    ("ship", "ships"),
+    ("hood", "hoods"),
+    ("ism", "isms"),
+    ("ist", "ists"),
+    ("ance", "ances"),
+    ("ence", "ences"),
 )
 
 EN_STOPWORDS = frozenset(
@@ -262,7 +278,7 @@ EN_PROFILE = LanguageProfile(
     word_pattern=EN_WORD_PATTERN,
     stopwords=EN_STOPWORDS,
     function_words=EN_STOPWORDS,
-    derived_suffixes=_EN_DERIVED_SUFFIXES,
+    derived_suffix_families=_EN_DERIVED_SUFFIX_FAMILIES,
     hmm_words=EN_HMM_WORDS,
     hmm_suffixes=EN_HMM_SUFFIXES,
     abbreviations=("Mr", "Mrs", "Ms", "Dr", "Prof", "Sr", "Jr", "vs", "etc", "e.g", "i.e"),

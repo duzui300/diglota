@@ -75,12 +75,45 @@ _RU_FUNCTION_WORDS = _RU_CORE_STOP | frozenset(
     ваше ваши твой твоя твое твои свой своя свое свои""".split()
 )
 
-_RU_DERIVED_SUFFIXES = (
-    "ость", "есть", "ство", "ние", "тие", "ание", "ение",
-    "тель", "ник", "щик", "чик", "ист", "изм",
-    "ный", "ная", "ное", "ные", "ский", "ская", "ское", "ские",
-    "овый", "евый", "ивый", "ливый", "чивый",
-    "еньк", "оньк", "очк", "ечк",
+_RU_HARD_ADJ_ENDINGS = ("ый", "ой", "ая", "ое", "ые", "ого", "ому", "ую", "ою", "ым", "ом", "ых", "ыми")
+_RU_VELAR_ADJ_ENDINGS = ("ий", "ая", "ое", "ие", "ого", "ой", "ому", "ую", "ою", "им", "ом", "их", "ими")
+_RU_IE_NOUN_ENDINGS = ("ие", "ия", "ию", "ием", "ии", "ий", "иям", "иями", "иях")
+_RU_ST_NOUN_ENDINGS = ("ть", "ти", "тью", "тей", "тям", "тями", "тях")
+_RU_HARD_MASC_ENDINGS = ("", "а", "у", "ом", "е", "ы", "ов", "ам", "ами", "ах")
+_RU_VELAR_MASC_ENDINGS = ("", "а", "у", "ом", "е", "и", "ов", "ам", "ами", "ах")
+_RU_SOFT_MASC_ENDINGS = ("ь", "я", "ю", "ем", "е", "и", "ей", "ям", "ями", "ях")
+_RU_FEM_DIM_ENDINGS = ("а", "и", "е", "у", "ой", "ам", "ами", "ах")
+
+
+def _ru_family(stem: str, endings: tuple[str, ...], extra: tuple[str, ...] = ()) -> tuple[str, ...]:
+    return tuple(stem + ending for ending in endings) + extra
+
+
+_RU_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    _ru_family("ос", _RU_ST_NOUN_ENDINGS),
+    _ru_family("ес", _RU_ST_NOUN_ENDINGS),
+    ("ство", "ства", "ству", "ством", "стве", "ств", "ствам", "ствами", "ствах"),
+    _ru_family("н", _RU_IE_NOUN_ENDINGS),
+    _ru_family("т", _RU_IE_NOUN_ENDINGS),
+    _ru_family("ан", _RU_IE_NOUN_ENDINGS),
+    _ru_family("ен", _RU_IE_NOUN_ENDINGS),
+    _ru_family("тел", _RU_SOFT_MASC_ENDINGS),
+    _ru_family("ник", _RU_VELAR_MASC_ENDINGS),
+    _ru_family("щик", _RU_VELAR_MASC_ENDINGS),
+    _ru_family("чик", _RU_VELAR_MASC_ENDINGS),
+    _ru_family("ист", _RU_HARD_MASC_ENDINGS),
+    _ru_family("изм", _RU_HARD_MASC_ENDINGS),
+    _ru_family("н", _RU_HARD_ADJ_ENDINGS),
+    _ru_family("ск", _RU_VELAR_ADJ_ENDINGS),
+    _ru_family("ов", _RU_HARD_ADJ_ENDINGS),
+    _ru_family("ев", _RU_HARD_ADJ_ENDINGS),
+    _ru_family("ив", _RU_HARD_ADJ_ENDINGS),
+    _ru_family("лив", _RU_HARD_ADJ_ENDINGS),
+    _ru_family("чив", _RU_HARD_ADJ_ENDINGS),
+    _ru_family("еньк", _RU_VELAR_ADJ_ENDINGS),
+    _ru_family("оньк", _RU_VELAR_ADJ_ENDINGS),
+    _ru_family("очк", _RU_FEM_DIM_ENDINGS, extra=("очек",)),
+    _ru_family("ечк", _RU_FEM_DIM_ENDINGS, extra=("ечек",)),
 )
 
 _RU_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
@@ -138,7 +171,7 @@ RU_PROFILE = LanguageProfile(
     accent_chars=RU_ACCENTS,
     stopwords=_RU_FUNCTION_WORDS,
     function_words=_RU_FUNCTION_WORDS,
-    derived_suffixes=_RU_DERIVED_SUFFIXES,
+    derived_suffix_families=_RU_DERIVED_SUFFIX_FAMILIES,
     sentence_punct=".!?…\"'“‘«»-–—(",
     abbreviations=("г", "гг", "т. е", "т. д", "т. п", "др", "пр", "стр", "см", "тыс", "млн"),
     tts_locales=("ru-RU", "ru"),

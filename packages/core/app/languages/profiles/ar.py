@@ -58,8 +58,9 @@ _AR_FUNCTION_WORDS = _AR_CORE_STOP | frozenset(
     شيء لاشيء كلما مهما أينما عندما حينما لأن بسبب لذلك هكذا إذن بالتالي ومع""".split()
 )
 
-_AR_DERIVED_SUFFIXES = (
-    "ية", "يون", "يين", "ات", "ان", "ين", "ون",
+# Derivational nisba suffix family (excludes pure inflectional sound plural/dual endings).
+_AR_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    ("ية", "يات", "يون", "يين", "يان", "يتان", "يتين"),
 )
 
 _AR_CEFR_GUIDANCE: dict[str, dict[str, str]] = {
@@ -118,7 +119,7 @@ AR_PROFILE = LanguageProfile(
     word_pattern=AR_WORD_PATTERN,
     stopwords=_AR_FUNCTION_WORDS,
     function_words=_AR_FUNCTION_WORDS,
-    derived_suffixes=_AR_DERIVED_SUFFIXES,
+    derived_suffix_families=_AR_DERIVED_SUFFIX_FAMILIES,
     sentence_end_pattern=r"[.!?…؟؛]+[\"”'’)\]]*",
     sentence_punct=".!?…؟؛،\"'“‘«»-–—(",
     abbreviations=("د", "أ", "م", "ص", "ج", "إلخ", "هـ"),
