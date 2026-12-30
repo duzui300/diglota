@@ -61,15 +61,78 @@ export function normalizeReadingAid(aid, role, langCode) {
   return out;
 }
 
+function allowedKindsSet(kinds) {
+  return Array.isArray(kinds) && kinds.length
+    ? new Set(kinds.map((k) => String(k).trim().toLowerCase()))
+    : null;
+}
+
+function hasCustomCatalogSources(options) {
+  return Boolean(
+    options && (options.pair !== undefined || options.pairs !== undefined || options.profiles !== undefined),
+  );
+}
+
+function cloneAidEntry(entry) {
+  return { ...entry, modes: [...entry.modes] };
+}
+
+function freezeAidEntry(entry) {
+  if (Array.isArray(entry.modes)) Object.freeze(entry.modes);
+  return Object.freeze(entry);
+}
+
+export function buildReadingAidIndex({
+  pair = null,
+  pairs = [],
+  profiles = [],
+} = {}) {
+  const byId = new Map();
+  const collect = (aid) => {
+    if (!aid || !aid.id) return;
+    const id = String(aid.id).trim().toLowerCase();
+    const kind = String(aid.kind || 'ruby').trim().toLowerCase();
+    if (!id) return;
+    const normalized = normalizeReadingAid({ ...aid, id, kind });
+    if (!byId.has(id)) {
+      byId.set(id, normalized);
+    } else {
+      mergeMissingAidFields(byId.get(id), normalized);
+    }
+  };
+  const collectProfile = (profile) => {
+    for (const aid of (profile?.reading_aids || [])) collect(aid);
+  };
+  const collectPair = (p) => {
+    if (!p || typeof p !== 'object') return;
+    if (Array.isArray(p.reading_aids)) {
+      for (const aid of p.reading_aids) collect(aid);
+    }
+    collectProfile(p.target);
+    collectProfile(p.base);
+  };
+
+  if (pair) collectPair(pair);
+  for (const p of pairs) collectPair(p);
+  for (const prof of profiles) collectProfile(prof);
+  for (const entry of byId.values()) freezeAidEntry(entry);
+  return byId;
+}
+
 export function resolveReadingAidMeta(aid, role, langCode, catalogOptions = null) {
   const isBareId = typeof aid === 'string';
   const rawId = isBareId ? aid : aid?.id;
   const key = String(rawId || '').trim().toLowerCase();
   if (!key) return null;
 
-  const registered = catalogOptions
-    ? registeredReadingAids({ ...catalogOptions, kinds: null }).find((entry) => entry.id === key) || null
-    : null;
+  let registered = null;
+  if (catalogOptions) {
+    if (catalogOptions.index instanceof Map && !hasCustomCatalogSources(catalogOptions)) {
+      registered = catalogOptions.index.get(key) || null;
+    } else {
+      registered = buildReadingAidIndex(catalogOptions).get(key) || null;
+    }
+  }
 
   if (isBareId) {
     return registered
@@ -118,15 +181,24 @@ export function activeReadingAids(pair) {
   return out;
 }
 
-export function registeredReadingAids({
-  kinds = ['ruby', 'inline'],
-  pair = null,
-  pairs = [],
-  profiles = [],
-} = {}) {
-  const allowed = Array.isArray(kinds) && kinds.length
-    ? new Set(kinds.map((k) => String(k).trim().toLowerCase()))
-    : null;
+export function registeredReadingAids(options = {}) {
+  const {
+    kinds = ['ruby', 'inline'],
+    pair = null,
+    pairs = [],
+    profiles = [],
+    index = null,
+  } = options || {};
+  const allowed = allowedKindsSet(kinds);
+
+  if (index instanceof Map && !hasCustomCatalogSources(options)) {
+    const out = [];
+    for (const entry of index.values()) {
+      if (!allowed || allowed.has(entry.kind)) out.push(cloneAidEntry(entry));
+    }
+    return out;
+  }
+
   const byId = new Map();
   const collect = (aid) => {
     if (!aid || !aid.id) return;
@@ -159,11 +231,25 @@ export function registeredReadingAids({
 }
 
 export function registeredReadingAidIds(options = {}) {
+  if (options?.index instanceof Map && !hasCustomCatalogSources(options)) {
+    const allowed = allowedKindsSet(options.kinds === undefined ? ['ruby', 'inline'] : options.kinds);
+    const out = [];
+    for (const entry of options.index.values()) {
+      if (!allowed || allowed.has(entry.kind)) out.push(entry.id);
+    }
+    return out;
+  }
   return registeredReadingAids(options).map((aid) => aid.id);
 }
 
 export function isRegisteredReadingAid(id, options = {}) {
   const key = String(id || '').trim().toLowerCase();
   if (!key) return false;
+  if (options?.index instanceof Map && !hasCustomCatalogSources(options)) {
+    const entry = options.index.get(key);
+    if (!entry) return false;
+    const allowed = allowedKindsSet(options.kinds === undefined ? ['ruby', 'inline'] : options.kinds);
+    return !allowed || allowed.has(entry.kind);
+  }
   return registeredReadingAidIds(options).includes(key);
 }
