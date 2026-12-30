@@ -1525,17 +1525,19 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
 
       // 4. Refresh voices click followed by pair change must not overwrite ttsTestResult
       voicesList = [];
+      const fake2 = createFakeTtsDom({ provider: 'browser' });
+      globalThis.document = fake2.doc;
       const handle2 = wireTtsSection({
         tts: { provider: 'browser', ready: true, voices: {} },
         activePair: EN_JA_PAIR,
         ttsVoicesPayload: { provider: 'browser', ready: true, voices: [] },
       });
-      fake.testResult.textContent = 'Keep status';
-      const refreshClick = fake.refreshVoicesBtn.trigger('click');
+      fake2.testResult.textContent = 'Keep status';
+      const refreshClick = fake2.refreshVoicesBtn.trigger('click');
       handle2.onPairChanged(EN_DE_PAIR);
       fireVoicesChanged([{ name: 'Late Voice', lang: 'ja-JP', voiceURI: 'late-ja', localService: true }]);
       await refreshClick;
-      assert.equal(fake.testResult.textContent, 'Keep status', 'Stale refresh handler must not overwrite ttsTestResult after pair change');
+      assert.equal(fake2.testResult.textContent, 'Keep status', 'Stale refresh handler must not overwrite ttsTestResult after pair change');
       handle2.cleanup();
     } finally {
       globalThis.document = prevDoc;

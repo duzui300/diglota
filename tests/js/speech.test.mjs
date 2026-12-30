@@ -4668,7 +4668,7 @@ describe('Wave 49A: unified loading state for all neural TTS providers', () => {
       postMessage() {},
       terminate() {},
     }));
-    neural.preloadBrowserNeural().catch(() => {});
+    neural.preloadBrowserNeuralModel().catch(() => {});
     await new Promise((r) => setTimeout(r, 15));
 
     let resolveFetch = null;
