@@ -450,10 +450,13 @@ describe('Centralized status announcements & shared accessible Diagnostics', () 
     const cardEl = createMockElement('div', 'modal-card');
     modalEl.querySelector = (sel) => (sel === '.modal-card' ? cardEl : null);
     const importForm = createMockElement('div', 'import-form');
+    const assertive = createTrackingLiveRegion('live-assertive');
 
     globalThis.document = {
       activeElement: null,
-      body: { children: [modalEl] },
+      body: { children: [modalEl], appendChild(el) { return el; } },
+      getElementById: (id) => (id === 'live-assertive' ? assertive : null),
+      createElement: (tag) => createMockElement(tag),
       querySelector: (sel) => {
         if (sel === '#modal') return modalEl;
         if (sel === '#modal-title') return modalTitle;
@@ -480,6 +483,10 @@ describe('Centralized status announcements & shared accessible Diagnostics', () 
     );
     resolveOptions();
     await pending;
+    await waitForAnnounce();
+    assert.match(importForm.innerHTML, /<p[^>]*role="alert"[^>]*>boom<\/p>/);
+    assert.equal(assertive.writes.length, 1);
+    assert.equal(assertive.writes[0], 'boom');
   });
 
   it('announces truncation warnings and duplicate notices via announceOnce in popup-capture.js', () => {

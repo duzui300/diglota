@@ -13,6 +13,9 @@ export function captureLibraryFocus(view) {
     cardControl: '',
     filterKey: '',
     worthLemma: '',
+    starterPreset: '',
+    emptyShareFallback: false,
+    switchStarterPair: '',
   };
   if (active.id === 'library-search' && typeof active.selectionStart === 'number') {
     state.selectionStart = active.selectionStart;
@@ -29,6 +32,11 @@ export function captureLibraryFocus(view) {
   }
   if (active.dataset?.filter) state.filterKey = active.dataset.filter;
   if (active.dataset?.worth) state.worthLemma = active.dataset.worth;
+  if (active.dataset?.starterPreset) state.starterPreset = active.dataset.starterPreset;
+  if (active.dataset?.emptyShareFallback || active.hasAttribute?.('data-empty-share-fallback')) {
+    state.emptyShareFallback = true;
+  }
+  if (active.dataset?.switchStarterPair) state.switchStarterPair = active.dataset.switchStarterPair;
   return state;
 }
 
@@ -63,6 +71,17 @@ function resolveSavedFocusTarget(view, savedFocus) {
   }
   if (savedFocus.worthLemma) {
     return $$('[data-worth]', view).find((el) => el.dataset.worth === savedFocus.worthLemma) || null;
+  }
+  if (savedFocus.starterPreset) {
+    return $$('[data-starter-preset]', view).find((el) => el.dataset.starterPreset === savedFocus.starterPreset) || null;
+  }
+  if (savedFocus.emptyShareFallback) {
+    return $('[data-empty-share-fallback]', view) || null;
+  }
+  if (savedFocus.switchStarterPair) {
+    return $$('[data-switch-starter-pair]', view).find((el) => el.dataset.switchStarterPair === savedFocus.switchStarterPair)
+      || $('[data-switch-starter-pair]', view)
+      || null;
   }
   return null;
 }

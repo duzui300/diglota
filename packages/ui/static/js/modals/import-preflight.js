@@ -62,7 +62,7 @@ export function renderPreflightError(
   mode,
   err,
   failedUrl,
-  { applyImportMode, resetSubmitButton, host: explicitHost = null, els = null } = {},
+  { applyImportMode, switchImportMode = null, resetSubmitButton, host: explicitHost = null, els = null } = {},
 ) {
   const host = explicitHost || preflightHostFor(mode, els);
   if (!host) return;
@@ -73,10 +73,14 @@ export function renderPreflightError(
   const pasteBtn = $('#import-preflight-paste', host);
   if (!pasteBtn) return;
   pasteBtn.addEventListener('click', () => {
-    applyImportMode('paste');
+    if (typeof switchImportMode === 'function') {
+      switchImportMode('paste');
+    } else {
+      applyImportMode?.('paste');
+      resetSubmitButton?.();
+    }
     const srcInput = els?.sourceUrlInput || $('#import-source-url');
     if (srcInput && failedUrl) srcInput.value = failedUrl;
-    resetSubmitButton();
     (els?.textInput || $('#import-text'))?.focus();
   });
 }
@@ -194,6 +198,7 @@ function finalizePreflightRun(runner, preflightState, context) {
 export function createPreflightRunner({
   preflightState,
   applyImportMode,
+  switchImportMode = null,
   resetSubmitButton,
   isFileBlocked,
   onSwitchPair = null,
@@ -246,6 +251,7 @@ export function createPreflightRunner({
       preflightState.lastData = null;
       renderPreflightError(mode, err, inputs.url, {
         applyImportMode,
+        switchImportMode,
         resetSubmitButton,
         host: preflightHostFor(mode, els),
         els,
