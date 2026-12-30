@@ -1,7 +1,7 @@
 import { $, $$, escapeHtml, isImeComposing } from './lib/dom.js';
 import { toast } from './lib/toast.js';
 import { api } from './lib/api.js';
-import { invalidateGlossary } from './lib/glossary-cache.js';
+import { invalidateDeckGlossary, invalidateGlossary } from './lib/glossary-cache.js';
 import { installGlobalErrorHandlers, logWarn } from './lib/diag.js';
 import { onLibraryChanged, onPairChanged, onReaderPairChanged, onVocabChanged } from './lib/events.js';
 import { hasOpenOverlay } from './lib/focus.js';
@@ -48,7 +48,7 @@ import {
 } from './components/palette.js';
 import { closeActivity, connectJobStream, initJobs, onJobUpdate } from './components/jobs.js';
 import { invalidateLibraryCache, viewLibrary } from './views/library.js';
-import { currentReaderProgress, hydrateInlineIpaCues, saveProgress, viewReader } from './views/reader.js';
+import { currentReaderProgress, hydrateInlineIpaCues, saveProgress, syncReaderCrossPairBadge, viewReader } from './views/reader.js';
 import { resetCardsState } from './views/cards.js';
 import { openCardsWithQuery, viewCards, viewReview } from './views/review.js';
 import { viewStats } from './views/stats.js';
@@ -85,6 +85,7 @@ function syncRouteTitleAndFocus(path, isReading) {
 let routeGen = 0;
 
 async function route() {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof location === 'undefined') return;
   const gen = ++routeGen;
   runRouteCleanups();
   if (isPaletteOpen()) closePalette({ restore: false });
@@ -114,10 +115,11 @@ async function route() {
     syncBarHeights();
   } catch (err) {
     if (gen !== routeGen || err?.name === 'AbortError') return;
-    $('#view').innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${escapeHtml(err.message)}</p></div>`;
-    document.title = 'Error — Diglota';
+    if (typeof document === 'undefined') return;
     const view = $('#view');
     if (view) {
+      view.innerHTML = `<div class="empty"><h3>Something went wrong</h3><p>${escapeHtml(err.message)}</p></div>`;
+      document.title = 'Error — Diglota';
       try { view.focus({ preventScroll: true }); } catch { view.focus(); }
     }
   }
@@ -351,8 +353,23 @@ onReaderPairChanged(() => {
   applyPrefs();
 });
 
-onVocabChanged(() => {
-  invalidateGlossary();
+onVocabChanged((event) => {
+  const detail = event?.detail || {};
+  const action = detail.action || '';
+  if (action === 'save') {
+    const hasReaderCacheUpdate = Boolean(
+      detail.source === 'reader'
+      || detail.entry
+      || detail.word,
+    );
+    if (detail.source === 'stats' || !hasReaderCacheUpdate) {
+      invalidateDeckGlossary();
+    }
+  } else if (action === 'edit' || action === 'delete' || detail.scope === 'deck') {
+    invalidateDeckGlossary();
+  } else {
+    invalidateGlossary();
+  }
   invalidatePaletteCache('words');
 });
 onLibraryChanged(() => invalidatePaletteCache('lessons'));
@@ -385,13 +402,9 @@ initSpeech();
 initOverlays();
 initJobs();
 applyPrefs();
-const initialPairId = getLanguagePair().id;
-const initialLlmReady = Boolean(statusInfo?.llm?.ready);
-const initialHasIpa = activeReadingAids().some((aid) => aid.id === 'ipa');
+const STATUS_HYDRATION_TIMEOUT_MS = 800;
 
-const statusReady = refreshDuePill();
-route();
-statusReady.finally(() => {
+function syncHydratedStatus() {
   if (statusInfo?.tts) {
     syncTtsConfig(statusInfo.tts);
     const ttsProvider = statusInfo.tts.provider || 'browser';
@@ -409,13 +422,56 @@ statusReady.finally(() => {
   renderReaderAids();
   applyPrefs();
   refreshVoices();
+}
+
+const initialPairId = getLanguagePair().id;
+const initialLlmReady = Boolean(statusInfo?.llm?.ready);
+const initialHasIpa = activeReadingAids().some((aid) => aid.id === 'ipa');
+const startupTimeoutMs = Number.isFinite(globalThis.__DIGLOTA_STATUS_TIMEOUT_MS__)
+  ? Math.max(0, Number(globalThis.__DIGLOTA_STATUS_TIMEOUT_MS__))
+  : STATUS_HYDRATION_TIMEOUT_MS;
+
+const startInitialRoute = () => {
+  if (routeGen > 0 || typeof document === 'undefined' || typeof window === 'undefined') return;
+  route();
+};
+
+let statusTimeoutId = setTimeout(() => {
+  statusTimeoutId = null;
+  startInitialRoute();
+}, startupTimeoutMs);
+
+const statusReady = refreshDuePill();
+statusReady.finally(() => {
+  if (statusTimeoutId !== null) {
+    clearTimeout(statusTimeoutId);
+    statusTimeoutId = null;
+  }
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  syncHydratedStatus();
   const hydratedPairId = getLanguagePair().id;
   const hydratedLlmReady = Boolean(statusInfo?.llm?.ready);
   const hydratedHasIpa = activeReadingAids().some((aid) => aid.id === 'ipa');
+  if (routeGen === 0) {
+    if (hydratedPairId !== initialPairId) {
+      invalidateLibraryCache();
+      invalidatePaletteCache();
+    }
+    startInitialRoute();
+    return;
+  }
   if (hydratedPairId !== initialPairId) {
     invalidateLibraryCache();
     invalidatePaletteCache();
-    route();
+    if (location.hash.startsWith('#/read/')) {
+      syncReaderCrossPairBadge();
+      if (hydratedHasIpa && !initialHasIpa) {
+        const slug = decodeURIComponent(location.hash.replace('#/read/', ''));
+        if (slug) hydrateInlineIpaCues(slug);
+      }
+    } else {
+      route();
+    }
   } else if (hydratedLlmReady !== initialLlmReady && (location.hash === '' || location.hash === '#/library')) {
     if ($('#onboarding-strip')) {
       viewLibrary({ backgroundRefresh: true });

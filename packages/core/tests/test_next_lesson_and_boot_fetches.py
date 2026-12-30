@@ -155,10 +155,13 @@ def test_frontend_source_regression_no_languages_in_refresh_or_library_in_reader
     assert "article.next_lesson" in reader_body
     assert reader_body.index("ensureGlossary(slug)") < reader_body.index("/api/article/${encodeURIComponent(slug)}")
 
-    # main.js boot starts route() without awaiting refreshDuePill() first and does not call loadJobs().
+    # main.js boot gates initial route() on refreshDuePill() with a bounded timeout fallback,
+    # reconciles the Reader cross-pair badge in place on delayed hydration, and does not call loadJobs().
     main_js = (REPO_ROOT / "packages/ui/static/js/main.js").read_text(encoding="utf-8")
     assert "loadJobs" not in main_js
-    assert "const statusReady = refreshDuePill();\nroute();" in main_js
+    assert "STATUS_HYDRATION_TIMEOUT_MS" in main_js
+    assert "const statusReady = refreshDuePill();" in main_js
+    assert "syncReaderCrossPairBadge()" in main_js
 
     # glossary-cache.js ensureGlossary fetches global and article glossaries concurrently with Promise.all.
     glossary_cache_js = (REPO_ROOT / "packages/ui/static/js/lib/glossary-cache.js").read_text(encoding="utf-8")

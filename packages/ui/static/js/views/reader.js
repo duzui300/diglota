@@ -251,14 +251,17 @@ function wireRailAndActions(slug, pair) {
     let saved = false;
     runFocusPreservingAction(button, async () => {
       const term = button.dataset.saveTerm;
-      const res = await saveWordToDeck({
-        term,
+      const focusMeta = {
         gloss: button.dataset.saveGloss || null,
         reading: button.dataset.saveReading || null,
         hanja: button.dataset.saveHanja || null,
+      };
+      const res = await saveWordToDeck({
+        term,
+        ...focusMeta,
         article_slug: slug,
       }, {
-        detail: term ? { term, lemma: term, word: term, stage: 'new' } : null,
+        detail: term ? { term, lemma: term, word: term, ...focusMeta, stage: 'new', source: 'reader' } : null,
         onApplied: (detail) => applySavedWordToProse(detail),
         onSaved: () => applyFocusSaveButtonState(button, term, true),
         formatToast: (result) => `Saved “${term}”. Your deck now holds ${result.total} words.`,
@@ -424,19 +427,71 @@ function initReaderState(article, articlePair) {
   return { progress, knownStages, savedSet };
 }
 
-function buildArticleHeaderHtml(article, articlePair, globalPair) {
+function buildCrossPairBadgeData(article, articlePair, globalPair) {
   const isCrossPair = Boolean(
-    article.language_pair
-    && String(articlePair.id || '').toLowerCase() !== String(globalPair.id || '').toLowerCase(),
+    article?.language_pair
+    && articlePair?.id
+    && String(articlePair.id || '').toLowerCase() !== String(globalPair?.id || '').toLowerCase(),
   );
+  if (!isCrossPair) return null;
+  const label = pairLabel(articlePair);
+  return {
+    pairId: articlePair.id,
+    label,
+    title: `Reading in ${label} while your active pair remains ${pairLabel(globalPair)}`,
+  };
+}
+
+export function syncReaderCrossPairBadge(globalPair = getLanguagePair()) {
+  if (!readerState?.article || !readerState?.pair) return false;
+  const view = $('#view');
+  const sourceEl = (view ? $('.article-head .source', view) : null) || $('.article-head .source');
+  if (!sourceEl) return false;
+  const badgeData = buildCrossPairBadgeData(readerState.article, readerState.pair, globalPair || getLanguagePair());
+  const existing = $('.chip.accent[data-reader-pair]', sourceEl) || $('[data-reader-pair]', sourceEl);
+  if (!badgeData) {
+    if (existing) {
+      if (typeof existing.remove === 'function') existing.remove();
+      else existing.parentNode?.removeChild?.(existing);
+    }
+    return true;
+  }
+  if (existing) {
+    if (existing.dataset) existing.dataset.readerPair = badgeData.pairId;
+    existing.setAttribute?.('data-reader-pair', badgeData.pairId);
+    existing.title = badgeData.title;
+    existing.setAttribute?.('title', badgeData.title);
+    existing.textContent = badgeData.label;
+    return true;
+  }
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return false;
+  const badge = document.createElement('span');
+  badge.className = 'chip accent';
+  if (badge.dataset) badge.dataset.readerPair = badgeData.pairId;
+  badge.setAttribute?.('data-reader-pair', badgeData.pairId);
+  badge.title = badgeData.title;
+  badge.setAttribute?.('title', badgeData.title);
+  badge.textContent = badgeData.label;
+  if (typeof sourceEl.prepend === 'function') {
+    sourceEl.prepend(badge);
+  } else if (typeof sourceEl.insertBefore === 'function') {
+    sourceEl.insertBefore(badge, sourceEl.firstChild || null);
+  } else {
+    sourceEl.appendChild?.(badge);
+  }
+  return true;
+}
+
+function buildArticleHeaderHtml(article, articlePair, globalPair) {
+  const badgeData = buildCrossPairBadgeData(article, articlePair, globalPair);
   const coverage = article.coverage || {};
   const text = coverage.text || {};
   const knownPct = Math.round((text.token_ratio || 0) * 100);
   const langLabel = targetName(articlePair);
   const safeArticleUrl = safeHttpUrl(article.url);
   const ratio = Math.round((article.stats?.target_ratio ?? article.stats?.spanish_ratio ?? 0) * 100);
-  const crossPairBadge = isCrossPair
-    ? `<span class="chip accent" data-reader-pair="${escapeHtml(articlePair.id)}" title="Reading in ${escapeHtml(pairLabel(articlePair))} while your active pair remains ${escapeHtml(pairLabel(globalPair))}">${escapeHtml(pairLabel(articlePair))}</span>`
+  const crossPairBadge = badgeData
+    ? `<span class="chip accent" data-reader-pair="${escapeHtml(badgeData.pairId)}" title="${escapeHtml(badgeData.title)}">${escapeHtml(badgeData.label)}</span>`
     : '';
   const unknownChipAttrs = targetTextAttrs(articlePair);
   const unknownWordsHtml = (text.unknown || []).length
