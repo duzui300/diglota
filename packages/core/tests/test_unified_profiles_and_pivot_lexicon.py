@@ -41,7 +41,6 @@ def _temporary_profile(profile: LanguageProfile) -> Iterator[LanguageProfile]:
         saved_profiles = dict(reg._profiles)
         saved_aliases = dict(reg._profile_aliases)
         saved_composed = dict(reg._composed_pairs)
-        saved_version = reg._version
     try:
         register_profile(profile)
         yield profile
@@ -50,7 +49,7 @@ def _temporary_profile(profile: LanguageProfile) -> Iterator[LanguageProfile]:
             reg._profiles = saved_profiles
             reg._profile_aliases = saved_aliases
             reg._composed_pairs = saved_composed
-            reg._version = saved_version + 1
+            reg._version += 1
 
 
 def _make_polish_profile() -> LanguageProfile:
@@ -137,8 +136,9 @@ def test_dynamic_profile_registration_wires_detection_phonetics_tts_and_api(
         assert status_payload["active_pair"] == "pl-es"
         assert status_payload["starter_presets"]["pl"][0]["id"] == "pl-sample"
 
-    # After teardown, registry returns to built-in languages
+    # After teardown, registry returns to built-in languages and invalidates cached detection index
     assert "pl" not in supported_langs()
+    assert detect_language(pl_text) is None
     assert not has_deterministic_ipa("pl")
 
 
@@ -231,18 +231,25 @@ def test_lexicon_manager_override_dir_precedence_over_pivot_db(tmp_path: Path) -
         assert override_hit is not None
         assert override_hit.gloss == "custom mansion override"
 
-        # Updating the override DB triggers mtime hot-reload
-        tsv_path.write_text("casa\tupdated villa override\tcasa\tnoun\t1\n", encoding="utf-8")
-        build_pair_lexicon(
-            pair_id="en-es",
-            output_dir=override_dir,
-            input_path=tsv_path,
-            fmt="tsv",
-            include_seed=False,
-        )
+        # Updating the override DB in-place triggers mtime hot-reload (works on Windows where
+        # os.replace cannot overwrite a SQLite file held open by another handle).
+        prev_reader = mgr.get("en-es")
+        assert prev_reader is not None
+        conn = sqlite3.connect(override_db)
+        try:
+            conn.execute(
+                "UPDATE entries SET gloss = ? WHERE term = ?",
+                ("updated villa override", "casa"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
         future_mtime = override_db.stat().st_mtime + 10.0
         os.utime(override_db, (future_mtime, future_mtime))
 
+        reloaded_reader = mgr.get("en-es")
+        assert reloaded_reader is not None
+        assert reloaded_reader is not prev_reader
         reloaded_hit = mgr.lookup("casa", pair=en_es)
         assert reloaded_hit is not None
         assert reloaded_hit.gloss == "updated villa override"
