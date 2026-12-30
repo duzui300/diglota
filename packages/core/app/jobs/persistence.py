@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
+from ..logging_setup import redact_log_text
 from .models import FAILED, HISTORY_LIMIT, Job
 
 log = logging.getLogger("diglot.jobs")
@@ -22,9 +23,21 @@ class JobPersistence:
     prevent server startup or background job execution.
     """
 
-    def __init__(self, store: Any = None, *, history_limit: int = DEFAULT_HISTORY_LIMIT) -> None:
+    def __init__(
+        self,
+        store: Any = None,
+        *,
+        history_limit: int = DEFAULT_HISTORY_LIMIT,
+        redactor: Callable[[str], str] | None = None,
+    ) -> None:
         self._store = store
         self._history_limit = history_limit
+        self._redactor = redactor
+
+    def _redact_text(self, text: str) -> str:
+        if self._redactor is not None:
+            return str(self._redactor(text))
+        return redact_log_text(text)
 
     @staticmethod
     def deserialize(record: dict[str, Any]) -> Job:
@@ -90,6 +103,8 @@ class JobPersistence:
         try:
             record = job.to_dict()
             record.update(overrides)
+            if isinstance(record.get("error"), str) and record["error"]:
+                record["error"] = self._redact_text(record["error"])
             created = overrides.get("created_at", job.created_at)
             finished = overrides.get("finished_at", job.finished_at)
             record["created_at"] = _iso(created)

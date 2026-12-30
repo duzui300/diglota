@@ -23,6 +23,7 @@ from .languages.segmenters import set_default_han_vocab_provider
 from .lexicon import LexiconManager, make_han_vocab_provider
 from .library import Library
 from .llm import LLMClient
+from .logging_setup import register_secret_provider
 from .model_registry import ModelRegistry
 from .services import ImportService, LibraryFilesService, LookupService
 from .services.imports import (
@@ -60,12 +61,13 @@ class App:
 
     def __init__(self, settings: Settings, *, runtime_mode: str = "web") -> None:
         self.settings = settings
+        register_secret_provider(self.settings.secret_values)
         self.runtime_mode: str = runtime_mode
         self.store = Store(settings.db_path)
         self.library = Library(
             settings.corpus_dir, settings.library_dir, pair_id=self.active_pair.id
         )
-        self.jobs = JobManager(store=self.store)
+        self.jobs = JobManager(store=self.store, redactor=self.settings.redact_secrets)
         if settings.lexicons_dir.is_dir():
             if any(settings.lexicons_dir.glob("*-zh.db")):
                 set_zh_lexicons_dir(settings.lexicons_dir)

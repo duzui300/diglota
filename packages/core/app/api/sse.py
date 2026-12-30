@@ -16,6 +16,7 @@ from ..jobs import JobManager
 from ..llm import LLMError
 from ..logging_setup import get_request_id, reset_request_id, set_request_id
 from ..runtime import App
+from .errors import redact_error_detail
 
 log = logging.getLogger("diglot.sse")
 
@@ -51,17 +52,6 @@ def _log_stream_error(
 ) -> None:
     with bound_request_id(request_id):
         logger.error(message, *args, exc_info=exc)
-
-
-def redact_error_detail(detail: str, application: Any) -> str:
-    """Redact all secrets configured on ``application.settings`` from ``detail``."""
-    settings = getattr(application, "settings", None)
-    if settings is None:
-        return detail
-    redact_fn = getattr(settings, "redact_secrets", None)
-    if callable(redact_fn):
-        return str(redact_fn(detail))
-    return detail
 
 
 def cached_sse_stream(

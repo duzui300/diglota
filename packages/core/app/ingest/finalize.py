@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -12,12 +13,29 @@ from ..errors import OperationCancelled
 from ..languages import LanguagePair, shorten_preview
 from ..levels import Level, Weave
 from ..llm import LLMClient
+from ..logging_setup import redact_log_text
 from .assemble import assemble_markdown, slugify, write_lesson_atomic
 from .cache import anchors_cache_key
 from .compat import _seam, call_compat
 from .models import ImportError_, WeaveClientContext, _focus_target, _UsageCounter
 from .prompts import build_anchors
 from .sources import ExtractedSource
+
+log = logging.getLogger("diglot.ingest")
+
+
+def _redact_anchor_error(message: str, tutor: Any) -> str:
+    safe = redact_log_text(message)
+    extra_secrets: list[str] = []
+    for candidate in (
+        getattr(tutor, "api_key", None),
+        getattr(getattr(tutor, "llm", None), "api_key", None),
+    ):
+        if isinstance(candidate, str) and candidate:
+            extra_secrets.append(candidate)
+    if extra_secrets:
+        safe = redact_log_text(safe, secrets=extra_secrets)
+    return safe
 
 
 @dataclass(frozen=True)
@@ -92,7 +110,14 @@ def _resolve_anchors(
     except OperationCancelled:
         raise
     except Exception as exc:
-        notes.append(f"post-reading notes could not be generated: {type(exc).__name__}: {exc}")
+        safe_exc_msg = _redact_anchor_error(f"{type(exc).__name__}: {exc}", tutor)
+        log.warning(
+            "post-reading anchor generation failed for %r: %s",
+            title,
+            safe_exc_msg,
+            exc_info=True,
+        )
+        notes.append(f"post-reading notes could not be generated: {safe_exc_msg}")
         return [], []
 
 
