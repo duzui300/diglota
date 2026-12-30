@@ -50,6 +50,38 @@ describe('text-utils.js', () => {
     assert.equal(countSelectionWords('one two three four'), 4);
     assert.equal(countSelectionWords('東京に行ったとても楽しかった'), 10);
     assert.equal(countSelectionWords('a'.repeat(1200)), 240);
+    // Hangul character fallback (Math.max(spaced.length, Math.floor(hangulChars / 2)))
+    assert.equal(countSelectionWords('한국어 문장을 테스트합니다'), 6);
+    assert.equal(countSelectionWords('한국어문장을테스트합니다'), 6);
+  });
+
+  it('scopes Intl.Segmenter strictly to unspaced-script tokens in mixed-script text', () => {
+    const OrigSegmenter = Intl.Segmenter;
+    const segmentedInputs = [];
+    class SpySegmenter {
+      constructor(locale, opts) {
+        this._inner = new OrigSegmenter(locale, opts);
+      }
+      segment(input) {
+        segmentedInputs.push(input);
+        return this._inner.segment(input);
+      }
+    }
+    try {
+      Object.defineProperty(Intl, 'Segmenter', { value: SpySegmenter, configurable: true, writable: true });
+      const mixed = 'Alpha beta gamma 東京に行ったとても楽しかった delta epsilon 中文测试';
+      const total = countSelectionWords(mixed);
+      // 5 spaced English words + 10 Japanese words + 2 Chinese words = 17
+      assert.equal(total, 17);
+      assert.deepEqual(segmentedInputs, ['東京に行ったとても楽しかった', '中文测试']);
+
+      // Pure spaced text never invokes Intl.Segmenter
+      segmentedInputs.length = 0;
+      assert.equal(countSelectionWords('plain english words only'), 4);
+      assert.deepEqual(segmentedInputs, []);
+    } finally {
+      Object.defineProperty(Intl, 'Segmenter', { value: OrigSegmenter, configurable: true, writable: true });
+    }
   });
 
   it('finds matching language pairs via findMatchingLanguagePair', () => {

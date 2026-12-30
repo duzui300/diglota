@@ -63,7 +63,7 @@ export function createPopupSubmitController({
     } else if (mode === 'selection') {
       hasContent = Boolean(inspect?.ok && capture?.selectionText);
     } else {
-      hasContent = Boolean((query('#clip-text')?.value || '').trim().length > 0);
+      hasContent = /\S/.test(query('#clip-text')?.value || '');
     }
     feedback.syncSubmitButton({
       submitting: false,

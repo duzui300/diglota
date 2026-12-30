@@ -5,14 +5,17 @@
 const UNSPACED_SCRIPT_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu;
 const UNSPACED_SCRIPT_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
-let cachedWordSegmenter = undefined;
+let cachedWordSegmenter = null;
 
 function getSelectionWordSegmenter() {
   if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
-  if (cachedWordSegmenter === undefined) {
-    cachedWordSegmenter = new Intl.Segmenter('und', { granularity: 'word' });
+  if (!cachedWordSegmenter || cachedWordSegmenter.ctor !== Intl.Segmenter) {
+    cachedWordSegmenter = {
+      ctor: Intl.Segmenter,
+      instance: new Intl.Segmenter('und', { granularity: 'word' }),
+    };
   }
-  return cachedWordSegmenter;
+  return cachedWordSegmenter.instance;
 }
 
 /**
@@ -56,8 +59,16 @@ export function countSelectionWords(text) {
     const seg = getSelectionWordSegmenter();
     if (seg) {
       let count = 0;
-      for (const part of seg.segment(trimmed)) {
-        if (part.isWordLike) count += 1;
+      for (const token of spaced) {
+        if (UNSPACED_SCRIPT_RUN_RE.test(token)) {
+          let tokenWords = 0;
+          for (const part of seg.segment(token)) {
+            if (part.isWordLike) tokenWords += 1;
+          }
+          count += Math.max(1, tokenWords);
+        } else {
+          count += 1;
+        }
       }
       return Math.max(spaced.length, count);
     }
