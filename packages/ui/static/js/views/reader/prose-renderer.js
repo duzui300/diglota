@@ -347,7 +347,7 @@ export function articleSections(article) {
   return collected.filter((section) => seen.get(section.text) === 1);
 }
 
-export function renderToc(article) {
+export function renderToc(article, pair = null) {
   const sections = articleSections(article);
   if (sections.length < 2) return '';
   return `<section class="toc-section"><h2>Contents</h2>
@@ -355,7 +355,7 @@ export function renderToc(article) {
       ${sections.map((section) => `
         <a href="#/read/${encodeURIComponent(article.slug)}"
            data-goto="${escapeHtml(section.index)}" class="toc-link lvl-${section.level}"
-           dir="auto" title="${escapeHtml(section.text)}">${escapeHtml(section.text)}</a>`).join('')}
+           dir="auto" title="${escapeHtml(section.text)}">${renderInlineAidHtml(section.text, pair)}</a>`).join('')}
     </nav></section>`;
 }
 
@@ -380,7 +380,7 @@ export function renderRail(article, pair = null, knownStages = null, savedSet = 
   const vocab = article.vocab || [];
   const focus = article.focus || [];
   const grammar = article.grammar || [];
-  const toc = renderToc(article);
+  const toc = renderToc(article, p);
   if (!vocab.length && !grammar.length && !focus.length && !toc) return '';
   const focusRenderer = typeof options.renderFocusItem === 'function'
     ? options.renderFocusItem

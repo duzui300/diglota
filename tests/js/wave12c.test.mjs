@@ -241,7 +241,20 @@ describe('Wave 12C pure helpers and UX contracts', () => {
       practice: true,
       remaining: 10,
     });
-    assert.doesNotMatch(htmlPractice, /id="review-continue"/);
+    assert.match(htmlPractice, /id="review-continue"/);
+    assert.match(htmlPractice, /Review more \(10 remaining\)/);
+    assert.match(htmlPractice, /Practice drill only/);
+
+    const htmlPracticeZero = reviewSummaryHtml({
+      reviewed: 5,
+      accuracy: 100,
+      elapsed: '22s',
+      missed: [],
+      practice: true,
+      remaining: 0,
+    });
+    assert.doesNotMatch(htmlPracticeZero, /id="review-continue"/);
+    assert.match(htmlPracticeZero, /class="btn primary" href="#\/library"/);
   });
 
   it('Spec 5: renderJobCardHtml enables Retry when retry_params has html', () => {
