@@ -1489,4 +1489,216 @@ console.log('wave16b import modal a11y checks passed');
     assert "wave16b import modal a11y checks passed" in proc.stdout
 
 
+def test_wave49a_audio_control_labels_and_tts_error_feedback() -> None:
+    index = INDEX_HTML.read_text(encoding="utf-8")
+    assert '<label for="player-voice" id="player-voice-label">Target voice</label>' in index
+    assert '<select id="player-voice" class="player-voice-select"></select>' in index
+    assert '<label for="player-base-voice" id="player-base-voice-label">Base voice</label>' in index
+    assert '<select id="player-base-voice" class="player-voice-select"></select>' in index
+    assert 'id="player-voice" class="player-voice-select" aria-label=' not in index
+    assert 'id="player-base-voice" class="player-voice-select" aria-label=' not in index
+
+    node = _require_node()
+    script = r"""
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.cwd();
+const importLocal = (rel) => import(pathToFileURL(path.join(root, rel)).href);
+
+function makeEl(tag = 'div', id = '', attrs = {}) {
+  const attrMap = new Map(Object.entries(attrs));
+  const classes = new Set();
+  return {
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    textContent: '',
+    innerHTML: '',
+    className: '',
+    value: '',
+    dataset: {},
+    isConnected: true,
+    setAttribute(k, v) { attrMap.set(k, String(v)); },
+    getAttribute(k) { return attrMap.has(k) ? attrMap.get(k) : null; },
+    removeAttribute(k) { attrMap.delete(k); },
+    classList: {
+      add(...c) { c.forEach((x) => classes.add(x)); },
+      remove(...c) { c.forEach((x) => classes.delete(x)); },
+      toggle(cls, force) { force ? classes.add(cls) : classes.delete(cls); },
+      contains(cls) { return classes.has(cls); },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    focus() {},
+    contains(other) { return other === this; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+}
+
+const elements = new Map();
+const livePolite = makeEl('div', 'live-polite');
+const liveAssertive = makeEl('div', 'live-assertive');
+elements.set('#live-polite', livePolite);
+elements.set('#live-assertive', liveAssertive);
+
+globalThis.document = {
+  activeElement: null,
+  body: makeEl('body'),
+  getElementById(id) { return elements.get(`#${id}`) || null; },
+  querySelector(sel) { return elements.get(sel) || null; },
+  querySelectorAll() { return []; },
+};
+globalThis.window = {
+  speechSynthesis: {
+    getVoices: () => [
+      { name: 'Korean Voice', lang: 'ko-KR', voiceURI: 'ko-1', localService: true },
+      { name: 'English Voice', lang: 'en-US', voiceURI: 'en-1', localService: true },
+    ],
+    addEventListener() {},
+    removeEventListener() {},
+  },
+};
+
+const { buildCardStageHtml } = await importLocal('packages/ui/static/js/views/study-tabs.js');
+const { DEFAULT_PAIR } = await importLocal('packages/ui/static/js/lib/default-pair.js');
+const { hydrateLanguage } = await importLocal('packages/ui/static/js/lib/language.js');
+const speechEngine = await importLocal('packages/ui/static/js/lib/speech-engine.js');
+const { syncPlayerVoiceOptions } = await importLocal('packages/ui/static/js/components/read-player.js');
+const { playPreviewBlob, stopPreviewAudio } = await importLocal('packages/ui/static/js/modals/settings-tts/preview.js');
+
+// 1. Produce prompt button uses visible text 'Hear sentence' without mismatched aria-label
+const sampleCard = { term: 'hola', gloss: 'hello', context: 'Hola amigo.', pos: 'noun' };
+const produceHtml = buildCardStageHtml(sampleCard, {
+  isProduce: true,
+  blank: { kind: 'word', sentence: '_____ amigo.' },
+  langLabel: 'Spanish',
+  index: 0,
+  total: 1,
+});
+assert.ok(produceHtml.includes('id="card-context-hear"'));
+assert.ok(produceHtml.includes('>Hear sentence</button>'));
+assert.ok(!produceHtml.includes('aria-label="Hear context sentence"'), 'Produce button must not set mismatched aria-label');
+
+// Recognise prompt keeps aria-label="Hear context sentence" which starts with visible 'Hear'
+const recogniseHtml = buildCardStageHtml(sampleCard, {
+  isProduce: false,
+  blank: null,
+  langLabel: 'Spanish',
+  index: 0,
+  total: 1,
+});
+assert.ok(recogniseHtml.includes('aria-label="Hear context sentence"'));
+assert.ok(recogniseHtml.includes('>Hear</button>'));
+
+const audioInstances = [];
+globalThis.Audio = class FakeAudio {
+  constructor(src) {
+    this.src = src;
+    this.onended = null;
+    this.onerror = null;
+    audioInstances.push(this);
+  }
+  play() { return Promise.resolve(); }
+  pause() {}
+};
+URL.createObjectURL = () => 'blob:wave49a-preview';
+URL.revokeObjectURL = () => {};
+
+// 2. populateRoleSelect removes aria-label when <label for> exists and sets full fallback aria-label when missing
+const EN_KO_PAIR = {
+  ...DEFAULT_PAIR,
+  id: 'en-ko',
+  base: { ...DEFAULT_PAIR.base, code: 'en', name: 'English', tts_locales: ['en-US'] },
+  target: { ...DEFAULT_PAIR.target, code: 'ko', name: 'Korean', tts_locales: ['ko-KR'] },
+};
+hydrateLanguage(EN_KO_PAIR);
+speechEngine.setSpeechPair(EN_KO_PAIR);
+speechEngine.updateTtsConfig({
+  provider: 'kokoro',
+  ready: true,
+  voices: [{ id: 'af_heart', name: 'Heart', lang: 'en' }],
+});
+
+const targetSel = makeEl('select', 'player-voice', { 'aria-label': 'Stale label' });
+const baseSel = makeEl('select', 'player-base-voice', { 'aria-label': 'Stale base label' });
+const targetLabel = makeEl('label', 'player-voice-label');
+const baseLabel = makeEl('label', 'player-base-voice-label');
+const noteEl = makeEl('p', 'player-voices-note');
+elements.set('#player-voice', targetSel);
+elements.set('#player-base-voice', baseSel);
+elements.set('#player-voice-label', targetLabel);
+elements.set('#player-base-voice-label', baseLabel);
+elements.set('#player-voices-note', noteEl);
+
+syncPlayerVoiceOptions();
+assert.equal(targetLabel.textContent, 'Korean voice (Browser fallback)');
+assert.equal(targetSel.getAttribute('aria-label'), null, 'aria-label must be removed when #player-voice-label exists');
+assert.equal(baseLabel.textContent, 'English voice');
+assert.equal(baseSel.getAttribute('aria-label'), null, 'aria-label must be removed when #player-base-voice-label exists');
+
+// Isolated DOM fragment without labelEl sets full fallback label in aria-label
+elements.delete('#player-voice-label');
+syncPlayerVoiceOptions();
+assert.equal(targetSel.getAttribute('aria-label'), 'Korean voice (Browser fallback)');
+
+// 3. playPreviewBlob routes audio.onerror through setTtsTestResult and ignores stale errors
+
+const resultEl = makeEl('div', 'settings-tts-test-result');
+await playPreviewBlob({
+  resultEl,
+  loadBlob: async () => new Blob(['audio']),
+  errorAnnouncement: 'Voice sample playback failed.',
+});
+assert.equal(resultEl.textContent, '✓ Sample synthesized');
+const firstAudio = audioInstances[0];
+firstAudio.onerror();
+assert.equal(resultEl.textContent, '✗ Voice sample playback failed.');
+assert.equal(resultEl.className, 'settings-test-result err');
+await new Promise((r) => setTimeout(r, 80));
+assert.equal(liveAssertive.textContent, 'Voice sample playback failed.');
+
+// Stale audio.onerror after stopPreviewAudio must not overwrite newer banner
+await playPreviewBlob({
+  resultEl,
+  loadBlob: async () => new Blob(['audio2']),
+  errorAnnouncement: 'Stale error.',
+});
+const secondAudio = audioInstances[1];
+const savedHandler = secondAudio.onerror;
+stopPreviewAudio();
+resultEl.textContent = '✓ Newer banner';
+resultEl.className = 'settings-test-result ok';
+savedHandler();
+assert.equal(resultEl.textContent, '✓ Newer banner');
+
+// When resultEl is null, audio.onerror falls back to assertive announce
+liveAssertive.textContent = '';
+await playPreviewBlob({
+  resultEl: null,
+  loadBlob: async () => new Blob(['audio3']),
+  errorAnnouncement: 'Null resultEl playback failed.',
+});
+audioInstances[2].onerror();
+await new Promise((r) => setTimeout(r, 80));
+assert.equal(liveAssertive.textContent, 'Null resultEl playback failed.');
+
+console.log('wave49a audio a11y checks passed');
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"Wave 49A audio a11y checks failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "wave49a audio a11y checks passed" in proc.stdout
+
+
+
 

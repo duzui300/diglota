@@ -219,7 +219,7 @@ function renderDiacriticBar() {
 
 function buildProducePromptHtml(card, blank, langLabel) {
   const contextHearBtn = card.context
-    ? '<button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" hidden aria-label="Hear context sentence" title="Hear context sentence">Hear sentence</button>'
+    ? '<button type="button" class="btn ghost xs card-context-hear" id="card-context-hear" hidden title="Hear context sentence">Hear sentence</button>'
     : '';
   if (blank) {
     const wanted = blank.kind === 'phrase' ? 'the whole phrase' : `the missing ${card.pos || 'word'}`;

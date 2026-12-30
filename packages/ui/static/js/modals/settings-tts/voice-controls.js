@@ -168,6 +168,7 @@ export function wireVoiceUtilityControls({ tts, getSelectedProvider, getCurrentP
             preserveSelection: true,
             timeoutMs: 1200,
           });
+          if (getSelectedProvider() !== provider || getCurrentPair() !== activePair) return;
           if (ttsTestResult && providerUsesBrowserVoices(provider, activePair, remoteVoices)) {
             const browserVoices = provider === 'browser' ? voices : readImmediateBrowserVoices().voices;
             if (browserVoices.length) {

@@ -18,6 +18,15 @@ import {
 import { getKokoroPairSupport } from './neural-panel.js';
 import { isRemoteProvider } from './presets.js';
 
+let populateSeq = 0;
+
+export function invalidateVoiceSelects(targetSel = null) {
+  if (targetSel && $('#set-tts-target-voice') && $('#set-tts-target-voice') !== targetSel) {
+    return;
+  }
+  populateSeq += 1;
+}
+
 export function readImmediateBrowserVoices() {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   if (!synth || typeof synth.getVoices !== 'function') {
@@ -159,7 +168,7 @@ function resolveInitialRoleValues({ tts, provider, activePair, remoteVoices = []
   return { savedTarget, savedBase, targetProvider, baseProvider };
 }
 
-async function populateBrowserSelects({ targetSel, baseSel, noteEl, activePair, savedTarget, savedBase, waitForVoices, timeoutMs }) {
+async function populateBrowserSelects({ targetSel, baseSel, noteEl, activePair, savedTarget, savedBase, waitForVoices, timeoutMs, isStale }) {
   const render = (voices, { synthAvailable, checking = false, targetValue = savedTarget, baseValue = savedBase }) => {
     const { partitioned: targetPart } = populateRoleVoiceSelect(targetSel, {
       role: 'target',
@@ -198,7 +207,7 @@ async function populateBrowserSelects({ targetSel, baseSel, noteEl, activePair, 
 
   render([], { synthAvailable: true, checking: true });
   const loaded = await ensureVoicesLoaded(timeoutMs);
-  if ($('#set-tts-target-voice') !== targetSel || targetSel.isConnected === false) {
+  if (isStale()) {
     return loaded;
   }
   render(loaded, {
@@ -226,6 +235,7 @@ async function populateBrowserNeuralSelects({
   savedBase,
   waitForVoices,
   timeoutMs,
+  isStale,
 }) {
   const support = getKokoroPairSupport(activePair);
   updateNeuralVoiceNote(noteEl, support, activePair);
@@ -234,6 +244,9 @@ async function populateBrowserNeuralSelects({
   const browserVoices = needsBrowserVoices
     ? await loadBrowserVoicesForFallback(waitForVoices, timeoutMs)
     : [];
+  if (isStale()) {
+    return support.anySupported ? KOKORO_BROWSER_VOICES : browserVoices;
+  }
 
   populateRoleVoiceSelect(targetSel, {
     role: 'target',
@@ -263,6 +276,7 @@ export async function populateVoiceSelects(
   provider,
   { tts, activePair, remoteVoices, probe = null, waitForVoices = true, preserveSelection = false, timeoutMs = 1200 },
 ) {
+  const seq = ++populateSeq;
   const targetSel = $('#set-tts-target-voice');
   const baseSel = $('#set-tts-base-voice');
   const noteEl = $('#settings-tts-voice-note');
@@ -270,6 +284,13 @@ export async function populateVoiceSelects(
   const checkBtn = $('#settings-tts-check-connection');
   const browserOptsEl = $('#settings-tts-browser-options');
   if (!targetSel || !baseSel) return [];
+  const isStale = () => (
+    seq !== populateSeq
+    || $('#set-tts-target-voice') !== targetSel
+    || $('#set-tts-base-voice') !== baseSel
+    || targetSel.isConnected === false
+    || baseSel.isConnected === false
+  );
 
   const usesBrowserVoices = providerUsesBrowserVoices(provider, activePair, remoteVoices);
   if (refreshBtn) refreshBtn.hidden = !usesBrowserVoices;
@@ -298,6 +319,7 @@ export async function populateVoiceSelects(
       savedBase,
       waitForVoices,
       timeoutMs,
+      isStale,
     });
   }
 
@@ -311,6 +333,7 @@ export async function populateVoiceSelects(
       savedBase,
       waitForVoices,
       timeoutMs,
+      isStale,
     });
   }
 
@@ -319,6 +342,7 @@ export async function populateVoiceSelects(
   const browserVoices = (targetProvider === 'browser' || baseProvider === 'browser')
     ? await loadBrowserVoicesForFallback(waitForVoices, timeoutMs)
     : [];
+  if (isStale()) return serverList;
 
   populateRoleVoiceSelect(targetSel, {
     role: 'target',
