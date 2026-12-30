@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable
+from typing import Protocol
 
 from .ar import arabic_has_tashkeel, arabic_strip_tashkeel, arabic_to_ipa, arabic_transliterate
 from .ar_notes import arabic_pronunciation_note
+from .cues import normalize_base_code
 from .de import german_to_ipa
 from .de_notes import german_pronunciation_note
 from .en import english_to_ipa
@@ -45,6 +47,11 @@ from .ru_notes import russian_pronunciation_note
 
 Transcriber = Callable[[str | None], str | None]
 
+
+class PronunciationNoter(Protocol):
+    def __call__(self, text: str | None, *, base_code: str = "en") -> str | None: ...
+
+
 _TRANSCRIBERS: dict[str, Transcriber] = {
     "es": spanish_to_ipa,
     "fr": french_to_ipa,
@@ -56,7 +63,7 @@ _TRANSCRIBERS: dict[str, Transcriber] = {
     "ar": arabic_to_ipa,
 }
 
-_PRONUNCIATION_NOTERS: dict[str, Transcriber] = {
+_PRONUNCIATION_NOTERS: dict[str, PronunciationNoter] = {
     "en": english_pronunciation_note,
     "es": spanish_pronunciation_note,
     "de": german_pronunciation_note,
@@ -106,21 +113,27 @@ def deterministic_ipa(text: str | None, lang_code: str | None) -> str | None:
 
 
 @functools.lru_cache(maxsize=8192)
-def _deterministic_note_cached(text: str, lang_code: str) -> str | None:
+def _deterministic_note_cached(text: str, lang_code: str, base_code: str) -> str | None:
     noter = _PRONUNCIATION_NOTERS.get(lang_code)
-    return noter(text) if noter is not None else None
+    return noter(text, base_code=base_code) if noter is not None else None
 
 
-def deterministic_pronunciation_note(text: str | None, lang_code: str | None) -> str | None:
-    """Return a concise deterministic pronunciation note for supported languages."""
+def deterministic_pronunciation_note(
+    text: str | None,
+    lang_code: str | None,
+    *,
+    base_code: str = "en",
+) -> str | None:
+    """Return a concise deterministic pronunciation note localized to ``base_code``."""
     if not text or not isinstance(text, str) or not lang_code or not isinstance(lang_code, str):
         return None
     code = lang_code.strip().lower()
     if code not in _PRONUNCIATION_NOTERS:
         return None
+    base = normalize_base_code(base_code)
     if len(text) > _MAX_CACHEABLE_INPUT_LEN:
-        return _PRONUNCIATION_NOTERS[code](text)
-    return _deterministic_note_cached(text, code)
+        return _PRONUNCIATION_NOTERS[code](text, base_code=base)
+    return _deterministic_note_cached(text, code, base)
 
 
 def resolve_surface_ipa(

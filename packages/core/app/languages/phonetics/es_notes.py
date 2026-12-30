@@ -26,17 +26,17 @@ def _has_silent_u_digraph(word: str) -> bool:
 
 _ES_SOUND_GROUPS: tuple[RuleGroup, ...] = (
     (
-        (lambda w, _ipa: _has_silent_es_h(w), "silent h"),
+        (lambda w, _ipa: _has_silent_es_h(w), "es.silent_h"),
     ),
     (
-        (lambda _w, ipa: "ɲ" in ipa, "ñ pronounced /ɲ/"),
-        (lambda _w, ipa: "r" in ipa, "rolled r (/r/)"),
-        (lambda _w, ipa: "x" in ipa, "j/soft g pronounced /x/"),
-        (lambda _w, ipa: "ʝ" in ipa, "ll/y pronounced /ʝ/"),
-        (lambda w, _ipa: _has_silent_u_digraph(w), "silent u in qu/gu"),
-        (lambda w, _ipa: "ü" in w, "pronounced u in gü"),
-        (lambda _w, ipa: "tʃ" in ipa, "ch pronounced /tʃ/"),
-        (lambda w, ipa: "v" in w and "b" in ipa, "v pronounced like /b/"),
+        (lambda _w, ipa: "ɲ" in ipa, "es.ny"),
+        (lambda _w, ipa: "r" in ipa, "es.rolled_r"),
+        (lambda _w, ipa: "x" in ipa, "es.j_g_x"),
+        (lambda _w, ipa: "ʝ" in ipa, "es.ll_y"),
+        (lambda w, _ipa: _has_silent_u_digraph(w), "es.silent_u"),
+        (lambda w, _ipa: "ü" in w, "es.diaeresis_u"),
+        (lambda _w, ipa: "tʃ" in ipa, "es.ch"),
+        (lambda w, ipa: "v" in w and "b" in ipa, "es.v_b"),
     ),
 )
 
@@ -63,7 +63,7 @@ def _collect_es_cues(primary: str, ipa_body: str) -> list[str]:
     return cues
 
 
-def spanish_pronunciation_note(text: str | None) -> str | None:
+def spanish_pronunciation_note(text: str | None, *, base_code: str = "en") -> str | None:
     """Return a concise (<= 12 words) deterministic Spanish pronunciation cue."""
     return build_ipa_note(
         text,
@@ -71,5 +71,6 @@ def spanish_pronunciation_note(text: str | None) -> str | None:
         word_re=ES_WORD_RE,
         to_ipa=spanish_to_ipa,
         collect_cues=_collect_es_cues,
-        fallback=lambda _w, ipa: "diphthong glide" if ("j" in ipa or "w" in ipa) else "pure Spanish vowel",
+        fallback=lambda _w, ipa: "es.diphthong_glide" if ("j" in ipa or "w" in ipa) else "es.pure_vowel",
+        base_code=base_code,
     )

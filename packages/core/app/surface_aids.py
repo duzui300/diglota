@@ -223,6 +223,7 @@ def apply_surface_aids(
     *,
     term: str,
     target_code: str,
+    base_code: str = "en",
     exact_surface: bool = True,
     include_ipa: bool = True,
     prefer_deterministic_ipa: bool = False,
@@ -244,7 +245,7 @@ def apply_surface_aids(
     if (exact_surface or _has_inline_reading_aid(target_code)) and not _has_nonempty_str(
         payload, "pronunciation_note"
     ):
-        note = deterministic_pronunciation_note(aid_term, target_code)
+        note = deterministic_pronunciation_note(aid_term, target_code, base_code=base_code)
         if note:
             payload["pronunciation_note"] = note
     _apply_script_reading_aid(payload, term=term, target_code=target_code, display=display)

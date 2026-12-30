@@ -142,6 +142,7 @@ class LookupService:
             out,
             term=term,
             target_code=pair.target.code,
+            base_code=pair.base.code,
             exact_surface=is_exact,
         )
 
@@ -287,6 +288,7 @@ class LookupService:
             out,
             term=term,
             target_code=resolved_pair.target.code,
+            base_code=resolved_pair.base.code,
             exact_surface=is_exact,
         )
 
@@ -305,6 +307,7 @@ class LookupService:
             out,
             term=term,
             target_code=resolved_pair.target.code,
+            base_code=resolved_pair.base.code,
             exact_surface=is_exact,
         )
 
@@ -608,7 +611,12 @@ class LookupService:
                 log_lookup=log_lookup,
             )
 
-        data = apply_surface_aids(dict(data), term=term, target_code=resolved_pair.target.code)
+        data = apply_surface_aids(
+            dict(data),
+            term=term,
+            target_code=resolved_pair.target.code,
+            base_code=resolved_pair.base.code,
+        )
         cache_entries, lemma_key, lemma_same_surface, cached_data = self._build_tutor_cache_entries(
             key=key, term=term, lower=lower, folded=folded, data=data, pair=resolved_pair
         )

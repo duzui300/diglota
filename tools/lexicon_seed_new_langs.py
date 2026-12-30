@@ -806,6 +806,9 @@ NEW_LANG_CONCEPT_ALIGNMENTS: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("beside", "prep", "accanto", "junto", "рядом", "بجانب"),
     ("until", "prep", "fino", "até", "до", "حتى"),
     ("goodbye", "intj", "arrivederci", "adeus", "до свидания", "إلى اللقاء"),
+    ("occasion", "noun", "volta", "vez", "раз", "مرة"),
+    ("storey", "noun", "piano", "andar", "этаж", "طابق"),
+    ("change (money)", "noun", "resto", "troco", "сдача", "باقي النقود"),
 )
 
 # Language-specific everyday words, inflections, and starter-lesson vocabulary.

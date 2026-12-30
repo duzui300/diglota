@@ -169,6 +169,7 @@ class Tutor:
             result,
             term=word,
             target_code=pair.target.code,
+            base_code=pair.base.code,
             exact_surface=True,
             include_ipa=True,
             prefer_deterministic_ipa=True,

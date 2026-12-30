@@ -379,6 +379,10 @@ EXTRA_CONCEPT_ALIGNMENTS: tuple[tuple[str, str, str, str, str, str, str, str], .
     ("beside", "prep", "junto a", "à côté de", "neben", "隣に", "옆에", "在旁边"),
     ("until", "prep", "hasta", "jusqu'à", "bis", "まで", "까지", "直到"),
     ("goodbye", "intj", "adiós", "au revoir", "auf Wiedersehen", "さようなら", "안녕히 가세요", "再见"),
+    # High-frequency polysemous concepts disambiguated at tier 0
+    ("occasion", "noun", "vez", "fois", "Mal", "回", "번", "次"),
+    ("storey", "noun", "piso", "étage", "Stockwerk", "階", "층", "楼层"),
+    ("change (money)", "noun", "cambio", "monnaie", "Wechselgeld", "お釣り", "거스름돈", "零钱"),
 )
 
 # Additional CJK readings for split ko-ja headwords, EXTRA_CONCEPT_ALIGNMENTS, and
@@ -413,6 +417,9 @@ EXTRA_TERM_READING_AIDS: dict[str, dict[str, str]] = {
         "理解": "りかい",
         "習得": "しゅうとく",
         "心理学": "しんりがく",
+        "回": "かい",
+        "階": "かい",
+        "お釣り": "おつり",
         "概念": "がいねん",
         "語彙": "ごい",
         "文脈": "ぶんみゃく",
@@ -608,6 +615,9 @@ EXTRA_TERM_READING_AIDS: dict[str, dict[str, str]] = {
         "很少": "hěnshǎo",
         "稍微": "shāowēi",
         "一夜之间": "yīyè zhījiān",
+        "次": "cì",
+        "楼层": "lóucéng",
+        "零钱": "língqián",
         "同样": "tóngyàng",
         "回去": "huíqù",
         "在旁边": "zài pángbiān",
@@ -646,6 +656,11 @@ EXTRA_TERM_READING_AIDS: dict[str, dict[str, str]] = {
         "청구": "請求",
         "산책": "散策",
         "충분": "充分",
+    },
+    "ar": {
+        "مرة": "مَرَّة",
+        "طابق": "طَابِق",
+        "باقي النقود": "بَاقِي النُّقُود",
     },
 }
 
