@@ -214,13 +214,16 @@ Configure a fast local OpenAI-compatible model (such as Ollama or LM Studio on `
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90
+python -m pytest packages/core/tests -n auto --durations=15 --cov=packages/core/app --cov=packages/web --cov=tools --cov-report= -q -rs
+python -m coverage report --include="packages/core/app/*,packages/web/*" --show-missing --fail-under=95
+python -m coverage report --include="tools/*" --show-missing --fail-under=80
+python -m pytest packages/win/tests -n auto --durations=15 --cov=packages/win --cov-report=term-missing --cov-fail-under=70 -q -rs
 python -m ruff check packages/ tools/ run.py
 python -m mypy
 python tools/sync_extension_assets.py --check
 python tools/segment_qa.py --strict
 python tools/lexicon_qa.py --strict
-node --test tests/js/*.test.mjs
+node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-exclude="packages/extension/vendor/**" --test-coverage-exclude="packages/ui/static/vendor/**" --test-coverage-lines=90 --test-coverage-branches=75 --test-coverage-functions=80 tests/js/*.test.mjs
 node tools/ui_verify.mjs
 python tools/build_extension.py --browser all
 python tools/bench_hotpaths.py
