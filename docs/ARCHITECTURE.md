@@ -46,7 +46,7 @@ flowchart LR
     Runtime --> FacadeDB
     FacadeDB --> Storage
     Storage --> SQLite[("data/diglot.db (SQLite WAL, v6)")]
-    Domain --> Lexicons[("lexicons/*.db & data/tts_cache/")]
+    Domain --> Lexicons[("lexicons/pivot.db & data/tts_cache/")]
     Domain --> Disk[("corpus/*.md & data/library/*.md")]
 ```
 
@@ -63,12 +63,14 @@ flowchart LR
 │   ├── core/
 │   │   ├── app/
 │   │   │   ├── languages/            # Modular profile-first language layer
-│   │   │   │   ├── types.py          # ReadingAid, LanguageProfile, LanguagePair
+│   │   │   │   ├── types.py          # LanguageProfile, LanguagePair, TokenMatch
+│   │   │   │   ├── reading_aids.py   # Declarative ReadingAid descriptors and helpers
 │   │   │   │   ├── morphology.py     # Declarative server-side LexiconMorphologyRules & plural/POS guards
 │   │   │   │   ├── segmenters/       # protocol.py, viterbi.py, same_script.py, cross_script.py, han_overlap.py (pure domain segmenters)
 │   │   │   │   ├── text.py           # fold_text, slugify_text, strip_ruby_markup, preview & sentence helpers
 │   │   │   │   ├── scripts.py        # script_predicate Unicode writing-system character predicates
 │   │   │   │   ├── stemmer.py        # Shared declarative rule-based stemmer engine (synced with JS)
+│   │   │   │   ├── stemmer_compiler.py # Precompiled stemmer rules and last-character suffix-family index
 │   │   │   │   ├── prompts.py        # tutor_system_prompt, translation_system_prompt
 │   │   │   │   ├── phonetics/        # _g2p_common.py, _notes_common.py, ar.py, ar_notes.py, de.py, de_notes.py, en.py, en_data.py, en_notes.py, es.py, es_notes.py, fr.py, fr_notes.py, ipa.py, it.py, it_notes.py, ko.py, pt.py, pt_notes.py, ru.py, ru_data.py, ru_notes.py (deterministic IPA, Arabic transliteration, Korean Revised Romanization & normalization)
 │   │   │   │   ├── builder.py        # build_pair() automatic segmenter & shelf assembly
@@ -120,7 +122,7 @@ flowchart LR
 │   │   │   ├── glossary/             # Offline layered morphological glossary package (models, index, extract, layered, cache)
 │   │   │   ├── surface_aids.py       # Shared surface punctuation normalization, exact-surface checks, and reading-aid backfill
 │   │   │   ├── deck_view_cache.py    # Thread-safe per-pair deck view cache
-│   │   │   ├── lexicon/              # Read-only offline SQLite lexicon package (morphology, han_vocab, reader, manager)
+│   │   │   ├── lexicon/              # Read-only offline SQLite lexicon package (morphology, han_vocab, pivot, reader, manager)
 │   │   │   ├── library.py            # Unified read-only corpus + writable imported library catalogue
 │   │   │   ├── library_coverage.py   # Per-article vocabulary coverage & next-lesson helpers
 │   │   │   ├── model_registry.py     # Thread-safe hot-reloadable LLM/TTS client registry
@@ -135,7 +137,7 @@ flowchart LR
 │   ├── web/run.py                    # CLI & Uvicorn server entrypoint
 │   └── win/                          # Windows desktop shell (diglota_win/), PyInstaller specs, installer/uninstaller & tests/
 ├── corpus/                           # 172 starter lessons (8 en-es, 6 en-fr, 6 ja-ko, 5 each for en-ja/en-ko/en-de/en-zh/en-it/en-pt/en-ru/en-ar + 112 reverse-to-English, cross-CJK & European)
-├── lexicons/                         # 110 prebuilt offline SQLite lexicons (*.db for all ordered pairs of all 11 built-in profiles)
+├── lexicons/                         # Prebuilt concept-pivot offline SQLite lexicon (pivot.db, ~6.4 MB covering all 110 ordered pairs of all 11 built-in profiles)
 ├── tests/js/                         # Node.js built-in test runner unit tests (*.test.mjs) for UI, extension, and ui_verify.mjs
 ├── assets/                           # Brand SVG sources & README screenshots
 ├── tools/                            # bench_hotpaths.py, build_lexicons.py, lexicon_qa.py, lexicon_seed_ar_vocalized.py, lexicon_seed_concepts.py, lexicon_seed_data.py, lexicon_seed_expansion.py, lexicon_seed_new_langs.py, segment_qa.py, segment_preview.py, ui_verify.mjs, ui_import_test.py, sync_extension_assets.py, build_extension.py, publish.py

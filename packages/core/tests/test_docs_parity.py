@@ -525,7 +525,23 @@ def test_architecture_and_language_docs_cover_pairs_phonetics_and_tools() -> Non
 
 
 def test_serialized_language_payloads_exclude_server_only_fields() -> None:
-    server_only_keys = {"lexicon_rules", "stemmer", "tokenizer", "folder"}
+    server_only_keys = {
+        "lexicon_rules",
+        "stemmer",
+        "tokenizer",
+        "folder",
+        "ipa_transcriber",
+        "pronunciation_noter",
+        "detect_strong_words",
+        "detect_common_words",
+        "detect_elision_prefixes",
+        "detect_diacritic_weights",
+        "detect_exclude_chars",
+        "kokoro_default_voice",
+        "kokoro_voice_prefixes",
+        "tts_sample_sentence",
+        "starter_presets",
+    }
     for profile in BUILTIN_PROFILES:
         payload = profile.to_dict()
         leaked = sorted(server_only_keys & payload.keys())
@@ -535,6 +551,24 @@ def test_serialized_language_payloads_exclude_server_only_fields() -> None:
         for role in ("base", "target"):
             leaked = sorted(server_only_keys & payload[role].keys())
             assert not leaked, f"LanguagePair({pair.id!r}).to_dict()[{role!r}] leaked server-only keys: {leaked}"
+
+
+def test_docs_reflect_pivot_lexicon_database() -> None:
+    stale_phrases = (
+        "lexicons/*.db",
+        "110 prebuilt *.db",
+        "110 prebuilt offline SQLite",
+    )
+    for doc_name, path in (
+        ("README.md", README_PATH),
+        ("docs/ARCHITECTURE.md", ARCH_DOC_PATH),
+        ("docs/DEVELOPMENT.md", DEV_DOC_PATH),
+        (".env.example", ENV_EXAMPLE_PATH),
+    ):
+        text = path.read_text(encoding="utf-8")
+        assert "pivot.db" in text, f"{doc_name} must document lexicons/pivot.db"
+        for stale in stale_phrases:
+            assert stale not in text, f"{doc_name} contains stale per-pair lexicon reference {stale!r}"
 
 
 

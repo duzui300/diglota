@@ -1,10 +1,12 @@
 """Read-only SQLite offline lexicon reader per language pair.
 
 Provides instant, zero-dependency offline dictionary lookups using Python's
-standard library ``sqlite3`` module. Each language pair maps to an optional
-compact SQLite database (e.g. ``lexicons/en-es.db``) opened in read-only URI
-mode (``?mode=ro``) so concurrent requests never lock or mutate files inside
-PyInstaller's ``sys._MEIPASS`` extraction directory.
+standard library ``sqlite3`` module. By default all directed language pairs
+resolve through the shared concept-pivot SQLite database
+(``lexicons/pivot.db``), with optional per-pair override databases
+(e.g. ``lexicons/en-es.db``) taking precedence when present. All databases are
+opened in read-only URI mode (``?mode=ro``) so concurrent requests never lock
+or mutate files inside PyInstaller's ``sys._MEIPASS`` extraction directory.
 
 Lookup order inside a pair lexicon:
 1. Exact folded surface form (``folded``)
