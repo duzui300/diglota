@@ -9,6 +9,8 @@ import { foldForCompare } from './language-tokenize.js';
 
 let glossaryIndex = null;
 let glossaryLoading = null;
+let glossaryGeneration = 0;
+let articleLexiconGeneration = 0;
 const articleLexiconIndex = new Map();
 const articleBaseLexiconIndex = new Map();
 const articleLexiconLoading = new Map();
@@ -101,9 +103,18 @@ function insertBucketRecord(bucket, key, record) {
   bucket[key] = [record, ...prev.filter((item) => item !== record)];
 }
 
-export function invalidateGlossary() {
+export function invalidateDeckGlossary() {
+  glossaryGeneration += 1;
   glossaryIndex = null;
   glossaryLoading = null;
+}
+
+export function invalidateGlossary(options = null) {
+  invalidateDeckGlossary();
+  if (options && typeof options === 'object' && options.scope === 'deck') {
+    return;
+  }
+  articleLexiconGeneration += 1;
   articleLexiconIndex.clear();
   articleBaseLexiconIndex.clear();
   articleLexiconLoading.clear();
@@ -115,14 +126,17 @@ export async function preloadArticleGlossary(slug) {
   if (!cleanSlug) return {};
   if (articleLexiconIndex.has(cleanSlug)) return articleLexiconIndex.get(cleanSlug);
   if (!articleLexiconLoading.has(cleanSlug)) {
+    const gen = articleLexiconGeneration;
     const req = api(`/api/glossary/article/${encodeURIComponent(cleanSlug)}`)
       .then((data) => {
         const entries = (data && data.entries) || {};
         const baseEntries = (data && data.base_entries && typeof data.base_entries === 'object') ? data.base_entries : {};
         const ipa = (data && data.ipa && typeof data.ipa === 'object') ? data.ipa : {};
-        articleLexiconIndex.set(cleanSlug, entries);
-        articleBaseLexiconIndex.set(cleanSlug, baseEntries);
-        articleIpaIndex.set(cleanSlug, ipa);
+        if (gen === articleLexiconGeneration) {
+          articleLexiconIndex.set(cleanSlug, entries);
+          articleBaseLexiconIndex.set(cleanSlug, baseEntries);
+          articleIpaIndex.set(cleanSlug, ipa);
+        }
         return entries;
       })
       .catch((err) => {
@@ -147,10 +161,14 @@ export async function ensureGlossary(slug = null) {
   }
   if (!glossaryIndex) {
     if (!glossaryLoading) {
+      const gen = glossaryGeneration;
       const req = api('/api/glossary')
         .then((data) => {
-          glossaryIndex = (data && data.entries) || {};
-          return glossaryIndex;
+          const entries = (data && data.entries) || {};
+          if (gen === glossaryGeneration) {
+            glossaryIndex = entries;
+          }
+          return entries;
         })
         .catch((err) => {
           logWarn('api', 'Failed to load glossary', err);

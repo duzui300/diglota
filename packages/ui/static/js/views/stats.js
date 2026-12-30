@@ -297,7 +297,13 @@ export async function viewStats() {
         saved = true;
         button.textContent = 'Saved';
         button.classList.add('ghost');
-        emitWordSaved({ term, lemma: button.dataset.saveLookup, stage: 'new' });
+        emitWordSaved({
+          term,
+          lemma: button.dataset.saveLookup,
+          gloss: button.dataset.gloss || null,
+          stage: 'new',
+          source: 'stats',
+        });
         toast(`Saved “${term}”. Deck now holds ${result.total} words.`, 'ok');
         refreshDuePill();
       } catch (err) {
