@@ -447,6 +447,46 @@ def test_fold_text_ascii_fast_path_matches_unicode_nfd_reference():
     assert fold_text(None) == ""  # type: ignore[arg-type]
 
 
+def test_fold_text_preserves_hangul_nfc_and_kana_voicing_marks():
+    import unicodedata
+
+    from app.languages import fold_text
+
+    # Composed Hangul syllables remain NFC and never collide with batchim variants.
+    assert fold_text("가") == "가"
+    assert fold_text("가족") == "가족"
+    assert fold_text("가") in fold_text("가족")
+    for closed in ("강", "감", "각", "간", "갈", "갑"):
+        assert fold_text("가") not in fold_text(closed), closed
+
+    assert fold_text("하") in fold_text("하다")
+    for closed in ("학교", "한국", "할머니", "함께"):
+        assert fold_text("하") not in fold_text(closed), closed
+
+    # Decomposed NFD Hangul input recomposes to NFC.
+    assert fold_text(unicodedata.normalize("NFD", "가족")) == "가족"
+
+    # Hiragana and Katakana dakuten (U+3099) and handakuten (U+309A) are preserved.
+    assert fold_text("か") == "か"
+    assert fold_text("が") == "が"
+    assert fold_text("がき") == "がき"
+    assert fold_text("か") not in fold_text("が")
+    assert fold_text("か") not in fold_text("がき")
+    assert fold_text("が") in fold_text("がき")
+    assert fold_text("は") not in fold_text("ば")
+    assert fold_text("は") not in fold_text("ぱ")
+    assert fold_text("カ") not in fold_text("ガ")
+    assert fold_text("ハ") not in fold_text("パ")
+    assert fold_text("ウ") not in fold_text("ヴ")
+    # Decomposed Kana with combining voicing marks recompose to NFC.
+    assert fold_text("か\u3099き") == "がき"
+    assert fold_text("は\u309a") == "ぱ"
+
+    # Mixed-script strings preserve Hangul/Kana while folding Latin and Cyrillic accents.
+    assert fold_text("가족 — Atención / Café") == "가족 — atencion / cafe"
+    assert fold_text("がき (Ёжик)") == "がき (ежик)"
+
+
 def test_keys_for_and_vocab_deduplicate_stem_calls_and_match_stems():
     from dataclasses import replace
 
