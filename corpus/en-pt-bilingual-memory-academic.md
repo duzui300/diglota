@@ -7,7 +7,7 @@
 - **Language Pair:** en-pt
 - **Register:** academic
 - **Level:** C1
-- **Portuguese:** about 86% (Immersion)
+- **Portuguese:** about 91% (Immersion)
 - **Weave:** Mixed, as it reads best
 
 # How Contextual Reading Builds Bilingual Memory

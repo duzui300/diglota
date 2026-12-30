@@ -6,7 +6,7 @@
 - **Preview:** Local engineers and neighborhood groups in Lisbon, Porto, and Coimbra are linking clean energy projects with green parks to lower electricity bills and protect local grids.
 - **Language Pair:** en-pt
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Portuguese:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

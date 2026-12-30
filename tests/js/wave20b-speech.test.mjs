@@ -539,7 +539,9 @@ describe('Wave 25.2c: speech-reader decomposition & single-source presenter', ()
 
     const inferred = bilingualMod.inferBilingualRuns('I saw hola today', { term: 'hola', pair: EN_ES });
     assert.deepEqual(inferred, [
-      { role: 'target', text: 'I saw hola today' },
+      { role: 'base', text: 'I saw' },
+      { role: 'target', text: 'hola' },
+      { role: 'base', text: 'today' },
     ]);
 
     const enJa = {

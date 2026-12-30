@@ -6,7 +6,7 @@
 - **Preview:** مقال قصير يتأمل كيف تجمع أسواق الأحياء التقليدية بين الطعام الطازج والاقتصاد المحلي ودفء اللقاءات اليومية بين الجيران في المدن الحديثة.
 - **Language Pair:** ar-en
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **English:** about 88% (Immersion)
 - **Weave:** Mixed, as it reads best
 

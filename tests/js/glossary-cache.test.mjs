@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import * as apiModule from '../../packages/ui/static/js/lib/api.js';
 import {
   cacheLocalEntry,
+  cacheSavedWord,
   ensureGlossary,
   invalidateGlossary,
   localEntry,
@@ -41,16 +42,71 @@ function mockJsonResponse(payload) {
 }
 
 describe('lib/api.js transport isolation', () => {
-  it('exports only formatErrorDetail, createApiClient, and api and matches extension vendor verbatim', () => {
+  it('exports only formatErrorDetail, createApiClient, apiBlob, and api and matches extension vendor verbatim', () => {
     assert.deepEqual(
       Object.keys(apiModule).sort(),
-      ['api', 'createApiClient', 'formatErrorDetail'],
+      ['api', 'apiBlob', 'createApiClient', 'formatErrorDetail'],
     );
     const uiApi = fs.readFileSync(path.join(ROOT, 'packages/ui/static/js/lib/api.js'), 'utf8');
     const vendorApi = fs.readFileSync(path.join(ROOT, 'packages/extension/vendor/api.js'), 'utf8');
     assert.equal(vendorApi, uiApi);
     assert.equal(vendorApi.includes('location.hash'), false);
     assert.equal(vendorApi.includes('glossaryIndex'), false);
+  });
+
+  it('apiBlob sends X-Diglota-Request, returns blob + headers, and attaches status/data/requestId on failure', async () => {
+    let seenHeaders = null;
+    const fakeBlob = new Blob(['# Lesson'], { type: 'text/markdown' });
+    const okResult = await apiModule.apiBlob('/api/transfer/export/demo', {
+      fetchImpl: async (_url, init) => {
+        seenHeaders = init.headers;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (name) => (name.toLowerCase() === 'content-disposition' ? 'attachment; filename="demo.md"' : null) },
+          blob: async () => fakeBlob,
+        };
+      },
+    });
+    assert.equal(seenHeaders['X-Diglota-Request'], '1');
+    assert.equal(okResult.blob, fakeBlob);
+    assert.equal(okResult.status, 200);
+    assert.equal(okResult.headers.get('content-disposition'), 'attachment; filename="demo.md"');
+
+    await assert.rejects(
+      () => apiModule.apiBlob('/api/transfer/export/missing', {
+        fetchImpl: async () => ({
+          ok: false,
+          status: 500,
+          headers: { get: (name) => (name.toLowerCase() === 'x-request-id' ? 'req-blob-hdr-1' : null) },
+          text: async () => JSON.stringify({ detail: 'Export failed' }),
+        }),
+      }),
+      (err) => {
+        assert.equal(err.message, 'Export failed');
+        assert.equal(err.status, 500);
+        assert.equal(err.requestId, 'req-blob-hdr-1');
+        assert.deepEqual(err.data, { detail: 'Export failed' });
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () => apiModule.apiBlob('/api/transfer/export/missing', {
+        fetchImpl: async () => ({
+          ok: false,
+          status: 422,
+          headers: { get: (name) => (name.toLowerCase() === 'x-request-id' ? 'req-blob-hdr-2' : null) },
+          text: async () => JSON.stringify({ detail: [{ loc: ['path', 'slug'], msg: 'invalid slug' }], request_id: 'req-blob-body-2' }),
+        }),
+      }),
+      (err) => {
+        assert.equal(err.message, 'slug: invalid slug');
+        assert.equal(err.status, 422);
+        assert.equal(err.requestId, 'req-blob-body-2');
+        return true;
+      },
+    );
   });
 });
 
@@ -183,5 +239,87 @@ describe('lib/glossary-cache.js foldForCompare normalization and cross-pair isol
     assert.equal(preserved?.pos, 'noun');
     assert.equal(preserved?.ipa, '/tʁavaj/');
     assert.equal(preserved?.pronunciation_note, undefined);
+  });
+
+  it('deduplicates equivalent bucket records and incrementally caches saved words without refetches', async () => {
+    let deckFetches = 0;
+    let articleFetches = 0;
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      if (s === '/api/glossary') {
+        deckFetches += 1;
+        return mockJsonResponse({
+          entries: {
+            'w:casa': [{ term: 'casa', lemma: 'casa', gloss: 'house', source: 'your deck' }],
+          },
+        });
+      }
+      if (s === '/api/glossary/article/es-story') {
+        articleFetches += 1;
+        return mockJsonResponse({
+          entries: {
+            'w:gato': [{ term: 'gato', lemma: 'gato', gloss: 'cat', source: 'lexicon' }],
+          },
+          base_entries: {
+            'w:cat': [{ term: 'cat', gloss: 'gato', source: 'lexicon' }],
+          },
+          ipa: {
+            'w:gato': '/ˈɡato/',
+          },
+        });
+      }
+      return mockJsonResponse({ entries: {} });
+    };
+
+    const glossary = await ensureGlossary('es-story');
+    assert.equal(deckFetches, 1);
+    assert.equal(articleFetches, 1);
+
+    // Repeated cacheSavedWord calls for the same word update incrementally without stacking duplicates
+    assert.equal(cacheSavedWord({
+      term: 'hablaba',
+      word: 'hablaba',
+      lemma: 'hablar',
+      slug: 'es-story',
+      pair: EN_ES,
+      entry: { term: 'hablaba', lemma: 'hablar', gloss: 'was speaking', pos: 'verb', source: 'your deck' },
+    }), true);
+    assert.equal(cacheSavedWord({
+      term: 'hablaba',
+      word: 'hablaba',
+      lemma: 'hablar',
+      slug: 'es-story',
+      pair: EN_ES,
+      entry: { term: 'hablaba', lemma: 'hablar', gloss: 'used to speak', pos: 'verb', source: 'your deck' },
+    }), true);
+
+    assert.equal(glossary['w:hablaba'].length, 1, 'Repeated equivalent inserts must deduplicate bucket records');
+    assert.equal(localEntry('hablaba', 'es-story')?.gloss, 'used to speak');
+    assert.equal(localEntry('hablar', 'es-story')?.gloss, 'used to speak');
+
+    // Cross-pair save stays in article lexicon without polluting active deck glossary
+    assert.equal(cacheSavedWord({
+      term: 'maison',
+      word: 'maison',
+      lemma: 'maison',
+      slug: 'fr-story',
+      pair: EN_FR,
+      gloss: 'house',
+    }), true);
+    assert.equal(localEntry('maison', 'fr-story', { pair: EN_FR })?.gloss, 'house');
+    assert.equal(localEntry('maison', 'es-story', { pair: EN_ES }), null);
+
+    // Missing detail returns false
+    assert.equal(cacheSavedWord(null), false);
+    assert.equal(cacheSavedWord({}), false);
+
+    // All existing caches stay intact and ensureGlossary triggers zero additional fetches
+    await ensureGlossary('es-story');
+    assert.equal(deckFetches, 1);
+    assert.equal(articleFetches, 1);
+    assert.equal(localEntry('casa', 'es-story')?.gloss, 'house');
+    assert.equal(localEntry('gato', 'es-story')?.gloss, 'cat');
+    assert.equal(localEntry('cat', 'es-story', { role: 'base' })?.gloss, 'gato');
+    assert.equal(localIpa('gato', 'es-story'), '/ˈɡato/');
   });
 });

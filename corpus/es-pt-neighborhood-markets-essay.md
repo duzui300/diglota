@@ -6,7 +6,7 @@
 - **Preview:** Un ensayo en alta inmersión portuguesa sobre cómo los mercados semanales fortalecen la confianza local, conservan el ritmo de las estaciones y conectan a distintas generaciones.
 - **Language Pair:** es-pt
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Portuguese:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

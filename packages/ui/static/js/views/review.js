@@ -9,10 +9,11 @@ import { cancelSpeech, speak, speakBilingualText } from '../lib/speech.js';
 import {
   baseTextAttrs, blankOut, dictionaryForm, setContextTextAttrs, targetName, targetTextAttrs,
 } from '../lib/language.js';
+import { buildInlineAidData } from '../lib/inline-aid.js';
 import { hasOpenOverlay } from '../lib/focus.js';
 import {
   buildCardStageHtml, cardAidsAnswerHtml, formatDuration, normalizeReviewAidMode,
-  reviewEmptyHtml, reviewGradesHtml, reviewShellHtml, reviewSummaryHtml,
+  renderClozeSentenceHtml, reviewEmptyHtml, reviewGradesHtml, reviewShellHtml, reviewSummaryHtml,
 } from './study-tabs.js';
 import { evaluateProduceAnswer, normalizeProduceAnswer } from './review/produce-grading.js';
 import {
@@ -201,7 +202,10 @@ export async function viewReview() {
     reviewAidMode = normalizeReviewAidMode(button.dataset.aidMode);
     store.set('reviewAidMode', reviewAidMode);
     syncToggleGroup($$('[data-aid-mode]', view), (b) => b.dataset.aidMode === reviewAidMode);
-    if (!session.revealed && reviewMode !== 'produce' && session.phase === 'idle') renderCard();
+    if (!session.revealed && session.phase === 'idle') {
+      if (reviewMode === 'produce') syncProduceAidMode();
+      else renderCard();
+    }
   }));
   $('#review-auto-audio').addEventListener('change', (event) => {
     reviewAutoAudio = event.target.checked;
@@ -251,26 +255,24 @@ function renderSummary(stage, { generation = renderGeneration, focusPrimary = fa
 
   paintSummary(metrics.remaining, { shouldFocus: focusPrimary });
   updateHeaderControls();
-  if (!session.practice) {
-    refreshDuePill().then((status) => {
-      if (generation !== renderGeneration || !status) return;
-      const liveRemaining = remainingDueCount(status);
-      if (liveRemaining === metrics.remaining) return;
-      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-      const activeInStage = Boolean(activeEl && typeof stage.contains === 'function' && stage.contains(activeEl));
-      const activeId = activeInStage ? (activeEl.id || '') : '';
-      const activeHear = activeInStage ? (activeEl.dataset?.hear || '') : '';
-      paintSummary(liveRemaining, { shouldFocus: false });
-      if (activeInStage) {
-        const sameEl = (activeId && $(`#${activeId}`, stage))
-          || (activeHear && $$('[data-hear]', stage).find((btn) => btn.dataset?.hear === activeHear))
-          || $('#review-continue', stage)
-          || $('#review-practice-missed', stage)
-          || $('.review-summary a, .review-summary button', stage);
-        if (sameEl && typeof sameEl.focus === 'function') sameEl.focus();
-      }
-    });
-  }
+  refreshDuePill().then((status) => {
+    if (generation !== renderGeneration || !status) return;
+    const liveRemaining = remainingDueCount(status);
+    if (liveRemaining === metrics.remaining) return;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeInStage = Boolean(activeEl && typeof stage.contains === 'function' && stage.contains(activeEl));
+    const activeId = activeInStage ? (activeEl.id || '') : '';
+    const activeHear = activeInStage ? (activeEl.dataset?.hear || '') : '';
+    paintSummary(liveRemaining, { shouldFocus: false });
+    if (activeInStage) {
+      const sameEl = (activeId && $(`#${activeId}`, stage))
+        || (activeHear && $$('[data-hear]', stage).find((btn) => btn.dataset?.hear === activeHear))
+        || $('#review-continue', stage)
+        || $('#review-practice-missed', stage)
+        || $('.review-summary a, .review-summary button', stage);
+      if (sameEl && typeof sameEl.focus === 'function') sameEl.focus();
+    }
+  });
 }
 
 function insertAtCursor(input, text) {
@@ -302,7 +304,8 @@ function upgradeClozeFromTutor(card, generation) {
     activeProduceCloze = { sentence: res.sentence, surface };
     host.className = 'cloze-sentence';
     setContextTextAttrs(host);
-    host.innerHTML = escapeHtml(res.sentence).replace('_____', '<span class="blank">_____</span>');
+    host.innerHTML = renderClozeSentenceHtml(res.sentence);
+    syncProduceAidMode();
   }).catch((err) => {
     logWarn('review', 'Failed to upgrade cloze prompt from tutor', err);
   });
@@ -331,25 +334,63 @@ function wireProduceInteractions(stage, card, { blank, generation }) {
   if (!blank && card.context) upgradeClozeFromTutor(card, generation);
 }
 
+function wireAidHintButton() {
+  const hintBtn = $('#card-aid-hint-btn');
+  if (!hintBtn) return;
+  const hintBox = $('#card-aid-hint');
+  hintBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const face = $('#card-face');
+    const currentlyOpen = hintBox ? !hintBox.hidden : face?.dataset?.reviewAidHint === 'open';
+    const showing = !currentlyOpen;
+    if (hintBox) hintBox.hidden = !showing;
+    if (face?.dataset) face.dataset.reviewAidHint = showing ? 'open' : 'closed';
+    hintBtn.setAttribute('aria-expanded', String(showing));
+    hintBtn.textContent = showing ? 'Hide reading hint' : 'Show reading hint';
+  });
+}
+
+function syncProduceAidMode() {
+  const face = $('#card-face');
+  if (!face || session.revealed) return;
+  if (face.dataset) {
+    face.dataset.reviewAidMode = reviewAidMode;
+    face.dataset.reviewAidHint = 'closed';
+  }
+  const existingWrap = typeof face.querySelector === 'function' ? $('.card-aid-hint-wrap', face) : null;
+  const sentence = activeProduceCloze?.sentence || '';
+  const needsHintBtn = reviewAidMode === 'hint' && Boolean(sentence && buildInlineAidData(sentence));
+  if (needsHintBtn) {
+    if (!existingWrap) {
+      const promptRow = typeof face.querySelector === 'function' ? $('.produce-context-row', face) : null;
+      if (promptRow && typeof promptRow.insertAdjacentHTML === 'function') {
+        promptRow.insertAdjacentHTML(
+          'afterend',
+          '<div class="card-aid-hint-wrap"><button type="button" class="btn ghost xs card-aid-hint-btn" id="card-aid-hint-btn" aria-expanded="false">Show reading hint</button></div>',
+        );
+        wireAidHintButton();
+      }
+    } else {
+      const hintBtn = typeof existingWrap.querySelector === 'function' ? $('#card-aid-hint-btn', existingWrap) : null;
+      if (hintBtn) {
+        hintBtn.setAttribute('aria-expanded', 'false');
+        hintBtn.textContent = 'Show reading hint';
+      }
+    }
+  } else if (existingWrap && typeof existingWrap.remove === 'function') {
+    existingWrap.remove();
+  }
+}
+
 function wireCardInteractions(stage, card, { isProduce, blank, generation, focusPrimary, passiveAutoAudio = false }) {
   $('#card-hear').addEventListener('click', (event) => { event.stopPropagation(); speak(card.term, 'target'); });
   if (card.context) {
     $('#card-context-hear')?.addEventListener('click', (event) => {
       event.stopPropagation();
-      speakBilingualText(card.context, { runs: card.context_runs, term: card.term });
+      speakBilingualText(card.context, { runs: card.context_runs, term: card.term, lemma: card.lemma });
     });
   }
-  const hintBtn = $('#card-aid-hint-btn');
-  const hintBox = $('#card-aid-hint');
-  if (hintBtn && hintBox) {
-    hintBtn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      const showing = hintBox.hidden;
-      hintBox.hidden = !showing;
-      hintBtn.setAttribute('aria-expanded', String(showing));
-      hintBtn.textContent = showing ? 'Hide reading hint' : 'Show reading hint';
-    });
-  }
+  wireAidHintButton();
   const revealBtn = $('#review-reveal');
   revealBtn?.addEventListener('click', (event) => {
     event.stopPropagation();
@@ -413,6 +454,8 @@ function lockProduceControls() {
 
 function renderProduceAnswer(card, { matchHtml = '', typedAnswer = '' } = {}) {
   session.revealed = true;
+  const face = $('#card-face');
+  if (face?.dataset) face.dataset.reviewRevealed = 'true';
   const promptHost = $('#produce-prompt');
   if (promptHost && activeProduceCloze?.sentence?.includes('_____')) {
     const filled = activeProduceCloze.surface
@@ -420,10 +463,7 @@ function renderProduceAnswer(card, { matchHtml = '', typedAnswer = '' } = {}) {
       || card.term
       || '';
     if (filled) {
-      promptHost.innerHTML = escapeHtml(activeProduceCloze.sentence).replace(
-        '_____',
-        () => `<span class="blank is-filled">${escapeHtml(filled)}</span>`,
-      );
+      promptHost.innerHTML = renderClozeSentenceHtml(activeProduceCloze.sentence, filled);
     }
   }
   const contextHearBtn = $('#card-context-hear');
@@ -499,7 +539,9 @@ export function revealCard() {
     return;
   }
   session.revealed = true;
-  $('#card-face')?.classList.remove('is-clickable');
+  const face = $('#card-face');
+  face?.classList.remove('is-clickable');
+  if (face?.dataset) face.dataset.reviewRevealed = 'true';
   $('.card-reveal-wrap')?.remove();
   $('#card-answer').innerHTML = `<div class="answer">
     <div class="gloss" ${baseTextAttrs()}>${escapeHtml(card.gloss || 'no gloss')}</div>

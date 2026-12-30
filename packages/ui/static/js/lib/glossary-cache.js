@@ -9,6 +9,8 @@ import { foldForCompare } from './language-tokenize.js';
 
 let glossaryIndex = null;
 let glossaryLoading = null;
+let glossaryGeneration = 0;
+let articleLexiconGeneration = 0;
 const articleLexiconIndex = new Map();
 const articleBaseLexiconIndex = new Map();
 const articleLexiconLoading = new Map();
@@ -96,14 +98,32 @@ function buildCacheRecord(term, entry, slug, sameSurface, existing) {
   };
 }
 
-function insertBucketRecord(bucket, key, record) {
-  const prev = Array.isArray(bucket[key]) ? bucket[key] : [];
-  bucket[key] = [record, ...prev.filter((item) => item !== record)];
+function isEquivalentRecord(existing, incoming) {
+  if (existing === incoming) return true;
+  if (!existing || !incoming || typeof existing !== 'object' || typeof incoming !== 'object') return false;
+  return (existing.article || '') === (incoming.article || '')
+    && (existing.source || '') === (incoming.source || '')
+    && (existing.term || '') === (incoming.term || '')
+    && (existing.lemma || '') === (incoming.lemma || '');
 }
 
-export function invalidateGlossary() {
+function insertBucketRecord(bucket, key, record) {
+  const prev = Array.isArray(bucket[key]) ? bucket[key] : [];
+  bucket[key] = [record, ...prev.filter((item) => !isEquivalentRecord(item, record))];
+}
+
+export function invalidateDeckGlossary() {
+  glossaryGeneration += 1;
   glossaryIndex = null;
   glossaryLoading = null;
+}
+
+export function invalidateGlossary(options = null) {
+  invalidateDeckGlossary();
+  if (options && typeof options === 'object' && options.scope === 'deck') {
+    return;
+  }
+  articleLexiconGeneration += 1;
   articleLexiconIndex.clear();
   articleBaseLexiconIndex.clear();
   articleLexiconLoading.clear();
@@ -115,14 +135,17 @@ export async function preloadArticleGlossary(slug) {
   if (!cleanSlug) return {};
   if (articleLexiconIndex.has(cleanSlug)) return articleLexiconIndex.get(cleanSlug);
   if (!articleLexiconLoading.has(cleanSlug)) {
+    const gen = articleLexiconGeneration;
     const req = api(`/api/glossary/article/${encodeURIComponent(cleanSlug)}`)
       .then((data) => {
         const entries = (data && data.entries) || {};
         const baseEntries = (data && data.base_entries && typeof data.base_entries === 'object') ? data.base_entries : {};
         const ipa = (data && data.ipa && typeof data.ipa === 'object') ? data.ipa : {};
-        articleLexiconIndex.set(cleanSlug, entries);
-        articleBaseLexiconIndex.set(cleanSlug, baseEntries);
-        articleIpaIndex.set(cleanSlug, ipa);
+        if (gen === articleLexiconGeneration) {
+          articleLexiconIndex.set(cleanSlug, entries);
+          articleBaseLexiconIndex.set(cleanSlug, baseEntries);
+          articleIpaIndex.set(cleanSlug, ipa);
+        }
         return entries;
       })
       .catch((err) => {
@@ -147,10 +170,14 @@ export async function ensureGlossary(slug = null) {
   }
   if (!glossaryIndex) {
     if (!glossaryLoading) {
+      const gen = glossaryGeneration;
       const req = api('/api/glossary')
         .then((data) => {
-          glossaryIndex = (data && data.entries) || {};
-          return glossaryIndex;
+          const entries = (data && data.entries) || {};
+          if (gen === glossaryGeneration) {
+            glossaryIndex = entries;
+          }
+          return entries;
         })
         .catch((err) => {
           logWarn('api', 'Failed to load glossary', err);
@@ -196,6 +223,58 @@ export function cacheLocalEntry(term, entry, slug = null, options = null) {
   if (!skipGlobalGlossary && glossaryIndex) {
     insertBucketRecord(glossaryIndex, key, record);
   }
+}
+
+function buildSavedEntryMeta(detail) {
+  if (detail.entry && typeof detail.entry === 'object') {
+    return { ...detail.entry, source: detail.entry.source || 'your deck' };
+  }
+  const term = detail.term || detail.word || detail.lemma || '';
+  if (!term) return null;
+  return {
+    term,
+    lemma: detail.lemma || term,
+    ...(detail.gloss ? { gloss: detail.gloss } : {}),
+    ...(detail.pos ? { pos: detail.pos } : {}),
+    ...(detail.reading ? { reading: detail.reading } : {}),
+    ...(detail.hanja ? { hanja: detail.hanja } : {}),
+    ...(detail.ipa ? { ipa: detail.ipa } : {}),
+    ...(detail.pronunciation_note ? { pronunciation_note: detail.pronunciation_note } : {}),
+    source: 'your deck',
+  };
+}
+
+export function cacheSavedWord(detail) {
+  if (!detail || typeof detail !== 'object') return false;
+  const entryMeta = buildSavedEntryMeta(detail);
+  if (!entryMeta) return false;
+  const slug = detail.slug || detail.article_slug || null;
+  const pair = detail.pair || null;
+  const resolvedPair = resolvePairForCache(pair);
+  const cacheOpts = pair ? { pair } : null;
+  const term = detail.term || entryMeta.display || entryMeta.term || '';
+  const word = detail.word || '';
+  const lemma = detail.lemma || entryMeta.lemma || '';
+  const surfaceRef = entryMeta.display || entryMeta.term || term || word || lemma;
+  const surfaceKey = surfaceRef ? foldForCompare(surfaceRef, resolvedPair) : '';
+  const cachedKeys = new Set();
+
+  for (const form of [term, word].filter(Boolean)) {
+    const formKey = foldForCompare(form, resolvedPair);
+    if (!formKey || cachedKeys.has(formKey)) continue;
+    if (!surfaceKey || formKey === surfaceKey) {
+      cacheLocalEntry(form, entryMeta, slug, cacheOpts);
+      cachedKeys.add(formKey);
+    }
+  }
+  if (lemma) {
+    const lemmaKey = foldForCompare(lemma, resolvedPair);
+    if (lemmaKey && !cachedKeys.has(lemmaKey)) {
+      cacheLocalEntry(lemma, entryMeta, slug, cacheOpts);
+      cachedKeys.add(lemmaKey);
+    }
+  }
+  return cachedKeys.size > 0;
 }
 
 export function localEntry(term, slug, options = null) {

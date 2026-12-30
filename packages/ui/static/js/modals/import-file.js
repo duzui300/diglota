@@ -2,6 +2,7 @@ import { $, announce, clearFieldError, escapeHtml } from '../lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
 import { getLanguagePair } from '../lib/language.js';
@@ -58,6 +59,7 @@ export async function doOfflineDiglotImport(
     emitLibraryChanged();
     location.hash = `#/read/${encodeURIComponent(res.slug)}`;
   } catch (err) {
+    logWarn('import-file', 'Failed to import shared lesson file', err, lessonPairId ? { pair: lessonPairId } : null);
     for (const item of buttons) setAriaDisabled(item, false, { busy: false });
     btn.textContent = orig;
     toast(err.message, 'err');
@@ -126,6 +128,7 @@ async function renderDiglotCallout(
     });
   } catch (err) {
     if (err?.name === 'AbortError' || !isCurrent()) return;
+    logWarn('import-file', 'Failed to inspect shared lesson file', err);
     inspectedShare = null;
   }
   if (!isCurrent()) return;
@@ -223,8 +226,12 @@ function selectChapterFromState(state, idx, els, resetSubmitButton) {
   resetSubmitButton();
 }
 
-function resetExtractionState(state, els, chosen, { applyImportMode, resetSubmitButton }) {
-  applyImportMode('file');
+function resetExtractionState(state, els, chosen, { applyImportMode, switchImportMode, resetSubmitButton }) {
+  if (typeof switchImportMode === 'function') {
+    switchImportMode('file');
+  } else {
+    applyImportMode?.('file');
+  }
   clearFieldError(els.dropzone, els.fileError);
   clearFieldError(els.chapterSelect, els.fileError);
   ensureChapterDescribedBy(els.chapterSelect, els.chapterPreview);
@@ -280,6 +287,7 @@ async function applyExtractedDocument(data, chosen, state, els, { resetSubmitBut
 
 function handleFileExtractionError(err, els, isCurrent) {
   if (err?.name === 'AbortError' || !isCurrent()) return;
+  logWarn('import-file', 'Failed to extract local file', err);
   if (els.fileStatus) {
     els.fileStatus.setAttribute?.('aria-live', 'off');
     els.fileStatus.innerHTML = `<span style="color:var(--bad)">${escapeHtml(err.message)}</span>`;
@@ -287,10 +295,10 @@ function handleFileExtractionError(err, els, isCurrent) {
   toast(err.message, 'err');
 }
 
-async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById }) {
+async function extractLocalFile(chosen, state, els, { applyImportMode, switchImportMode, resetSubmitButton, findPairById }) {
   if (!chosen) return;
   const { controller, isCurrent } = startExtractionRequest(state);
-  resetExtractionState(state, els, chosen, { applyImportMode, resetSubmitButton });
+  resetExtractionState(state, els, chosen, { applyImportMode, switchImportMode, resetSubmitButton });
   try {
     const content_base64 = arrayBufferToBase64(await chosen.arrayBuffer());
     if (!isCurrent()) return;
@@ -329,7 +337,7 @@ function wireDropzoneControls(els, onFile) {
   wireDragAndDrop(els.dropzone, els.form, onFile);
 }
 
-export function createFileImportController({ applyImportMode, resetSubmitButton, findPairById }) {
+export function createFileImportController({ applyImportMode, switchImportMode = null, resetSubmitButton, findPairById }) {
   const els = {
     dropzone: $('#import-dropzone'),
     fileInput: $('#import-file-input'),
@@ -352,7 +360,12 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     fileSeq: 0,
     abortController: null,
   };
-  const onFile = (chosen) => extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById });
+  const onFile = (chosen) => extractLocalFile(chosen, state, els, {
+    applyImportMode,
+    switchImportMode,
+    resetSubmitButton,
+    findPairById,
+  });
 
   if (els.chapterSelect) {
     els.chapterSelect.addEventListener('change', () => {

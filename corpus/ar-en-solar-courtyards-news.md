@@ -6,7 +6,7 @@
 - **Preview:** يربط المهندسون المحليون ومجموعات الأحياء بين مشاريع الطاقة النظيفة والحدائق الخضراء لخفض تكاليف الكهرباء وحماية شوارع المدينة في الصيف.
 - **Language Pair:** ar-en
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **English:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

@@ -382,7 +382,7 @@ describe('Arabic LTR readings, bidi markup, and native TTS samples', () => {
       { isProduce: false, blank: null, langLabel: 'Arabic', index: 0, total: 1 },
     );
     assert.ok(stageHtml.includes('class="context" dir="auto"'));
-    assert.ok(highlightIn('I read كِتَاب yesterday.', 'كِتَاب').includes('<bdi><b>كِتَاب</b></bdi>'));
+    assert.ok(highlightIn('I read كِتَاب yesterday.', 'كِتَاب').includes(`<bdi><b>${renderInlineAidHtml('كِتَاب', EN_AR)}</b></bdi>`));
 
     assert.ok(cardsShellHtml({ dueCount: 1, savedCount: 1, query: '' }).includes('id="cards-search" dir="auto"'));
     assert.ok(reviewSummaryHtml({
@@ -436,7 +436,7 @@ describe('Arabic LTR readings, bidi markup, and native TTS samples', () => {
     assert.ok(!emptyHtml.includes('text-align:left'));
 
     const jobHtml = renderJobCardHtml({ id: 'j1', title: 'مقال عربي', status: 'done', elapsed: 10 });
-    assert.ok(jobHtml.includes('<span class="job-title" dir="auto" title="مقال عربي"><bdi>مقال عربي</bdi></span>'));
+    assert.ok(jobHtml.includes('<h3 class="job-title" dir="auto"><bdi>مقال عربي</bdi></h3>'));
 
     assert.equal(weaveExampleHtml('Read **كِتَاب** (*book*)', 'ar'), 'Read <bdi><strong lang="ar">كِتَاب</strong></bdi> (<em>book</em>)');
   });

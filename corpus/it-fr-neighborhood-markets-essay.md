@@ -6,7 +6,7 @@
 - **Preview:** Un saggio in alta immersione francese su come i mercati settimanali rafforzano la fiducia locale, custodiscono il ritmo delle stagioni e uniscono generazioni diverse.
 - **Language Pair:** it-fr
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **French:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

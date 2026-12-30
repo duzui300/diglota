@@ -1,4 +1,5 @@
 import { $, announce } from '../lib/dom.js';
+import { logWarn } from '../lib/diag.js';
 import { bindOverlayFocus, restoreFocus, saveFocus } from '../lib/focus.js';
 import { createFrameScheduler, streamSse } from '../lib/sse.js';
 
@@ -188,7 +189,17 @@ export function setLookupPanel(term, sub, bodyHtml) {
   if (pop && !pop.hidden && popoverAnchor) placePopover(pop, popoverAnchor);
 }
 
-export async function runPopoverStream({ url, body, anchor, onFrame, onFinish, onFail }) {
+export async function runPopoverStream({
+  url,
+  body,
+  anchor,
+  onFrame,
+  onFinish,
+  onFail,
+  diagScope = 'popover',
+  diagMessage = 'Popover stream failed',
+  diagMeta = null,
+}) {
   const controller = startStreamController();
   let acc = '';
   const scheduler = createFrameScheduler(() => {
@@ -214,6 +225,7 @@ export async function runPopoverStream({ url, body, anchor, onFrame, onFinish, o
   } catch (err) {
     scheduler.cancel();
     if (err?.name === 'AbortError' || popoverAnchor !== anchor) return;
+    logWarn(diagScope, diagMessage, err, diagMeta);
     onFail(err);
   } finally {
     scheduler.cancel();

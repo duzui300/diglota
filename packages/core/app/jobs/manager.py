@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from ..logging_setup import get_request_id, reset_request_id, set_request_id
+from ..logging_setup import get_request_id, redact_log_text, reset_request_id, set_request_id
 from .events import JobEventBroker
 from .models import (
     CANCELLED,
@@ -78,16 +78,18 @@ class JobManager:
         *,
         persistence: JobPersistence | None = None,
         events: JobEventBroker | None = None,
+        redactor: Callable[[str], str] | None = None,
     ) -> None:
         self._jobs: dict[str, Job] = {}
         self._order: list[str] = []
         self._lock = threading.RLock()
         self._queue: queue.Queue[str] = queue.Queue()
         self._work: dict[str, Callable[[JobContext], Any]] = {}
+        self._redactor = redactor
         self._persistence = (
             persistence
             if persistence is not None
-            else JobPersistence(store, history_limit=HISTORY_LIMIT)
+            else JobPersistence(store, history_limit=HISTORY_LIMIT, redactor=redactor)
         )
         self._events = events if events is not None else JobEventBroker()
         self._stopping = False
@@ -112,6 +114,11 @@ class JobManager:
     def _persist(self, job: Job, **overrides: Any) -> None:
         """Write a job's state, with any overrides applied to the record."""
         self._persistence.save(job, **overrides)
+
+    def _redact_text(self, text: str) -> str:
+        if self._redactor is not None:
+            return str(self._redactor(text))
+        return redact_log_text(text)
 
     # -- submission ------------------------------------------------------- #
 
@@ -205,18 +212,35 @@ class JobManager:
                 except JobCancelled:
                     self._finish(job, CANCELLED, error="cancelled")
                 except Exception as exc:
-                    log.exception("background job %s (%s: %s) failed", job.id, job.kind, job.title)
-                    self._finish(
-                        job,
-                        FAILED,
-                        error=f"{type(exc).__name__}: {exc}",
-                        error_code=getattr(exc, "code", None),
-                        status_code=getattr(exc, "status_code", None),
-                        retryable=bool(getattr(exc, "retryable", False)),
-                        suggest_extension=bool(getattr(exc, "suggest_extension", False)),
-                    )
+                    self._handle_job_failure(job, exc)
             finally:
                 reset_request_id(rid_token)
+
+    def _handle_job_failure(self, job: Job, exc: Exception) -> None:
+        raw_error = f"{type(exc).__name__}: {exc}"
+        safe_error = self._redact_text(raw_error)
+        clean_chain = exc.__cause__ is None and (exc.__context__ is None or exc.__suppress_context__)
+        safe_exc: BaseException = (
+            exc
+            if safe_error == raw_error and clean_chain
+            else RuntimeError(safe_error).with_traceback(exc.__traceback__)
+        )
+        log.error(
+            "background job %s (%s: %s) failed",
+            job.id,
+            job.kind,
+            job.title,
+            exc_info=safe_exc,
+        )
+        self._finish(
+            job,
+            FAILED,
+            error=safe_error,
+            error_code=getattr(exc, "code", None),
+            status_code=getattr(exc, "status_code", None),
+            retryable=bool(getattr(exc, "retryable", False)),
+            suggest_extension=bool(getattr(exc, "suggest_extension", False)),
+        )
 
     def _finish(
         self,

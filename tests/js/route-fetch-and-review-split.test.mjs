@@ -437,7 +437,7 @@ describe('views/review/session-state.js (pure, zero DOM stubs)', () => {
     assert.equal(getCurrentCard(s)._relearning, true);
   });
 
-  it('supports practice missed sessions with zero remaining count and local undo', () => {
+  it('supports practice missed sessions with live remaining count and local undo', () => {
     const practice = createPracticeMissedSession([{ card_id: 7, term: 'siete' }], { startedAt: 500 });
     assert.equal(practice.practice, true);
     assert.equal(practice.queue[0]._relearning, true);
@@ -449,8 +449,12 @@ describe('views/review/session-state.js (pure, zero DOM stubs)', () => {
 
     const metrics = buildSummaryMetrics(practice, { now: 1500, status: { due: 10, new_ready: 5 } });
     assert.equal(metrics.practice, true);
-    assert.equal(metrics.remaining, 0);
+    assert.equal(metrics.remaining, 15);
     assert.equal(metrics.accuracy, 100);
+
+    const emptyMetrics = buildSummaryMetrics(practice, { now: 1500, status: { due: 0, new_ready: 0 } });
+    assert.equal(emptyMetrics.practice, true);
+    assert.equal(emptyMetrics.remaining, 0);
 
     applyUndoTransition(practice, practice.lastAction);
     assert.equal(practice.index, 0);

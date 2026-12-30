@@ -47,6 +47,7 @@
   }
   .field { margin-bottom: 12px; }
   .field label,
+  .card > .field-label,
   .field .field-label {
     display: block;
     font-size: 12.5px;
@@ -86,7 +87,7 @@
     font-weight: 560;
     cursor: pointer;
   }
-  .btn:hover { border-color: var(--ink-3); }
+  .btn:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--ink-3); }
   .btn:focus-visible {
     outline: 2px solid var(--focus-line);
     outline-offset: 2px;
@@ -96,7 +97,7 @@
     border-color: var(--accent);
     color: var(--accent-on);
   }
-  .btn.primary:hover { background: var(--accent-ink); border-color: var(--accent-ink); }
+  .btn.primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-ink); border-color: var(--accent-ink); }
   .status {
     margin-top: 10px;
     font-size: 12.5px;
@@ -151,7 +152,8 @@
     </header>
 
     <main>
-      <section class="card">
+      <section class="card" aria-labelledby="server-url-heading">
+        <h2 class="field-label" id="server-url-heading">Server URL</h2>
         <form id="server-form" novalidate>
           <div class="field">
             <label for="server-url">Local Diglota server URL (optional)</label>

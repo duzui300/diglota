@@ -10,9 +10,68 @@ import { registeredReadingAidIds } from '../lib/language.js';
 
 const AID_ADAPTIVE_CLASS_RE = /^aid-([a-z0-9_-]+)-adaptive$/i;
 const AID_CLASS_RE = /^aid-([a-z0-9_-]+)$/i;
+const SAFE_AID_ID_RE = /^[a-z0-9_-]+$/i;
+const READING_AID_STYLE_ID = 'diglota-reading-aid-rules';
 const NON_AID_ID_CLASSES = new Set(['peek', 'inline', 'inline-full', 'inline-bare']);
 const proseAdaptiveRubyState = new WeakMap();
 const proseAdaptiveGlossState = new WeakMap();
+
+export function buildReadingAidVisibilityCss(aidIds = []) {
+  const unique = [...new Set(
+    (aidIds || [])
+      .map((id) => String(id || '').trim().toLowerCase())
+      .filter((id) => SAFE_AID_ID_RE.test(id)),
+  )].sort();
+  if (!unique.length) return '';
+  const offSelectors = [];
+  const adaptiveHideSelectors = [];
+  const adaptiveRevealSelectors = [];
+  for (const id of unique) {
+    offSelectors.push(
+      `body[data-aid-${id}="off"] ruby.aid-${id} > rt`,
+      `body[data-aid-${id}="off"] .reading-aid.aid-${id}`,
+      `body[data-aid-${id}="off"] .popover-aid.aid-${id}`,
+      `body[data-aid-${id}="off"] .deck-aid.aid-${id}`,
+    );
+    adaptiveHideSelectors.push(
+      `body[data-aid-${id}="adaptive"] .w.stage-mature ruby.aid-${id} > rt`,
+      `body[data-aid-${id}="adaptive"] .en ruby.aid-${id} > rt`,
+    );
+    adaptiveRevealSelectors.push(
+      `body[data-aid-${id}="adaptive"] .w.stage-mature:hover ruby.aid-${id} > rt`,
+      `body[data-aid-${id}="adaptive"] .w.stage-mature:focus-visible ruby.aid-${id} > rt`,
+      `body[data-aid-${id}="adaptive"] .w.stage-mature.aid-peek ruby.aid-${id} > rt`,
+      `body[data-aid-${id}="adaptive"] .en ruby.aid-${id}:hover > rt`,
+      `body[data-aid-${id}="adaptive"] .en ruby.aid-${id}:focus-visible > rt`,
+      `body[data-aid-${id}="adaptive"] .en ruby.aid-${id}.aid-peek > rt`,
+      `body[data-aid-${id}="adaptive"] .en ruby:hover ruby.aid-${id} > rt`,
+      `body[data-aid-${id}="adaptive"] .en ruby:focus-visible ruby.aid-${id} > rt`,
+      `body[data-aid-${id}="adaptive"] .en ruby.aid-peek ruby.aid-${id} > rt`,
+    );
+  }
+  return [
+    `${offSelectors.join(',\n')} { display: none; }`,
+    `${adaptiveHideSelectors.join(',\n')} { opacity: 0; transition: opacity .15s ease; }`,
+    `${adaptiveRevealSelectors.join(',\n')} { opacity: 1; }`,
+  ].join('\n');
+}
+
+export function syncReadingAidStylesheet(aidIds = []) {
+  if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') return;
+  const css = buildReadingAidVisibilityCss(aidIds);
+  let styleEl = typeof document.getElementById === 'function'
+    ? document.getElementById(READING_AID_STYLE_ID)
+    : null;
+  if (!styleEl) {
+    if (!css) return;
+    styleEl = document.createElement('style');
+    styleEl.id = READING_AID_STYLE_ID;
+    document.head.appendChild?.(styleEl);
+  }
+  if (styleEl.textContent !== css) {
+    styleEl.textContent = css;
+  }
+}
 
 export function setAttrIfChanged(el, name, value) {
   if (typeof el?.setAttribute !== 'function') return;
@@ -104,7 +163,59 @@ function rubyAidKindOf(rubyEl) {
       if (classList.contains?.(`aid-${kind}`)) return kind;
     }
   }
+  if (typeof rubyEl?.className === 'string' && rubyEl.className) {
+    for (const cls of rubyEl.className.split(/\s+/)) {
+      const match = cls.match(AID_CLASS_RE);
+      if (match && !NON_AID_ID_CLASSES.has(match[1].toLowerCase())) {
+        return match[1].toLowerCase();
+      }
+    }
+  }
   return '';
+}
+
+function isNestedRuby(rubyEl) {
+  if (!rubyEl) return false;
+  if (typeof rubyEl.parentElement?.closest === 'function') {
+    return Boolean(rubyEl.parentElement.closest('ruby'));
+  }
+  let parent = rubyEl.parentNode;
+  while (parent) {
+    if (String(parent.tagName || '').toUpperCase() === 'RUBY') return true;
+    parent = parent.parentNode;
+  }
+  return false;
+}
+
+function collectNestedRubies(rubyEl, out = []) {
+  if (!rubyEl) return out;
+  if (typeof rubyEl.querySelectorAll === 'function') {
+    const found = [...rubyEl.querySelectorAll('ruby')];
+    if (found.length) {
+      out.push(...found);
+      return out;
+    }
+  }
+  const children = rubyEl.childNodes || rubyEl.children;
+  if (children && typeof children[Symbol.iterator] === 'function') {
+    for (const child of children) {
+      if (String(child?.tagName || '').toUpperCase() === 'RUBY') {
+        out.push(child);
+      }
+      collectNestedRubies(child, out);
+    }
+  }
+  return out;
+}
+
+function clearAdaptiveRubyTriggerAttrs(rubyEl) {
+  removeAttrIfPresent(rubyEl, 'tabindex');
+  removeAttrIfPresent(rubyEl, 'role');
+  removeAttrIfPresent(rubyEl, 'aria-expanded');
+  removeAttrIfPresent(rubyEl, 'aria-label');
+  if (rubyEl.classList?.contains?.('aid-peek')) {
+    rubyEl.classList.remove('aid-peek');
+  }
 }
 
 function rubyBaseTextOf(rubyEl) {
@@ -125,24 +236,30 @@ export function syncAdaptiveRubyTriggers(root = typeof document !== 'undefined' 
   const selector = root.id === 'prose' ? '.en ruby' : '#prose .en ruby';
 
   root.querySelectorAll(selector).forEach((rubyEl) => {
-    const kind = rubyAidKindOf(rubyEl);
-    const adaptive = Boolean(kind && adaptiveKinds.has(kind));
-    if (adaptive) {
+    if (isNestedRuby(rubyEl)) {
+      clearAdaptiveRubyTriggerAttrs(rubyEl);
+      return;
+    }
+    const matchedKinds = [];
+    const seenKinds = new Set();
+    for (const candidate of [rubyEl, ...collectNestedRubies(rubyEl)]) {
+      const kind = rubyAidKindOf(candidate);
+      if (kind && adaptiveKinds.has(kind) && !seenKinds.has(kind)) {
+        seenKinds.add(kind);
+        matchedKinds.push(kind);
+      }
+    }
+    if (matchedKinds.length > 0) {
       const baseText = rubyBaseTextOf(rubyEl);
       const expanded = String(Boolean(rubyEl.classList?.contains?.('aid-peek')));
-      const label = baseText ? `Toggle ${kind} reading for ${baseText}` : `Toggle ${kind} reading`;
+      const kindLabel = matchedKinds.join(' and ');
+      const label = baseText ? `Toggle ${kindLabel} reading for ${baseText}` : `Toggle ${kindLabel} reading`;
       setAttrIfChanged(rubyEl, 'tabindex', '0');
       setAttrIfChanged(rubyEl, 'role', 'button');
       setAttrIfChanged(rubyEl, 'aria-expanded', expanded);
       setAttrIfChanged(rubyEl, 'aria-label', label);
     } else {
-      removeAttrIfPresent(rubyEl, 'tabindex');
-      removeAttrIfPresent(rubyEl, 'role');
-      removeAttrIfPresent(rubyEl, 'aria-expanded');
-      removeAttrIfPresent(rubyEl, 'aria-label');
-      if (rubyEl.classList?.contains?.('aid-peek')) {
-        rubyEl.classList.remove('aid-peek');
-      }
+      clearAdaptiveRubyTriggerAttrs(rubyEl);
     }
   });
 

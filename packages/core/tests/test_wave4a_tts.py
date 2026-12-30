@@ -1301,7 +1301,7 @@ const audioStartSwitch = audioInstances.length;
 const switchReadPromise = readAloud(switchSent, { startRun: 1 });
 await flushMicrotasks();
 
-assert.equal(reader.state, 'playing');
+assert.equal(reader.state, 'loading');
 assert.equal(reader.runIndex, 1);
 assert.equal(fetchLog.length, fetchStartSwitch + 1);
 const oldProviderReq = fetchLog[fetchStartSwitch];
@@ -1313,7 +1313,7 @@ await flushMicrotasks();
 await switchReadPromise;
 
 assert.equal(oldProviderReq.signal.aborted, true, 'provider switch must abort in-flight active fetch');
-assert.equal(reader.state, 'playing', 'provider switch mid-playback must restart playback');
+assert.equal(reader.state, 'loading', 'provider switch mid-playback must restart playback in loading state');
 assert.equal(reader.runIndex, 1, 'restarted playback must preserve current runIndex');
 assert.equal(fetchLog.length, fetchStartSwitch + 2, 'restarted playback must issue a fresh fetch under new provider');
 const newProviderReq = fetchLog[fetchStartSwitch + 1];
@@ -2631,6 +2631,90 @@ def test_remote_kokoro_unsupported_language_returns_400_and_allows_explicit_over
             res_ok = client.post("/api/tts/speak", json={"text": "test", "role": "target", "lang": lang})
             assert res_ok.status_code == 200
             assert synth_calls[-1]["voice"] == expected_voice
+
+
+def test_wave49a_tts_test_empty_voice_skips_saved_override(tmp_path: Path):
+    client, _app = _make_client(tmp_path)
+    client.post(
+        "/api/settings",
+        json={
+            "tts_provider": "kokoro",
+            "tts_base_url": "http://localhost:8880/v1",
+            "tts_model": "kokoro",
+            "tts_voices": {"kokoro": {"en": "bm_george", "es": "em_alex"}},
+        },
+    )
+
+    synth_voices: list[str] = []
+
+    def fake_http(url, *, method="GET", headers=None, body=None, policy=None, **kwargs):
+        import json as _json
+
+        if url.endswith("/audio/voices"):
+            return HttpResponse(
+                url=url,
+                status=200,
+                headers={"content-type": "application/json"},
+                body=b'{"voices": ["af_heart", "bm_george", "ef_dora", "em_alex"]}',
+                content_type="application/json",
+                charset_hint="utf-8",
+            )
+        payload = _json.loads((body or b"{}").decode("utf-8"))
+        synth_voices.append(payload["voice"])
+        return HttpResponse(
+            url=url,
+            status=200,
+            headers={"content-type": "audio/mpeg"},
+            body=b"ID3-audio",
+            content_type="audio/mpeg",
+            charset_hint=None,
+        )
+
+    with mock.patch("app.tts.net.http_request", side_effect=fake_http):
+        # Explicit empty string (Auto) must ignore saved override bm_george and resolve default af_heart
+        res_auto = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "kokoro",
+                "base_url": "http://localhost:8880/v1",
+                "model": "kokoro",
+                "role": "base",
+                "voice": "",
+                "lang": "en",
+            },
+        )
+        assert res_auto.status_code == 200
+        assert synth_voices[-1] == "af_heart"
+
+        # Whitespace-only voice also resolves Auto without saved override
+        res_ws = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "kokoro",
+                "base_url": "http://localhost:8880/v1",
+                "model": "kokoro",
+                "role": "target",
+                "voice": "   ",
+                "lang": "es",
+            },
+        )
+        assert res_ws.status_code == 200
+        assert synth_voices[-1] == "ef_dora"
+
+        # Omitted voice still honors saved override bm_george
+        res_omitted = client.post(
+            "/api/tts/test",
+            json={
+                "provider": "kokoro",
+                "base_url": "http://localhost:8880/v1",
+                "model": "kokoro",
+                "role": "base",
+                "lang": "en",
+            },
+        )
+        assert res_omitted.status_code == 200
+        assert synth_voices[-1] == "bm_george"
+
 
 
 

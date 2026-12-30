@@ -6,7 +6,7 @@
 - **Preview:** Un essai clair expliquant pourquoi une simple promenade sans objectif précis libère l’attention, stimule la mémoire et facilite la résolution de problèmes.
 - **Language Pair:** fr-en
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **English:** about 79% (Immersion)
 - **Weave:** Mixed, as it reads best
 

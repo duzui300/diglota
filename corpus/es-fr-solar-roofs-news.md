@@ -6,7 +6,7 @@
 - **Preview:** Un informe municipal analiza cómo la instalación compartida de energía solar en escuelas y edificios públicos abarata el consumo y estabiliza la red urbana.
 - **Language Pair:** es-fr
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **French:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

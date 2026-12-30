@@ -20,7 +20,7 @@ from .schema_ddl import (
     SCHEMA,
     SCHEMA_VERSION,
 )
-from .search_text import _SEARCH_COLS, _SEARCH_DELIM, build_word_search_text
+from .search_text import _SEARCH_COLS, build_word_search_text
 
 log = logging.getLogger("diglot.store")
 
@@ -44,39 +44,48 @@ def _ensure_v6_job_columns(conn: sqlite3.Connection) -> None:
         conn.execute('ALTER TABLE jobs ADD COLUMN "meta" TEXT')
 
 
+def _execute_backfill(
+    conn: sqlite3.Connection, sql: str, updates: list[tuple[str, int]]
+) -> None:
+    """Apply a batch of row updates atomically if not already in a transaction."""
+    started_tx = not conn.in_transaction
+    if started_tx:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.executemany(sql, updates)
+        if started_tx and conn.in_transaction:
+            conn.execute("COMMIT")
+    except BaseException:
+        if started_tx and conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def _ensure_word_search_text(conn: sqlite3.Connection) -> None:
-    """Add and backfill the pre-folded ``search_text`` column on ``words``."""
+    """Add and idempotently backfill the pre-folded ``search_text`` column on ``words``."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(words)").fetchall()}
     if not existing:
         return
     if "search_text" not in existing:
         conn.execute('ALTER TABLE words ADD COLUMN "search_text" TEXT')
 
-    select_cols = ", ".join(("id", *_SEARCH_COLS))
-    expected_delims = len(_SEARCH_COLS) - 1
-    rows = conn.execute(
-        f"""SELECT {select_cols} FROM words
-             WHERE search_text IS NULL
-                OR (
-                    COALESCE(TRIM(pronunciation_note), '') != ''
-                    AND (length(search_text) - length(replace(search_text, ?, ''))) < ?
-                )""",
-        (_SEARCH_DELIM, expected_delims),
-    ).fetchall()
+    select_cols = ", ".join(("id", "search_text", *_SEARCH_COLS))
+    rows = conn.execute(f"SELECT {select_cols} FROM words").fetchall()
     if not rows:
         return
-    updates = [
-        (
-            build_word_search_text({col: row[idx + 1] for idx, col in enumerate(_SEARCH_COLS)}),
-            row[0],
+    updates: list[tuple[str, int]] = []
+    for row in rows:
+        expected = build_word_search_text(
+            {col: row[idx + 2] for idx, col in enumerate(_SEARCH_COLS)}
         )
-        for row in rows
-    ]
-    conn.executemany("UPDATE words SET search_text = ? WHERE id = ?", updates)
+        if row[1] != expected:
+            updates.append((expected, int(row[0])))
+    if updates:
+        _execute_backfill(conn, "UPDATE words SET search_text = ? WHERE id = ?", updates)
 
 
 def _ensure_word_term_folded(conn: sqlite3.Connection) -> bool:
-    """Add and backfill the pre-folded ``term_folded`` sort column on ``words``."""
+    """Add and idempotently backfill the pre-folded ``term_folded`` sort column on ``words``."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(words)").fetchall()}
     if not existing:
         return False
@@ -84,10 +93,14 @@ def _ensure_word_term_folded(conn: sqlite3.Connection) -> bool:
     if "term_folded" not in existing:
         conn.execute('ALTER TABLE words ADD COLUMN "term_folded" TEXT')
         changed = True
-    rows = conn.execute("SELECT id, term FROM words WHERE term_folded IS NULL").fetchall()
-    if rows:
-        updates = [(fold_text(str(row[1] or "")), row[0]) for row in rows]
-        conn.executemany("UPDATE words SET term_folded = ? WHERE id = ?", updates)
+    rows = conn.execute("SELECT id, term, term_folded FROM words").fetchall()
+    updates = [
+        (expected, int(row[0]))
+        for row in rows
+        if (expected := fold_text(str(row[1] or ""))) != row[2]
+    ]
+    if updates:
+        _execute_backfill(conn, "UPDATE words SET term_folded = ? WHERE id = ?", updates)
         changed = True
     return changed
 

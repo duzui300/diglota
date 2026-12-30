@@ -7,7 +7,7 @@
 - **Language Pair:** en-it
 - **Register:** academic
 - **Level:** C1
-- **Italian:** about 86% (Immersion)
+- **Italian:** about 91% (Immersion)
 - **Weave:** Mixed, as it reads best
 
 # How Contextual Reading Strengthens Bilingual Memory

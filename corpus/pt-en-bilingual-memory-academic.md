@@ -7,7 +7,7 @@
 - **Language Pair:** pt-en
 - **Register:** academic
 - **Level:** C1
-- **English:** about 86% (Immersion)
+- **English:** about 91% (Immersion)
 - **Weave:** Mixed, as it reads best
 
 # Como a leitura em contexto fortalece a memória bilíngue

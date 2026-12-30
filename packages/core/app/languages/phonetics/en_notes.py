@@ -30,32 +30,32 @@ def _has_bare_sibilant(ipa_body: str, sym: str) -> bool:
 
 
 _SILENT_RULES: RuleGroup = (
-    (lambda w, ipa: w.startswith("kn") and _ipa_starts_with(ipa, "n"), "silent initial k"),
-    (lambda w, ipa: w.startswith("wr") and _ipa_starts_with(ipa, "ɹ"), "silent initial w"),
-    (lambda w, ipa: w.startswith("gn") and _ipa_starts_with(ipa, "n"), "silent initial g"),
-    (lambda w, ipa: w.startswith("ps") and _ipa_starts_with(ipa, "s"), "silent initial p"),
-    (lambda w, ipa: w.endswith("mb") and ipa.endswith("m"), "silent final b"),
-    (lambda w, ipa: "bt" in w and "b" not in ipa, "silent b"),
-    (lambda w, ipa: w.endswith("mn") and ipa.endswith("m"), "silent final n"),
-    (lambda w, ipa: "gh" in w and "ɡ" not in ipa, lambda _w, ipa: "gh pronounced /f/" if "f" in ipa else "silent gh"),
-    (lambda w, ipa: ("stl" in w or "sten" in w) and "t" not in ipa, "silent t"),
-    (lambda w, ipa: "pt" in w and "p" not in ipa, "silent p"),
-    (lambda w, ipa: w in _SILENT_L_WORDS and "l" not in ipa, "silent l"),
-    (lambda w, ipa: w.startswith("isl") and "s" not in ipa, "silent s"),
-    (lambda w, ipa: w.startswith("gh") and _ipa_starts_with(ipa, "ɡ"), "silent h after g"),
-    (lambda w, ipa: w.startswith("h") and not _ipa_starts_with(ipa, "h"), "silent initial h"),
+    (lambda w, ipa: w.startswith("kn") and _ipa_starts_with(ipa, "n"), "en.silent_init_k"),
+    (lambda w, ipa: w.startswith("wr") and _ipa_starts_with(ipa, "ɹ"), "en.silent_init_w"),
+    (lambda w, ipa: w.startswith("gn") and _ipa_starts_with(ipa, "n"), "en.silent_init_g"),
+    (lambda w, ipa: w.startswith("ps") and _ipa_starts_with(ipa, "s"), "en.silent_init_p"),
+    (lambda w, ipa: w.endswith("mb") and ipa.endswith("m"), "en.silent_final_b"),
+    (lambda w, ipa: "bt" in w and "b" not in ipa, "en.silent_b"),
+    (lambda w, ipa: w.endswith("mn") and ipa.endswith("m"), "en.silent_final_n"),
+    (lambda w, ipa: "gh" in w and "ɡ" not in ipa, lambda _w, ipa: "en.gh_f" if "f" in ipa else "en.silent_gh"),
+    (lambda w, ipa: ("stl" in w or "sten" in w) and "t" not in ipa, "en.silent_t"),
+    (lambda w, ipa: "pt" in w and "p" not in ipa, "en.silent_p"),
+    (lambda w, ipa: w in _SILENT_L_WORDS and "l" not in ipa, "en.silent_l"),
+    (lambda w, ipa: w.startswith("isl") and "s" not in ipa, "en.silent_s"),
+    (lambda w, ipa: w.startswith("gh") and _ipa_starts_with(ipa, "ɡ"), "en.silent_h_after_g"),
+    (lambda w, ipa: w.startswith("h") and not _ipa_starts_with(ipa, "h"), "en.silent_init_h"),
 )
 
 _SOUND_RULES: RuleGroup = (
-    (lambda _w, ipa: "θ" in ipa, "voiceless th (/θ/)"),
-    (lambda _w, ipa: "ð" in ipa, "voiced th (/ð/)"),
-    (lambda _w, ipa: _has_bare_sibilant(ipa, "ʒ"), "soft /ʒ/ sound"),
-    (lambda w, ipa: _has_bare_sibilant(ipa, "ʃ") and "sh" not in w, "sh sound (/ʃ/)"),
-    (lambda _w, ipa: "tʃ" in ipa, "ch sound (/tʃ/)"),
-    (lambda _w, ipa: "dʒ" in ipa, "j sound (/dʒ/)"),
-    (lambda _w, ipa: "ŋ" in ipa, "ng pronounced /ŋ/"),
-    (lambda _w, ipa: "ɝ" in ipa or "ɚ" in ipa, "r-colored vowel"),
-    (lambda _w, ipa: bool(_EN_DIPHTHONG_RE.search(ipa)), "diphthong vowel"),
+    (lambda _w, ipa: "θ" in ipa, "en.th_voiceless"),
+    (lambda _w, ipa: "ð" in ipa, "en.th_voiced"),
+    (lambda _w, ipa: _has_bare_sibilant(ipa, "ʒ"), "en.soft_zh"),
+    (lambda w, ipa: _has_bare_sibilant(ipa, "ʃ") and "sh" not in w, "en.sh_sound"),
+    (lambda _w, ipa: "tʃ" in ipa, "en.ch_sound"),
+    (lambda _w, ipa: "dʒ" in ipa, "en.j_sound"),
+    (lambda _w, ipa: "ŋ" in ipa, "en.ng"),
+    (lambda _w, ipa: "ɝ" in ipa or "ɚ" in ipa, "en.r_colored"),
+    (lambda _w, ipa: bool(_EN_DIPHTHONG_RE.search(ipa)), "en.diphthong"),
 )
 
 
@@ -84,7 +84,7 @@ def _collect_en_cues(primary: str, ipa_body: str) -> list[str]:
     return [cue for cue in candidates if cue]
 
 
-def english_pronunciation_note(text: str | None) -> str | None:
+def english_pronunciation_note(text: str | None, *, base_code: str = "en") -> str | None:
     """Return a concise (<= 12 words) deterministic English pronunciation cue."""
     return build_ipa_note(
         text,
@@ -92,5 +92,6 @@ def english_pronunciation_note(text: str | None) -> str | None:
         word_re=EN_WORD_RE,
         to_ipa=english_to_ipa,
         collect_cues=_collect_en_cues,
-        fallback=lambda _w, ipa: "tense vowel" if any(v in ipa for v in ("i", "u", "ɑ", "ɔ")) else "short vowel",
+        fallback=lambda _w, ipa: "en.tense_vowel" if any(v in ipa for v in ("i", "u", "ɑ", "ɔ")) else "en.short_vowel",
+        base_code=base_code,
     )

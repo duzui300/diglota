@@ -2,7 +2,7 @@ import { $, announce } from '../../lib/dom.js';
 import { runFocusPreservingAction } from '../../lib/busy-action.js';
 import { logWarn } from '../../lib/diag.js';
 import { synthesizeBrowserNeural } from '../../lib/browser-neural-tts.js';
-import { baseCode, baseName, pickVoiceFor, targetCode, targetName } from '../../lib/language.js';
+import { baseCode, baseName, listVoicesFor, pickVoiceFor, targetCode, targetName } from '../../lib/language.js';
 import { effectiveProviderForRole, speak } from '../../lib/speech.js';
 import { TTS_SAMPLES, setTtsTestResult } from './presets.js';
 import { readImmediateBrowserVoices } from './voices.js';
@@ -78,9 +78,17 @@ export async function playPreviewBlob({
           clearActive();
           announce(endedAnnouncement, { politeness: 'polite' });
         };
-        audio.onerror = () => {
+        audio.onerror = (event) => {
           clearActive();
-          announce(errorAnnouncement, { politeness: 'assertive' });
+          if (isStale()) return;
+          const mediaErr = audio.error || event?.error || new Error(errorAnnouncement || fallbackError);
+          logWarn('settings-tts', playbackWarnMessage, mediaErr);
+          const errText = errorAnnouncement || fallbackError;
+          if (resultEl) {
+            setTtsTestResult(resultEl, `✗ ${errText}`, { kind: 'err', politeness: 'assertive', spokenText: errText });
+          } else {
+            announce(errText, { politeness: 'assertive' });
+          }
         };
         try {
           await audio.play();
@@ -126,7 +134,9 @@ export function previewBrowserRole({ role, currentPair, chosenVoice, langLabel, 
   stopPreviewAudio();
   // Ephemeral preview: do NOT call setVoiceOverride() or mutate localStorage.
   const { voices } = readImmediateBrowserVoices();
-  const resolvedVoice = chosenVoice ? pickVoiceFor(voices, role, chosenVoice, currentPair) : undefined;
+  const resolvedVoice = chosenVoice
+    ? pickVoiceFor(voices, role, chosenVoice, currentPair)
+    : (listVoicesFor(voices, role, { pair: currentPair })[0] || null);
   const voiceLabel = resolvedVoice?.name
     ? ` — ${resolvedVoice.name}`
     : (chosenVoice ? ` — ${chosenVoice}` : '');
@@ -135,7 +145,7 @@ export function previewBrowserRole({ role, currentPair, chosenVoice, langLabel, 
     role,
     pair: currentPair,
     provider: 'browser',
-    voiceOverride: chosenVoice ? (resolvedVoice || null) : undefined,
+    voiceOverride: resolvedVoice || null,
     onStart: (utterance) => {
       const activeName = utterance?.voice?.name ? ` — ${utterance.voice.name}` : voiceLabel;
       setTtsTestResult(ttsTestResult, `✓ Playing ${langLabel} voice${activeName}`, { kind: 'ok', politeness: null });
@@ -180,7 +190,7 @@ export async function runRemoteTtsTest(provider, role, chosenVoice, langCode, sa
         base_url: $('#set-tts-base-url')?.value.trim() || null,
         model: $('#set-tts-model')?.value.trim() || null,
         role,
-        voice: chosenVoice || null,
+        voice: chosenVoice ?? null,
         lang: langCode,
         text: sampleText,
       };

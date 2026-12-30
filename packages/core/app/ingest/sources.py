@@ -16,14 +16,29 @@ def _clean_str(value: str | None) -> str:
     return value.strip() if value else ""
 
 
-def _apply_title_hint(source: ImportSource, title_hint: str | None) -> ImportSource:
-    if not title_hint or source.title_hint:
-        return source
+def _apply_title_hint(
+    source: ImportSource,
+    title_hint: str | None,
+    byline_hint: str | None = None,
+) -> ImportSource:
     if isinstance(source, UrlSource):
+        if not title_hint or source.title_hint:
+            return source
         return UrlSource(url=source.url, title_hint=title_hint)
     if isinstance(source, HtmlSource):
+        if not title_hint or source.title_hint:
+            return source
         return HtmlSource(html=source.html, source_url=source.source_url, title_hint=title_hint)
-    return TextSource(text=source.text, source_url=source.source_url, title_hint=title_hint)
+    new_title = source.title_hint or title_hint
+    new_byline = source.byline_hint or byline_hint
+    if new_title == source.title_hint and new_byline == source.byline_hint:
+        return source
+    return TextSource(
+        text=source.text,
+        source_url=source.source_url,
+        title_hint=new_title,
+        byline_hint=new_byline,
+    )
 
 
 def _validate_strict_source_inputs(
@@ -48,6 +63,7 @@ def resolve_import_source(
     text: str | None = None,
     source_url: str | None = None,
     title_hint: str | None = None,
+    byline_hint: str | None = None,
     strict: bool = False,
     validate_source_url: Callable[[str | None], str | None] | None = None,
     error_cls: type[Exception] = ImportError_,
@@ -58,8 +74,9 @@ def resolve_import_source(
     and ``text`` and runs ``validate_source_url`` (when supplied).
     """
     clean_hint = _clean_str(title_hint) or None
+    clean_byline = _clean_str(byline_hint) or None
     if source is not None:
-        return _apply_title_hint(source, clean_hint)
+        return _apply_title_hint(source, clean_hint, clean_byline)
 
     clean_url = _clean_str(url)
     clean_html = _clean_str(html)
@@ -83,6 +100,7 @@ def resolve_import_source(
             text=text or "",
             source_url=resolved_source_url,
             title_hint=clean_hint,
+            byline_hint=clean_byline,
         )
     if clean_url:
         return UrlSource(url=clean_url, title_hint=clean_hint)
@@ -97,6 +115,7 @@ def _resolve_import_source(
     text: str | None,
     source_url: str | None,
     title_hint: str | None,
+    byline_hint: str | None = None,
 ) -> ImportSource:
     return resolve_import_source(
         source=source,
@@ -105,6 +124,7 @@ def _resolve_import_source(
         text=text,
         source_url=source_url,
         title_hint=title_hint,
+        byline_hint=byline_hint,
     )
 
 
@@ -128,8 +148,10 @@ def _extract_text_source(
     progress: Any,
     blocks_fn: Any,
 ) -> ExtractedSource:
+    final_url = _clean_str(resolved_source.source_url)
     if progress is not None:
-        progress.step("Reading what you pasted", done=1, total=1)
+        step_label = "Reading the article" if final_url else "Reading what you pasted"
+        progress.step(step_label, done=1, total=1)
     kwargs: dict[str, Any] = {
         "pair": resolved_pair,
         "strip_headline": not bool(effective_title_hint),
@@ -138,9 +160,12 @@ def _extract_text_source(
     if min_words is not None:
         kwargs["min_words"] = min_words
     extracted = call_compat(blocks_fn, resolved_source.text, **kwargs)
+    clean_byline_hint = _clean_str(resolved_source.byline_hint)
+    if clean_byline_hint and not _clean_str(extracted.get("byline")):
+        extracted = {**extracted, "byline": clean_byline_hint}
     return ExtractedSource(
         extracted=extracted,
-        final_url=(resolved_source.source_url or "").strip(),
+        final_url=final_url,
         default_source_note="pasted text",
         hash_payload=resolved_source.text,
     )

@@ -6,6 +6,7 @@ import sqlite3
 import threading
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
 from ..glossary.models import Entry
 from ..languages import LanguagePair, LanguageProfile
@@ -22,14 +23,19 @@ _SQLITE_IN_BATCH = 400
 _OPTIONAL_ENTRY_COLS = ("reading", "hanja", "ipa", "pronunciation_note")
 
 
-def _row_to_entry(row: sqlite3.Row, available_optional: tuple[str, ...] = ()) -> Entry:
-    kwargs: dict[str, str | None] = {}
-    for col in available_optional:
-        val = row[col]
-        kwargs[col] = str(val) if val else None
+def _row_to_entry(
+    row: sqlite3.Row,
+    available_optional: tuple[str, ...] = (),
+    *,
+    gloss_override: str | None = None,
+    pronunciation_note_override: str | None = None,
+) -> Entry:
+    kwargs: dict[str, str | None] = {col: (str(row[col]) if row[col] else None) for col in available_optional}
+    if pronunciation_note_override is not None:
+        kwargs["pronunciation_note"] = pronunciation_note_override or None
     return Entry(
         term=str(row["term"]),
-        gloss=str(row["gloss"]),
+        gloss=gloss_override if gloss_override is not None else str(row["gloss"]),
         source="lexicon",
         lemma=str(row["lemma"]) if row["lemma"] else None,
         pos=str(row["pos"]) if row["pos"] else None,
@@ -46,13 +52,9 @@ def _collect_singular_candidates(
     per_orig: dict[str, list[tuple[str, str]]] = {}
     all_sing_surfaces: dict[str, str] = {}
     for folded, raw in remaining.items():
-        surfaces = [raw]
-        bare_surface = _strip_proclitic(raw, target)
-        if bare_surface:
-            surfaces.append(bare_surface)
-        cands: list[tuple[str, str]] = []
-        for surf in surfaces:
-            cands.extend(_singular_candidates(surf, target))
+        bare = _strip_proclitic(raw, target)
+        surfaces = (raw, bare) if bare else (raw,)
+        cands = [cand for surf in surfaces for cand in _singular_candidates(surf, target)]
         if cands:
             per_orig[folded] = cands
             for sing_folded, sing_surface in cands:
@@ -102,12 +104,18 @@ class PairLexicon:
     def lookup(self, term: str, *, pair: LanguagePair) -> Entry | None:
         """Resolve a single term through the shared 5-stage lexicon lookup pipeline."""
         cleaned = _clean_term(term)
-        if not cleaned:
-            return None
-        folded = pair.target.fold(cleaned)
-        if not folded:
-            return None
-        return self.lookup_many((cleaned,), pair=pair).get(f"w:{folded}")
+        folded = pair.target.fold(cleaned) if cleaned else ""
+        return self.lookup_many((cleaned,), pair=pair).get(f"w:{folded}") if folded else None
+
+    def lookup_exact_many(self, terms: Iterable[str], *, pair: LanguagePair) -> dict[str, Entry]:
+        """Batch-resolve exact folded surface matches (Stage 1 only) for donor enrichment."""
+        folded_to_raw = _normalize_lookup_terms(terms, pair.target)
+        if not folded_to_raw:
+            return {}
+        hits: dict[str, Entry] = {}
+        with self._lock:
+            self._batch_query_column("folded", dict(folded_to_raw), hits)
+        return hits
 
     def lookup_many(self, terms: Iterable[str], *, pair: LanguagePair) -> dict[str, Entry]:
         """Batch-resolve terms for article-scoped browser preloading."""
@@ -115,10 +123,8 @@ class PairLexicon:
         folded_to_raw = _normalize_lookup_terms(terms, target)
         if not folded_to_raw:
             return {}
-
         hits: dict[str, Entry] = {}
         remaining = dict(folded_to_raw)
-
         with self._lock:
             self._batch_query_column("folded", remaining, hits)
             if remaining:
@@ -211,10 +217,13 @@ class PairLexicon:
                     if candidates:
                         self._match_stem_candidates(stem_map[stem_key], candidates, target, hits)
 
+    def _make_entry(self, row: Any) -> Entry:
+        return _row_to_entry(row, self._optional_cols)
+
     def _match_stem_candidates(
         self,
         forms: list[tuple[str, str]],
-        candidates: list[sqlite3.Row],
+        candidates: list[Any],
         target: LanguageProfile,
         hits: dict[str, Entry],
     ) -> None:
@@ -224,7 +233,7 @@ class PairLexicon:
                 continue
             best = _best_stem_candidate(raw, candidates, target)
             if best is not None:
-                hits[key] = _row_to_entry(best, self._optional_cols)
+                hits[key] = self._make_entry(best)
 
     def _batch_query_column(
         self, column: str, remaining: dict[str, str], hits: dict[str, Entry]
@@ -235,5 +244,5 @@ class PairLexicon:
                 surface = remaining.get(match_key)
                 if surface is not None:
                     best = _select_surface_row(group, surface, column=column)
-                    hits[f"w:{match_key}"] = _row_to_entry(best, self._optional_cols)
+                    hits[f"w:{match_key}"] = self._make_entry(best)
                     remaining.pop(match_key, None)

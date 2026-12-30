@@ -38,7 +38,7 @@ Copy `.env.example` to `.env` for machine-level defaults. Every variable is opti
 | `WEAVE_LLM_MODEL` | *(empty)* | Optional model name for lesson weaving. |
 | `DIGLOT_CORPUS` | `./corpus` | Directory of curated Markdown lessons. |
 | `DIGLOT_DATA` | `./data` | Directory for `diglot.db`, `settings.json`, `library/`, `tts_cache/`, `backups/`, and logs. |
-| `DIGLOT_LEXICONS` | `./lexicons` | Directory of 110 prebuilt offline SQLite lexicons (`*.db` for all ordered combinations of all 11 built-in language profiles). |
+| `DIGLOT_LEXICONS` | `./lexicons` | Directory holding the prebuilt concept-pivot offline SQLite lexicon (`pivot.db`, ~6.4 MB covering all 110 ordered combinations of all 11 built-in language profiles, plus optional per-pair `<pair>.db` overrides). |
 | `DIGLOT_PROXY` | *(empty)* | Optional HTTP/HTTPS proxy URL for outbound URL fetching. Empty connects directly. |
 | `DIGLOT_PAIR` | `en-es` | Active language pair (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, `en-it`, `en-pt`, `en-ru`, `en-ar`, any of the 110 composed pairs across the 11 profiles, or aliases such as `jp-kr`). |
 | `TTS_PROVIDER` | `browser` | Active TTS provider (`browser`, `browser_neural`, `kokoro`, `openedai`, `openai`, `openai_compat`). Configurable in **Settings**. |
@@ -75,14 +75,16 @@ python -m diglota_win
 `pytest.ini` sets `testpaths = packages/core/tests packages/win/tests` and `pythonpath = packages/core packages/win`, keeping scripts under `tools/` out of pytest discovery.
 
 ```bash
-# Full suite with core >= 90% coverage gate (matches CI)
-python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90
+# Core, web, and tools suite with split coverage gates (matches CI)
+python -m pytest packages/core/tests -n auto --durations=15 --cov=packages/core/app --cov=packages/web --cov=tools --cov-report= -q -rs
+python -m coverage report --include="packages/core/app/*,packages/web/*" --show-missing --fail-under=95
+python -m coverage report --include="tools/*" --show-missing --fail-under=80
 
 # Quick run without coverage
 python -m pytest -q
 
-# Windows desktop shell tests with coverage report
-python -m pytest packages/win/tests --cov=packages/win --cov-report=term-missing -q
+# Windows desktop shell tests with coverage gate (matches CI)
+python -m pytest packages/win/tests -n auto --durations=15 --cov=packages/win --cov-report=term-missing --cov-fail-under=70 -q -rs
 ```
 
 Calibration tests in `packages/core/tests/corpus_support.py` require at least `MIN_REAL_CORPUS = 15` Markdown files in `DIGLOT_CORPUS` and skip cleanly when fewer lessons are present.
@@ -104,7 +106,11 @@ python -m mypy
 Frontend ES modules, extension controllers, and `tools/ui_verify.mjs` lifecycle helpers are tested with Node's built-in test runner with zero npm dependencies:
 
 ```bash
+# Quick run
 node --test tests/js/*.test.mjs
+
+# With CI coverage gates (90% lines, 75% branches, 80% functions)
+node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-exclude="packages/extension/vendor/**" --test-coverage-exclude="packages/ui/static/vendor/**" --test-coverage-lines=90 --test-coverage-branches=75 --test-coverage-functions=80 tests/js/*.test.mjs
 ```
 
 ### Headless browser smoke suite (`tools/ui_verify.mjs`)
@@ -137,10 +143,10 @@ python tools/bench_hotpaths.py
 python tools/segment_qa.py
 python tools/segment_qa.py --strict
 
-# Audit offline SQLite lexicons (POS parity, hit rates, build sync)
+# Audit offline concept-pivot SQLite lexicon (lexicons/pivot.db: POS parity, hit rates, build sync)
 python tools/lexicon_qa.py --strict
 
-# Rebuild offline SQLite lexicons under lexicons/
+# Rebuild offline concept-pivot SQLite lexicon at lexicons/pivot.db
 python tools/build_lexicons.py
 
 # Preview how app.diglot segments a single lesson
@@ -172,8 +178,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs three jobs on `pull_request` an
 
 | Job | Runner(s) | Checks |
 |---|---|---|
-| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs` (core & web >= 90%) and `packages/win/tests` (>= 65%). |
-| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/ run.py`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, `python tools/lexicon_qa.py --strict`, JS `node --check` syntax pass, `node --test tests/js/*.test.mjs` (with coverage gates), and `python tools/build_extension.py --browser all`. |
+| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest packages/core/tests -n auto --durations=15 --cov=packages/core/app --cov=packages/web --cov=tools --cov-report= -q -rs`, `python -m coverage report --include="packages/core/app/*,packages/web/*" --show-missing --fail-under=95`, `python -m coverage report --include="tools/*" --show-missing --fail-under=80`, and `python -m pytest packages/win/tests -n auto --durations=15 --cov=packages/win --cov-report=term-missing --cov-fail-under=70 -q -rs`. |
+| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/ run.py`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, `python tools/lexicon_qa.py --strict`, JS `node --check` syntax pass, `node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-exclude="packages/extension/vendor/**" --test-coverage-exclude="packages/ui/static/vendor/**" --test-coverage-lines=90 --test-coverage-branches=75 --test-coverage-functions=80 tests/js/*.test.mjs`, and `python tools/build_extension.py --browser all`. |
 | `ui-verify` | `ubuntu-latest`, `windows-latest` | Headless Chrome/Edge CDP smoke suite via `node tools/ui_verify.mjs`. |
 
 ---

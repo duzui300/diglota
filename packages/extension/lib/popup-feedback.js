@@ -61,7 +61,7 @@ export function createPopupFeedback({
     announceImpl(text, { politeness });
   }
 
-  function setStatusPill({ online, text, title }) {
+  function setStatusPill({ online, text, title, announcement = '', politeness = 'polite' }) {
     const pill = query('#status-pill');
     const label = query('#status-text');
     const sr = query('#status-sr');
@@ -75,6 +75,9 @@ export function createPopupFeedback({
       if (online === true) sr.textContent = title ? `${title}. ` : 'Connected. ';
       else if (online === false) sr.textContent = title ? `Disconnected. ${title}. ` : 'Disconnected. ';
       else sr.textContent = '';
+    }
+    if (announcement) {
+      announceOnce('connection-status', announcement, { politeness });
     }
   }
 
@@ -141,6 +144,20 @@ export function createPopupFeedback({
     }
   }
 
+  function showActionError(message) {
+    const weaveSection = query('#weave-section');
+    const jobsSection = query('#jobs-section');
+    if (getSubmitErrorEl() && (!weaveSection || !weaveSection.hidden)) {
+      showSubmitError(message);
+      return;
+    }
+    if (getJobsErrorEl({ includeFallback: false }) && jobsSection && !jobsSection.hidden) {
+      showJobsError(message, { includeFallback: false });
+      return;
+    }
+    announceNow(message, { politeness: 'assertive' });
+  }
+
   function getSubmitButton() {
     return query('#btn-submit');
   }
@@ -175,9 +192,12 @@ export function createPopupFeedback({
       setAriaDisabled(btn, true, { busy: true });
       return;
     }
-    setAriaDisabled(btn, false, { busy: false });
-    btn.disabled = Boolean(disabled);
-    if (!btn.disabled) {
+    const isDisabled = Boolean(disabled);
+    if ('disabled' in btn && btn.disabled) {
+      btn.disabled = false;
+    }
+    setAriaDisabled(btn, isDisabled, { busy: false });
+    if (!isDisabled) {
       btn.textContent = label;
     }
   }
@@ -198,7 +218,7 @@ export function createPopupFeedback({
 
   function focusSubmitIfEnabled() {
     const btn = getSubmitButton();
-    if (btn && !btn.disabled && typeof btn.focus === 'function') {
+    if (btn && !isAriaDisabled(btn) && typeof btn.focus === 'function') {
       btn.focus();
     }
   }
@@ -215,6 +235,7 @@ export function createPopupFeedback({
     showSubmitFieldError,
     showJobsError,
     clearJobsError,
+    showActionError,
     getSubmitButton,
     isSubmitBusy,
     isSubmitFocused,

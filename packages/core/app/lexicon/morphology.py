@@ -73,10 +73,11 @@ def _noun_guard_allows(head: str, f_tail: str, guard: NounInflectionGuard) -> bo
 
 
 def _verb_guard_allows(head: str, form: str, guard: VerbInflectionGuard) -> bool:
-    if not guard.infinitive_suffixes or len(head) > guard.max_head_len:
+    probe = head.split(" ", 1)[0] if " " in head and " " not in form else head
+    if not guard.infinitive_suffixes or len(probe) > guard.max_head_len:
         return True
     for suffix in guard.infinitive_suffixes:
-        if head.endswith(suffix) and form == head[: -len(suffix)] + guard.disallowed_form_suffix:
+        if probe.endswith(suffix) and form == probe[: -len(suffix)] + guard.disallowed_form_suffix:
             return False
     return True
 
@@ -87,6 +88,7 @@ def _has_pos_guard_rules(rules: LexiconMorphologyRules) -> bool:
         or rules.non_verb_tail_pairs
         or rules.noun_guard
         or rules.verb_guard
+        or rules.strict_non_verb_stem
     )
 
 
@@ -110,7 +112,7 @@ def _stem_pos_compatible(raw: str, cand_text: str, pos: str, target: LanguagePro
     if not f or not t or f == t:
         return True
     cpl = _common_prefix_len(f, t)
-    if pos != "verb":
+    if pos not in rules.verbal_pos:
         return _non_verb_pos_compatible(t, t[cpl:], f[cpl:], pos, rules)
     if rules.verb_guard is not None:
         return _verb_guard_allows(t, f, rules.verb_guard)
@@ -171,16 +173,21 @@ def _best_stem_candidate(
     return best_row
 
 
+def _proclitic_list(target: LanguageProfile) -> tuple[str, ...]:
+    stem_rules = target.stem_rules or {}
+    return (*stem_rules.get("strip_proclitics", ()), *stem_rules.get("bare_proclitics", ()))
+
+
 def _strip_proclitic(text: str, target: LanguageProfile) -> str | None:
-    """Strip a profile-configured leading proclitic (e.g. French ``l'``, ``d'``)."""
-    proclitics = (getattr(target, "stem_rules", None) or {}).get("strip_proclitics")
+    """Strip a profile-configured leading proclitic (e.g. French ``l'``, Arabic ``وب``/``ب``)."""
+    proclitics = _proclitic_list(target)
     if not proclitics:
         return None
     normalized = text.replace("’", "'")
     folded_norm = target.fold(normalized)
     for prefix in proclitics:
-        if prefix and folded_norm.startswith(prefix) and len(normalized) > len(prefix):
-            return normalized[len(prefix) :]
+        if prefix and folded_norm.startswith(prefix) and len(folded_norm) > len(prefix):
+            return normalized[len(prefix) :] if normalized.lower().startswith(prefix) else folded_norm[len(prefix) :]
     return None
 
 

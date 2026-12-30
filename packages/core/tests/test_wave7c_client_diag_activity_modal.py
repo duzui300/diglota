@@ -63,7 +63,7 @@ def test_activity_drawer_static_modal_and_banner_markup() -> None:
     assert '<aside id="activity" class="activity" hidden role="dialog" aria-modal="true" aria-labelledby="activity-title" tabindex="-1">' in html
     assert '<h2 id="activity-title">Activity</h2>' in html
     assert '<div id="activity-status" class="activity-status" role="status" aria-live="polite" hidden></div>' in html
-    assert '<div class="activity-list" id="activity-list"></div>' in html
+    assert '<ul class="activity-list" id="activity-list"></ul>' in html
     list_line = next(line for line in html.splitlines() if 'id="activity-list"' in line)
     assert 'role="status"' not in list_line
     assert 'aria-live=' not in list_line

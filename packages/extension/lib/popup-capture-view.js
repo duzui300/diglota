@@ -4,7 +4,8 @@
  */
 
 import { $, escapeHtml, hostOf } from '../vendor/dom.js';
-import { countSelectionWords, primaryLangSubtag } from '../vendor/text-utils.js';
+import { setAriaDisabled } from '../vendor/busy-action.js';
+import { countSelectionWords, setLangAttr } from '../vendor/text-utils.js';
 import { MIN_SELECTION_WORDS } from './contracts.js';
 
 export function buildDuplicateUrl(baseUrl, slug) {
@@ -13,11 +14,13 @@ export function buildDuplicateUrl(baseUrl, slug) {
   return base ? `${base}/#/read/${encodedSlug}` : `#/read/${encodedSlug}`;
 }
 
-export function buildDuplicateNoticeHtml(duplicate, baseUrl) {
+export function buildDuplicateNoticeHtml(duplicate, baseUrl, { lang = '' } = {}) {
   if (!duplicate || !duplicate.slug) return null;
   const url = buildDuplicateUrl(baseUrl, duplicate.slug);
   const title = duplicate.title || duplicate.slug;
-  const html = `<div class="clip-duplicate-notice">Already in your library: <a href="${escapeHtml(url)}" target="_blank" rel="noopener" dir="auto" data-open-duplicate-lesson="${escapeHtml(duplicate.slug)}"><bdi>${escapeHtml(title)}</bdi></a>. You can still weave a new copy.</div>`;
+  const langSubtag = setLangAttr(null, duplicate.lang || duplicate.base_lang || lang);
+  const langAttr = langSubtag ? ` lang="${escapeHtml(langSubtag)}"` : '';
+  const html = `<div class="clip-duplicate-notice">Already in your library: <a href="${escapeHtml(url)}" target="_blank" rel="noopener" dir="auto"${langAttr} data-open-duplicate-lesson="${escapeHtml(duplicate.slug)}"><bdi>${escapeHtml(title)}</bdi></a>. You can still weave a new copy.</div>`;
   return { html, url, title };
 }
 
@@ -102,12 +105,13 @@ export function createPopupCaptureView({
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   let activeWarnings = [];
 
-  function renderWarnings(warnings = [], duplicate = null) {
+  function renderWarnings(warnings = [], duplicate = null, { lang = '' } = {}) {
     activeWarnings = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
     const warningsEl = query('#clip-warnings');
     if (!warningsEl) return;
 
-    const duplicateInfo = buildDuplicateNoticeHtml(duplicate, store.getBaseUrl());
+    const resolvedLang = lang || store?.getInspect?.()?.lang || '';
+    const duplicateInfo = buildDuplicateNoticeHtml(duplicate, store.getBaseUrl(), { lang: resolvedLang });
     syncWarningAnnouncements(feedback, activeWarnings, duplicateInfo);
 
     if (activeWarnings.length || duplicateInfo) {
@@ -154,12 +158,7 @@ export function createPopupCaptureView({
 
     excerptBox.hidden = false;
     excerptText.textContent = inspect.excerpt;
-    const langSubtag = primaryLangSubtag(inspect.lang);
-    if (langSubtag) {
-      excerptText.setAttribute?.('lang', langSubtag);
-    } else {
-      excerptText.removeAttribute?.('lang');
-    }
+    setLangAttr(excerptText, inspect.lang);
     excerptText.setAttribute?.('dir', 'auto');
   }
 
@@ -168,15 +167,24 @@ export function createPopupCaptureView({
     const hint = query('#selection-hint');
     const { hasSelection, hasShortSelection, hintText } = describeSelectionHint(captured);
 
-    if (selBtn) selBtn.disabled = !hasSelection;
-    if (!hint) return hasSelection;
+    if (selBtn) setAriaDisabled(selBtn, !hasSelection);
+    if (!hint) {
+      if (hasShortSelection) {
+        feedback?.announceOnce?.('selection-hint', hintText, { politeness: 'polite' });
+      } else {
+        feedback?.clearAnnouncement?.('selection-hint');
+      }
+      return hasSelection;
+    }
 
     hint.textContent = hasShortSelection ? hintText : '';
     hint.hidden = !hasShortSelection;
     if (hasShortSelection) {
       selBtn?.setAttribute?.('aria-describedby', 'selection-hint');
+      feedback?.announceOnce?.('selection-hint', hintText, { politeness: 'polite' });
     } else {
       selBtn?.removeAttribute?.('aria-describedby');
+      feedback?.clearAnnouncement?.('selection-hint');
     }
     return hasSelection;
   }

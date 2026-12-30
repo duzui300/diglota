@@ -9,7 +9,7 @@ All endpoints are served by the local FastAPI application ([`packages/core/app/a
 
 ### Security note
 
-Every request validates that the `Host` header targets loopback (`127.0.0.1`, `localhost`, or `::1`), blocking DNS rebinding. All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) pass through `same_origin_csrf_guard` in [`packages/core/app/api/middleware.py`](../packages/core/app/api/middleware.py), which rejects external `http(s)` origins with HTTP `403` and emits no CORS headers for websites. Valid `chrome-extension://` and `moz-extension://` origins (optionally restricted via `DIGLOT_ALLOWED_EXTENSION_IDS`) receive echoed CORS and Private Network Access headers only on the clipping and job route allowlist (`GET /api/status`, `/api/languages`, `/api/import/options`, `/api/jobs`, `/api/jobs/{id}`; `POST /api/import/preview`, `/api/import/inspect`, `/api/import`, `/api/import/pair`, `/api/jobs/{id}/cancel`), and must send `X-Diglota-Request: 1` on mutations. Extension origins receive HTTP `403` on `/api/settings`, `/api/reset`, `/api/quit`, `/api/article/*`, `/api/transfer/*`, `/api/words/*`, and `DELETE /api/jobs*`.
+Every request validates that the `Host` header targets loopback (`127.0.0.1`, `localhost`, or `::1`), blocking DNS rebinding. All mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) pass through `same_origin_csrf_guard` in [`packages/core/app/api/middleware.py`](../packages/core/app/api/middleware.py), which rejects external `http(s)` origins with HTTP `403` and emits no CORS headers for websites. Valid `chrome-extension://` and `moz-extension://` origins (optionally restricted via `DIGLOT_ALLOWED_EXTENSION_IDS`) receive echoed CORS and Private Network Access headers only on the clipping and job route allowlist (`GET /api/status`, `/api/languages`, `/api/import/options`, `/api/jobs`, `/api/jobs/{id}`; `POST /api/import/preview`, `/api/import/inspect`, `/api/import`, `/api/import/pair`, `/api/jobs/{id}/cancel`; `DELETE /api/jobs/{id}`), and must send `X-Diglota-Request: 1` on mutations. Extension origins receive HTTP `403` on `/api/settings`, `/api/reset`, `/api/quit`, `/api/article/*`, `/api/transfer/*`, `/api/words`, `/api/word/*`, and `DELETE /api/jobs`.
 
 ---
 
@@ -17,8 +17,8 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
-| `GET` | `/api/status` | Offline | App identity (`app`, `version`, `mode`), server readiness, article, word, and due counts, configured LLM role summaries, active language pair, and registered pair list. Never returns raw API keys. |
-| `GET` | `/api/languages` | Offline | Lists registered built-in language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, `en-it`, `en-pt`, `en-ru`, `en-ar`), all 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar` — composable into 110 ordered pairs, including RTL Arabic and declarative `reading_aids` metadata), and the active pair ID. |
+| `GET` | `/api/status` | Offline | App identity (`app`, `version`, `mode`), server readiness, article, word, and due counts, configured LLM role summaries, active language pair, registered pair/profile summaries, `starter_pairs`, and conditional `starter_presets` (included only when the active pair has no starter lessons to keep payload size compact). Never returns raw API keys. |
+| `GET` | `/api/languages` | Offline | Lists registered built-in language pairs (`en-es`, `en-fr`, `ja-ko`, `en-ja`, `en-ko`, `en-de`, `en-zh`, `en-it`, `en-pt`, `en-ru`, `en-ar`), all 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar` — composable into 110 ordered pairs, including RTL Arabic and declarative `reading_aids` metadata), native `starter_presets` keyed by profile code, and the active pair ID. |
 | `GET` | `/api/settings` | Offline | Returns active pair and non-secret settings for `llm` (default), `lookup_llm`, `weave_llm`, and `tts` (`ready`, `local`, `key_set`, masked `key_hint`, `from`, `override`). |
 | `POST` | `/api/settings` | Offline | Saves overrides (`llm_*`, `lookup_llm_*`, `weave_llm_*`, `tts_*`, `active_pair`) atomically to `data/settings.json` and hot-reloads AI clients. An empty string clears an override back to `.env`. |
 | `POST` | `/api/settings/test` | Offline (probes target endpoint) | Sends a short test completion (`Reply with OK.`) against the default, lookup, or weave endpoint and returns `{ok, latency_ms, model, detail}` with secret scrubbing on errors. |
@@ -98,9 +98,9 @@ Every request validates that the `Host` header targets loopback (`127.0.0.1`, `l
 
 | Method | Path | Tier | Description |
 |---|---|---|---|
-| `GET` | `/api/jobs` | Offline | Snapshot of running, queued, and recent finished jobs plus `active` count. |
+| `GET` | `/api/jobs` | Offline | Snapshot of running, queued, and recent finished jobs plus `active` count (`retry_params` is included only for `failed` jobs and omitted as `null` otherwise). |
 | `GET` | `/api/jobs/stream` | Offline | Server-Sent Events stream (`text/event-stream`): emits an initial `snapshot` event, live `job` updates, and `: keep-alive` heartbeats. Exits cleanly on shutdown. |
-| `GET` | `/api/jobs/{job_id}` | Offline | Returns status, step, progress counters, elapsed seconds, error, and result of one job. |
+| `GET` | `/api/jobs/{job_id}` | Offline | Returns status, step, progress counters, elapsed seconds, error, `retry_params` (populated only when `status == "failed"`), and result of one job. |
 | `POST` | `/api/jobs/{job_id}/cancel` | Offline | Requests cooperative cancellation of a queued or running job. |
 | `DELETE` | `/api/jobs/{job_id}` | Offline | Dismisses a finished job (`404` if missing, `409` if still running). |
 | `DELETE` | `/api/jobs` | Offline | Clears all finished jobs from memory and SQLite. |

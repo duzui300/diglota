@@ -206,3 +206,202 @@ def test_glossary_apply_bucket_updates_maintains_counts_and_compact_keys() -> No
     assert glossary.compact_keys() == frozenset({"w:luna"})
     assert glossary.lookup("sol") is None
     assert glossary.lookup("luna") is entry_b
+
+
+def test_lexicon_donors_skips_populated_latin_entries_and_uses_exact_lookup() -> None:
+    class _SpyLexicons:
+        def __init__(self, responses: dict[str, Entry]) -> None:
+            self.responses = responses
+            self.exact_calls: list[list[str]] = []
+
+        def lookup_many(self, terms: list[str], *, pair: Any) -> dict[str, Entry]:
+            raise AssertionError("donor enrichment must call lookup_exact_many, not lookup_many")
+
+        def lookup_exact_many(self, terms: list[str], *, pair: Any) -> dict[str, Entry]:
+            batch = list(terms)
+            self.exact_calls.append(batch)
+            return {
+                f"w:{pair.target.fold(term)}": self.responses[term]
+                for term in batch
+                if term in self.responses
+            }
+
+    spy = _SpyLexicons(
+        {
+            "plaza": Entry(
+                term="plaza",
+                gloss="square",
+                source="lexicon",
+                ipa="/ˈplasa/",
+                pronunciation_note="stress on first syllable",
+            ),
+        }
+    )
+    layered = LayeredGlossary(DEFAULT_PAIR, lexicons=spy)  # type: ignore[arg-type]
+
+    # Latin-script deck entries with ipa + pronunciation_note populated must trigger zero lexicon queries.
+    populated_deck = [
+        {
+            "id": 1,
+            "term": "mesa",
+            "lemma": "mesa",
+            "gloss": "table",
+            "ipa": "/ˈmesa/",
+            "pronunciation_note": "stress on first syllable",
+        },
+        {
+            "id": 2,
+            "term": "silla",
+            "lemma": "silla",
+            "gloss": "chair",
+            "ipa": "/ˈsiʝa/",
+            "pronunciation_note": "stress on first syllable",
+        },
+    ]
+    layered.rebuild_deck(populated_deck)
+    assert spy.exact_calls == []
+
+    # Entry missing ipa/pronunciation_note queries via lookup_exact_many (never lookup_many).
+    layered.apply_deck_deltas([
+        {"op": "upsert", "word_id": 3, "word": {"id": 3, "term": "plaza", "lemma": "plaza", "gloss": "town square"}},
+    ])
+    assert spy.exact_calls == [["plaza"]]
+    enriched = layered.glossary.lookup("plaza")
+    assert enriched is not None
+    assert enriched.ipa == "/ˈplasa/"
+    assert enriched.pronunciation_note == "stress on first syllable"
+
+
+def test_lexicon_donors_respects_script_specific_fields_for_non_latin_pairs() -> None:
+    class _SpyLexicons:
+        def __init__(self) -> None:
+            self.exact_calls: list[list[str]] = []
+
+        def lookup_exact_many(self, terms: list[str], *, pair: Any) -> dict[str, Entry]:
+            self.exact_calls.append(list(terms))
+            return {}
+
+    # Korean expects reading, hanja, and pronunciation_note.
+    ko_spy = _SpyLexicons()
+    ko_layered = LayeredGlossary(get_pair_or_default("en-ko"), lexicons=ko_spy)  # type: ignore[arg-type]
+    ko_layered.rebuild_deck([
+        {
+            "id": 1,
+            "term": "시간",
+            "lemma": "시간",
+            "gloss": "time",
+            "ipa": "/ɕiɡan/",
+            "pronunciation_note": "plain",
+        },
+    ])
+    assert ko_spy.exact_calls == [["시간"]]
+
+    ko_spy.exact_calls.clear()
+    ko_layered.rebuild_deck([
+        {
+            "id": 2,
+            "term": "시간",
+            "lemma": "시간",
+            "gloss": "time",
+            "reading": "si-gan",
+            "hanja": "時間",
+            "pronunciation_note": "plain",
+        },
+    ])
+    assert ko_spy.exact_calls == []
+
+    # Japanese expects reading and pronunciation_note.
+    ja_spy = _SpyLexicons()
+    ja_layered = LayeredGlossary(get_pair_or_default("en-ja"), lexicons=ja_spy)  # type: ignore[arg-type]
+    ja_layered.rebuild_deck([
+        {
+            "id": 1,
+            "term": "時間",
+            "lemma": "時間",
+            "gloss": "time",
+            "reading": "じかん",
+            "pronunciation_note": "flat",
+        },
+    ])
+    assert ja_spy.exact_calls == []
+
+
+def test_deck_layer_deferred_sort_ordering_parity_and_edge_cases() -> None:
+    # 1. Out-of-order word_id inputs produce descending word_id order.
+    layered = LayeredGlossary(DEFAULT_PAIR)
+    deck_out_of_order = [
+        {"id": 5, "term": "banco", "lemma": "banco", "gloss": "five"},
+        {"id": 20, "term": "banco", "lemma": "banco", "gloss": "twenty"},
+        {"id": 10, "term": "banco", "lemma": "banco", "gloss": "ten"},
+    ]
+    layered.rebuild_deck(deck_out_of_order)
+    assert [e["gloss"] for e in layered.glossary.compact()["w:banco"]] == ["twenty", "ten", "five"]
+
+    # 2. Missing IDs use fallback -1 - idx ordering (preserves input order).
+    deck_no_ids = [
+        {"term": "banco", "lemma": "banco", "gloss": "first"},
+        {"term": "banco", "lemma": "banco", "gloss": "second"},
+        {"term": "banco", "lemma": "banco", "gloss": "third"},
+    ]
+    layered.rebuild_deck(deck_no_ids)
+    assert [e["gloss"] for e in layered.glossary.compact()["w:banco"]] == ["first", "second", "third"]
+
+    # 3. Same-word_id tie-breaking stability preserves insertion order.
+    deck_tied = [
+        {"id": 7, "term": "banco", "lemma": "banco", "gloss": "alpha"},
+        {"id": 7, "term": "banco", "lemma": "banco", "gloss": "beta"},
+        {"id": 9, "term": "banco", "lemma": "banco", "gloss": "top"},
+    ]
+    layered.rebuild_deck(deck_tied)
+    assert [e["gloss"] for e in layered.glossary.compact()["w:banco"]] == ["top", "alpha", "beta"]
+
+    # 4. Multi-upsert delta batch + upsert followed by delete removing a bucket before sort_buckets.
+    layered.rebuild_deck([])
+    layered.apply_deck_deltas([
+        {"op": "upsert", "word_id": 2, "word": {"id": 2, "term": "banco", "lemma": "banco", "gloss": "two"}},
+        {"op": "upsert", "word_id": 8, "word": {"id": 8, "term": "banco", "lemma": "banco", "gloss": "eight"}},
+        {"op": "upsert", "word_id": 4, "word": {"id": 4, "term": "banco", "lemma": "banco", "gloss": "four"}},
+        {"op": "upsert", "word_id": 99, "word": {"id": 99, "term": "efimero", "lemma": "efimero", "gloss": "ephemeral"}},
+        {"op": "delete", "word_id": 99},
+    ])
+    assert [e["gloss"] for e in layered.glossary.compact()["w:banco"]] == ["eight", "four", "two"]
+    assert "w:efimero" not in layered.glossary.compact()
+
+
+def test_deck_layer_rebuild_sorts_shared_buckets_once_not_per_insert() -> None:
+    import cProfile
+
+    from app.glossary.layered import _DeckLayer
+
+    n = 60
+    deck = [{"id": i, "term": f"palabr{i}", "lemma": "palabra", "gloss": f"g{i}"} for i in range(1, n + 1)]
+    layer = _DeckLayer(DEFAULT_PAIR)
+
+    sort_buckets_calls = 0
+    orig_sort_buckets = layer._index.sort_buckets
+
+    def _counting_sort_buckets(keys: Any) -> None:
+        nonlocal sort_buckets_calls
+        sort_buckets_calls += 1
+        orig_sort_buckets(keys)
+
+    layer._index.sort_buckets = _counting_sort_buckets  # type: ignore[method-assign]
+
+    profiler = cProfile.Profile()
+    profiler.enable()
+    layer.rebuild(deck)
+    profiler.disable()
+
+    list_sort_calls = sum(
+        entry.callcount
+        for entry in profiler.getstats()
+        if isinstance(entry.code, str) and "method 'sort' of 'list' objects" in entry.code
+    )
+    assert sort_buckets_calls == 1
+    # Shared stem/lemma buckets (s:palabr, w:palabra) are each sorted once, not N - 1 times.
+    assert 1 <= list_sort_calls <= 5, f"expected deferred sorting (<=5 list.sort calls), got {list_sort_calls}"
+    # Verify final descending word_id order in the shared lemma and stem buckets.
+    assert [e.gloss for e in layer.entries["w:palabra"][:3]] == [f"g{n}", f"g{n - 1}", f"g{n - 2}"]
+    assert layer.entries["s:palabr"][0].gloss == f"g{n}"
+    assert layer.entries["s:palabr"][-1].gloss == "g1"
+

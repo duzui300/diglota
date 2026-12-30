@@ -6,7 +6,7 @@
 - **Preview:** Even when almost everything can be ordered on a phone in seconds, neighborhood markets remain vital spaces for fresh seasonal food, honest recommendations, and daily community trust.
 - **Language Pair:** en-pt
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Portuguese:** about 88% (Immersion)
 - **Weave:** Mixed, as it reads best
 

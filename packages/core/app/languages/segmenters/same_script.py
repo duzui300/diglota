@@ -130,10 +130,16 @@ class SameScriptHMMSegmenter:
             return 1.2
         if _matches_proclitic(norm, self._base_only_proclitics):
             return -1.2
-        if _matches_suffix(raw_lower, folded, self._raw_target_suffixes, self._folded_target_suffixes, 4):
+        target_suffix = _matches_suffix(
+            raw_lower, folded, self._raw_target_suffixes, self._folded_target_suffixes, 4
+        )
+        base_suffix = _matches_suffix(
+            raw_lower, folded, self._raw_base_suffixes, self._folded_base_suffixes, 4
+        )
+        if target_suffix and not base_suffix:
             return 0.9
-        if _matches_suffix(raw_lower, folded, self._raw_base_suffixes, self._folded_base_suffixes, 5):
-            return -0.5
+        if base_suffix and not target_suffix:
+            return -0.9
         return 0.0
 
     def word_score(self, word: str) -> float:

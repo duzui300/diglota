@@ -1,6 +1,7 @@
 import { $, announce, clearFieldError, setFieldError } from '../lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { closeModal } from '../components/overlays.js';
 import { findPairById, getAllSupportedPairs, getLanguagePair } from '../lib/language.js';
 import { primaryLangSubtag } from '../lib/text-utils.js';
@@ -62,7 +63,7 @@ export function renderPreflightError(
   mode,
   err,
   failedUrl,
-  { applyImportMode, resetSubmitButton, host: explicitHost = null, els = null } = {},
+  { applyImportMode, switchImportMode = null, resetSubmitButton, host: explicitHost = null, els = null } = {},
 ) {
   const host = explicitHost || preflightHostFor(mode, els);
   if (!host) return;
@@ -73,10 +74,14 @@ export function renderPreflightError(
   const pasteBtn = $('#import-preflight-paste', host);
   if (!pasteBtn) return;
   pasteBtn.addEventListener('click', () => {
-    applyImportMode('paste');
+    if (typeof switchImportMode === 'function') {
+      switchImportMode('paste');
+    } else {
+      applyImportMode?.('paste');
+      resetSubmitButton?.();
+    }
     const srcInput = els?.sourceUrlInput || $('#import-source-url');
     if (srcInput && failedUrl) srcInput.value = failedUrl;
-    resetSubmitButton();
     (els?.textInput || $('#import-text'))?.focus();
   });
 }
@@ -194,6 +199,7 @@ function finalizePreflightRun(runner, preflightState, context) {
 export function createPreflightRunner({
   preflightState,
   applyImportMode,
+  switchImportMode = null,
   resetSubmitButton,
   isFileBlocked,
   onSwitchPair = null,
@@ -242,10 +248,12 @@ export function createPreflightRunner({
       return inspected;
     } catch (err) {
       if (err?.name === 'AbortError' || seq !== runner.seq) return null;
+      logWarn('import-preflight', 'Import preflight inspection failed', err, { mode });
       preflightState.lastKey = '';
       preflightState.lastData = null;
       renderPreflightError(mode, err, inputs.url, {
         applyImportMode,
+        switchImportMode,
         resetSubmitButton,
         host: preflightHostFor(mode, els),
         els,

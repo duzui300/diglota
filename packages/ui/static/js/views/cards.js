@@ -108,7 +108,7 @@ async function submitCardEditForm(form, host, id) {
     }
     cardsState.editingId = null;
     renderCardList();
-    emitVocabChanged({ action: 'edit', wordId: id, word: updated });
+    emitVocabChanged({ action: 'edit', scope: 'deck', wordId: id, word: updated });
     toast('Saved changes');
     $(`[data-edit-card="${CSS.escape(String(id))}"]`, host)?.focus();
   } catch (err) {
@@ -172,7 +172,7 @@ function wireCardDropButtons(host) {
             if (wasLastOnPage) {
               cardsState.offset = Math.max(0, cardsState.offset - (cardsState.limit || DECK_PAGE_SIZE));
             }
-            emitVocabChanged({ action: 'delete', wordId: id, term: row?.term || null });
+            emitVocabChanged({ action: 'delete', scope: 'deck', wordId: id, term: row?.term || null });
             toast('Removed from your saved words');
             if (await fetchCardsPage()) focusAfterDelete($('#cards-list') || host, deletedIndex);
             refreshDuePill();

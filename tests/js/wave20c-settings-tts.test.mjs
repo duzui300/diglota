@@ -1326,4 +1326,223 @@ describe('Wave 20C: settings-tts ES submodules, deriveNeuralPanelState, playPrev
       URL.revokeObjectURL = prevRevokeObjectURL;
     }
   });
+
+  it('Wave 49A: Auto browser preview ignores saved voice override and remote Auto preview sends voice: ""', async () => {
+    const enEsPair = {
+      ...DEFAULT_PAIR,
+      id: 'en-es',
+      base: { ...DEFAULT_PAIR.base, code: 'en', name: 'English', tts_locales: ['en-US'] },
+      target: { ...DEFAULT_PAIR.target, code: 'es', name: 'Spanish', tts_locales: ['es-ES'] },
+    };
+    hydrateLanguage(enEsPair);
+
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+    const prevAudio = globalThis.Audio;
+    const prevUtterance = globalThis.SpeechSynthesisUtterance;
+    const prevCreateObjectURL = URL.createObjectURL;
+    const prevRevokeObjectURL = URL.revokeObjectURL;
+
+    const autoEsVoice = { name: 'Monica Auto', lang: 'es-ES', voiceURI: 'es-auto', localService: true };
+    const savedEsVoice = { name: 'Jorge Saved', lang: 'es-ES', voiceURI: 'es-saved', localService: true };
+    const spokenUtterances = [];
+    const capturedBodies = [];
+
+    try {
+      setVoiceOverrides({ browser: { es: 'es-saved' } });
+      const fake = createFakeTtsDom({ provider: 'browser' });
+      globalThis.document = fake.doc;
+      globalThis.SpeechSynthesisUtterance = class FakeUtterance {
+        constructor(text) {
+          this.text = text;
+          this.voice = null;
+          this.lang = '';
+          this.rate = 1;
+        }
+      };
+      globalThis.window = {
+        speechSynthesis: {
+          getVoices: () => [autoEsVoice, savedEsVoice],
+          speak: (u) => {
+            spokenUtterances.push(u);
+            u.onstart?.();
+            u.onend?.();
+          },
+          cancel() {},
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        SpeechSynthesisUtterance: globalThis.SpeechSynthesisUtterance,
+      };
+      globalThis.Audio = class FakeAudio {
+        constructor() { this.onended = null; this.onerror = null; }
+        play() { return Promise.resolve(); }
+        pause() {}
+      };
+      URL.createObjectURL = () => 'blob:auto-preview';
+      URL.revokeObjectURL = () => {};
+      globalThis.fetch = async (url, init = {}) => {
+        if (String(url).includes('/api/tts/test')) {
+          capturedBodies.push(JSON.parse(init.body));
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'X-TTS-Latency-Ms': '12' }),
+            blob: async () => new Blob(['audio']),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ provider: 'kokoro', ready: true, reachable: true, voices: [{ id: 'ef_dora', lang: 'es' }] }),
+          text: async () => JSON.stringify({ provider: 'kokoro', ready: true, reachable: true, voices: [{ id: 'ef_dora', lang: 'es' }] }),
+        };
+      };
+
+      const handle = wireTtsSection({
+        tts: { provider: 'browser', ready: true, voices: { browser: { es: 'es-saved' } } },
+        activePair: enEsPair,
+        ttsVoicesPayload: { provider: 'browser', ready: true, voices: [] },
+      });
+
+      // User changes dropdown to Auto ("") and clicks Preview Target without saving
+      fake.targetSel.value = '';
+      await fake.previewTargetBtn.trigger('click');
+      assert.equal(spokenUtterances.length, 1);
+      assert.equal(spokenUtterances[0].voice?.voiceURI, 'es-auto', 'Auto browser preview must ignore saved override');
+
+      // Switch to remote Kokoro preset, select Auto (""), and preview -> must send voice: ""
+      await fake.presetButtons.find((b) => b.dataset.ttsPreset === 'kokoro').trigger('click');
+      await new Promise((r) => setTimeout(r, 0));
+      fake.targetSel.value = '';
+      await fake.previewTargetBtn.trigger('click');
+      assert.equal(capturedBodies.length, 1);
+      assert.strictEqual(capturedBodies[0].voice, '', 'Remote Auto preview must send explicit empty string');
+
+      handle.cleanup();
+    } finally {
+      setVoiceOverrides({});
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.fetch = prevFetch;
+      globalThis.Audio = prevAudio;
+      globalThis.SpeechSynthesisUtterance = prevUtterance;
+      URL.createObjectURL = prevCreateObjectURL;
+      URL.revokeObjectURL = prevRevokeObjectURL;
+    }
+  });
+
+  it('Wave 49A: sequence guard cancels stale async browser, neural fallback, remote fallback, and refresh loads', async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevFetch = globalThis.fetch;
+
+    let voicesList = [];
+    const voiceListeners = [];
+    const fireVoicesChanged = (nextVoices) => {
+      voicesList = nextVoices;
+      for (const fn of [...voiceListeners]) fn();
+    };
+
+    try {
+      const fake = createFakeTtsDom({ provider: 'browser' });
+      globalThis.document = fake.doc;
+      globalThis.window = {
+        speechSynthesis: {
+          getVoices: () => voicesList,
+          addEventListener(type, fn) {
+            if (type === 'voiceschanged') voiceListeners.push(fn);
+          },
+          removeEventListener(type, fn) {
+            const idx = voiceListeners.indexOf(fn);
+            if (idx >= 0) voiceListeners.splice(idx, 1);
+          },
+          cancel() {},
+        },
+      };
+      globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ provider: 'openai', ready: true, reachable: true, voices: [{ id: 'alloy', lang: 'en' }] }),
+        text: async () => JSON.stringify({ provider: 'openai', ready: true, reachable: true, voices: [{ id: 'alloy', lang: 'en' }] }),
+      });
+
+      // 1. Delayed browser load superseded by switching to remote provider
+      const handle = wireTtsSection({
+        tts: { provider: 'browser', ready: true, voices: {} },
+        activePair: EN_JA_PAIR,
+        ttsVoicesPayload: { provider: 'browser', ready: true, voices: [] },
+      });
+      await fake.presetButtons.find((b) => b.dataset.ttsPreset === 'openai').trigger('click');
+      await new Promise((r) => setTimeout(r, 0));
+      const openaiTargetHtml = fake.targetSel.innerHTML;
+      assert.ok(openaiTargetHtml.includes('alloy'));
+
+      // Now resolve the earlier browser voiceschanged -> must NOT overwrite OpenAI selects
+      fireVoicesChanged([{ name: 'Stale Browser Voice', lang: 'ja-JP', voiceURI: 'stale-ja', localService: true }]);
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(fake.targetSel.innerHTML, openaiTargetHtml, 'Stale browser load must not overwrite remote selects');
+
+      // 2. Delayed browser_neural fallback load superseded by cleanup()
+      voicesList = [];
+      const pNeural = populateVoiceSelects('browser_neural', {
+        tts: { provider: 'browser_neural', ready: true, voices: {} },
+        activePair: EN_DE_PAIR,
+        remoteVoices: [],
+        waitForVoices: true,
+        timeoutMs: 200,
+      });
+      fake.targetSel.innerHTML = '<option value="keep">Keep</option>';
+      handle.cleanup();
+      fireVoicesChanged([{ name: 'Late German', lang: 'de-DE', voiceURI: 'late-de', localService: true }]);
+      await pNeural;
+      assert.equal(fake.targetSel.innerHTML, '<option value="keep">Keep</option>', 'cleanup() must invalidate in-flight neural fallback load');
+
+      // 3. Delayed remote fallback load superseded by pair change
+      voicesList = [];
+      const pRemoteFb = populateVoiceSelects('kokoro', {
+        tts: { provider: 'kokoro', ready: true, voices: {} },
+        activePair: EN_DE_PAIR,
+        remoteVoices: [{ id: 'af_heart', lang: 'en' }],
+        waitForVoices: true,
+        timeoutMs: 200,
+      });
+      // Supersede with a synchronous en-ja load
+      await populateVoiceSelects('kokoro', {
+        tts: { provider: 'kokoro', ready: true, voices: {} },
+        activePair: EN_JA_PAIR,
+        remoteVoices: [{ id: 'jf_alpha', lang: 'ja' }, { id: 'af_heart', lang: 'en' }],
+        waitForVoices: false,
+      });
+      const jaTargetHtml = fake.targetSel.innerHTML;
+      assert.ok(jaTargetHtml.includes('jf_alpha'));
+      fireVoicesChanged([{ name: 'Late German 2', lang: 'de-DE', voiceURI: 'late-de-2', localService: true }]);
+      await pRemoteFb;
+      assert.equal(fake.targetSel.innerHTML, jaTargetHtml, 'Stale remote fallback load must not overwrite newer pair selects');
+
+      // 4. Refresh voices click followed by pair change must not overwrite ttsTestResult
+      voicesList = [];
+      const fake2 = createFakeTtsDom({ provider: 'browser' });
+      globalThis.document = fake2.doc;
+      const handle2 = wireTtsSection({
+        tts: { provider: 'browser', ready: true, voices: {} },
+        activePair: EN_JA_PAIR,
+        ttsVoicesPayload: { provider: 'browser', ready: true, voices: [] },
+      });
+      fake2.testResult.textContent = 'Keep status';
+      const refreshClick = fake2.refreshVoicesBtn.trigger('click');
+      handle2.onPairChanged(EN_DE_PAIR);
+      fireVoicesChanged([{ name: 'Late Voice', lang: 'ja-JP', voiceURI: 'late-ja', localService: true }]);
+      await refreshClick;
+      assert.equal(fake2.testResult.textContent, 'Keep status', 'Stale refresh handler must not overwrite ttsTestResult after pair change');
+      handle2.cleanup();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

@@ -66,7 +66,7 @@ ES_IT_AMBIGUOUS = frozenset(
 
 FR_IT_AMBIGUOUS = frozenset(
     "a il la le ma me ne non se si te tu un solo piano opera tempo studio "
-    "radio hotel bar bus taxi film sport base note rose".split()
+    "radio hotel bar bus taxi film sport base note rose generale".split()
 )
 
 DE_IT_AMBIGUOUS = frozenset(
@@ -84,7 +84,7 @@ ES_PT_AMBIGUOUS = frozenset(
     "a ante contra de desde durante e entre para por sobre o que como "
     "no mas menos mal todo toda todos todas cada algo nada ser estar "
     "poder querer saber ver dar ir casa vida mundo dia parte caso forma "
-    "modo lugar grupo numero grande".split()
+    "modo lugar grupo numero grande dos semana tarde".split()
 )
 
 FR_PT_AMBIGUOUS = frozenset(

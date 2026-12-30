@@ -6,6 +6,8 @@ import re
 import unicodedata
 from collections.abc import Callable
 
+from .cues import format_localized_cues
+
 CuePredicate = Callable[[str, str], bool]
 CueValue = str | Callable[[str, str], str]
 CueRule = tuple[CuePredicate, CueValue]
@@ -32,28 +34,14 @@ def collect_rule_group_cues(arg1: str, arg2: str, groups: tuple[RuleGroup, ...])
     return cues
 
 
-def format_note_cues(cues: list[str], *, max_words: int = DEFAULT_MAX_NOTE_WORDS) -> str | None:
-    """Join whole cues with ``; ``, capitalize, and enforce the word cap without mid-clause cuts."""
-    selected: list[str] = []
-    word_count = 0
-    for raw_cue in cues:
-        cue = raw_cue.strip()
-        if not cue:
-            continue
-        words = cue.split()
-        if not selected and len(words) > max_words:
-            sliced = " ".join(words[:max_words]).rstrip(";,")
-            if sliced:
-                selected.append(sliced)
-            break
-        if word_count + len(words) > max_words:
-            break
-        selected.append(cue)
-        word_count += len(words)
-    if not selected:
-        return None
-    note = "; ".join(selected)
-    return note[0].upper() + note[1:]
+def format_note_cues(
+    cues: list[str],
+    *,
+    max_words: int = DEFAULT_MAX_NOTE_WORDS,
+    base_code: str = "en",
+) -> str | None:
+    """Localize, join whole cues, capitalize, and enforce length caps without mid-clause cuts."""
+    return format_localized_cues(cues, base_code=base_code, max_words=max_words)
 
 
 def prepare_ipa_note_inputs(
@@ -87,6 +75,7 @@ def build_ipa_note(
     collect_cues: Callable[[str, str], list[str]],
     fallback: Callable[[str, str], str] | None = None,
     max_words: int = DEFAULT_MAX_NOTE_WORDS,
+    base_code: str = "en",
 ) -> str | None:
     """Run the standard IPA-backed pronunciation note pipeline."""
     prepared = prepare_ipa_note_inputs(
@@ -101,7 +90,7 @@ def build_ipa_note(
     cues = collect_cues(primary, ipa_body)
     if not cues and fallback is not None:
         cues.append(fallback(primary, ipa_body))
-    return format_note_cues(cues, max_words=max_words)
+    return format_note_cues(cues, max_words=max_words, base_code=base_code)
 
 
 def build_text_note(
@@ -113,6 +102,7 @@ def build_text_note(
     collect_cues: Callable[[str, str], list[str]],
     fallback: str | None = None,
     max_words: int = DEFAULT_MAX_NOTE_WORDS,
+    base_code: str = "en",
 ) -> str | None:
     """Run the text-only pronunciation note pipeline (e.g. Arabic without IPA)."""
     if not text or not isinstance(text, str):
@@ -125,7 +115,25 @@ def build_text_note(
     cues = collect_cues(normalized, primary)
     if not cues and fallback:
         cues.append(fallback)
-    return format_note_cues(cues, max_words=max_words)
+    return format_note_cues(cues, max_words=max_words, base_code=base_code)
+
+
+def ipa_syllable_position_cue(target: str, vowel_re: re.Pattern[str]) -> str:
+    """Return canonical syllable-position stress cue ID for an IPA word containing ``ˈ``."""
+    total = len(vowel_re.findall(target))
+    pre, _sep, _post = target.partition("ˈ")
+    before = len(vowel_re.findall(pre))
+    if before == 0:
+        return "stress.first"
+    if total >= 2 and before == total - 1:
+        return "stress.final"
+    if total >= 3 and before == total - 2:
+        return "stress.penultimate"
+    if before == 1:
+        return "stress.second"
+    if before == 2:
+        return "stress.third"
+    return "stress.non_initial"
 
 
 def ipa_stress_cue(
@@ -134,18 +142,19 @@ def ipa_stress_cue(
     syllable_counter: Callable[[str], int],
     use_first_word: bool = False,
     extra_non_initial_cue: Callable[[str], str | None] | None = None,
+    non_initial_fallback: str = "stress.marked",
 ) -> str | None:
-    """Build a stress cue from IPA primary stress mark ``ˈ`` (used by de/en/ru)."""
+    """Build a stress cue ID from IPA primary stress mark ``ˈ`` (used by de/en/ru)."""
     target = ipa_body.split(" ")[0 if use_first_word else -1]
     if syllable_counter(target) < 2 or "ˈ" not in target:
         return None
     if target.startswith("ˈ"):
-        return "first-syllable stress"
+        return "stress.first"
     if extra_non_initial_cue is not None:
         extra = extra_non_initial_cue(target)
         if extra is not None:
             return extra
-    return "stress on marked syllable"
+    return non_initial_fallback
 
 
 def orthographic_accent_stress_cue(
@@ -156,12 +165,12 @@ def orthographic_accent_stress_cue(
     accented_vowels: frozenset[str],
     penultimate_endings: tuple[str, ...] | None = None,
 ) -> str | None:
-    """Build a stress cue from orthographic accent marks and default endings (es/it/pt)."""
+    """Build a stress cue ID from orthographic accent marks and default endings (es/it/pt)."""
     syllables = len(vowel_re.findall(ipa_body.split(" ")[-1]))
     if syllables < 2:
         return None
     if any(ch in accented_vowels for ch in word):
-        return "stress on accented syllable"
+        return "stress.accented"
     if penultimate_endings is None or word.endswith(penultimate_endings):
-        return "penultimate-syllable stress"
-    return "final-syllable stress"
+        return "stress.penultimate"
+    return "stress.final"

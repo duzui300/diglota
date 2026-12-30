@@ -172,6 +172,9 @@ describe('palette.js interactive DOM and state flows', () => {
           while ((m = regex.exec(this._innerHTML)) !== null) {
             const row = makeMockNode('button', m[1]);
             row.dataset.paletteIdx = m[3];
+            if (m[0].includes('tabindex="-1"') || this._innerHTML.includes(`id="${m[1]}"`) && this._innerHTML.slice(m.index, m.index + 160).includes('tabindex="-1"')) {
+              row.setAttribute('tabindex', '-1');
+            }
             rows.push(row);
           }
           this._paletteRows = rows;
@@ -341,19 +344,47 @@ describe('palette.js interactive DOM and state flows', () => {
       assert.match(paletteResults.innerHTML, /Read article aloud/);
 
       const paletteEl = byId.get('#palette');
-      // Keyboard navigation: ArrowDown, ArrowUp, mousemove, focusin
-      paletteEl.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
-      paletteEl.dispatch('keydown', { key: 'ArrowUp', preventDefault() {} });
+      // Options must have tabindex="-1" and getFocusable must exclude them so Tab stays on #palette-input
+      const { getFocusable } = await import('../../packages/ui/static/js/lib/focus.js');
+      assert.match(paletteResults.innerHTML, /role="option"[^>]*tabindex="-1"/);
       const rows = paletteResults._paletteRows;
       assert.ok(rows.length > 2);
+      assert.ok(rows.every((r) => r.getAttribute('tabindex') === '-1'));
+      const origPaletteQsa = paletteEl.querySelectorAll;
+      paletteEl.querySelectorAll = () => [paletteInput, ...rows];
+      assert.deepEqual(getFocusable(paletteEl), [paletteInput]);
+      doc.activeElement = paletteInput;
+      paletteInput.focused = false;
+      let tabPrevented = false;
+      paletteEl.contains = (el) => el === paletteInput || rows.includes(el);
+      paletteEl.dispatch('keydown', { key: 'Tab', preventDefault() { tabPrevented = true; } });
+      assert.equal(tabPrevented, true);
+      assert.equal(paletteInput.focused, true);
+      assert.equal(rows.some((r) => r.focused), false);
+      paletteEl.querySelectorAll = origPaletteQsa;
+
+      // Keyboard navigation: ArrowDown, ArrowUp, End, Home, mousemove, focusin
+      paletteEl.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+      paletteEl.dispatch('keydown', { key: 'ArrowUp', preventDefault() {} });
+      let endPrevented = false;
+      paletteEl.dispatch('keydown', { key: 'End', preventDefault() { endPrevented = true; } });
+      assert.equal(endPrevented, true);
+      assert.equal(paletteInput.getAttribute('aria-activedescendant'), rows[rows.length - 1].id);
+      let homePrevented = false;
+      paletteEl.dispatch('keydown', { key: 'Home', preventDefault() { homePrevented = true; } });
+      assert.equal(homePrevented, true);
+      assert.equal(paletteInput.getAttribute('aria-activedescendant'), rows[0].id);
       paletteEl.dispatch('mousemove', { target: rows[1] });
       paletteEl.dispatch('focusin', { target: rows[2] });
 
-      // Filter to empty match
+      // Filter to empty match: Home/End should not preventDefault when no options are shown
       paletteInput.value = 'zzzz-no-match';
       paletteInput.dispatch('input');
       assert.match(paletteResults.innerHTML, /Nothing matches/);
       assert.equal(paletteInput.getAttribute('aria-expanded'), 'false');
+      let emptyEndPrevented = false;
+      paletteEl.dispatch('keydown', { key: 'End', preventDefault() { emptyEndPrevented = true; } });
+      assert.equal(emptyEndPrevented, false);
 
       // Filter to a word and press Enter
       paletteInput.value = 'ventana';

@@ -6,7 +6,7 @@
 - **Preview:** Ingegneri locali e gruppi di quartiere collegano progetti di energia pulita e grandi parchi verdi per ridurre il costo della luce e proteggere le strade urbane in estate.
 - **Language Pair:** it-en
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **English:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

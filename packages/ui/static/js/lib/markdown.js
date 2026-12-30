@@ -12,8 +12,33 @@ import {
   resolveReadingAidMeta,
 } from './language.js';
 import { compileReadingAidRegex } from './language-reading-aids.js';
+import { activeInlineStripAid, renderInlineAidHtml, stripInlineAid } from './inline-aid.js';
 
 const LATIN_RE = /\p{Script=Latin}/u;
+const HTML_ENTITY_DECODE = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+};
+const HTML_ENTITY_RE = /&(?:amp|lt|gt|quot|#39);/g;
+const INLINE_HTML_TOKEN_RE = /(<ruby\b[^>]*>[\s\S]*?<\/ruby>|<span\b[^>]*class="[^"]*\baid-inline\b[^"]*"[^>]*>[\s\S]*?<\/span>|<[^>]+>)/g;
+
+function unescapeHtmlEntities(text) {
+  return String(text ?? '').replace(HTML_ENTITY_RE, (entity) => HTML_ENTITY_DECODE[entity] || entity);
+}
+
+function wrapMarkdownInlineAids(html, options) {
+  const { pair } = parseMarkdownAidOptions(options);
+  const aid = activeInlineStripAid(pair);
+  if (!aid || !html) return html;
+  return html.split(INLINE_HTML_TOKEN_RE).map((segment, index) => {
+    if (!segment || index % 2 === 1) return segment;
+    if (stripInlineAid(segment, aid) === segment) return segment;
+    return renderInlineAidHtml(unescapeHtmlEntities(segment), pair);
+  }).join('');
+}
 
 function isKnownAidId(value) {
   const key = String(value || '').trim().toLowerCase();
@@ -123,7 +148,7 @@ export function resolveReadingAidKind(readingText, pair = null) {
    Escape first, then re-introduce only the inline tags we intend, so article
    text can never inject markup. */
 export function mdInline(text, options = null) {
-  return escapeHtml(text)
+  const rendered = escapeHtml(text)
     .replace(/\{([^{}|\n]+)\|([^{}|\n]+)\}/g, (_, base, aid) => {
       const b = base.trim();
       const a = aid.trim();
@@ -135,6 +160,7 @@ export function mdInline(text, options = null) {
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
     .replace(/`([^`]+)`/g, '<code>$1</code>');
+  return wrapMarkdownInlineAids(rendered, options);
 }
 
 /* Explanations come back as a handful of `- **Label:** text` lines. Rendered as

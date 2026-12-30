@@ -156,7 +156,7 @@ export function buildSummaryMetrics(session, { now = Date.now(), status = null }
   const accuracy = reviewed > 0 ? Math.round(((reviewed - session.againCount) / reviewed) * 100) : 100;
   const elapsedMs = Math.max(0, now - session.startedAt);
   const missed = [...session.missedMap.values()];
-  const remaining = !session.practice ? remainingDueCount(status) : 0;
+  const remaining = remainingDueCount(status);
   return {
     reviewed,
     accuracy,

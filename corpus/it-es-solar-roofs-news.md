@@ -6,7 +6,7 @@
 - **Preview:** Un rapporto comunale analizza come l'energia solare condivisa su scuole ed edifici pubblici abbassi i costi energetici e stabilizzi la rete locale.
 - **Language Pair:** it-es
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Spanish:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

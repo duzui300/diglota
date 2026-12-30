@@ -50,6 +50,21 @@ export function resolveActiveCodes(status) {
   };
 }
 
+export function isSupportedPairForStatus(status, pairId) {
+  const clean = String(pairId || '').trim().toLowerCase();
+  const parts = clean.split('-').filter(Boolean);
+  if (parts.length !== 2 || parts[0] === parts[1]) return false;
+  const [baseCode, targetCode] = parts;
+  const pairs = Array.isArray(status?.languages) ? status.languages : [];
+  if (pairs.some((pair) => matchesLanguagePair(pair, baseCode, targetCode))) {
+    return true;
+  }
+  const profiles = collectAvailableProfiles(status);
+  if (!profiles.length) return false;
+  const codes = new Set(profiles.map((p) => p.code));
+  return codes.has(baseCode) && codes.has(targetCode);
+}
+
 export function matchesLanguagePair(pair, baseCode, targetCode) {
   if (!pair) return false;
   const pairBase = primaryLangSubtag(pair.base?.code || pair.base_code);

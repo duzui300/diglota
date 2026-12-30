@@ -1,4 +1,5 @@
 import { escapeHtml, escapeRegExp } from './dom.js';
+import { renderInlineAidHtml } from './inline-aid.js';
 import { foldOrthography, foldOrthographyWithMap } from './language-orthography.js';
 import { baseDirection, getLanguagePair, targetDirection, targetTextAttrs } from './language-state.js';
 import {
@@ -258,7 +259,7 @@ export function dictionaryForm(card) {
   const term = String((card && card.term) || '').trim();
   if (!lemma || !term || foldForCompare(lemma) === foldForCompare(term)) return '';
   const label = String((card && card.pos) || '').toLowerCase() === 'verb' ? 'infinitive' : 'dictionary form';
-  return `<div class="form-of">${escapeHtml(label)} <b ${targetTextAttrs()}>${escapeHtml(lemma)}</b></div>`;
+  return `<div class="form-of">${escapeHtml(label)} <b ${targetTextAttrs()}>${renderInlineAidHtml(lemma)}</b></div>`;
 }
 
 export function highlightIn(sentence, term) {
@@ -266,7 +267,7 @@ export function highlightIn(sentence, term) {
   const raw = String(sentence ?? '');
   const targetTerm = String(term ?? '').trim();
   const cleanedTerm = targetTerm.replace(TRIM_PUNCT_RE, '');
-  if (!cleanedTerm) return escapeHtml(raw);
+  if (!cleanedTerm) return renderInlineAidHtml(raw, active);
 
   let span = null;
   if (hasNonSpacedOrHangul(active.target, targetTerm)) {
@@ -278,11 +279,12 @@ export function highlightIn(sentence, term) {
     if (match) span = match.span;
   }
 
-  if (!span) return escapeHtml(raw);
+  if (!span) return renderInlineAidHtml(raw, active);
   const matched = raw.slice(span.start, span.end);
   const needsBdi = targetDirection(active) === 'rtl'
     || baseDirection(active) === 'rtl'
     || /[\u0590-\u08ff\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(raw);
-  const highlighted = needsBdi ? `<bdi><b>${escapeHtml(matched)}</b></bdi>` : `<b>${escapeHtml(matched)}</b>`;
-  return `${escapeHtml(raw.slice(0, span.start))}${highlighted}${escapeHtml(raw.slice(span.end))}`;
+  const matchedHtml = renderInlineAidHtml(matched, active);
+  const highlighted = needsBdi ? `<bdi><b>${matchedHtml}</b></bdi>` : `<b>${matchedHtml}</b>`;
+  return `${renderInlineAidHtml(raw.slice(0, span.start), active)}${highlighted}${renderInlineAidHtml(raw.slice(span.end), active)}`;
 }

@@ -6,7 +6,7 @@
 - **Preview:** Un essai en immersion allemande sur la façon dont les marchés hebdomadaires renforcent la confiance locale, conservent le rythme des saisons et relient les générations.
 - **Language Pair:** fr-de
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **German:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

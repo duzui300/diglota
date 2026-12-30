@@ -207,13 +207,13 @@ export function setReadTargetOnly(value) {
 
 export const toggleReadTargetOnly = () => setReadTargetOnly(!reader.targetOnly);
 const isRunActive = (token) => reader.token === token && reader.engaged;
-const needsNeuralLoad = (isBrowserNeural, run) => Boolean(
-  isBrowserNeural && run && engine.isNeuralRoleSupported(run.role)
+const needsNeuralLoad = (run) => Boolean(
+  engine.useNeuralTts() && run && engine.isNeuralRoleSupported(run.role)
   && !engine.hasCachedTtsAudio(run.text, run.role, reader.rate),
 );
 
 function updateRunLoadingState(ctx, run) {
-  const runNeedsLoad = needsNeuralLoad(ctx.isBrowserNeural, run);
+  const runNeedsLoad = needsNeuralLoad(run);
   if (runNeedsLoad && reader.state !== 'loading') {
     reader.state = 'loading';
     notifyPlayerUi();
@@ -286,7 +286,7 @@ function initReadSession(sentences, fromNode, startRun, neural, synth) {
   const isBrowserNeural = engine.getTtsConfig().provider === 'browser_neural';
   const firstRuns = readerPresenter.getSentenceRuns(sentences[start], { targetOnly: reader.targetOnly });
   const firstRun = firstRuns[Math.min(reader.runIndex, Math.max(0, firstRuns.length - 1))] || null;
-  const initialNeedsLoad = needsNeuralLoad(isBrowserNeural, firstRun);
+  const initialNeedsLoad = needsNeuralLoad(firstRun);
   reader.state = initialNeedsLoad ? 'loading' : 'playing';
   notifyPlayerUi();
   if (initialNeedsLoad) announce('Loading neural voice.');

@@ -10,6 +10,8 @@ from ..morphology import (
     PluralRule,
     VerbInflectionGuard,
 )
+from ..phonetics.es import spanish_to_ipa
+from ..phonetics.es_notes import spanish_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 _ES_CLITICS = ("se", "me", "te", "nos", "os", "lo", "la", "le", "los", "las", "les")
@@ -32,7 +34,8 @@ _ES_IRREGULARS: dict[str, str] = {
     "sirve": "serv", "sirvo": "serv", "sirven": "serv", "sirvio": "serv", "sirvieron": "serv",
     "sigue": "seg", "sigo": "seg", "siguen": "seg", "siguio": "seg", "siguieron": "seg",
     "hubo": "hab", "haya": "hab", "hayan": "hab", "habra": "hab", "habre": "hab",
-    "fue": "ser", "fui": "ser", "fuiste": "ser", "fueron": "ser", "fuimos": "ser", "era": "ser", "eran": "ser", "soy": "ser", "eres": "ser", "somos": "ser",
+    "fue": "ser", "fui": "ser", "fuiste": "ser", "fueron": "ser", "fuimos": "ser", "era": "ser", "eran": "ser", "soy": "ser", "eres": "ser", "es": "ser", "somos": "ser", "son": "ser", "siendo": "ser", "sido": "ser", "sea": "ser", "sean": "ser",
+    "voy": "ir", "vas": "ir", "va": "ir", "vamos": "ir", "van": "ir", "iba": "ir", "iban": "ir", "yendo": "ir",
     "dio": "dar", "di": "dar", "diste": "dar", "dieron": "dar", "dimos": "dar", "doy": "dar",
     "vio": "ver", "vi": "ver", "viste": "ver", "vieron": "ver", "vimos": "ver", "veo": "ver", "visto": "ver", "vista": "ver",
     "escrito": "escrib", "escrita": "escrib", "escritos": "escrib", "escritas": "escrib",
@@ -95,21 +98,33 @@ _ES_STOPWORDS = _ES_FUNCTION_WORDS | frozenset(
     estaban haber qué cómo dónde cuándo cuánto""".split()
 )
 
-_ES_DERIVED_SUFFIXES = (
-    "mente",
-    "idad", "edad", "dad",
-    "cion", "sion", "zon",
-    "miento", "mientos",
-    "oso", "osa", "osos", "osas",
-    "ivo", "iva", "ivos", "ivas",
-    "able", "ables", "ible", "ibles",
-    "ancia", "encia",
-    "eza", "ura",
-    "ismo", "ista",
-    "isimo", "isima",
-    "ito", "ita", "illo", "illa",
-    "ador", "adora", "edor", "ente", "ante",
-    "eria",
+_ES_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    ("mente",),
+    ("idad", "idades"),
+    ("edad", "edades"),
+    ("dad", "dades"),
+    ("cion", "ciones"),
+    ("sion", "siones"),
+    ("zon", "zones"),
+    ("miento", "mientos"),
+    ("oso", "osa", "osos", "osas"),
+    ("ivo", "iva", "ivos", "ivas"),
+    ("able", "ables"),
+    ("ible", "ibles"),
+    ("ancia", "ancias"),
+    ("encia", "encias"),
+    ("eza", "ezas"),
+    ("ura", "uras", "uro", "uros"),
+    ("ismo", "ismos"),
+    ("ista", "istas"),
+    ("isimo", "isima", "isimos", "isimas"),
+    ("ito", "ita", "itos", "itas"),
+    ("illo", "illa", "illos", "illas"),
+    ("ador", "adora", "adores", "adoras"),
+    ("edor", "edora", "edores", "edoras"),
+    ("ante", "antes"),
+    ("ente", "entes"),
+    ("eria", "erias"),
 )
 
 ES_HMM_WORDS = frozenset(
@@ -243,7 +258,7 @@ ES_PROFILE = LanguageProfile(
     accent_chars=ES_ACCENTS,
     stopwords=_ES_STOPWORDS,
     function_words=_ES_FUNCTION_WORDS,
-    derived_suffixes=_ES_DERIVED_SUFFIXES,
+    derived_suffix_families=_ES_DERIVED_SUFFIX_FAMILIES,
     hmm_words=ES_HMM_WORDS,
     hmm_suffixes=ES_HMM_SUFFIXES,
     sentence_punct=".!?…¿¡\"'“‘-–—(",
@@ -287,4 +302,63 @@ ES_PROFILE = LanguageProfile(
     explain_headings=("Significado", "Gramática", "Cuidado"),
     byline_prefix="Por ",
     fallback_vocab_example="Busca **{term}** en la lección y léelo en contexto.",
+    kokoro_default_voice="ef_dora",
+    kokoro_voice_prefixes=("ef_", "em_"),
+    tts_sample_sentence="Hola, esta es una prueba de voz para tu lectura bilingüe.",
+    detect_strong_words=frozenset({
+        "los", "las", "del", "por", "pero", "más", "sus", "está", "están",
+        "también", "sobre", "cuando", "donde", "desde", "hasta", "hacia", "según",
+        "sin", "muy", "puede", "pueden", "tiene", "tienen", "fueron", "sido",
+        "hacer", "aunque", "mientras", "después", "años", "estos", "estas",
+        "unos", "unas", "hay", "era", "al", "el", "y", "ese", "esa", "esos",
+        "esas", "otros", "otras", "otro", "otra", "todos", "todas", "todo", "toda",
+        "cual", "quien", "quienes", "nuestro", "nuestra", "sino", "además",
+    }),
+    detect_common_words=frozenset({
+        "de", "la", "en", "a", "que", "un", "una", "con", "para", "como", "se", "su",
+        "es", "no", "o", "lo", "le", "me", "te", "si", "entre", "antes", "porque",
+        "este", "esta", "uno", "son", "ser",
+    }),
+    detect_diacritic_weights={"ñ": 2.5, "¿": 2.5, "¡": 2.5, "á": 0.3, "é": 0.3, "í": 0.3, "ó": 0.3, "ú": 0.3},
+    ipa_transcriber=spanish_to_ipa,
+    pronunciation_noter=spanish_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "es-a1-cafe",
+            "level": "A1",
+            "title": "Un café tranquilo por la mañana",
+            "summary": "A short everyday morning café scene.",
+            "text": (
+                "Cada mañana camino hasta el pequeño café de la esquina antes de empezar el día. "
+                "La panadera abre la puerta a las siete y el olor del pan recién horneado llena toda la calle.\n\n"
+                "Me siento cerca de la ventana con una taza de café con leche y un cuaderno. "
+                "Observo a los vecinos que saludan con calma mientras compran fruta fresca en el mercado. "
+                "Es un momento sencillo, pero me ayuda a pensar con claridad."
+            ),
+        },
+        {
+            "id": "es-a2-tren",
+            "level": "A2",
+            "title": "El último tren bajo la lluvia",
+            "summary": "An evening commute home through a rainy city.",
+            "text": (
+                "Cuando empezó a llover sobre la estación, el andén se llenó de paraguas oscuros y pasos apresurados. "
+                "Subí al último tren de la tarde y encontré un asiento libre junto a la ventanilla empañada.\n\n"
+                "Mientras el tren salía del centro, las luces de las tiendas se reflejaban en el agua como líneas doradas. "
+                "Una mujer frente a mí leía una novela antigua con mucha atención, y el sonido constante de las vías convirtió el viaje en un descanso inesperado."
+            ),
+        },
+        {
+            "id": "es-b1-mercado",
+            "level": "B1",
+            "title": "Por qué los mercados de barrio siguen vivos",
+            "summary": "A short essay on neighborhood markets and daily habits.",
+            "text": (
+                "Aunque hoy resulta muy fácil pedir casi cualquier producto desde el teléfono, los mercados de barrio mantienen una vitalidad difícil de sustituir. "
+                "No se trata solo de comprar ingredientes de temporada, sino de conservar una red cotidiana de conversaciones breves y recomendaciones honestas.\n\n"
+                "Quienes trabajan detrás del mostrador recuerdan qué variedad de manzana prefiere cada familia y avisan cuando llega una cosecha especialmente buena. "
+                "Esa confianza acumulada transforma una compra rutinaria en parte de la vida comunitaria."
+            ),
+        },
+    ),
 )

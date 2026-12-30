@@ -1,4 +1,5 @@
 import { escapeHtml } from './dom.js';
+import { setLangAttr } from './text-utils.js';
 
 export const JOB_STATUS = {
   running: 'Weaving…',
@@ -10,6 +11,58 @@ export const JOB_STATUS = {
 
 export function cleanJobTitle(title) {
   return String(title || '').replace(/\s+·\s+/g, ', ').replace(/\s+—\s+/g, '. ');
+}
+
+function normalizeRecoveryRatio(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function extractPasteRecoveryContext(job, { jobId } = {}) {
+  const rp = job && job.retry_params && typeof job.retry_params === 'object' ? job.retry_params : null;
+  const resolvedJobId = String(jobId ?? job?.id ?? '').trim();
+  const titleHint = typeof rp?.title_hint === 'string' ? rp.title_hint.trim() : '';
+  const title = titleHint || cleanJobTitle(job?.title || '').trim();
+  const text = typeof rp?.text === 'string' ? rp.text : '';
+  const sourceUrl = String(rp?.url || rp?.source_url || '').trim();
+  const languagePair = String(rp?.language_pair || job?.language_pair || '').trim();
+  const level = typeof rp?.level === 'string' ? rp.level.trim() : '';
+  const ratio = normalizeRecoveryRatio(rp?.ratio);
+  const weave = typeof rp?.weave === 'string' ? rp.weave.trim() : '';
+  return {
+    jobId: resolvedJobId,
+    title,
+    text,
+    sourceUrl,
+    languagePair,
+    level,
+    ratio,
+    weave,
+  };
+}
+
+export function normalizePasteRecoveryContext(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const fromJob = src.job ? extractPasteRecoveryContext(src.job, { jobId: src.jobId }) : extractPasteRecoveryContext(null);
+  const jobId = String(src.jobId ?? fromJob.jobId ?? '').trim();
+  const title = typeof src.title === 'string' ? src.title : fromJob.title;
+  const text = typeof src.text === 'string' ? src.text : fromJob.text;
+  const sourceUrl = String(src.sourceUrl ?? src.url ?? fromJob.sourceUrl ?? '').trim();
+  const languagePair = String(src.languagePair ?? src.language_pair ?? fromJob.languagePair ?? '').trim();
+  const level = typeof src.level === 'string' ? src.level.trim() : fromJob.level;
+  const ratio = src.ratio !== undefined ? normalizeRecoveryRatio(src.ratio) : fromJob.ratio;
+  const weave = typeof src.weave === 'string' ? src.weave.trim() : fromJob.weave;
+  return {
+    jobId,
+    title,
+    text,
+    sourceUrl,
+    languagePair,
+    level,
+    ratio,
+    weave,
+  };
 }
 
 export function elapsedText(seconds) {
@@ -148,13 +201,15 @@ function renderJobBodyAndRecovery(job, { cleanedTitle, ariaTitle, pct, targetLab
 
 export function renderJobCardHtml(
   job,
-  { targetLabel = 'target language', openLabel = 'Read it', showDismiss = true, showRecovery = true } = {},
+  { targetLabel = 'target language', openLabel = 'Read it', showDismiss = true, showRecovery = true, titleLang = '' } = {},
 ) {
   const pct = computeJobPercent(job);
   const running = job.status === 'running' || job.status === 'queued';
   const slug = job.result && job.result.slug;
   const cleanedTitle = cleanJobTitle(job.title).trim();
   const ariaTitle = cleanedTitle || 'this job';
+  const resolvedLang = setLangAttr(null, titleLang || job?.title_lang || job?.lang || job?.source_lang || '');
+  const langAttr = resolvedLang ? ` lang="${escapeHtml(resolvedLang)}"` : '';
 
   const { body, recoveryHtml } = renderJobBodyAndRecovery(job, {
     cleanedTitle,
@@ -170,9 +225,9 @@ export function renderJobCardHtml(
       ? `<button type="button" class="icon-btn" data-job-dismiss="${escapeHtml(job.id)}" title="Dismiss ${escapeHtml(ariaTitle)}" aria-label="Dismiss ${escapeHtml(ariaTitle)}">×</button>`
       : '');
 
-  return `<div class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}" data-job-status="${escapeHtml(job.status)}">
+  return `<li class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}" data-job-status="${escapeHtml(job.status)}">
     <div class="job-head">
-      <span class="job-title" dir="auto" title="${escapeHtml(cleanedTitle)}"><bdi>${escapeHtml(cleanedTitle.slice(0, 90))}</bdi></span>
+      <h3 class="job-title" dir="auto"${langAttr}><bdi>${escapeHtml(cleanedTitle)}</bdi></h3>
       <span class="spacer"></span>
       <span class="job-kind ${escapeHtml(job.status)}">${escapeHtml(JOB_STATUS[job.status] || job.status)}</span>
       ${actionButton}
@@ -183,7 +238,7 @@ export function renderJobCardHtml(
       <button type="button" class="btn primary sm" data-job-open="${escapeHtml(slug)}" aria-label="${escapeHtml(openLabel)}: ${escapeHtml(ariaTitle)}">${escapeHtml(openLabel)}</button>
       <span class="small muted" data-job-elapsed>${elapsedText(job.elapsed)}</span></div>`
       : `<div class="small muted" style="margin-top:4px" data-job-elapsed>${elapsedText(job.elapsed)}</div>`}
-  </div>`;
+  </li>`;
 }
 
 export function patchActiveJobCard(cardNode, job) {

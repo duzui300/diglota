@@ -3,10 +3,10 @@
 - **Article Title:** 동네 서점이 오래 사랑받는 이유
 - **Author:** Diglota Editorial
 - **Source:** curated starter lesson for Diglota
-- **Preview:** 온라인 주문이 보편화된 시대에도 동네 작은 서점이 독자에게 주는 우연한 발견과 사색의 가치를 탐구하는 B1 에세이입니다.
+- **Preview:** 온라인 주문이 보편화된 시대에도 동네 작은 서점이 독자에게 주는 우연한 발견과 사색의 가치를 탐구하는 B2 에세이입니다.
 - **Language Pair:** ko-en
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **English:** about 82% (Immersion)
 - **Weave:** Mixed, as it reads best
 

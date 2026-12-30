@@ -9,7 +9,14 @@ import {
   renderDiagnosticsListHtml,
 } from './vendor/diag.js';
 import { THEME_STORAGE_KEY, applyThemeToDocument, resolveTheme } from './vendor/theme.js';
-import { STORAGE_KEYS } from './lib/contracts.js';
+import {
+  STORAGE_KEYS,
+  clearStoredDiagnostics,
+  installExtensionDiagnosticsSink,
+  mergeDiagnosticsEntries,
+  normalizeStoredDiagnostics,
+  readStoredDiagnostics,
+} from './lib/contracts.js';
 import { discoverServer, normalizeServerUrl, probeServer } from './lib/server.js';
 
 export const STORAGE_SERVER_KEY = STORAGE_KEYS.serverUrl;
@@ -48,6 +55,22 @@ export function createOptionsController({
   normalizeServerUrlImpl = normalizeServerUrl,
 } = {}) {
   const query = (sel) => (doc ? $(sel, doc) : null);
+  let storedDiagnostics = [];
+  let diagRenderSeq = 0;
+
+  function renderDiagnosticsEntries(entries) {
+    const countEl = query('#diag-count');
+    if (countEl) {
+      countEl.textContent = `(${entries.length} ${entries.length === 1 ? 'event' : 'events'})`;
+    }
+    const listEl = query('#diag-list');
+    if (!listEl) return;
+    listEl.innerHTML = renderDiagnosticsListHtml(entries, { defaultScope: 'extension' });
+  }
+
+  function currentDiagnostics(stored = storedDiagnostics) {
+    return mergeDiagnosticsEntries(stored, getRecentErrors());
+  }
 
   function setStatus(message, kind = '', selector = '#status-msg') {
     const el = query(selector) || query('#status-msg');
@@ -60,7 +83,11 @@ export function createOptionsController({
   }
 
   async function init() {
-    const stored = await chromeApi.storage.local.get([STORAGE_SERVER_KEY, STORAGE_THEME_KEY]);
+    const stored = await chromeApi.storage.local.get([
+      STORAGE_SERVER_KEY,
+      STORAGE_THEME_KEY,
+      STORAGE_KEYS.diagnostics,
+    ]);
     const theme = resolveTheme(stored[STORAGE_THEME_KEY], win);
     applyThemeToDocument(theme, doc);
 
@@ -70,18 +97,25 @@ export function createOptionsController({
     const extIdEl = query('#ext-id');
     if (extIdEl) extIdEl.textContent = resolveExtensionId(chromeApi) || '(unavailable)';
 
-    renderDiagnostics();
+    diagRenderSeq += 1;
+    storedDiagnostics = normalizeStoredDiagnostics(stored[STORAGE_KEYS.diagnostics]);
+    renderDiagnosticsEntries(currentDiagnostics());
   }
 
-  function renderDiagnostics() {
-    const entries = getRecentErrors();
-    const countEl = query('#diag-count');
-    if (countEl) {
-      countEl.textContent = `(${entries.length} ${entries.length === 1 ? 'event' : 'events'})`;
+  function renderDiagnostics(entriesOverride = null) {
+    if (Array.isArray(entriesOverride)) {
+      diagRenderSeq += 1;
+      storedDiagnostics = normalizeStoredDiagnostics(entriesOverride);
+      renderDiagnosticsEntries(currentDiagnostics());
+      return Promise.resolve();
     }
-    const listEl = query('#diag-list');
-    if (!listEl) return;
-    listEl.innerHTML = renderDiagnosticsListHtml(entries, { defaultScope: 'extension' });
+    renderDiagnosticsEntries(currentDiagnostics());
+    const seq = ++diagRenderSeq;
+    return readStoredDiagnostics(chromeApi).then((stored) => {
+      if (seq !== diagRenderSeq) return;
+      storedDiagnostics = stored;
+      renderDiagnosticsEntries(currentDiagnostics());
+    });
   }
 
   async function handleSave() {
@@ -96,17 +130,17 @@ export function createOptionsController({
           input,
           statusEl,
           'Enter a valid local loopback URL such as http://127.0.0.1:8787.',
-          { hideOnClear: false },
+          { hideOnClear: false, clearClasses: 'err' },
         );
         return;
       }
-      clearFieldError(input, statusEl, { hide: false, clearText: false });
+      clearFieldError(input, statusEl, { hide: false, clearText: false, clearClasses: 'err' });
       input.value = normalized;
       await chromeApi.storage.local.set({ [STORAGE_SERVER_KEY]: normalized });
       setStatus(`Saved custom server: ${normalized}`, 'ok');
       return;
     }
-    clearFieldError(input, statusEl, { hide: false, clearText: false });
+    clearFieldError(input, statusEl, { hide: false, clearText: false, clearClasses: 'err' });
     await chromeApi.storage.local.set({ [STORAGE_SERVER_KEY]: '' });
     setStatus('Saved. Using automatic local server discovery.', 'ok');
   }
@@ -116,7 +150,7 @@ export function createOptionsController({
     const statusEl = query('#status-msg');
     const testBtn = query('#btn-test');
     const runProbe = async () => {
-      clearFieldError(input, statusEl, { hide: false, clearText: false });
+      clearFieldError(input, statusEl, { hide: false, clearText: false, clearClasses: 'err' });
       const raw = (input?.value || '').trim();
       setStatus('Checking connection…');
       if (raw) {
@@ -130,7 +164,7 @@ export function createOptionsController({
             ? formatOriginRefusedMessage(res.error)
             : (res.error || 'Could not reach Diglota at that address.');
           if (statusEl) statusEl.className = 'status err';
-          setFieldError(input, statusEl, message, { hideOnClear: false });
+          setFieldError(input, statusEl, message, { hideOnClear: false, clearClasses: 'err' });
         }
         return;
       }
@@ -155,14 +189,17 @@ export function createOptionsController({
   async function handleReset() {
     const input = query('#server-url');
     if (input) input.value = '';
-    clearFieldError(input, query('#status-msg'), { hide: false, clearText: false });
+    clearFieldError(input, query('#status-msg'), { hide: false, clearText: false, clearClasses: 'err' });
     await chromeApi.storage.local.set({ [STORAGE_SERVER_KEY]: '' });
     setStatus('Reset to automatic discovery.', 'ok');
   }
 
   async function handleCopyId() {
     const id = resolveExtensionId(chromeApi);
-    if (!id) return;
+    if (!id) {
+      setStatus('Extension ID is unavailable in this browser context.', 'err', '#copy-status-msg');
+      return;
+    }
     try {
       await nav.clipboard.writeText(id);
       setStatus('Copied extension ID to clipboard.', 'ok', '#copy-status-msg');
@@ -174,7 +211,12 @@ export function createOptionsController({
   }
 
   async function handleCopyDiagnostics() {
-    const entries = getRecentErrors();
+    const seq = ++diagRenderSeq;
+    const stored = await readStoredDiagnostics(chromeApi);
+    if (seq === diagRenderSeq) {
+      storedDiagnostics = stored;
+    }
+    const entries = currentDiagnostics(stored);
     const payload = JSON.stringify({
       generatedAt: new Date().toISOString(),
       source: 'extension-options',
@@ -194,9 +236,12 @@ export function createOptionsController({
     }
   }
 
-  function handleClearDiagnostics() {
+  async function handleClearDiagnostics() {
+    diagRenderSeq += 1;
     clearRecentErrors();
-    renderDiagnostics();
+    storedDiagnostics = [];
+    renderDiagnosticsEntries([]);
+    await clearStoredDiagnostics(chromeApi);
     setStatus('Diagnostics cleared.', 'ok', '#diag-status-msg');
   }
 
@@ -238,7 +283,22 @@ export function createOptionsController({
       'click',
       runAsync('Copy diagnostics', handleCopyDiagnostics, '#diag-status-msg'),
     );
-    query('#btn-clear-diag')?.addEventListener('click', handleClearDiagnostics);
+    query('#btn-clear-diag')?.addEventListener(
+      'click',
+      runAsync('Clear diagnostics', handleClearDiagnostics, '#diag-status-msg'),
+    );
+
+    const onStorageChanged = (changes, areaName) => {
+      if (areaName && areaName !== 'local') return;
+      if (!changes || !Object.prototype.hasOwnProperty.call(changes, STORAGE_KEYS.diagnostics)) return;
+      diagRenderSeq += 1;
+      storedDiagnostics = normalizeStoredDiagnostics(changes[STORAGE_KEYS.diagnostics]?.newValue);
+      renderDiagnosticsEntries(currentDiagnostics());
+    };
+    chromeApi?.storage?.onChanged?.addListener?.(onStorageChanged);
+    win?.addEventListener?.('unload', () => {
+      chromeApi?.storage?.onChanged?.removeListener?.(onStorageChanged);
+    });
   }
 
   return {
@@ -256,6 +316,7 @@ export function createOptionsController({
 }
 
 export function bootOptionsPage() {
+  installExtensionDiagnosticsSink(typeof chrome !== 'undefined' ? chrome : null);
   installGlobalErrorHandlers('extension-options');
   const controller = createOptionsController();
   controller.bind();

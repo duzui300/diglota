@@ -21,6 +21,16 @@ def _extract_fn(name: str, default: Any) -> Any:
     return getattr(sys.modules.get(f"{__package__}.extract"), name, default)
 
 
+def _target_donor_fields(pair: LanguagePair) -> tuple[str, ...]:
+    applicable = {
+        aid.card_field
+        for aid in pair.target.reading_aids
+        if aid.card_field and aid.card_field in _DONOR_FIELDS
+    }
+    applicable.add("pronunciation_note")
+    return tuple(field for field in _DONOR_FIELDS if field in applicable)
+
+
 def _group_donor_fields(group: list[Entry]) -> dict[str, Any]:
     return {
         name: donor
@@ -69,7 +79,12 @@ class _LayerIndex[OwnerT]:
         self._entry_order: dict[int, int] = {}
 
     def add(
-        self, owner: OwnerT, per_owner: dict[str, list[Entry]], *, order: int | None = None
+        self,
+        owner: OwnerT,
+        per_owner: dict[str, list[Entry]],
+        *,
+        order: int | None = None,
+        sort: bool = True,
     ) -> set[str]:
         if not per_owner:
             return set()
@@ -83,10 +98,17 @@ class _LayerIndex[OwnerT]:
                 self._entry_keys.setdefault(eid, []).append(key)
                 if order is not None:
                     self._entry_order[eid] = order
-            if order is not None and len(bucket) > 1:
+            if sort and order is not None and len(bucket) > 1:
                 bucket.sort(key=lambda item: -self._entry_order[id(item)])
             affected.add(key)
         return affected
+
+    def sort_buckets(self, keys: Iterable[str]) -> None:
+        unique_keys = keys if isinstance(keys, (set, frozenset)) else set(keys)
+        for key in unique_keys:
+            bucket = self.entries.get(key)
+            if bucket is not None and len(bucket) > 1:
+                bucket.sort(key=lambda item: -self._entry_order[id(item)])
 
     def remove(self, owner: OwnerT) -> set[str]:
         old = self._by_owner.pop(owner, None)
@@ -174,17 +196,22 @@ class _DeckLayer:
 
     def rebuild(self, deck: Iterable[dict[str, Any]]) -> set[str]:
         affected = self._index.clear()
+        inserted_keys: set[str] = set()
         seen: dict[str, set[tuple[str, str, str | None]]] = {}
         mine_deck_word = _extract_fn("_mine_deck_word", _mine_deck_word)
         for idx, word in enumerate(deck):
             raw_id = word.get("id")
             word_id = int(raw_id) if raw_id is not None else (-1 - idx)
             per_word = mine_deck_word(word, self.pair, seen=seen)
-            affected |= self._index.add(word_id, per_word, order=word_id)
+            added = self._index.add(word_id, per_word, order=word_id, sort=False)
+            inserted_keys |= added
+            affected |= added
+        self._index.sort_buckets(inserted_keys)
         return affected
 
     def apply_deltas(self, deltas: Iterable[dict[str, Any]]) -> set[str]:
         affected: set[str] = set()
+        inserted_keys: set[str] = set()
         for delta in deltas:
             op = delta.get("op")
             word_id = int(delta["word_id"])
@@ -194,7 +221,10 @@ class _DeckLayer:
                 if not word:
                     continue
                 per_word = _extract_fn("_mine_deck_word", _mine_deck_word)(word, self.pair)
-                affected |= self._index.add(word_id, per_word, order=word_id)
+                added = self._index.add(word_id, per_word, order=word_id, sort=False)
+                inserted_keys |= added
+                affected |= added
+        self._index.sort_buckets(inserted_keys)
         return affected
 
 
@@ -208,6 +238,7 @@ class LayeredGlossary:
         self.deck = _DeckLayer(pair)
         self.glossary = Glossary(pair=pair)
         self.glossary.is_lexicon_enriched = lexicons is not None
+        self._donor_fields = _target_donor_fields(pair)
         self._donor_overrides: dict[int, Entry] = {}
         self._w_key_raw_ids: dict[str, set[int]] = {}
 
@@ -234,21 +265,26 @@ class LayeredGlossary:
         keys = self.corpus.keys_for_entry(raw_id)
         return keys if keys is not None else (self.deck.keys_for_entry(raw_id) or [])
 
-    def _lexicon_donors_by_surface(self, raw_buckets: dict[str, list[Entry]]) -> dict[str, Entry]:
-        if self._lexicons is None:
-            return {}
+    def _collect_donor_query_terms(
+        self, raw_buckets: dict[str, list[Entry]]
+    ) -> tuple[list[str], set[str]]:
         terms_to_query: list[str] = []
         seen_surfaces: set[str] = set()
         for bucket in raw_buckets.values():
             for item in bucket:
-                if all(getattr(item, f) for f in _DONOR_FIELDS):
+                if all(getattr(item, f) for f in self._donor_fields):
                     continue
                 surface = normalize_surface_term(item.term)
                 if surface and surface not in seen_surfaces:
                     seen_surfaces.add(surface)
                     terms_to_query.append(item.term)
+        return terms_to_query, seen_surfaces
+
+    def _lexicon_donors_by_surface(self, raw_buckets: dict[str, list[Entry]]) -> dict[str, Entry]:
+        if self._lexicons is None:
+            return {}
+        pending, seen_surfaces = self._collect_donor_query_terms(raw_buckets)
         donors_by_surface: dict[str, Entry] = {}
-        pending = terms_to_query
         while pending:
             wave, overflow, wave_folded = list[str](), list[str](), set[str]()
             for term in pending:
@@ -259,7 +295,7 @@ class LayeredGlossary:
                 wave_folded.add(folded)
             if not wave:
                 break
-            for entry in self._lexicons.lookup_many(wave, pair=self.pair).values():
+            for entry in self._lexicons.lookup_exact_many(wave, pair=self.pair).values():
                 surface = normalize_surface_term(entry.term)
                 if surface in seen_surfaces and surface not in donors_by_surface:
                     donors_by_surface[surface] = entry

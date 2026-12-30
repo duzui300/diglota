@@ -19,7 +19,7 @@
 
 Diglota is a local-first bilingual reading app built around the **diglot weave**. Start in a language you already read. Diglota weaves target-language words, phrases, or whole sentences into the same text with inline glosses, then fades the scaffolding as each word sticks.
 
-Reading, offline SQLite lexicons (`lexicons/*.db`), morphological lookups, FSRS-4.5 spaced repetition, Anki CSV export, and `.md` lesson sharing all run offline with no account and no API key. Add any OpenAI-compatible model in **Settings** only when you want to weave new articles, stream grammar explanations, or translate sentences.
+Reading, offline SQLite lexicons (`lexicons/pivot.db`, a concept-pivot database covering all 110 ordered pairs), morphological lookups, pure-Python FSRS-4.5 spaced repetition, Anki CSV export, and `.md` lesson sharing all run offline with no account and no API key. Add any OpenAI-compatible model in **Settings** only when you want to weave new articles, stream grammar explanations, or translate sentences; optional local lookup models (Ollama / LM Studio) and pluggable TTS endpoints (Kokoro / OpenedAI Speech) are also supported.
 
 ![Diglota desktop library overview](assets/desktop.png)
 
@@ -74,7 +74,7 @@ Capture logged-in or JS-rendered pages straight from Chrome, Edge, or Firefox:
 
 ## 11 languages, 110 directed pairs
 
-Diglota composes 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar`) into 110 directed language pairs with isolated decks, progress, and shelves per pair. The app bundles **172 starter lessons** and **110 offline SQLite lexicons** across all 110 ordered pairs, including the eleven built-in pairs (`en-es`, `en-fr`, `en-de`, `en-it`, `en-pt`, `en-ru`, `en-ar`, `en-zh`, `en-ja`, `en-ko`, `ja-ko`) plus 10 reverse-to-English, 5 cross-CJK, and 12 European composed starter pairs.
+Diglota composes 11 single-language profiles (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`, `ru`, `ar`) into 110 directed language pairs with isolated decks, progress, and shelves per pair. The app bundles **172 starter lessons** and a **concept-pivot offline SQLite lexicon** (`lexicons/pivot.db`, ~6.4 MB) covering all 110 ordered pairs, including the eleven built-in pairs (`en-es`, `en-fr`, `en-de`, `en-it`, `en-pt`, `en-ru`, `en-ar`, `en-zh`, `en-ja`, `en-ko`, `ja-ko`) plus 10 reverse-to-English, 5 cross-CJK, and 12 European composed starter pairs.
 
 Each script uses native reading aids: **Pinyin** (`en-zh`), **Furigana** with okurigana splitting (`en-ja`), **Hanja** and **Revised Romanization** (`en-ko`), simultaneous **Furigana + Hanja** (`ja-ko`), inline **Stress** marks (`en-ru`), right-to-left inline **Tashkeel** vocalization (`en-ar`), and broad **IPA** cues on Latin and Cyrillic languages.
 
@@ -100,7 +100,7 @@ Each script uses native reading aids: **Pinyin** (`en-zh`), **Furigana** with ok
 | Capability | Offline (no keys) | With OpenAI-compatible AI |
 | :--- | :---: | :---: |
 | Reader, themes, script aids, FSRS-4.5 review, Anki CSV, `.md` sharing | Full | Full |
-| Offline SQLite lexicons (`110` pairs) and morphological lookup | Full | + LLM deep entries and fast local lookup (Ollama / LM Studio) |
+| Concept-pivot offline SQLite lexicon (`lexicons/pivot.db`) and morphological lookup | Full | + LLM deep entries and fast local lookup (Ollama / LM Studio) |
 | Read-aloud player | Web Speech API / Browser Kokoro WASM | + OpenAI-compatible TTS with local cache |
 | `+ Weave` from URLs, `.epub`, text, or extension clips | Pre-woven `.md` import and clip preview | Deck-aware background weaving |
 | Sentence **Translate** and **Explain** | Unavailable | Live SSE streaming |
@@ -111,12 +111,12 @@ Each script uses native reading aids: **Pinyin** (`en-zh`), **Furigana** with ok
 
 - **`data/`** (gitignored) stores SQLite schema `v6` (`diglot.db`), UI settings (`settings.json`), imported lessons (`library/`), cached audio (`tts_cache/`), and automatic backups (`backups/`).
 - **`corpus/`** stores the 172 starter lessons in portable `diglot/1` Markdown format.
-- **`lexicons/`** stores 110 prebuilt offline SQLite lexicons rebuilt with `python tools/build_lexicons.py`.
+- **`lexicons/`** stores the concept-pivot offline SQLite lexicon (`lexicons/pivot.db`, ~6.4 MB across all 110 directed pairs) rebuilt with `python tools/build_lexicons.py` (optional per-pair `<pair>.db` overrides supported).
 - Configure models, TTS, and proxy defaults inside **Settings** or via `.env` (see [`.env.example`](.env.example)). API keys stay server-side; local routes enforce loopback `Host` and CSRF checks, and outbound fetches run pinned-DNS SSRF validation.
 
 ### Documentation
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) covers the monorepo layout, SQLite schema `v6`, offline lexicons, TTS, and security boundaries.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) covers the monorepo layout, SQLite schema `v6`, the concept-pivot offline lexicon, TTS, and security boundaries.
 - [`docs/LANGUAGE_PAIRS.md`](docs/LANGUAGE_PAIRS.md) explains profile composition and adding new languages.
 - [`docs/API.md`](docs/API.md) documents every HTTP and SSE endpoint.
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) covers CI jobs, Windows desktop packaging (`python packages/win/build.py`), and corpus QA.
@@ -126,13 +126,16 @@ Each script uses native reading aids: **Pinyin** (`en-zh`), **Furigana** with ok
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90
-python -m ruff check packages/ tools/
+python -m pytest packages/core/tests -n auto --durations=15 --cov=packages/core/app --cov=packages/web --cov=tools --cov-report= -q -rs
+python -m coverage report --include="packages/core/app/*,packages/web/*" --show-missing --fail-under=95
+python -m coverage report --include="tools/*" --show-missing --fail-under=80
+python -m pytest packages/win/tests -n auto --durations=15 --cov=packages/win --cov-report=term-missing --cov-fail-under=70 -q -rs
+python -m ruff check packages/ tools/ run.py
 python -m mypy
 python tools/sync_extension_assets.py --check
 python tools/segment_qa.py --strict
 python tools/lexicon_qa.py --strict
-node --test tests/js/*.test.mjs
+node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-exclude="packages/extension/vendor/**" --test-coverage-exclude="packages/ui/static/vendor/**" --test-coverage-lines=90 --test-coverage-branches=75 --test-coverage-functions=80 tests/js/*.test.mjs
 node tools/ui_verify.mjs
 python tools/build_extension.py --browser all
 ```

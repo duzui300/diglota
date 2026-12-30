@@ -7,7 +7,7 @@
 - **Language Pair:** ru-en
 - **Register:** academic
 - **Level:** C1
-- **English:** about 86% (Immersion)
+- **English:** about 92% (Immersion)
 - **Weave:** Mixed, as it reads best
 
 # Как контекстное чтение укрепляет двуязычную память

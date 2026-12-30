@@ -1,7 +1,8 @@
 import { $, announce, clearFieldError, escapeHtml, safeHttpUrl, setFieldError } from '../lib/dom.js';
 import { isAriaDisabled, setAriaDisabled } from '../lib/busy-action.js';
 import { toast } from '../lib/toast.js';
-import { api } from '../lib/api.js';
+import { api, apiBlob } from '../lib/api.js';
+import { logWarn } from '../lib/diag.js';
 import { emitLibraryChanged } from '../lib/events.js';
 import { switchLanguagePair } from '../lib/state.js';
 import {
@@ -36,21 +37,9 @@ function extractDispositionFilename(header, fallback) {
 export async function downloadShare(slug) {
   const url = `/api/transfer/export/${encodeURIComponent(slug)}`;
   try {
-    const response = await fetch(url, {
-      headers: { 'X-Diglota-Request': '1' },
-    });
-    if (!response.ok) {
-      let detail = '';
-      try {
-        const payload = await response.json();
-        detail = payload?.detail || payload?.error || '';
-      } catch { /* non-JSON error body */ }
-      toast(detail || response.statusText || `Could not export lesson (HTTP ${response.status})`, 'err');
-      return false;
-    }
-    const blob = await response.blob();
+    const { blob, headers } = await apiBlob(url);
     const filename = extractDispositionFilename(
-      response.headers?.get?.('content-disposition'),
+      headers?.get?.('content-disposition'),
       `${slug}.md`,
     );
     const objectUrl = URL.createObjectURL(blob);
@@ -67,6 +56,7 @@ export async function downloadShare(slug) {
     toast('Exported lesson as .md');
     return true;
   } catch (err) {
+    logWarn('share', 'Failed to export shared lesson', err, slug ? { slug } : null);
     toast(err?.message || 'Could not export lesson', 'err');
     return false;
   }
@@ -137,6 +127,7 @@ async function lookAtShared() {
       });
     }
   } catch (err) {
+    logWarn('share', 'Failed to inspect shared lesson', err);
     const message = err.message || 'This file could not be read as a lesson.';
     host.innerHTML = `<div class="panel"><h3>Not a ready-made lesson</h3>
       <p class="panel-sub">${escapeHtml(message)}</p>
@@ -242,6 +233,7 @@ export async function acceptShared(text, { button = null, switchToPair = null, s
     toast(`Added “${result.title}” to your library`, 'ok');
     location.hash = `#/read/${encodeURIComponent(result.slug)}`;
   } catch (err) {
+    logWarn('share', 'Failed to import shared lesson', err, switchToPair ? { pair: switchToPair } : null);
     for (const item of buttons) setAriaDisabled(item, false, { busy: false });
     toast(err.message, 'err');
   }

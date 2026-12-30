@@ -15,6 +15,7 @@ from app.languages import (
     EN_ZH_PAIR,
     deterministic_ipa,
     deterministic_pronunciation_note,
+    german_to_ipa,
     get_pair,
     italian_to_ipa,
     normalize_ipa,
@@ -375,3 +376,146 @@ def test_tutor_gloss_word_falls_back_to_normalized_ipa_for_unregistered_and_oov(
     assert EN_ES_PAIR.target.code == "es"
     assert EN_FR_PAIR.target.code == "fr"
     assert EN_DE_PAIR.target.code == "de"
+
+
+# --------------------------------------------------------------------------- #
+# 5. Wave 48E: Italian sdrucciole stress/notes & German -ieren/medial schwa
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        # -ere infinitives (antepenultimate)
+        ("essere", "/ˈesːere/"),
+        ("vivere", "/ˈvivere/"),
+        ("prendere", "/ˈprendere/"),
+        ("scrivere", "/ˈskrivere/"),
+        ("condividere", "/kondiˈvidere/"),
+        # -ico/-ica/-ici/-iche (antepenultimate)
+        ("musica", "/ˈmuzika/"),
+        ("medico", "/ˈmediko/"),
+        ("politica", "/poˈlitika/"),
+        ("pubblico", "/ˈpubːliko/"),
+        ("critici", "/ˈkrititʃi/"),
+        ("pubbliche", "/ˈpubːlike/"),
+        # -olo/-ola/-oli/-ole (antepenultimate)
+        ("secolo", "/ˈsekolo/"),
+        ("isola", "/ˈizola/"),
+        ("piccolo", "/ˈpikːolo/"),
+        ("nuvole", "/ˈnuvole/"),
+        ("articoli", "/arˈtikoli/"),
+        ("l'angolo", "/ˈlanɡolo/"),
+        ("l'articolo", "/larˈtikolo/"),
+        # -bile/-bili (antepenultimate)
+        ("possibile", "/poˈsːibile/"),
+        ("stabile", "/ˈstabile/"),
+        ("visibile", "/viˈzibile/"),
+        ("responsabili", "/responˈsabili/"),
+        # 3rd-person plural verb endings -ano/-ono/-ino (antepenultimate)
+        ("arrivano", "/aˈrːivano/"),
+        ("vivono", "/ˈvivono/"),
+        ("mantengono", "/manˈtenɡono/"),
+        ("arrivino", "/aˈrːivino/"),
+        ("possono", "/ˈposːono/"),
+        # Guarded penultimate exceptions across all classes
+        ("avere", "/aˈvere/"),
+        ("sapere", "/saˈpere/"),
+        ("potere", "/poˈtere/"),
+        ("volere", "/voˈlere/"),
+        ("dovere", "/doˈvere/"),
+        ("vedere", "/veˈdere/"),
+        ("mantenere", "/manteˈnere/"),
+        ("quartiere", "/kwarˈtjere/"),
+        ("amico", "/aˈmiko/"),
+        ("antico", "/anˈtiko/"),
+        ("l'antico", "/lanˈtiko/"),
+        ("fatica", "/faˈtika/"),
+        ("parola", "/paˈrola/"),
+        ("scuola", "/ˈskwola/"),
+        ("spagnolo", "/spaˈɲolo/"),
+        ("italiano", "/itaˈljano/"),
+        ("lontano", "/lonˈtano/"),
+        ("bambino", "/bamˈbino/"),
+        ("giardino", "/dʒarˈdino/"),
+    ],
+)
+def test_italian_sdrucciole_stress_and_exception_guards(word: str, expected_ipa: str) -> None:
+    ipa = italian_to_ipa(word)
+    assert ipa == expected_ipa, f"italian_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_stress_cue"),
+    [
+        ("essere", "antepenultimate-syllable stress"),
+        ("vivere", "antepenultimate-syllable stress"),
+        ("musica", "antepenultimate-syllable stress"),
+        ("secolo", "antepenultimate-syllable stress"),
+        ("possibile", "antepenultimate-syllable stress"),
+        ("arrivano", "antepenultimate-syllable stress"),
+        ("l'angolo", "antepenultimate-syllable stress"),
+        ("avere", "penultimate-syllable stress"),
+        ("amico", "penultimate-syllable stress"),
+        ("parola", "penultimate-syllable stress"),
+        ("italiano", "penultimate-syllable stress"),
+        ("città", "stress on accented syllable"),
+        ("perché", "stress on accented syllable"),
+    ],
+)
+def test_italian_stress_notes_reflect_ipa_primary_stress(word: str, expected_stress_cue: str) -> None:
+    note = italian_pronunciation_note(word)
+    assert note is not None
+    assert 1 <= len(note.split()) <= 12
+    assert expected_stress_cue in note.lower()
+    if expected_stress_cue == "antepenultimate-syllable stress":
+        assert "penultimate-syllable stress" not in note.lower().replace("antepenultimate-syllable stress", "")
+
+
+@pytest.mark.parametrize(
+    ("word", "expected_ipa"),
+    [
+        # Onset-aware -ieren inflections preserving voicing and open pretonic vowels
+        ("studieren", "/ʃtuˈdiːʁən/"),
+        ("studiere", "/ʃtuˈdiːʁə/"),
+        ("studierst", "/ʃtuˈdiːɐst/"),
+        ("studiert", "/ʃtuˈdiːɐt/"),
+        ("studierte", "/ʃtuˈdiːɐtə/"),
+        ("studierten", "/ʃtuˈdiːɐtən/"),
+        ("kontrolliert", "/kɔntʁɔˈliːɐt/"),
+        ("isoliert", "/izoˈliːɐt/"),
+        ("Regierung", "/ʁeˈɡiːʁʊŋ/"),
+        ("Konsolidierung", "/kɔnzoliˈdiːʁʊŋ/"),
+        ("investieren", "/ɪnfɛsˈtiːʁən/"),
+        ("debattieren", "/debaˈtiːʁən/"),
+        ("spazieren", "/ʃpaˈtsiːʁən/"),
+        ("dokumentieren", "/dokumɛnˈtiːʁən/"),
+        ("organisieren", "/ɔɐɡaniˈziːʁən/"),
+        ("reparieren", "/ʁepaˈʁiːʁən/"),
+        ("funktionieren", "/fʊŋktsjoˈniːʁən/"),
+        # Unstressed medial -en-, -er-, -el- schwa reduction in compounds and derivatives
+        ("Wochenende", "/ˈvɔxənɛndə/"),
+        ("Erinnerung", "/ɛɐˈɪnəʁʊŋ/"),
+        ("Erwachsene", "/ɛɐˈvaksənə/"),
+        ("Zielsprachenanteil", "/ˈtsiːlspʁaxənantaɪl/"),
+        ("Schlussfolgerung", "/ˈʃlʊsfɔlɡəʁʊŋ/"),
+        ("unterirdisch", "/ˈʊntəʁɪɐdɪʃ/"),
+        ("mehrere", "/ˈmeːʁəʁə/"),
+        ("mühelos", "/ˈmyːəlɔs/"),
+        # Preserved stressed root /eː/ vowels (no over-reduction)
+        ("leben", "/ˈleːbən/"),
+        ("sehen", "/ˈzeːən/"),
+        ("geben", "/ˈɡeːbən/"),
+        ("Regen", "/ˈʁeːɡən/"),
+        ("Meter", "/ˈmeːtɐ/"),
+        ("betreten", "/bəˈtʁeːtən/"),
+        ("bewegen", "/bəˈveːɡən/"),
+    ],
+)
+def test_german_ieren_onset_and_medial_schwa_rules(word: str, expected_ipa: str) -> None:
+    ipa = german_to_ipa(word)
+    assert ipa == expected_ipa, f"german_to_ipa({word!r}) -> {ipa!r}, expected {expected_ipa!r}"
+    assert normalize_ipa(ipa) == ipa
+    assert ipa.count("ˈ") == 1
+

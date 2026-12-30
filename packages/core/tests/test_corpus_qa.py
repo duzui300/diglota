@@ -494,6 +494,93 @@ def test_expanded_c1_pairs_and_european_composed_packs_registered_in_qa():
         assert reqs["registers"] == qa.COMPOSED_REGISTERS, f"{pair_id} missing COMPOSED_REGISTERS"
 
 
+def test_strict_segment_qa_rejects_inverted_b1_b2_target_density(tmp_path):
+    qa = _load_segment_qa()
+    b1_dense = tmp_path / "en-es-b1-essay.md"
+    b1_dense.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Inverted High B1
+- **Language Pair:** en-es
+- **Register:** essay
+- **Level:** B1
+- **Spanish:** about 85% (Immersion)
+- **Weave:** Mixed
+
+# Inverted High B1
+
+Today **el mercado del barrio abre temprano con frutas frescas, pan caliente, flores de temporada y vecinos que conversan tranquilamente** (*the neighborhood market opens early with fresh fruit, warm bread, seasonal flowers, and neighbors chatting calmly*).
+""",
+        encoding="utf-8",
+    )
+    b2_lighter = tmp_path / "en-es-b2-news.md"
+    b2_lighter.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Inverted Lower B2
+- **Language Pair:** en-es
+- **Register:** news
+- **Level:** B2
+- **Spanish:** about 70% (Dense)
+- **Weave:** Mixed
+
+# Inverted Lower B2
+
+City planners noted that **los techos solares, los árboles altos y los parques urbanos reducen el calor durante el verano** (*solar roofs, tall trees, and urban parks reduce heat during the summer*) downtown.
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert any(
+        "en-es: non-monotonic parsed target_ratio (B1" in e and "> B2" in e for e in report.errors
+    ), report.errors
+    assert any(
+        "en-es: non-monotonic declared target percentage (B1 85.0% > B2 70.0%)" in e
+        for e in report.errors
+    ), report.errors
+
+
+def test_strict_segment_qa_accepts_monotonic_b1_b2_target_density(tmp_path):
+    qa = _load_segment_qa()
+    b1_news = tmp_path / "en-es-b1-news.md"
+    b1_news.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Monotonic B1 News
+- **Language Pair:** en-es
+- **Register:** news
+- **Level:** B1
+- **Spanish:** about 70% (Dense)
+- **Weave:** Mixed
+
+# Monotonic B1 News
+
+City planners noted that **los techos solares, los árboles altos y los parques urbanos reducen el calor durante el verano** (*solar roofs, tall trees, and urban parks reduce heat during the summer*) downtown.
+""",
+        encoding="utf-8",
+    )
+    b2_essay = tmp_path / "en-es-b2-essay.md"
+    b2_essay.write_text(
+        """### Article Identification & Preview
+
+- **Article Title:** Monotonic B2 Essay
+- **Language Pair:** en-es
+- **Register:** essay
+- **Level:** B2
+- **Spanish:** about 85% (Immersion)
+- **Weave:** Mixed
+
+# Monotonic B2 Essay
+
+Today **el mercado del barrio abre temprano con frutas frescas, pan caliente, flores de temporada y vecinos que conversan tranquilamente** (*the neighborhood market opens early with fresh fruit, warm bread, seasonal flowers, and neighbors chatting calmly*).
+""",
+        encoding="utf-8",
+    )
+    report = qa.run_qa(tmp_path, strict=True, check_coverage=False)
+    assert report.errors == [], report.errors
+
+
+
 
 
 

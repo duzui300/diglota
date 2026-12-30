@@ -278,6 +278,10 @@ describe('Unspaced Southeast Asian script tokenization and selection counting', 
     assert.ok(kmCount >= 6 && kmCount <= 14, `unexpected Khmer count: ${kmCount}`);
     assert.ok(myCount >= 6 && myCount <= 14, `unexpected Myanmar count: ${myCount}`);
 
+    // Mixed spaced + Southeast Asian unspaced token counts accurately
+    const mixedThai = `Intro note: ${THAI_SAMPLE} end`;
+    assert.equal(countSelectionWords(mixedThai), thCount + 3);
+
     // Fallback when Intl.Segmenter is unavailable
     const origSegmenter = Intl.Segmenter;
     try {

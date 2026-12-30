@@ -7,7 +7,11 @@ from ..morphology import (
     DEFAULT_LATIN_PLURAL_RULES,
     LexiconMorphologyRules,
     PluralRule,
+    StemTailPair,
+    VerbInflectionGuard,
 )
+from ..phonetics.en import english_to_ipa
+from ..phonetics.en_notes import english_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 EN_WORD_PATTERN = r"[A-Za-z]+(?:['’][A-Za-z]+)*"
@@ -109,6 +113,7 @@ def english_stem(word: str) -> str:
 
 _EN_STEM_RULES = {
     "normalize": "fold",
+    "preserve_words": ["not"],
     "irregulars": dict(_EN_IRREGULARS),
     "suffixes": list(_EN_SUFFIXES),
     "post_suffix_replacements": [list(pair) for pair in _EN_POST_SUFFIX_REPLACEMENTS],
@@ -117,10 +122,26 @@ _EN_STEM_RULES = {
     "max_len": 0,
 }
 
-_EN_DERIVED_SUFFIXES = (
-    "tion", "sion", "ment", "ness", "ity", "able", "ible",
-    "ful", "less", "ous", "ive", "ize", "ise",
-    "ship", "hood", "ism", "ist", "ance", "ence",
+_EN_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    ("tion", "tions"),
+    ("sion", "sions"),
+    ("ment", "ments"),
+    ("ness", "nesses"),
+    ("ity", "ities"),
+    ("able", "ables"),
+    ("ible", "ibles"),
+    ("ful", "fuls"),
+    ("less",),
+    ("ous",),
+    ("ive", "ives"),
+    ("ize", "izes", "ized", "izing"),
+    ("ise", "ises", "ised", "ising"),
+    ("ship", "ships"),
+    ("hood", "hoods"),
+    ("ism", "isms"),
+    ("ist", "ists"),
+    ("ance", "ances"),
+    ("ence", "ences"),
 )
 
 EN_STOPWORDS = frozenset(
@@ -262,7 +283,7 @@ EN_PROFILE = LanguageProfile(
     word_pattern=EN_WORD_PATTERN,
     stopwords=EN_STOPWORDS,
     function_words=EN_STOPWORDS,
-    derived_suffixes=_EN_DERIVED_SUFFIXES,
+    derived_suffix_families=_EN_DERIVED_SUFFIX_FAMILIES,
     hmm_words=EN_HMM_WORDS,
     hmm_suffixes=EN_HMM_SUFFIXES,
     abbreviations=("Mr", "Mrs", "Ms", "Dr", "Prof", "Sr", "Jr", "vs", "etc", "e.g", "i.e"),
@@ -286,10 +307,70 @@ EN_PROFILE = LanguageProfile(
     stem_rules=_EN_STEM_RULES,
     lexicon_rules=LexiconMorphologyRules(
         plural_rules=(*DEFAULT_LATIN_PLURAL_RULES, PluralRule(suffix="ies", replacement="y")),
-        non_verb_single_char_tails="aeiou",
-        non_verb_tail_pairs=DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+        non_verb_single_char_tails="",
+        non_verb_tail_pairs=(
+            *DEFAULT_LATIN_NON_VERB_TAIL_PAIRS,
+            StemTailPair(head_tail="y", form_tail="i", prefix_match=True),
+        ),
+        verb_guard=VerbInflectionGuard(
+            infinitive_suffixes=("e",),
+            disallowed_form_suffix="",
+            max_head_len=12,
+        ),
     ),
     explain_headings=("Means", "Grammar", "Watch out"),
     byline_prefix="By ",
     fallback_vocab_example="Search the lesson for **{term}** and read it in place.",
+    kokoro_default_voice="af_heart",
+    kokoro_voice_prefixes=("af_", "am_", "bf_", "bm_"),
+    tts_sample_sentence="Hello, this is a voice sample for your bilingual reading session.",
+    detect_strong_words=frozenset({
+        "the", "and", "that", "for", "with", "this", "from", "have", "are", "was",
+        "were", "been", "will", "would", "which", "their", "about", "into", "they",
+        "not", "but", "you", "your", "can", "has", "had", "its", "our", "more",
+        "than", "when", "what", "who", "all", "also", "only", "other", "such",
+        "these", "those", "because", "through", "between", "during", "without",
+        "however", "while", "where", "there", "here", "after", "before", "could",
+        "should", "each", "many", "most", "some", "them", "then", "does", "did",
+    }),
+    detect_common_words=frozenset({
+        "a", "an", "in", "on", "to", "of", "is", "it", "be", "as", "at", "by", "or", "if", "we", "he", "no",
+    }),
+    ipa_transcriber=english_to_ipa,
+    pronunciation_noter=english_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "en-a1-bakery",
+            "level": "A1",
+            "title": "Warm bread at the corner bakery",
+            "summary": "A short everyday morning bakery scene.",
+            "text": (
+                "Every morning I walk to the small bakery on the corner before the street gets busy. "
+                "Warm bread sits near the window and the baker greets each neighbor by name.\n\n"
+                "I buy a loaf and a cup of coffee, then sit on a park bench for ten quiet minutes before starting my day."
+            ),
+        },
+        {
+            "id": "en-a2-train",
+            "level": "A2",
+            "title": "The evening train in the rain",
+            "summary": "An evening commute home through a rainy city.",
+            "text": (
+                "When the evening rain began, commuters gathered under the station roof with dark umbrellas. "
+                "I boarded the quiet local train and found a window seat.\n\n"
+                "Shop lights reflected along the wet streets outside, turning an ordinary ride home into a calm pause at the end of the afternoon."
+            ),
+        },
+        {
+            "id": "en-b1-reading",
+            "level": "B1",
+            "title": "Why slow reading sticks",
+            "summary": "A short essay on the value of unhurried reading.",
+            "text": (
+                "Even when short summaries are everywhere, a few uninterrupted paragraphs still teach more than a dozen quick headlines. "
+                "Following one idea across a scene gives new words real context.\n\n"
+                "When you return to those phrases a day later, the memory of the story helps the vocabulary surface naturally."
+            ),
+        },
+    ),
 )

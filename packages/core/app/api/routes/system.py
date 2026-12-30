@@ -57,9 +57,23 @@ def status() -> dict[str, Any]:
     describe["new_ready"] = application.store.new_ready_count(language_pair=pair_id)
     describe["language"] = pair.to_dict()
     describe["active_pair"] = pair_id
+    profiles = list_profiles()
     describe["languages"] = [p.to_summary_dict() for p in list_pairs()]
-    describe["profiles"] = [p.to_summary_dict() for p in list_profiles()]
-    describe["starter_pairs"] = application.library.starter_pair_ids()
+    describe["profiles"] = [p.to_summary_dict() for p in profiles]
+    starter_pairs = application.library.starter_pair_ids()
+    describe["starter_pairs"] = starter_pairs
+    if pair_id not in starter_pairs:
+        active_presets = pair.base.starter_presets
+        if active_presets:
+            describe["starter_presets"] = {
+                pair.base.code: [dict(item) for item in active_presets]
+            }
+        else:
+            en_profile = next((p for p in profiles if p.code == "en" and p.starter_presets), None)
+            if en_profile is not None:
+                describe["starter_presets"] = {
+                    "en": [dict(item) for item in en_profile.starter_presets]
+                }
     return describe
 
 
@@ -67,10 +81,16 @@ def status() -> dict[str, Any]:
 def language_pairs() -> dict[str, Any]:
     """Registered language pairs, profiles, and the currently active pair."""
     application = get_app()
+    profiles = list_profiles()
     return {
         "active": application.active_pair.id,
         "pairs": [pair.to_dict() for pair in list_pairs()],
-        "profiles": [profile.to_dict() for profile in list_profiles()],
+        "profiles": [profile.to_dict() for profile in profiles],
+        "starter_presets": {
+            p.code: [dict(item) for item in p.starter_presets]
+            for p in profiles
+            if p.starter_presets
+        },
     }
 
 

@@ -16,6 +16,7 @@ from ..jobs import JobManager
 from ..llm import LLMError
 from ..logging_setup import get_request_id, reset_request_id, set_request_id
 from ..runtime import App
+from .errors import redact_error_detail
 
 log = logging.getLogger("diglot.sse")
 
@@ -53,15 +54,28 @@ def _log_stream_error(
         logger.error(message, *args, exc_info=exc)
 
 
-def redact_error_detail(detail: str, application: Any) -> str:
-    """Redact all secrets configured on ``application.settings`` from ``detail``."""
-    settings = getattr(application, "settings", None)
-    if settings is None:
-        return detail
-    redact_fn = getattr(settings, "redact_secrets", None)
-    if callable(redact_fn):
-        return str(redact_fn(detail))
-    return detail
+_STREAM_END: object = object()
+
+
+def _next_chunk(iterator: Iterator[str]) -> str | object:
+    try:
+        return next(iterator)
+    except StopIteration:
+        return _STREAM_END
+
+
+async def _iterate_and_close(iterator: Iterator[str]) -> AsyncIterator[str]:
+    """Iterate a sync SSE generator in a worker thread and deterministically close it."""
+    try:
+        while True:
+            chunk = await asyncio.to_thread(_next_chunk, iterator)
+            if not isinstance(chunk, str):
+                break
+            yield chunk
+    finally:
+        close = getattr(iterator, "close", None)
+        if callable(close):
+            await asyncio.to_thread(close)
 
 
 def cached_sse_stream(
@@ -133,7 +147,7 @@ def cached_sse_stream(
                     close_iter()
 
     return StreamingResponse(
-        generate(),
+        _iterate_and_close(generate()),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

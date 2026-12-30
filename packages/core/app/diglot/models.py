@@ -122,6 +122,23 @@ class Span:
     target: bool = False
     annotations: list[dict[str, Any]] | None = None
     tokens: list[tuple[int, int]] | None = None
+    _token_spans_cache: tuple[LanguageProfile, str, tuple[tuple[int, int], ...]] | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+
+    def _resolved_token_spans(
+        self, token_profile: LanguageProfile | None
+    ) -> list[tuple[int, int]] | tuple[tuple[int, int], ...] | None:
+        if self.tokens is not None:
+            return self.tokens
+        if token_profile is None or token_profile.word_spaced:
+            return None
+        cached = self._token_spans_cache
+        if cached is not None and cached[0] is token_profile and cached[1] == self.text:
+            return cached[2]
+        offsets = tuple((int(start), int(end)) for start, end in token_profile.token_spans(self.text))
+        self._token_spans_cache = (token_profile, self.text, offsets)
+        return offsets
 
     def to_dict(self, *, token_profile: LanguageProfile | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {"lang": self.lang, "text": self.text}
@@ -133,9 +150,7 @@ class Span:
             out["target"] = True
         if self.annotations:
             out["annotations"] = [dict(a) for a in self.annotations]
-        resolved_tokens = self.tokens
-        if resolved_tokens is None and token_profile is not None and not token_profile.word_spaced:
-            resolved_tokens = token_profile.token_spans(self.text)
+        resolved_tokens = self._resolved_token_spans(token_profile)
         if resolved_tokens is not None:
             out["tokens"] = [[int(start), int(end)] for start, end in resolved_tokens]
         return out

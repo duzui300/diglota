@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..phonetics.it import italian_to_ipa
+from ..phonetics.it_notes import italian_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 IT_ACCENTS = frozenset("àèéìíîòóùúÀÈÉÌÍÎÒÓÙÚ")
@@ -91,21 +93,31 @@ _IT_FUNCTION_WORDS = _IT_CORE_STOP | frozenset(
     finché benché sebbene senza verso contro sopra sotto dentro fuori vicino lontano""".split()
 )
 
-_IT_DERIVED_SUFFIXES = (
-    "mente",
-    "ita", "eta", "ta",
-    "zione", "sione", "gione",
-    "mento", "menti",
-    "oso", "osa", "osi", "ose",
-    "ivo", "iva", "ivi", "ive",
-    "abile", "abili", "ibile", "ibili",
-    "anza", "enza",
-    "ezza", "ura",
-    "ismo", "ista", "isti", "iste",
-    "issimo", "issima", "issimi", "issime",
-    "ino", "ina", "etto", "etta",
-    "tore", "trice", "ante", "ente",
-    "eria",
+_IT_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    ("mente",),
+    ("ita",),
+    ("eta",),
+    ("zione", "zioni"),
+    ("sione", "sioni"),
+    ("gione", "gioni"),
+    ("mento", "menti"),
+    ("oso", "osa", "osi", "ose"),
+    ("ivo", "iva", "ivi", "ive"),
+    ("abile", "abili"),
+    ("ibile", "ibili"),
+    ("anza", "anze"),
+    ("enza", "enze"),
+    ("ezza", "ezze"),
+    ("ura", "ure", "uro", "uri"),
+    ("ismo", "ismi"),
+    ("ista", "isti", "iste"),
+    ("issimo", "issima", "issimi", "issime"),
+    ("ino", "ina", "ini", "ine"),
+    ("etto", "etta", "etti", "ette"),
+    ("tore", "tori", "trice", "trici"),
+    ("ante", "anti"),
+    ("ente", "enti"),
+    ("eria", "erie"),
 )
 
 IT_HMM_WORDS = _IT_FUNCTION_WORDS | frozenset(
@@ -191,7 +203,7 @@ IT_PROFILE = LanguageProfile(
     accent_chars=IT_ACCENTS,
     stopwords=_IT_FUNCTION_WORDS,
     function_words=_IT_FUNCTION_WORDS,
-    derived_suffixes=_IT_DERIVED_SUFFIXES,
+    derived_suffix_families=_IT_DERIVED_SUFFIX_FAMILIES,
     hmm_words=IT_HMM_WORDS,
     hmm_suffixes=IT_HMM_SUFFIXES,
     hmm_proclitics=IT_HMM_PROCLITICS,
@@ -218,4 +230,66 @@ IT_PROFILE = LanguageProfile(
     explain_headings=("Significato", "Grammatica", "Attenzione"),
     byline_prefix="Di ",
     fallback_vocab_example="Cerca **{term}** nella lezione e leggilo nel contesto.",
+    kokoro_default_voice="if_sara",
+    kokoro_voice_prefixes=("if_", "im_"),
+    tts_sample_sentence="Ciao, questa è una prova vocale per la tua lettura bilingue.",
+    detect_strong_words=frozenset({
+        "gli", "della", "delle", "dello", "degli", "dei", "nel", "nella", "nelle",
+        "nello", "negli", "nei", "dal", "dalla", "dalle", "dallo", "dagli", "dai",
+        "sul", "sulla", "sulle", "sullo", "sugli", "sui", "che", "non", "sono",
+        "essere", "stato", "stata", "stati", "state", "anche", "più", "molto",
+        "tutto", "tutti", "tutta", "tutte", "questo", "questa", "questi", "queste",
+        "quello", "quella", "quelli", "quelle", "perché", "mentre", "dopo", "prima",
+        "senza", "verso", "attraverso", "tra", "fra", "cui", "suo", "sua", "suoi",
+        "sue", "loro", "può", "possono", "hanno", "aveva", "fatto", "fare", "ogni",
+        "altro", "altra", "altri", "altre", "il", "lo", "ed", "all", "dell",
+        "nell", "sull", "dall",
+    }),
+    detect_common_words=frozenset({
+        "di", "la", "le", "in", "a", "e", "o", "un", "una", "per", "con", "da", "su",
+        "si", "se", "ci", "vi", "ne", "come", "quando", "dove", "al", "alla", "alle",
+        "allo", "agli", "ai",
+    }),
+    detect_elision_prefixes=frozenset({"l", "d", "un", "all", "dell", "nell", "sull", "dall", "quest", "quell", "c"}),
+    detect_diacritic_weights={"ì": 1.2, "ò": 1.2, "ù": 1.0, "è": 0.6, "à": 0.35, "é": 0.25},
+    ipa_transcriber=italian_to_ipa,
+    pronunciation_noter=italian_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "it-a1-forno",
+            "level": "A1",
+            "title": "Pane caldo al forno sotto casa",
+            "summary": "A short everyday morning bakery scene in Italian.",
+            "text": (
+                "Ogni mattina cammino lungo la strada tranquilla fino al piccolo forno all’angolo prima che arrivi il traffico. "
+                "La porta si apre alle sette e il profumo del pane appena sfornato riempie tutta la piazza.\n\n"
+                "Compro una pagnotta croccante e un caffè caldo, poi saluto i vicini che passano con calma. "
+                "Sono dieci minuti semplici, ma rendono la giornata più serena."
+            ),
+        },
+        {
+            "id": "it-a2-stazione",
+            "level": "A2",
+            "title": "Il treno della sera sotto la pioggia",
+            "summary": "Waiting for the evening train on a rainy platform.",
+            "text": (
+                "Quando la pioggia autunnale ha iniziato a cadere sulla stazione, il binario si è riempito di ombrelli scuri e passi veloci. "
+                "Sono salito sul treno regionale e ho trovato un posto libero accanto al finestrino.\n\n"
+                "Mentre il convoglio lasciava il centro, le luci dei negozi si riflettevano sull’asfalto bagnato. "
+                "Il ritmo regolare delle rotaie ha trasformato il rientro in una pausa inattesa."
+            ),
+        },
+        {
+            "id": "it-b1-mercato",
+            "level": "B1",
+            "title": "Perché i mercati di quartiere restano vivi",
+            "summary": "A short essay on neighborhood markets and community.",
+            "text": (
+                "Anche se oggi basta un telefono per ordinare quasi qualunque prodotto in pochi minuti, i mercati di quartiere conservano una vitalità difficile da sostituire. "
+                "Non si va soltanto a scegliere frutta di stagione, ma a mantenere una rete quotidiana di saluti e consigli sinceri.\n\n"
+                "Chi lavora dietro il banco ricorda quali varietà preferisce ogni famiglia e avvisa quando arriva un raccolto speciale. "
+                "Questa fiducia costruita nel tempo trasforma una spesa ordinaria in vita di comunità."
+            ),
+        },
+    ),
 )

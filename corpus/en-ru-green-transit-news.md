@@ -6,7 +6,7 @@
 - **Preview:** City planners and engineers are linking quiet public transport with green city parks to cut summer heat, ease traffic, and make daily travel faster across urban districts.
 - **Language Pair:** en-ru
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Russian:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 
