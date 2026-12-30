@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -43,8 +44,11 @@ class _StubWeaveLLM(LLMClient):
 
     def __init__(self) -> None:
         super().__init__(base_url="http://localhost:9999/v1", api_key="test", model="stub-model")
+        self.gate: threading.Event | None = None
 
     def complete(self, prompt: str, *args: Any, **kwargs: Any) -> LLMResult:
+        if self.gate is not None:
+            self.gate.wait(timeout=5.0)
         lower = prompt.lower()
         if "post-reading" in lower or "anchors" in lower or "grammar" in lower or "recycled" in lower:
             payload: dict[str, Any] = {
@@ -288,33 +292,39 @@ def test_post_api_import_writes_author_byline_and_long_text_url_retry(tmp_path: 
 
         long_body = ("This is a long web article sentence. " * 2000)
         assert _MAX_RETRY_TEXT_CHARS < len(long_body) <= 500_000
-        resp_long = client.post(
-            "/api/import",
-            json={
-                "text": long_body,
-                "source_url": "https://example.com/long-via-api",
+        gate = threading.Event()
+        stub_llm.gate = gate
+        try:
+            resp_long = client.post(
+                "/api/import",
+                json={
+                    "text": long_body,
+                    "source_url": "https://example.com/long-via-api",
+                    "title_hint": "API Long",
+                    "byline_hint": "Clara Vega",
+                    "level": "B1",
+                    "ratio": 0.25,
+                    "weave": "chunk",
+                },
+            )
+            assert resp_long.status_code == 200
+            long_job_id = resp_long.json()["job_id"]
+            long_job = application.jobs.get(long_job_id)
+            assert long_job is not None
+            long_job_data = client.get(f"/api/jobs/{long_job_id}").json()
+            assert long_job_data["status"] != "failed"
+            assert long_job_data["retry_params"] is None
+            assert long_job.retry_params == {
+                "url": "https://example.com/long-via-api",
                 "title_hint": "API Long",
-                "byline_hint": "Clara Vega",
                 "level": "B1",
                 "ratio": 0.25,
                 "weave": "chunk",
-            },
-        )
-        assert resp_long.status_code == 200
-        long_job_id = resp_long.json()["job_id"]
-        long_job = application.jobs.get(long_job_id)
-        assert long_job is not None
-        long_job_data = client.get(f"/api/jobs/{long_job_id}").json()
-        if long_job_data["status"] != "failed":
-            assert long_job_data["retry_params"] is None
-        assert long_job.retry_params == {
-            "url": "https://example.com/long-via-api",
-            "title_hint": "API Long",
-            "level": "B1",
-            "ratio": 0.25,
-            "weave": "chunk",
-            "language_pair": "en-es",
-        }
+                "language_pair": "en-es",
+            }
+        finally:
+            gate.set()
+            stub_llm.gate = None
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
