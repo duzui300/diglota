@@ -130,7 +130,7 @@ def _normalize_speech_inputs(
     provider: str,
     lang: str | None,
 ) -> tuple[str, str, str, str, float, str]:
-    cleaned_text = (text or "").strip()[:MAX_TTS_TEXT_CHARS]
+    cleaned_text = (text or "").replace("\u0301", "").strip()[:MAX_TTS_TEXT_CHARS]
     if not cleaned_text:
         raise TTSError("Text to synthesize must not be empty.", status_code=400)
 

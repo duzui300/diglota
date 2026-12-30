@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import re
 from typing import Any
 
 from .languages import (
@@ -10,14 +12,45 @@ from .languages import (
     arabic_transliterate,
     deterministic_ipa,
     deterministic_pronunciation_note,
+    get_profile,
     korean_reading_aid,
     resolve_surface_ipa,
 )
+from .languages.phonetics.ru import russian_stress_aid
 
 SURFACE_AID_FIELDS: tuple[str, ...] = ("reading", "hanja", "ipa", "pronunciation_note")
 
 # Leading/trailing whitespace and Latin, Arabic (؟؛،), and CJK (。！？「」『』、，) punctuation.
 SURFACE_PUNCT_STRIP: str = " \t\r\n.,;:!?\"'“”‘’()[]¿¡—–-؟؛،«»。！？「」『』、，"
+
+
+@functools.lru_cache(maxsize=32)
+def _compile_strip_pattern(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern)
+
+
+def _inline_strip_patterns(target_code: str | None) -> tuple[re.Pattern[str], ...]:
+    if not target_code:
+        return ()
+    try:
+        profile = get_profile(target_code)
+    except KeyError:
+        return ()
+    return tuple(
+        _compile_strip_pattern(aid.strip_pattern)
+        for aid in profile.reading_aids
+        if aid.kind == "inline" and aid.strip_pattern
+    )
+
+
+def _has_inline_reading_aid(target_code: str | None) -> bool:
+    if not target_code:
+        return False
+    try:
+        profile = get_profile(target_code)
+    except KeyError:
+        return False
+    return any(aid.kind == "inline" for aid in profile.reading_aids)
 
 
 def strip_surface_punctuation(term: str | None) -> str:
@@ -29,18 +62,25 @@ def strip_surface_punctuation(term: str | None) -> str:
     return cleaned or stripped
 
 
-def normalize_surface_term(term: str | None) -> str:
+def normalize_surface_term(term: str | None, *, target_code: str | None = None) -> str:
     """Normalize a surface token for exact-surface reading-aid matching."""
     cleaned = strip_surface_punctuation(term)
     if not cleaned:
         return ""
+    for pattern in _inline_strip_patterns(target_code):
+        cleaned = pattern.sub("", cleaned)
     return cleaned.replace("’", "'").lower()
 
 
-def is_exact_surface(surface: str | None, entry_term: str | None) -> bool:
+def is_exact_surface(
+    surface: str | None,
+    entry_term: str | None,
+    *,
+    target_code: str | None = None,
+) -> bool:
     """Return True when ``entry_term`` matches the requested ``surface`` form."""
-    norm_surface = normalize_surface_term(surface)
-    norm_entry = normalize_surface_term(entry_term)
+    norm_surface = normalize_surface_term(surface, target_code=target_code)
+    norm_entry = normalize_surface_term(entry_term, target_code=target_code)
     return bool(norm_surface and norm_entry and norm_surface == norm_entry)
 
 
@@ -111,6 +151,25 @@ def _resolve_arabic_reading(term: str, display: str | None) -> str | None:
     return None
 
 
+def _resolve_russian_reading(term: str, display: str | None) -> str | None:
+    cleaned_term = strip_surface_punctuation(term)
+    if not cleaned_term:
+        return None
+    if "\u0301" in cleaned_term:
+        return russian_stress_aid(cleaned_term)
+    if display:
+        cleaned_display = strip_surface_punctuation(display)
+        if (
+            cleaned_display
+            and "\u0301" in cleaned_display
+            and is_exact_surface(cleaned_term, cleaned_display, target_code="ru")
+        ):
+            stressed = russian_stress_aid(cleaned_display)
+            if stressed:
+                return stressed
+    return russian_stress_aid(cleaned_term)
+
+
 def _apply_script_reading_aid(
     payload: dict[str, Any],
     *,
@@ -124,6 +183,8 @@ def _apply_script_reading_aid(
         reading = _resolve_arabic_reading(term, display)
     elif target_code == "ko":
         reading = (korean_reading_aid(display) if display else None) or korean_reading_aid(term)
+    elif target_code == "ru":
+        reading = _resolve_russian_reading(term, display)
     else:
         reading = None
     if reading:
@@ -141,7 +202,7 @@ def apply_surface_aids(
     keep_blank_ipa: bool = False,
     display: str | None = None,
 ) -> dict[str, Any]:
-    """Backfill surface-accurate IPA, pronunciation note, and Arabic/Korean reading aids."""
+    """Backfill surface-accurate IPA, pronunciation note, and Arabic/Korean/Russian reading aids."""
     if not term:
         return payload
     if include_ipa:
@@ -152,7 +213,9 @@ def apply_surface_aids(
             prefer_deterministic_ipa=prefer_deterministic_ipa,
             keep_blank_ipa=keep_blank_ipa,
         )
-    if (exact_surface or target_code == "ar") and not _has_nonempty_str(payload, "pronunciation_note"):
+    if (exact_surface or _has_inline_reading_aid(target_code)) and not _has_nonempty_str(
+        payload, "pronunciation_note"
+    ):
         note = deterministic_pronunciation_note(term, target_code)
         if note:
             payload["pronunciation_note"] = note

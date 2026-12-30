@@ -70,7 +70,7 @@ def _format_single_lexicon_hit(
 ) -> dict[str, Any]:
     payload: dict[str, Any] = entry.to_dict()
     surface = folded_to_token.get(key[2:]) if key.startswith("w:") else None
-    exact = is_exact_surface(surface, entry.term) if surface else True
+    exact = is_exact_surface(surface, entry.term, target_code=target_code) if surface else True
     if not exact:
         strip_surface_aids(payload)
     surface_term = surface or entry.term
