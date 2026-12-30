@@ -257,6 +257,26 @@ describe('Wave 23C: stylesheet forced-colors, shortcut, and focus-ring contracts
     assert.ok(playerInnerBlock);
     assert.match(playerInnerBlock[0], /padding:\s*4px;/);
   });
+
+  it('preserves pair switcher focus outlines on hover and adds forced-colors disabled and busy focus styles', () => {
+    const pairSelectHover = styleCss.match(/\.pair-select:hover\s*\{[^}]*\}/);
+    assert.ok(pairSelectHover, 'expected .pair-select:hover rule in style.css');
+    assert.doesNotMatch(pairSelectHover[0], /outline:\s*none/);
+
+    const pairSwapHover = styleCss.match(/\.pair-swap:hover[^{]*\{[^}]*\}/);
+    assert.ok(pairSwapHover, 'expected .pair-swap:hover rule in style.css');
+    assert.doesNotMatch(pairSwapHover[0], /outline:\s*none/);
+
+    const styleFc = styleCss.slice(styleCss.indexOf('@media (forced-colors: active)'));
+    assert.match(
+      styleFc,
+      /\.pair-select:disabled,\s*\.pair-select\[aria-disabled="true"\],\s*\.pair-swap:disabled,\s*\.pair-swap\[aria-disabled="true"\]\s*\{[^}]*background:\s*Canvas;[^}]*color:\s*GrayText;[^}]*border-color:\s*GrayText;[^}]*opacity:\s*1;[^}]*forced-color-adjust:\s*none;/,
+    );
+    assert.match(
+      styleFc,
+      /\.pair-select\[aria-disabled="true"\]:focus-visible,\s*\.pair-swap\[aria-disabled="true"\]:focus-visible\s*\{[^}]*outline-color:\s*Highlight;/,
+    );
+  });
 });
 
 describe('Wave 23C: popup sticky header ResizeObserver zoom unsticking', () => {

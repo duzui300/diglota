@@ -1375,7 +1375,7 @@ input[type="range"] { width: 100%; min-height: 28px; margin: 10px 0 0; accent-co
   width: auto;
   max-width: 118px;
 }
-.pair-select:hover { background: var(--surface-2); color: var(--ink); outline: none; }
+.pair-select:hover { background: var(--surface-2); color: var(--ink); }
 .pair-select:focus-visible {
   background: var(--surface-2);
   color: var(--ink);
@@ -1398,7 +1398,7 @@ input[type="range"] { width: 100%; min-height: 28px; margin: 10px 0 0; accent-co
   cursor: pointer;
   transition: background-color .12s ease, color .12s ease;
 }
-.pair-swap:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-2); color: var(--ink); outline: none; }
+.pair-swap:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-2); color: var(--ink); }
 .pair-swap:focus-visible {
   background: var(--surface-2);
   color: var(--ink);
@@ -3734,6 +3734,20 @@ bdi,
   }
   .palette-item.is-active:focus-visible {
     outline-color: HighlightText;
+  }
+  .pair-select:disabled,
+  .pair-select[aria-disabled="true"],
+  .pair-swap:disabled,
+  .pair-swap[aria-disabled="true"] {
+    background: Canvas;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+    forced-color-adjust: none;
+  }
+  .pair-select[aria-disabled="true"]:focus-visible,
+  .pair-swap[aria-disabled="true"]:focus-visible {
+    outline-color: Highlight;
   }
   .reader-progress {
     background: Canvas;
