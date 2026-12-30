@@ -75,14 +75,16 @@ python -m diglota_win
 `pytest.ini` sets `testpaths = packages/core/tests packages/win/tests` and `pythonpath = packages/core packages/win`, keeping scripts under `tools/` out of pytest discovery.
 
 ```bash
-# Full suite with core >= 90% coverage gate (matches CI)
-python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90
+# Core, web, and tools suite with split coverage gates (matches CI)
+python -m pytest packages/core/tests -n auto --durations=15 --cov=packages/core/app --cov=packages/web --cov=tools --cov-report= -q -rs
+python -m coverage report --include="packages/core/app/*,packages/web/*" --show-missing --fail-under=95
+python -m coverage report --include="tools/*" --show-missing --fail-under=80
 
 # Quick run without coverage
 python -m pytest -q
 
-# Windows desktop shell tests with coverage report
-python -m pytest packages/win/tests --cov=packages/win --cov-report=term-missing -q
+# Windows desktop shell tests with coverage gate (matches CI)
+python -m pytest packages/win/tests -n auto --durations=15 --cov=packages/win --cov-report=term-missing --cov-fail-under=70 -q -rs
 ```
 
 Calibration tests in `packages/core/tests/corpus_support.py` require at least `MIN_REAL_CORPUS = 15` Markdown files in `DIGLOT_CORPUS` and skip cleanly when fewer lessons are present.
@@ -104,7 +106,11 @@ python -m mypy
 Frontend ES modules, extension controllers, and `tools/ui_verify.mjs` lifecycle helpers are tested with Node's built-in test runner with zero npm dependencies:
 
 ```bash
+# Quick run
 node --test tests/js/*.test.mjs
+
+# With CI coverage gates (90% lines, 75% branches, 80% functions)
+node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-exclude="packages/extension/vendor/**" --test-coverage-exclude="packages/ui/static/vendor/**" --test-coverage-lines=90 --test-coverage-branches=75 --test-coverage-functions=80 tests/js/*.test.mjs
 ```
 
 ### Headless browser smoke suite (`tools/ui_verify.mjs`)
@@ -172,8 +178,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs three jobs on `pull_request` an
 
 | Job | Runner(s) | Checks |
 |---|---|---|
-| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90 -q -rs` (core & web >= 90%) and `packages/win/tests` (>= 65%). |
-| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/ run.py`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, `python tools/lexicon_qa.py --strict`, JS `node --check` syntax pass, `node --test tests/js/*.test.mjs` (with coverage gates), and `python tools/build_extension.py --browser all`. |
+| `pytest` | `ubuntu-latest`, `windows-latest` | `python -m pytest packages/core/tests -n auto --durations=15 --cov=packages/core/app --cov=packages/web --cov=tools --cov-report= -q -rs`, `python -m coverage report --include="packages/core/app/*,packages/web/*" --show-missing --fail-under=95`, `python -m coverage report --include="tools/*" --show-missing --fail-under=80`, and `python -m pytest packages/win/tests -n auto --durations=15 --cov=packages/win --cov-report=term-missing --cov-fail-under=70 -q -rs`. |
+| `quality` | `ubuntu-latest` | `python -m ruff check packages/ tools/ run.py`, `python -m mypy`, `python tools/sync_extension_assets.py --check`, `python tools/segment_qa.py --strict`, `python tools/lexicon_qa.py --strict`, JS `node --check` syntax pass, `node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-exclude="packages/extension/vendor/**" --test-coverage-exclude="packages/ui/static/vendor/**" --test-coverage-lines=90 --test-coverage-branches=75 --test-coverage-functions=80 tests/js/*.test.mjs`, and `python tools/build_extension.py --browser all`. |
 | `ui-verify` | `ubuntu-latest`, `windows-latest` | Headless Chrome/Edge CDP smoke suite via `node tools/ui_verify.mjs`. |
 
 ---
