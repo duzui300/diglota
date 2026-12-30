@@ -261,7 +261,9 @@ function wireRailAndActions(slug, pair) {
         ...focusMeta,
         article_slug: slug,
       }, {
-        detail: term ? { term, lemma: term, word: term, ...focusMeta, stage: 'new', source: 'reader' } : null,
+        detail: term
+          ? { term, lemma: term, word: term, slug: slug || null, pair: pair || null, ...focusMeta, stage: 'new', source: 'reader' }
+          : null,
         onApplied: (detail) => applySavedWordToProse(detail),
         onSaved: () => applyFocusSaveButtonState(button, term, true),
         formatToast: (result) => `Saved “${term}”. Your deck now holds ${result.total} words.`,
