@@ -395,9 +395,14 @@ describe('Wave 23B Part 2: Bilingual playback mismatch guard & VOCAB_CHANGED bus
         pair: EN_ES,
         provider: 'browser',
       });
-      const joinedSpoken = spoken.map((s) => s.text).join(' ');
-      assert.match(joinedSpoken, /el museo/);
-      assert.doesNotMatch(joinedSpoken, /un café/);
+      assert.deepEqual(
+        spoken.map((s) => ({ text: s.text, langPrefix: String(s.lang).toLowerCase().split(/[-_]/)[0] })),
+        [
+          { text: 'We visited', langPrefix: 'en' },
+          { text: 'el museo', langPrefix: 'es' },
+          { text: 'yesterday.', langPrefix: 'en' },
+        ],
+      );
 
       spoken.length = 0;
       await speakBilingualText('I ordered un café.', {
