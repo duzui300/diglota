@@ -370,3 +370,113 @@ process.stdout.write(JSON.stringify({{
         "kind": "word",
         "surface": "파악했다",
     }
+
+
+def test_span_to_dict_memoizes_non_spaced_token_offsets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Span.to_dict lazily caches non-spaced token offsets while preserving equality and isolation."""
+    from dataclasses import replace
+
+    from app.languages.types import LanguageProfile
+
+    calls: list[tuple[LanguageProfile, str]] = []
+    original_token_spans = LanguageProfile.token_spans
+
+    def counting_token_spans(self: LanguageProfile, text: str) -> list[tuple[int, int]]:
+        calls.append((self, text))
+        return original_token_spans(self, text)
+
+    monkeypatch.setattr(LanguageProfile, "token_spans", counting_token_spans)
+
+    span = Span(lang="zh", text="公共汽车和博物馆。")
+    cold_twin = Span(lang="zh", text="公共汽车和博物馆。")
+
+    first = span.to_dict(token_profile=ZH_PROFILE)
+    second = span.to_dict(token_profile=ZH_PROFILE)
+
+    assert first == second
+    assert len(calls) == 1
+    assert span.tokens is None
+    assert span == cold_twin
+    assert repr(span) == repr(cold_twin)
+
+    # Caller mutations to serialized tokens must not corrupt cached offsets.
+    first["tokens"][0][0] = 999
+    first["tokens"].append([0, 1])
+    third = span.to_dict(token_profile=ZH_PROFILE)
+    assert third == second
+    assert len(calls) == 1
+
+    # Calling without a profile or with a word-spaced profile must not leak cached tokens.
+    assert "tokens" not in span.to_dict(token_profile=None)
+    assert "tokens" not in span.to_dict(token_profile=KO_PROFILE)
+    assert len(calls) == 1
+
+    # Recompute when span.text changes.
+    span.text = "茶馆里的灰墙。"
+    after_text_change = span.to_dict(token_profile=ZH_PROFILE)
+    assert len(calls) == 2
+    assert after_text_change["tokens"] == [list(m.span()) for m in ZH_PROFILE.word_matches(span.text)]
+    assert span.to_dict(token_profile=ZH_PROFILE) == after_text_change
+    assert len(calls) == 2
+
+    # Recompute when token_profile instance changes.
+    alt_zh_profile = replace(ZH_PROFILE)
+    assert alt_zh_profile is not ZH_PROFILE
+    after_profile_change = span.to_dict(token_profile=alt_zh_profile)
+    assert len(calls) == 3
+    assert after_profile_change == after_text_change
+    assert span.to_dict(token_profile=alt_zh_profile) == after_profile_change
+    assert len(calls) == 3
+
+    # Explicit span.tokens bypasses token_spans and cache completely.
+    explicit_span = Span(lang="zh", text="茶馆", tokens=[(0, 2)])
+    assert explicit_span.to_dict(token_profile=ZH_PROFILE)["tokens"] == [[0, 2]]
+    assert len(calls) == 3
+
+
+def test_api_article_repeated_reads_memoize_cjk_token_offsets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated GET /api/article/{slug} calls tokenize each non-spaced target span only once."""
+    from app.languages.types import LanguageProfile
+
+    data_dir = tmp_path / "data"
+    (data_dir / "library").mkdir(parents=True)
+    settings = Settings(corpus_dir=ROOT / "corpus", data_dir=data_dir)
+    application = App(settings)
+    application.library.refresh()
+    fastapi_app = create_app(application)
+    client = TestClient(fastapi_app)
+
+    calls: list[tuple[str, str]] = []
+    original_token_spans = LanguageProfile.token_spans
+
+    def counting_token_spans(self: LanguageProfile, text: str) -> list[tuple[int, int]]:
+        calls.append((self.code, text))
+        return original_token_spans(self, text)
+
+    monkeypatch.setattr(LanguageProfile, "token_spans", counting_token_spans)
+    try:
+        for slug in ("en-ja-morning-bakery-conversation", "en-zh-morning-tea-conversation"):
+            calls.clear()
+            first_resp = client.get(f"/api/article/{slug}")
+            assert first_resp.status_code == 200, (slug, first_resp.text)
+            first_payload = first_resp.json()
+            target_lang = first_payload["target_lang"]
+            target_span_count = sum(
+                1
+                for block in first_payload["blocks"]
+                for span in block["spans"]
+                if span["lang"] == target_lang
+            )
+            assert target_span_count > 0
+            assert len(calls) == target_span_count
+
+            second_resp = client.get(f"/api/article/{slug}")
+            assert second_resp.status_code == 200, (slug, second_resp.text)
+            assert second_resp.json() == first_payload
+            assert len(calls) == target_span_count
+    finally:
+        client.close()
+        application.jobs.stop()
+
