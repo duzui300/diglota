@@ -154,7 +154,13 @@ export function getFocusable(root) {
   return $$(FOCUSABLE_SELECTOR, root).filter((el) => {
     if (el.disabled) return false;
     if (el.closest && (el.closest('[hidden]') || el.closest('[inert]'))) return false;
-    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.getAttribute) {
+      if (el.getAttribute('aria-hidden') === 'true') return false;
+      const rawTabIndex = el.getAttribute('tabindex');
+      if (rawTabIndex !== null && rawTabIndex !== undefined && String(rawTabIndex).trim() !== '' && Number(rawTabIndex) < 0) {
+        return false;
+      }
+    }
     const tag = el.tagName ? String(el.tagName).toUpperCase() : '';
     if (tag === 'SUMMARY' && !isFirstSummaryOfDetails(el)) return false;
     if (isInsideClosedDetails(el)) return false;

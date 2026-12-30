@@ -223,8 +223,12 @@ function selectChapterFromState(state, idx, els, resetSubmitButton) {
   resetSubmitButton();
 }
 
-function resetExtractionState(state, els, chosen, { applyImportMode, resetSubmitButton }) {
-  applyImportMode('file');
+function resetExtractionState(state, els, chosen, { applyImportMode, switchImportMode, resetSubmitButton }) {
+  if (typeof switchImportMode === 'function') {
+    switchImportMode('file');
+  } else {
+    applyImportMode?.('file');
+  }
   clearFieldError(els.dropzone, els.fileError);
   clearFieldError(els.chapterSelect, els.fileError);
   ensureChapterDescribedBy(els.chapterSelect, els.chapterPreview);
@@ -287,10 +291,10 @@ function handleFileExtractionError(err, els, isCurrent) {
   toast(err.message, 'err');
 }
 
-async function extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById }) {
+async function extractLocalFile(chosen, state, els, { applyImportMode, switchImportMode, resetSubmitButton, findPairById }) {
   if (!chosen) return;
   const { controller, isCurrent } = startExtractionRequest(state);
-  resetExtractionState(state, els, chosen, { applyImportMode, resetSubmitButton });
+  resetExtractionState(state, els, chosen, { applyImportMode, switchImportMode, resetSubmitButton });
   try {
     const content_base64 = arrayBufferToBase64(await chosen.arrayBuffer());
     if (!isCurrent()) return;
@@ -329,7 +333,7 @@ function wireDropzoneControls(els, onFile) {
   wireDragAndDrop(els.dropzone, els.form, onFile);
 }
 
-export function createFileImportController({ applyImportMode, resetSubmitButton, findPairById }) {
+export function createFileImportController({ applyImportMode, switchImportMode = null, resetSubmitButton, findPairById }) {
   const els = {
     dropzone: $('#import-dropzone'),
     fileInput: $('#import-file-input'),
@@ -352,7 +356,12 @@ export function createFileImportController({ applyImportMode, resetSubmitButton,
     fileSeq: 0,
     abortController: null,
   };
-  const onFile = (chosen) => extractLocalFile(chosen, state, els, { applyImportMode, resetSubmitButton, findPairById });
+  const onFile = (chosen) => extractLocalFile(chosen, state, els, {
+    applyImportMode,
+    switchImportMode,
+    resetSubmitButton,
+    findPairById,
+  });
 
   if (els.chapterSelect) {
     els.chapterSelect.addEventListener('change', () => {

@@ -29,11 +29,15 @@ function articleCardMetrics(article) {
   return { coverage, known, ratio, progress, band, hasDeck, started, advice, langLabel };
 }
 
-function progressBarHtml({ tag = 'div', className, value, label, title }) {
+function progressBarHtml({ tag = 'div', className, value, label, title, decorative = false }) {
+  if (decorative) {
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+    return `<${tag} class="${className}" aria-hidden="true"${titleAttr}><i style="width:${value}%" aria-hidden="true"></i></${tag}>`;
+  }
   return `<${tag} class="${className}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}" aria-label="${escapeHtml(label)}" title="${escapeHtml(title)}"><i style="width:${value}%" aria-hidden="true"></i></${tag}>`;
 }
 
-function vocabProgressBarHtml(article, metrics, { tag = 'div', className = 'bar thin', title } = {}) {
+function vocabProgressBarHtml(article, metrics, { tag = 'div', className = 'bar thin', title, decorative = false } = {}) {
   if (!metrics.hasDeck) return '';
   const value = Math.min(metrics.known, 100);
   const barTitle = title !== undefined
@@ -45,19 +49,22 @@ function vocabProgressBarHtml(article, metrics, { tag = 'div', className = 'bar 
     value,
     label: `${metrics.langLabel} vocabulary known for ${article.title}`,
     title: barTitle,
+    decorative,
   });
 }
 
-function readingProgressBarHtml(article, metrics, { tag = 'div', className = 'bar thin' } = {}) {
+function readingProgressBarHtml(article, metrics, { tag = 'div', className = 'bar thin', decorative = false } = {}) {
   if (!metrics.started) return '';
   const value = Math.round(metrics.progress.position * 100);
-  return progressBarHtml({
+  const barHtml = progressBarHtml({
     tag,
     className,
     value,
     label: `Reading progress for ${article.title}`,
     title: 'Where you left off',
+    decorative,
   });
+  return decorative ? `${barHtml}<span class="sr-only">Reading progress: ${value}%</span>` : barHtml;
 }
 
 export function articleCard(article) {
@@ -77,8 +84,8 @@ export function articleCard(article) {
         ${article.imported ? '<span class="chip imported">woven</span>' : ''}
         ${progress.completed ? '<span class="complete-tick">Read</span>' : ''}
       </div>
-      ${vocabProgressBarHtml(article, metrics)}
-      ${readingProgressBarHtml(article, metrics)}
+      ${vocabProgressBarHtml(article, metrics, { decorative: true })}
+      ${readingProgressBarHtml(article, metrics, { decorative: true })}
     </a>
     ${article.imported ? `<div class="card-foot">
       <button type="button" class="btn ghost xs danger-hover" data-remove-lesson="${escapeHtml(article.slug)}"
@@ -179,7 +186,7 @@ export function featuredLessonHtml(article, allRead) {
       : `The first lesson here you have not opened. Its shelf says how much ${langLabel} it asks of you.`;
   const coverStatus = progress.completed
     ? '<span class="complete-tick">Read</span>'
-    : readingProgressBarHtml(article, metrics, { tag: 'span', className: 'bar' });
+    : readingProgressBarHtml(article, metrics, { tag: 'span', className: 'bar', decorative: true });
   return `<section class="library-feature" aria-labelledby="feature-title">
     <a class="cover" href="#/read/${encodeURIComponent(article.slug)}">
       <div>
@@ -237,7 +244,7 @@ export function emptyLibraryHtml(data) {
       <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
         ${presets.map((preset) => `
           <button type="button" class="card" data-starter-preset="${escapeHtml(preset.id)}" data-starter-level="${escapeHtml(preset.level)}" style="text-align:start;cursor:pointer;padding:12px">
-            <div class="meta" style="margin-bottom:6px"><span class="chip">${escapeHtml(preset.level)}</span></div>
+            <span class="meta" style="margin-bottom:6px"><span class="chip">${escapeHtml(preset.level)}</span></span>
             <strong dir="auto" style="display:block;margin-bottom:4px">${escapeHtml(preset.title)}</strong>
             <span class="small muted" dir="auto">${escapeHtml(preset.summary)}</span>
           </button>`).join('')}

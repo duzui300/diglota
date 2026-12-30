@@ -302,7 +302,7 @@ function renderEmptyResults(host, input, query, paletteOpen) {
 function renderItemHtml(item, idx, isWord, selected) {
   const titleClass = isWord ? ' is-term' : '';
   const langAttrs = isWord ? ` ${targetTextAttrs()}` : ` ${contextTextAttrs()}`;
-  return `<button type="button" class="palette-item${selected ? ' is-active' : ''}" id="palette-opt-${idx}" role="option" aria-selected="${selected ? 'true' : 'false'}" data-palette-idx="${idx}">
+  return `<button type="button" class="palette-item${selected ? ' is-active' : ''}" id="palette-opt-${idx}" role="option" aria-selected="${selected ? 'true' : 'false'}" tabindex="-1" data-palette-idx="${idx}">
           <span class="palette-item-main">
             <span class="palette-item-title${titleClass}"${langAttrs}>${escapeHtml(item.title)}</span>
             ${item.sub ? `<span class="palette-item-sub" ${contextTextAttrs()}>${escapeHtml(item.sub)}</span>` : ''}
@@ -390,6 +390,11 @@ function handlePaletteKeydown(event, el) {
       activeIndex = (activeIndex + delta + currentItems.length) % currentItems.length;
       syncActiveItem(true);
     }
+  } else if ((event.key === 'Home' || event.key === 'End') && currentItems.length) {
+    // Prioritize listbox endpoint jumps over text-caret movement while options are shown.
+    event.preventDefault();
+    activeIndex = event.key === 'Home' ? 0 : currentItems.length - 1;
+    syncActiveItem(true);
   } else if (event.key === 'Enter') {
     event.preventDefault();
     const focusedRow = event.target?.closest?.('[data-palette-idx]')

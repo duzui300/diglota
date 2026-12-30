@@ -44,12 +44,13 @@ import {
 export { findPairById, primaryLangSubtag };
 
 let importMode = store.get('importMode', 'link');
-let switchToPasteBound = false;
+let switchToPasteBoundWindow = null;
 let activeResetSubmitButton = null;
+let activeSwitchImportMode = null;
 
 function bindSwitchToPasteEvent() {
-  if (switchToPasteBound) return;
-  switchToPasteBound = true;
+  if (typeof window === 'undefined' || switchToPasteBoundWindow === window) return;
+  switchToPasteBoundWindow = window;
   onSwitchToPaste((event) => {
     const detail = event?.detail || {};
     const url = detail.url || '';
@@ -57,13 +58,17 @@ function bindSwitchToPasteEvent() {
     const modal = $('#modal');
     const form = $('#import-form');
     if (modal && !modal.hidden && form && $('#import-text')) {
-      applyImportMode('paste');
+      if (typeof activeSwitchImportMode === 'function') {
+        activeSwitchImportMode('paste');
+      } else {
+        applyImportMode('paste');
+        activeResetSubmitButton?.();
+      }
       const srcInput = $('#import-source-url');
       if (srcInput && url) srcInput.value = url;
       const titleInput = $('#import-title');
       if (titleInput && title && !titleInput.value.trim()) titleInput.value = title;
       $('#import-text')?.focus();
-      activeResetSubmitButton?.();
       return;
     }
     openImport('', title, { mode: 'paste', sourceUrl: url });
@@ -217,7 +222,7 @@ async function refreshImportAfterPairSwitch(
   preflightState.awaitingConfirmKey = '';
   resetSubmitButton();
   getFileCtrl()?.refreshPairState?.();
-  if (preflightState.lastData) {
+  if (preflightState.lastData && preflightState.lastData.mode === importMode) {
     const lastMode = preflightState.lastData.mode;
     const shouldReinspect = lastMode === 'link'
       || (lastMode === 'paste' && Boolean($('#import-source-url')?.value.trim()));
@@ -311,38 +316,46 @@ function validateImportInput(fileCtrl) {
 
 async function submitImport({ preflightState, fileCtrl, runPreflight, resetSubmitButton }) {
   const button = $('#import-go');
-  if (preflightState.submitting || preflightState.inFlight || isAriaDisabled(button)) return;
+  if (preflightState.submitting || preflightState.checkingForSubmit || preflightState.inFlight || isAriaDisabled(button)) return;
   const validated = validateImportInput(fileCtrl);
   if (!validated) return;
+  const submitMode = importMode;
+  const submitSeq = preflightState.modeSeq;
+  const linkPreflightKey = validated.link ? `link:${validated.url}` : '';
+  const hasFreshLinkPreflight = validated.link
+    && preflightState.lastKey === linkPreflightKey
+    && preflightState.lastData?.mode === 'link';
+  if (validated.link && !hasFreshLinkPreflight) {
+    preflightState.checkingForSubmit = true;
+    setAriaDisabled(button, true, { busy: true });
+    button.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…';
+    let inspected;
+    try {
+      inspected = await runPreflight('link', { fromSubmit: true });
+    } finally {
+      if (preflightState.modeSeq === submitSeq) preflightState.checkingForSubmit = false;
+    }
+    if (importMode !== submitMode || preflightState.modeSeq !== submitSeq) return;
+    if (!inspected) {
+      preflightState.awaitingConfirmKey = '';
+      resetSubmitButton();
+      return;
+    }
+    const model = preflightState.lastData?.model;
+    if (model?.requiresConfirmation) {
+      preflightState.awaitingConfirmKey = linkPreflightKey;
+      resetSubmitButton();
+      if (model.pauseAnnouncement) {
+        announce(model.pauseAnnouncement, { politeness: 'polite' });
+      }
+      return;
+    }
+  }
+  if (importMode !== submitMode || preflightState.modeSeq !== submitSeq) return;
   preflightState.submitting = true;
   setAriaDisabled(button, true, { busy: true });
   button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
   try {
-    const linkPreflightKey = validated.link ? `link:${validated.url}` : '';
-    const hasFreshLinkPreflight = validated.link
-      && preflightState.lastKey === linkPreflightKey
-      && preflightState.lastData?.mode === 'link';
-    if (validated.link && !hasFreshLinkPreflight) {
-      button.innerHTML = '<span class="spinner" aria-hidden="true"></span> checking…';
-      const inspected = await runPreflight('link', { fromSubmit: true });
-      if (!inspected) {
-        preflightState.awaitingConfirmKey = '';
-        preflightState.submitting = false;
-        resetSubmitButton();
-        return;
-      }
-      const model = preflightState.lastData?.model;
-      if (model?.requiresConfirmation) {
-        preflightState.awaitingConfirmKey = linkPreflightKey;
-        preflightState.submitting = false;
-        resetSubmitButton();
-        if (model.pauseAnnouncement) {
-          announce(model.pauseAnnouncement, { politeness: 'polite' });
-        }
-        return;
-      }
-      button.innerHTML = '<span class="spinner" aria-hidden="true"></span> queueing';
-    }
     preflightState.awaitingConfirmKey = '';
     const titleHint = $('#import-title').value.trim();
     const requestBody = validated.link
@@ -390,7 +403,9 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   try {
     options = await loadImportOptions();
   } catch (err) {
-    $('#import-form').innerHTML = `<p class="small" style="color:var(--bad)">${escapeHtml(err.message)}</p>`;
+    const msg = err?.message || 'Failed to load import options.';
+    $('#import-form').innerHTML = `<p class="small" role="alert" style="color:var(--bad)">${escapeHtml(msg)}</p>`;
+    announce(msg, { politeness: 'assertive' });
     return;
   }
 
@@ -402,7 +417,9 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   const weaveReady = Boolean(statusInfo?.llm?.weave?.ready || statusInfo?.llm?.ready);
   const preflightState = {
     inFlight: false,
+    checkingForSubmit: false,
     submitting: false,
+    modeSeq: 0,
     lastKey: '',
     lastData: null,
     awaitingConfirmKey: '',
@@ -434,7 +451,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   const resetSubmitButton = () => {
     const button = $('#import-go');
     if (!button) return;
-    if (preflightState.submitting) {
+    if (preflightState.submitting || preflightState.checkingForSubmit) {
       setAriaDisabled(button, true, { busy: true });
       return;
     }
@@ -447,16 +464,45 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
     setAriaDisabled(button, preflightState.inFlight || isFileBlocked(), { busy: false });
   };
 
-  activeResetSubmitButton = resetSubmitButton;
   let runPreflight = null;
+  const clearPreflightState = () => {
+    runPreflight?.cancel?.();
+    preflightState.inFlight = false;
+    preflightState.checkingForSubmit = false;
+    preflightState.lastKey = '';
+    preflightState.lastData = null;
+    preflightState.awaitingConfirmKey = '';
+    for (const sel of ['#import-link-preflight', '#import-paste-preflight']) {
+      const host = $(sel);
+      if (host) {
+        host.innerHTML = '';
+        host.hidden = true;
+      }
+    }
+  };
+  const switchImportMode = (mode, modeOpts) => {
+    preflightState.modeSeq += 1;
+    clearPreflightState();
+    applyImportMode(mode, modeOpts);
+    resetSubmitButton();
+  };
+
+  activeResetSubmitButton = resetSubmitButton;
+  activeSwitchImportMode = switchImportMode;
   const onSwitchPair = createPairSwitcher(preflightState, resetSubmitButton, {
     getFileCtrl: () => fileCtrl,
     getRunPreflight: () => runPreflight,
   });
-  fileCtrl = createFileImportController({ applyImportMode, resetSubmitButton, findPairById });
+  fileCtrl = createFileImportController({
+    applyImportMode,
+    switchImportMode,
+    resetSubmitButton,
+    findPairById,
+  });
   runPreflight = createPreflightRunner({
     preflightState,
     applyImportMode,
+    switchImportMode,
     resetSubmitButton,
     isFileBlocked,
     onSwitchPair,
@@ -470,9 +516,7 @@ export async function openImport(prefill = '', titleHint = '', opts = {}) {
   $('#import-paste-preview-btn')?.addEventListener('click', () => runPreflight('paste'));
 
   $$('[data-way]').forEach((button) => button.addEventListener('click', () => {
-    preflightState.awaitingConfirmKey = '';
-    applyImportMode(button.dataset.way);
-    resetSubmitButton();
+    switchImportMode(button.dataset.way);
   }));
 
   const clearPreflight = (inputSel, errSel, hostSel) => {
