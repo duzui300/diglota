@@ -435,7 +435,7 @@ def test_arabic_definite_indefinite_stemming_and_two_letter_guards() -> None:
         rows = conn.execute("SELECT term, stem FROM entries").fetchall()
     finally:
         conn.close()
-    stems_by_term = {term: stem for term, stem in rows}
+    stems_by_term = {AR_PROFILE.fold(term): stem for term, stem in rows}
     for term, stored_stem in rows:
         assert stored_stem == AR_PROFILE.stem(term), f"Stale stem in en-ar.db for {term!r}"
 
@@ -446,7 +446,7 @@ def test_arabic_definite_indefinite_stemming_and_two_letter_guards() -> None:
         ("الْحَي", "حي"),
         ("الْبَارِد", "بارد"),
     ):
-        assert AR_PROFILE.stem(token) == stems_by_term[bare_headword]
+        assert AR_PROFILE.stem(token) == stems_by_term[AR_PROFILE.fold(bare_headword)]
 
     mgr = LexiconManager(ROOT / "lexicons")
     try:

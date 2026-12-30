@@ -62,12 +62,19 @@ def strip_surface_punctuation(term: str | None) -> str:
     return cleaned or stripped
 
 
+_DEFAULT_INLINE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"[\u064b-\u065f\u0670]"),
+    re.compile(r"(?<=[А-Яа-яЁё])\u0301"),
+)
+
+
 def normalize_surface_term(term: str | None, *, target_code: str | None = None) -> str:
     """Normalize a surface token for exact-surface reading-aid matching."""
     cleaned = strip_surface_punctuation(term)
     if not cleaned:
         return ""
-    for pattern in _inline_strip_patterns(target_code):
+    patterns = _inline_strip_patterns(target_code) if target_code else _DEFAULT_INLINE_STRIP_PATTERNS
+    for pattern in patterns:
         cleaned = pattern.sub("", cleaned)
     return cleaned.replace("’", "'").lower()
 
@@ -191,6 +198,26 @@ def _apply_script_reading_aid(
         payload["reading"] = reading
 
 
+def _effective_marked_surface(term: str, target_code: str, display: str | None) -> str:
+    if not display:
+        return term
+    if (
+        target_code == "ar"
+        and not arabic_has_tashkeel(term)
+        and arabic_has_tashkeel(display)
+        and _is_exact_arabic_surface_display(term, display)
+    ):
+        return display
+    if (
+        target_code == "ru"
+        and "\u0301" not in term
+        and "\u0301" in display
+        and is_exact_surface(term, display, target_code="ru")
+    ):
+        return display
+    return term
+
+
 def apply_surface_aids(
     payload: dict[str, Any],
     *,
@@ -205,10 +232,11 @@ def apply_surface_aids(
     """Backfill surface-accurate IPA, pronunciation note, and Arabic/Korean/Russian reading aids."""
     if not term:
         return payload
+    aid_term = _effective_marked_surface(term, target_code, display)
     if include_ipa:
         _apply_ipa_aid(
             payload,
-            term=term,
+            term=aid_term,
             target_code=target_code,
             prefer_deterministic_ipa=prefer_deterministic_ipa,
             keep_blank_ipa=keep_blank_ipa,
@@ -216,7 +244,7 @@ def apply_surface_aids(
     if (exact_surface or _has_inline_reading_aid(target_code)) and not _has_nonempty_str(
         payload, "pronunciation_note"
     ):
-        note = deterministic_pronunciation_note(term, target_code)
+        note = deterministic_pronunciation_note(aid_term, target_code)
         if note:
             payload["pronunciation_note"] = note
     _apply_script_reading_aid(payload, term=term, target_code=target_code, display=display)

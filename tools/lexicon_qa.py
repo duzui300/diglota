@@ -369,6 +369,14 @@ def run_lexicon_qa(
     if ar_pairs:
         report.errors.extend(build_lexicons.verify_arabic_reading_aids(lex_dir, ar_pairs))
 
+    ru_pairs = [
+        pid
+        for pid in expected_pairs
+        if pid.endswith("-ru") and report.entry_counts.get(pid, 0) >= min_entries
+    ]
+    if ru_pairs:
+        report.errors.extend(build_lexicons.verify_russian_reading_aids(lex_dir, ru_pairs))
+
     if report.wrong_pos_entries:
         sample = ", ".join(
             f"{pid}:{term}({pos})->{gloss}"

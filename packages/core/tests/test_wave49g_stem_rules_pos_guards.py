@@ -116,11 +116,11 @@ def test_arabic_proclitics_imperfectives_duals_and_paradigm_hit_rate() -> None:
         hits = lex.lookup_many(paradigm, pair=EN_AR_PAIR)
         matched = sum(1 for w in paradigm if f"w:{AR_PROFILE.fold(w)}" in hits)
         assert matched / len(paradigm) >= 0.85, f"Arabic paradigm hit rate {matched}/{len(paradigm)} < 85%"
-        assert hits[f"w:{AR_PROFILE.fold('وَفِي')}"].term == "في"
-        assert hits[f"w:{AR_PROFILE.fold('بِهُدُوء')}"].term == "هدوء"
-        assert hits[f"w:{AR_PROFILE.fold('وبهدوء')}"].term == "هدوء"
-        assert hits[f"w:{AR_PROFILE.fold('كتابان')}"].term == "كتاب"
-        assert hits[f"w:{AR_PROFILE.fold('مدرستان')}"].term == "مدرسة"
+        assert AR_PROFILE.fold(hits[f"w:{AR_PROFILE.fold('وَفِي')}"].term) == "في"
+        assert AR_PROFILE.fold(hits[f"w:{AR_PROFILE.fold('بِهُدُوء')}"].term) == "هدوء"
+        assert AR_PROFILE.fold(hits[f"w:{AR_PROFILE.fold('وبهدوء')}"].term) == "هدوء"
+        assert AR_PROFILE.fold(hits[f"w:{AR_PROFILE.fold('كتابان')}"].term) == "كتاب"
+        assert AR_PROFILE.fold(hits[f"w:{AR_PROFILE.fold('مدرستان')}"].term) == "مدرسة"
     finally:
         lex.close()
 

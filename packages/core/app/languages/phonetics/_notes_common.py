@@ -128,12 +128,31 @@ def build_text_note(
     return format_note_cues(cues, max_words=max_words)
 
 
+def ipa_syllable_position_cue(target: str, vowel_re: re.Pattern[str]) -> str:
+    """Return explicit syllable-position stress wording for an IPA word containing ``ˈ``."""
+    total = len(vowel_re.findall(target))
+    pre, _sep, _post = target.partition("ˈ")
+    before = len(vowel_re.findall(pre))
+    if before == 0:
+        return "first-syllable stress"
+    if total >= 2 and before == total - 1:
+        return "final-syllable stress"
+    if total >= 3 and before == total - 2:
+        return "penultimate-syllable stress"
+    if before == 1:
+        return "second-syllable stress"
+    if before == 2:
+        return "third-syllable stress"
+    return "non-initial stress"
+
+
 def ipa_stress_cue(
     ipa_body: str,
     *,
     syllable_counter: Callable[[str], int],
     use_first_word: bool = False,
     extra_non_initial_cue: Callable[[str], str | None] | None = None,
+    non_initial_fallback: str = "stress on marked syllable",
 ) -> str | None:
     """Build a stress cue from IPA primary stress mark ``ˈ`` (used by de/en/ru)."""
     target = ipa_body.split(" ")[0 if use_first_word else -1]
@@ -145,7 +164,7 @@ def ipa_stress_cue(
         extra = extra_non_initial_cue(target)
         if extra is not None:
             return extra
-    return "stress on marked syllable"
+    return non_initial_fallback
 
 
 def orthographic_accent_stress_cue(

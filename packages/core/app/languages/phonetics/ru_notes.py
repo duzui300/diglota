@@ -9,6 +9,7 @@ from ._notes_common import (
     build_ipa_note,
     collect_rule_group_cues,
     ipa_stress_cue,
+    ipa_syllable_position_cue,
 )
 from .ru import RU_NON_CYRILLIC_RE, RU_OGO_KEEP_G, RU_WORD_RE, russian_to_ipa
 
@@ -45,19 +46,25 @@ def _sound_cues(word: str, ipa_body: str) -> list[str]:
     return collect_rule_group_cues(word, ipa_body, _RU_SOUND_GROUPS)
 
 
-def _stress_cue(word: str, ipa_body: str) -> str | None:
+def _stress_cue(word: str, ipa_body: str, *, has_stress_mark: bool = False) -> str | None:
     if "ё" in word:
         return "ё is always stressed"
     return ipa_stress_cue(
         ipa_body,
         syllable_counter=lambda last_ipa: len(_RU_IPA_VOWEL_RE.findall(last_ipa)),
+        extra_non_initial_cue=(
+            None
+            if has_stress_mark
+            else (lambda target: ipa_syllable_position_cue(target, _RU_IPA_VOWEL_RE))
+        ),
     )
 
 
 def _collect_ru_cues(primary: str, ipa_body: str) -> list[str]:
+    has_stress_mark = "\u0301" in primary
     clean = primary.replace("\u0301", "")
     cues = _sound_cues(clean, ipa_body)
-    stress = _stress_cue(clean, ipa_body)
+    stress = _stress_cue(clean, ipa_body, has_stress_mark=has_stress_mark)
     if stress:
         cues.append(stress)
     return cues

@@ -813,7 +813,7 @@ def test_phonetics_registry_dispatcher_and_decomposed_matchers(monkeypatch: pyte
     from app.languages.phonetics import fr as fr_mod
 
     # Registry contains built-in transcribers and dispatches case/whitespace-insensitively.
-    assert set(phonetics._TRANSCRIBERS.keys()) == {"es", "fr", "de", "en", "it", "pt", "ru"}
+    assert set(phonetics._TRANSCRIBERS.keys()) == {"es", "fr", "de", "en", "it", "pt", "ru", "ar"}
     assert phonetics._TRANSCRIBERS["es"] is spanish_to_ipa
     assert phonetics._TRANSCRIBERS["fr"] is french_to_ipa
     assert phonetics._TRANSCRIBERS["de"] is german_to_ipa
