@@ -336,7 +336,7 @@ function wireCardInteractions(stage, card, { isProduce, blank, generation, focus
   if (card.context) {
     $('#card-context-hear')?.addEventListener('click', (event) => {
       event.stopPropagation();
-      speakBilingualText(card.context, { runs: card.context_runs, term: card.term });
+      speakBilingualText(card.context, { runs: card.context_runs, term: card.term, lemma: card.lemma });
     });
   }
   const hintBtn = $('#card-aid-hint-btn');
