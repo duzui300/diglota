@@ -6,7 +6,7 @@
 - **Preview:** Ein Essay mit hoher spanischer Immersion darüber, wie lokale Märkte Vertrauen stiften, den Rhythmus der Jahreszeiten bewahren und Generationen verbinden.
 - **Language Pair:** de-es
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Spanish:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

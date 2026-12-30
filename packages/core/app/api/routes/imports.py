@@ -46,6 +46,7 @@ def import_url(body: ImportBody) -> dict[str, Any]:
             text=body.text,
             source_url=body.source_url,
             title_hint=body.title_hint,
+            byline_hint=body.byline_hint,
         )
     except ImportValidationError as exc:
         raise HTTPException(400, str(exc)) from None

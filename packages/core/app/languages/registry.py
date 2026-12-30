@@ -28,10 +28,16 @@ class LanguageRegistry:
         self._aliases: dict[str, str] = {}
         self._profiles: dict[str, LanguageProfile] = {}
         self._profile_aliases: dict[str, str] = {}
+        self._version: int = 0
         for profile in profiles:
             self.register_profile(profile)
         for pair in initial:
             self.register(pair)
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._version
 
     def _normalize_profile_code(self, code: str) -> str:
         norm = (code or "").strip().lower()
@@ -41,6 +47,7 @@ class LanguageRegistry:
         with self._lock:
             canonical = profile.code.strip().lower()
             self._profiles[canonical] = profile
+            self._version += 1
             if self._composed_pairs:
                 self._composed_pairs = {
                     pair_key: pair

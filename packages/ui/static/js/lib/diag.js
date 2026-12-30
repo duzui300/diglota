@@ -9,12 +9,13 @@
 import { escapeHtml } from './dom.js';
 
 const PREFIX = '[diglota]';
-const MAX_RECENT_ERRORS = 50;
+export const MAX_RECENT_ERRORS = 50;
 const MAX_MESSAGE_CHARS = 240;
 const MAX_META_STRING_CHARS = 160;
 const SENSITIVE_KEY_RE = /^(text|html|body|content|selection|selectiontext|fallbacktext|prose|cookie|token|authorization|password|secret|apikey|api_key)$/i;
 
 const recentErrors = [];
+const entryListeners = new Set();
 const installedTargets = new WeakSet();
 
 function truncate(value, maxLen) {
@@ -94,6 +95,55 @@ function isErrorLike(value) {
   return false;
 }
 
+function cloneEntry(item) {
+  return {
+    ...item,
+    ...(item.error ? { error: { ...item.error } } : {}),
+    ...(item.meta ? { meta: { ...item.meta } } : {}),
+  };
+}
+
+function pushEntry(entry) {
+  if (recentErrors.length >= MAX_RECENT_ERRORS) {
+    recentErrors.shift();
+  }
+  recentErrors.push(entry);
+}
+
+function notifyListeners(entry) {
+  if (!entryListeners.size) return;
+  for (const listener of [...entryListeners]) {
+    try {
+      listener(cloneEntry(entry));
+    } catch {
+      // Ignore listener failures to prevent recursive logging loops.
+    }
+  }
+}
+
+export function sanitizeDiagnosticsEntry(rawEntry) {
+  if (!rawEntry || typeof rawEntry !== 'object') return null;
+  const cleanScope = truncate(rawEntry.scope || 'app', 48) || 'app';
+  const cleanMessage = truncate(rawEntry.message || 'Unexpected event', MAX_MESSAGE_CHARS);
+  const ts = typeof rawEntry.ts === 'number' && Number.isFinite(rawEntry.ts) ? rawEntry.ts : Date.now();
+  const level = rawEntry.level === 'error' ? 'error' : 'warn';
+  const entry = {
+    ts,
+    level,
+    scope: cleanScope,
+    message: cleanMessage,
+  };
+  if (rawEntry.error != null) {
+    const errInfo = formatError(rawEntry.error);
+    if (errInfo) entry.error = errInfo;
+  }
+  if (rawEntry.meta && typeof rawEntry.meta === 'object') {
+    const metaInfo = sanitizeMeta(rawEntry.meta);
+    if (metaInfo) entry.meta = metaInfo;
+  }
+  return entry;
+}
+
 function recordEntry(level, scope, message, errorOrMeta = null, meta = null) {
   const cleanScope = truncate(scope || 'app', 48) || 'app';
   const cleanMessage = truncate(message || 'Unexpected event', MAX_MESSAGE_CHARS);
@@ -118,10 +168,7 @@ function recordEntry(level, scope, message, errorOrMeta = null, meta = null) {
   if (errInfo) entry.error = errInfo;
   if (metaInfo) entry.meta = metaInfo;
 
-  if (recentErrors.length >= MAX_RECENT_ERRORS) {
-    recentErrors.shift();
-  }
-  recentErrors.push(entry);
+  pushEntry(entry);
 
   const label = `${PREFIX} [${cleanScope}] ${cleanMessage}`;
   const detail = {};
@@ -141,7 +188,25 @@ function recordEntry(level, scope, message, errorOrMeta = null, meta = null) {
     // Ignore console failures in restricted environments.
   }
 
+  notifyListeners(entry);
   return entry;
+}
+
+export function addDiagnosticsListener(listener) {
+  if (typeof listener !== 'function') {
+    return () => {};
+  }
+  entryListeners.add(listener);
+  return () => {
+    entryListeners.delete(listener);
+  };
+}
+
+export function recordExternalEntry(rawEntry) {
+  const entry = sanitizeDiagnosticsEntry(rawEntry);
+  if (!entry) return null;
+  pushEntry(entry);
+  return cloneEntry(entry);
 }
 
 export function logWarn(scope, message, errorOrMeta = null, meta = null) {
@@ -153,11 +218,7 @@ export function logError(scope, message, errorOrMeta = null, meta = null) {
 }
 
 export function getRecentErrors() {
-  return recentErrors.map((item) => ({
-    ...item,
-    ...(item.error ? { error: { ...item.error } } : {}),
-    ...(item.meta ? { meta: { ...item.meta } } : {}),
-  }));
+  return recentErrors.map(cloneEntry);
 }
 
 export function clearRecentErrors() {

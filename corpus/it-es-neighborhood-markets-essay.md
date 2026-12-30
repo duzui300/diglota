@@ -6,7 +6,7 @@
 - **Preview:** Un saggio in alta immersione spagnola su come i mercati settimanali rafforzano la fiducia locale, custodiscono il ritmo delle stagioni e uniscono generazioni diverse.
 - **Language Pair:** it-es
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Spanish:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

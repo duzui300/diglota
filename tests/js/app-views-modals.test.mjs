@@ -216,8 +216,9 @@ describe('views/stats.js', () => {
       assert.ok(html.includes('class="chart-data-table"'));
       assert.ok(html.includes('2026-12-20'));
       assert.ok(html.includes('Finished'));
-      assert.ok(html.includes('role="progressbar"'));
-      assert.ok(html.includes('aria-valuenow="45"'));
+      assert.ok(!html.includes('role="progressbar"'));
+      assert.ok(html.includes('<span class="history-pct">45%<span class="sr-only"> read</span></span>'));
+      assert.ok(html.includes('<span class="bar thin history-bar" aria-hidden="true"><i style="width:45%"></i></span>'));
       assert.ok(html.includes('Words you keep looking up'));
     } finally {
       globalThis.document = prevDoc;

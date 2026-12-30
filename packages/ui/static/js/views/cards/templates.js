@@ -166,7 +166,7 @@ export function cardRowHtml(card, { editingId = null } = {}) {
       ${card.pronunciation_note ? `<div class="card-pron-note">${escapeHtml(card.pronunciation_note)}</div>` : ''}
       ${showsForm ? `<div class="small muted">${escapeHtml(card.pos === 'verb' ? 'infinitive' : 'dictionary form')}
         <span ${targetTextAttrs()}>${renderInlineAidHtml(lemma)}</span></div>` : ''}
-      ${card.context ? `<div class="deck-context" ${contextTextAttrs()}>${escapeHtml(card.context)}</div>` : ''}
+      ${card.context ? `<div class="deck-context" ${contextTextAttrs()}>${renderInlineAidHtml(card.context)}</div>` : ''}
       ${card.note ? `<div class="deck-note" ${baseTextAttrs()}>Note: ${escapeHtml(card.note)}</div>` : ''}
     </div>
     <div class="deck-gloss" ${baseTextAttrs()}>${escapeHtml(card.gloss || 'no gloss')}</div>

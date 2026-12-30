@@ -17,16 +17,16 @@ from ..languages.segmenters import (
 log = logging.getLogger("diglot.lexicon")
 
 
-def _read_han_db_terms(db_path: Path, bucket: set[str]) -> None:
+def _read_han_db_terms(db_path: Path, bucket: set[str], *, table: str = "entries") -> None:
     try:
         uri = f"{db_path.resolve().as_uri()}?mode=ro"
         with sqlite3.connect(uri, uri=True) as conn:
-            for term, lemma in conn.execute("SELECT term, lemma FROM entries"):
+            for term, lemma in conn.execute(f"SELECT term, lemma FROM {table}"):
                 for cand in (term, lemma):
                     if cand and is_pure_han_compound(cand):
                         bucket.add(cand)
     except sqlite3.Error as exc:
-        log.warning("unable to load Han vocabulary from %s: %s", db_path, exc)
+        log.warning("unable to load Han vocabulary from %s (%s): %s", db_path, table, exc)
 
 
 @functools.lru_cache(maxsize=8)
@@ -37,6 +37,10 @@ def _load_han_vocab_cached(lexicons_dir: str) -> HanVocabSet:
         "*-ja.db": set(),
     }
     if base.is_dir():
+        pivot_path = base / "pivot.db"
+        if pivot_path.is_file():
+            _read_han_db_terms(pivot_path, loaded["*-zh.db"], table="terms_zh")
+            _read_han_db_terms(pivot_path, loaded["*-ja.db"], table="terms_ja")
         for pattern, bucket in loaded.items():
             for db_path in sorted(base.glob(pattern)):
                 _read_han_db_terms(db_path, bucket)

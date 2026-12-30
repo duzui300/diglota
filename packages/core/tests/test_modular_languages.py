@@ -202,11 +202,11 @@ def test_cjk_word_matches_does_not_evict_re_cache_and_zh_tokenizer_preserves_hea
     assert len(zh_matches) >= 600
     assert any(k[1] == r"__wave22c_cache_sentinel__" for k in re._cache)
 
-    # All distinct headwords in lexicons/en-zh.db must stay intact without splitting.
-    zh_db = CORPUS_DIR.parent / "lexicons" / "en-zh.db"
+    # All distinct headwords in lexicons/pivot.db terms_zh must stay intact without splitting.
+    zh_db = CORPUS_DIR.parent / "lexicons" / "pivot.db"
     conn = sqlite3.connect(f"file:{zh_db}?mode=ro", uri=True)
     try:
-        headwords = [r[0] for r in conn.execute("SELECT DISTINCT term FROM entries").fetchall()]
+        headwords = [r[0] for r in conn.execute("SELECT DISTINCT term FROM terms_zh").fetchall()]
     finally:
         conn.close()
     assert headwords

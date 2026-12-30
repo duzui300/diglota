@@ -29,20 +29,26 @@ _QUOTE_SPAN_RE = re.compile(
 )
 _CJK_SENTENCE_END = ("。", "！", "？", "」", "』")
 _PREVIEW_BREAK_CHARS = ("。", "！", "？", "、", "，", "；", " ")
+_PRESERVED_COMBINING_MARKS = frozenset({"\u3099", "\u309a"})
 
 
 def fold_text(text: str) -> str:
     """Lowercase and strip combining diacritics (``atención`` -> ``atencion``).
 
-    Safe for Latin and Cyrillic scripts; for scripts where NFD decomposes base
-    characters semantically (such as Hangul), callers can supply a custom
-    ``folder`` on :class:`LanguageProfile`.
+    Preserves composed Hangul syllables (NFC) and Kana combining voicing marks
+    (dakuten ``U+3099`` and handakuten ``U+309A``) while remaining
+    accent-insensitive for Latin and Cyrillic scripts.
     """
     raw = text or ""
     if raw.isascii():
         return raw.lower()
     decomposed = unicodedata.normalize("NFD", raw.lower())
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    filtered = "".join(
+        ch
+        for ch in decomposed
+        if unicodedata.category(ch) != "Mn" or ch in _PRESERVED_COMBINING_MARKS
+    )
+    return unicodedata.normalize("NFC", filtered)
 
 
 def slugify_text(text: str, fallback: str = "article", *, max_length: int = 80) -> str:

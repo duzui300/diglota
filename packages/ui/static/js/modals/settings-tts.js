@@ -21,7 +21,7 @@ import {
   wireSetupCopyButtons,
 } from './settings-tts/presets.js';
 import { stopPreviewAudio, wireVoicePreviewControls } from './settings-tts/preview.js';
-import { populateVoiceSelects } from './settings-tts/voices.js';
+import { invalidateVoiceSelects, populateVoiceSelects } from './settings-tts/voices.js';
 import {
   bindLiveVoicesChanged,
   createVoiceProber,
@@ -135,14 +135,15 @@ export function wireTtsSection({ tts, activePair, ttsVoicesPayload }) {
   let unsubEngine = null;
   let unsubNeural = null;
   let liveVoices = null;
+  const targetSel = $('#set-tts-target-voice');
   const cleanup = () => {
-    stopPreviewAudio();
+    stopPreviewAudio(); invalidateVoiceSelects(targetSel);
     unsubEngine?.(); unsubEngine = null;
     unsubNeural?.(); unsubNeural = null;
     liveVoices?.unbind?.(); liveVoices = null;
   };
   liveVoices = bindLiveVoicesChanged({
-    targetSel: $('#set-tts-target-voice'),
+    targetSel,
     getSelectedProvider,
     getCurrentPair,
     getRemoteVoices: prober.getRemoteVoices,

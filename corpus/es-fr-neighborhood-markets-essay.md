@@ -6,7 +6,7 @@
 - **Preview:** Un ensayo en inmersión alta en francés sobre cómo los mercados semanales fortalecen la confianza local, conservan el ritmo de las estaciones y conectan a distintas generaciones.
 - **Language Pair:** es-fr
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **French:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

@@ -9,6 +9,13 @@ import re
 from pathlib import Path
 from types import ModuleType
 
+from app.api.middleware import (
+    _EXTENSION_GET_PATHS,
+    _EXTENSION_JOB_CANCEL_RE,
+    _EXTENSION_JOB_DELETE_RE,
+    _EXTENSION_JOB_GET_RE,
+    _EXTENSION_POST_PATHS,
+)
 from app.api.routes import ROUTERS
 from app.config import APP_VERSION, TTS_PROVIDERS
 from app.languages.pairs import BUILTIN_PAIRS
@@ -132,6 +139,74 @@ def test_api_docs_cover_all_mounted_routes() -> None:
 
     stale = sorted(documented - normalized_mounted)
     assert not stale, f"docs/API.md documents non-mounted/stale routes: {stale}"
+
+
+_SECURITY_NOTE_RE = re.compile(r"^### Security note\s*\n(.*?)(?:\n---|\n## |\Z)", re.MULTILINE | re.DOTALL)
+_ALLOWLIST_PAREN_RE = re.compile(r"allowlist\s*\(([^)]+)\)")
+_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+
+
+def _extract_security_note(api_text: str) -> str:
+    match = _SECURITY_NOTE_RE.search(api_text)
+    assert match is not None, "docs/API.md must contain a '### Security note' section"
+    return match.group(1)
+
+
+def _parse_documented_extension_allowlist(security_note: str) -> set[tuple[str, str]]:
+    match = _ALLOWLIST_PAREN_RE.search(security_note)
+    assert match is not None, "docs/API.md Security note must include an extension route allowlist (...)"
+    routes: set[tuple[str, str]] = set()
+    for group in match.group(1).split(";"):
+        spans = _BACKTICK_SPAN_RE.findall(group)
+        assert spans, f"empty extension allowlist group in docs/API.md: {group!r}"
+        first_parts = spans[0].split()
+        assert len(first_parts) == 2, f"expected 'METHOD /path' in allowlist group, got {spans[0]!r}"
+        method = first_parts[0].upper()
+        routes.add((method, _normalize_route_path(first_parts[1])))
+        for span in spans[1:]:
+            parts = span.split()
+            if len(parts) == 2:
+                routes.add((parts[0].upper(), _normalize_route_path(parts[1])))
+            else:
+                routes.add((method, _normalize_route_path(span)))
+    return routes
+
+
+def test_api_security_note_matches_extension_middleware_allowlist() -> None:
+    api_text = API_DOC_PATH.read_text(encoding="utf-8")
+    security_note = _extract_security_note(api_text)
+    documented_allowlist = _parse_documented_extension_allowlist(security_note)
+
+    expected_allowlist: set[tuple[str, str]] = {
+        ("GET", _normalize_route_path(path)) for path in _EXTENSION_GET_PATHS
+    } | {
+        ("POST", _normalize_route_path(path)) for path in _EXTENSION_POST_PATHS
+    }
+    if _EXTENSION_JOB_GET_RE.match("/api/jobs/job-123"):
+        expected_allowlist.add(("GET", "/api/jobs/{param}"))
+    if _EXTENSION_JOB_DELETE_RE.match("/api/jobs/job-123"):
+        expected_allowlist.add(("DELETE", "/api/jobs/{param}"))
+    if _EXTENSION_JOB_CANCEL_RE.match("/api/jobs/job-123/cancel"):
+        expected_allowlist.add(("POST", "/api/jobs/{param}/cancel"))
+
+    assert documented_allowlist == expected_allowlist, (
+        "docs/API.md Security note extension allowlist does not match packages/core/app/api/middleware.py: "
+        f"missing={sorted(expected_allowlist - documented_allowlist)}, "
+        f"extra={sorted(documented_allowlist - expected_allowlist)}"
+    )
+
+    assert "DELETE /api/jobs*" not in security_note, (
+        "docs/API.md Security note must not list 'DELETE /api/jobs*' as blocked (single-job DELETE is allowlisted)"
+    )
+    assert "/api/words/*" not in security_note, (
+        "docs/API.md Security note must not list non-mounted '/api/words/*' (use '/api/words' and '/api/word/*')"
+    )
+    assert "`DELETE /api/jobs`" in security_note, (
+        "docs/API.md Security note must list bulk `DELETE /api/jobs` as blocked for extensions"
+    )
+    assert "`/api/words`" in security_note and "`/api/word/*`" in security_note, (
+        "docs/API.md Security note must list `/api/words` and `/api/word/*` as blocked for extensions"
+    )
 
 
 def test_docs_reflect_schema_version_and_builtin_pairs() -> None:
@@ -291,14 +366,23 @@ def test_dev_docs_and_readme_cover_ci_commands_and_tts_providers() -> None:
     ci_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
 
     required_commands = (
-        "python -m pytest --cov=packages/core/app --cov-report=term-missing --cov-fail-under=90",
-        "python -m ruff check packages/ tools/",
+        "python -m pytest packages/core/tests -n auto --durations=15 --cov=packages/core/app --cov=packages/web --cov=tools --cov-report= -q -rs",
+        'python -m coverage report --include="packages/core/app/*,packages/web/*" --show-missing --fail-under=95',
+        'python -m coverage report --include="tools/*" --show-missing --fail-under=80',
+        "python -m pytest packages/win/tests -n auto --durations=15 --cov=packages/win --cov-report=term-missing --cov-fail-under=70 -q -rs",
+        "python -m ruff check packages/ tools/ run.py",
         "python -m mypy",
         "python tools/sync_extension_assets.py --check",
         "python tools/segment_qa.py --strict",
-        "node --test tests/js/*.test.mjs",
+        "python tools/lexicon_qa.py --strict",
+        'node --test --experimental-test-coverage --test-coverage-exclude="tests/js/**" --test-coverage-exclude="tools/**" --test-coverage-exclude="packages/extension/vendor/**" --test-coverage-exclude="packages/ui/static/vendor/**" --test-coverage-lines=90 --test-coverage-branches=75 --test-coverage-functions=80 tests/js/*.test.mjs',
         "python tools/build_extension.py --browser all",
         "node tools/ui_verify.mjs",
+    )
+
+    missing_in_ci = [cmd for cmd in required_commands if cmd not in ci_text]
+    assert not missing_in_ci, (
+        f".github/workflows/ci.yml is missing required CI commands: {missing_in_ci}"
     )
 
     for doc_name, text in (("README.md", readme_text), ("docs/DEVELOPMENT.md", dev_text)):
@@ -441,7 +525,23 @@ def test_architecture_and_language_docs_cover_pairs_phonetics_and_tools() -> Non
 
 
 def test_serialized_language_payloads_exclude_server_only_fields() -> None:
-    server_only_keys = {"lexicon_rules", "stemmer", "tokenizer", "folder"}
+    server_only_keys = {
+        "lexicon_rules",
+        "stemmer",
+        "tokenizer",
+        "folder",
+        "ipa_transcriber",
+        "pronunciation_noter",
+        "detect_strong_words",
+        "detect_common_words",
+        "detect_elision_prefixes",
+        "detect_diacritic_weights",
+        "detect_exclude_chars",
+        "kokoro_default_voice",
+        "kokoro_voice_prefixes",
+        "tts_sample_sentence",
+        "starter_presets",
+    }
     for profile in BUILTIN_PROFILES:
         payload = profile.to_dict()
         leaked = sorted(server_only_keys & payload.keys())
@@ -451,6 +551,24 @@ def test_serialized_language_payloads_exclude_server_only_fields() -> None:
         for role in ("base", "target"):
             leaked = sorted(server_only_keys & payload[role].keys())
             assert not leaked, f"LanguagePair({pair.id!r}).to_dict()[{role!r}] leaked server-only keys: {leaked}"
+
+
+def test_docs_reflect_pivot_lexicon_database() -> None:
+    stale_phrases = (
+        "lexicons/*.db",
+        "110 prebuilt *.db",
+        "110 prebuilt offline SQLite",
+    )
+    for doc_name, path in (
+        ("README.md", README_PATH),
+        ("docs/ARCHITECTURE.md", ARCH_DOC_PATH),
+        ("docs/DEVELOPMENT.md", DEV_DOC_PATH),
+        (".env.example", ENV_EXAMPLE_PATH),
+    ):
+        text = path.read_text(encoding="utf-8")
+        assert "pivot.db" in text, f"{doc_name} must document lexicons/pivot.db"
+        for stale in stale_phrases:
+            assert stale not in text, f"{doc_name} contains stale per-pair lexicon reference {stale!r}"
 
 
 

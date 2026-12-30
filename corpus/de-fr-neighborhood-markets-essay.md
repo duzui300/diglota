@@ -6,7 +6,7 @@
 - **Preview:** Ein Essay mit hoher französischer Immersion darüber, wie lokale Märkte Vertrauen stiften, den Rhythmus der Jahreszeiten bewahren und Generationen verbinden.
 - **Language Pair:** de-fr
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **French:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

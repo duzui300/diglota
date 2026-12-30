@@ -133,9 +133,7 @@ class LookupService:
         is_exact = exact_surface
         if not exact_surface:
             cached_surface = str(hit.get("_surface") or hit.get("display") or hit.get("term") or "").strip()
-            term_lower, _ = self._normalize_term(term, pair=pair)
-            cached_lower = self._normalize_term(cached_surface, pair=pair)[0] if cached_surface else ""
-            if cached_lower and cached_lower == term_lower:
+            if cached_surface and is_exact_surface(term, cached_surface, target_code=pair.target.code):
                 is_exact = True
             else:
                 out.pop("ipa", None)
@@ -144,6 +142,7 @@ class LookupService:
             out,
             term=term,
             target_code=pair.target.code,
+            base_code=pair.base.code,
             exact_surface=is_exact,
         )
 
@@ -241,16 +240,21 @@ class LookupService:
         exact_surface: bool,
         glossary_enriched: bool,
     ) -> None:
+        target_code = resolved_pair.target.code
         if not exact_surface:
-            if resolved_pair.target.code == "ar" and not arabic_has_tashkeel(term):
+            if target_code == "ar" and not arabic_has_tashkeel(term):
                 lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
-                if lex_donor is not None and is_exact_surface(term, lex_donor.term) and lex_donor.reading:
+                if (
+                    lex_donor is not None
+                    and is_exact_surface(term, lex_donor.term, target_code=target_code)
+                    and lex_donor.reading
+                ):
                     out["reading"] = lex_donor.reading
             return
         if glossary_enriched or all(out.get(field_name) for field_name in SURFACE_AID_FIELDS):
             return
         lex_donor = self._lexicons.lookup(term, pair=resolved_pair)
-        if lex_donor is None or not is_exact_surface(term, lex_donor.term):
+        if lex_donor is None or not is_exact_surface(term, lex_donor.term, target_code=target_code):
             return
         for field_name in SURFACE_AID_FIELDS:
             if not out.get(field_name):
@@ -270,7 +274,7 @@ class LookupService:
         if entry is None:
             return None
         out = {"term": term, **entry.to_dict(), "instant": True, "model": False}
-        is_exact = is_exact_surface(term, entry.term)
+        is_exact = is_exact_surface(term, entry.term, target_code=resolved_pair.target.code)
         if not is_exact:
             strip_surface_aids(out)
         self._backfill_lexicon_donor_aids(
@@ -284,6 +288,7 @@ class LookupService:
             out,
             term=term,
             target_code=resolved_pair.target.code,
+            base_code=resolved_pair.base.code,
             exact_surface=is_exact,
         )
 
@@ -295,13 +300,14 @@ class LookupService:
         resolved_pair: LanguagePair,
     ) -> dict[str, Any]:
         out = {"term": term, **lex_entry.to_dict(), "instant": True, "model": False}
-        is_exact = is_exact_surface(term, lex_entry.term)
+        is_exact = is_exact_surface(term, lex_entry.term, target_code=resolved_pair.target.code)
         if not is_exact:
             strip_surface_aids(out)
         return apply_surface_aids(
             out,
             term=term,
             target_code=resolved_pair.target.code,
+            base_code=resolved_pair.base.code,
             exact_surface=is_exact,
         )
 
@@ -316,7 +322,7 @@ class LookupService:
         allow_failed: bool,
     ) -> dict[str, Any] | None:
         cached = self._lookup_cached_exact(
-            term, lower, folded, resolved_pair=resolved_pair, allow_failed=allow_failed
+            term, lower, folded, resolved_pair=resolved_pair, allow_failed=False
         )
         if cached is not None:
             return cached
@@ -329,7 +335,22 @@ class LookupService:
         if lex_entry is not None:
             return self._format_lexicon_hit(term, lex_entry, resolved_pair=resolved_pair)
 
-        return self._lookup_cached_stem(term, resolved_pair=resolved_pair, allow_failed=allow_failed)
+        cached_stem = self._lookup_cached_stem(
+            term, resolved_pair=resolved_pair, allow_failed=False
+        )
+        if cached_stem is not None:
+            return cached_stem
+
+        if not allow_failed:
+            return None
+
+        cached_failure = self._lookup_cached_exact(
+            term, lower, folded, resolved_pair=resolved_pair, allow_failed=True
+        )
+        if cached_failure is not None:
+            return cached_failure
+
+        return self._lookup_cached_stem(term, resolved_pair=resolved_pair, allow_failed=True)
 
     def resolve_word(
         self,
@@ -475,18 +496,18 @@ class LookupService:
             "detail": detail,
             "retryable": True,
         }
-        with self._store.write():
-            existing = self._store.cache_get(key) if preserve_existing_cache else None
-            if not (existing and not existing.get("failed")):
-                self._store.cache_put(key, {"gloss": None, "failed": True, "detail": detail})
-            self._maybe_log_lookup(
-                log_lookup=log_lookup,
-                term=term,
-                result=error_result,
-                sentence=sentence,
-                slug=slug,
-                pair_id=pair_id,
-            )
+        if not preserve_existing_cache or log_lookup:
+            with self._store.write():
+                if not preserve_existing_cache:
+                    self._store.cache_put(key, {"gloss": None, "failed": True, "detail": detail})
+                self._maybe_log_lookup(
+                    log_lookup=log_lookup,
+                    term=term,
+                    result=error_result,
+                    sentence=sentence,
+                    slug=slug,
+                    pair_id=pair_id,
+                )
         return error_result
 
     def _build_tutor_cache_entries(
@@ -590,7 +611,12 @@ class LookupService:
                 log_lookup=log_lookup,
             )
 
-        data = apply_surface_aids(dict(data), term=term, target_code=resolved_pair.target.code)
+        data = apply_surface_aids(
+            dict(data),
+            term=term,
+            target_code=resolved_pair.target.code,
+            base_code=resolved_pair.base.code,
+        )
         cache_entries, lemma_key, lemma_same_surface, cached_data = self._build_tutor_cache_entries(
             key=key, term=term, lower=lower, folded=folded, data=data, pair=resolved_pair
         )

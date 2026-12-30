@@ -25,6 +25,7 @@ class JobRetryParams(BaseModel):
     text: str | None = None
     source_url: str | None = None
     title_hint: str | None = None
+    byline_hint: str | None = None
     level: str | None = None
     ratio: float | None = None
     weave: str | None = None

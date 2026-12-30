@@ -70,6 +70,20 @@ def _load_zh_vocab(lexicons_dir: str) -> tuple[frozenset[str], int]:
     words: set[str] = set(_ZH_CORE_WORDS)
     base = Path(lexicons_dir)
     if base.is_dir():
+        pivot_path = base / "pivot.db"
+        if pivot_path.is_file():
+            try:
+                with sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True) as conn:
+                    for sql in (
+                        "SELECT term, lemma FROM terms_zh",
+                        "SELECT term, lemma FROM pair_overrides WHERE pair_id LIKE '%-zh'",
+                    ):
+                        for term, lemma in conn.execute(sql):
+                            for candidate in (term, lemma):
+                                if candidate and len(candidate) >= 2 and _ZH_FULL_RUN_RE.match(candidate):
+                                    words.add(candidate)
+            except sqlite3.Error:
+                pass
         for db_path in sorted(base.glob("*-zh.db")):
             try:
                 conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -301,4 +315,39 @@ ZH_PROFILE = LanguageProfile(
     explain_headings=("意思", "语法", "注意"),
     byline_prefix="作者：",
     fallback_vocab_example="在课文中找到 **{term}** 并在上下文中阅读。",
+    kokoro_default_voice="zf_xiaobei",
+    kokoro_voice_prefixes=("zf_", "zm_"),
+    tts_sample_sentence="你好，这是双语阅读的语音测试。",
+    starter_presets=(
+        {
+            "id": "zh-a1-tea",
+            "level": "A1",
+            "title": "清晨的小茶馆",
+            "summary": "A peaceful morning at a neighborhood tea shop.",
+            "text": (
+                "每天早上七点，街角的小茶馆就会准时开门。走进店里，淡淡的茶香和刚出笼的点心味道让人觉得很安心。\n\n"
+                "我喜欢坐在靠窗的位置，慢慢喝一杯热茶，看窗外骑车上班的邻居。虽然只有二十分钟，但这一天的节奏都会变得从容起来。"
+            ),
+        },
+        {
+            "id": "zh-a2-canal",
+            "level": "A2",
+            "title": "傍晚河边的灯火",
+            "summary": "Walking along the canal as evening lanterns light up.",
+            "text": (
+                "傍晚六点以后，河边的微风凉快了许多。两岸的小店陆续点亮了暖黄色的灯笼，灯光轻轻倒映在水面上。\n\n"
+                "我沿着石板路慢慢散步，听见远处传来轻快的聊天声和茶杯碰撞的声音。走完这一段路，白天的忙碌仿佛也被河水带走了。"
+            ),
+        },
+        {
+            "id": "zh-b1-rail",
+            "level": "B1",
+            "title": "慢下来阅读的价值",
+            "summary": "A short essay on the value of unhurried reading.",
+            "text": (
+                "信息更新得越快，人们越容易只看标题就匆匆划过。然而真正让人记住并产生思考的，往往是愿意花十来分钟静下心来读完的一段完整文字。\n\n"
+                "当我们不再急着寻找结论，而是跟着作者的线索慢慢体会细节时，记忆和理解都会变得更加牢固。每天留出一点安静的阅读时间，本身就是一种很好的休息。"
+            ),
+        },
+    ),
 )

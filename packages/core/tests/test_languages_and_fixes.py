@@ -261,6 +261,69 @@ def test_deep_lookup_failure_preserves_existing_cached_gloss(tmp_path, monkeypat
         app_inst.store.close()
 
 
+def test_deep_lookup_failure_and_cached_errors_do_not_shadow_offline_glossary_or_lexicon(
+    tmp_path, monkeypatch
+):
+    for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "TYPESAFE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    corpus_dir = tmp_path / "c"
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    (corpus_dir / "lesson.md").write_text(
+        "# Demo\n\nWe saw **brújula** (*compass*) on the desk.\n",
+        encoding="utf-8",
+    )
+    app_inst = server.App(Settings(corpus_dir=corpus_dir, data_dir=tmp_path / "d"))
+    app_inst.library.refresh()
+
+    class FailingTutor:
+        def gloss_word(self, **kwargs):
+            raise LLMError("outage")
+
+    app_inst.tutor = FailingTutor()
+    try:
+        from app.tutor import cache_key
+
+        # Failed deep=True on a glossary word must not write a failure sentinel or break deep=False.
+        deep_glossary = app_inst.resolve_word("brújula", "", None, deep=True)
+        assert deep_glossary.get("retryable") is True
+        assert app_inst.store.cache_get(cache_key("gloss", "brújula", pair=app_inst.active_pair)) is None
+
+        offline_glossary = app_inst.resolve_word("brújula", "", None, deep=False)
+        assert offline_glossary.get("error") is None
+        assert offline_glossary.get("gloss") == "compass"
+        assert offline_glossary["instant"] is True
+        assert offline_glossary["model"] is False
+
+        # Failed deep=True on a bundled lexicon word must not write a failure sentinel or break deep=False.
+        lex_term = "casa"
+        assert app_inst.lexicons.lookup(lex_term, pair=app_inst.active_pair) is not None
+        deep_lex = app_inst.resolve_word(lex_term, "", None, deep=True)
+        assert deep_lex.get("retryable") is True
+        assert app_inst.store.cache_get(cache_key("gloss", lex_term, pair=app_inst.active_pair)) is None
+
+        offline_lex = app_inst.resolve_word(lex_term, "", None, deep=False)
+        assert offline_lex.get("error") is None
+        assert offline_lex.get("gloss")
+        assert offline_lex["instant"] is True
+        assert offline_lex["model"] is False
+
+        # Pre-existing failure marker in store.cache must not shadow a newly saved offline glossary word.
+        unindexed = "farolillo"
+        first_fail = app_inst.resolve_word(unindexed, "", None, deep=False)
+        assert first_fail.get("retryable") is True
+        assert app_inst.store.cache_get(cache_key("gloss", unindexed, pair=app_inst.active_pair)) is not None
+
+        app_inst.store.add_word(term=unindexed, lemma=unindexed, gloss="little lantern")
+        recovered_offline = app_inst.resolve_word(unindexed, "", None, deep=False)
+        assert recovered_offline.get("error") is None
+        assert recovered_offline.get("gloss") == "little lantern"
+        assert recovered_offline["instant"] is True
+        assert recovered_offline["model"] is False
+    finally:
+        app_inst.jobs.stop()
+        app_inst.store.close()
+
+
 def test_language_endpoint_and_translate_target_resolution(tmp_path, monkeypatch):
     for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "TYPESAFE_API_KEY"):
         monkeypatch.delenv(name, raising=False)

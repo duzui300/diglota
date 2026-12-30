@@ -9,7 +9,7 @@ import {
   refreshDuePill,
   setActiveTab,
 } from '../lib/state.js';
-import { targetName, targetTextAttrs } from '../lib/language.js';
+import { getLanguagePair, targetName, targetTextAttrs } from '../lib/language.js';
 import { closeModal, openModal } from '../components/overlays.js';
 
 const statsFetch = createRouteFetchGuard();
@@ -101,7 +101,7 @@ function readingHistoryHtml(articles, langLabel) {
         <span class="history-status">
           ${art.completed
             ? '<span class="chip ok">Finished</span>'
-            : `<span class="history-pct">${pct}%</span><span class="bar thin history-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress for ${escapeHtml(art.title)}"><i style="width:${pct}%" aria-hidden="true"></i></span>`}
+            : `<span class="history-pct">${pct}%<span class="sr-only"> read</span></span><span class="bar thin history-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>`}
         </span>
       </a>`;
     }).join('')}
@@ -297,7 +297,16 @@ export async function viewStats() {
         saved = true;
         button.textContent = 'Saved';
         button.classList.add('ghost');
-        emitWordSaved({ term, lemma: button.dataset.saveLookup, stage: 'new' });
+        emitWordSaved({
+          term,
+          lemma: button.dataset.saveLookup,
+          word: term,
+          gloss: button.dataset.gloss || null,
+          slug: button.dataset.slug || null,
+          pair: getLanguagePair(),
+          stage: 'new',
+          source: 'stats',
+        });
         toast(`Saved “${term}”. Deck now holds ${result.total} words.`, 'ok');
         refreshDuePill();
       } catch (err) {

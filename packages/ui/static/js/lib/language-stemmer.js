@@ -88,6 +88,38 @@ function stripProclitics(text, rules, minStem = 1) {
   return text;
 }
 
+function stripListedPrefix(text, prefixes, minRem) {
+  if (!Array.isArray(prefixes)) return { text, stripped: false };
+  const req = Math.max(1, minRem);
+  for (const prefix of prefixes) {
+    if (typeof prefix === 'string' && prefix && text.startsWith(prefix) && text.length - prefix.length >= req) {
+      return { text: text.slice(prefix.length), stripped: true };
+    }
+  }
+  return { text, stripped: false };
+}
+
+function stripInfixes(text, rules, minStem) {
+  const infixes = Array.isArray(rules.strip_infixes) ? rules.strip_infixes : [];
+  if (!infixes.length) return { text, stripped: false };
+  const req = Math.max(1, intRule(rules.min_infix_stem, minStem));
+  for (const pair of infixes) {
+    if (!Array.isArray(pair) || pair.length !== 2) continue;
+    const lead = String(pair[0] || '');
+    const infix = String(pair[1] || '');
+    if (!lead || !infix) continue;
+    const combined = lead + infix;
+    if (text.startsWith(combined) && text.length - combined.length >= req) {
+      return { text: lead + text.slice(combined.length), stripped: true };
+    }
+  }
+  return { text, stripped: false };
+}
+
+function isPrefixPreserved(text, rules) {
+  return Array.isArray(rules.prefix_preserve_words) && rules.prefix_preserve_words.includes(text);
+}
+
 function stripPreSuffixes(text, rules) {
   const preSuffixes = Array.isArray(rules.pre_suffixes) ? rules.pre_suffixes : [];
   const rawPreMinLen = intRule(rules.pre_suffix_min_len, 7);
@@ -349,14 +381,52 @@ function applyStemRules(rawWord, rules, profile) {
   let text = stripProclitics(normalized, r, minStem);
   text = stripPreSuffixes(text, r);
 
-  const irregular = lookupIrregular(text, r);
+  let irregular = lookupIrregular(text, r);
   if (irregular !== null) return irregular;
 
   const minWordForSuffix = intRule(r.min_word_len_for_suffix, minStem + 1);
   const maxLen = intRule(r.max_len, useNfkc ? 0 : 6);
 
   const { trimmed, stripped } = stripSuffixes(text, r, profile, minStem, minWordForSuffix);
-  const adjusted = stripped ? applyPostSuffixReplacements(trimmed, r, minStem) : text;
+  let adjusted = stripped ? applyPostSuffixReplacements(trimmed, r, minStem) : text;
+
+  let affixStripped = false;
+  if (!isPrefixPreserved(text, r) && !isPrefixPreserved(adjusted, r)) {
+    const bareMin = intRule(r.min_bare_proclitic_stem, minStem);
+    const bareRes = stripListedPrefix(adjusted, r.bare_proclitics, bareMin);
+    adjusted = bareRes.text;
+    if (bareRes.stripped) {
+      irregular = lookupIrregular(adjusted, r);
+      if (irregular !== null) return irregular;
+    } else {
+      const infixRes = stripInfixes(adjusted, r, minStem);
+      if (infixRes.stripped) {
+        adjusted = infixRes.text;
+        affixStripped = true;
+      } else {
+        const prefixMin = intRule(r.min_prefix_stem, minStem);
+        const prefixRes = stripListedPrefix(adjusted, r.strip_prefixes, prefixMin);
+        adjusted = prefixRes.text;
+        affixStripped = prefixRes.stripped;
+      }
+      if (affixStripped) {
+        irregular = lookupIrregular(adjusted, r);
+        if (irregular !== null) return irregular;
+      }
+    }
+  }
+
+  if (!stripped && affixStripped) {
+    const matched = matchSuffix(
+      adjusted,
+      r.prefix_strip_suffixes,
+      (candidate) => candidate.length >= minStem,
+    );
+    if (matched) {
+      adjusted = applyPostSuffixReplacements(matched.candidate, r, minStem);
+    }
+  }
+
   const out = applyReplacements(adjusted, r.replacements);
   return maxLen > 0 ? out.slice(0, maxLen) : out;
 }

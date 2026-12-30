@@ -313,9 +313,31 @@ export async function saveWordToDeck(body, options = {}) {
       method: 'POST',
       body,
     });
-    const detail = options.detail !== undefined
+    const fallbackSlug = body?.article_slug || options.state?.article?.slug || null;
+    const fallbackPair = options.pair || options.state?.pair || null;
+    const rawDetail = options.detail !== undefined
       ? options.detail
-      : (body?.term ? { term: body.term, lemma: body.lemma || body.term, word: body.term, stage: 'new' } : null);
+      : (body?.term
+        ? {
+          term: body.term,
+          lemma: body.lemma || body.term,
+          word: body.term,
+          gloss: body.gloss || null,
+          pos: body.pos || null,
+          reading: body.reading || null,
+          hanja: body.hanja || null,
+          ipa: body.ipa || null,
+          pronunciation_note: body.pronunciation_note || null,
+          stage: 'new',
+        }
+        : null);
+    const detail = rawDetail
+      ? {
+        ...(fallbackSlug ? { slug: fallbackSlug } : {}),
+        ...(fallbackPair ? { pair: fallbackPair } : {}),
+        ...rawDetail,
+      }
+      : null;
     if (detail) {
       if (typeof options.onApplied === 'function') {
         options.onApplied(detail);
@@ -337,6 +359,9 @@ export async function saveWordToDeck(body, options = {}) {
     refreshDuePill();
     return { saved: true, result, detail };
   } catch (err) {
+    logWarn('reader', 'Failed to save word to deck', err, {
+      ...(body?.article_slug ? { slug: body.article_slug } : {}),
+    });
     toast(err.message, 'err');
     return { saved: false, error: err };
   }
@@ -382,7 +407,16 @@ export async function quickSaveWordAction(wordEl, slug, options = {}) {
     context: sentence,
     context_runs: contextRuns.length ? contextRuns : null,
   }, {
-    detail: { term: termToSave, lemma: lemmaToSave, word, stage: 'new', entry },
+    detail: {
+      term: termToSave,
+      lemma: lemmaToSave,
+      word,
+      slug: slug || null,
+      pair: pair || null,
+      stage: 'new',
+      source: 'reader',
+      entry,
+    },
     state: options.state,
     onApplied: options.onApplied,
     onInvalidateOffsets: options.onInvalidateOffsets,

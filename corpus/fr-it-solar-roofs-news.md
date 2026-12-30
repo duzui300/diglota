@@ -6,7 +6,7 @@
 - **Preview:** Un rapport municipal analyse comment l'énergie solaire partagée sur les écoles et bâtiments publics baisse les coûts électriques et stabilise le réseau urbain.
 - **Language Pair:** fr-it
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Italian:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

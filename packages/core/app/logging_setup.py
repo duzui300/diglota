@@ -12,7 +12,9 @@ import logging
 import logging.handlers
 import sys
 import threading
+import traceback
 import uuid
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal, TextIO
 
@@ -25,6 +27,67 @@ REQUEST_ID_VAR: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 _MANAGED_ATTR = "_diglot_managed"
+_MIN_SECRET_LEN = 4
+_SECRET_LOCK = threading.RLock()
+_SECRET_PROVIDER: Callable[[], Iterable[str]] | None = None
+_CACHED_SECRETS: tuple[str, ...] = ()
+
+
+def _normalize_secrets(values: Iterable[str] | None) -> tuple[str, ...]:
+    if values is None:
+        return ()
+    cleaned = [v for v in values if isinstance(v, str) and len(v) >= _MIN_SECRET_LEN]
+    return tuple(sorted(dict.fromkeys(cleaned), key=len, reverse=True))
+
+
+def register_secret_provider(provider: Callable[[], Iterable[str]] | None) -> None:
+    """Register a callable returning secret strings to mask in all log output."""
+    global _SECRET_PROVIDER, _CACHED_SECRETS
+    with _SECRET_LOCK:
+        _SECRET_PROVIDER = provider
+        if provider is None:
+            _CACHED_SECRETS = ()
+            return
+    refresh_redaction_secrets()
+
+
+def refresh_redaction_secrets() -> tuple[str, ...]:
+    """Refresh the cached secret set from the currently registered secret provider."""
+    global _CACHED_SECRETS
+    with _SECRET_LOCK:
+        provider = _SECRET_PROVIDER
+    if provider is None:
+        with _SECRET_LOCK:
+            _CACHED_SECRETS = ()
+        return ()
+    try:
+        secrets = _normalize_secrets(provider())
+    except Exception:
+        return get_redaction_secrets()
+    with _SECRET_LOCK:
+        _CACHED_SECRETS = secrets
+    return secrets
+
+
+def get_redaction_secrets() -> tuple[str, ...]:
+    """Return the active cached secrets (longest-first) used for log redaction."""
+    with _SECRET_LOCK:
+        return _CACHED_SECRETS
+
+
+def _apply_redaction(text: str, secrets: tuple[str, ...]) -> str:
+    if not text or not secrets:
+        return text
+    for secret in secrets:
+        if secret in text:
+            text = text.replace(secret, "***")
+    return text
+
+
+def redact_log_text(text: str, secrets: Iterable[str] | None = None) -> str:
+    """Mask all active (or supplied) secret strings in ``text`` with ``***``."""
+    active = _normalize_secrets(secrets) if secrets is not None else get_redaction_secrets()
+    return _apply_redaction(text, active)
 
 
 def get_request_id() -> str:
@@ -65,6 +128,44 @@ class RequestIdFilter(logging.Filter):
         return True
 
 
+class SecretRedactionFilter(logging.Filter):
+    """Scrub configured secrets from log messages, tracebacks, and stack info without mutating exceptions."""
+
+    def __init__(self, secret_provider: Callable[[], Iterable[str]] | None = None) -> None:
+        super().__init__()
+        self._secret_provider = secret_provider
+
+    def _active_secrets(self) -> tuple[str, ...]:
+        if self._secret_provider is not None:
+            return _normalize_secrets(self._secret_provider())
+        return get_redaction_secrets()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        secrets = self._active_secrets()
+        if not secrets:
+            return True
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = str(record.msg)
+        scrubbed_message = _apply_redaction(message, secrets)
+        if scrubbed_message != message:
+            record.msg = scrubbed_message
+            record.args = None
+        if record.exc_text:
+            record.exc_text = _apply_redaction(record.exc_text, secrets)
+        elif isinstance(record.exc_info, tuple) and len(record.exc_info) == 3 and record.exc_info[0] is not None:
+            formatted_exc = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+            scrubbed_exc = _apply_redaction(formatted_exc, secrets)
+            if scrubbed_exc != formatted_exc:
+                record.exc_text = scrubbed_exc
+        if record.stack_info:
+            scrubbed_stack = _apply_redaction(str(record.stack_info), secrets)
+            if scrubbed_stack != record.stack_info:
+                record.stack_info = scrubbed_stack
+        return True
+
+
 class DiglotFormatter(logging.Formatter):
     """Uniform timestamped formatter that guarantees ``request_id`` is present."""
 
@@ -83,7 +184,7 @@ class DiglotFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         if not hasattr(record, "request_id"):
             record.request_id = get_request_id()
-        return super().format(record)
+        return redact_log_text(super().format(record))
 
 
 class StreamToLogger:
@@ -150,7 +251,7 @@ class StreamToLogger:
         try:
             for line in lines:
                 if line:
-                    self._logger.log(self._level, "%s", line)
+                    self._logger.log(self._level, "%s", redact_log_text(line))
         finally:
             self._local.writing = False
 
@@ -198,6 +299,7 @@ def configure_logging(
 
     formatter = DiglotFormatter(DEFAULT_FORMAT)
     req_filter = RequestIdFilter()
+    redact_filter = SecretRedactionFilter()
     attached: list[logging.Handler] = []
 
     if console and console_stream is not None:
@@ -205,6 +307,7 @@ def configure_logging(
         console_handler.setLevel(numeric_level)
         console_handler.setFormatter(formatter)
         console_handler.addFilter(req_filter)
+        console_handler.addFilter(redact_filter)
         setattr(console_handler, _MANAGED_ATTR, True)
         attached.append(console_handler)
 
@@ -220,6 +323,7 @@ def configure_logging(
         file_handler.setLevel(numeric_level)
         file_handler.setFormatter(formatter)
         file_handler.addFilter(req_filter)
+        file_handler.addFilter(redact_filter)
         setattr(file_handler, _MANAGED_ATTR, True)
         attached.append(file_handler)
 
@@ -266,26 +370,15 @@ def build_uvicorn_log_config(
     handlers: dict[str, dict[str, Any]] = {}
     active_handlers: list[str] = []
 
-    if console:
-        if stdio_redirected:
-            if sys.__stderr__ is not None:
-                handlers["console"] = {
-                    "class": "logging.StreamHandler",
-                    "level": level_name,
-                    "formatter": "default",
-                    "filters": ["request_id"],
-                    "stream": "ext://sys.__stderr__",
-                }
-                active_handlers.append("console")
-        else:
-            handlers["console"] = {
-                "class": "logging.StreamHandler",
-                "level": level_name,
-                "formatter": "default",
-                "filters": ["request_id"],
-                "stream": "ext://sys.stderr",
-            }
-            active_handlers.append("console")
+    if console and (not stdio_redirected or sys.__stderr__ is not None):
+        handlers["console"] = {
+            "class": "logging.StreamHandler",
+            "level": level_name,
+            "formatter": "default",
+            "filters": ["request_id", "redact_secrets"],
+            "stream": "ext://sys.__stderr__" if stdio_redirected else "ext://sys.stderr",
+        }
+        active_handlers.append("console")
 
     if log_file is not None and str(log_file).strip():
         path = Path(log_file)
@@ -294,7 +387,7 @@ def build_uvicorn_log_config(
             "class": "logging.handlers.RotatingFileHandler",
             "level": level_name,
             "formatter": "default",
-            "filters": ["request_id"],
+            "filters": ["request_id", "redact_secrets"],
             "filename": str(path),
             "maxBytes": max_bytes,
             "backupCount": backup_count,
@@ -306,44 +399,19 @@ def build_uvicorn_log_config(
         "version": 1,
         "disable_existing_loggers": False,
         "filters": {
-            "request_id": {
-                "()": "app.logging_setup.RequestIdFilter",
-            },
+            "request_id": {"()": "app.logging_setup.RequestIdFilter"},
+            "redact_secrets": {"()": "app.logging_setup.SecretRedactionFilter"},
         },
         "formatters": {
-            "default": {
-                "()": "app.logging_setup.DiglotFormatter",
-                "fmt": DEFAULT_FORMAT,
-            },
-            "access": {
-                "()": "app.logging_setup.DiglotFormatter",
-                "fmt": DEFAULT_FORMAT,
-            },
+            "default": {"()": "app.logging_setup.DiglotFormatter", "fmt": DEFAULT_FORMAT},
+            "access": {"()": "app.logging_setup.DiglotFormatter", "fmt": DEFAULT_FORMAT},
         },
         "handlers": handlers,
-        "root": {
-            "level": level_name,
-            "handlers": list(active_handlers),
-        },
+        "root": {"level": level_name, "handlers": list(active_handlers)},
         "loggers": {
-            "diglot": {
-                "level": level_name,
-                "propagate": True,
-            },
-            "uvicorn": {
-                "level": level_name,
-                "handlers": [],
-                "propagate": True,
-            },
-            "uvicorn.error": {
-                "level": level_name,
-                "handlers": [],
-                "propagate": True,
-            },
-            "uvicorn.access": {
-                "level": level_name,
-                "handlers": [],
-                "propagate": True,
-            },
+            "diglot": {"level": level_name, "propagate": True},
+            "uvicorn": {"level": level_name, "handlers": [], "propagate": True},
+            "uvicorn.error": {"level": level_name, "handlers": [], "propagate": True},
+            "uvicorn.access": {"level": level_name, "handlers": [], "propagate": True},
         },
     }

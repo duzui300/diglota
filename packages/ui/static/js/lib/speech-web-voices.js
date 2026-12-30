@@ -12,7 +12,7 @@ import {
   ttsLangFor,
   ttsRateFor,
 } from './language.js';
-import { resolveSpeakRole } from './speech-text.js';
+import { resolveSpeakRole, sanitizeSpeechText } from './speech-text.js';
 
 const VOICE_LOAD_TIMEOUT_MS = 1200;
 const VOICE_POLL_INTERVAL_MS = 120;
@@ -133,9 +133,10 @@ export function utteranceFor(text, role, rateMultiplier = 1.0, { voiceOverride, 
   const Utterance = typeof SpeechSynthesisUtterance !== 'undefined'
     ? SpeechSynthesisUtterance
     : window.SpeechSynthesisUtterance;
-  const utterance = new Utterance(text);
   const effectivePair = currentPair(pair);
   const roleKey = resolveSpeakRole(text, role, effectivePair);
+  const spokenText = sanitizeSpeechText(text, { role: roleKey, pair: effectivePair });
+  const utterance = new Utterance(spokenText);
   const voice = selectUtteranceVoice(roleKey, voiceOverride, pair, effectivePair);
   utterance.lang = ttsLangFor(roleKey, voice, effectivePair);
   if (voice) {

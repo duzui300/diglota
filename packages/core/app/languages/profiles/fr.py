@@ -8,6 +8,8 @@ from ..morphology import (
     LexiconMorphologyRules,
     PluralRule,
 )
+from ..phonetics.fr import french_to_ipa
+from ..phonetics.fr_notes import french_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 _FR_PROCLITICS = (
@@ -27,9 +29,9 @@ _FR_IRREGULARS: dict[str, str] = {
     "vouloir": "voulo", "voulu": "voulo", "veut": "voulo", "veux": "voulo", "veulent": "voulo", "voudra": "voulo",
     "venir": "ven", "venu": "ven", "venue": "ven", "venues": "ven", "venus": "ven", "vient": "ven", "viens": "ven", "viennent": "ven", "viendra": "ven",
     "tenir": "ten", "tenu": "ten", "tenue": "ten", "tient": "ten", "tiens": "ten", "tiennent": "ten", "tiendra": "ten",
-    "aller": "all", "alle": "all", "allee": "all", "allees": "all", "alles": "all", "vais": "all", "vas": "all", "vont": "all", "irai": "all", "ira": "all", "iront": "all",
-    "etre": "etr", "ete": "etr", "suis": "etr", "sommes": "etr", "etes": "etr", "sont": "etr", "etait": "etr", "etaient": "etr", "serai": "etr", "sera": "etr", "seront": "etr", "fut": "etr", "furent": "etr",
-    "avoir": "avo", "eu": "avo", "eue": "avo", "avons": "avo", "avez": "avo", "ont": "avo", "avait": "avo", "avaient": "avo", "aurai": "avo", "aura": "avo", "auront": "avo",
+    "aller": "all", "alle": "all", "allee": "all", "allees": "all", "alles": "all", "vais": "all", "vas": "all", "va": "all", "vont": "all", "irai": "all", "ira": "all", "iront": "all",
+    "etre": "etr", "ete": "etr", "suis": "etr", "est": "etr", "sommes": "etr", "etes": "etr", "sont": "etr", "etait": "etr", "etaient": "etr", "serai": "etr", "sera": "etr", "seront": "etr", "fut": "etr", "furent": "etr",
+    "avoir": "avo", "ai": "avo", "eu": "avo", "eue": "avo", "avons": "avo", "avez": "avo", "ont": "avo", "avait": "avo", "avaient": "avo", "aurai": "avo", "aura": "avo", "auront": "avo",
     "mettre": "mett", "mis": "mett", "mise": "mett", "mises": "mett", "met": "mett", "mets": "mett", "mettent": "mett",
     "ecrire": "ecri", "ecrit": "ecri", "ecrite": "ecri", "ecrites": "ecri", "ecrits": "ecri", "ecrivent": "ecri",
     "lire": "lir", "lu": "lir", "lue": "lir", "lues": "lir", "lus": "lir", "lit": "lir", "lis": "lir", "lisent": "lir",
@@ -92,16 +94,24 @@ _FR_FUNCTION_WORDS = _FR_CORE_STOP | frozenset(
     venir vient viennent voir voit voient prendre prend prennent""".split()
 )
 
-_FR_DERIVED_SUFFIXES = (
-    "ment",
-    "tion", "sion", "ation",
-    "ite", "ete",
-    "isme", "iste",
-    "eur", "euse", "teur", "trice",
-    "able", "ible",
-    "ance", "ence",
-    "ique", "eux", "euse",
-    "age", "ure", "ette",
+_FR_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    ("ment", "ments"),
+    ("tion", "tions"),
+    ("sion", "sions"),
+    ("ation", "ations"),
+    ("ite", "ites"),
+    ("ete", "etes"),
+    ("isme", "ismes"),
+    ("iste", "istes"),
+    ("eur", "eurs", "eux", "euse", "euses", "teur", "teurs", "trice", "trices", "rice", "rices", "teuse", "teuses"),
+    ("able", "ables"),
+    ("ible", "ibles"),
+    ("ance", "ances"),
+    ("ence", "ences"),
+    ("ique", "iques"),
+    ("age", "ages"),
+    ("ure", "ures"),
+    ("ette", "ettes"),
 )
 
 FR_HMM_WORDS = _FR_FUNCTION_WORDS | frozenset(
@@ -221,7 +231,7 @@ FR_PROFILE = LanguageProfile(
     accent_chars=FR_ACCENTS,
     stopwords=_FR_FUNCTION_WORDS,
     function_words=_FR_FUNCTION_WORDS,
-    derived_suffixes=_FR_DERIVED_SUFFIXES,
+    derived_suffix_families=_FR_DERIVED_SUFFIX_FAMILIES,
     hmm_words=FR_HMM_WORDS,
     hmm_suffixes=FR_HMM_SUFFIXES,
     hmm_proclitics=_FR_PROCLITICS,
@@ -259,4 +269,66 @@ FR_PROFILE = LanguageProfile(
     explain_headings=("Sens", "Grammaire", "Attention"),
     byline_prefix="Par ",
     fallback_vocab_example="Cherchez **{term}** dans la leçon et lisez-le en contexte.",
+    kokoro_default_voice="ff_siwis",
+    kokoro_voice_prefixes=("ff_", "fm_"),
+    tts_sample_sentence="Bonjour, ceci est un exemple de voix pour votre lecture bilingue.",
+    detect_strong_words=frozenset({
+        "les", "des", "dans", "pour", "avec", "sur", "pas", "plus", "par", "mais",
+        "aux", "est", "sont", "être", "avoir", "fait", "cette", "ces", "tout",
+        "tous", "toute", "toutes", "aussi", "nous", "vous", "ils", "elles", "leur",
+        "leurs", "dont", "où", "très", "peut", "peuvent", "après", "avant", "sans",
+        "sous", "chez", "donc", "encore", "même", "bien", "alors", "depuis",
+        "pendant", "ainsi", "autre", "autres", "du", "au", "et", "c'est", "n'est",
+        "d'un", "d'une", "qu'il", "qu'elle", "l'on", "quel", "quelle", "cet",
+    }),
+    detect_common_words=frozenset({
+        "de", "la", "le", "en", "a", "à", "un", "une", "que", "qui", "se", "sa", "son",
+        "ne", "ou", "on", "je", "tu", "il", "elle", "ce", "si", "comme", "entre",
+    }),
+    detect_elision_prefixes=frozenset({"l", "d", "c", "n", "s", "j", "m", "t", "qu", "jusqu", "lorsqu", "puisqu"}),
+    detect_diacritic_weights={
+        "œ": 2.5, "æ": 1.5, "ç": 0.7, "ê": 0.5, "î": 0.6, "ô": 0.4, "û": 0.7,
+        "è": 0.6, "à": 0.35, "é": 0.4, "ù": 0.5, "ë": 0.5, "ï": 0.5,
+    },
+    ipa_transcriber=french_to_ipa,
+    pronunciation_noter=french_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "fr-a1-boulangerie",
+            "level": "A1",
+            "title": "Le pain chaud du matin",
+            "summary": "A simple morning visit to the corner bakery.",
+            "text": (
+                "Tous les matins, je descends la rue calme jusqu’à la boulangerie du quartier. "
+                "La vitrine s’illumine tôt et une douce odeur de pain chaud flotte déjà sur le trottoir.\n\n"
+                "Je prends une baguette croustillante et deux croissants encore tièdes. "
+                "La boulangère sourit, parle du temps qu’il fait et souhaite une bonne journée à chaque client. "
+                "En rentrant chez moi, la ville commence tout juste à s’éveiller."
+            ),
+        },
+        {
+            "id": "fr-a2-librairie",
+            "level": "A2",
+            "title": "La petite librairie près du canal",
+            "summary": "Browsing a quiet neighborhood bookshop in the rain.",
+            "text": (
+                "Quand une averse d’automne surprend les promeneurs près du canal, beaucoup poussent la porte en bois de la petite librairie. "
+                "À l’intérieur, des lampes jaunes éclairent des tables couvertes de romans, de carnets et d’essais.\n\n"
+                "Le libraire laisse chacun feuilleter tranquillement sans jamais se presser. "
+                "On entre souvent pour s’abriter dix minutes, et l’on ressort finalement avec un livre choisi sur un coup de cœur."
+            ),
+        },
+        {
+            "id": "fr-b1-marche",
+            "level": "B1",
+            "title": "Pourquoi la marche éclaire les idées",
+            "summary": "An essay on how walking helps clear the mind.",
+            "text": (
+                "Depuis des siècles, écrivains et chercheurs remarquent qu’une promenade sans objectif précis débloque souvent un problème qui résistait devant un bureau. "
+                "Le rythme régulier des pas libère l’attention de l’écran et laisse l’esprit relier des souvenirs dispersés.\n\n"
+                "Même vingt minutes dans un parc suffisent à ralentir le fil des pensées. "
+                "Loin des notifications constantes, les détails du paysage offrent une pause qui rend le retour au travail plus net et plus serein."
+            ),
+        },
+    ),
 )

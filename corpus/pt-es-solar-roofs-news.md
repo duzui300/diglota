@@ -6,7 +6,7 @@
 - **Preview:** Um relatório municipal analisa como a energia solar compartilhada em escolas e prédios públicos reduz custos elétricos e estabiliza a rede urbana.
 - **Language Pair:** pt-es
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Spanish:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

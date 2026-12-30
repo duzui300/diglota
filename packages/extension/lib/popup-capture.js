@@ -5,6 +5,7 @@
 
 import { $, $$, syncToggleGroup } from '../vendor/dom.js';
 import { logWarn } from '../vendor/diag.js';
+import { setLangAttr } from '../vendor/text-utils.js';
 import { TRUNCATION_WARNINGS, capTextWithMeta } from './payload.js';
 import { DEFAULT_SUBMIT_LABEL, isFocusLost, isFocusWithin } from './contracts.js';
 import { ensurePopupStore, POPUP_EVENTS } from './popup-store.js';
@@ -101,8 +102,10 @@ export function createPopupCaptureController({
   }
 
   function updateEditModeMeta(rawText) {
+    const recovery = store.getRecoveryContext();
     const capture = store.getCapture();
-    view.renderMetaText(formatEditModeMetaText(rawText, capture?.url));
+    const metaUrl = recovery ? (recovery.sourceUrl || '') : (capture?.url || '');
+    view.renderMetaText(formatEditModeMetaText(rawText, metaUrl));
     const { truncated } = capTextWithMeta(rawText);
     view.renderWarnings(truncated ? [TRUNCATION_WARNINGS.text] : []);
   }
@@ -132,6 +135,7 @@ export function createPopupCaptureController({
 
   function seedEditTextarea(textarea) {
     if (!textarea || textarea.value.trim()) return;
+    if (store.getRecoveryContext()) return;
     const inspect = store.getInspect();
     const capture = store.getCapture();
     textarea.value = inspect?.plain_text || capture?.selectionText || capture?.fallbackText || '';
@@ -143,6 +147,8 @@ export function createPopupCaptureController({
     view.clearExcerpt();
     const textarea = query('#clip-text');
     seedEditTextarea(textarea);
+    const detectedLang = !textarea?.dataset?.edited ? store.getInspect()?.lang : '';
+    setLangAttr(textarea, detectedLang);
     showCaptureReady();
     updateEditModeMeta(textarea?.value || '');
     notifyCaptureStateChange({ inspect: null, updateMismatch: true });
@@ -154,10 +160,12 @@ export function createPopupCaptureController({
     const titleInput = query('#clip-title');
     if (titleInput && !titleInput.dataset?.edited) {
       titleInput.value = inspected.title || capture.title || '';
+      setLangAttr(titleInput, inspected.lang);
     }
     const textarea = query('#clip-text');
     if (textarea && inspected.plain_text && !textarea.dataset?.edited) {
       textarea.value = inspected.plain_text;
+      setLangAttr(textarea, inspected.lang);
     }
     renderInspectMeta(inspected, capture.url, extraWarnings);
     showCaptureReady();
@@ -251,6 +259,19 @@ export function createPopupCaptureController({
   function setMode(mode) {
     const captureError = query('#capture-error');
     const captureErrorHadFocus = Boolean(captureError && !captureError.hidden && isFocusWithin(doc, captureError));
+    if ((mode === 'page' || mode === 'selection') && store.getRecoveryContext()) {
+      store.clearRecoveryContext();
+      const titleInput = query('#clip-title');
+      if (titleInput) {
+        titleInput.value = '';
+        if (titleInput.dataset) delete titleInput.dataset.edited;
+      }
+      const clipText = query('#clip-text');
+      if (clipText) {
+        clipText.value = '';
+        if (clipText.dataset) delete clipText.dataset.edited;
+      }
+    }
     store.setMode(mode);
     syncToggleGroup(queryAll('[data-mode]', query('#mode-chips')), (btn) => btn.dataset.mode === mode);
     feedback.clearSubmitError({ fieldEl: query('#clip-text') });

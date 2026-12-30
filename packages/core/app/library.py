@@ -24,6 +24,7 @@ from typing import Any
 
 from . import vocab
 from .diglot import Article, parse_file
+from .diglot.corpus import FileIndexResult, IndexedArticleMeta, scan_file_index
 from .languages import DEFAULT_PAIR, LanguagePair, get_pair_or_default
 from .library_coverage import CoverageCache, _normalise_deck, _normalise_term
 
@@ -71,6 +72,37 @@ class LibraryEntry:
         return data
 
 
+@dataclass(frozen=True)
+class _IndexedFile:
+    path: Path
+    file_key: tuple[int, int, str]
+    imported: bool
+    entries: tuple[IndexedArticleMeta, ...]
+
+
+@dataclass(frozen=True)
+class _IndexedSlug:
+    slug: str
+    language_pair: str
+    imported: bool
+    path: Path | None
+    file_key: tuple[int, int, str] | None = None
+
+
+@dataclass
+class _ScanState:
+    pair_id: str
+    eager_parse: bool
+    prev_file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]]
+    prev_file_index: dict[Path, _IndexedFile]
+    prev_entries: dict[str, LibraryEntry]
+    entries: dict[str, LibraryEntry]
+    new_file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]]
+    new_file_index: dict[Path, _IndexedFile]
+    slug_index: dict[str, _IndexedSlug]
+    seen_paths: set[Path]
+
+
 class Library:
     """Loads and holds every article, from both the corpus and the imports."""
 
@@ -85,6 +117,9 @@ class Library:
         self._entries: dict[str, LibraryEntry] = {}
         # Incremental parse cache keyed by path -> ((mtime_ns, size, pair_id), articles).
         self._file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]] = {}
+        # Lightweight frontmatter index keyed by path and canonical slug.
+        self._file_index: dict[Path, _IndexedFile] = {}
+        self._slug_index: dict[str, _IndexedSlug] = {}
         self._loaded = False
         # Bumped whenever the shelves change, so derived indexes (the glossary)
         # can tell whether they are stale without diffing the whole library.
@@ -104,45 +139,45 @@ class Library:
         with self._refresh_lock:
             with self._lock:
                 prev_file_cache = dict(self._file_cache)
+                prev_file_index = dict(self._file_index)
                 prev_entries = dict(self._entries)
                 prev_loaded = self._loaded
                 pair_id = self.pair_id
                 start_revision = self.revision
 
-            entries: dict[str, LibraryEntry] = {}
-            new_file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]] = {}
-            seen_paths: set[Path] = set()
+            state = _ScanState(
+                pair_id=pair_id,
+                eager_parse=prev_loaded,
+                prev_file_cache=prev_file_cache,
+                prev_file_index=prev_file_index,
+                prev_entries=prev_entries,
+                entries={},
+                new_file_cache={},
+                new_file_index={},
+                slug_index={},
+                seen_paths=set(),
+            )
             changed = not prev_loaded
+            changed = _scan_directory(self.corpus_dir, imported=False, state=state) or changed
+            changed = _scan_directory(self.library_dir, imported=True, state=state) or changed
 
-            changed = _scan_directory(
-                self.corpus_dir,
-                imported=False,
-                pair_id=pair_id,
-                prev_file_cache=prev_file_cache,
-                prev_entries=prev_entries,
-                entries=entries,
-                new_file_cache=new_file_cache,
-                seen_paths=seen_paths,
-            ) or changed
-            changed = _scan_directory(
-                self.library_dir,
-                imported=True,
-                pair_id=pair_id,
-                prev_file_cache=prev_file_cache,
-                prev_entries=prev_entries,
-                entries=entries,
-                new_file_cache=new_file_cache,
-                seen_paths=seen_paths,
-            ) or changed
-
-            if any(p not in seen_paths for p in prev_file_cache):
+            if any(p not in state.seen_paths for p in prev_file_index):
                 changed = True
 
             with self._lock:
-                if set(entries) != set(self._entries) or self.revision != start_revision:
+                _merge_concurrent_hydrations(
+                    live_file_cache=self._file_cache,
+                    new_file_cache=state.new_file_cache,
+                    new_file_index=state.new_file_index,
+                    slug_index=state.slug_index,
+                    entries=state.entries,
+                )
+                if state.slug_index != self._slug_index or self.revision != start_revision:
                     changed = True
-                self._entries = entries
-                self._file_cache = new_file_cache
+                self._entries = state.entries
+                self._file_cache = state.new_file_cache
+                self._file_index = state.new_file_index
+                self._slug_index = state.slug_index
                 self._loaded = True
                 if changed:
                     self._coverage_cache.clear()
@@ -152,14 +187,56 @@ class Library:
         if not self._loaded:
             self.refresh()
 
+    def _hydrate_paths(self, targets: list[tuple[Path, tuple[int, int, str], bool]]) -> None:
+        for path, file_key, imported in targets:
+            articles = list(_safe_parse(path))
+            with self._lock:
+                self._commit_hydrated_file(path, file_key, imported, articles)
+
+    def _commit_hydrated_file(
+        self,
+        path: Path,
+        file_key: tuple[int, int, str],
+        imported: bool,
+        articles: list[Article],
+    ) -> None:
+        current = self._file_index.get(path)
+        if current is None or current.file_key != file_key:
+            return
+        self._file_cache[path] = (file_key, articles)
+        parsed_slugs: set[str] = set()
+        for article in articles:
+            parsed_slugs.add(article.slug)
+            indexed = self._slug_index.get(article.slug)
+            if indexed is not None and indexed.path == path:
+                self._entries[article.slug] = LibraryEntry(article, imported=imported, path=path)
+        stale_slugs = [
+            slug
+            for slug, meta in self._slug_index.items()
+            if meta.path == path and slug not in parsed_slugs
+        ]
+        for slug in stale_slugs:
+            self._slug_index.pop(slug, None)
+            self._entries.pop(slug, None)
+        actual_metas = tuple(IndexedArticleMeta(slug=a.slug, language_pair=a.language_pair) for a in articles)
+        self._file_index[path] = _IndexedFile(
+            path=path, file_key=file_key, imported=imported, entries=actual_metas
+        )
+
     # -- access ----------------------------------------------------------- #
 
     def all(self, *, pair_id: str | None = None) -> list[LibraryEntry]:
         self._ensure()
         with self._lock:
-            entries = list(self._entries.values())
-        if pair_id:
-            entries = [e for e in entries if e.article.language_pair == pair_id]
+            targets = _pending_hydration_targets(self._slug_index, self._entries, pair_id=pair_id)
+        if targets:
+            self._hydrate_paths(targets)
+        with self._lock:
+            entries = [
+                self._entries[slug]
+                for slug, meta in self._slug_index.items()
+                if (not pair_id or meta.language_pair == pair_id) and slug in self._entries
+            ]
         return sorted(
             entries,
             key=lambda e: (e.article.stats().get("target_ratio", e.article.stats()["spanish_ratio"]), e.article.title),
@@ -168,12 +245,21 @@ class Library:
     def get(self, slug: str) -> LibraryEntry | None:
         self._ensure()
         with self._lock:
+            entry = self._entries.get(slug)
+            if entry is not None:
+                return entry
+            meta = self._slug_index.get(slug)
+            if meta is None or meta.path is None or meta.file_key is None:
+                return None
+            target = (meta.path, meta.file_key, meta.imported)
+        self._hydrate_paths([target])
+        with self._lock:
             return self._entries.get(slug)
 
     def slugs(self) -> list[str]:
         self._ensure()
         with self._lock:
-            return list(self._entries)
+            return list(self._slug_index)
 
     def starter_pair_ids(self) -> list[str]:
         """Sorted language-pair IDs that have at least one bundled starter corpus lesson."""
@@ -181,16 +267,16 @@ class Library:
         with self._lock:
             return sorted(
                 {
-                    str(getattr(entry.article, "language_pair", "") or "").strip().lower()
-                    for entry in self._entries.values()
-                    if not entry.imported and getattr(entry.article, "language_pair", None)
+                    meta.language_pair.strip().lower()
+                    for meta in self._slug_index.values()
+                    if not meta.imported and meta.language_pair
                 }
             )
 
     def __len__(self) -> int:
         self._ensure()
         with self._lock:
-            return len(self._entries)
+            return len(self._slug_index)
 
     def add_article(self, slug: str, article: Article, *, imported: bool = True,
                     path: Path | None = None) -> None:
@@ -204,11 +290,26 @@ class Library:
                 except OSError:
                     file_stat = None
             with self._lock:
+                file_key = (
+                    (file_stat.st_mtime_ns, file_stat.st_size, self.pair_id)
+                    if path is not None and file_stat is not None
+                    else None
+                )
                 self._entries[slug] = LibraryEntry(article, imported=imported, path=path)
-                if path is not None and file_stat is not None:
-                    self._file_cache[path] = (
-                        (file_stat.st_mtime_ns, file_stat.st_size, self.pair_id),
-                        [article],
+                self._slug_index[slug] = _IndexedSlug(
+                    slug=slug,
+                    language_pair=article.language_pair,
+                    imported=imported,
+                    path=path,
+                    file_key=file_key,
+                )
+                if path is not None and file_key is not None:
+                    self._file_cache[path] = (file_key, [article])
+                    self._file_index[path] = _IndexedFile(
+                        path=path,
+                        file_key=file_key,
+                        imported=imported,
+                        entries=(IndexedArticleMeta(slug=slug, language_pair=article.language_pair),),
                     )
                 self._loaded = True
                 self._coverage_cache.clear()
@@ -281,7 +382,14 @@ class Library:
         """How many passages each file holds, keyed by path."""
         self._ensure()
         counts: dict[str, int] = {}
-        for entry in (self.all() if entries is None else entries):
+        if entries is None:
+            with self._lock:
+                paths = [meta.path for meta in self._slug_index.values() if meta.path is not None]
+            for path in paths:
+                key = str(path)
+                counts[key] = counts.get(key, 0) + 1
+            return counts
+        for entry in entries:
             if entry.path is None:
                 continue
             key = str(entry.path)
@@ -333,48 +441,125 @@ class Library:
         return index
 
 
-def _scan_directory(
-    directory: Path,
-    *,
-    imported: bool,
-    pair_id: str,
-    prev_file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]],
-    prev_entries: dict[str, LibraryEntry],
+def _pending_hydration_targets(
+    slug_index: dict[str, _IndexedSlug],
     entries: dict[str, LibraryEntry],
-    new_file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]],
-    seen_paths: set[Path],
+    *,
+    pair_id: str | None,
+) -> list[tuple[Path, tuple[int, int, str], bool]]:
+    seen: set[Path] = set()
+    targets: list[tuple[Path, tuple[int, int, str], bool]] = []
+    for meta in slug_index.values():
+        if pair_id and meta.language_pair != pair_id:
+            continue
+        if meta.slug in entries or meta.path is None or meta.file_key is None or meta.path in seen:
+            continue
+        seen.add(meta.path)
+        targets.append((meta.path, meta.file_key, meta.imported))
+    return targets
+
+
+def _register_hydrated_articles(
+    path: Path,
+    file_key: tuple[int, int, str],
+    imported: bool,
+    articles: list[Article],
+    state: _ScanState,
 ) -> bool:
+    changed = False
+    state.new_file_cache[path] = (file_key, articles)
+    metas = tuple(IndexedArticleMeta(slug=a.slug, language_pair=a.language_pair) for a in articles)
+    state.new_file_index[path] = _IndexedFile(path=path, file_key=file_key, imported=imported, entries=metas)
+    for article in articles:
+        if not imported and article.slug in state.slug_index:
+            continue
+        state.slug_index[article.slug] = _IndexedSlug(
+            slug=article.slug,
+            language_pair=article.language_pair,
+            imported=imported,
+            path=path,
+            file_key=file_key,
+        )
+        prev = state.prev_entries.get(article.slug)
+        if prev is not None and prev.article is article and prev.imported == imported and prev.path == path:
+            state.entries[article.slug] = prev
+        else:
+            state.entries[article.slug] = LibraryEntry(article, imported=imported, path=path)
+            changed = True
+    return changed
+
+
+def _register_indexed_file(indexed: _IndexedFile, state: _ScanState) -> None:
+    state.new_file_index[indexed.path] = indexed
+    for meta in indexed.entries:
+        if not indexed.imported and meta.slug in state.slug_index:
+            continue
+        state.slug_index[meta.slug] = _IndexedSlug(
+            slug=meta.slug,
+            language_pair=meta.language_pair,
+            imported=indexed.imported,
+            path=indexed.path,
+            file_key=indexed.file_key,
+        )
+        if indexed.imported:
+            state.entries.pop(meta.slug, None)
+
+
+def _scan_single_file(path: Path, *, imported: bool, state: _ScanState) -> bool:
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    state.seen_paths.add(path)
+    file_key = (st.st_mtime_ns, st.st_size, state.pair_id)
+    cached = state.prev_file_cache.get(path)
+    if cached is not None and cached[0][:2] == file_key[:2]:
+        return _register_hydrated_articles(path, file_key, imported, cached[1], state)
+    prev_idx = state.prev_file_index.get(path)
+    if prev_idx is not None and prev_idx.file_key[:2] == file_key[:2]:
+        reused = _IndexedFile(path=path, file_key=file_key, imported=imported, entries=prev_idx.entries)
+        _register_indexed_file(reused, state)
+        return prev_idx.imported != imported
+    if state.eager_parse:
+        _register_hydrated_articles(path, file_key, imported, list(_safe_parse(path)), state)
+        return True
+    scan = _safe_scan_index(path)
+    if scan.ambiguous:
+        _register_hydrated_articles(path, file_key, imported, list(_safe_parse(path)), state)
+        return True
+    _register_indexed_file(_IndexedFile(path=path, file_key=file_key, imported=imported, entries=scan.entries), state)
+    return True
+
+
+def _scan_directory(directory: Path, *, imported: bool, state: _ScanState) -> bool:
     """Scan one markdown directory incrementally, returning whether any entry changed."""
     changed = False
     for path in _markdown_files(directory):
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        seen_paths.add(path)
-        file_key = (st.st_mtime_ns, st.st_size, pair_id)
-        cached = prev_file_cache.get(path)
-        if cached is not None and cached[0] == file_key:
-            articles = cached[1]
-        else:
-            articles = list(_safe_parse(path))
+        if _scan_single_file(path, imported=imported, state=state):
             changed = True
-        new_file_cache[path] = (file_key, articles)
-        for article in articles:
-            if not imported and article.slug in entries:
-                continue
-            prev = prev_entries.get(article.slug)
-            if (
-                prev is not None
-                and prev.article is article
-                and prev.imported == imported
-                and prev.path == path
-            ):
-                entries[article.slug] = prev
-            else:
-                entries[article.slug] = LibraryEntry(article, imported=imported, path=path)
-                changed = True
     return changed
+
+
+def _merge_concurrent_hydrations(
+    *,
+    live_file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]],
+    new_file_cache: dict[Path, tuple[tuple[int, int, str], list[Article]]],
+    new_file_index: dict[Path, _IndexedFile],
+    slug_index: dict[str, _IndexedSlug],
+    entries: dict[str, LibraryEntry],
+) -> None:
+    """Preserve warm hydrations completed by concurrent readers during a refresh scan."""
+    for path, (live_key, articles) in live_file_cache.items():
+        if path in new_file_cache:
+            continue
+        indexed = new_file_index.get(path)
+        if indexed is None or indexed.file_key[:2] != live_key[:2]:
+            continue
+        new_file_cache[path] = (indexed.file_key, articles)
+        for article in articles:
+            slug_meta = slug_index.get(article.slug)
+            if slug_meta is not None and slug_meta.path == path and article.slug not in entries:
+                entries[article.slug] = LibraryEntry(article, imported=indexed.imported, path=path)
 
 
 def _project_catalogue_entry(
@@ -400,6 +585,14 @@ def _markdown_files(directory: Path) -> list[Path]:
     if not directory.is_dir():
         return []
     return [p for p in sorted(directory.glob("*.md")) if not p.name.lower().startswith("readme")]
+
+
+def _safe_scan_index(path: Path) -> FileIndexResult:
+    try:
+        return scan_file_index(path)
+    except Exception as exc:  # a malformed file must not sink the library
+        log.warning("failed to index %s: %s: %s", path.name, type(exc).__name__, exc)
+        return FileIndexResult(entries=())
 
 
 def _safe_parse(path: Path) -> Iterable[Article]:

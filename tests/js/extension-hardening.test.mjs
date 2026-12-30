@@ -471,9 +471,10 @@ assert.equal(byId.get('llm-warning').hidden, false);
 assert.match(byId.get('live-assertive').textContent, /Connect an AI model|Too short/);
 assert.match(byId.get('status-sr').textContent, /127\.0\.0\.1:8787/);
 
-// 3. Failing /api/import/inspect in selection mode keeps #btn-submit disabled
+// 3. Failing /api/import/inspect in selection mode keeps #btn-submit aria-disabled (preserving focus)
 assert.equal(modeSel.classList.contains('active'), true);
-assert.equal(byId.get('btn-submit').disabled, true);
+assert.equal(byId.get('btn-submit').getAttribute('aria-disabled'), 'true');
+assert.equal(byId.get('btn-submit').disabled, false);
 
 // 4. Clicking #btn-switch-edit moves focus from hidden #capture-error to #clip-text
 byId.get('btn-switch-edit').focus();

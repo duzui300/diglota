@@ -12,7 +12,13 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..llm import LLMError
-from ..logging_setup import generate_request_id, get_request_id, reset_request_id, set_request_id
+from ..logging_setup import (
+    generate_request_id,
+    get_request_id,
+    redact_log_text,
+    reset_request_id,
+    set_request_id,
+)
 from ..tts import TTSError
 
 log = logging.getLogger("diglot")
@@ -73,6 +79,38 @@ def error_json_response(
     )
 
 
+def redact_error_detail(detail: str, application: Any) -> str:
+    """Redact all secrets configured on ``application.settings`` from ``detail``."""
+    settings = getattr(application, "settings", None)
+    if settings is not None:
+        redact_fn = getattr(settings, "redact_secrets", None)
+        if callable(redact_fn):
+            return str(redact_fn(detail))
+    return redact_log_text(detail)
+
+
+def _application_for(request: Request | None) -> Any:
+    if request is None:
+        return None
+    app_obj = getattr(request, "app", None)
+    state = getattr(app_obj, "state", None)
+    return getattr(state, "app", None)
+
+
+def _redact_detail_value(detail: Any, application: Any) -> Any:
+    if isinstance(detail, str):
+        return redact_error_detail(detail, application)
+    if isinstance(detail, list):
+        return [_redact_detail_value(item, application) for item in detail]
+    if isinstance(detail, dict):
+        return {k: _redact_detail_value(v, application) for k, v in detail.items()}
+    return detail
+
+
+def _has_clean_chain(exc: BaseException) -> bool:
+    return exc.__cause__ is None and (exc.__context__ is None or exc.__suppress_context__)
+
+
 def _sanitize_validation_errors(raw_errors: Any) -> Any:
     """Strip raw ``input`` values from encoded Pydantic errors so secrets are never echoed."""
     encoded = jsonable_encoder(raw_errors)
@@ -89,39 +127,56 @@ def register_exception_handlers(fastapi_app: FastAPI) -> None:
 
     @fastapi_app.exception_handler(StarletteHTTPException)
     def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        safe_detail = _redact_detail_value(exc.detail, _application_for(request))
         return error_json_response(
             request,
             status_code=exc.status_code,
-            detail=exc.detail,
+            detail=safe_detail,
             log_level="error" if exc.status_code >= 500 else "warning",
             log_message="HTTP %d on %s %s: %s",
-            log_args=(exc.status_code, request.method, request.url.path, exc.detail),
+            log_args=(exc.status_code, request.method, request.url.path, safe_detail),
             extra_headers=dict(exc.headers or {}),
         )
 
     @fastapi_app.exception_handler(LLMError)
     def llm_error_handler(request: Request, exc: LLMError) -> JSONResponse:
+        raw_detail = str(exc)
+        safe_detail = redact_error_detail(raw_detail, _application_for(request))
+        safe_exc: BaseException = (
+            exc
+            if safe_detail == raw_detail and _has_clean_chain(exc)
+            else LLMError(safe_detail, status_code=exc.status_code, fatal=exc.fatal).with_traceback(
+                exc.__traceback__
+            )
+        )
         return error_json_response(
             request,
             status_code=502,
-            detail=str(exc),
+            detail=safe_detail,
             log_level="error",
             log_message="LLM error on %s %s: %s",
-            log_args=(request.method, request.url.path, exc),
-            exc_info=exc,
+            log_args=(request.method, request.url.path, safe_detail),
+            exc_info=safe_exc,
         )
 
     @fastapi_app.exception_handler(TTSError)
     def tts_error_handler(request: Request, exc: TTSError) -> JSONResponse:
         status_code = map_upstream_status(exc.status_code)
+        raw_detail = str(exc)
+        safe_detail = redact_error_detail(raw_detail, _application_for(request))
+        safe_exc: BaseException = (
+            exc
+            if safe_detail == raw_detail and _has_clean_chain(exc)
+            else TTSError(safe_detail, status_code=exc.status_code).with_traceback(exc.__traceback__)
+        )
         return error_json_response(
             request,
             status_code=status_code,
-            detail=str(exc),
+            detail=safe_detail,
             log_level="error",
             log_message="TTS error (%d) on %s %s: %s",
-            log_args=(status_code, request.method, request.url.path, exc),
-            exc_info=exc,
+            log_args=(status_code, request.method, request.url.path, safe_detail),
+            exc_info=safe_exc,
         )
 
     @fastapi_app.exception_handler(RequestValidationError)
@@ -138,6 +193,13 @@ def register_exception_handlers(fastapi_app: FastAPI) -> None:
 
     @fastapi_app.exception_handler(Exception)
     def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        raw_msg = str(exc)
+        safe_msg = redact_error_detail(raw_msg, _application_for(request))
+        safe_exc: BaseException = (
+            exc
+            if safe_msg == raw_msg and _has_clean_chain(exc)
+            else RuntimeError(f"{type(exc).__name__}: {safe_msg}").with_traceback(exc.__traceback__)
+        )
         return error_json_response(
             request,
             status_code=500,
@@ -145,5 +207,5 @@ def register_exception_handlers(fastapi_app: FastAPI) -> None:
             log_level="error",
             log_message="Unhandled exception on %s %s",
             log_args=(request.method, request.url.path),
-            exc_info=exc,
+            exc_info=safe_exc,
         )

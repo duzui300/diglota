@@ -18,19 +18,19 @@ _PT_NASAL_CHARS = ("\u0303", "ẽ", "ĩ", "õ", "ũ")
 
 _PT_SOUND_GROUPS: tuple[RuleGroup, ...] = (
     (
-        (lambda _w, ipa: "ɐ̃w" in ipa, "ão is a nasal diphthong"),
-        (lambda _w, ipa: "õj" in ipa or "ɐ̃j" in ipa, "nasal diphthong ending"),
-        (lambda _w, ipa: any(ch in ipa for ch in _PT_NASAL_CHARS), "nasalized vowel"),
+        (lambda _w, ipa: "ɐ̃w" in ipa, "pt.ao"),
+        (lambda _w, ipa: "õj" in ipa or "ɐ̃j" in ipa, "pt.nasal_diphthong"),
+        (lambda _w, ipa: any(ch in ipa for ch in _PT_NASAL_CHARS), "pt.nasal_vowel"),
     ),
     (
-        (lambda _w, ipa: "ʎ" in ipa, "lh pronounced /ʎ/"),
-        (lambda _w, ipa: "ɲ" in ipa, "nh pronounced /ɲ/"),
-        (lambda w, ipa: "ʃ" in ipa and "ch" in w, "ch pronounced /ʃ/"),
-        (lambda w, ipa: "ʃ" in ipa and "x" in w, "x pronounced /ʃ/"),
-        (lambda _w, ipa: "ʁ" in ipa, "strong r pronounced /ʁ/"),
-        (lambda w, _ipa: "ç" in w, "ç pronounced /s/"),
-        (lambda _w, ipa: "ʒ" in ipa, "soft g/j pronounced /ʒ/"),
-        (lambda w, _ipa: w.startswith("h"), "silent initial h"),
+        (lambda _w, ipa: "ʎ" in ipa, "pt.lh"),
+        (lambda _w, ipa: "ɲ" in ipa, "pt.nh"),
+        (lambda w, ipa: "ʃ" in ipa and "ch" in w, "pt.ch"),
+        (lambda w, ipa: "ʃ" in ipa and "x" in w, "pt.x_sh"),
+        (lambda _w, ipa: "ʁ" in ipa, "pt.strong_r"),
+        (lambda w, _ipa: "ç" in w, "pt.cedilla"),
+        (lambda _w, ipa: "ʒ" in ipa, "pt.soft_gj"),
+        (lambda w, _ipa: w.startswith("h"), "pt.silent_init_h"),
     ),
 )
 
@@ -57,7 +57,7 @@ def _collect_pt_cues(primary: str, ipa_body: str) -> list[str]:
     return cues
 
 
-def portuguese_pronunciation_note(text: str | None) -> str | None:
+def portuguese_pronunciation_note(text: str | None, *, base_code: str = "en") -> str | None:
     """Return a concise (<= 12 words) deterministic Portuguese pronunciation cue."""
     return build_ipa_note(
         text,
@@ -65,5 +65,6 @@ def portuguese_pronunciation_note(text: str | None) -> str | None:
         word_re=PT_WORD_RE,
         to_ipa=portuguese_to_ipa,
         collect_cues=_collect_pt_cues,
-        fallback=lambda _w, _ipa: "clear Portuguese vowel",
+        fallback=lambda _w, _ipa: "pt.clear_vowel",
+        base_code=base_code,
     )

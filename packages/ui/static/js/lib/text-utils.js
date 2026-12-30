@@ -5,14 +5,17 @@
 const UNSPACED_SCRIPT_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu;
 const UNSPACED_SCRIPT_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
-let cachedWordSegmenter = undefined;
+let cachedWordSegmenter = null;
 
 function getSelectionWordSegmenter() {
   if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
-  if (cachedWordSegmenter === undefined) {
-    cachedWordSegmenter = new Intl.Segmenter('und', { granularity: 'word' });
+  if (!cachedWordSegmenter || cachedWordSegmenter.ctor !== Intl.Segmenter) {
+    cachedWordSegmenter = {
+      ctor: Intl.Segmenter,
+      instance: new Intl.Segmenter('und', { granularity: 'word' }),
+    };
   }
-  return cachedWordSegmenter;
+  return cachedWordSegmenter.instance;
 }
 
 /**
@@ -22,6 +25,23 @@ function getSelectionWordSegmenter() {
 export function primaryLangSubtag(tag) {
   const cleaned = String(tag || '').trim().toLowerCase().replace(/_/g, '-');
   return cleaned ? cleaned.split('-')[0] : '';
+}
+
+/**
+ * Apply a valid BCP-47 primary language subtag as the `lang` attribute on `el`,
+ * or remove `lang` when the value is empty, indeterminate (`und`), or invalid.
+ * Returns the normalized subtag (or empty string if omitted).
+ */
+export function setLangAttr(el, rawLang) {
+  const subtag = primaryLangSubtag(rawLang);
+  const valid = /^[a-z]{2,3}$/.test(subtag) && subtag !== 'und' ? subtag : '';
+  if (!el) return valid;
+  if (valid) {
+    el.setAttribute?.('lang', valid);
+  } else {
+    el.removeAttribute?.('lang');
+  }
+  return valid;
 }
 
 /**
@@ -39,8 +59,16 @@ export function countSelectionWords(text) {
     const seg = getSelectionWordSegmenter();
     if (seg) {
       let count = 0;
-      for (const part of seg.segment(trimmed)) {
-        if (part.isWordLike) count += 1;
+      for (const token of spaced) {
+        if (UNSPACED_SCRIPT_RUN_RE.test(token)) {
+          let tokenWords = 0;
+          for (const part of seg.segment(token)) {
+            if (part.isWordLike) tokenWords += 1;
+          }
+          count += Math.max(1, tokenWords);
+        } else {
+          count += 1;
+        }
       }
       return Math.max(spaced.length, count);
     }

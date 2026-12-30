@@ -5,8 +5,18 @@
  * routing to `kokoro-worker-controller.js`.
  */
 
-import { installGlobalErrorHandlers } from './diag.js';
+import { addDiagnosticsListener, installGlobalErrorHandlers } from './diag.js';
 import { createKokoroWorkerController } from './kokoro-worker-controller.js';
+
+addDiagnosticsListener((entry) => {
+  try {
+    if (typeof self !== 'undefined' && typeof self.postMessage === 'function') {
+      self.postMessage({ type: 'diag', entry });
+    }
+  } catch {
+    // Ignore postMessage failures when the worker is closing or unavailable.
+  }
+});
 
 installGlobalErrorHandlers('kokoro-worker', self);
 

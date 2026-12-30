@@ -3,11 +3,11 @@
 - **Article Title:** 친환경 철도와 조용한 역이 바꾸는 도시 교통
 - **Author:** Diglota Editorial
 - **Source:** curated starter lesson for Diglota
-- **Preview:** 청정에너지로 달리는 지역 철도와 녹지가 어우러진 역 앞 광장이 출퇴근 시간과 도시 공기를 어떻게 바꾸는지 다룬 B2 중국어 뉴스 기사입니다.
+- **Preview:** 청정에너지로 달리는 지역 철도와 녹지가 어우러진 역 앞 광장이 출퇴근 시간과 도시 공기를 어떻게 바꾸는지 다룬 B1 중국어 뉴스 기사입니다.
 - **Language Pair:** ko-zh
 - **Register:** news
-- **Level:** B2
-- **Proficiency:** HSK 4
+- **Level:** B1
+- **Proficiency:** HSK 3
 - **Chinese:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

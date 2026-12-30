@@ -297,6 +297,12 @@ def _resolve_test_lang(active_pair: Any, role_key: str, requested_lang: str | No
     return (requested_lang or default_lang).strip()
 
 
+def _effective_test_tts_voices(tts_voices: Any, requested_voice: str | None) -> Any:
+    if requested_voice is not None and not requested_voice.strip():
+        return None
+    return tts_voices
+
+
 def test_tts_sample(
     application: Any,
     *,
@@ -332,7 +338,7 @@ def test_tts_sample(
     resolved_voice = resolve_voice(
         role=role_key,
         requested_voice=voice,
-        tts_voices=application.settings.tts_voices,
+        tts_voices=_effective_test_tts_voices(application.settings.tts_voices, voice),
         active_pair=application.active_pair,
         lang=eff_lang,
         provider=eff_provider,

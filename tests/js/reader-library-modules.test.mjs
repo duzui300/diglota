@@ -502,16 +502,21 @@ describe('views/library sub-modules', () => {
     } = await import('../../packages/ui/static/js/views/library/starter-presets.js');
     const { hydrateLanguage } = await import('../../packages/ui/static/js/lib/language.js');
 
+    const esPresets = [
+      { id: 'es-a1-cafe', level: 'A1', title: 'Café de mañana', summary: 'Escena corta.', text: 'Esta mañana entré en la panadería.' },
+      { id: 'es-a2-estacion', level: 'A2', title: 'Estación de tren', summary: 'Lectura breve.', text: 'El tren llegó tarde bajo la lluvia.' },
+      { id: 'es-b1-mercado', level: 'B1', title: 'Mercados locales', summary: 'Ensayo corto.', text: 'Los mercados de barrio conectan vecinos.' },
+    ];
     hydrateLanguage({
       active: 'es-en',
       pairs: [
-        { id: 'es-en', base: { code: 'es', name: 'Spanish' }, target: { code: 'en', name: 'English' } },
+        { id: 'es-en', base: { code: 'es', name: 'Spanish', starter_presets: esPresets }, target: { code: 'en', name: 'English' } },
         { id: 'en-es', base: { code: 'en', name: 'English' }, target: { code: 'es', name: 'Spanish' } },
       ],
     });
 
-    assert.equal(isZeroStarterPair(), true);
-    assert.equal(recommendedStarterPairId(), 'en-es');
+    assert.equal(isZeroStarterPair(undefined, { starterPairs: ['en-es'] }), true);
+    assert.equal(recommendedStarterPairId(undefined, { starterPairs: ['en-es'] }), 'en-es');
     const presets = starterPresetsForPair();
     assert.equal(presets.length, 3);
     assert.deepEqual(presets.map((p) => p.level), ['A1', 'A2', 'B1']);
@@ -523,33 +528,53 @@ describe('views/library sub-modules', () => {
     const stripWithCandidate = onboardingStripHtml({ slug: 'alpha' });
     assert.ok(stripWithCandidate.includes('href="#/read/alpha"'));
 
-    const emptyHtml = emptyLibraryHtml({ words: 0, articles: [] });
+    const emptyHtml = emptyLibraryHtml({ words: 0, articles: [], starterPairs: ['en-es'] });
     assert.ok(emptyHtml.includes('data-zero-starter="1"'));
     assert.ok(emptyHtml.includes('data-starter-preset="es-a1-cafe"'));
     assert.ok(emptyHtml.includes('data-starter-level="B1"'));
     assert.ok(emptyHtml.includes('id="empty-connect-ai"'));
     assert.ok(emptyHtml.includes('data-switch-starter-pair="en-es"'));
     assert.ok(!emptyHtml.includes('href="#/library"'));
+    assert.ok(emptyHtml.includes('<span class="meta" style="margin-bottom:6px">'));
+    const presetButtons = emptyHtml.match(/<button[^>]*data-starter-preset=[\s\S]*?<\/button>/g) || [];
+    assert.equal(presetButtons.length, 3);
+    for (const btnHtml of presetButtons) {
+      assert.doesNotMatch(btnHtml, /<div\b/i, 'starter preset <button> must not contain block <div> descendants');
+    }
   });
 
-  it('serves native A1-B1 starter presets for it, pt, ru, and ar without English fallback', async () => {
+  it('serves dynamic backend-provided starter presets for any registered base language without hardcoded maps', async () => {
     const { starterPresetsForPair } = await import('../../packages/ui/static/js/views/library/starter-presets.js');
-    const checks = [
-      { id: 'it-ja', base: { code: 'it', name: 'Italian' }, target: { code: 'ja', name: 'Japanese' }, prefix: 'it-', pattern: /mattina|forno|stazione|treno|mercati/i },
-      { id: 'pt-ko', base: { code: 'pt', name: 'Portuguese' }, target: { code: 'ko', name: 'Korean' }, prefix: 'pt-', pattern: /padaria|elétrico|paragem|mercados/i },
-      { id: 'ru-fr', base: { code: 'ru', name: 'Russian' }, target: { code: 'fr', name: 'French' }, prefix: 'ru-', pattern: /[А-Яа-яЁё]{4,}/ },
-      { id: 'ar-de', base: { code: 'ar', name: 'Arabic' }, target: { code: 'de', name: 'German' }, prefix: 'ar-', pattern: /[\u0621-\u064a]{3,}/ },
-    ];
-    for (const check of checks) {
-      const presets = starterPresetsForPair(check);
-      assert.equal(presets.length, 3, `${check.id} should return 3 native presets`);
-      assert.deepEqual(presets.map((p) => p.level), ['A1', 'A2', 'B1']);
-      for (const preset of presets) {
-        assert.ok(preset.id.startsWith(check.prefix), `${check.id} preset id should start with ${check.prefix}`);
-        assert.ok(!preset.title.includes('→'), `${check.id} preset title must not use English fallback`);
-        assert.match(preset.text, check.pattern, `${check.id} preset text must be written in native base language`);
-      }
-    }
+    const backendPresets = {
+      it: [
+        { id: 'it-a1', level: 'A1', title: 'Il forno', summary: 'Breve.', text: 'La mattina al forno.' },
+        { id: 'it-a2', level: 'A2', title: 'La stazione', summary: 'Breve.', text: 'Il treno arriva in stazione.' },
+        { id: 'it-b1', level: 'B1', title: 'I mercati', summary: 'Breve.', text: 'I mercati rionali del quartiere.' },
+      ],
+      pl: [
+        { id: 'pl-a1', level: 'A1', title: 'Poranna kawa', summary: 'Krótki tekst.', text: 'Rano piję ciepłą kawę.' },
+      ],
+    };
+    const itPresets = starterPresetsForPair(
+      { id: 'it-ja', base: { code: 'it', name: 'Italian' }, target: { code: 'ja', name: 'Japanese' } },
+      { starterPresets: backendPresets },
+    );
+    assert.equal(itPresets.length, 3);
+    assert.deepEqual(itPresets.map((p) => p.level), ['A1', 'A2', 'B1']);
+
+    const plPresets = starterPresetsForPair(
+      { id: 'pl-en', base: { code: 'pl', name: 'Polish' }, target: { code: 'en', name: 'English' } },
+      { starterPresets: backendPresets },
+    );
+    assert.equal(plPresets.length, 1);
+    assert.equal(plPresets[0].id, 'pl-a1');
+
+    const fallbackPresets = starterPresetsForPair(
+      { id: 'xx-yy', base: { code: 'xx', name: 'Unknown' }, target: { code: 'yy', name: 'Target' } },
+      { starterPresets: {} },
+    );
+    assert.equal(fallbackPresets.length, 3);
+    assert.equal(fallbackPresets[0].id, 'xx-a1-morning');
   });
 
   it('renders shared vocab and reading progress bars consistently across articleCard and featuredLessonHtml', async () => {
@@ -579,14 +604,16 @@ describe('views/library sub-modules', () => {
     };
 
     const startedCard = articleCard(startedArticle);
-    assert.ok(startedCard.includes('<div class="bar thin band-comfort" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"'));
-    assert.ok(startedCard.includes('aria-label="Spanish vocabulary known for Café &amp; Rain"'));
-    assert.ok(startedCard.includes('title="105% of the Spanish words in this article are already in your deck"'));
-    assert.ok(startedCard.includes('<i style="width:100%" aria-hidden="true"></i></div>'));
-    assert.ok(startedCard.includes('<div class="bar thin" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" aria-label="Reading progress for Café &amp; Rain" title="Where you left off"><i style="width:42%" aria-hidden="true"></i></div>'));
+    assert.ok(!startedCard.includes('role="progressbar"'), 'articleCard link must not nest role="progressbar"');
+    assert.ok(startedCard.includes('<div class="bar thin band-comfort" aria-hidden="true" title="105% of the Spanish words in this article are already in your deck"><i style="width:100%" aria-hidden="true"></i></div>'));
+    assert.ok(startedCard.includes('<div class="bar thin" aria-hidden="true" title="Where you left off"><i style="width:42%" aria-hidden="true"></i></div><span class="sr-only">Reading progress: 42%</span>'));
+    assert.ok(startedCard.includes('105% of Spanish known'));
 
     const startedFeatured = featuredLessonHtml(startedArticle, false);
-    assert.ok(startedFeatured.includes('<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" aria-label="Reading progress for Café &amp; Rain" title="Where you left off"><i style="width:42%" aria-hidden="true"></i></span>'));
+    const coverLink = startedFeatured.match(/<a class="cover"[\s\S]*?<\/a>/)?.[0] || '';
+    assert.ok(coverLink.length > 0);
+    assert.ok(!coverLink.includes('role="progressbar"'), 'featuredLessonHtml cover link must not nest role="progressbar"');
+    assert.ok(coverLink.includes('<span class="bar" aria-hidden="true" title="Where you left off"><i style="width:42%" aria-hidden="true"></i></span><span class="sr-only">Reading progress: 42%</span>'));
     assert.ok(startedFeatured.includes('<span class="bar band-comfort" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" aria-label="Spanish vocabulary known for Café &amp; Rain" title="Comfortable read for your deck."><i style="width:100%" aria-hidden="true"></i></span>'));
 
     const completedArticle = {
@@ -603,12 +630,12 @@ describe('views/library sub-modules', () => {
     const completedCard = articleCard(completedArticle);
     assert.ok(completedCard.includes('<span class="complete-tick">Read</span>'));
     assert.ok(completedCard.includes('class="bar thin band-stretch"'));
-    assert.ok(!completedCard.includes('Reading progress for'));
+    assert.ok(!completedCard.includes('Reading progress:'));
 
     const completedFeatured = featuredLessonHtml(completedArticle, true);
     assert.ok(completedFeatured.includes('<span class="complete-tick">Read</span>'));
     assert.ok(completedFeatured.includes('class="bar band-stretch"'));
-    assert.ok(!completedFeatured.includes('Reading progress for'));
+    assert.ok(!completedFeatured.includes('Reading progress:'));
 
     const zeroDeckArticle = {
       slug: 'zero-deck-story',
@@ -623,5 +650,70 @@ describe('views/library sub-modules', () => {
 
     const zeroDeckFeatured = featuredLessonHtml(zeroDeckArticle, false);
     assert.ok(!zeroDeckFeatured.includes('role="progressbar"'));
+  });
+
+  it('preserves focus on empty-library starter preset and no-AI fallback buttons across background refreshes', async () => {
+    const {
+      captureLibraryFocus,
+      restoreLibraryFocus,
+    } = await import('../../packages/ui/static/js/views/library/focus.js');
+
+    const origDoc = globalThis.document;
+    const mkBtn = (dataset = {}, attrs = {}) => {
+      const btn = {
+        id: '',
+        dataset,
+        isConnected: true,
+        focusedCount: 0,
+        focus() { this.focusedCount += 1; },
+        hasAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name); },
+        getAttribute(name) { return attrs[name] ?? null; },
+        closest() { return null; },
+      };
+      return btn;
+    };
+
+    const presetA = mkBtn({ starterPreset: 'en-a1-cafe' });
+    const presetB = mkBtn({ starterPreset: 'en-a2-train' });
+    const shareFallback = mkBtn({ emptyShareFallback: '1' }, { 'data-empty-share-fallback': '1' });
+    const switchPair = mkBtn({ switchStarterPair: 'en-es' });
+    const heading = mkBtn();
+    const allButtons = [presetA, presetB, shareFallback, switchPair];
+
+    const view = {
+      contains: (el) => allButtons.includes(el) || el === heading,
+      querySelector: (sel) => {
+        if (sel === '[data-empty-share-fallback]') return shareFallback;
+        if (sel === '[data-switch-starter-pair]') return switchPair;
+        if (sel === '.empty h1, .empty h2') return heading;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === '[data-starter-preset]') return [presetA, presetB];
+        if (sel === '[data-switch-starter-pair]') return [switchPair];
+        return [];
+      },
+      focus() {},
+    };
+
+    globalThis.document = {
+      activeElement: null,
+      getElementById: () => null,
+      querySelector: () => null,
+    };
+
+    try {
+      for (const target of [presetB, shareFallback, switchPair]) {
+        globalThis.document.activeElement = target;
+        const saved = captureLibraryFocus(view);
+        assert.ok(saved, 'captureLibraryFocus must capture empty-library action button');
+        const before = target.focusedCount;
+        restoreLibraryFocus(view, saved, null);
+        assert.equal(target.focusedCount, before + 1, 'restoreLibraryFocus must restore focus to button');
+        assert.equal(heading.focusedCount, 0, 'heading must not steal focus on background refresh');
+      }
+    } finally {
+      globalThis.document = origDoc;
+    }
   });
 });

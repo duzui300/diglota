@@ -23,6 +23,7 @@ class ImportBody(BaseModel):
     text: str | None = Field(default=None, max_length=500_000)
     source_url: str | None = Field(default=None, max_length=2048)
     title_hint: str | None = Field(default=None, max_length=400)
+    byline_hint: str | None = Field(default=None, max_length=200)
     level: str | None = Field(default=None, max_length=32)
     ratio: float | None = Field(default=None, ge=0.0, le=1.0)
     weave: str | None = Field(default=None, max_length=64)

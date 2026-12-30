@@ -6,7 +6,7 @@
 - **Preview:** Local engineers and neighborhood groups across Bologna, Turin, and Milan are linking clean energy projects with green parks to lower electricity costs and protect city streets during hot summers.
 - **Language Pair:** en-it
 - **Register:** news
-- **Level:** B2
+- **Level:** B1
 - **Italian:** about 70% (Dense)
 - **Weave:** Mixed, as it reads best
 

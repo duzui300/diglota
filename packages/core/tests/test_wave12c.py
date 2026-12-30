@@ -311,8 +311,8 @@ def test_interrupted_running_job_retryable_reflects_retry_params(tmp_path: Path)
             retryable=True,
             retry_params=None,
         )
-        store.save_job(job_with.to_dict())
-        store.save_job(job_without.to_dict())
+        store.save_job(job_with.to_dict(include_retry_params=True))
+        store.save_job(job_without.to_dict(include_retry_params=True))
 
         mgr = JobManager(workers=1, store=store)
         try:

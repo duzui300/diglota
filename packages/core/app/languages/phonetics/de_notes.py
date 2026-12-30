@@ -29,8 +29,8 @@ def _has_dehnungs_h(word: str) -> bool:
 
 def _sch_sp_st_cue(word: str, _ipa_body: str) -> str:
     if word.startswith(("sp", "st")):
-        return "initial sp/st pronounced /ʃ/"
-    return "sch pronounced /ʃ/" if "sch" in word else "sp/st pronounced /ʃ/"
+        return "de.init_sp_st"
+    return "de.sch" if "sch" in word else "de.sp_st"
 
 
 def _has_rounded_umlaut(word: str, ipa_body: str) -> bool:
@@ -39,22 +39,22 @@ def _has_rounded_umlaut(word: str, ipa_body: str) -> bool:
 
 _DE_SOUND_GROUPS: tuple[RuleGroup, ...] = (
     (
-        (lambda _w, ipa: "x" in ipa, "ch pronounced /x/"),
-        (lambda _w, ipa: "ç" in ipa, lambda w, _ipa: "final -ig pronounced /ɪç/" if w.endswith("ig") else "soft ch (/ç/)"),
+        (lambda _w, ipa: "x" in ipa, "de.ch_x"),
+        (lambda _w, ipa: "ç" in ipa, lambda w, _ipa: "de.final_ig" if w.endswith("ig") else "de.soft_ch"),
         (lambda w, ipa: "ʃ" in ipa and ("sch" in w or "sp" in w or "st" in w), _sch_sp_st_cue),
-        (lambda w, ipa: "ts" in ipa and "z" in w, "z pronounced /ts/"),
-        (lambda w, ipa: "ts" in ipa and "tion" in w, lambda _w, ipa: "-tion pronounced /tsjoːn/" if "tsjoːn" in ipa else "-tion pronounced /ts/"),
-        (_has_rounded_umlaut, "rounded umlaut vowel"),
-        (lambda _w, ipa: "ɔʏ" in ipa, "eu/äu pronounced /ɔʏ/"),
-        (lambda w, ipa: "aɪ" in ipa and ("ei" in w or "ai" in w), "ei pronounced /aɪ/"),
-        (lambda w, ipa: "w" in w and "v" in ipa, "w pronounced /v/"),
-        (lambda w, ipa: "v" in w and "f" in ipa, "v pronounced /f/"),
-        (lambda w, _ipa: "ß" in w, "ß pronounced /s/"),
-        (lambda w, _ipa: _has_dehnungs_h(w), "silent h lengthens vowel"),
+        (lambda w, ipa: "ts" in ipa and "z" in w, "de.z_ts"),
+        (lambda w, ipa: "ts" in ipa and "tion" in w, lambda _w, ipa: "de.tion_full" if "tsjoːn" in ipa else "de.tion_ts"),
+        (_has_rounded_umlaut, "de.umlaut"),
+        (lambda _w, ipa: "ɔʏ" in ipa, "de.eu_aeu"),
+        (lambda w, ipa: "aɪ" in ipa and ("ei" in w or "ai" in w), "de.ei_ai"),
+        (lambda w, ipa: "w" in w and "v" in ipa, "de.w_v"),
+        (lambda w, ipa: "v" in w and "f" in ipa, "de.v_f"),
+        (lambda w, _ipa: "ß" in w, "de.eszett"),
+        (lambda w, _ipa: _has_dehnungs_h(w), "de.silent_h"),
     ),
     (
-        (lambda w, ipa: len(w) >= 2 and w[-1] in ("b", "d", "g") and ipa[-1:] in ("p", "t", "k"), "final consonant devoiced"),
-        (lambda w, ipa: w.endswith("er") and ipa.endswith("ɐ"), "final -er vocalized /ɐ/"),
+        (lambda w, ipa: len(w) >= 2 and w[-1] in ("b", "d", "g") and ipa[-1:] in ("p", "t", "k"), "de.final_devoiced"),
+        (lambda w, ipa: w.endswith("er") and ipa.endswith("ɐ"), "de.final_er"),
     ),
 )
 
@@ -67,7 +67,7 @@ def _stress_cue(word: str, ipa_body: str) -> str | None:
     def _inseparable_prefix_cue(last_ipa: str) -> str | None:
         for pref in DE_INSEPARABLE_PREFIXES:
             if word.startswith(pref) and last_ipa.startswith(DE_INSEPARABLE_PREFIX_IPA[pref] + "ˈ"):
-                return "unstressed prefix; root stress"
+                return "de.unstressed_prefix"
         return None
 
     return ipa_stress_cue(
@@ -85,7 +85,7 @@ def _collect_de_cues(primary: str, ipa_body: str) -> list[str]:
     return cues
 
 
-def german_pronunciation_note(text: str | None) -> str | None:
+def german_pronunciation_note(text: str | None, *, base_code: str = "en") -> str | None:
     """Return a concise (<= 12 words) deterministic German pronunciation cue."""
     return build_ipa_note(
         text,
@@ -93,5 +93,6 @@ def german_pronunciation_note(text: str | None) -> str | None:
         word_re=DE_WORD_RE,
         to_ipa=german_to_ipa,
         collect_cues=_collect_de_cues,
-        fallback=lambda _w, ipa: "long tense vowel" if "ː" in ipa else "short single syllable",
+        fallback=lambda _w, ipa: "de.long_tense" if "ː" in ipa else "de.short_single",
+        base_code=base_code,
     )

@@ -4,7 +4,13 @@ import { runFocusPreservingAction } from '../lib/busy-action.js';
 import { api } from '../lib/api.js';
 import { logError } from '../lib/diag.js';
 import { emitSwitchToPaste } from '../lib/events.js';
-import { canRetryJob, cleanJobTitle, patchActiveJobCard, renderJobCardHtml } from '../lib/job-card.js';
+import {
+  canRetryJob,
+  cleanJobTitle,
+  extractPasteRecoveryContext,
+  patchActiveJobCard,
+  renderJobCardHtml,
+} from '../lib/job-card.js';
 import {
   captureFocusedJobControl,
   reconcileJobCards as reconcileJobCardNodes,
@@ -62,8 +68,8 @@ export {
 const boundJobContainers = new WeakSet();
 const containerIsDetailHost = new WeakMap();
 
-const EMPTY_ACTIVITY_HTML = `<p class="muted small" data-activity-empty="1" style="padding:20px 4px">
-      No active weaves. Lessons you weave in the background will appear here.</p>`;
+const EMPTY_ACTIVITY_HTML = `<li data-activity-empty="1"><p class="muted small" style="padding:20px 4px;margin:0">
+      No active weaves. Lessons you weave in the background will appear here.</p></li>`;
 
 let jobsInitialized = false;
 let activityPreviousFocus = null;
@@ -115,6 +121,7 @@ async function retryJobById(jobId, host = null) {
       text: rp.text || null,
       source_url: rp.source_url || null,
       title_hint: rp.title_hint || null,
+      ...(rp.byline_hint ? { byline_hint: rp.byline_hint } : {}),
       level: rp.level || null,
       ratio: rp.ratio ?? null,
       weave: rp.weave || null,
@@ -129,12 +136,12 @@ async function retryJobById(jobId, host = null) {
 
 function triggerSwitchToPaste(jobId) {
   const job = jobState.get(jobId);
+  const recovery = extractPasteRecoveryContext(job, { jobId });
   closeActivity({ restore: false });
   emitSwitchToPaste({
-    jobId,
+    ...recovery,
     job: job || null,
-    url: job?.retry_params?.url || job?.retry_params?.source_url || '',
-    title: job?.retry_params?.title_hint || cleanJobTitle(job?.title || ''),
+    url: recovery.sourceUrl,
   });
 }
 

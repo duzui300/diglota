@@ -117,6 +117,16 @@ class LanguagePairSummary(BaseModel):
     target: LanguageProfileStub
 
 
+class StarterPresetInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    level: str
+    title: str
+    summary: str
+    text: str
+
+
 class StatusResponse(BaseModel):
     env_file: str | None = None
     corpus_dir: str
@@ -136,12 +146,14 @@ class StatusResponse(BaseModel):
     languages: list[LanguagePairSummary]
     profiles: list[LanguageProfileSummary]
     starter_pairs: list[str] = Field(default_factory=list)
+    starter_presets: dict[str, list[StarterPresetInfo]] = Field(default_factory=dict)
 
 
 class LanguagesResponse(BaseModel):
     active: str
     pairs: list[LanguagePairInfo]
     profiles: list[LanguageProfileInfo]
+    starter_presets: dict[str, list[StarterPresetInfo]] = Field(default_factory=dict)
 
 
 class LLMRoleSettings(BaseModel):

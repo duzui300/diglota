@@ -1,6 +1,9 @@
 import { $, $$ } from './vendor/dom.js';
+import { isAriaDisabled } from './vendor/busy-action.js';
+import { setLangAttr } from './vendor/text-utils.js';
 import { installGlobalErrorHandlers, logError, logWarn } from './vendor/diag.js';
 import { createApiClient } from './vendor/api.js';
+import { normalizePasteRecoveryContext } from './vendor/job-card.js';
 import {
   THEME_LABELS,
   THEME_STORAGE_KEY,
@@ -10,6 +13,7 @@ import {
 } from './vendor/theme.js';
 import {
   ACTIONS,
+  installExtensionDiagnosticsSink,
   isFocusLost,
   isFocusWithin,
   isWeaveReady,
@@ -22,6 +26,9 @@ import { createPopupSubmitController } from './lib/popup-submit.js';
 import { createPopupJobsController } from './lib/popup-jobs.js';
 import { createPopupCaptureController } from './lib/popup-capture.js';
 import { createPopupPairController } from './lib/popup-pair.js';
+import { isSupportedPairForStatus, resolveActiveCodes } from './lib/popup-pair-helpers.js';
+
+export const EDIT_META_DEBOUNCE_MS = 180;
 
 export function createPopupController({
   doc = typeof document !== 'undefined' ? document : null,
@@ -29,15 +36,25 @@ export function createPopupController({
   chromeApi = typeof chrome !== 'undefined' ? chrome : null,
   createApiClientImpl = createApiClient,
   submitImportAndTrackImpl = submitImportAndTrack,
+  editMetaDebounceMs = EDIT_META_DEBOUNCE_MS,
+  setTimeoutImpl = null,
+  clearTimeoutImpl = null,
 } = {}) {
   const query = (sel, root = doc) => (root ? $(sel, root) : null);
   const queryAll = (sel, root = doc) => (root ? $$(sel, root) : []);
+  const scheduleTimeout = typeof setTimeoutImpl === 'function'
+    ? setTimeoutImpl
+    : (typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setTimeout);
+  const cancelTimeout = typeof clearTimeoutImpl === 'function'
+    ? clearTimeoutImpl
+    : (typeof win?.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearTimeout);
 
   const store = createPopupStore();
   const feedback = createPopupFeedback({ doc, store });
+  let isOffline = false;
 
   function isFocusableTarget(el) {
-    if (!el || typeof el.focus !== 'function' || el.disabled || el.hidden) return false;
+    if (!el || typeof el.focus !== 'function' || isAriaDisabled(el) || el.hidden) return false;
     if (el.isConnected === false) return false;
     if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
     return true;
@@ -81,6 +98,8 @@ export function createPopupController({
   async function cycleTheme() {
     const next = nextTheme(store.getTheme());
     applyTheme(next);
+    const label = THEME_LABELS[next] || 'Paper';
+    feedback.announceNow(`Theme changed to ${label}`, { politeness: 'polite' });
     await chromeApi.storage.local.set({ [THEME_STORAGE_KEY]: next });
   }
 
@@ -120,24 +139,106 @@ export function createPopupController({
     moveFocusIfLost,
   });
 
-  function handleSwitchToPaste({ title = '', text = '' } = {}) {
+  let editMetaTimer = null;
+
+  function cancelEditModeMetaUpdate() {
+    if (editMetaTimer !== null) {
+      cancelTimeout(editMetaTimer);
+      editMetaTimer = null;
+    }
+  }
+
+  function flushEditModeMetaUpdate() {
+    if (editMetaTimer === null) return;
+    cancelEditModeMetaUpdate();
+    if (store.getMode() === 'edit') {
+      captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
+    }
+  }
+
+  function scheduleEditModeMetaUpdate() {
+    cancelEditModeMetaUpdate();
+    if (!(editMetaDebounceMs > 0)) {
+      if (store.getMode() === 'edit') {
+        captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
+      }
+      return;
+    }
+    editMetaTimer = scheduleTimeout(() => {
+      editMetaTimer = null;
+      if (store.getMode() === 'edit') {
+        captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
+      }
+    }, editMetaDebounceMs);
+  }
+
+  function setMode(mode) {
+    cancelEditModeMetaUpdate();
+    return captureCtrl.setMode(mode);
+  }
+
+  function handleSubmit() {
+    flushEditModeMetaUpdate();
+    return submitCtrl.handleSubmit();
+  }
+
+  function resolveRecoveryTargetPairId(languagePair) {
+    const clean = String(languagePair || '').trim().toLowerCase();
+    if (!clean) return '';
+    const status = store.getStatus();
+    const { activeBase, activeTarget } = resolveActiveCodes(status);
+    const activePairId = activeBase && activeTarget ? `${activeBase}-${activeTarget}` : '';
+    if (activePairId && clean === activePairId) return '';
+    return isSupportedPairForStatus(status, clean) ? clean : '';
+  }
+
+  function applyRecoveryChoice(recovery) {
+    if (!recovery.level && recovery.ratio === null && !recovery.weave) return;
+    submitCtrl.applyChoicePatch({
+      level: recovery.level,
+      ratio: recovery.ratio,
+      weave: recovery.weave,
+    });
+  }
+
+  function handleSwitchToPaste(payload = {}) {
+    const recovery = normalizePasteRecoveryContext(payload);
+    store.setRecoveryContext(recovery);
+
     const titleInput = query('#clip-title');
-    if (titleInput && title) {
-      titleInput.value = title;
+    if (titleInput) {
+      titleInput.value = recovery.title;
       if (titleInput.dataset) titleInput.dataset.edited = '1';
+      setLangAttr(titleInput, '');
     }
     const clipText = query('#clip-text');
-    if (clipText && text) {
-      clipText.value = text;
+    if (clipText) {
+      clipText.value = recovery.text;
       if (clipText.dataset) clipText.dataset.edited = '1';
+      setLangAttr(clipText, '');
     }
-    captureCtrl.setMode('edit');
+    setMode('edit');
     submitCtrl.updateSubmitEnabled();
     if (clipText && typeof clipText.focus === 'function') {
       clipText.focus();
     }
     const reduced = Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     query('#capture-section')?.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+
+    const targetPairId = resolveRecoveryTargetPairId(recovery.languagePair);
+    if (targetPairId) {
+      Promise.resolve(pairCtrl.handlePairChange(targetPairId, { source: 'recovery' }))
+        .then(() => {
+          if (store.getRecoveryContext()?.jobId === recovery.jobId) {
+            applyRecoveryChoice(recovery);
+          }
+        })
+        .catch((err) => {
+          logWarn('popup', 'Failed to restore language pair during paste recovery', err);
+        });
+    } else {
+      applyRecoveryChoice(recovery);
+    }
   }
 
   function onStatusRefreshed({ initialPreview = null } = {}) {
@@ -184,6 +285,7 @@ export function createPopupController({
   }
 
   function renderOfflineState(discovered) {
+    isOffline = true;
     store.clearConnection();
     const isRefused = discovered?.code === 'origin_refused';
     feedback.setStatusPill({
@@ -213,14 +315,18 @@ export function createPopupController({
       api: createApiClientImpl({ baseUrl: discovered.baseUrl }),
     });
     const status = store.getStatus();
+    const offlinePanel = query('#offline-panel');
+    const wasOffline = isOffline;
+    isOffline = false;
     feedback.setStatusPill({
       online: true,
       text: `${pairCodeFromStatus(status)} · ${status?.mode || 'web'}`,
       title: `Connected to ${store.getBaseUrl()}`,
+      announcement: wasOffline ? `Connected to Diglota (${pairCodeFromStatus(status)}).` : '',
+      politeness: 'polite',
     });
-    const offlinePanel = query('#offline-panel');
     const offlineHadFocus = Boolean(offlinePanel && !offlinePanel.hidden && isFocusWithin(doc, offlinePanel));
-    offlinePanel.hidden = true;
+    if (offlinePanel) offlinePanel.hidden = true;
     feedback.clearAnnouncement('offline-panel');
     feedback.setLlmWarningVisible(!isWeaveReady(status));
     query('#capture-section').hidden = false;
@@ -255,8 +361,8 @@ export function createPopupController({
     return capturePromise.then((captured) => {
       if (seq !== store.getBootSeq()) return;
       store.setCapture(captured);
-      if (captureCtrl.updateSelectionHint(captured)) captureCtrl.setMode('selection');
-      else if (captured?.ok) captureCtrl.setMode('page');
+      if (captureCtrl.updateSelectionHint(captured)) setMode('selection');
+      else if (captured?.ok) setMode('page');
       else captureCtrl.showCaptureError(captured?.reason || 'Cannot capture this page.');
     });
   }
@@ -367,6 +473,9 @@ export function createPopupController({
       .then(() => fn(event))
       .catch((err) => {
         logError('extension-popup', `${action} failed`, err);
+        const detail = String(err?.message || '').trim();
+        const message = detail ? `${action} failed: ${detail}` : `${action} failed.`;
+        feedback.showActionError(message);
       });
   }
 
@@ -381,34 +490,37 @@ export function createPopupController({
     query('#btn-open-library')?.addEventListener('click', runAsync('Open library', () => (
       sendBg({ action: ACTIONS.OPEN_APP, baseUrl: store.getBaseUrl(), hash: '#/library' })
     )));
-    query('#btn-switch-edit')?.addEventListener('click', runAsync('Switch edit mode', () => captureCtrl.setMode('edit')));
-    query('#btn-submit')?.addEventListener('click', runAsync('Submit import', () => submitCtrl.handleSubmit()));
+    query('#btn-switch-edit')?.addEventListener('click', runAsync('Switch edit mode', () => setMode('edit')));
+    query('#btn-submit')?.addEventListener('click', runAsync('Submit import', () => handleSubmit()));
     query('#clip-pair-base')?.addEventListener('change', runAsync('Change base language', () => pairCtrl.handleBaseChange()));
     query('#clip-pair-target')?.addEventListener('change', runAsync('Change target language', () => pairCtrl.handleTargetChange()));
     query('#clip-pair-swap')?.addEventListener('click', runAsync('Swap language pair', () => pairCtrl.handleSwapPair()));
 
     queryAll('[data-mode]', query('#mode-chips')).forEach((btn) => {
       btn.addEventListener('click', runAsync('Switch capture mode', () => {
-        if (!btn.disabled) return captureCtrl.setMode(btn.dataset.mode);
+        if (!isAriaDisabled(btn)) return setMode(btn.dataset.mode);
         return undefined;
       }));
     });
 
     query('#clip-title')?.addEventListener('input', (event) => {
       event.target.dataset.edited = '1';
+      setLangAttr(event.target, '');
       submitCtrl.updateSubmitEnabled();
     });
 
     query('#clip-text')?.addEventListener('input', (event) => {
       event.target.dataset.edited = '1';
       if (store.getMode() === 'edit') {
-        captureCtrl.updateEditModeMeta(query('#clip-text')?.value || '');
+        setLangAttr(event.target, '');
+        scheduleEditModeMetaUpdate();
         submitCtrl.updateSubmitEnabled();
       }
     });
 
     observeHeaderLayout();
     win?.addEventListener?.('unload', () => {
+      cancelEditModeMetaUpdate();
       jobsCtrl.stopPopupPolling();
       headObserver?.disconnect?.();
       headObserver = null;
@@ -422,9 +534,9 @@ export function createPopupController({
     boot,
     bind,
     syncHeaderLayout,
-    handleSubmit: submitCtrl.handleSubmit,
+    handleSubmit,
     cycleTheme,
-    setMode: captureCtrl.setMode,
+    setMode,
     renderPairSelector: pairCtrl.renderPairSelector,
     handleBaseChange: pairCtrl.handleBaseChange,
     handleTargetChange: pairCtrl.handleTargetChange,
@@ -438,6 +550,7 @@ export function createPopupController({
 }
 
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome?.runtime?.sendMessage) {
+  installExtensionDiagnosticsSink(chrome);
   installGlobalErrorHandlers('extension-popup');
   const controller = createPopupController();
   controller.bind();

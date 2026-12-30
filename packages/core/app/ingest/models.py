@@ -258,6 +258,7 @@ class TextSource:
     text: str = ""
     source_url: str | None = None
     title_hint: str | None = None
+    byline_hint: str | None = None
 
 
 ImportSource = UrlSource | HtmlSource | TextSource

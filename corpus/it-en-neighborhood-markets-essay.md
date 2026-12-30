@@ -6,7 +6,7 @@
 - **Preview:** Anche nell'era delle consegne immediate dal telefono, i mercati di quartiere continuano a offrire frutta di stagione, consigli sinceri e fiducia quotidiana nella vita di comunità.
 - **Language Pair:** it-en
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **English:** about 88% (Immersion)
 - **Weave:** Mixed, as it reads best
 

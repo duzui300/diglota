@@ -55,6 +55,8 @@ class LexiconMorphologyRules:
     non_verb_tail_pairs: tuple[StemTailPair, ...] = ()
     noun_guard: NounInflectionGuard | None = None
     verb_guard: VerbInflectionGuard | None = None
+    verbal_pos: tuple[str, ...] = ("verb",)
+    strict_non_verb_stem: bool = False
 
 
 DEFAULT_LATIN_PLURAL_RULES: tuple[PluralRule, ...] = (
@@ -65,6 +67,9 @@ DEFAULT_LATIN_PLURAL_RULES: tuple[PluralRule, ...] = (
 DEFAULT_LATIN_NON_VERB_TAIL_PAIRS: tuple[StemTailPair, ...] = (
     StemTailPair(head_tail="z", form_tail="c", prefix_match=True),
     StemTailPair(head_tail="l", form_tail="ux", prefix_match=False),
+    StemTailPair(head_tail="l", form_tail="is", prefix_match=False),
+    StemTailPair(head_tail="ao", form_tail="oes", prefix_match=False),
+    StemTailPair(head_tail="ao", form_tail="aes", prefix_match=False),
     StemTailPair(head_tail="y", form_tail="ies", prefix_match=False),
     StemTailPair(head_tail="f", form_tail="v", prefix_match=True),
 )

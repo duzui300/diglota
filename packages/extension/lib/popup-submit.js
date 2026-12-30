@@ -63,7 +63,7 @@ export function createPopupSubmitController({
     } else if (mode === 'selection') {
       hasContent = Boolean(inspect?.ok && capture?.selectionText);
     } else {
-      hasContent = Boolean((query('#clip-text')?.value || '').trim().length > 0);
+      hasContent = /\S/.test(query('#clip-text')?.value || '');
     }
     feedback.syncSubmitButton({
       submitting: false,
@@ -147,12 +147,48 @@ export function createPopupSubmitController({
     });
   }
 
+  function applyChoicePatch(patch = {}) {
+    const src = patch && typeof patch === 'object' ? patch : {};
+    const options = store.getOptions();
+    const levels = Array.isArray(options?.levels) ? options.levels : [];
+    const weaves = Array.isArray(options?.weaves) ? options.weaves : [];
+    const minRatio = typeof options?.min_ratio === 'number' ? options.min_ratio : 0.15;
+    const maxRatio = typeof options?.max_ratio === 'number' ? options.max_ratio : 0.75;
+    const nextChoice = store.getChoice();
+    let changed = false;
+
+    const level = typeof src.level === 'string' ? src.level.trim() : '';
+    if (level && (!levels.length || levels.some((item) => item?.code === level))) {
+      nextChoice.level = level;
+      changed = true;
+    }
+    if (typeof src.ratio === 'number' && Number.isFinite(src.ratio)) {
+      nextChoice.ratio = Math.min(maxRatio, Math.max(minRatio, src.ratio));
+      changed = true;
+    }
+    const weave = typeof src.weave === 'string' ? src.weave.trim() : '';
+    if (weave && (!weaves.length || weaves.some((item) => item?.code === weave))) {
+      nextChoice.weave = weave;
+      changed = true;
+    }
+
+    if (changed) {
+      persistChoice(nextChoice);
+      if (options) {
+        renderWeaveSection();
+      }
+    }
+    return store.getChoice();
+  }
+
   function buildSubmitBody() {
     const capture = store.getCapture();
+    const recovery = store.getRecoveryContext();
     const choice = store.getChoice();
     const mode = store.getMode();
+    const rawSourceUrl = mode === 'edit' && recovery ? recovery.sourceUrl : capture?.url;
     const baseFields = {
-      source_url: capSourceUrl(capture?.url),
+      source_url: capSourceUrl(rawSourceUrl),
       title_hint: capTitleHint(query('#clip-title')?.value),
       level: choice.level,
       ratio: choice.ratio,
@@ -186,12 +222,14 @@ export function createPopupSubmitController({
 
     const status = store.getStatus();
     const inspect = store.getInspect();
+    const recovery = store.getRecoveryContext();
+    const titleFallback = (store.getMode() === 'edit' && recovery?.title) || inspect?.title || 'Current page';
     let result;
     try {
       result = await submitImportAndTrackImpl({
         apiClient: api,
         body,
-        titleFallback: inspect?.title || 'Current page',
+        titleFallback,
         activePair: status?.active_pair || status?.language_pair || null,
         baseUrl: store.getBaseUrl(),
         targetLabel: targetLabelFromStatus(status),
@@ -219,6 +257,7 @@ export function createPopupSubmitController({
     }
 
     store.setSubmitting(false);
+    store.clearRecoveryContext();
     feedback.setSubmitQueued();
     moveFocusIfLost(
       feedback.getSubmitButton(),
@@ -236,6 +275,7 @@ export function createPopupSubmitController({
     updateSubmitEnabled,
     renderWeaveSection,
     renderWeaveOptionsError,
+    applyChoicePatch,
     buildSubmitBody,
     handleSubmit,
   };

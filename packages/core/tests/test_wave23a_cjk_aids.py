@@ -31,11 +31,8 @@ def test_verify_cjk_reading_aids_passes_on_all_18_rebuilt_databases() -> None:
 
 
 def test_rebuilt_ja_and_zh_dbs_have_complete_readings_and_exclude_kana_only() -> None:
-    lexicons_dir = ROOT / "lexicons"
-    ja_dbs = sorted(lexicons_dir.glob("*-ja.db"))
-    zh_dbs = sorted(lexicons_dir.glob("*-zh.db"))
-    assert len(ja_dbs) == 10
-    assert len(zh_dbs) == 10
+    pivot_path = ROOT / "lexicons" / "pivot.db"
+    assert pivot_path.is_file()
 
     expected_ja_readings = {
         "上": "うえ",
@@ -53,52 +50,49 @@ def test_rebuilt_ja_and_zh_dbs_have_complete_readings_and_exclude_kana_only() ->
         "夕方頃": "ゆうがたごろ",
     }
 
-    for db in ja_dbs:
-        with sqlite3.connect(str(db)) as conn:
-            rows = conn.execute("SELECT term, reading FROM entries").fetchall()
-        reading_by_term = {t: r for t, r in rows}
-        missing_kanji = [t for t, r in rows if _KANJI_RE.search(t) and not r]
-        kana_only_forced = [t for t, r in rows if not _KANJI_RE.search(t) and r]
-        assert missing_kanji == [], f"{db.name} missing kanji reading: {missing_kanji[:5]}"
-        assert kana_only_forced == [], f"{db.name} forced reading on kana-only terms: {kana_only_forced[:5]}"
-        for term, expected in expected_ja_readings.items():
-            if term in reading_by_term:
-                assert reading_by_term[term] == expected, (
-                    f"{db.name} has wrong reading for {term}: {reading_by_term[term]!r} != {expected!r}"
-                )
-        # Ensure common standalone kanji terms are present in en-ja.db with exact whole-word readings
-        if db.name == "en-ja.db":
-            for term in ("上", "下", "熱", "二"):
-                assert reading_by_term.get(term) == expected_ja_readings[term]
+    with sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True) as conn:
+        ja_rows = conn.execute("SELECT term, reading FROM terms_ja").fetchall()
+        ja_rows.extend(
+            conn.execute(
+                "SELECT term, reading FROM pair_overrides WHERE pair_id LIKE '%-ja'"
+            ).fetchall()
+        )
+        zh_rows = conn.execute("SELECT term, reading FROM terms_zh").fetchall()
 
-    for db in zh_dbs:
-        with sqlite3.connect(str(db)) as conn:
-            rows = conn.execute("SELECT term, reading FROM entries").fetchall()
-        missing_hanzi = [t for t, r in rows if _KANJI_RE.search(t) and not r]
-        assert missing_hanzi == [], f"{db.name} missing hanzi reading: {missing_hanzi[:5]}"
+    reading_by_term = {t: r for t, r in ja_rows}
+    missing_kanji = [t for t, r in ja_rows if _KANJI_RE.search(t) and not r]
+    kana_only_forced = [t for t, r in ja_rows if not _KANJI_RE.search(t) and r]
+    assert missing_kanji == [], f"pivot.db(ja) missing kanji reading: {missing_kanji[:5]}"
+    assert kana_only_forced == [], f"pivot.db(ja) forced reading on kana-only terms: {kana_only_forced[:5]}"
+    for term, expected in expected_ja_readings.items():
+        if term in reading_by_term:
+            assert reading_by_term[term] == expected, (
+                f"pivot.db(ja) has wrong reading for {term}: {reading_by_term[term]!r} != {expected!r}"
+            )
+    for term in ("上", "下", "熱", "二"):
+        assert reading_by_term.get(term) == expected_ja_readings[term]
+
+    missing_hanzi = [t for t, r in zh_rows if _KANJI_RE.search(t) and not r]
+    assert missing_hanzi == [], f"pivot.db(zh) missing hanzi reading: {missing_hanzi[:5]}"
 
 
 def test_rebuilt_ko_dbs_share_hanja_and_exclude_native_korean() -> None:
-    lexicons_dir = ROOT / "lexicons"
-    ko_dbs = sorted(lexicons_dir.glob("*-ko.db"))
-    assert len(ko_dbs) == 10
+    pivot_path = ROOT / "lexicons" / "pivot.db"
+    assert pivot_path.is_file()
 
-    for db in ko_dbs:
-        with sqlite3.connect(str(db)) as conn:
-            rows = conn.execute("SELECT term, lemma, hanja FROM entries").fetchall()
-        hanja_map = {t: h for t, _l, h in rows if h}
-        assert len(hanja_map) >= 250, f"{db.name} has too few hanja entries: {len(hanja_map)}"
-        # Shared Sino-Korean propagation check across all 6 *-ko.db files
-        assert hanja_map.get("시간") == "時間"
-        assert hanja_map.get("도서관") == "圖書館"
-        assert hanja_map.get("해안") == "海岸"
-        # Native Korean words must not be assigned forced hanja
-        native_leaks = [
-            (term, hanja)
-            for term, lemma, hanja in rows
-            if hanja and (term in KOREAN_NATIVE_TERMS or lemma in KOREAN_NATIVE_TERMS)
-        ]
-        assert native_leaks == [], f"{db.name} assigned hanja to native Korean terms: {native_leaks[:5]}"
+    with sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True) as conn:
+        rows = conn.execute("SELECT term, lemma, hanja FROM terms_ko").fetchall()
+    hanja_map = {t: h for t, _l, h in rows if h}
+    assert len(hanja_map) >= 250, f"pivot.db(ko) has too few hanja entries: {len(hanja_map)}"
+    assert hanja_map.get("시간") == "時間"
+    assert hanja_map.get("도서관") == "圖書館"
+    assert hanja_map.get("해안") == "海岸"
+    native_leaks = [
+        (term, hanja)
+        for term, lemma, hanja in rows
+        if hanja and (term in KOREAN_NATIVE_TERMS or lemma in KOREAN_NATIVE_TERMS)
+    ]
+    assert native_leaks == [], f"pivot.db(ko) assigned hanja to native Korean terms: {native_leaks[:5]}"
 
 
 def test_resolve_reading_aids_derives_ja_ko_hanja_and_skips_native() -> None:
@@ -273,38 +267,52 @@ def test_glossary_absorb_article_preserves_hanja_on_ja_ko_starter_lessons() -> N
 
 
 def test_rebuilt_dbs_fix_ko_ja_fullwidth_hada_hanja_zh_de_and_fr_suis() -> None:
-    lexicons_dir = ROOT / "lexicons"
+    from app.lexicon import LexiconManager
 
-    # 1. ko-ja.db has none of the 8 corrupted fullwidth headwords and has all split entries
-    with sqlite3.connect(str(lexicons_dir / "ko-ja.db")) as conn:
-        ko_ja_terms = {r[0] for r in conn.execute("SELECT term FROM entries").fetchall()}
+    lexicons_dir = ROOT / "lexicons"
+    pivot_path = lexicons_dir / "pivot.db"
+
+    # 1. ko-ja has none of the 8 corrupted fullwidth headwords and has all split entries
+    with sqlite3.connect(f"file:{pivot_path}?mode=ro", uri=True) as conn:
+        ko_ja_terms = {
+            r[0]
+            for r in conn.execute(
+                "SELECT term FROM pair_overrides WHERE pair_id = 'ko-ja'"
+            ).fetchall()
+        } | {r[0] for r in conn.execute("SELECT term FROM terms_ja").fetchall()}
+        en_ko_hanja = dict(conn.execute("SELECT term, hanja FROM terms_ko").fetchall())
+        ja_ko_hanja = dict(
+            conn.execute(
+                "SELECT term, hanja FROM pair_overrides WHERE pair_id = 'ja-ko'"
+            ).fetchall()
+        )
+        zh_de_rows = conn.execute(
+            "SELECT term, pos, reading FROM terms_zh WHERE term = '地'"
+        ).fetchall()
+
     for bad in ("少なくて；書いて", "時；詩", "時が；詩が", "注いで；従って", "目；雪", "個；犬", "閉じて；巻いて", "ミンス（人名）"):
         assert bad not in ko_ja_terms
     for good in ("少なくて", "書いて", "時", "詩", "時が", "詩が", "注いで", "従って", "目", "雪", "個", "犬", "閉じて", "巻いて", "ミンス"):
         assert good in ko_ja_terms
 
-    # 2. Recoverable Sino-Korean -하다 verbs carry Hanja in en-ko.db and ja-ko.db
-    with sqlite3.connect(str(lexicons_dir / "en-ko.db")) as conn:
-        en_ko_hanja = dict(conn.execute("SELECT term, hanja FROM entries").fetchall())
+    # 2. Recoverable Sino-Korean -하다 verbs carry Hanja in terms_ko and ja-ko overrides
     assert en_ko_hanja.get("도착하다") == "到着"
     assert en_ko_hanja.get("시작하다") == "始作"
     assert en_ko_hanja.get("사용하다") == "使用"
     assert en_ko_hanja.get("계속하다") == "繼續"
-
-    with sqlite3.connect(str(lexicons_dir / "ja-ko.db")) as conn:
-        ja_ko_hanja = dict(conn.execute("SELECT term, hanja FROM entries").fetchall())
     assert ja_ko_hanja.get("시작했다") == "始作"
     assert ja_ko_hanja.get("기록하는") == "記錄"
 
-    # 3. Chinese particle 地 carries reading 'de' in all *-zh.db files where present
-    for db in sorted(lexicons_dir.glob("*-zh.db")):
-        with sqlite3.connect(str(db)) as conn:
-            for _term, pos, reading in conn.execute("SELECT term, pos, reading FROM entries WHERE term = '地'"):
-                if pos == "part":
-                    assert reading == "de", f"{db.name}: expected 地(part) -> 'de', got {reading!r}"
+    # 3. Chinese particle 地 carries reading 'de' in terms_zh
+    for _term, pos, reading in zh_de_rows:
+        if pos == "part":
+            assert reading == "de", f"pivot.db(zh): expected 地(part) -> 'de', got {reading!r}"
 
-    # 4. fr-en.db maps 'i follow' to 'suivre' rather than 'être'
-    with sqlite3.connect(str(lexicons_dir / "fr-en.db")) as conn:
-        row = conn.execute("SELECT gloss FROM entries WHERE term = 'i follow'").fetchone()
-    assert row is not None and row[0] == "suivre"
+    # 4. fr-en maps 'i follow' to 'suivre' rather than 'être'
+    mgr = LexiconManager(lexicons_dir)
+    try:
+        hit = mgr.lookup("i follow", pair=get_pair_or_default("fr-en"))
+        assert hit is not None and hit.gloss == "suivre"
+    finally:
+        mgr.close()
 

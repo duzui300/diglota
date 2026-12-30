@@ -31,7 +31,14 @@ from .segmenters import (
     SameScriptHMMSegmenter,
     viterbi_decode,
 )
-from .stemmer import apply_stem_rules
+from .stemmer import apply_compiled_stem_rules
+from .stemmer_compiler import (
+    CompiledStemRules,
+    SuffixFamilyIndex,
+    build_suffix_family_index,
+    compile_stem_rules,
+    match_suffix_families,
+)
 from .text import (
     _KANJI_CHAR_RE,
     _build_abbrev_re,
@@ -113,6 +120,7 @@ class LanguageProfile:
     stopwords: frozenset[str] = frozenset()
     function_words: frozenset[str] = frozenset()
     derived_suffixes: tuple[str, ...] = ()
+    derived_suffix_families: tuple[tuple[str, ...], ...] = ()
     hmm_words: frozenset[str] = frozenset()
     hmm_suffixes: tuple[str, ...] = ()
     hmm_proclitics: tuple[str, ...] = ()
@@ -127,54 +135,72 @@ class LanguageProfile:
 
     tts_locales: tuple[str, ...] = ()
     tts_rate: float = 1.0
+    kokoro_default_voice: str = ""
+    kokoro_voice_prefixes: tuple[str, ...] = ()
+    tts_sample_sentence: str = ""
     reading_aids: tuple[ReadingAid, ...] = ()
     explain_headings: tuple[str, str, str] = ("Means", "Grammar", "Watch out")
     byline_prefix: str = "By "
     fallback_vocab_example: str = "Search the lesson for **{term}** and read it in place."
 
-    # Optional pluggable callables for language-specific NLP.
+    detect_strong_words: frozenset[str] = frozenset()
+    detect_common_words: frozenset[str] = frozenset()
+    detect_elision_prefixes: frozenset[str] = frozenset()
+    detect_diacritic_weights: dict[str, float] = field(default_factory=dict, repr=False, compare=False)
+    detect_exclude_chars: frozenset[str] = frozenset()
+    starter_presets: tuple[dict[str, str], ...] = field(default=(), repr=False, compare=False)
     stemmer: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
     tokenizer: Callable[[str], list[str]] | None = field(default=None, repr=False, compare=False)
     folder: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
-
-    # Compiled regexes & pre-folded sets cached at construction.
+    ipa_transcriber: Callable[[str | None], str | None] | None = field(default=None, repr=False, compare=False)
+    pronunciation_noter: Callable[..., str | None] | None = field(default=None, repr=False, compare=False)
     _word_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _sentence_end_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _sentence_boundary_re: re.Pattern[str] = field(init=False, repr=False, compare=False)
     _abbrev_re: re.Pattern[str] | None = field(init=False, repr=False, compare=False)
     _folded_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
     _folded_function_words: frozenset[str] = field(init=False, repr=False, compare=False)
+    _folded_derived_suffix_families: tuple[tuple[str, ...], ...] = field(init=False, repr=False, compare=False)
+    _compiled_stem_rules: CompiledStemRules = field(init=False, repr=False, compare=False)
+    _suffix_family_index: SuffixFamilyIndex = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.lexicon_rules is None:
             default_rules = DEFAULT_LATIN_LEXICON_RULES if self.script == "latin" else EMPTY_LEXICON_RULES
             object.__setattr__(self, "lexicon_rules", default_rules)
+        if self.derived_suffix_families and not self.derived_suffixes:
+            flat_suffixes = tuple(
+                dict.fromkeys(variant for family in self.derived_suffix_families for variant in family if variant)
+            )
+            object.__setattr__(self, "derived_suffixes", flat_suffixes)
+        elif self.derived_suffixes and not self.derived_suffix_families:
+            families = tuple((suffix,) for suffix in self.derived_suffixes if suffix)
+            object.__setattr__(self, "derived_suffix_families", families)
         object.__setattr__(self, "_word_re", re.compile(self.word_pattern))
         object.__setattr__(self, "_sentence_end_re", re.compile(self.sentence_end_pattern))
         object.__setattr__(self, "_sentence_boundary_re", _compile_sentence_boundary_re((self.sentence_end_pattern,)))
         object.__setattr__(self, "_abbrev_re", _build_abbrev_re(self.abbreviations))
         object.__setattr__(self, "_folded_stopwords", frozenset(self.fold(w) for w in self.stopwords if w))
         object.__setattr__(self, "_folded_function_words", frozenset(self.fold(w) for w in self.function_words if w))
+        folded_families = tuple(
+            folded_family
+            for family in self.derived_suffix_families
+            if (folded_family := tuple(dict.fromkeys(self.fold(v) for v in family if self.fold(v))))
+        )
+        object.__setattr__(self, "_folded_derived_suffix_families", folded_families)
+        object.__setattr__(self, "_compiled_stem_rules", compile_stem_rules(self.stem_rules, self))
+        object.__setattr__(self, "_suffix_family_index", build_suffix_family_index(folded_families))
 
     @property
-    def word_re(self) -> re.Pattern[str]:
-        return self._word_re
-
+    def word_re(self) -> re.Pattern[str]: return self._word_re
     @property
-    def sentence_end_re(self) -> re.Pattern[str]:
-        return self._sentence_end_re
-
+    def sentence_end_re(self) -> re.Pattern[str]: return self._sentence_end_re
     @property
-    def abbrev_re(self) -> re.Pattern[str] | None:
-        return self._abbrev_re
-
+    def abbrev_re(self) -> re.Pattern[str] | None: return self._abbrev_re
     @property
-    def folded_stopwords(self) -> frozenset[str]:
-        return self._folded_stopwords
-
+    def folded_stopwords(self) -> frozenset[str]: return self._folded_stopwords
     @property
-    def folded_function_words(self) -> frozenset[str]:
-        return self._folded_function_words
+    def folded_function_words(self) -> frozenset[str]: return self._folded_function_words
 
     def fold(self, text: str) -> str:
         if self.folder is not None:
@@ -233,7 +259,7 @@ class LanguageProfile:
     def stem(self, word: str) -> str:
         if self.stemmer is not None:
             return self.stemmer(word)
-        return apply_stem_rules(word, self.stem_rules, self)
+        return apply_compiled_stem_rules(word, self._compiled_stem_rules)
 
     def is_stopword(self, word: str) -> bool:
         return self.fold(word) in self._folded_stopwords
@@ -246,16 +272,9 @@ class LanguageProfile:
             return False
         return word[:1].isupper() and not at_sentence_start
 
-    def _has_derived_suffix(self, word: str, suffix: str) -> bool:
-        cands: list[str] = [suffix]
-        if self.script == "latin":
-            cands.extend(suffix + e for e in (("e", "en", "er", "es", "em", "s") if self.code == "de" else ("s", "es")))
-            if self.code in ("es", "fr", "it", "pt") and suffix[-1] in ("o", "a"):
-                alt = suffix[:-1] + ("a" if suffix[-1] == "o" else "o")
-                cands.extend((alt, alt + "s"))
-            elif self.code == "es" and suffix == "ador":
-                cands.extend((suffix + "a", suffix + "as"))
-        return any(word.endswith(c) and len(word) - len(c) >= self.min_stem_length for c in cands)
+    def _matched_suffix_families(self, word: str) -> frozenset[int]:
+        """Return indices of the longest-matching derived suffix families for ``word``."""
+        return match_suffix_families(word, self._suffix_family_index, self.min_stem_length)
 
     def is_inflection(self, form: str, term: str) -> bool:
         """Whether ``form`` is likely an inflection of ``term`` rather than a derivation."""
@@ -268,7 +287,7 @@ class LanguageProfile:
         irregulars = (self.stem_rules or {}).get("irregulars")
         if isinstance(irregulars, dict) and irregulars.get(f) == self.stem(raw_t):
             return True
-        return not any(self._has_derived_suffix(f, s) != self._has_derived_suffix(t, s) for s in self.derived_suffixes)
+        return self._matched_suffix_families(f) == self._matched_suffix_families(t)
 
     def count_units(self, text: str) -> int:
         """Count lexical units (words for spaced scripts, tokens or 2-char chunks for CJK)."""

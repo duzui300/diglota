@@ -6,7 +6,7 @@
 - **Preview:** Even in an era of instant phone deliveries, open-air neighborhood markets endure because they sustain daily trust, seasonal knowledge, and community life across Italian cities.
 - **Language Pair:** en-it
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Italian:** about 88% (Immersion)
 - **Weave:** Mixed, as it reads best
 

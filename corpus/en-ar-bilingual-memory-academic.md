@@ -7,7 +7,7 @@
 - **Language Pair:** en-ar
 - **Register:** academic
 - **Level:** C1
-- **Arabic:** about 85% (Immersion)
+- **Arabic:** about 89% (Immersion)
 - **Weave:** Mixed, as it reads best
 
 # How Contextual Reading Builds Bilingual Memory

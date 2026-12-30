@@ -6,7 +6,7 @@
 - **Preview:** Even when any book can be downloaded in seconds, small neighborhood libraries remain vital urban spaces for shared silence, deep reading, and community focus across generations.
 - **Language Pair:** en-ru
 - **Register:** essay
-- **Level:** B1
+- **Level:** B2
 - **Russian:** about 85% (Immersion)
 - **Weave:** Mixed, as it reads best
 

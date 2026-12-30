@@ -84,6 +84,12 @@ export async function streamSelectionExplain(text, anchor, options = {}) {
     url: '/api/explain/stream',
     body: reqBody,
     anchor,
+    diagScope: 'selection-explain',
+    diagMessage: 'Selection grammar explanation stream failed',
+    diagMeta: {
+      ...(slug ? { slug } : {}),
+      ...(pairId ? { pair: pairId } : {}),
+    },
     onFrame(acc) {
       if (!rendered) {
         rendered = true;
@@ -131,6 +137,13 @@ export async function streamSelectionTranslate(text, target, anchor, pair = null
     url: '/api/translate/stream',
     body: reqBody,
     anchor,
+    diagScope: 'selection-translate',
+    diagMessage: 'Selection translation stream failed',
+    diagMeta: {
+      ...(resolvedSlug ? { slug: resolvedSlug } : {}),
+      ...(pairId ? { pair: pairId } : {}),
+      target,
+    },
     onFrame(acc) {
       if (!rendered) {
         rendered = true;

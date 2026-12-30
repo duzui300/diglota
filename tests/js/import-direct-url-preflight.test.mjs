@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { hydrateLanguage } from '../../packages/ui/static/js/lib/language.js';
+import { emitSwitchToPaste } from '../../packages/ui/static/js/lib/events.js';
 import { MAX_TEXT_CHARS } from '../../packages/ui/static/js/lib/import-view-models.js';
 import { openImport } from '../../packages/ui/static/js/modals/import-modal.js';
 
@@ -100,6 +101,7 @@ function createDirectUrlHarness({ inspectHandler, onImport } = {}) {
 
   let switchBtn = null;
   let dupLink = null;
+  let pasteErrorBtn = null;
   const linkHost = makeNode('div', { id: 'import-link-preflight' });
   Object.defineProperty(linkHost, 'innerHTML', {
     get() { return this._html || ''; },
@@ -108,11 +110,13 @@ function createDirectUrlHarness({ inspectHandler, onImport } = {}) {
       const switchMatch = this._html.match(/data-preflight-switch-pair="([^"]+)"/);
       switchBtn = switchMatch ? makeNode('button', { dataset: { preflightSwitchPair: switchMatch[1] } }) : null;
       dupLink = this._html.includes('data-import-open-duplicate') ? makeNode('a') : null;
+      pasteErrorBtn = this._html.includes('id="import-preflight-paste"') ? makeNode('button', { id: 'import-preflight-paste' }) : null;
     },
   });
   linkHost.querySelector = (sel) => {
     if (sel === '[data-preflight-switch-pair]') return switchBtn;
     if (sel === '[data-import-open-duplicate]') return dupLink;
+    if (sel === '#import-preflight-paste') return pasteErrorBtn;
     return null;
   };
 
@@ -147,6 +151,13 @@ function createDirectUrlHarness({ inspectHandler, onImport } = {}) {
     '#import-paste-preflight': makeNode('div', { id: 'import-paste-preflight' }),
     '#import-paste-preview-btn': makeNode('button', { id: 'import-paste-preview-btn', textContent: 'Preview text' }),
     '#import-file-error': makeNode('p', { id: 'import-file-error', hidden: true }),
+    '#import-dropzone': makeNode('div', { id: 'import-dropzone' }),
+    '#import-file-input': makeNode('input', { id: 'import-file-input' }),
+    '#import-file-status': makeNode('div', { id: 'import-file-status' }),
+    '#import-chapter-field': makeNode('div', { id: 'import-chapter-field', hidden: true }),
+    '#import-chapter': makeNode('select', { id: 'import-chapter' }),
+    '#import-chapter-preview': makeNode('p', { id: 'import-chapter-preview', hidden: true }),
+    '#import-diglot-callout': makeNode('div', { id: 'import-diglot-callout', hidden: true }),
     '#import-text': makeNode('textarea', { id: 'import-text' }),
     '#import-text-error': makeNode('p', { id: 'import-text-error', hidden: true }),
     '#import-title': makeNode('input', { id: 'import-title' }),
@@ -201,7 +212,20 @@ function createDirectUrlHarness({ inspectHandler, onImport } = {}) {
     if (url === '/api/import/inspect') {
       const parsed = JSON.parse(opts.body);
       inspectBodies.push(parsed);
-      return jsonResp(inspectHandler(parsed, { activePairId, callIndex: inspectBodies.length }));
+      const res = await inspectHandler(parsed, { activePairId, callIndex: inspectBodies.length, signal: opts.signal });
+      if (res && typeof res.ok === 'boolean' && typeof res.text === 'function') return res;
+      return jsonResp(res);
+    }
+    if (url === '/api/import/extract') {
+      return jsonResp({
+        kind: 'txt',
+        is_diglot: false,
+        chapters: [{
+          title: 'Dropped Note',
+          words: 150,
+          text: Array.from({ length: 150 }, (_, i) => `word${i}`).join(' '),
+        }],
+      });
     }
     if (url === '/api/import') {
       const parsed = JSON.parse(opts.body);
@@ -227,11 +251,13 @@ function createDirectUrlHarness({ inspectHandler, onImport } = {}) {
 
   return {
     nodes,
+    ways: { link: wayLink, file: wayFile, paste: wayPaste },
     inspectBodies,
     importBodies,
     pairPosts,
     getSwitchBtn: () => switchBtn,
     getDupLink: () => dupLink,
+    getPasteErrorBtn: () => pasteErrorBtn,
     restore() {
       globalThis.document = prevDoc;
       globalThis.window = prevWin;
@@ -502,6 +528,190 @@ describe('Direct URL weave preflight warning pause and extracted-text reuse', ()
       assert.equal(hOversized.importBodies[0].source_url, null);
     } finally {
       hOversized.restore();
+    }
+  });
+});
+
+describe('Import modal mode-switch preflight cancellation and submit/pair guards', () => {
+  it('aborts in-flight Link preview and unlocks #import-go when switching to Paste or File', async () => {
+    const signals = [];
+    let releaseInspect;
+    const h = createDirectUrlHarness({
+      inspectHandler: (_body, { signal }) => new Promise((resolve, reject) => {
+        signals.push(signal);
+        signal?.addEventListener('abort', () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+        releaseInspect = () => resolve({
+          ok: true, title: 'Slow', words: 300, paragraphs: 3, lang: 'en',
+          source_url: 'https://slow.example/a', plain_text: 'Slow body.', warnings: [], duplicate: null,
+        });
+      }),
+    });
+
+    try {
+      await openImport('', '', { mode: 'link' });
+      h.nodes['#import-url'].value = 'https://slow.example/a';
+
+      const previewPending = h.nodes['#import-preview-btn'].trigger('click');
+      await waitForCondition(() => signals.length === 1);
+      assert.equal(h.nodes['#import-go'].getAttribute('aria-disabled'), 'true');
+
+      // Switch to Paste mode mid-preview
+      await h.ways.paste.trigger('click');
+      assert.equal(signals[0].aborted, true, 'switching mode must abort /api/import/inspect');
+      assert.equal(h.nodes['#import-go'].getAttribute('aria-disabled'), null, '#import-go must unlock immediately');
+      assert.equal(h.nodes['#import-link-preflight'].innerHTML, '');
+      assert.equal(h.nodes['#import-paste-fields'].hidden, false);
+
+      releaseInspect?.();
+      await previewPending;
+      assert.equal(h.nodes['#import-go'].getAttribute('aria-disabled'), null);
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('prevents hidden Link URL POST /api/import and unlocks #import-go when switching modes during submitImport preflight', async () => {
+    const signals = [];
+    let resolveLateInspect;
+    const h = createDirectUrlHarness({
+      inspectHandler: (_body, { signal }) => new Promise((resolve) => {
+        signals.push(signal);
+        resolveLateInspect = () => resolve({
+          ok: true, title: 'Hidden Link', words: 400, paragraphs: 4, lang: 'en',
+          source_url: 'https://slow.example/hidden', plain_text: 'Hidden link text.', warnings: [], duplicate: null,
+        });
+      }),
+    });
+
+    try {
+      await openImport('', '', { mode: 'link' });
+      h.nodes['#import-url'].value = 'https://slow.example/hidden';
+
+      const linkSubmitPromise = h.nodes['#import-go'].trigger('click');
+      await waitForCondition(() => signals.length === 1);
+      assert.equal(h.nodes['#import-go'].getAttribute('aria-disabled'), 'true');
+
+      // Switch to Paste while submitImport awaits runPreflight
+      await h.ways.paste.trigger('click');
+      assert.equal(signals[0].aborted, true);
+      assert.equal(h.nodes['#import-go'].getAttribute('aria-disabled'), null);
+
+      // Even if inspect resolves late, hidden Link URL must NOT be posted
+      resolveLateInspect();
+      await linkSubmitPromise;
+      assert.equal(h.importBodies.length, 0, 'hidden Link URL must never be submitted after mode switch');
+
+      // User can immediately submit Paste content
+      h.nodes['#import-text'].value = 'Pasted article body with enough words to weave cleanly into Spanish.';
+      await h.nodes['#import-go'].trigger('click');
+      assert.equal(h.importBodies.length, 1);
+      assert.equal(h.importBodies[0].url, null);
+      assert.equal(h.importBodies[0].text, 'Pasted article body with enough words to weave cleanly into Spanish.');
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('cancels preflight and resets state on Switch to Paste error button, onSwitchToPaste event, and file drop', async () => {
+    const signals = [];
+    let failFirst = true;
+    const h = createDirectUrlHarness({
+      inspectHandler: (_body, { signal }) => {
+        signals.push(signal);
+        if (failFirst) {
+          failFirst = false;
+          return jsonResp({ detail: 'Blocked by paywall' }, 422);
+        }
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      },
+    });
+
+    try {
+      await openImport('', '', { mode: 'link' });
+      h.nodes['#import-url'].value = 'https://paywall.example/story';
+
+      // 1. Preflight error -> Switch to Paste button clears preflight card and copies URL
+      await h.nodes['#import-preview-btn'].trigger('click');
+      const pasteErrorBtn = h.getPasteErrorBtn();
+      assert.ok(pasteErrorBtn, 'preflight error should render Switch to Paste button');
+      await pasteErrorBtn.trigger('click');
+      assert.equal(h.nodes['#import-paste-fields'].hidden, false);
+      assert.equal(h.nodes['#import-source-url'].value, 'https://paywall.example/story');
+      assert.equal(h.nodes['#import-link-preflight'].innerHTML, '');
+      assert.equal(h.nodes['#import-go'].getAttribute('aria-disabled'), null);
+
+      // 2. Switch back to Link, start slow preview, then fire onSwitchToPaste event
+      await h.ways.link.trigger('click');
+      const pendingEventCheck = h.nodes['#import-preview-btn'].trigger('click');
+      await waitForCondition(() => signals.length === 2);
+      emitSwitchToPaste({ url: 'https://event.example/story', title: 'From Event' });
+      await pendingEventCheck;
+      assert.equal(signals[1].aborted, true, 'onSwitchToPaste must cancel active preflight');
+      assert.equal(h.nodes['#import-paste-fields'].hidden, false);
+      assert.equal(h.nodes['#import-source-url'].value, 'https://event.example/story');
+      assert.equal(h.nodes['#import-go'].getAttribute('aria-disabled'), null);
+
+      // 3. Switch back to Link, start slow preview, then drop a file onto #import-form
+      await h.ways.link.trigger('click');
+      const pendingDropCheck = h.nodes['#import-preview-btn'].trigger('click');
+      await waitForCondition(() => signals.length === 3);
+      await h.nodes['#import-form'].trigger('drop', {
+        dataTransfer: {
+          files: [{
+            name: 'note.txt',
+            async arrayBuffer() { return new Uint8Array([72, 105]).buffer; },
+          }],
+        },
+      });
+      await pendingDropCheck;
+      assert.equal(signals[2].aborted, true, 'file drop must cancel active Link preflight');
+      assert.equal(h.nodes['#import-file-fields'].hidden, false);
+      assert.equal(h.nodes['#import-go'].getAttribute('aria-disabled'), null);
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('does not re-inspect hidden Link URL when switching language pair in File or Paste mode', async () => {
+    const h = createDirectUrlHarness({
+      inspectHandler: () => ({
+        ok: true,
+        title: 'Previewed Link',
+        words: 320,
+        paragraphs: 4,
+        lang: 'en',
+        source_url: 'https://example.com/link',
+        plain_text: 'Previewed link body.',
+        warnings: [],
+        duplicate: null,
+      }),
+    });
+
+    try {
+      await openImport('', '', { mode: 'link' });
+      h.nodes['#import-url'].value = 'https://example.com/link';
+      await h.nodes['#import-preview-btn'].trigger('click');
+      assert.equal(h.inspectBodies.length, 1);
+
+      // Switch to Paste mode, then switch language pair en-es -> fr-es
+      await h.ways.paste.trigger('click');
+      h.nodes['#import-pair-base'].value = 'fr';
+      await h.nodes['#import-pair-base'].trigger('change');
+      await waitForCondition(() => h.nodes['#import-lede'].textContent.includes('French'));
+      assert.deepEqual(h.pairPosts, ['fr-es']);
+      assert.equal(h.inspectBodies.length, 1, 'pair switch in Paste mode must not inspect hidden Link URL');
+    } finally {
+      h.restore();
     }
   });
 });

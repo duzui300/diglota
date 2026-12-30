@@ -7,6 +7,8 @@ from ..morphology import (
     DEFAULT_LATIN_PLURAL_RULES,
     LexiconMorphologyRules,
 )
+from ..phonetics.de import german_to_ipa
+from ..phonetics.de_notes import german_pronunciation_note
 from ..types import LanguageProfile, ReadingAid
 
 DE_ACCENTS = frozenset("äöüßÄÖÜ")
@@ -38,6 +40,36 @@ _DE_IRREGULARS: dict[str, str] = {
     "tragen": "trag", "tragt": "trag", "trug": "trag", "trugen": "trag", "getragen": "trag",
     "bringen": "bring", "brachte": "bring", "brachten": "bring", "gebracht": "bring",
     "denken": "denk", "dachte": "denk", "dachten": "denk", "gedacht": "denk",
+    "verstehen": "versteh", "verstand": "versteh", "verstanden": "versteh",
+    "beginnen": "beginn", "begann": "beginn", "begannen": "beginn", "begonnen": "beginn",
+    "bekommen": "bekomm", "bekam": "bekomm", "bekamen": "bekomm",
+    "beschreiben": "beschreib", "beschrieb": "beschreib", "beschrieben": "beschreib",
+    "besprechen": "besprech", "besprach": "besprech", "besprochen": "besprech",
+    "entscheiden": "entscheid", "entschied": "entscheid", "entschieden": "entscheid",
+    "entstehen": "entsteh", "entstand": "entsteh", "entstanden": "entsteh",
+    "erfahren": "erfahr", "erfuhr": "erfahr",
+    "erhalten": "erhalt", "erhielt": "erhalt",
+    "erkennen": "erkenn", "erkannte": "erkenn", "erkannt": "erkenn",
+    "erscheinen": "erschein", "erschien": "erschein", "erschienen": "erschein",
+    "verbringen": "verbring", "verbrachte": "verbring", "verbracht": "verbring",
+    "vergessen": "vergess", "vergass": "vergess",
+    "verlieren": "verlier", "verlor": "verlier", "verloren": "verlier",
+    "versprechen": "versprech", "versprach": "versprech", "versprochen": "versprech",
+    "empfehlen": "empfehl", "empfahl": "empfehl", "empfohlen": "empfehl",
+    "helfen": "helf", "half": "helf", "hilft": "helf", "geholfen": "helf",
+    "treffen": "treff", "traf": "treff", "trifft": "treff", "getroffen": "treff",
+    "essen": "ess", "ass": "ess", "isst": "ess", "gegessen": "ess",
+    "trinken": "trink", "trank": "trink", "getrunken": "trink",
+    "schlafen": "schlaf", "schlief": "schlaf", "geschlafen": "schlaf",
+    "halten": "halt", "hielt": "halt", "gehalten": "halt",
+    "lassen": "lass", "liess": "lass", "gelassen": "lass",
+    "ziehen": "zieh", "zog": "zieh", "gezogen": "zieh",
+    "schliessen": "schliess", "schloss": "schliess", "geschlossen": "schliess",
+    "bitten": "bitt", "bat": "bitt", "gebeten": "bitt",
+    "liegen": "lieg", "lag": "lieg", "gelegen": "lieg",
+    "sitzen": "sitz", "sass": "sitz", "gesessen": "sitz",
+    "laufen": "lauf", "lief": "lauf", "gelaufen": "lauf",
+    "rufen": "ruf", "rief": "ruf", "gerufen": "ruf",
     "besser": "gut", "beste": "gut", "besten": "gut",
     "hauser": "haus", "hausern": "haus",
     "bucher": "buch", "buchern": "buch",
@@ -52,6 +84,32 @@ _DE_SUFFIXES = (
     "en", "er", "es", "em", "et", "te", "st", "e",
 )
 
+_DE_SEPARABLE_INFIXES: tuple[tuple[str, str], ...] = (
+    ("zusammen", "ge"),
+    ("zuruck", "ge"),
+    ("nach", "ge"),
+    ("auf", "ge"),
+    ("aus", "ge"),
+    ("bei", "ge"),
+    ("ein", "ge"),
+    ("her", "ge"),
+    ("hin", "ge"),
+    ("los", "ge"),
+    ("mit", "ge"),
+    ("vor", "ge"),
+    ("weg", "ge"),
+    ("ab", "ge"),
+    ("an", "ge"),
+    ("zu", "ge"),
+)
+
+_DE_PREFIX_PRESERVE_WORDS = (
+    "gebaude", "gebiet", "geburt", "gedanke", "gedicht", "gefahr", "gefuhl", "gegend",
+    "geheimnis", "gemeinde", "gemuse", "gerat", "gericht", "geruch", "geschaft",
+    "geschenk", "geschichte", "gesetz", "gesicht", "gesprach", "getrank", "gewicht",
+    "gewitter",
+)
+
 _DE_MIN_STEM = 3
 _DE_MIN_WORD_LEN_FOR_SUFFIX = 4
 
@@ -64,6 +122,12 @@ def german_stem(word: str) -> str:
 _DE_STEM_RULES = {
     "normalize": "fold",
     "pre_replacements": [["ß", "ss"]],
+    "prefix_preserve_words": list(_DE_PREFIX_PRESERVE_WORDS),
+    "strip_infixes": [list(pair) for pair in _DE_SEPARABLE_INFIXES],
+    "min_infix_stem": 4,
+    "strip_prefixes": ["ge"],
+    "min_prefix_stem": 4,
+    "prefix_strip_suffixes": ["t"],
     "irregulars": dict(_DE_IRREGULARS),
     "suffixes": list(_DE_SUFFIXES),
     "min_stem": _DE_MIN_STEM,
@@ -71,9 +135,30 @@ _DE_STEM_RULES = {
     "max_len": 0,
 }
 
-_DE_DERIVED_SUFFIXES = (
-    "ung", "heit", "keit", "schaft", "lich", "isch",
-    "bar", "sam", "los", "voll", "tion", "sion", "tat", "ismus", "ist", "erei",
+_DE_DERIVED_ENDINGS = ("", "e", "en", "er", "es", "em", "s")
+
+
+def _de_family(base: str) -> tuple[str, ...]:
+    return tuple(base + ending for ending in _DE_DERIVED_ENDINGS)
+
+
+_DE_DERIVED_SUFFIX_FAMILIES: tuple[tuple[str, ...], ...] = (
+    _de_family("ung"),
+    _de_family("heit"),
+    _de_family("keit"),
+    _de_family("schaft"),
+    _de_family("lich"),
+    _de_family("isch"),
+    _de_family("bar"),
+    _de_family("sam"),
+    _de_family("los"),
+    _de_family("voll"),
+    _de_family("tion"),
+    _de_family("sion"),
+    _de_family("tat"),
+    ("ismus", "ismen"),
+    ("ist", "isten", "ists", "istin", "istinnen"),
+    _de_family("erei"),
 )
 
 _DE_CORE_STOP = frozenset(
@@ -208,7 +293,7 @@ DE_PROFILE = LanguageProfile(
     accent_chars=DE_ACCENTS,
     stopwords=_DE_FUNCTION_WORDS,
     function_words=_DE_FUNCTION_WORDS,
-    derived_suffixes=_DE_DERIVED_SUFFIXES,
+    derived_suffix_families=_DE_DERIVED_SUFFIX_FAMILIES,
     hmm_words=DE_HMM_WORDS,
     hmm_suffixes=DE_HMM_SUFFIXES,
     sentence_punct=".!?…„“\"'“‘-–—(",
@@ -240,4 +325,57 @@ DE_PROFILE = LanguageProfile(
     explain_headings=("Bedeutung", "Grammatik", "Achtung"),
     byline_prefix="Von ",
     fallback_vocab_example="Suche **{term}** in der Lektion und lies es im Kontext.",
+    tts_sample_sentence="Hallo, dies ist eine Stimmprobe für dein zweisprachiges Lesen.",
+    detect_strong_words=frozenset({
+        "der", "die", "das", "und", "den", "dem", "ein", "eine", "einer", "einem",
+        "einen", "eines", "ist", "sind", "war", "waren", "wird", "werden", "wurde",
+        "wurden", "nicht", "auch", "sich", "mit", "auf", "für", "von", "aus",
+        "bei", "nach", "über", "unter", "durch", "gegen", "ohne", "oder", "aber",
+        "wenn", "dass", "weil", "wie", "noch", "nur", "schon", "mehr", "sehr",
+        "kann", "können", "hat", "haben", "hatte", "sein", "seine", "seiner",
+        "ihre", "ihrer", "dieser", "diese", "dieses", "zum", "zur", "vom", "beim",
+        "wir", "sie", "ich", "man", "als", "bis", "im", "am", "um",
+    }),
+    detect_common_words=frozenset({"in", "zu", "es", "er", "so", "an", "des", "da", "ob", "wo", "ab"}),
+    detect_diacritic_weights={"ß": 2.5, "ä": 0.9, "ö": 0.9, "ü": 0.7},
+    ipa_transcriber=german_to_ipa,
+    pronunciation_noter=german_pronunciation_note,
+    starter_presets=(
+        {
+            "id": "de-a1-bakery",
+            "level": "A1",
+            "title": "Frisches Brot am Morgen",
+            "summary": "A simple morning visit to the corner bakery.",
+            "text": (
+                "Jeden Morgen gehe ich kurz nach sieben Uhr zur kleinen Bäckerei an der Ecke. "
+                "Schon vor der Tür riecht es nach warmem Brot und frischem Kaffee.\n\n"
+                "Ich kaufe zwei Brötchen und ein Stück Apfelkuchen für später. "
+                "Die Bäckerin grüßt freundlich und wünscht allen Kunden einen guten Start in den Tag."
+            ),
+        },
+        {
+            "id": "de-a2-tram",
+            "level": "A2",
+            "title": "Die Abendbahn im Regen",
+            "summary": "Riding the tram home through a rainy evening.",
+            "text": (
+                "Als am späten Nachmittag der Regen einsetzte, füllte sich die Haltestelle schnell mit bunten Schirmen. "
+                "Ich stieg in die Straßenbahn ein und fand einen Platz direkt am Fenster.\n\n"
+                "Draußen spiegelten sich die Lichter der Geschäfte auf dem nassen Pflaster. "
+                "Während die Bahn ruhig durch die Nebenstraßen fuhr, konnte ich endlich tief durchatmen und den Tag hinter mir lassen."
+            ),
+        },
+        {
+            "id": "de-b1-solar",
+            "level": "B1",
+            "title": "Warum kleine Nachbarschaftsprojekte wirken",
+            "summary": "A short essay on local community energy initiatives.",
+            "text": (
+                "Große Veränderungen wirken oft abstrakt, solange sie nur in Berichten vorkommen. "
+                "Wenn jedoch mehrere Haushalte einer Straße gemeinsam ein Dach für Solarenergie nutzen oder einen Hof begrünen, wird der Nutzen unmittelbar sichtbar.\n\n"
+                "Solche Projekte sparen nicht nur Strom und Kosten, sondern bringen auch Menschen ins Gespräch, die sonst kaum Zeit füreinander finden. "
+                "Genau diese greifbare Erfahrung motiviert viele Viertel zum Nachahmen."
+            ),
+        },
+    ),
 )

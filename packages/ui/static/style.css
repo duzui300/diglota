@@ -1375,7 +1375,7 @@ input[type="range"] { width: 100%; min-height: 28px; margin: 10px 0 0; accent-co
   width: auto;
   max-width: 118px;
 }
-.pair-select:hover { background: var(--surface-2); color: var(--ink); outline: none; }
+.pair-select:hover { background: var(--surface-2); color: var(--ink); }
 .pair-select:focus-visible {
   background: var(--surface-2);
   color: var(--ink);
@@ -1398,7 +1398,7 @@ input[type="range"] { width: 100%; min-height: 28px; margin: 10px 0 0; accent-co
   cursor: pointer;
   transition: background-color .12s ease, color .12s ease;
 }
-.pair-swap:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-2); color: var(--ink); outline: none; }
+.pair-swap:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-2); color: var(--ink); }
 .pair-swap:focus-visible {
   background: var(--surface-2);
   color: var(--ink);
@@ -3060,6 +3060,12 @@ body.is-reading .activity-scrim, body.is-reading .activity { top: 0; }
   -webkit-user-select: none;
 }
 body.has-ruby-active .prose { line-height: 2.15; }
+body.has-dual-ruby-active .prose { line-height: 2.5; }
+body.has-dual-ruby-active .prose ruby ruby,
+body.has-dual-ruby-active .rail ruby ruby,
+body.has-dual-ruby-active .popover ruby ruby {
+  ruby-position: under;
+}
 body[data-aid-ruby-target="off"] .es ruby rt,
 body[data-aid-ruby-target="off"] .w ruby rt,
 body[data-aid-ruby-target="off"] .rail ruby rt,
@@ -3067,11 +3073,7 @@ body[data-aid-ruby-target="off"] .popover ruby rt,
 body[data-aid-ruby-target="off"] .reading-aid:not(.aid-ipa),
 body[data-aid-ruby-target="off"] .popover-aid:not(.aid-ipa),
 body[data-aid-ruby-target="off"] .deck-aid:not(.aid-ipa),
-body[data-aid-ruby-base="off"] .en ruby rt,
-ruby.aid-mode-off rt,
-.reading-aid.aid-mode-off,
-.popover-aid.aid-mode-off,
-.deck-aid.aid-mode-off { display: none; }
+body[data-aid-ruby-base="off"] .en ruby rt { display: none; }
 body[data-aid-ruby-target="adaptive"] .w.stage-mature ruby rt,
 body[data-aid-ruby-base="adaptive"] .en ruby rt { opacity: 0; transition: opacity .15s ease; }
 body[data-aid-ruby-target="adaptive"] .w.stage-mature:hover ruby rt,
@@ -3096,6 +3098,18 @@ body[data-aid-inline="adaptive"] .w.stage-mature.aid-inline.aid-peek .aid-inline
 body[data-aid-inline="adaptive"] .w.stage-mature.aid-inline:hover .aid-inline-bare,
 body[data-aid-inline="adaptive"] .w.stage-mature.aid-inline:focus-visible .aid-inline-bare,
 body[data-aid-inline="adaptive"] .w.stage-mature.aid-inline.aid-peek .aid-inline-bare { display: none; }
+.card-face[data-review-revealed="false"][data-review-aid-mode="off"] .aid-inline .aid-inline-full,
+.card-face[data-review-revealed="false"][data-review-aid-mode="hint"][data-review-aid-hint="closed"] .aid-inline .aid-inline-full { display: none; }
+.card-face[data-review-revealed="false"][data-review-aid-mode="off"] .aid-inline .aid-inline-bare,
+.card-face[data-review-revealed="false"][data-review-aid-mode="hint"][data-review-aid-hint="closed"] .aid-inline .aid-inline-bare { display: inline; }
+.card-face[data-review-aid-mode="show"] .aid-inline .aid-inline-full,
+.card-face[data-review-aid-mode="hint"][data-review-aid-hint="open"] .aid-inline .aid-inline-full,
+.card-face[data-review-revealed="true"] .aid-inline .aid-inline-full,
+.card-face .answer .aid-inline .aid-inline-full { display: inline; }
+.card-face[data-review-aid-mode="show"] .aid-inline .aid-inline-bare,
+.card-face[data-review-aid-mode="hint"][data-review-aid-hint="open"] .aid-inline .aid-inline-bare,
+.card-face[data-review-revealed="true"] .aid-inline .aid-inline-bare,
+.card-face .answer .aid-inline .aid-inline-bare { display: none; }
 .ipa-cue {
   display: none;
   font-family: var(--sans);
@@ -3734,6 +3748,20 @@ bdi,
   }
   .palette-item.is-active:focus-visible {
     outline-color: HighlightText;
+  }
+  .pair-select:disabled,
+  .pair-select[aria-disabled="true"],
+  .pair-swap:disabled,
+  .pair-swap[aria-disabled="true"] {
+    background: Canvas;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+    forced-color-adjust: none;
+  }
+  .pair-select[aria-disabled="true"]:focus-visible,
+  .pair-swap[aria-disabled="true"]:focus-visible {
+    outline-color: Highlight;
   }
   .reader-progress {
     background: Canvas;

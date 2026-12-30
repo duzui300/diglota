@@ -35,6 +35,41 @@ export function reconcileImportLevel(options) {
   return importChoice.level;
 }
 
+export function getImportOptions() {
+  return importOptions;
+}
+
+export function applyImportChoice(patch = {}, options = importOptions) {
+  const src = patch && typeof patch === 'object' ? patch : {};
+  const levels = Array.isArray(options?.levels) ? options.levels : [];
+  const weaves = Array.isArray(options?.weaves) ? options.weaves : [];
+  const minRatio = typeof options?.min_ratio === 'number' ? options.min_ratio : 0.15;
+  const maxRatio = typeof options?.max_ratio === 'number' ? options.max_ratio : 0.75;
+
+  const level = typeof src.level === 'string' ? src.level.trim() : '';
+  if (level && (!levels.length || levels.some((item) => item?.code === level))) {
+    importChoice.level = level;
+    store.set('importLevel', level);
+  }
+
+  if (typeof src.ratio === 'number' && Number.isFinite(src.ratio)) {
+    const clamped = Math.min(maxRatio, Math.max(minRatio, src.ratio));
+    importChoice.ratio = clamped;
+    store.set('importRatio', clamped);
+  }
+
+  const weave = typeof src.weave === 'string' ? src.weave.trim() : '';
+  if (weave && (!weaves.length || weaves.some((item) => item?.code === weave))) {
+    importChoice.weave = weave;
+    store.set('importWeave', weave);
+  }
+
+  if (options) {
+    reconcileImportLevel(options);
+  }
+  return { ...importChoice };
+}
+
 export function invalidateImportOptions() {
   importOptions = null;
 }

@@ -7,7 +7,7 @@
 - **Language Pair:** en-ru
 - **Register:** academic
 - **Level:** C1
-- **Russian:** about 85% (Immersion)
+- **Russian:** about 90% (Immersion)
 - **Weave:** Mixed, as it reads best
 
 # How Contextual Reading Builds Bilingual Memory
