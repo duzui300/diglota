@@ -142,19 +142,26 @@ class ReadingRepo:
 
     def activity(self, days: int = 30, *, language_pair: str = DEFAULT_PAIR_ID) -> list[dict[str, Any]]:
         since = (datetime.now(UTC) - timedelta(days=days - 1)).date()
-        buckets: dict[str, dict[str, Any]] = {}
-        for row in self._db.conn.execute(
-            "SELECT at, kind, amount FROM events WHERE at >= ? AND language_pair = ?",
-            (since.isoformat(), language_pair),
-        ):
-            day = row["at"][:10]
-            bucket = buckets.setdefault(day, {"reads": 0, "reviews": 0, "words_read": 0.0, "events": 0})
-            bucket["events"] += 1
-            if row["kind"] == "review":
-                bucket["reviews"] += 1
-            elif row["kind"] == "read":
-                bucket["reads"] += 1
-                bucket["words_read"] += row["amount"]
+        rows = self._db.conn.execute(
+            """SELECT substr(at, 1, 10) AS day,
+                      SUM(CASE WHEN kind = 'read' THEN 1 ELSE 0 END) AS reads,
+                      SUM(CASE WHEN kind = 'review' THEN 1 ELSE 0 END) AS reviews,
+                      COALESCE(SUM(CASE WHEN kind = 'read' THEN amount ELSE 0.0 END), 0.0) AS words_read,
+                      COUNT(*) AS events
+                 FROM events
+                WHERE language_pair = ? AND substr(at, 1, 10) >= ?
+                GROUP BY substr(at, 1, 10)""",
+            (language_pair, since.isoformat()),
+        )
+        buckets = {
+            str(row[0]): {
+                "reads": int(row[1]),
+                "reviews": int(row[2]),
+                "words_read": float(row[3]),
+                "events": int(row[4]),
+            }
+            for row in rows
+        }
         out: list[dict[str, Any]] = []
         for offset in range(days):
             day = (since + timedelta(days=offset)).isoformat()

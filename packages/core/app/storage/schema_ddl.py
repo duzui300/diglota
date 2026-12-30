@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .stage_sql import is_new_card_expr
+from .stage_sql import is_new_card_expr, stage_case_sql
 
 SCHEMA_VERSION = 6
 
@@ -62,6 +62,18 @@ _V6_PERF_INDEXES: tuple[tuple[str, str], ...] = (
     (
         "idx_cards_pair_kind_stage",
         "CREATE INDEX IF NOT EXISTS idx_cards_pair_kind_stage ON cards (language_pair, kind, interval_days, reps, state)",
+    ),
+    (
+        "idx_cards_pair_kind_stage_due",
+        f"CREATE INDEX IF NOT EXISTS idx_cards_pair_kind_stage_due ON cards (language_pair, kind, ({stage_case_sql(coalesce=False)}), due_at ASC, word_id DESC)",
+    ),
+    (
+        "idx_cards_pair_kind_stage_stuck",
+        f"CREATE INDEX IF NOT EXISTS idx_cards_pair_kind_stage_stuck ON cards (language_pair, kind, ({stage_case_sql(coalesce=False)}), lapses DESC, interval_days ASC, word_id DESC)",
+    ),
+    (
+        "idx_events_pair_day_kind_amount",
+        "CREATE INDEX IF NOT EXISTS idx_events_pair_day_kind_amount ON events (language_pair, substr(at, 1, 10), kind, amount, at)",
     ),
 )
 
