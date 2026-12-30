@@ -14,6 +14,7 @@ import { buildShareWarnings } from './share-warnings.js';
 export const MIN_SOURCE_WORDS = 120;
 export const MAX_TEXT_CHARS = 500_000;
 export const MAX_TITLE_CHARS = 400;
+export const MAX_BYLINE_CHARS = 200;
 export const MAX_URL_CHARS = 2048;
 
 export function buildDiglotCalloutModel(
@@ -251,6 +252,9 @@ export function buildLinkImportBody(
 ) {
   const cleanUserTitle = String(titleHint || '').trim();
   const cleanInspectedTitle = String(inspected?.title || '').trim();
+  const cleanInspectedByline = typeof inspected?.byline === 'string'
+    ? inspected.byline.trim().slice(0, MAX_BYLINE_CHARS).trim()
+    : '';
   const extractedText = typeof inspected?.plain_text === 'string' ? inspected.plain_text.trim() : '';
   const canReuseText = Boolean(extractedText) && extractedText.length <= MAX_TEXT_CHARS;
 
@@ -263,6 +267,7 @@ export function buildLinkImportBody(
       text: extractedText,
       source_url: resolvedSourceUrl,
       title_hint: resolvedTitleHint,
+      ...(cleanInspectedByline ? { byline_hint: cleanInspectedByline } : {}),
       level,
       ratio,
       weave,
