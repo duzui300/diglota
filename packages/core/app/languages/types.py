@@ -31,7 +31,14 @@ from .segmenters import (
     SameScriptHMMSegmenter,
     viterbi_decode,
 )
-from .stemmer import apply_stem_rules
+from .stemmer import apply_compiled_stem_rules
+from .stemmer_compiler import (
+    CompiledStemRules,
+    SuffixFamilyIndex,
+    build_suffix_family_index,
+    compile_stem_rules,
+    match_suffix_families,
+)
 from .text import (
     _KANJI_CHAR_RE,
     _build_abbrev_re,
@@ -146,6 +153,8 @@ class LanguageProfile:
     _folded_stopwords: frozenset[str] = field(init=False, repr=False, compare=False)
     _folded_function_words: frozenset[str] = field(init=False, repr=False, compare=False)
     _folded_derived_suffix_families: tuple[tuple[str, ...], ...] = field(init=False, repr=False, compare=False)
+    _compiled_stem_rules: CompiledStemRules = field(init=False, repr=False, compare=False)
+    _suffix_family_index: SuffixFamilyIndex = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.lexicon_rules is None:
@@ -171,6 +180,8 @@ class LanguageProfile:
             if (folded_family := tuple(dict.fromkeys(self.fold(v) for v in family if self.fold(v))))
         )
         object.__setattr__(self, "_folded_derived_suffix_families", folded_families)
+        object.__setattr__(self, "_compiled_stem_rules", compile_stem_rules(self.stem_rules, self))
+        object.__setattr__(self, "_suffix_family_index", build_suffix_family_index(folded_families))
 
     @property
     def word_re(self) -> re.Pattern[str]:
@@ -249,7 +260,7 @@ class LanguageProfile:
     def stem(self, word: str) -> str:
         if self.stemmer is not None:
             return self.stemmer(word)
-        return apply_stem_rules(word, self.stem_rules, self)
+        return apply_compiled_stem_rules(word, self._compiled_stem_rules)
 
     def is_stopword(self, word: str) -> bool:
         return self.fold(word) in self._folded_stopwords
@@ -264,23 +275,7 @@ class LanguageProfile:
 
     def _matched_suffix_families(self, word: str) -> frozenset[int]:
         """Return indices of the longest-matching derived suffix families for ``word``."""
-        best_len = 0
-        matched: set[int] = set()
-        for idx, family in enumerate(self._folded_derived_suffix_families):
-            fam_len = max(
-                (
-                    len(variant)
-                    for variant in family
-                    if word.endswith(variant) and len(word) - len(variant) >= self.min_stem_length
-                ),
-                default=0,
-            )
-            if fam_len > best_len:
-                best_len = fam_len
-                matched = {idx}
-            elif fam_len == best_len and fam_len > 0:
-                matched.add(idx)
-        return frozenset(matched)
+        return match_suffix_families(word, self._suffix_family_index, self.min_stem_length)
 
     def is_inflection(self, form: str, term: str) -> bool:
         """Whether ``form`` is likely an inflection of ``term`` rather than a derivation."""
