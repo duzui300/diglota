@@ -241,6 +241,113 @@ def test_lookup_service_missing_tutor_and_failure_retry_behavior(tmp_path: Path)
         application.store.close()
 
 
+def test_lookup_service_deep_failure_and_cached_errors_do_not_break_offline_sources(
+    tmp_path: Path,
+) -> None:
+    application = _make_app(tmp_path)
+    try:
+        pair = application.active_pair
+        _write_markdown_lesson(
+            application.settings.library_dir,
+            "offline-lesson.md",
+            title="Offline Lesson",
+        )
+        application.library.refresh()
+        slug = application.library.all(pair_id=pair.id)[0].article.slug
+
+        # Pick a word present in the bundled lexicon but not in the lesson glossary.
+        lex_term = "casa"
+        assert application.lexicons.lookup(lex_term, pair=pair) is not None
+
+        class AlwaysFailingTutor:
+            def __init__(self) -> None:
+                self.pair = pair
+                self.calls = 0
+
+            def gloss_word(self, *, word: str, sentence: str, article_title: str) -> dict[str, Any]:
+                self.calls += 1
+                raise LLMError("upstream outage")
+
+        tutor = AlwaysFailingTutor()
+        service = LookupService(
+            store=application.store,
+            library=application.library,
+            lexicons=application.lexicons,
+            get_active_pair=lambda: pair,
+            get_lookup_tutor=lambda: tutor,  # type: ignore[arg-type]
+            ensure_glossary=application.ensure_glossary,
+        )
+
+        # 1. Failed deep=True lookup on a glossary word writes no failure marker into store.cache,
+        # and subsequent deep=False lookup still returns the offline glossary entry.
+        deep_glossary_err = service.resolve_word("mundo", "Hello mundo.", slug, deep=True)
+        assert deep_glossary_err["retryable"] is True
+        assert application.store.cache_get(cache_key("gloss", "mundo", pair=pair)) is None
+
+        glossary_hit = service.resolve_word("mundo", "Hello mundo.", slug, deep=False)
+        assert glossary_hit.get("error") is None
+        assert glossary_hit["gloss"] == "world"
+        assert glossary_hit["instant"] is True
+        assert glossary_hit["model"] is False
+
+        # 2. Failed deep=True lookup on a bundled lexicon word writes no failure marker,
+        # and subsequent deep=False lookup still returns the offline lexicon entry.
+        deep_lex_err = service.resolve_word(lex_term, "La casa.", None, deep=True)
+        assert deep_lex_err["retryable"] is True
+        assert application.store.cache_get(cache_key("gloss", lex_term, pair=pair)) is None
+
+        lex_hit = service.resolve_word(lex_term, "La casa.", None, deep=False)
+        assert lex_hit.get("error") is None
+        assert lex_hit.get("gloss")
+        assert lex_hit["instant"] is True
+        assert lex_hit["model"] is False
+
+        # 3. Even when a failure marker already exists in store.cache, offline glossary and
+        # bundled lexicon entries take precedence over the cached error on deep=False lookups.
+        application.store.cache_put(
+            cache_key("gloss", "mundo", pair=pair),
+            {"gloss": None, "failed": True, "detail": "stale outage"},
+        )
+        application.store.cache_put(
+            cache_key("gloss", lex_term, pair=pair),
+            {"gloss": None, "failed": True, "detail": "stale outage"},
+        )
+
+        glossary_over_err = service.resolve_word("mundo", "Hello mundo.", slug, deep=False)
+        assert glossary_over_err.get("error") is None
+        assert glossary_over_err["gloss"] == "world"
+        assert glossary_over_err["instant"] is True
+        assert glossary_over_err["model"] is False
+
+        lex_over_err = service.resolve_word(lex_term, "La casa.", None, deep=False)
+        assert lex_over_err.get("error") is None
+        assert lex_over_err.get("gloss")
+        assert lex_over_err["instant"] is True
+        assert lex_over_err["model"] is False
+
+        # 4. A word absent from all offline sources still caches a failure marker on deep=False,
+        # returns the cached error on repeat deep=False, and calls the tutor again on fresh=True.
+        calls_before = tutor.calls
+        miss_first = service.resolve_word("zumbidoxxx", "El zumbidoxxx.", None, deep=False)
+        assert miss_first["retryable"] is True
+        assert miss_first["error"] == "the tutor could not be reached"
+        assert tutor.calls == calls_before + 1
+        assert application.store.cache_get(cache_key("gloss", "zumbidoxxx", pair=pair)) is not None
+
+        miss_cached = service.resolve_word("zumbidoxxx", "El zumbidoxxx.", None, deep=False)
+        assert miss_cached["retryable"] is True
+        assert miss_cached["instant"] is True
+        assert miss_cached["model"] is False
+        assert miss_cached["error"] == "the tutor could not be reached"
+        assert tutor.calls == calls_before + 1
+
+        miss_fresh = service.resolve_word("zumbidoxxx", "El zumbidoxxx.", None, fresh=True)
+        assert miss_fresh["retryable"] is True
+        assert tutor.calls == calls_before + 2
+    finally:
+        application.store.close()
+
+
 # ------------------------------------------------------------------ ImportService --
 
 
