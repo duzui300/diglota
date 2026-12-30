@@ -328,7 +328,9 @@ def test_language_profiles_define_server_side_lexicon_rules_omitted_from_to_dict
     assert any(r.suffix == "ies" and r.replacement == "y" for r in EN_PROFILE.lexicon_rules.plural_rules)
 
     assert IT_PROFILE.lexicon_rules == DEFAULT_LATIN_LEXICON_RULES
-    assert PT_PROFILE.lexicon_rules == DEFAULT_LATIN_LEXICON_RULES
+    assert PT_PROFILE.lexicon_rules is not None
+    assert any(r.suffix == "oes" and r.replacement == "ao" for r in PT_PROFILE.lexicon_rules.plural_rules)
+    assert any(r.suffix == "is" and r.replacement == "l" for r in PT_PROFILE.lexicon_rules.plural_rules)
 
     for profile in (DE_PROFILE, ES_PROFILE, FR_PROFILE, EN_PROFILE, IT_PROFILE, PT_PROFILE):
         assert "lexicon_rules" not in profile.to_dict()

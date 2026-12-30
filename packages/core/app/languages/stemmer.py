@@ -38,10 +38,7 @@ def _trim_punct(text: str) -> str:
 
 
 def _extract_content_word(
-    word: str,
-    script: str,
-    rules: Mapping[str, Any] | None = None,
-    profile: Any = None,
+    word: str, script: str, rules: Mapping[str, Any] | None = None, profile: Any = None
 ) -> str:
     raw = (word or "").strip()
     if not raw:
@@ -49,33 +46,18 @@ def _extract_content_word(
     if script == "kana":
         normalized = unicodedata.normalize("NFKC", raw)
         raw_pattern = rules.get("token_pattern") if isinstance(rules, Mapping) else None
-        pattern = (
-            raw_pattern
-            if isinstance(raw_pattern, str) and raw_pattern
-            else (
-                wp
-                if isinstance((wp := getattr(profile, "word_pattern", None)), str) and wp
-                else ""
-            )
-        )
+        wp = getattr(profile, "word_pattern", None)
+        pattern = raw_pattern if isinstance(raw_pattern, str) and raw_pattern else (wp if isinstance(wp, str) and wp else "")
         tokens: list[str] = _compile_token_pattern(pattern).findall(normalized) if pattern else []
         if not tokens:
             return _trim_punct(normalized)
         kanji_tokens = [tok for tok in tokens if _KANJI_CHAR_RE.search(tok)]
         return max(kanji_tokens or tokens, key=len)
-    pieces = [
-        cleaned
-        for piece in _CONTENT_WORD_SPLIT_RE.split(raw)
-        if (cleaned := _trim_punct(piece))
-    ]
-    if not pieces:
-        return _trim_punct(raw)
-    return max(pieces, key=len)
+    pieces = [cleaned for piece in _CONTENT_WORD_SPLIT_RE.split(raw) if (cleaned := _trim_punct(piece))]
+    return max(pieces, key=len) if pieces else _trim_punct(raw)
 
 
-def _normalize_for_stem(
-    cleaned: str, rules: Mapping[str, Any], script: str
-) -> tuple[str, bool]:
+def _normalize_for_stem(cleaned: str, rules: Mapping[str, Any], script: str) -> tuple[str, bool]:
     mode = rules.get("normalize")
     use_nfkc = mode == "nfkc" or script in ("cjk", "kana", "hangul")
     if use_nfkc:
@@ -90,9 +72,7 @@ def _int_rule(value: Any, default: int) -> int:
         return default
     if isinstance(value, int):
         return value
-    if isinstance(value, float) and math.isfinite(value):
-        return int(value)
-    return default
+    return int(value) if isinstance(value, float) and math.isfinite(value) else default
 
 
 def _apply_replacements(text: str, pairs: Any) -> str:
@@ -119,14 +99,42 @@ def _strip_proclitics(text: str, rules: Mapping[str, Any], min_stem: int = 1) ->
     return text
 
 
+def _strip_listed_prefix(text: str, prefixes: Any, min_rem: int) -> tuple[str, bool]:
+    if not isinstance(prefixes, (list, tuple)):
+        return text, False
+    req = max(1, min_rem)
+    for prefix in prefixes:
+        if isinstance(prefix, str) and prefix and text.startswith(prefix) and len(text) - len(prefix) >= req:
+            return text[len(prefix) :], True
+    return text, False
+
+
+def _strip_infixes(text: str, rules: Mapping[str, Any], min_stem: int) -> tuple[str, bool]:
+    infixes = rules.get("strip_infixes")
+    if not isinstance(infixes, (list, tuple)):
+        return text, False
+    req = max(1, _int_rule(rules.get("min_infix_stem"), min_stem))
+    for pair in infixes:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        lead, infix = str(pair[0]), str(pair[1])
+        combined = lead + infix
+        if lead and infix and text.startswith(combined) and len(text) - len(combined) >= req:
+            return lead + text[len(combined) :], True
+    return text, False
+
+
+def _is_prefix_preserved(text: str, rules: Mapping[str, Any]) -> bool:
+    preserved = rules.get("prefix_preserve_words")
+    return isinstance(preserved, (list, tuple, set, frozenset)) and text in preserved
+
+
 def _strip_pre_suffixes(text: str, rules: Mapping[str, Any]) -> str:
     pre_suffixes = rules.get("pre_suffixes")
     if not isinstance(pre_suffixes, (list, tuple)) or not pre_suffixes:
         return text
-    pre_min_len = _int_rule(rules.get("pre_suffix_min_len"), 7)
-    if pre_min_len <= 0:
-        pre_min_len = 7
-    if len(text) < pre_min_len:
+    raw_min = _int_rule(rules.get("pre_suffix_min_len"), 7)
+    if len(text) < (raw_min if raw_min > 0 else 7):
         return text
     for suffix in pre_suffixes:
         if isinstance(suffix, str) and suffix and text.endswith(suffix) and len(text) > len(suffix):
@@ -136,9 +144,7 @@ def _strip_pre_suffixes(text: str, rules: Mapping[str, Any]) -> str:
 
 def _lookup_irregular(text: str, rules: Mapping[str, Any]) -> str | None:
     irregulars = rules.get("irregulars")
-    if isinstance(irregulars, Mapping) and text in irregulars:
-        return str(irregulars[text])
-    return None
+    return str(irregulars[text]) if isinstance(irregulars, Mapping) and text in irregulars else None
 
 
 def _has_hangul_jongseong(ch: str) -> bool:
@@ -148,11 +154,7 @@ def _has_hangul_jongseong(ch: str) -> bool:
     return 0xAC00 <= code <= 0xD7A3 and ((code - 0xAC00) % 28) != 0
 
 
-def _match_suffix(
-    text: str,
-    suffixes: Any,
-    predicate: Callable[[str, str], bool],
-) -> tuple[str, str] | None:
+def _match_suffix(text: str, suffixes: Any, predicate: Callable[[str, str], bool]) -> tuple[str, str] | None:
     if not isinstance(suffixes, (list, tuple)):
         return None
     for suffix in suffixes:
@@ -167,19 +169,13 @@ def _strip_hangul_verb_ending(text: str, rules: Mapping[str, Any]) -> str | None
     raw_verb_endings = rules.get("verb_endings")
     verb_endings = raw_verb_endings if isinstance(raw_verb_endings, (list, tuple)) else rules.get("suffixes")
     matched = _match_suffix(
-        text,
-        verb_endings,
-        lambda candidate, ending: len(candidate) >= 1 and (len(ending) >= 2 or len(candidate) >= 2),
+        text, verb_endings, lambda candidate, ending: len(candidate) >= 1 and (len(ending) >= 2 or len(candidate) >= 2)
     )
     if matched is None:
         return None
     candidate, ending = matched
     contracted_endings = rules.get("contracted_endings")
-    if (
-        isinstance(contracted_endings, Mapping)
-        and ending in contracted_endings
-        and not _has_hangul_jongseong(candidate[-1])
-    ):
+    if isinstance(contracted_endings, Mapping) and ending in contracted_endings and not _has_hangul_jongseong(candidate[-1]):
         return f"{candidate}{contracted_endings[ending]}"
     return candidate
 
@@ -188,30 +184,19 @@ def _strip_hangul_dictionary_ending(text: str, rules: Mapping[str, Any]) -> str 
     dict_ending = rules.get("dictionary_ending")
     if not isinstance(dict_ending, str) or not dict_ending or not text.endswith(dict_ending):
         return None
-    candidate = text[: -len(dict_ending)]
-    if candidate:
-        return candidate
-    return None
+    return text[: -len(dict_ending)] or None
 
 
 def _strip_hangul_compound_particle(text: str, rules: Mapping[str, Any]) -> str | None:
     if len(text) < 3:
         return None
     min_compound_stem = _int_rule(rules.get("min_compound_particle_stem"), 2)
-    matched = _match_suffix(
-        text,
-        rules.get("compound_particles"),
-        lambda candidate, _particle: len(candidate) >= min_compound_stem,
-    )
+    matched = _match_suffix(text, rules.get("compound_particles"), lambda candidate, _p: len(candidate) >= min_compound_stem)
     return matched[0] if matched is not None else None
 
 
 def _strip_hangul_single_particle(text: str, rules: Mapping[str, Any]) -> str | None:
-    matched = _match_suffix(
-        text,
-        rules.get("single_char_suffixes"),
-        lambda candidate, _particle: len(candidate) >= 1,
-    )
+    matched = _match_suffix(text, rules.get("single_char_suffixes"), lambda candidate, _p: len(candidate) >= 1)
     return matched[0] if matched is not None else None
 
 
@@ -273,20 +258,12 @@ def _is_valid_kana_candidate(candidate: str) -> bool:
     return bool(candidate) and (bool(_KANJI_CHAR_RE.search(candidate)) or len(candidate) >= 2)
 
 
-def _trim_kana_godan_row(
-    candidate: str,
-    suffix: str,
-    config: _KanaGodanConfig,
-) -> str | None:
-    rows = (config.i_row if suffix in config.i_suffixes else "") + (
-        config.a_row if suffix in config.a_suffixes else ""
-    )
+def _trim_kana_godan_row(candidate: str, suffix: str, config: _KanaGodanConfig) -> str | None:
+    rows = (config.i_row if suffix in config.i_suffixes else "") + (config.a_row if suffix in config.a_suffixes else "")
     if not rows or len(candidate) < 2 or candidate[-1] not in rows:
         return None
     trimmed = candidate[:-1]
-    if _KANJI_CHAR_RE.search(trimmed) or (len(suffix) >= 2 and len(trimmed) >= 2):
-        return trimmed
-    return None
+    return trimmed if (_KANJI_CHAR_RE.search(trimmed) or (len(suffix) >= 2 and len(trimmed) >= 2)) else None
 
 
 def _strip_kana_suffixes(text: str, rules: Mapping[str, Any]) -> tuple[str, bool]:
@@ -319,48 +296,25 @@ _SCRIPT_SUFFIX_STRIPPERS: dict[str, Callable[[str, Mapping[str, Any]], tuple[str
 
 
 def _strip_generic_suffixes(
-    text: str,
-    rules: Mapping[str, Any],
-    min_stem: int,
-    min_word_for_suffix: int,
+    text: str, rules: Mapping[str, Any], min_stem: int, min_word_for_suffix: int
 ) -> tuple[str, bool]:
     if len(text) >= min_word_for_suffix:
-        matched = _match_suffix(
-            text,
-            rules.get("suffixes"),
-            lambda candidate, _suffix: len(candidate) >= min_stem,
-        )
+        matched = _match_suffix(text, rules.get("suffixes"), lambda candidate, _s: len(candidate) >= min_stem)
         if matched is not None:
             return matched[0], True
-
     min_single = _int_rule(rules.get("min_single_char_stem"), 1)
-    matched = _match_suffix(
-        text,
-        rules.get("single_char_suffixes"),
-        lambda candidate, _suffix: len(candidate) >= min_single,
-    )
-    if matched is not None:
-        return matched[0], True
-
-    return text, False
+    matched = _match_suffix(text, rules.get("single_char_suffixes"), lambda candidate, _s: len(candidate) >= min_single)
+    return (matched[0], True) if matched is not None else (text, False)
 
 
 def _strip_suffixes(
-    text: str,
-    rules: Mapping[str, Any],
-    script: str,
-    min_stem: int,
-    min_word_for_suffix: int,
+    text: str, rules: Mapping[str, Any], script: str, min_stem: int, min_word_for_suffix: int
 ) -> tuple[str, bool]:
     stripper = _SCRIPT_SUFFIX_STRIPPERS.get(script)
-    if stripper is not None:
-        return stripper(text, rules)
-    return _strip_generic_suffixes(text, rules, min_stem, min_word_for_suffix)
+    return stripper(text, rules) if stripper is not None else _strip_generic_suffixes(text, rules, min_stem, min_word_for_suffix)
 
 
-def _apply_post_suffix_replacements(
-    trimmed: str, rules: Mapping[str, Any], min_stem: int
-) -> str:
+def _apply_post_suffix_replacements(trimmed: str, rules: Mapping[str, Any], min_stem: int) -> str:
     pairs = rules.get("post_suffix_replacements")
     if not isinstance(pairs, (list, tuple)):
         return trimmed
@@ -374,11 +328,7 @@ def _apply_post_suffix_replacements(
     return trimmed
 
 
-def apply_stem_rules(
-    raw_word: str,
-    rules: Mapping[str, Any] | None,
-    profile: Any,
-) -> str:
+def apply_stem_rules(raw_word: str, rules: Mapping[str, Any] | None, profile: Any) -> str:
     """Execute declarative ``stem_rules`` for ``profile`` on ``raw_word``."""
     r: Mapping[str, Any] = rules if isinstance(rules, Mapping) else {}
     script = str(getattr(profile, "script", "latin") or "latin")
@@ -386,11 +336,9 @@ def apply_stem_rules(
     cleaned = _extract_content_word(raw_word, script, r, profile)
     if not cleaned:
         return ""
-
     raw_normalized, use_nfkc = _normalize_for_stem(cleaned, r, script)
     if not raw_normalized:
         return ""
-
     normalized = _apply_replacements(raw_normalized, r.get("pre_replacements"))
 
     preserve_words = r.get("preserve_words")
@@ -398,14 +346,10 @@ def apply_stem_rules(
         return normalized
 
     profile_min_stem = _int_rule(getattr(profile, "min_stem_length", None), 0)
-    fallback_min_stem = profile_min_stem if profile_min_stem >= 1 else 3
-    min_stem = _int_rule(r.get("min_stem"), fallback_min_stem)
+    min_stem = _int_rule(r.get("min_stem"), profile_min_stem if profile_min_stem >= 1 else 3)
 
-    text = _strip_proclitics(normalized, r, min_stem)
-    text = _strip_pre_suffixes(text, r)
-
-    irregular = _lookup_irregular(text, r)
-    if irregular is not None:
+    text = _strip_pre_suffixes(_strip_proclitics(normalized, r, min_stem), r)
+    if (irregular := _lookup_irregular(text, r)) is not None:
         return irregular
 
     min_word_for_suffix = _int_rule(r.get("min_word_len_for_suffix"), min_stem + 1)
@@ -413,5 +357,26 @@ def apply_stem_rules(
 
     trimmed, stripped = _strip_suffixes(text, r, script, min_stem, min_word_for_suffix)
     adjusted = _apply_post_suffix_replacements(trimmed, r, min_stem) if stripped else text
+
+    affix_stripped = False
+    if not _is_prefix_preserved(text, r) and not _is_prefix_preserved(adjusted, r):
+        bare_min = _int_rule(r.get("min_bare_proclitic_stem"), min_stem)
+        adjusted, bare_stripped = _strip_listed_prefix(adjusted, r.get("bare_proclitics"), bare_min)
+        if bare_stripped:
+            if (irregular := _lookup_irregular(adjusted, r)) is not None:
+                return irregular
+        else:
+            adjusted, affix_stripped = _strip_infixes(adjusted, r, min_stem)
+            if not affix_stripped:
+                prefix_min = _int_rule(r.get("min_prefix_stem"), min_stem)
+                adjusted, affix_stripped = _strip_listed_prefix(adjusted, r.get("strip_prefixes"), prefix_min)
+            if affix_stripped and (irregular := _lookup_irregular(adjusted, r)) is not None:
+                return irregular
+
+    if not stripped and affix_stripped:
+        matched = _match_suffix(adjusted, r.get("prefix_strip_suffixes"), lambda candidate, _s: len(candidate) >= min_stem)
+        if matched is not None:
+            adjusted = _apply_post_suffix_replacements(matched[0], r, min_stem)
+
     out = _apply_replacements(adjusted, r.get("replacements"))
     return out[:max_len] if max_len > 0 else out

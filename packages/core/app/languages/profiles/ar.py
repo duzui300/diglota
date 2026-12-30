@@ -14,15 +14,44 @@ _AR_PROCLITICS = (
     "وال", "بال", "كال", "فال", "لل", "ال",
 )
 
-# Short or invariant words that start with "ال" and should not lose their prefix.
-_AR_PRESERVE_WORDS = (
-    "الله", "الذي", "التي", "الذين", "اللواتي", "اللاتي", "الان", "الي", "الف", "الم",
+# Bare Arabic proclitics (conjunction/preposition compounds and single letters) guarded by min stem.
+_AR_BARE_PROCLITICS = (
+    "وب", "فب", "وك", "ول", "فل",
+    "و", "ف", "ب", "ل", "ك",
 )
 
-# Common Arabic inflectional/pronominal suffixes ordered longest-first.
+# Arabic imperfective verb prefixes guarded by minimum remaining stem length.
+_AR_IMPERFECTIVE_PREFIXES = ("ي", "ت", "ا", "ن")
+
+# Short or invariant words that should not lose prefixes or suffixes.
+_AR_PRESERVE_WORDS = (
+    "الله", "الذي", "التي", "الذين", "اللواتي", "اللاتي", "الان", "الي", "الف", "الم", "انسان",
+)
+
+# Root-initial nouns that should skip bare-proclitic/imperfective prefix stripping
+# while still allowing inflectional suffix stripping (e.g. بداية -> بداي).
+_AR_PREFIX_PRESERVE_WORDS = (
+    "بدايه", "نهايه", "كتابه", "قراءه", "دراسه", "تاريخ", "تفكير", "تغيير", "تعليم",
+)
+
+# High-frequency Arabic proclitic+particle compounds and hollow/defective verb forms.
+_AR_IRREGULARS: dict[str, str] = {
+    "انسان": "انسان",
+    "وفي": "في", "ومن": "من", "وعن": "عن", "ومع": "مع", "ولا": "لا", "وما": "ما",
+    "وهو": "هو", "وهي": "هي", "وان": "ان", "وعلي": "علي", "والي": "الي",
+    "يكون": "كان", "تكون": "كان", "اكون": "كان", "نكون": "كان", "كانت": "كان", "كانوا": "كان",
+    "يقول": "قال", "تقول": "قال", "اقول": "قال", "نقول": "قال", "قالت": "قال", "قالوا": "قال",
+    "يريد": "اراد", "تريد": "اراد", "اريد": "اراد", "نريد": "اراد",
+    "يعود": "عاد", "تعود": "عاد", "اعود": "عاد", "نعود": "عاد",
+    "يجيء": "جاء", "تجيء": "جاء", "يمشي": "مشي", "تمشي": "مشي",
+    "يستطيع": "استطاع", "تستطيع": "استطاع", "استطيع": "استطاع", "نستطيع": "استطاع",
+    "يصبح": "اصبح", "تصبح": "اصبح", "يمكن": "امكن", "يجب": "وجب",
+}
+
+# Common Arabic inflectional/pronominal suffixes ordered longest-first (including duals تان / ان).
 _AR_SUFFIXES = (
-    "تما", "تكم", "تهم", "تهن", "كما", "هما", "ونا", "ينا", "اتك", "اته", "اتها",
-    "ون", "ين", "ات", "تم", "تن", "كم", "كن", "هم", "هن", "نا", "ها", "ني",
+    "تما", "تكم", "تهم", "تهن", "كما", "هما", "ونا", "ينا", "اتك", "اته", "اتها", "تان",
+    "ون", "ين", "ان", "ات", "تم", "تن", "كم", "كن", "هم", "هن", "نا", "ها", "ني",
     "ية", "يا", "وا", "تا", "ة", "ه", "ي", "ك", "ت",
 )
 
@@ -30,8 +59,14 @@ _AR_STEM_RULES = {
     "normalize": "fold",
     "pre_replacements": [["أ", "ا"], ["إ", "ا"], ["آ", "ا"], ["ٱ", "ا"], ["ى", "ي"], ["ة", "ه"]],
     "preserve_words": list(_AR_PRESERVE_WORDS),
+    "prefix_preserve_words": list(_AR_PREFIX_PRESERVE_WORDS),
     "strip_proclitics": list(_AR_PROCLITICS),
     "min_proclitic_stem": 2,
+    "bare_proclitics": list(_AR_BARE_PROCLITICS),
+    "min_bare_proclitic_stem": 4,
+    "strip_prefixes": list(_AR_IMPERFECTIVE_PREFIXES),
+    "min_prefix_stem": 3,
+    "irregulars": dict(_AR_IRREGULARS),
     "suffixes": list(_AR_SUFFIXES),
     "min_stem": 3,
     "min_word_len_for_suffix": 4,

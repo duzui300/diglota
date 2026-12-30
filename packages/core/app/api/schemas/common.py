@@ -54,6 +54,14 @@ class StemRulesInfo(BaseModel):
     post_suffix_replacements: list[tuple[str, str]] | None = None
     strip_proclitics: list[str] | None = None
     min_proclitic_stem: int | None = None
+    bare_proclitics: list[str] | None = None
+    min_bare_proclitic_stem: int | None = None
+    strip_prefixes: list[str] | None = None
+    min_prefix_stem: int | None = None
+    prefix_preserve_words: list[str] | None = None
+    strip_infixes: list[tuple[str, str]] | None = None
+    min_infix_stem: int | None = None
+    prefix_strip_suffixes: list[str] | None = None
     min_stem: int = 1
     min_word_len_for_suffix: int | None = None
     min_compound_particle_stem: int | None = None

@@ -510,11 +510,24 @@ def _synthesize_english_pivot_entries(base_code: str, target_code: str) -> list[
     return synthesized
 
 
+_PRIORITY_SEED_ENTRIES: dict[str, tuple[tuple[str, str, str, str], ...]] = {
+    "en-fr": (("pouvoir", "pouvoir", "verb", "can, to be able to; power"),),
+    "en-pt": (("poder", "poder", "verb", "can, to be able to; power"),),
+    "en-de": (("aufmachen", "aufmachen", "verb", "to open"),),
+}
+
+
 def iter_seed_entries(pair_id: str) -> Iterator[RawEntry]:
     canonical = canonical_pair_id(pair_id)
     if canonical in SEED_LEXICONS:
-        for idx, (term, lemma, raw_pos, gloss) in enumerate(SEED_LEXICONS[canonical], start=1):
-            yield (term, lemma or term, normalize_pos(raw_pos), _clean_gloss(gloss), idx)
+        priority = _PRIORITY_SEED_ENTRIES.get(canonical, ())
+        rank = 0
+        for term, lemma, raw_pos, gloss in priority:
+            rank += 1
+            yield (term, lemma or term, normalize_pos(raw_pos), _clean_gloss(gloss), rank)
+        for term, lemma, raw_pos, gloss in SEED_LEXICONS[canonical]:
+            rank += 1
+            yield (term, lemma or term, normalize_pos(raw_pos), _clean_gloss(gloss), rank)
         return
 
     if "-" not in canonical:

@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from ..morphology import LexiconMorphologyRules
 from ..types import LanguageProfile, ReadingAid
 
 # Kanji stem + okurigana (breaking at standalone particles so nouns and particles
@@ -390,6 +391,10 @@ JA_PROFILE = LanguageProfile(
     tokenizer=japanese_tokenize,
     stemmer=None,
     stem_rules=_JA_STEM_RULES,
+    lexicon_rules=LexiconMorphologyRules(
+        verbal_pos=("verb", "adj"),
+        strict_non_verb_stem=True,
+    ),
     explain_headings=("意味", "文法", "注意点"),
     byline_prefix="著者: ",
     fallback_vocab_example="レッスン内で **{term}** を探して文脈の中で読んでみましょう。",

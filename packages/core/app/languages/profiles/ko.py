@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..morphology import LexiconMorphologyRules
 from ..types import LanguageProfile, ReadingAid
 
 KO_WORD_PATTERN = r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+"
@@ -125,7 +126,7 @@ _KO_STEM_RULES = {
     "compound_particles": list(_KO_COMPOUND_PARTICLES),
     "contracted_endings": dict(_KO_CONTRACTED_ENDINGS),
     "single_char_suffixes": list(_KO_SINGLE_PARTICLES),
-    "preserve_words": ["바다", "마다", "소다"],
+    "preserve_words": ["바다", "마다", "소다", "제도", "또는"],
     "min_stem": 1,
     "min_compound_particle_stem": 1,
     "min_single_char_stem": 1,
@@ -270,6 +271,10 @@ KO_PROFILE = LanguageProfile(
     ),
     stemmer=None,
     stem_rules=_KO_STEM_RULES,
+    lexicon_rules=LexiconMorphologyRules(
+        verbal_pos=("verb", "adj"),
+        strict_non_verb_stem=True,
+    ),
     explain_headings=("의미", "문법", "주의"),
     byline_prefix="작성: ",
     fallback_vocab_example="레슨에서 **{term}**을(를) 찾아 문맥 속에서 읽어 보세요.",
